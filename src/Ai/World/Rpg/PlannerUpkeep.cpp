@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -32,11 +33,14 @@
 #include "BotProfessionMgr.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
+#include "ClassReagentReader.h"
 #include "ContentLocks.h"
 #include "DBCStores.h"
+#include "GlyphRules.h"
 #include "GoalInterface.h"
 #include "InventorySlots.h"
 #include "ItemDemand.h"
+#include "ItemMarketRules.h"
 #include "ItemUsageValue.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
@@ -252,6 +256,8 @@ void GatherReagents(std::vector<ReagentUse>& reagents)
                     reagents.push_back({static_cast<uint32>(reagent), cls});
         }
     }
+    // Raise Dead names no reagent of its own, and its cost spell may have no skill line ability
+    reagents.push_back({ClassReagents::CORPSE_DUST, CLASS_DEATH_KNIGHT});
 }
 
 // The races that may learn the spell as this class: Player::IsSpellFitByClassAndRace (Player.cpp) for a player whose
@@ -324,9 +330,10 @@ UpkeepGather GatherUpkeep()
     std::sort(creatures.begin(), creatures.end(),
               [](auto const& a, auto const& b) { return a.first < b.first; });  // the trainer keys are deterministic
 
-    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (as GatherWorld).
-    // The needs price their stock at the best offer of any listed vendor, and the funded share is capped at that
-    // price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's 5-lot unpaid
+    // The vendor entries with a spawn the bots can visit: on a random-bot map, outside a game event (the arena
+    // seasons' too). The needs price their stock at the best offer of any listed vendor, and the funded share is
+    // capped at that price, so an event-only vendor (Brewfest's Barleybrew Dark at 50c a unit) left every inn's
+    // 5-lot unpaid
     std::unordered_set<uint32> const botMaps(sPlayerbotAIConfig.RandomBotMaps.begin(),
                                              sPlayerbotAIConfig.RandomBotMaps.end());
     std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
@@ -810,6 +817,13 @@ void FillMounts(Player* bot, Snapshot& snapshot)
     }
 }
 
+void FillReagents(Player* bot, Snapshot& snapshot)
+{
+    ClassReagents::Lists lists = ClassReagentReader::Read(bot);
+    snapshot.knownReagents = std::move(lists.kept);
+    snapshot.boughtReagents = std::move(lists.bought);
+}
+
 }  // namespace
 
 StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto)
@@ -835,6 +849,8 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
     snapshot.level = static_cast<uint8>(bot->GetLevel());
     snapshot.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
     FillStockFacts(bot, snapshot);
+    if (kinds & StockBit(UpkeepStock::Reagent))
+        FillReagents(bot, snapshot);
     VisitBagItems(bot, [&](Item const* item) { AddStock(snapshot, index.get(), item, cls); });
     StockItem entry = StockEntryOf(facts, kinds, 0);
     for (StockItem const& owned : snapshot.stock)
@@ -941,7 +957,7 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         TrainerList const* classList = index->ClassList(cls);
         TrainerList const* riding = index->RidingList(bot->getRace(true));
         FillKnown(bot, classList, snapshot.knownClassSpells, snapshot.canLearnClassSpells);
-        snapshot.knownReagents = ItemUsageValue::ClassSpellReagents(bot);
+        FillReagents(bot, snapshot);
         FillKnown(bot, riding, snapshot.knownRidingSpells, snapshot.canLearnRidingSpells);
         FillMounts(bot, snapshot);
         if (classList)
@@ -993,8 +1009,9 @@ void FillUseWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
 
 namespace
 {
-// The bag lines' candidates (WA4b): the generic bags any class and race may carry that a player can trade, read once
-// from the item templates (immutable after the load), so a buy list looks up a few dozen entries, never the index
+// The bag lines' candidates (WA4b): the generic bags any class and race may carry that a player can trade, of every
+// quality (economy EC55b: a bot asks for the best bag a tailor can make), read once from the item templates (immutable
+// after the load), so a buy list looks up a few dozen entries, never the index
 std::vector<ItemTemplate const*> const& BagCandidates()
 {
     static std::vector<ItemTemplate const*> const bags = []
@@ -1003,8 +1020,7 @@ std::vector<ItemTemplate const*> const& BagCandidates()
         for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
             if (proto.Class == ITEM_CLASS_CONTAINER && proto.SubClass == ITEM_SUBCLASS_CONTAINER &&
                 proto.ContainerSlots > 0 && proto.BuyPrice > 0 && proto.AllowableClass == -1 &&
-                proto.AllowableRace == -1 && proto.Bonding != BIND_WHEN_PICKED_UP &&
-                proto.Quality <= ITEM_QUALITY_UNCOMMON)
+                proto.AllowableRace == -1 && proto.Bonding != BIND_WHEN_PICKED_UP)
                 found.push_back(&proto);
         return found;
     }();
@@ -1022,7 +1038,24 @@ AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI)
     return {need.exchange, need.factor};
 }
 
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    WorldTravel::SlotBand const& band =
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
+    uint32 const freeSlots = WorldTravel::FreeGeneralSlots(bot);
+    uint32 const smallest = ItemUsageValue::SmallestBagSize(bot);
+    return [botAI, rates, freeSlots, smallest, horizon = band.BagHorizonHours](ItemTemplate const* proto) -> uint32
+    {
+        if (proto->ContainerSlots <= smallest || BankMail::UnitsOf(botAI->bankMail.mail.units, proto->ItemId))
+            return 0;
+        return WorldTravel::BagWorth(rates, freeSlots, proto->ContainerSlots, smallest, horizon);
+    };
+}
+
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper)
 {
     std::vector<AuctionRules::BuyLine> lines;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -1047,47 +1080,47 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI)
         return input && input->vendorStocked ? copper : 0u;
     };
 
-    // Item use's lines (WA.6: no gear): demand's strongest offered entry up to the wanted stock; food, drink and
-    // coatings stay upkeep's vendor stock (FillUseWants). An entry bound on pickup (a battleground supply officer's
-    // bandage) never stands in a house: no line. A copy: a worth asked of demand may answer anew
-    if (ItemUse::DemandAnswers(botAI) && !Upkeep::Granted(bot, UpkeepKind::Consumable))
+    // Item use's lines (WA.6: no gear; economy EC59b, EC.26): per slot under its stock the use item, a vendor's or a
+    // player's make, that saves the bot most over its price; food, drink, buff food and poisons stay upkeep's
+    // (FillUseWants, FillStockWants). The buffs and coatings are the Buff owner's, last in the list and paid after the
+    // gear. The price is the house's at the auctioneer, the index's typical one anywhere else
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+    if (!Upkeep::Granted(bot, UpkeepKind::Consumable))
     {
-        auto const demand = ItemUse::DemandOf(botAI).lines;
-        for (ItemUse::DemandLine const& line : demand)
+        auto const typical = [&index](uint32 item)
         {
-            if (!line.buyUnits || !line.buyEntry || ItemUse::UpkeepStockSlot(line.slot))
-                continue;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.buyEntry);
-            if (!proto || proto->Bonding == BIND_WHEN_PICKED_UP || proto->Bonding == BIND_QUEST_ITEM)
-                continue;
+            AuctionIndex::ItemEntry const* entry = index ? index->Find(item) : nullptr;
+            return entry ? entry->typical.unitPrice : 0u;
+        };
+        std::function<uint32(uint32)> const house = houseCopper ? houseCopper : typical;
+        std::vector<GlyphRules::Want> glyphs;
+        for (ItemUse::MarketWant const& want :
+             ItemUse::MarketWantsOf(botAI, AuctionRules::WorthShare(weight), house, stockedCopper, glyphs))
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.entry);
             uint32 const vendorEach = proto->BuyPrice / std::max<uint32>(proto->BuyCount, 1);
-            uint32 const units = BankMail::UnitsLacking(line.buyUnits, BankMail::UnitsOf(mail.units, line.buyEntry));
-            lines.push_back(AuctionRules::UseLine(line.buyEntry, units, ItemUse::DemandWorthEach(botAI, line.buyEntry),
-                                                  stockedCopper(line.buyEntry, vendorEach), proto->SellPrice, weight));
+            AuctionRules::BuyLine line =
+                AuctionRules::UseLine(want.entry, want.units, want.worthCopperEach,
+                                      stockedCopper(want.entry, vendorEach), proto->SellPrice, weight);
+            if (ItemUse::PaidLate(want.slot))
+                line.owner = AuctionRules::LineOwner::Buff;
+            line.useSlot = static_cast<uint8>(want.slot);
+            lines.push_back(line);
         }
+        // The glyphs a talent group lacks (economy EC62c, EC.27), one unit each, paid before the buffs
+        for (GlyphRules::Want const& want : glyphs)
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
+                lines.push_back(GlyphRules::LineOf(want, proto->SellPrice, weight));
     }
 
     // The bags the index knows that add slots: each by its worth, its ceiling at most a stocking vendor's price
-    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
     if (index)
     {
-        WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
-        WorldTravel::SlotBand const& band = config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())];
-        WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
-            botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(), band);
-        uint32 const freeSlots = WorldTravel::FreeGeneralSlots(bot);
-        uint32 const smallest = ItemUsageValue::SmallestBagSize(bot);
+        std::function<uint32(ItemTemplate const*)> const worthOf = BagWorthOf(botAI);
         for (ItemTemplate const* proto : BagCandidates())
-        {
-            if (proto->ContainerSlots <= smallest || !index->Find(proto->ItemId) ||
-                BankMail::UnitsOf(mail.units, proto->ItemId))
-                continue;
-            uint32 const worth =
-                WorldTravel::BagWorth(rates, freeSlots, proto->ContainerSlots, smallest, band.BagHorizonHours);
-            if (worth)
+            if (uint32 const worth = index->Find(proto->ItemId) ? worthOf(proto) : 0)
                 lines.push_back(
                     AuctionRules::BagLine(proto->ItemId, worth, stockedCopper(proto->ItemId, proto->BuyPrice), weight));
-        }
     }
 
     // The skill path's materials (auction house WA7b and AH8, profession coverage WPC15, PLAN 3.7): the kept path's
@@ -1290,7 +1323,8 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args)
     for (std::size_t kind = 0; kind < UPKEEP_STOCK_COUNT; ++kind)
     {
         UpkeepStock const stock = static_cast<UpkeepStock>(kind);
-        if (stock == UpkeepStock::Mount || stock == UpkeepStock::Use || stock == UpkeepStock::Tool)
+        if (stock == UpkeepStock::Mount || stock == UpkeepStock::Use || stock == UpkeepStock::Tool ||
+            stock == UpkeepStock::Reagent)
             continue;
         bool const measured = rates.usePerHour[kind] > 0.0f;
         use += Acore::StringFormat(
@@ -1300,6 +1334,14 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args)
     }
     handler->PSendSysMessage("PLANNER   use per hour: {}; ranged ammo subclass {}, equipped ammo damage {:.1f}", use,
                              snapshot.ammoSubClass, snapshot.ammoDamage / 1000.0f);
+    for (ClassReagents::Purchase const& purchase : snapshot.boughtReagents)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(purchase.item);
+        handler->PSendSysMessage("PLANNER   reagent {} {}: held {}, target {} ({} a cast{})", purchase.item,
+                                 proto ? proto->Name1 : "?", UpkeepNeeds::ReagentHeld(snapshot, purchase.item),
+                                 UpkeepNeeds::ReagentTarget(snapshot, purchase), purchase.units,
+                                 purchase.spare ? ", spare" : "");
+    }
     for (std::string const& line : UpkeepNeeds::DescribeAll(list))
         handler->PSendSysMessage("PLANNER   {}", line);
     // Demand's buys (item use WI9b): last in the order, from the gold above the reserve only, never due

@@ -23,8 +23,10 @@ inline constexpr std::uint32_t OPENER_ENERGY = 60;
 inline constexpr std::uint32_t ASKED_MS = 3500;
 // At or below this health a Vanish buys the second opening; above it the first still runs
 inline constexpr float SECOND_OPENING_HEALTH = 60.0f;
-// Stealth this long before an arena's gates open: the last casts of the preparation are done
-inline constexpr std::int32_t STEALTH_BEFORE_GATES_MS = 12000;
+
+// The points on a player: at this many the stun, from this many on no Slice and Dice
+inline constexpr std::uint8_t STUN_POINTS = 4;
+inline constexpr std::uint8_t FINISH_POINTS = 3;
 
 struct OpeningHold
 {

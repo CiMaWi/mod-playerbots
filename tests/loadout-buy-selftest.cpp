@@ -263,6 +263,48 @@ void Pairs()
     Check(three.picks.size() == 2 && SkipOf(three, 303) == BuySkip::SlotTaken, "two trinket slots take two picks");
 }
 
+void Breaker()
+{
+    BuyBot bot = Bot();
+    SetItem(bot, SWAP_TRINKET1, 100, INV_TRINKET, 10.0f);
+    bot.set[SWAP_TRINKET1].ccBreak = true;
+    SetItem(bot, SWAP_TRINKET2, 101, INV_TRINKET, 50.0f);
+    BuyOffer breaker = Offer(2, INV_TRINKET, 80.0f);
+    breaker.ccBreak = true;
+    BuyPick const both = PickBuys(bot, {Offer(1, INV_TRINKET, 100.0f), breaker});
+    Check(both.picks.size() == 2 && both.picks[0].entry == 2 && both.picks[0].slot == SWAP_TRINKET1 &&
+              both.picks[1].slot == SWAP_TRINKET2,
+          "the trinket that frees from control gives way only to its own kind");
+    SetItem(bot, SWAP_TRINKET2, 101, INV_TRINKET, 100.0f);
+    Check(PickBuys(bot, {Offer(1, INV_TRINKET, 100.0f)}).picks.empty(), "however low its own score");
+    BuyBot bare = Bot();
+    BuyOffer other = breaker;
+    other.entry = 3;
+    Check(PickBuys(bare, {breaker, other}).picks.size() == 1, "never two of them");
+    bot.set[SWAP_TRINKET2].ccBreak = true;
+    BuyPick const spare = PickBuys(bot, {Offer(4, INV_TRINKET, 200.0f), Offer(5, INV_TRINKET, 190.0f)});
+    Check(spare.picks.size() == 1 && spare.picks[0].entry == 4, "of two that free, one gives way and one stays");
+}
+
+void Shop()
+{
+    BuyBot bot = Bot();
+    SetItem(bot, SWAP_FINGER1, 1, 11, 100.0f);
+    BuyOffer ring = Offer(1, 11, 100.0f);
+    ring.unique = true;
+    Check(PickBuys(bot, {ring}).picks.empty(), "no second ring of which the bot can have one");
+
+    bot.canDualWield = bot.titanGrip = true;
+    SetItem(bot, SWAP_MAIN_HAND, 10, SWAP_INVTYPE_TWO_HAND, 50.0f);
+    SetItem(bot, SWAP_OFF_HAND, 11, SWAP_INVTYPE_TWO_HAND, 50.0f);
+    BuyOffer sword = Offer(12, SWAP_INVTYPE_TWO_HAND, 100.0f);
+    BuyOffer axe = Offer(13, SWAP_INVTYPE_TWO_HAND, 90.0f);
+    Check(PickBuys(bot, {sword, axe}).picks.size() == 1, "a polearm or staff goes to the main hand only");
+    sword.offHandGrip = axe.offHandGrip = true;
+    BuyPick const both = PickBuys(bot, {sword, axe});
+    Check(both.picks.size() == 2 && both.picks[0].slot != both.picks[1].slot, "a two-hander for each hand");
+}
+
 void Weapons()
 {
     BuyBot bot = Bot();
@@ -334,7 +376,8 @@ bool Valid(BuyBot const& bot, std::vector<BuyOffer> const& offers, BuyPick const
         if (!offer || choice.slot >= SWAP_SLOTS || ++used[choice.slot] > 1)
             return Fail(1);
 
-        std::array<uint8_t, 2> const slots = BuyDetail::SlotsOf(offer->invType, bot.canDualWield);
+        std::array<uint8_t, 2> const slots =
+            BuyDetail::SlotsOf(offer->invType, bot.canDualWield, bot.titanGrip && offer->offHandGrip);
         if (choice.slot != slots[0] && choice.slot != slots[1])
             return Fail(2);
 
@@ -547,6 +590,8 @@ int main()
     Margin();
     Order();
     Pairs();
+    Breaker();
+    Shop();
     Weapons();
     SearchAll();
     std::cout << "loadout-buy: " << passed << " passed, " << failed << " failed\n";

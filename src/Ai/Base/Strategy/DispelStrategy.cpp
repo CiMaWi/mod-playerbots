@@ -12,13 +12,14 @@
 #include "BotTactics.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "Group.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PvpTestCounters.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "Timer.h"
 
 namespace
@@ -37,7 +38,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     state.DispelAuraSpell = 0;
     state.DispelSpell = nullptr;
     Player* const bot = botAI->GetBot();
-    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
+    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false, false, true) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
         !botAI->GetTactics().TacticActive(TacticId::Dispel))
         return;
 
@@ -83,7 +84,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
                             }
                         });
         if (!CcDispelBetter(candidate, best) ||
-            (unit != bot && (!bot->IsWithinDistInMap(unit, CcDispelRangeYards) || !bot->IsWithinLOSInMap(unit))))
+            (unit != bot && (!bot->IsWithinDistInMap(unit, CcDispelRangeYards) || !Steering::SeesToAct(bot, unit))))
             return;
 
         best = candidate;

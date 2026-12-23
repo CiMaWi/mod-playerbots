@@ -32,6 +32,7 @@
 #include "GoalStrengthHarness.h"
 #include "PlannerReachHarness.h"
 #include "PlannerRouteCostHarness.h"
+#include "goal-places-cases.h"
 
 namespace
 {
@@ -314,6 +315,8 @@ int main(int argc, char** argv)
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::DungeonChecks())
         checks.push_back(std::move(check));
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::ObjectiveChecks())
+        checks.push_back(std::move(check));
+    for (Planner::GoalHarness::Check& check : Planner::GoalHarness::PlacesChecks())
         checks.push_back(std::move(check));
     // The model's copy of assembly's roles (GoalModel.h OfferRoleFits) agrees with the manager's (groups and guilds
     // WS12c), every purpose kind has a provider entry, and its Gathering number is the manager's (WS12d)

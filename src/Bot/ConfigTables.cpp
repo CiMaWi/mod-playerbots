@@ -13,11 +13,8 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
-#include "ArenaDefensiveConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -161,10 +158,17 @@ struct RetiredSwitches
     bool TacticsEnable = false;
     bool SeeCancelLag = false;
     bool ServerTickMs = false;
+    bool LadderPoolTeams = false;
 };
 
 RetiredSwitches RetiredSwitchValues;
 
+// The ladder's team numbers by size: Playerbots.Ladder.Teams2v2, Teams3v3 and Teams5v5
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredLadderPoolTeamsRows = {{
+    {"", &RetiredSwitches::LadderPoolTeams, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredLadderPoolTeamsFamily{"Playerbots.Ladder.PoolTeams",
+                                                                 RetiredLadderPoolTeamsRows};
 // CF.335: the tactic system's switch; the test constraint row `tactics` switches a tactic on for a bot
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTacticsEnableRows = {{
     {"", &RetiredSwitches::TacticsEnable, 0, 0, ConfigKind::Retired},
@@ -420,19 +424,14 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ProfessionFamily, sPlayerbotAIConfig.Professions),
         MakeEntry(AuctionFamily, sPlayerbotAIConfig.Auction),
         MakeEntry(QuestingFamily, sPlayerbotAIConfig.Questing),
-        MakeEntry(HoldFamily, sPlayerbotAIConfig.TacticFocus),
-        MakeEntry(FocusFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredHoldFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredPlanFamily, sPlayerbotAIConfig.TacticFocus),
+        MakeEntry(RetiredFocusFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(FocusTargetFamily, sPlayerbotAIConfig.TacticFocus),
         MakeEntry(CcFamily, sPlayerbotAIConfig.TacticCc),
         MakeEntry(AvoidFamily, sPlayerbotAIConfig.TacticCc),
         MakeEntry(InterruptFamily, sPlayerbotAIConfig.TacticInterrupt),
-        MakeEntry(DefensiveFamily, sPlayerbotAIConfig.TacticDefensive),
         MakeEntry(FakeFamily, sPlayerbotAIConfig.TacticFake),
-        MakeEntry(LosFamily, sPlayerbotAIConfig.TacticLos),
-        MakeEntry(PillarFamily, sPlayerbotAIConfig.TacticPillar),
-        MakeEntry(KiteFamily, sPlayerbotAIConfig.TacticKite),
-        MakeEntry(DrinkFamily, sPlayerbotAIConfig.TacticDrink),
-        MakeEntry(JumpFamily, sPlayerbotAIConfig.TacticJump),
         MakeEntry(SkillFamily, sPlayerbotAIConfig.Skill, SkillCodeTails),
         MakeEntry(SkillGateFamily, sPlayerbotAIConfig.SkillGate),
         MakeEntry(SkillGrowthFamily, sPlayerbotAIConfig.SkillGrowth),
@@ -532,6 +531,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredTacticsEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredSeeCancelLagFamily, RetiredSwitchValues),
         MakeEntry(RetiredServerTickMsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredLadderPoolTeamsFamily, RetiredSwitchValues),
     };
     // One family per tactic (Playerbots.Tactics.<ConfigName>.)
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)

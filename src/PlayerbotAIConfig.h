@@ -114,21 +114,15 @@ struct AuctionConfig;
 struct BankMailConfig;
 struct BotAttributeParams;
 struct CcConfig;
-struct DefensiveConfig;
-struct DrinkConfig;
 struct FakeConfig;
 struct FleeConfig;
 struct FocusConfig;
 struct InterruptConfig;
 struct ItemUseConfig;
-struct JumpConfig;
-struct KiteConfig;
 struct LadderConfig;
 struct LoneKeys;
-struct LosConfig;
 struct MatchLogConfig;
 struct PathConfig;
-struct PillarConfig;
 struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
@@ -316,12 +310,14 @@ public:
     bool RandomBotAutoJoinBG;
 
     std::string RandomBotAutoJoinICBrackets;
+    std::string RandomBotAutoJoinSABrackets;
     std::string RandomBotAutoJoinEYBrackets;
     std::string RandomBotAutoJoinAVBrackets;
     std::string RandomBotAutoJoinABBrackets;
     std::string RandomBotAutoJoinWSBrackets;
 
     uint32 RandomBotAutoJoinBGICCount;
+    uint32 RandomBotAutoJoinBGSACount;
     uint32 RandomBotAutoJoinBGEYCount;
     uint32 RandomBotAutoJoinBGAVCount;
     uint32 RandomBotAutoJoinBGABCount;
@@ -459,14 +455,12 @@ public:
     // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
     // pass, from the switches and scopes at load and reload
     std::array<uint8, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
-    // Playerbots.Tactics.Hold.* and .Focus.*: the numbers of the target hold and the team plan (ArenaFocus.h)
+    // Playerbots.Tactics.FocusTarget.*: the numbers of the focus target (ArenaFocusConfig.h)
     FocusConfig& TacticFocus;
     CcConfig& TacticCc;
     // Playerbots.Tactics.Interrupt.*: the Interrupt tactic's numbers (ArenaInterrupt.h, G5b)
     InterruptConfig& TacticInterrupt;
-    // Playerbots.Tactics.Defensive.* (G5d) and .Fake.* (G5e): the numbers of those tactics (ArenaDefensive.h,
-    // NaturalCast.h)
-    DefensiveConfig& TacticDefensive;
+    // Playerbots.Tactics.Fake.* (G5e): the numbers of the fake casts (NaturalCast.h)
     FakeConfig& TacticFake;
     // Playerbots.Natural.Facing.* (G2a) and .Track.* (G2b): natural turning and chasing in PvP (NaturalTurn.h,
     // NaturalMove.h); Enable 0 keeps the instant facing snap and the exact chase point
@@ -493,14 +487,6 @@ public:
     QuestingConfig& Questing;
     // Playerbots.ItemUse.*: the item use framework's tuning (control cohort share, timed use grace)
     ItemUseConfig& ItemUse;
-    // Playerbots.Tactics.Los.* (G2e) and .Pillar.* (G2f): the numbers of those tactics (ArenaCover.h)
-    LosConfig& TacticLos;
-    PillarConfig& TacticPillar;
-    // Playerbots.Tactics.Kite.* (G3a), .Drink.* (G3b) and .Jump.* (G2g): the numbers of those tactics
-    // (ArenaKiteConfig.h)
-    KiteConfig& TacticKite;
-    DrinkConfig& TacticDrink;
-    JumpConfig& TacticJump;
 
     bool FreeMethodLoot;
     int32 LootNeedRollLevel;

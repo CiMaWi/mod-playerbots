@@ -29,6 +29,8 @@ class Player;
 struct CreatureTemplate;
 struct ItemTemplate;
 class PlayerbotAI;
+class Quest;
+struct QuestStatusData;
 class SpellInfo;
 
 namespace UpkeepNeeds
@@ -295,6 +297,13 @@ void NodeTargetsGraphFailed();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
 // held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
+// Whether the slot of the quest in the bot's log still needs progress: a kill, object or item count, the event
+// (POI_NONE), or a fetch (POI_FIRST_FETCH: the bot holds no such item and a use waits for it, QuestFetchRules.h)
+bool LogSlotOpen(Player const* bot, Quest const* quest, QuestStatusData const& progress, std::int32_t slot);
+// The slot's fetches: 1 where there is nothing to fetch (QuestSlot::items)
+void FillFetches(Player const* bot, QuestStatusData const& progress, QuestSlot& slot);
+// A mark of the open needs' quests' fetches: another one says that an item came or went, 0 without a fetch
+std::uint32_t FetchMark(Player* bot, std::vector<QuestOrderOpen> const& open);
 
 // The upkeep index (upkeep plan WU2, PlannerUpkeep.cpp; records and rules in UpkeepIndex.h)
 // World thread, once after StartQuestIndex: gathers the trainers, the vendor stock and the class reagents, builds the
@@ -322,11 +331,17 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
 // The bot's thread: the rates its needs list reads (UpkeepNeedRules.h NeedRates): its earning rate and travel shares,
 // the training reserve and its measured consumable use (the slot measure, WU6); the caller includes UpkeepNeedRules.h
 UpkeepNeeds::NeedRates BotNeedRates(PlayerbotAI* botAI, Snapshot const& snapshot);
-// The bot's thread: its buy list (auction house WA4b, AuctionBuyList.h): item use's lines a vendor sells (demand's
-// buyEntry and units, its worth to the bot, the vendor's price) and, for a bag slot empty or holding a smaller bag, the
-// generic bags the auction index knows, each by the slots it adds (ItemWorthRules.h BagWorth), all at the bot's
-// CopperWeightOf (AH.5). Empty for a bot that keeps no possessions (WA.12). The caller includes AuctionBuyList.h
-std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI);
+// The bot's thread: its buy list (auction house WA4b, AuctionBuyList.h): item use's lines, of what a vendor sells or a
+// player can make (economy EC59b, ItemUse::MarketWantsOf: its worth to the bot, at most a vendor's price) and, for a
+// bag slot empty or holding a smaller bag, the generic bags the auction index knows, each by the slots it adds
+// (ItemWorthRules.h BagWorth), all at the bot's CopperWeightOf (AH.5). Empty for a bot that keeps no possessions
+// (WA.12). houseCopper: an item's cheapest unit in the house, given at the auctioneer alone (WA.4); without it the
+// index's typical price stands in, 0 where none is known. The caller includes AuctionBuyList.h
+std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<uint32(uint32)> const& houseCopper = {});
+// The bot's thread: what a bag is worth to the bot now (ItemWorthRules.h BagWorth over its smallest worn bag, at its
+// measured rates), copper; 0 for one no larger or one waiting in its mail (read before: BankMail::ReadMailUnits). Valid
+// while its bags stay as they are
+std::function<uint32(ItemTemplate const*)> BagWorthOf(PlayerbotAI* botAI);
 // The bot's thread: the copper weight its purchases are paid at (auction house AH9): its newest plan's need at the
 // money it holds now (Goals::NeedAt); {} without a plan (the reserve's share). The caller includes AuctionBuyList.h
 AuctionRules::CopperWeight CopperWeightOf(PlayerbotAI* botAI);

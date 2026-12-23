@@ -87,7 +87,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::MoveEnd;
     wasMoving = moving;
 
-    bool const casting = bot->IsNonMeleeSpellCast(false);
+    bool const casting = bot->IsNonMeleeSpellCast(false, false, true);
     if (wasCasting && !casting)
         seen |= BotEvents::CastEnd;
     wasCasting = casting;
@@ -394,7 +394,7 @@ void PlayerbotAI::SleepUntil(uint32 timerMs)
 bool PlayerbotAI::TookTime()
 {
     if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
-        bot->IsNonMeleeSpellCast(false))
+        bot->IsNonMeleeSpellCast(false, false, true))
         return true;
     // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
     // one struck in the same update would hold the bot in the fight it has just left

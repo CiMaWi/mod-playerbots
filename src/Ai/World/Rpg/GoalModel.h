@@ -422,6 +422,8 @@ inline CompanyRules::Want WantOf(Option const& option)
     switch (option.kind)
     {
         case GoalKind::Errand:
+            // GC5: a sick bot's stone home takes it away as the forced hearth does
+            return option.reason == SICK_HEARTH_REASON ? Want::Hearth : Want::Errand;
         case GoalKind::BuyBag:
             return Want::Errand;
         case GoalKind::Hearth:
@@ -656,10 +658,11 @@ private:
     // (CompanyRules::CompanySet), as a questing member's group decides its own (LeftToGroup). A sick bot keeps the sick
     // gate's options. GR15 (GR.9): an own need, pressing or not, and the stone home at the bound are the member's wish
     // (Ranked::wish) and pass only once that wish is going (Situation::wishGoing, as a pressing need passes a questing
-    // group). O(1)
+    // group). GC5 (GR.23): of a sick bot's options only its stone home is such a wish. O(1)
     bool LeftToCompany(Option const& option) const
     {
-        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_COMPANY || Sick() || option.kind == GoalKind::SickWait)
+        if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_COMPANY || option.kind == GoalKind::SickWait ||
+            (Sick() && option.reason != SICK_HEARTH_REASON))
             return false;
         if (CompanyRules::CompanySet(CompanyOptionOf(option)))
             return false;
@@ -1857,8 +1860,9 @@ private:
         }
         // While sick the only rest is the sickness rest (AddSickRest): any other best option passed the sick gate
         _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::SickWait;
-        // GR15 (plan 3.3): the first-ranked outside option is the member's wish when it ranks before every kept one
-        if (_outside && (_ranked.options.empty() || RankBefore(*_outside, _ranked.options.front())))
+        // GR15 (plan 3.3): the first-ranked outside option is the member's wish when it ranks before every kept one. A
+        // sick member's one outside option is its stone (GC5), which its forced rest would else rank before
+        if (_outside && (_ranked.options.empty() || Sick() || RankBefore(*_outside, _ranked.options.front())))
             _ranked.wish = std::move(_outside);
         _ranked.ok = true;
         return std::move(_ranked);
@@ -1898,9 +1902,10 @@ struct GoalPlan
     std::vector<std::uint32_t> earnStops;
     std::uint32_t gatherRefusedItem{0};  // Situation::gatherRefusedItem: the map thread's skip row (WR20c)
     float gatherRefusedLevels{0.0f};
-    std::uint32_t gatherBagsFull{0};  // Situation::gatherBagsFull: the map thread's skip row (WPC9)
-    std::uint32_t gatherUnarmed{0};   // Situation::gatherUnarmed: the map thread's skip row (WPC10)
-    RouteGaps routeGaps;              // the candidates the plan's goals left out for want of a route
+    std::uint32_t gatherBagsFull{0};                // Situation::gatherBagsFull: the map thread's skip row (WPC9)
+    std::uint32_t gatherUnarmed{0};                 // Situation::gatherUnarmed: the map thread's skip row (WPC10)
+    SessionOffer sessionOffer{SessionOffer::None};  // Situation::sessionOffer: a replaced session's end row (EC57)
+    RouteGaps routeGaps;                            // the candidates the plan's goals left out for want of a route
     // NR14: the own stops the plan found due, whose spawns the next snapshot seeks (Planner FillOwnStopsSeen): the
     // trainers for due class training or riding, the mount vendors for due riding. A wanted list its snapshot skipped
     // (ownStopsSkipped) left the due stop without a walk: the map thread asks for the next plan at once
@@ -2293,6 +2298,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.gatherRefusedLevels = situation.gatherRefusedLevels;
     plan.gatherBagsFull = situation.gatherBagsFull;
     plan.gatherUnarmed = situation.gatherUnarmed;
+    plan.sessionOffer = situation.sessionOffer;
     plan.trainersWanted = situation.training.due || situation.riding.due;
     plan.mountVendorsWanted = situation.riding.due;
     plan.strengthAsked = situation.strengthAsked;

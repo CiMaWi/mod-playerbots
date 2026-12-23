@@ -44,25 +44,12 @@ struct CcConfig
     uint32 CcOpponentMemoryEnable = 0;
     uint32 CcOpponentMinEvents = 2;  // dispels (or trinkets) of an enemy seen before the memory is used
     uint32 CcDispelMarginMs = 300;   // the next CC lands this long before the remembered dispel
-    // The bot's own CC kept (OwnCc) and the enemy's broken (Trinket). Avoid: OwnBreakPct is the share of the bot's
+    // The bot's own CC kept (OwnCc). Avoid: OwnBreakPct is the share of the bot's
     // damage that breaks its team's breakable CC (Focus); from OwnBreakNeverFromSkill (Focus) a bot never breaks it
-    // (100: every bot below full ability can). A bot breaks a CC on itself (trinket, racials) when it matters: a stun,
-    // fear, horror, incapacitate, disorient, sleep or cyclone with MinLeftMs or more left while the bot or its partner
-    // is at or below LowHealthPct % health or being burst; any other CC it breaks with WastedBreakPct (Wisdom; one
-    // answer per bot and 10 s), except that from IgnoreRootsFromSkill (Wisdom) it never breaks a root, snare or
-    // silence.
+    // (100: every bot below full ability can).
     uint32 AvoidOwnBreakPctAtSkill1 = 60;  // the bot's damage breaks its team's CC (Focus)
     uint32 AvoidOwnBreakPctAtSkill99 = 5;
     uint32 AvoidOwnBreakNeverFromSkill = 65;  // Focus: from it a bot never breaks its team's CC (G4b)
-    uint32 AvoidWastedBreakPctAtSkill1 = 70;  // the bot breaks a CC that does not matter (Wisdom)
-    uint32 AvoidWastedBreakPctAtSkill99 = 0;
-    uint32 AvoidIgnoreRootsFromSkill = 65;       // Wisdom: from it a bot never breaks a root, snare or silence
-    uint32 AvoidWastedBreakNeverFromSkill = 65;  // G5a, Wisdom: from it a bot breaks only a CC that matters
-    uint32 AvoidMinLeftMs = 2500;                // a CC matters with this much or more left
-    uint32 AvoidLowHealthPct = 40;               // the bot or its partner at or below it is low
-    // G5a: Caution 100 adds this to LowHealthPct for the bot's own breaks, Caution 0 takes it off (cautious bots break
-    // earlier; 0 = every bot at LowHealthPct)
-    uint32 AvoidCautiousLowHealthPct = 0;
     // G4c-b own-break guards of OwnCc (1 = on; 0 = G4b-b's behaviour)
     uint32 AvoidAoeGuardEnable = 0;       // no area, cone or chain spell whose reach covers a held enemy
     uint32 AvoidAoeGuardMarginYards = 2;  // added to the spell's radius (the enemy's movement and size)

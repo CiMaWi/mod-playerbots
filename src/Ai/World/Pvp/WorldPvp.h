@@ -40,9 +40,9 @@ bool StartsByRules(PlayerbotAI* botAI);
 // NearestEnemyPlayersValue (a rule bot's scan), PossibleTargetsValue (the target lists) and
 // AttackEnemyPlayerAction::NoteStart (the pick)
 bool MayTake(PlayerbotAI* botAI, Unit* unit);
-// EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then its
-// line of sight)
-bool Reaches(Unit const* bot, Unit const* enemy);
+// EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then the
+// sight its role needs, Steering::SeesToAct)
+bool Reaches(Player* bot, Unit const* enemy);
 
 // ScanSkipped, MayEnter and NoteEntering are a rule bot's reads of its enthusiasm and refresh it first: made on first
 // use from the saved value (PvpKeep.h) or at random, the engaged edge, the traits and, at the scan's cadence while the
@@ -63,8 +63,9 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy);
 bool IsEnteredTarget(PlayerbotAI* botAI, Unit* unit);
 // PlayerbotAI::UpdateAI, every bot tick while in PvP combat or engaged: the engaged edge (a PvpEnthusiasm engaged
 // row on the rising one), while engaged the balance, the group hold and who attacks the bot (at the balance's
-// cadence), then the leave check (WP24, WP38a): an engaged bot below its flee threshold drops its target, sets its pet
-// passive until the disengaged edge, dismisses its guardians and writes its fight_leave row, once per engaged episode
+// cadence), then the leave check (WP24, WP38a): an engaged bot below its flee threshold that gets away from who attacks
+// it (or waited LEAVE_WAIT_MS for that) drops its target, sets its pet passive until the disengaged edge, dismisses its
+// guardians and writes its fight_leave row, once per engaged episode
 void NoteEngaged(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // PlayerbotAI::UpdateAI, every bot tick: NoteEngaged while in PvP combat or engaged, then the fight episode's end
 // (WP38b): the flight's stand is over

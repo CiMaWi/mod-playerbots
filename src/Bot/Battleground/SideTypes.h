@@ -86,7 +86,8 @@ enum Ability : uint16_t
     ABILITY_RANGED = 1 << 6,
     ABILITY_INTERRUPTS = 1 << 7,  // with an instant
     ABILITY_SLOWS = 1 << 8,
-    ABILITY_BURST = 1 << 9
+    ABILITY_BURST = 1 << 9,
+    ABILITY_BUILDS = 1 << 10  // has the rank to have an engine built
 };
 
 enum class TaskKind : uint8_t
@@ -125,6 +126,7 @@ struct TaskKey
     PlaceId Place = NO_PLACE;
     Side FlagOf = Side::Nobody;
     bool AboutFlag = false;
+    MemberId OrderedBy = NO_MEMBER;  // who asked for it, when it is about them or about no place of the plan
 
     bool operator==(TaskKey const&) const = default;
 };
@@ -147,16 +149,22 @@ struct Task
     uint8_t Spare = 0;  // a flag at its stand: this many more of ours than of theirs, less one; 0 takes it at once
     bool FittestTakes = false;  // who is hurt or heals leaves the flag to a better carrier beside it
     uint8_t Lane = ANY_LANE;    // the way across the field the whole group takes
+    std::optional<Point> DriveTo;  // where a crew takes its engine
     std::optional<Point> WaitsAt;  // for the rest of its group, before it sets out
+    bool GivesWay = false;         // on its way back to WaitsAt from more enemies than its people there can take on
     bool Tools = false;         // the carrier uses its class's own means on the run
     bool Turns = false;         // the carrier fights a lone pursuer
+    uint8_t WaitsFor = 0;       // seconds a trip the carrier may wait for its people
     bool Sticks = false;        // an escort leaves its own fight when its carrier goes on
     float Worth = 0.0f;
     bool Together = false;  // go in as a group
     uint8_t RideOn = 0;     // on the way to the place 1: starts no fight, 2: joins none either
+    bool Presses = false;   // who has no enemy on them captures while the others fight
     TaskEnd End = TaskEnd::Time;
     uint32_t EndsAtMs = 0;  // never 0 for TaskEnd::Time
     std::vector<Fit> Fits;
+    uint16_t Needs = 0;  // no use to one without all of these
+    MemberId Asker = NO_MEMBER;  // a person who ordered it: bots alone fill it, that person's own too
 };
 
 struct Member
@@ -166,10 +174,14 @@ struct Member
     bool Alive = true;
     bool Human = false;
     bool Led = false;           // a bot that follows its own player
+    MemberId Leader = NO_MEMBER;  // that player
+    bool Drives = false;        // an engine
+    bool Fights = false;        // is in combat
     uint32_t StandsUpAtMs = 0;  // while dead
     float Speed = RUN_SPEED;    // with its mount where it can ride
     uint16_t Abilities = 0;
     PlaceId Heading = NO_PLACE;  // where a human is riding to, as far as it shows
+    bool Passing = false;        // a human that has not stayed where it is
     std::optional<TaskKey> Holds;
 };
 
@@ -192,6 +204,7 @@ struct SideState
     std::function<Crowd(Point const&)> EnemiesClose = [](Point const&) { return Crowd(); };  // within CLOSE
     std::function<float(Point const&, Point const&)> Way = Straight;                         // yards
     Point Home;                                                                              // our start
+    std::vector<Place> Named;  // for calls only: those of a map that lists its tasks itself
     std::vector<Task> Extra;                                                                 // the map's own tasks
 };
 

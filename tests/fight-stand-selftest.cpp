@@ -12,6 +12,7 @@
 //   between them stretches in which nothing changes. Each check reads the facts, not the rule's words;
 // - a chase round a pillar with FightStandRules::Track, with and without a healer that watches (VP19);
 // - a healer on an open field that keeps off a caster, and one that does not (KeepsOff);
+// - a healer that steps out of its place for a control (StepsOut);
 // - joint streams: a floor with pillars, on which FightPlaceRules::Entries, this rule and SteeringRules::Decide move a
 //   bot in 0.2 s steps, with the real place search (FightCoverRules). In their last part the world stands still, and so
 //   must the bot: a loop between the sources would show.
@@ -34,6 +35,7 @@
 
 #include "FightPlaceRules.h"
 #include "FightStandRules.h"
+#include "NamedPlaceRules.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 
@@ -42,6 +44,7 @@ namespace
 namespace FC = FightCoverRules;
 namespace FP = FightPlaceRules;
 namespace FS = FightStandRules;
+namespace NP = NamedPlaceRules;
 namespace SR = SteeringRules;
 using FS::End;
 using FS::Stance;
@@ -58,7 +61,9 @@ constexpr int LONG = 18;    // walks longer than STAND_WALK_YARDS
 constexpr int CHASE = 19;   // a melee bot after an enemy that circles
 constexpr int WORDS = 20;   // why a bot stays open
 constexpr int OFF = 21;     // keeping off the enemies' range
-constexpr int GROUPS = 22;
+constexpr int OUT = 22;     // a step out for a control
+constexpr int HOLD = 23;    // a place an owner named
+constexpr int GROUPS = 24;
 constexpr std::uint32_t STREAMS = 10000;
 constexpr std::uint32_t MUTANT_STREAMS = 1500;
 constexpr std::uint32_t JOINT_STREAMS = 600;
@@ -1945,7 +1950,45 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::OffNeedsCover, OFF, "a place in the open is none"},
                                {FS::Mutant::OffRunsOn, OFF, "a walk follows the one before at once"},
                                {FS::Mutant::OffRestsNear, OFF, "the bot is well beside an enemy"},
-                               {FS::Mutant::OffFromTarget, OFF, "a ranged bot keeps off its target"}};
+                               {FS::Mutant::OffFromTarget, OFF, "a ranged bot keeps off its target"},
+                               {FS::Mutant::IdleForAll, OFF, "the idle dealers' key makes healers keep off"},
+                               {FS::Mutant::IdleBesideFree, OFF, "a dealer with an enemy to hit is idle"},
+                               {FS::Mutant::IdleUnhurt, OFF, "a cast makes an unhurt dealer idle"},
+                               {FS::Mutant::IdleUnnoticed, OFF, "a cast counts before it is noticed"},
+                               {FS::Mutant::IdleWalksLate, OFF, "a walk longer than the lock begins"},
+                               {FS::Mutant::IdleFlickers, OFF, "a place is left as the lock ends"},
+                               {FS::Mutant::IdleWalksOn, OFF, "a walk goes on after the lock"},
+                               {FS::Mutant::IdleLeavesHealer, OFF, "an idle dealer leaves its healer"},
+                               {FS::Mutant::OutForAll, OUT, "the healers' key makes ranged bots step out"},
+                               {FS::Mutant::OutLeavesPatient, OUT, "a step out leaves a patient"},
+                               {FS::Mutant::OutIntoCast, OUT, "a step out begins into a cast"},
+                               {FS::Mutant::OutUnderBlade, OUT, "a step out begins beside a back step"},
+                               {FS::Mutant::OutWhileBusy, OUT, "a step out breaks what the bot does"},
+                               {FS::Mutant::OutInSight, OUT, "a step out begins though the control reaches"},
+                               {FS::Mutant::OutFar, OUT, "a step out of any walk"},
+                               {FS::Mutant::OutAgain, OUT, "a step out follows the one before at once"},
+                               {FS::Mutant::OutStays, OUT, "a step out goes on after its control"},
+                               {FS::Mutant::OutForgetsWish, OUT, "a step out goes on without a wish"},
+                               {FS::Mutant::OutPastPatient, OUT, "a step out goes on beside a patient"},
+                               {FS::Mutant::OutSoonNeeded, OUT, "a step out ends for a member hardly hurt"},
+                               {FS::Mutant::OutStaysInCast, OUT, "a step out goes on in a cast"},
+                               {FS::Mutant::OutStaysStruck, OUT, "a step out goes on beside a back step"},
+                               {FS::Mutant::OutForever, OUT, "a step out has no end in time"},
+                               {FS::Mutant::OutToBare, OUT, "a step out to a point that does not serve"},
+                               {FS::Mutant::OutInDanger, OUT, "a step out into shut ground"},
+                               {FS::Mutant::OutCarried, OUT, "a step out goes on after a knockback"},
+                               {FS::Mutant::OutRunsOn, OUT, "the bot runs on in reach and sight"},
+                               {FS::Mutant::OutForgetsHome, OUT, "the bot does not go back"},
+                               {FS::Mutant::NamedAnywhere, HOLD, "it is well out of its place's sight"},
+                               {FS::Mutant::NamedStaysAway, HOLD, "it does not go back from afar"},
+                               {FS::Mutant::NamedKites, HOLD, "a back step ends a named place"},
+                               {FS::Mutant::NamedTakesTurns, HOLD, "a named place and a walk take turns"},
+                               {FS::Mutant::NamedBreaksCast, HOLD, "the way back breaks a cast"},
+                               {FS::Mutant::NamedHidesOff, HOLD, "a hide leaves the named place"},
+                               {FS::Mutant::NamedStepsOff, HOLD, "a step out leaves the named place"},
+                               {FS::Mutant::NamedCircles, HOLD, "a circle leaves the named place"},
+                               {FS::Mutant::NamedChases, HOLD, "the melee limit leaves the named place"},
+                               {FS::Mutant::NamedSettles, HOLD, "it takes no stand on its way back"}};
 
 void Streams(std::uint32_t streams, Counts& counts)
 {
@@ -1963,6 +2006,8 @@ void LongWalks();
 void OpenWords();
 void Chases(bool prints);
 void KeepsOff(bool prints);
+void StepsOut();
+void HoldsPlace(bool prints);
 
 void Mutants()
 {
@@ -1991,6 +2036,10 @@ void Mutants()
             Chases(false);
         if (row.invariant == OFF)
             KeepsOff(false);
+        if (row.invariant == OUT)
+            StepsOut();
+        if (row.invariant == HOLD)
+            HoldsPlace(false);
         found.push_back(failedBy);
     }
     FS::mutant = FS::Mutant::None;
@@ -2867,8 +2916,96 @@ void PlayOff(std::uint32_t seed, bool keeps, float gain, OffSum& sum, bool restl
     sum.most = std::max(sum.most, static_cast<double>(walked) / STEPS);
 }
 
+// A ranged damage dealer that keeps off only while it can do no damage (§1.21)
+void KeepsOffIdle()
+{
+    currentCase = "keeping off while idle";
+    using FP::Role;
+    auto const expect = [](bool pass, char const* what) { Check(OFF, pass, what); };
+    FS::Keys keys;
+    keys.keepOffIdle = true;
+    expect(FS::IdlesHere(Role::Ranged, keys) && !FS::IdlesHere(Role::Ranged, {}), "the key is the ranged dealers'");
+    expect(!FS::IdlesHere(Role::Healer, keys) && !FS::IdlesHere(Role::Melee, keys), "... and nobody else's");
+    expect(FS::BudgetOf(Role::Ranged, keys) == 0.0f && !FS::KeepsOffHere(Role::Ranged, keys),
+           "the key alone asks for no place");
+    keys.keepOffRanged = true;
+    expect(!FS::IdlesHere(Role::Ranged, keys), "one that always keeps off needs no reason");
+
+    // The reasons
+    std::array<std::uint32_t, 2> const oneFree{4000, 0};
+    std::array<std::uint32_t, 2> const noneFree{4000, 2500};
+    expect(FS::BarredMs(oneFree) == 0, "an enemy it can hit is enough");
+    expect(FS::BarredMs(noneFree) == 2500, "it waits for the first that is free");
+    expect(FS::BarredMs({}) == 0, "without an enemy it perceives there is nothing to keep off");
+    FS::Watches watches{};
+    watches[0].bar.cast.caster = 9;
+    watches[0].bar.cast.leftMs = 1800;
+    watches[0].bar.cast.dueMs = 99900;
+    watches[0].seenMs = 99600;
+    expect(FS::DangerMs(watches, 30.0f, 100000) == 1800, "a cast at a bot that is low");
+    expect(FS::DangerMs(watches, 60.0f, 100000) == 0, "... not at one that is not");
+    expect(FS::DangerMs(watches, 30.0f, 99800) == 0, "... nor before it has noticed it");
+    watches[0].seenMs = 0;
+    expect(FS::DangerMs(watches, 30.0f, 100000) == 0, "... nor one it has not seen");
+
+    // The walk
+    auto const walk = [](FS::Idle const& idle) { return FS::IdleWalk(idle, 7.0f); };
+    expect(std::fabs(walk({4000, 0, 0}) - 14.0f) < 0.01f && std::fabs(walk({2000, 6000, 0}) - 21.0f) < 0.01f,
+           "there and back within the longer lock");
+    expect(std::fabs(walk({0, 0, 1150}) - 7.0f) < 0.01f && walk({0, 0, 100}) == 0.0f, "there before the cast is over");
+    expect(walk({}) == 0.0f, "no time, no walk");
+
+    auto const facts = []
+    {
+        FS::Facts f = Healer();
+        f.role = Role::Ranged;
+        f.watched = Watched::Target;
+        f.budget = FC::EXIT_FAR_YARDS;
+        f.walk = FS::OFF_WALK_YARDS;
+        f.mainEnemy = 0;
+        f.keepsOff = f.hereServes = f.idle = true;
+        f.idleWalk = FS::IdleWalk({4000, 0, 0}, f.speed);
+        f.here.off = f.here.cost = 10.0f;
+        f.best = StandAt(Point{10.0f, 0.0f}, 10.0f, FC::EXIT_FAR_YARDS, 3.5f);
+        return f;
+    };
+    FS::State const fresh;
+    FS::Facts f = facts();
+    FS::Result r = FS::Step(f, fresh);
+    expect(NearAt(r, Why::Apart, f.best.place.at) && r.hasEntry && !r.stopsReach, "locked for 4 s it walks 10 yd");
+    f.idleWalk = FS::IdleWalk({2000, 0, 0}, f.speed);
+    expect(!FS::Step(f, fresh).hasEntry, "locked for 2 s it does not");
+    f = facts();
+    f.best.healerSees = false;
+    expect(!FS::Step(f, fresh).hasEntry, "not out of its healer's sight or reach");
+    f = facts();
+    f.here.off = f.here.cost = 0.0f;
+    f.here.healerSees = false;
+    expect(FS::Step(f, fresh).state.stance == Stance::Open, "nor does it settle there");
+
+    // The end
+    FS::State const taken = r.state;
+    std::uint32_t lastMs = 0;
+    FS::Idle const none;
+    expect(!FS::Idles(none, fresh, {}, lastMs, 100000), "without a reason it is not idle");
+    expect(FS::Idles({4000, 0, 0}, fresh, {}, lastMs, 100000) && lastMs == 100000, "with one at once");
+    std::uint32_t kept = lastMs;
+    expect(FS::Idles(none, taken, taken.place.at, kept, 100800), "at its place it stays a moment after the lock");
+    expect(FS::Idles({3000, 0, 0}, taken, taken.place.at, kept, 100900) && kept == 100900, "... and for the next one");
+    expect(!FS::Idles(none, taken, taken.place.at, kept, 101900) && !kept, "... but no longer");
+    kept = lastMs;
+    expect(!FS::Idles(none, taken, Point{4.0f, 0.0f}, kept, 100200) && !kept, "on the way there it turns at once");
+    f = facts();
+    f.idle = f.keepsOff = false;
+    f.budget = 0.0f;
+    r = Go(f, r);
+    expect(!r.hasEntry && r.state.stance == Stance::Open, "then nothing holds it");
+}
+
 void KeepsOff(bool prints)
 {
+    currentCase = "keeping off";
+    KeepsOffIdle();
     currentCase = "keeping off";
     using FP::Role;
     auto const expect = [](bool pass, char const* what) { Check(OFF, pass, what); };
@@ -3005,7 +3142,719 @@ void KeepsOff(bool prints)
     expect(std::max(now.most, restless.most) <= 0.17, "a healer walks more than its share");
 }
 
+// A healer steps out of its place for a control (VP18b, §1.20): each begin and each end, then random facts
+void StepsOut()
+{
+    currentCase = "steps-out";
+    auto const expect = [](bool pass, char const* what) { Check(OUT, pass, what); };
+    using FP::Role;
+    FS::Keys keys;
+    keys.stepOut = true;
+    expect(FS::StepsOutHere(Role::Healer, keys) && !FS::StepsOutHere(Role::Healer, {}), "healers step out by the key");
+    expect(!FS::StepsOutHere(Role::Ranged, keys) && !FS::StepsOutHere(Role::Melee, keys), "... and nobody else");
+    std::array<FS::Mate, 3> const mates{{{1, 10.0f, 90.0f}, {2, 45.0f, 20.0f}, {3, 12.0f, 0.0f}}};
+    expect(FS::ServedPct(mates, 38.0f, 95.0f) == 90.0f && FS::ServedPct(mates, 38.0f, 70.0f) == 70.0f,
+           "those in reach that live, and itself");
+
+    Point const home{};
+    Point const point{5.0f, 0.0f};
+    auto const facts = [&]
+    {
+        FS::Facts f = Healer();
+        f.here = StandAt(home, 0.0f, 2.0f, 0.0f);
+        f.held = f.here;
+        f.mayStepOut = true;
+        f.out.target = 7;
+        f.out.spell = 33786;
+        return f;
+    };
+    // At its place near cover, then the point is known
+    auto const begin = [&](FS::Facts& f)
+    {
+        FS::Result const near = FS::Step(f, FS::State{});
+        f.nowMs += 200;
+        f.out.place = PlaceAt(point, 5.0f);
+        return FS::Step(f, near.state);
+    };
+    auto const isOut = [](FS::Result const& r, Point at)
+    {
+        return r.state.stance == Stance::StepOut && r.hasEntry && r.stopsReach && !r.stopOwnCast &&
+               Near(Point{r.entry.x, r.entry.y}, at) && r.entry.close;
+    };
+    // The next look has nothing new to say
+    auto const quietly = [](FS::Facts& f) { f.out.place = {}; };
+
+    FS::Facts f = facts();
+    FS::Result r = begin(f);
+    expect(isOut(r, point) && r.changed && r.ended == End::Steps && r.state.why == Why::OutOfReach,
+           "it leaves its place for a point in reach");
+    expect(FS::HoldsBot(r.state.stance), "no other walk has it");
+    f = facts();
+    f.out.inReach = true;
+    expect(begin(f).state.why == Why::OutOfSight, "one in reach is only out of sight");
+    f = facts();
+    f.budget = 0.0f;
+    expect(isOut(begin(f), point), "the key works without a place near cover");
+
+    // What keeps it
+    auto const stays = [&](auto const& change, char const* what)
+    {
+        FS::Facts g = facts();
+        FS::Result const near = FS::Step(g, FS::State{});
+        g.nowMs += 200;
+        g.out.place = PlaceAt(point, 5.0f);
+        change(g);
+        expect(FS::Step(g, near.state).state.stance != Stance::StepOut, what);
+    };
+    stays([](FS::Facts& g) { g.mayStepOut = false; }, "not without the key");
+    stays([](FS::Facts& g) { g.out.target = 0; }, "not without a wish");
+    stays([](FS::Facts& g) { g.servedPct = 79.0f; }, "not with a member under the line");
+    stays(
+        [](FS::Facts& g)
+        {
+            CastAt(g, 2500, 2100, 4.0f);
+            g.cast.dueMs = g.nowMs + 100;
+        },
+        "not with a cast to hide from coming, noticed or not");
+    stays([](FS::Facts& g) { g.backSteps = true; }, "not beside a back step");
+    stays([](FS::Facts& g) { g.casting = true; }, "not in an own cast");
+    stays([](FS::Facts& g) { g.walksElse = true; }, "nor in another walk");
+    stays([](FS::Facts& g) { g.canMove = false; }, "nor rooted");
+    stays([](FS::Facts& g) { g.at = Point{-6.0f, 0.0f}; }, "nor on the way to its place");
+    stays([](FS::Facts& g) { g.out.there = true; }, "not where the control goes out already");
+    stays([](FS::Facts& g) { g.out.place.walk = 14.5f; }, "not for a long walk");
+    stays([](FS::Facts& g) { g.out.place.found = false; }, "not without a point");
+    f = facts();
+    f.mayHide = false;
+    CastAt(f, 2500, 2100, 4.0f);
+    expect(isOut(begin(f), point), "a bot that does not hide does not wait for a cast");
+
+    // The control goes out: it stands from where it can, through the cast, and goes back
+    f = facts();
+    r = begin(f);
+    quietly(f);
+    f.at = Point{6.0f, 0.0f};
+    f.out.there = f.out.inReach = true;
+    r = Go(f, r);
+    expect(isOut(r, f.at) && !r.changed, "in reach and sight it stands");
+    f.out.cast = f.casting = true;
+    f.out.target = 0;
+    r = Go(f, r, 5000);
+    expect(isOut(r, f.at), "... while its control casts, whatever becomes of the wish");
+    f.casting = false;
+    r = Go(f, r);
+    expect(NearAt(r, Why::Back, home) && r.changed && r.ended == End::Went && !r.stopsReach,
+           "then it goes back to its place");
+    f.out = {};
+    f.out.target = 7;
+    f.at = home;
+    f.out.place = PlaceAt(point, 5.0f);
+    FS::Result const back = r;
+    r = Go(f, back, FS::OUT_REST_MS - 400);
+    expect(r.state.stance != Stance::StepOut, "it rests after one");
+    expect(Go(f, r, 600).state.stance == Stance::StepOut, "... for its time alone");
+    // Back also while a bot that keeps off rests from walks (§1.19), and by a far key's long walk
+    f = facts();
+    f.keepsOff = f.hereServes = true;
+    f.walk = FS::FARTHEST_YARDS;
+    r = begin(f);
+    quietly(f);
+    r.state.offRestMs = r.state.farRestMs = f.nowMs + 60000;
+    f.at = Point{12.0f, 0.0f};
+    f.here = StandAt(f.at, 0.0f, FC::EXIT_FAR_YARDS, 14.0f);
+    f.here.off = 14.0f;
+    f.out.cast = true;
+    r = Go(f, r);
+    expect(NearAt(r, Why::Back, home), "no rest from walks keeps it out");
+    r = Go(f, r);
+    expect(NearAt(r, Why::Back, home) && !r.changed, "... and the way back is no long walk");
+
+    // What ends it. Every end but a back step's has the place again
+    auto const ends = [&](End end, auto const& change, char const* what)
+    {
+        FS::Facts g = facts();
+        FS::Result const out = begin(g);
+        quietly(g);
+        g.at = Point{2.5f, 0.0f};
+        change(g);
+        FS::Result const last = Go(g, out);
+        expect(out.state.stance == Stance::StepOut && last.ended == end && last.state.outRestMs &&
+                   (end == End::Kites ? last.state.stance == Stance::Open : last.state.why == Why::Back),
+               what);
+    };
+    ends(End::Needed, [](FS::Facts& g) { g.servedPct = 54.0f; }, "a member under the line");
+    ends(
+        End::Hides,
+        [](FS::Facts& g)
+        {
+            CastAt(g, 2500, 2300, 4.0f);
+            g.cast.dueMs = g.nowMs + 1000;
+        },
+        "a cast to hide from");
+    ends(End::Kites, [](FS::Facts& g) { g.backSteps = true; }, "a back step");
+    ends(End::Moved, [](FS::Facts& g) { g.carried = true; }, "a knockback");
+    ends(End::Gone, [](FS::Facts& g) { g.out.target = 0; }, "the wish is gone");
+    ends(End::Gone, [](FS::Facts& g) { g.out.target = 8; }, "... or for another enemy");
+    ends(End::Long, [](FS::Facts& g) { g.nowMs += FS::OUT_MAX_MS; }, "five seconds");
+    ends(End::Shut, [](FS::Facts& g) { g.out.shut = true; }, "an area on the point");
+    ends(End::Failed, [](FS::Facts& g) { g.out.fails = true; }, "the point does not serve and none else does");
+    f = facts();
+    r = begin(f);
+    f.out.fails = true;
+    f.out.place = PlaceAt(Point{5.0f, 2.0f}, 5.5f);
+    r = Go(f, r);
+    expect(isOut(r, f.out.place.at) && !r.changed, "a new point for one that fails is no new step out");
+    f = facts();
+    r = begin(f);
+    f.servedPct = 70.0f;
+    expect(isOut(Go(f, r), f.out.place.at), "a member hardly hurt does not end it");
+    f = facts();
+    r = begin(f);
+    f.ordered = true;
+    r = Go(f, r);
+    expect(r.ended == End::Order && OpenFor(r, Why::Rest), "an order ends it");
+    f = facts();
+    r = begin(f);
+    quietly(f);
+    f.heldShut = true;
+    f.out.cast = true;
+    expect(Go(f, r).state.why != Why::Back, "a place in shut ground is not taken again");
+
+    // Random facts: what holds in every step
+    std::uint32_t const streams = quiet ? 100 : 1500;
+    long begun = 0;
+    for (std::uint32_t seed = 1; seed <= streams; ++seed)
+    {
+        currentSeed = seed;
+        Generator gen(seed);
+        f = facts();
+        FS::State s;
+        std::uint32_t restsMs = 0;
+        for (int step = 0; step < 200; ++step)
+        {
+            currentStep = step;
+            bool const was = s.stance == Stance::StepOut;
+            f.nowMs += 200;
+            f.servedPct = gen.Chance(4) ? 50.0f : gen.Chance(4) ? 70.0f : 90.0f;
+            f.backSteps = gen.Chance(3);
+            f.casting = gen.Chance(was ? 0 : 10);
+            f.carried = gen.Chance(2);
+            f.out.target = gen.Chance(95) ? 7 : 0;
+            f.out.there = f.out.target && gen.Chance(was ? 20 : 5);
+            f.out.fails = was && gen.Chance(10);
+            f.out.shut = was && gen.Chance(3);
+            f.out.cast = was && gen.Chance(6);
+            f.out.place =
+                gen.Chance(50) ? PlaceAt(Point{gen.In(-12.0f, 12.0f), 0.0f}, gen.In(1.0f, 16.0f)) : FC::Place{};
+            FS::Result const one = FS::Step(f, s);
+            bool const is = one.state.stance == Stance::StepOut;
+            begun += is && !was;
+            expect(!is || (one.stopsReach && one.hasEntry), "a step out has the bot");
+            expect(is || !one.stopsReach, "... and nothing keeps it after its end");
+            expect(!is || was ||
+                       (f.servedPct >= FS::PATIENT_LINE_PCT && !f.backSteps && !f.casting && !f.carried &&
+                        !f.out.there && f.out.place.walk <= FS::OUT_WALK_YARDS && f.nowMs >= restsMs),
+                   "it begins beside what goes first");
+            expect(!is || !was || (f.nowMs - one.state.sinceMs < FS::OUT_MAX_MS && f.servedPct >= FS::OUT_NEEDED_PCT),
+                   "it goes on beside what goes first");
+            if (was && !is)
+                restsMs = f.nowMs + FS::OUT_REST_MS;
+            s = one.state;
+            f.at = is && one.hasEntry ? Point{one.entry.x, one.entry.y} : s.place.found ? s.place.at : f.at;
+        }
+    }
+    currentStep = -1;
+    expect(begun > static_cast<long>(streams), "the streams meet the case");
+
+    FS::Tally tally;
+    FS::State was;
+    FS::Result now;
+    now.state.stance = Stance::StepOut;
+    FS::Count(tally, was, f, now, true, 200);
+    was = now.state;
+    now = FS::Result{};
+    now.ended = End::Went;
+    FS::Count(tally, was, f, now, true, 200);
+    expect(tally.outs == 1 && tally.outCasts == 1 && tally.ms[static_cast<std::size_t>(Stance::StepOut)] == 200,
+           "the fight's sums count it");
+    expect(!std::strcmp(FS::WordOf(Stance::StepOut), "stepout") && !std::strcmp(FS::WordOf(End::Went), "cast") &&
+               !std::strcmp(FS::WordOf(End::Steps), "steps") && !std::strcmp(FS::WordOf(Why::Back), "back") &&
+               !std::strcmp(FS::WordOf(Why::OutOfReach), "reach") && !std::strcmp(FS::WordOf(Why::OutOfSight), "sight"),
+           "the words fit their values");
+}
+
 // The reader's pure part (VP14a): when a step asks anything, whom a healer has to heal first, how long an order lasts
+// ---------------------------------------------------------------------------------------- a place an owner named
+
+// The rule alone: each begin and end of what §1.11 says of a named place
+void NamedForced()
+{
+    currentCase = "hold-place";
+    auto const expect = [](bool pass, char const* what) { Check(HOLD, pass, what); };
+    using FP::Role;
+    Point const spot{};
+    Point const stand{4.0f, 0.0f};
+    auto const facts = [&](Point at)
+    {
+        FS::Facts f = Healer();
+        f.watched = Watched::Spot;
+        f.anchorId = 0;
+        f.enemyPlayer = false;
+        f.mainEnemy = 0;
+        f.at = at;
+        f.inRange = FS::Yards(at, spot) <= 10.0f;
+        f.hereServes = f.inRange;
+        f.walk = FS::NAMED_WALK_YARDS;
+        f.here = StandAt(at, 0.0f, FC::EXIT_FAR_YARDS, 12.0f);
+        f.best = StandAt(stand, FS::Yards(at, stand), FC::EXIT_FAR_YARDS, 12.0f + 0.35f * FS::Yards(at, stand));
+        f.spot = PlaceAt(spot, FS::Yards(at, spot));
+        return f;
+    };
+    // Without a fight, out of sight of the place: to a stand
+    FS::Facts f = facts({6.0f, 6.0f});
+    f.hereServes = false;
+    FS::Result r = FS::Step(f, FS::State{});
+    expect(NearAt(r, Why::Named, stand) && !r.arrived && !r.stopsReach, "from where it does not see it, to a stand");
+    f.at = stand;
+    r = Go(f, r);
+    expect(r.arrived && r.state.there && !r.changed, "its arrival is told");
+    r = Go(f, r);
+    expect(!r.arrived && r.hasEntry, "... once");
+    f.at = {4.0f, 5.0f};
+    r = Go(f, r);
+    expect(!r.state.there, "it has left it");
+    f.at = stand;
+    expect(Go(f, r).arrived, "... and is back");
+    f = facts({6.0f, 6.0f});
+    r = FS::Step(f, FS::State{});
+    expect(NearAt(r, Why::Named, f.at) && r.arrived, "where it stands well it stays");
+
+    // From afar: to the place itself, and on the way to the first stand
+    f = facts({30.0f, 0.0f});
+    f.searched = false;
+    f.best = {};
+    r = FS::Step(f, FS::State{});
+    expect(NearAt(r, Why::Returns, spot), "from afar to the place itself, the search not asked");
+    f = facts({15.0f, 0.0f});
+    f.nowMs += 1000;
+    FS::Result const settled = FS::Step(f, r.state);
+    expect(NearAt(settled, Why::Named, stand) && settled.ended == End::Better, "the first stand on the way is taken");
+    f.best = {};
+    f.at = {8.0f, 0.0f};
+    f.here = StandAt(f.at, 0.0f, FC::EXIT_FAR_YARDS, 12.0f);
+    f.inRange = f.hereServes = true;
+    expect(NearAt(FS::Step(f, r.state), Why::Named, f.at), "... or where it sees it, if there is no other");
+    f = facts({6.0f, 6.0f});
+    f.best = {};
+    f.hereServes = false;
+    expect(NearAt(FS::Step(f, FS::State{}), Why::Returns, spot), "no stand near it serves: to the place itself");
+    f.spot.found = false;
+    expect(!FS::Step(f, FS::State{}).hasEntry, "... not into shut ground");
+
+    // What goes first outside a fight
+    f = facts({15.0f, 0.0f});
+    f.busy = true;
+    expect(!FS::Step(f, FS::State{}).hasEntry, "a cast or a rest outside a fight goes first");
+    f.busy = false;
+    r = FS::Step(f, FS::State{});
+    f.busy = true;
+    r = Go(f, r);
+    expect(!r.hasEntry && !r.changed && !r.state.yieldsMs, "... and the stand is kept");
+
+    // A fight's back step makes it quiet and is no end; what breaks in twice has four seconds
+    f = facts({15.0f, 0.0f});
+    f.enemyPlayer = true;
+    r = FS::Step(f, FS::State{});
+    f.backSteps = true;
+    r = Go(f, r);
+    expect(!r.hasEntry && !r.changed && r.ended == End::None, "a step back does not end it");
+    f.backSteps = false;
+    r = Go(f, r);
+    expect(NearAt(r, Why::Named, stand), "... after it the bot goes back");
+    f.walksElse = true;
+    r = Go(f, r);
+    f.walksElse = false;
+    r = Go(f, r);
+    expect(!r.hasEntry && !r.changed && r.state.yieldsMs, "two walks that broke in on it: they have their time");
+    r = Go(f, r, FS::PLACE_HOLD_MS);
+    expect(NearAt(r, Why::Named, stand), "... and then it goes back to the same stand");
+
+    // No other stance leads away from it
+    auto const inFight = [&]
+    {
+        FS::Facts g = facts(stand);
+        g.enemyPlayer = true;
+        g.mainEnemy = 9;
+        return g;
+    };
+    f = inFight();
+    r = FS::Step(f, FS::State{});
+    CastAt(f, 2500, 900, 4.0f);
+    f.exitKeeps = false;
+    FS::Result hide = Go(f, r, 0);
+    expect(hide.state.stance == Stance::Near && hide.stays == Stay::NoCover, "no hide out of its radius or sight");
+    f.exitKeeps = true;
+    hide = Go(f, r, 0);
+    expect(hide.state.stance == Stance::Behind, "one within them it takes");
+    f.placeSeen = true;
+    f.exit.at = {9.0f, 3.0f};
+    f.exitKeeps = false;
+    expect(Go(f, hide).state.stance != Stance::Behind, "... and leaves it for none without");
+    f = inFight();
+    r = FS::Step(f, FS::State{});
+    f.mayStepOut = true;
+    f.out.target = 7;
+    f.out.place = PlaceAt({9.0f, 0.0f}, 5.0f);
+    f.out.keeps = false;
+    expect(Go(f, r).state.stance == Stance::Near, "no step out of its radius or sight");
+    f.out.keeps = true;
+    FS::Result const out = Go(f, r);
+    expect(out.state.stance == Stance::StepOut, "one within them it takes");
+    f.out.cast = true;
+    FS::Result const back = Go(f, out);
+    expect(back.state.stance == Stance::Near && FS::Yards(back.state.place.at, spot) <= 10.0f, "... and is back");
+    f = inFight();
+    f.role = Role::Melee;
+    f.circled = true;
+    f.healerSaw = PlaceAt({7.0f, 7.0f}, 7.0f);
+    r = FS::Step(f, FS::State{});
+    expect(r.state.why == Why::Named && !r.stopsReach, "the melee limit has no say");
+    {
+        f = inFight();
+        std::vector<FC::Cell> points;
+        for (int i = 0; i < 40; ++i)
+        {
+            float const angle = SR::TWO_PI * static_cast<float>(i) / 40.0f;
+            points.push_back({5.0f * std::cos(angle), -5.0f * std::sin(angle), 0.0f});
+        }
+        FightCircleRules::Ring const ring = FightCircleRules::RingOf(points);
+        if (!ring.at.empty())
+        {
+            f.at = FC::Flat(ring.at[0]);
+            f.here = StandAt(f.at, 0.0f, FC::EXIT_FAR_YARDS, 12.0f);
+            f.mayCircle = f.circlesAll = f.ringClear = true;
+            f.ring = &ring;
+            f.chaser.id = 8;
+            f.chaser.at = {-5.0f, 0.0f};
+            f.chaser.yards = 10.0f;
+            f.chaser.speed = 7.0f;
+            f.chaser.reach = 5.0f;
+            f.chaser.after = f.chaser.alone = f.chaser.inSight = true;
+            expect(FS::Step(f, FS::State{}).state.stance == Stance::Near, "no circle leads round something else");
+            f.watched = Watched::Patient;
+            f.anchorId = 50;
+            expect(FS::Step(f, FS::State{}).state.stance == Stance::Circle, "... which it would without a place");
+        }
+        else
+            expect(false, "a ring for the case");
+    }
+}
+
+// Whose the place is and when it is over
+void NamedOwners()
+{
+    currentCase = "hold-owner";
+    auto const expect = [](bool pass, char const* what) { Check(HOLD, pass, what); };
+    NP::Hold const hold{{{10.0f, 0.0f, 5.0f}, 12.0f, true, {30.0f, 0.0f, 5.0f}}, 0, 489, 3};
+    expect(!NP::Over(hold, true, 489, 3), "it holds where it was handed in");
+    expect(NP::Over(hold, true, 489, 4) && NP::Over(hold, true, 0, 0), "another battleground or map ends it");
+    expect(NP::Over(hold, false, 489, 3), "a death ends it");
+    expect(NP::MayName(nullptr, 1) && NP::MayName(&hold, 0) && !NP::MayName(&hold, 1), "the first owner wins");
+    expect(NP::MayEnd(&hold, 0) && !NP::MayEnd(&hold, 1) && !NP::MayEnd(nullptr, 0), "only its owner ends it");
+    NP::Named other = hold.place;
+    expect(NP::Same(hold.place, other), "handed in again it is the same");
+    other.watch.x += 3.0f;
+    expect(!NP::Same(hold.place, other), "another approach is another place");
+    other = hold.place;
+    other.radius = 0.5f;
+    expect(!NP::Same(hold.place, other) && NP::Tidy(other).radius == NP::LEAST_YARDS, "a radius has a least");
+    using NP::Holding;
+    auto const at = [&](float x, float z, bool seen, bool wayless)
+    { return NP::HoldingOf(hold.place, {x, 0.0f, z}, seen, wayless); };
+    expect(at(15.0f, 5.0f, true, false) == Holding::There, "within its radius and in sight: there");
+    expect(at(15.0f, 5.0f, false, false) == Holding::Coming, "not where it does not see it");
+    expect(at(15.0f, -5.0f, true, false) == Holding::Coming, "nor on the storey under it");
+    expect(at(30.0f, 5.0f, true, false) == Holding::Coming, "outside: on its way");
+    expect(at(30.0f, 5.0f, true, true) == Holding::Away && at(80.0f, 5.0f, true, false) == Holding::Away,
+           "without a way, or too far off: its owner's walk");
+    // On its way for good
+    std::uint32_t const since = NP::ComingSince(0, false, 5000);
+    expect(since == 5000 && NP::ComingSince(since, false, 9000) == since, "the time on its way counts from its begin");
+    expect(NP::ComingSince(since, true, 9000) == 0, "... not through a fight, a rest or at the place");
+    expect(!NP::Late(0, 90000) && !NP::Late(since, since + NP::COMING_MS - 1) && NP::Late(since, since + NP::COMING_MS),
+           "after its bound it is its owner's walk");
+    expect(NP::ComingSince(0, false, 0) != 0, "a begin at the clock's zero is one");
+    // An owner that hands in a point a little beside the last one
+    other = hold.place;
+    other.spot.x += 1.0f;
+    expect(!NP::Same(hold.place, other) && NP::Slides(hold.place, other), "a place moved a yard is no new one");
+    other.spot.x += 5.0f;
+    expect(!NP::Slides(hold.place, other), "one elsewhere is");
+}
+
+struct NamedSum
+{
+    long streams = 0;
+    long backs = 0;            // back at a stand after the fight
+    std::uint32_t mostMs = 0;  // ... the longest time it took
+    double backMs = 0.0;
+    long hides = 0;
+    long outs = 0;
+    long watched = 0;     // stands at the end that see the approach
+    long couldWatch = 0;  // ... where one near them would
+};
+
+// One bot, one place, the real search: it comes to the place without a fight, a fight takes it away, orders and casts
+// come, the fight ends, it is back; then its owner has it back
+void RunNamed(std::uint32_t seed, NamedSum& sum)
+{
+    currentSeed = seed;
+    Generator gen(seed);
+    Arena arena;
+    int const pillars = 3 + static_cast<int>(gen.Below(5));
+    for (int i = 0; i < pillars; ++i)
+        arena.pillars.push_back({{gen.In(-18.0f, 18.0f), gen.In(-18.0f, 18.0f)}, gen.In(1.0f, 3.5f)});
+    arena.Ready();
+    auto const open = [&](Point near, float yards)
+    {
+        for (int tries = 0; tries < 500; ++tries)
+        {
+            Point const at{std::round(near.x + gen.In(-yards, yards)), std::round(near.y + gen.In(-yards, yards))};
+            if (FS::Yards(at, near) <= yards && arena.Stands(at))
+                return at;
+        }
+        return near;
+    };
+    Point const spot = open({}, 14.0f);
+    float const radius = gen.In(8.0f, 15.0f);
+    Point const watch = open(spot, 24.0f);
+    Point bot = open({}, 20.0f);
+    // The pieces of a floor cut in two are no case
+    std::vector<float> yards;
+    std::vector<int> from;
+    arena.Flood({Arena::CellOf(spot)}, FAR, yards, from);
+    if (!arena.Stands(spot) || !arena.Stands(watch) || yards[Arena::CellOf(bot)] >= FAR)
+        return;
+    ++sum.streams;
+    Point const caster = open({}, 20.0f);
+    Point const lure = open({}, 20.0f);
+    auto const serves = [&](Point at) { return FS::Yards(at, spot) <= radius && arena.Sees(at, spot); };
+
+    FS::State s;
+    FC::Floor floor;
+    FC::Stand here;
+    FC::Stand best;
+    bool searched = false;
+    std::uint32_t solvedMs = 0;
+    std::uint32_t now = 100000;
+    std::uint32_t orderMs = 0;
+    std::uint32_t castEndMs = 0;
+    std::uint32_t endedMs = 0;
+    bool backTold = false;
+    Point exitAt{};
+    bool exitFound = false;
+    Point outAt{};
+    constexpr int CALM = 75, FIGHT = 90, STEPS = 260;
+    for (int step = 0; step < STEPS; ++step, now += 200)
+    {
+        currentStep = step;
+        bool const fights = step >= CALM && step < CALM + FIGHT;
+        if (step == CALM + FIGHT)
+            endedMs = now;
+        FS::Facts f;
+        f.nowMs = now;
+        f.steers = true;
+        f.enemyPlayer = fights;
+        f.role = FP::Role::Healer;
+        f.speed = 7.0f;
+        f.at = bot;
+        f.budget = FS::NEAR_BUDGET_YARDS;
+        f.walk = FS::NAMED_WALK_YARDS;
+        f.watched = Watched::Spot;
+        f.mainEnemy = fights ? 9 : 0;
+        f.mayHide = f.mayStepOut = fights;
+        f.inRange = FS::Yards(bot, spot) <= radius;
+        f.spot = PlaceAt(spot, FS::Yards(bot, spot));
+        // The fight has the bot for the first half and by turns after it
+        bool const lured = fights && (step < CALM + FIGHT / 2 || step % 10 < 4);
+        f.walksElse = lured;
+        if (fights && gen.Chance(2))
+            orderMs = now;
+        f.ordered = orderMs == now;
+        f.backSteps = fights && gen.Chance(4);
+
+        FC::Wish wish;
+        FS::Bound({radius, 0.0f}, wish, FS::NAMED_SPARE_YARDS);
+        wish.anchor = spot;
+        wish.budget = f.budget;
+        wish.walk = wish.longest = f.walk;
+        wish.hasHealer = true;
+        wish.healer = watch;
+        wish.healerMost = FC::NO_WAY;
+        wish.healerCost = FS::WATCH_COST_YARDS;
+        ArenaAsks const asks{arena, floor, caster, spot, watch};
+        bool const near = FS::Yards(bot, spot) <= radius + FS::NAMED_WALK_YARDS;
+        if (near && (!searched || now - solvedMs >= FC::SWEEP_MS))
+        {
+            FC::Walks walks;
+            FloorOf(arena, bot, floor, FC::FloorYards(f.walk));
+            FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, {}, walks, FC::SearchYards(f.walk));
+            FC::Sweep sweep;
+            if (fights)
+            {
+                FC::Begin(sweep, floor, walks, 9, caster, 0.0f);
+                FC::Advance(sweep, floor, walks, 1000, now,
+                            [&](std::uint16_t cell) { return arena.Sees(caster, FC::Flat(floor.cells[cell])); });
+            }
+            FC::Solve solve;
+            while (!FC::BestOver(floor, walks, fights ? &sweep : nullptr, {}, wish, asks, solve, best))
+                ;
+            here = FC::Judge(floor, fights && arena.Sees(bot, spot) ? &sweep : nullptr, {bot.x, bot.y, 0.0f},
+                             arena.Sees(bot, watch), wish);
+            Check(HOLD, !best.place.found || serves(best.place.at), "the search gives a stand that does not serve");
+            searched = true;
+            solvedMs = now;
+        }
+        f.searched = near && searched;
+        searched = searched && near;
+        f.here = here;
+        f.here.place.at = bot;
+        f.best = best;
+        f.hereServes = FC::InReach(bot, wish) && arena.Sees(bot, spot);
+        if (s.stance == Stance::Near && s.why != Why::Returns)
+        {
+            f.heldAsked = step % 3 == 0;
+            f.heldFails = f.heldAsked && !serves(s.place.at);
+            f.held = StandAt(s.place.at, 0.0f, FC::EXIT_FAR_YARDS, 12.0f);
+        }
+        // A cast at the bot, with any covered cell near it as the way out; a point for a control, wherever it lies
+        if (fights && static_cast<std::int32_t>(castEndMs - now) <= 0 && gen.Chance(10))
+        {
+            castEndMs = now + 2500;
+            exitAt = open(bot, 9.0f);
+            exitFound = !arena.Sees(exitAt, caster) && FS::Yards(exitAt, bot) > 1.0f;
+        }
+        std::uint32_t const left = fights && static_cast<std::int32_t>(castEndMs - now) > 0 ? castEndMs - now : 0;
+        if (left)
+        {
+            CastAt(f, 2500, left, std::max(0.0f, FS::Yards(bot, exitAt) - 2.0f));
+            f.exit = PlaceAt(exitAt, FS::Yards(bot, exitAt), std::max(0.0f, FS::Yards(bot, exitAt) - 2.0f));
+            f.exit.found = exitFound;
+            f.exitKeeps = serves(exitAt);
+        }
+        f.castEnded = s.stance == Stance::Behind && !left;
+        if (fights && gen.Chance(20))
+        {
+            outAt = open(bot, 6.0f);
+            f.out.place = PlaceAt(outAt, FS::Yards(bot, outAt));
+            f.out.keeps = serves(outAt);
+        }
+        f.out.target = fights ? 7 : 0;
+        f.out.cast = s.stance == Stance::StepOut && gen.Chance(10);
+
+        FS::Result const r = FS::Step(f, s);
+        Check(HOLD,
+              !r.changed || r.state.stance == Stance::Open || r.state.why == Why::Returns || serves(r.state.place.at),
+              "a stance leads out of the radius or the sight of the place");
+        Check(HOLD, r.state.why != Why::Returns || Near(r.state.place.at, spot), "the way back leads elsewhere");
+        sum.hides += r.changed && r.state.stance == Stance::Behind && s.stance != Stance::Behind;
+        sum.outs += r.changed && r.state.stance == Stance::StepOut && s.stance != Stance::StepOut;
+        s = r.state;
+        if (step == CALM - 1)
+            Check(HOLD, s.there && serves(bot), "it does not hold the place before a fight");
+        if (endedMs && !backTold && s.there && serves(bot))
+        {
+            backTold = true;
+            ++sum.backs;
+            sum.backMs += now - endedMs;
+            sum.mostMs = std::max(sum.mostMs, now - endedMs);
+        }
+
+        // The walks: the fight's to the lure, else the entry's, along the floor as the engine draws it
+        Point const goal = lured ? lure : r.hasEntry ? Point{r.entry.x, r.entry.y} : bot;
+        if (FS::Yards(bot, goal) > (lured ? 1.0f : r.entry.range))
+        {
+            Point to = goal;
+            if (!arena.Straight(bot, goal))
+            {
+                arena.Flood({Arena::CellOf(goal)}, FAR, yards, from);
+                int const cell = Arena::CellOf(bot);
+                to = from[cell] >= 0 ? Arena::At(from[cell]) : goal;
+            }
+            float const far = FS::Yards(bot, to);
+            float const go = std::min(1.4f, far);
+            if (far > 0.0f)
+                bot = SR::Add(bot, SR::Scale(SR::Sub(to, bot), go / far));
+        }
+    }
+    Check(HOLD, backTold && s.there && serves(bot), "it is not back after the fight");
+    bool could = false;
+    for (int c = 0; c < SIDE * SIDE; ++c)
+        could =
+            could || (arena.open[c] && FS::Yards(Arena::At(c), spot) <= radius - 1.0f &&
+                      FS::Yards(Arena::At(c), bot) <= 8.0f && serves(Arena::At(c)) && arena.Sees(Arena::At(c), watch));
+    sum.couldWatch += could;
+    sum.watched += could && arena.Sees(bot, watch);
+    // Taken back: no named place any more, so no entry in that step
+    FS::Facts over;
+    over.nowMs = now;
+    over.steers = true;
+    over.at = bot;
+    FS::Result const free = FS::Step(over, s);
+    Check(HOLD, !free.hasEntry && free.state.stance == Stance::Open, "the owner's end is not at once");
+}
+
+void HoldsPlace(bool prints)
+{
+    NamedForced();
+    NamedOwners();
+    NamedSum sum;
+    currentCase = "hold-streams";
+    for (std::uint32_t seed = 1; seed <= (prints ? 400u : 80u); ++seed)
+        RunNamed(seed, sum);
+    currentStep = -1;
+    Check(HOLD, sum.watched * 10 >= sum.couldWatch * 9, "stands without the approach in view beside those with it");
+    if (!prints)
+        return;
+    Check(HOLD, sum.hides > 0 && sum.outs > 0, "no stance changed at a named place");
+    std::printf(
+        "a named place: %ld streams, back after the fight in %ld, %.1f s on average, %.1f at most; %ld hides and %ld "
+        "steps out from it; the approach in view at the end in %ld of %ld\n",
+        sum.streams, sum.backs, sum.backMs / 1000.0 / static_cast<double>(std::max(1L, sum.backs)),
+        static_cast<double>(sum.mostMs) / 1000.0, sum.hides, sum.outs, sum.watched, sum.couldWatch);
+    // The owners' wrong rules
+    long const failed = failedBy[HOLD];
+    long const passed = passedBy[HOLD];
+    static constexpr char const* WORDS_OF[] = {"",
+                                               "a place is kept on another map",
+                                               "a dead bot keeps its place",
+                                               "the last owner wins",
+                                               "anybody ends it",
+                                               "there without seeing it",
+                                               "there a storey under it",
+                                               "on its way for good",
+                                               "a fight counts as time on the way",
+                                               "a place elsewhere is the old one"};
+    std::array<bool, std::size(WORDS_OF)> caught{};
+    quiet = true;
+    for (std::size_t m = 1; m < caught.size(); ++m)
+    {
+        failedBy[HOLD] = 0;
+        NP::mutant = static_cast<NP::Mutant>(m);
+        NamedOwners();
+        caught[m] = failedBy[HOLD] > 0;
+    }
+    NP::mutant = NP::Mutant::None;
+    quiet = false;
+    failedBy[HOLD] = failed;
+    passedBy[HOLD] = passed;
+    for (std::size_t m = 1; m < caught.size(); ++m)
+    {
+        std::printf("mutant \"%s\": %s\n", WORDS_OF[m], caught[m] ? "caught" : "NOT caught");
+        Check(HOLD, caught[m], "a wrong rule of the owners went uncaught");
+    }
+}
+
 void Reader()
 {
     currentCase = "reader";
@@ -3125,12 +3974,20 @@ int main(int argc, char** argv)
         std::printf("keeping off: %ld passed, %ld failed\n", passedBy[OFF], failedBy[OFF]);
         return failedBy[OFF] ? 1 : 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "hold") == 0)
+    {
+        HoldsPlace(true);
+        std::printf("a named place: %ld passed, %ld failed\n", passedBy[HOLD], failedBy[HOLD]);
+        return failedBy[HOLD] ? 1 : 0;
+    }
     Forced();
     Reader();
     LongWalks();
     OpenWords();
     Chases(true);
     KeepsOff(true);
+    StepsOut();
+    HoldsPlace(true);
     std::printf("forced cases: %ld passed, %ld failed\n", passedBy[FORCED], failedBy[FORCED]);
     Counts counts;
     Streams(STREAMS, counts);

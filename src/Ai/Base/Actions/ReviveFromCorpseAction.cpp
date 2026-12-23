@@ -10,6 +10,7 @@
 
 #include "Awareness.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "Corpse.h"
@@ -30,6 +31,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "RpgMemos.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "Steering.h"
@@ -221,7 +223,7 @@ constexpr uint32 START_ZONE_GRAVEYARD_MAX_LEVEL = 12;
 bool ReviveFromCorpseAction::Execute(Event event)
 {
     // BG ghosts are revived by spirit healer waves; teleporting to a world graveyard removes them from the BG.
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     Player* groupLeader = botAI->GetGroupLeader();
@@ -280,7 +282,7 @@ bool ReviveFromCorpseAction::Execute(Event event)
 
 bool FindCorpseAction::Execute(Event /*event*/)
 {
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     // A ghost's trip has the bot ("ghost trip held" steps it); the rule of the dead goes on when it has ended
@@ -427,7 +429,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
 
 bool FindCorpseAction::isUseful()
 {
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     return bot->GetCorpse() || GhostWithoutCorpse(botAI, bot);
@@ -600,7 +602,7 @@ bool ReviveAtGrave(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, ch
 bool SpiritHealerAction::Execute(Event event)
 {
     // GetGrave() picks world graveyards; teleporting there from a BG removes the bot from it.
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     Corpse* corpse = bot->GetCorpse();
@@ -899,7 +901,7 @@ bool LeaveDangerAction::Step()
                         AwarenessRules::PlanarDistance(leaving.placeX, leaving.placeY, bot->GetPositionX(),
                                                        bot->GetPositionY()) <= AwarenessRules::LEAVE_ARRIVED_YARDS;
     facts.waitSeconds = leaving.waitStartMs ? GetMSTimeDiffToNow(leaving.waitStartMs) / IN_MILLISECONDS : 0;
-    facts.taken = botAI->HasGameClientMaster() || bot->InBattleground();
+    facts.taken = BotKind::StandsWithPerson(botAI) || bot->InBattleground();
     AwarenessRules::LeaveAnswer const answer = AwarenessRules::LeaveStep(facts);
 
     // One row per change of step and one at the end; the value is the rise's age, the alternatives the ground where

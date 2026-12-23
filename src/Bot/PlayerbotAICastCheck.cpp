@@ -5,11 +5,13 @@
  */
 
 // Whether the bot can cast a spell now (CanCastSpell): the cast gate (CF.77, CastPayRules.h), the pet's cast (CF.90)
-// and the test cast's refusal as a combat_reject reason. Split from PlayerbotAI.cpp by concern (CS16's ceiling)
+// and the test cast's refusal as a combat_reject reason; at the end what CastSpell asks before it casts. Split from
+// PlayerbotAI.cpp by concern (CS16's ceiling)
 #include <algorithm>
 #include <optional>
 
 #include "AiObjectContext.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
 #include "BotTactics.h"
@@ -18,7 +20,9 @@
 #include "CastPayRules.h"
 #include "CcState.h"
 #include "CharmInfo.h"
+#include "CombatRecord.h"
 #include "DBCStores.h"
+#include "EnemyPicture.h"
 #include "Item.h"
 #include "Log.h"
 #include "ObjectMgr.h"
@@ -29,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "ReactionEngine.h"
+#include "RogueOpeningRules.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -37,6 +42,7 @@
 #include "TacticHooks.h"
 #include "Timer.h"
 #include "Value.h"
+#include "Without.h"
 
 // The cast check's failure as a combat_reject reason (combat-foundation MEASURES §2.3)
 static CombatTally::CastRefusal CastRefusalOf(SpellCastResult result)
@@ -162,18 +168,8 @@ static bool HasAmmo(Player* bot)
         case ITEM_SUBCLASS_WEAPON_GUN:
         case ITEM_SUBCLASS_WEAPON_BOW:
         case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-        {
-            uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
-            if (!ammo)
-                return bot->HasAura(46699);  // Requires No Ammo
-
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ammo);
-            if (!proto || proto->Class != ITEM_CLASS_PROJECTILE)
-                return false;
-
-            uint32 const fits = subClass == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
-            return proto->SubClass == fits && bot->HasItemCount(ammo);
-        }
+            return AmmoFit::Selected(bot, weapon->GetTemplate()) ||
+                   (!bot->GetUInt32Value(PLAYER_AMMO_ID) && bot->HasAura(46699));  // Requires No Ammo
         default:
             return true;
     }
@@ -474,6 +470,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
             // Otherwise, allow Deep Freeze even if immune
         }
 
+        // VM: a shield the bot has seen on an enemy player reflects, deflects or takes up this spell: for its few
+        // seconds the engine goes on to what works, another target among it
+        if (target != bot && EnemyPicture::TurnsAway(this, target, spellInfo))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
+
         if (bot != target && ServerFacade::instance().GetDistance2d(bot, target) > sPlayerbotAIConfig.SightDistance)
         {
             if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
@@ -687,4 +691,36 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
         default:
             return false;
     }
+}
+
+bool PlayerbotAI::OpenerFirst(uint32 spellId)
+{
+    if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
+        return false;
+    Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
+        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
+        return false;
+    bool const inReach = bot->IsWithinMeleeRange(target);
+    bool const waits = aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+                           ->RefGet()
+                           .Waits(inReach, bot->GetPower(POWER_ENERGY), getMSTime());
+    // In reach the wait is a matter of seconds, and nothing tells the bot of its end
+    if (waits && inReach)
+        LookAgainIn(BotEvents::STEP_CHECK_MS);
+    return waits;
+}
+
+bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
+{
+    uint32 const kinds = Without::Kinds(this);
+    if (!kinds)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    uint32 const spellKinds =
+        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
+    return (spellKinds & kinds) != 0;
 }

@@ -17,6 +17,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
+#include "HiddenMemory.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Spell.h"
@@ -436,7 +437,10 @@ std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit
         if (found.count >= most)
             break;
         Unit* const unit = object->ToUnit();
-        if (!unit || !unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
+        // A refusal for a unit the bot does not see would tell of it
+        if (!unit || !HiddenMemory::Perceives(bot, unit))
+            continue;
+        if (!unit->IsAlive() || !CombatTarget::BreakableControl(botAI, unit))
             continue;
         if (cone &&
             !AreaRules::Contains(found.area, AreaPointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()))

@@ -13,6 +13,7 @@
 
 #include "BotSkill.h"
 #include "Define.h"
+#include "FocusSample.h"
 #include "NaturalReaction.h"
 #include "ObjectGuid.h"
 #include "TacticGate.h"
@@ -25,14 +26,9 @@ class SpellInfo;
 class Unit;
 struct CastNote;
 struct CcBotState;
-struct CoverBotState;
-struct DefensiveBotState;
-struct DrinkBotState;
 struct FakeBotState;
-struct FocusBotState;
+struct FocusTargetState;
 struct InterruptBotState;
-struct JumpBotState;
-struct KiteBotState;
 struct PathBotState;
 struct TrackBotState;
 struct TurnBotState;
@@ -90,34 +86,25 @@ public:
     void NoteTacticUse(TacticId id) const;
     // The tactic states below are made at first use, their numbers from the bot's skill (SetSkill recomputes the
     // numbers of the states that exist).
-    // Target hold and team plan (FocusState.h, G1b): the cached FocusParams and the hold's and the plan's state.
-    // Touched by the bot's own update; the GM commands read and force it on the world thread while the maps wait.
-    FocusBotState& GetFocusState();
+    // The focus target (FocusTargetState.h, G4e). The bot's own update; the GM commands on the world thread while the
+    // maps wait.
+    FocusTargetState& GetFocusTarget();
     // Crowd control (CcState.h, G4b): the cached CcParams, the DR memory, the rank-resolved table and the trigger's
     // answer. The bot's own update and the aura hooks on its map thread; the GM commands on the world thread.
     CcBotState& GetCcState();
     // Interrupts (ArenaInterrupt.h, G5b): the bot's decisions on the enemy casts in view. The bot's own update.
     InterruptBotState& GetInterruptState();
-    // Defensives on burst (ArenaDefensive.h, G5d), fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
+    // Fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
     // G2a) and tracking (NaturalMove.h, G2b): each bot's state, made at first use. The bot's own update (and the
     // aura or spell hooks on its map thread); the GM commands on the world thread while the maps wait.
-    DefensiveBotState& GetDefensiveState();
     FakeBotState& GetFakeState();
     TurnBotState& GetTurnState();
     TrackBotState& GetTrackState();
-    // Natural paths (NaturalPath.h, G2c) and the Los and Pillar tactics' cover state (ArenaCover.h, G2e, G2f): the same
+    // Natural paths (NaturalPath.h, G2c): the same
     PathBotState& GetPathState();
-    CoverBotState& GetCoverState();
-    // The Kite, Drink and Jump tactics' state (ArenaKite.h, ArenaDrink.h, ArenaJump.h; G3a, G3b, G2g): the same
-    KiteBotState& GetKiteState();
-    DrinkBotState& GetDrinkState();
-    JumpBotState& GetJumpState();
-    // The hooks (CS5 design 4.1), on the bot's own update. PreGate: on a Player::Update before the AI check delay
-    // while work has BotWork::PreGateStep or JumpTest (the natural pre-gate stepper, the jump test); true when the
-    // jump test took the update. OnCheck: at each AI
-    // check after RefreshNaturalTiming (the opponent memory, the tracking ring, the followers), only for a bot the
-    // live test admits (TacticFollowers.h; true when it ran). probed: the check's context probe
-    bool PreGate(uint32 work);
+    // The hook (CS5 design 4.1), on the bot's own update at each AI check, after RefreshNaturalTiming (the opponent
+    // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
+    // ran). probed: the check's context probe
     bool OnCheck(uint32 nowMs, bool busyModel, TacticContext probed);
     // After prepare() in PlayerbotAI::CastSpell: the harness counts, the focus act and the trace, with the tactics'
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
@@ -131,10 +118,6 @@ public:
     // stop the kick did not follow
     bool OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, uint32 nowMs);
     void NoteUnfollowedStop(uint32 nowMs);
-    // The jump test (G2g, `tactics jump test`): while set, UpdateAI runs StepJumpTest instead of the engines (a frozen
-    // test bot); its work bit (BotWork::JumpTest) else
-    void StepJumpTest(uint32 nowMs);
-    void SetJumpTest(bool on);
     // The natural pre-gate stepper (G5e's cancel instant, G2a's turn steps): called from UpdateAI before the AI
     // gates on every Player::Update while its work bit is set (SetNaturalPreGate(true)). nowMs = getMSTime().
     void StepNaturalPreGate(uint32 nowMs);
@@ -156,6 +139,8 @@ private:
     friend struct TacticHooks;  // the tactic states where the base AI reads them
 
     void LogLiveMiss() const;
+    // OnCheck, while the harness counts: tactics.focusSame / focusDiff in an arena fight (CF.340)
+    void SampleFocus(uint32 nowMs);
     // The miss switch's tactics bits (TimingRow, PreGateStep; PlayerbotAI::LogPreGateMisses)
     void LogPreGateMisses(uint32 work) const;
 
@@ -167,19 +152,15 @@ private:
     ReactionBusyState reactionBusy;
     bool timingScope = false;
     bool timingCombat = false;
-    uint32 countsMs = 0;                                // SampleCounts
-    std::unique_ptr<FocusBotState> focusState;          // made at first use (GetFocusState); complete in BotTactics.cpp
-    std::unique_ptr<CcBotState> ccState;                // made at first use (GetCcState); complete in BotTactics.cpp
+    uint32 countsMs = 0;  // SampleCounts
+    FocusSampleState focusSample;
+    std::unique_ptr<FocusTargetState> focusTarget;  // made at first use (GetFocusTarget); complete in BotTactics.cpp
+    std::unique_ptr<CcBotState> ccState;            // made at first use (GetCcState); complete in BotTactics.cpp
     std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
-    std::unique_ptr<DefensiveBotState> defensiveState;  // the same (GetDefensiveState)
     std::unique_ptr<FakeBotState> fakeState;            // the same (GetFakeState)
     std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)
     std::unique_ptr<TrackBotState> trackState;          // the same (GetTrackState)
     std::unique_ptr<PathBotState> pathState;            // the same (GetPathState)
-    std::unique_ptr<CoverBotState> coverState;          // the same (GetCoverState)
-    std::unique_ptr<KiteBotState> kiteState;            // the same (GetKiteState)
-    std::unique_ptr<DrinkBotState> drinkState;          // the same (GetDrinkState)
-    std::unique_ptr<JumpBotState> jumpState;            // the same (GetJumpState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

@@ -433,6 +433,46 @@ inline std::uint8_t LockedSchools(Record const& record, std::uint32_t nowMs)
     return Since(record.lockMs, nowMs) < record.lockForMs ? record.lockedSchools : 0;
 }
 
+// The locks that run on a player itself, each school by its own clock: a lock of a second school ends none before it
+struct Locks
+{
+    std::array<std::uint32_t, SCHOOLS> atMs{};
+    std::array<std::uint32_t, SCHOOLS> forMs{};
+
+    std::uint32_t Left(std::size_t school, std::uint32_t nowMs) const
+    {
+        std::uint32_t const since = Since(atMs[school], nowMs);
+        return since < forMs[school] ? forMs[school] - since : 0;
+    }
+
+    // A school that is locked already keeps its clock: an interrupt stops no cast of it
+    void Note(std::uint8_t schools, std::uint32_t lastMs, std::uint32_t nowMs)
+    {
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+            if ((schools & (1u << i)) && !Left(i, nowMs))
+            {
+                atMs[i] = nowMs;
+                forMs[i] = lastMs;
+            }
+    }
+
+    // How long all of the schools yet stay locked; 0: one of them is free
+    std::uint32_t LeftOfAll(std::uint8_t schools, std::uint32_t nowMs) const
+    {
+        std::uint32_t least = 0;
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+        {
+            if (!(schools & (1u << i)))
+                continue;
+            std::uint32_t const left = Left(i, nowMs);
+            if (!left)
+                return 0;
+            least = least ? std::min(least, left) : left;
+        }
+        return least;
+    }
+};
+
 inline Use const* UseOf(Record const* record, std::uint8_t tool)
 {
     if (record)
@@ -556,10 +596,19 @@ enum class Weapon : std::uint8_t
     OneHand
 };
 
+constexpr float DEEP_MANA = 3.5f;  // [E] as the targets plan's first guess (TargetRules::HEALER_MANA)
+
+// A mana bar this much larger than what class and level give without gear: the enemy wears a caster's gear
+constexpr bool DeepMana(std::uint32_t mana, std::uint32_t ungeared)
+{
+    return ungeared && static_cast<float>(mana) >= DEEP_MANA * static_cast<float>(ungeared);
+}
+
 struct Look
 {
     Form form = Form::None;
     Weapon weapon = Weapon::Unknown;
+    bool deepMana = false;
 };
 
 constexpr std::uint32_t Sum(std::array<std::uint8_t, SCHOOLS> const& counts)
@@ -599,13 +648,20 @@ inline Style StyleOf(Enemy const& enemy, Look const& look, Record const* record)
     std::uint32_t const damages = record ? Sum(record->damageCasts) : 0;
     if (heals > 0 && damages <= DAMAGE_OVER_HEAL * heals)
         return Style::Healer;
+    // Before the first cast the mana bar tells: a priest that deals damage and a druid that casts wear their form
     if (enemy.playerClass == Priest)
-        return damages > 0 ? Style::Ranged : Style::Unknown;
-    if (look.weapon == Weapon::TwoWeapons || look.weapon == Weapon::TwoHand)
-        return enemy.playerClass == Druid ? Style::Unknown : Style::Melee;
+        return damages > 0 ? Style::Ranged : look.deepMana ? Style::Healer : Style::Unknown;
+    if (enemy.playerClass != Druid && (look.weapon == Weapon::TwoWeapons || look.weapon == Weapon::TwoHand))
+        return Style::Melee;
+    if (enemy.playerClass == Druid && damages == 0 && look.deepMana)
+        return Style::Healer;
+    // a druid with a cat's or bear's two-hander casts a little between two forms: it stays open
+    if (enemy.playerClass == Druid && look.weapon == Weapon::TwoHand)
+        return Style::Unknown;
     if (enemy.playerClass == Shaman || enemy.playerClass == Druid)
         return damages > 0 ? Style::Ranged : Style::Unknown;
-    return Style::Unknown;  // a paladin with a shield: a healer or a protector
+    // a paladin with a shield: a healer or a protector
+    return look.deepMana ? Style::Healer : Style::Unknown;
 }
 
 constexpr std::uint8_t PHYSICAL = 1;
@@ -676,10 +732,51 @@ constexpr bool ToDrain(Style style, float healthPct, float manaPct)
     return style == Style::Healer && healthPct >= KILL_HEALTH && manaPct >= DRAIN_MANA;
 }
 
+constexpr std::int32_t WEAKENED_PCT = -40;  // [E] the strikes and the poison that halve heals; lesser marks leave room
+
+// A player whose heals are worth weakening: one of its side heals, and nothing weakens them yet
+constexpr bool ToWeaken(bool healerAmong, std::int32_t healingPct) { return healerAmong && healingPct > WEAKENED_PCT; }
+
 // Who lives by its casts
 constexpr bool LivesByCasts(Style style, std::uint8_t hurts)
 {
     return style == Style::Healer || (style == Style::Ranged && (hurts & MAGIC));
+}
+
+// What a shield an enemy shows does to what is cast at it, a mask
+enum Shield : std::uint8_t
+{
+    Deflects = 1 << 0,  // from the front: spells and shots
+    Reflects = 1 << 1,  // spells at it alone go back to their caster
+    Repels = 1 << 2,    // spells miss it
+    Soaks = 1 << 3      // takes up most of a spell, lets no lasting effect through
+};
+
+// A spell or a shot of the bot
+struct Shot
+{
+    bool magic = false;     // else a shot; blows are another matter
+    bool straight = false;  // no reflection takes it: an area, an ability
+    bool behind = false;    // the enemy cannot see the bot, or it is stunned
+    bool sure = false;      // it cannot miss
+    bool strips = false;    // it removes a buff or stops a cast: no shell takes that up
+};
+
+constexpr std::int32_t SHIELD_SHARE_PCT = 60;  // [E] a weaker one is no reason to hold a spell
+
+// Whether the shot is wasted on the shields
+constexpr bool TurnsAway(std::uint8_t shields, Shot const& shot)
+{
+    std::uint8_t stops = 0;
+    if (!shot.behind && !shot.sure)
+        stops |= Deflects;
+    if (shot.magic && !shot.straight)
+        stops |= Reflects;
+    if (shot.magic && !shot.sure)
+        stops |= Repels;
+    if (shot.magic && !shot.strips)
+        stops |= Soaks;
+    return (shields & stops) != 0;
 }
 }  // namespace EnemyPictureRules
 

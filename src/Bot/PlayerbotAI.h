@@ -54,6 +54,7 @@ class Engine;
 class ExternalEventHelper;
 class Group;
 enum class TurnSnapSite : uint8;  // NaturalTurn.h
+struct TurnGoal;                  // NaturalTurn.h
 // PvpTestCounters.h
 enum class TacticCounter : uint8;
 struct PvpTestCounterBlock;
@@ -150,6 +151,10 @@ namespace TargetPick
 struct State;
 }
 
+namespace TeamRead
+{
+struct Store;
+}
 namespace HiddenMemory
 {
 struct Store;  // closed: only HiddenMemory.cpp knows it
@@ -455,17 +460,16 @@ enum : uint32
     Visit = 1u << 2,        // a bank, mail or craft visit runs (its start; UpdateAI clears it when none runs)
     TimingRow = 1u << 3,    // the bot is in a timed fight (BotTactics::RefreshNaturalTiming)
     PreGateStep = 1u << 4,  // a fake cast or a turn steps before the gates (BotTactics::StepNaturalPreGate clears it)
-    JumpTest = 1u << 5,     // the jump test drives the bot (BotTactics::SetJumpTest, StepJumpTest)
-    Aboard = 1u << 6,       // a test's aboard placement waits (BotTravel::BeginAboard; its PreGate decides it)
-    Dismount = 1u << 7,     // a server dismount waits for the bot's own (SMSG_DISMOUNT; BotTravel::PreGate)
-    Loot = 1u << 8,         // a loot interaction runs (LootObjectStack)
-    MountTrace = 1u << 9,   // a traced mount waits for its state (BotTravel::TraceTravelMount, ForgetMountTrace)
-    ItemOrder = 1u << 10,   // a test's item use order waits (ItemUse::PostOrder, under its lock; TakeOrders)
-    ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
-    ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
-    Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
-    Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
-    TestCast = 1u << 15,    // a test's casts and hits wait or run (TestCaster::Update)
+    Aboard = 1u << 5,       // a test's aboard placement waits (BotTravel::BeginAboard; its PreGate decides it)
+    Dismount = 1u << 6,     // a server dismount waits for the bot's own (SMSG_DISMOUNT; BotTravel::PreGate)
+    Loot = 1u << 7,         // a loot interaction runs (LootObjectStack)
+    MountTrace = 1u << 8,   // a traced mount waits for its state (BotTravel::TraceTravelMount, ForgetMountTrace)
+    ItemOrder = 1u << 9,    // a test's item use order waits (ItemUse::PostOrder, under its lock; TakeOrders)
+    ItemTimed = 1u << 10,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
+    ItemUsable = 1u << 11,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
+    Steer = 1u << 12,       // the steering layer has entries, or a test post waits for it (Steering::Update)
+    Hidden = 1u << 13,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
+    TestCast = 1u << 14,    // a test's casts and hits wait or run (TestCaster::Update)
     Last = TestCast,        // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
@@ -830,10 +834,9 @@ public:
     // What is left of the bot's global cooldown or its own cast, the longer one
     uint32 BusyMs();
     uint32 LastWokenBy() const { return lastWokenBy; }
-    // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
-    // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
-    // site: the caller, for the snap's trace line (13e-decide)
-    bool FaceTarget(WorldObject* target, TurnSnapSite site = TurnSnapSite(0));
+    // The one door a fighting bot turns by (VP24), to an object, a point or a direction: true when a cast that needs
+    // the goal may go now. site: the caller, for the trace line
+    bool Face(TurnGoal const& goal, TurnSnapSite site);
     // Debug snapshot for .playerbots tactics show (world thread): the strategy lists, taken at the bot's next
     // update after a request
     void RequestStrategySnapshot() { strategySnapshotRequested.store(true, std::memory_order_relaxed); }
@@ -958,6 +961,8 @@ public:
     // What the bot saw of its enemies (EnemyPicture.h), made at the first note or question in a fight with
     // players; not saved
     std::unique_ptr<EnemyPicture::Store> enemyPicture;
+    // How the bot reads its team's fight in an arena (TeamRead.h), made when first asked; not saved
+    std::unique_ptr<TeamRead::Store> teamRead;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

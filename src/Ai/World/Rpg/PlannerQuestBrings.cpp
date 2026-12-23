@@ -1,0 +1,450 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// The acts that bring a hidden source of a quest item out (QuestBringRules.h), gathered on the world thread from the
+// game's data: SmartAI rows, the events and spells of gameobjects and quest items, and a table for the core's own
+// scripts, which tell nothing here
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
+#include <set>
+#include <string_view>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "DBCStores.h"
+#include "GameObjectData.h"
+#include "MapMgr.h"
+#include "ObjectMgr.h"
+#include "PlannerQuestInternal.h"
+#include "QuestBringRules.h"
+#include "QuestDef.h"
+#include "QuestIndex.h"
+#include "SmartScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "TemporarySummon.h"
+#include "ThreadCheck.h"
+
+namespace Planner
+{
+namespace
+{
+constexpr uint32 LINK_DEPTH = 8;              // links followed from a SmartAI row
+constexpr uint32 SPELL_DEPTH = 2;             // a spell, and the spell that it or its aura triggers
+constexpr uint32 AREATRIGGER_LIMIT = 0xFFFF;  // the area trigger ids looked up for a script
+
+// What comes out: an entry and whether it is a gameobject
+using Source = std::pair<uint32, bool>;
+using Sources = std::vector<Source>;
+
+// The core's scripts by name (gameobject_template and areatrigger_scripts): what a click or a walk into them brings out
+struct ScriptBring
+{
+    std::string_view script;
+    BringHow how;
+    uint32 source;
+};
+constexpr std::array<ScriptBring, 21> SCRIPT_BRINGS = {{
+    {"go_hive_pod", BringHow::Object, 13301},        {"go_resonite_cask", BringHow::Object, 11920},
+    {"go_ethereum_prison", BringHow::Object, 20783}, {"go_ethereum_prison", BringHow::Object, 20784},
+    {"go_ethereum_prison", BringHow::Object, 20785}, {"go_ethereum_prison", BringHow::Object, 20786},
+    {"go_ethereum_prison", BringHow::Object, 20788}, {"go_ethereum_prison", BringHow::Object, 20789},
+    {"go_ethereum_prison", BringHow::Object, 20790}, {"go_ethereum_prison", BringHow::Object, 22810},
+    {"go_ethereum_prison", BringHow::Object, 22811}, {"go_ethereum_prison", BringHow::Object, 22812},
+    {"go_ethereum_prison", BringHow::Object, 22813}, {"go_ethereum_prison", BringHow::Object, 22814},
+    {"go_ethereum_prison", BringHow::Object, 22815}, {"go_ethereum_stasis", BringHow::Object, 20888},
+    {"go_ethereum_stasis", BringHow::Object, 22825}, {"go_ethereum_stasis", BringHow::Object, 22826},
+    {"go_ethereum_stasis", BringHow::Object, 22827}, {"go_sacred_fire_of_life", BringHow::Object, 10882},
+    {"at_scent_larkorwi", BringHow::Trigger, 9683},
+}};
+
+// npc_the_scourge_cauldron (zone_western_plaguelands.cpp): the one creature brings out another lord at each of its four
+// spawns, when a player who works one of the field's two quests comes near
+struct CauldronBring
+{
+    uint32 alliance;
+    uint32 horde;
+    uint32 lord;
+    float x;
+    float y;
+};
+constexpr uint32 NPC_SCOURGE_CAULDRON = 11152;
+constexpr float CAULDRON_FIELD_YARDS = 100.0f;
+constexpr std::array<CauldronBring, 4> CAULDRON_BRINGS = {{
+    {5216, 5229, 11075, 1726.8f, -1179.0f},  // Felstone Field
+    {5219, 5231, 11077, 1867.3f, -1563.5f},  // Dalson's Tears
+    {5222, 5233, 11076, 1474.9f, -1867.7f},  // the Writhing Haunt
+    {5225, 5235, 11078, 1680.6f, -2282.8f},  // Gahrron's Withering
+}};
+
+void OfEvent(uint32 event, Sources& sources)
+{
+    auto const script = sEventScripts.find(event);
+    if (!event || script == sEventScripts.end())
+        return;
+    for (auto const& [delay, step] : script->second)
+        if (step.command == SCRIPT_COMMAND_TEMP_SUMMON_CREATURE && step.TempSummonCreature.CreatureEntry)
+            sources.emplace_back(step.TempSummonCreature.CreatureEntry, false);
+}
+
+void OfSpell(uint32 spellId, Sources& sources, uint32 depth = SPELL_DEPTH)
+{
+    SpellInfo const* const info = spellId && depth ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!info)
+        return;
+    for (SpellEffectInfo const& effect : info->GetEffects())
+    {
+        uint32 const value = effect.MiscValue > 0 ? static_cast<uint32>(effect.MiscValue) : 0;
+        switch (effect.Effect)
+        {
+            case SPELL_EFFECT_SUMMON:
+                if (value)
+                    sources.emplace_back(value, false);
+                break;
+            case SPELL_EFFECT_TRANS_DOOR:
+            case SPELL_EFFECT_SUMMON_OBJECT_WILD:
+            case SPELL_EFFECT_SUMMON_OBJECT_SLOT1:
+            case SPELL_EFFECT_SUMMON_OBJECT_SLOT2:
+            case SPELL_EFFECT_SUMMON_OBJECT_SLOT3:
+            case SPELL_EFFECT_SUMMON_OBJECT_SLOT4:
+                if (value)
+                    sources.emplace_back(value, true);
+                break;
+            case SPELL_EFFECT_SEND_EVENT:
+                OfEvent(value, sources);
+                break;
+            case SPELL_EFFECT_TRIGGER_SPELL:
+                OfSpell(effect.TriggerSpell, sources, depth - 1);
+                break;
+            case SPELL_EFFECT_APPLY_AURA:
+                if (effect.ApplyAuraName == SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+                    OfSpell(effect.TriggerSpell, sources, depth - 1);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void OfAction(int32 entry, SmartScriptType type, SmartAction const& action, Sources& sources)
+{
+    switch (action.type)
+    {
+        case SMART_ACTION_SUMMON_CREATURE:
+            sources.emplace_back(action.summonCreature.creature, false);
+            break;
+        case SMART_ACTION_SUMMON_CREATURE_GROUP:
+        {
+            SummonerType const summoner =
+                type == SMART_SCRIPT_TYPE_GAMEOBJECT ? SUMMONER_TYPE_GAMEOBJECT : SUMMONER_TYPE_CREATURE;
+            if (std::vector<TempSummonData> const* group = sObjectMgr->GetSummonGroup(
+                    static_cast<uint32>(entry), summoner, static_cast<uint8>(action.creatureGroup.group)))
+                for (TempSummonData const& summon : *group)
+                    sources.emplace_back(summon.entry, false);
+            break;
+        }
+        case SMART_ACTION_SUMMON_GO:
+            sources.emplace_back(action.summonGO.entry, true);
+            break;
+        case SMART_ACTION_CAST:
+        case SMART_ACTION_SELF_CAST:
+        case SMART_ACTION_INVOKER_CAST:
+        case SMART_ACTION_CROSS_CAST:
+            OfSpell(action.cast.spell, sources);  // the first field of each of these actions
+            break;
+        default:
+            break;
+    }
+}
+
+// The actions of a script's rows: the rows that `starts` takes, the rows they link and their action lists
+void ForSteps(uint32 entry, SmartScriptType type, std::function<bool(SmartEvent const&)> const& starts,
+              std::function<void(SmartScriptHolder const&)> const& visit)
+{
+    SmartAIEventList const script = sSmartScriptMgr->GetScript(static_cast<int32>(entry), type);
+    for (SmartScriptHolder const& start : script)
+    {
+        if (!starts(start.event))
+            continue;
+        SmartScriptHolder const* row = &start;
+        for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
+        {
+            visit(*row);
+            std::vector<uint32> lists;
+            if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
+                lists.push_back(row->action.timedActionList.id);
+            else if (row->action.type == SMART_ACTION_CALL_RANDOM_TIMED_ACTIONLIST)
+                for (uint32 const list : row->action.randTimedActionList.actionLists)
+                    lists.push_back(list);
+            for (uint32 const list : lists)
+                if (list)
+                    for (SmartScriptHolder const& step :
+                         sSmartScriptMgr->GetScript(static_cast<int32>(list), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
+                        visit(step);
+            auto const next = std::find_if(script.begin(), script.end(), [link = row->link](SmartScriptHolder const& to)
+                                           { return link && to.event_id == link; });
+            row = next == script.end() ? nullptr : &*next;
+        }
+    }
+}
+
+// The sources that a script's rows bring out
+Sources OfScript(uint32 entry, SmartScriptType type, std::function<bool(SmartEvent const&)> const& starts)
+{
+    Sources sources;
+    ForSteps(entry, type, starts, [entry, type, &sources](SmartScriptHolder const& step)
+             { OfAction(static_cast<int32>(entry), type, step.action, sources); });
+    return sources;
+}
+
+bool IsDeath(SmartEvent const& event) { return event.type == SMART_EVENT_DEATH; }
+
+// Whether the creature comes out as one that a player cannot attack, until another event of its script
+bool SpawnsClosed(uint32 entry)
+{
+    bool closed = false;
+    ForSteps(
+        entry, SMART_SCRIPT_TYPE_CREATURE,
+        [](SmartEvent const& event) { return event.type == SMART_EVENT_RESPAWN || event.type == SMART_EVENT_AI_INIT; },
+        [&closed](SmartScriptHolder const& step)
+        {
+            closed = closed || (step.action.type == SMART_ACTION_SET_UNIT_FLAG &&
+                                (step.action.unitFlag.flag &
+                                 (UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE)));
+        });
+    return closed;
+}
+
+// The creature a step of a script sends data to; 0: none
+uint32 DataSentTo(SmartScriptHolder const& step)
+{
+    if (step.action.type != SMART_ACTION_SET_DATA)
+        return 0;
+    switch (step.target.type)
+    {
+        case SMART_TARGET_CREATURE_GUID:
+            return step.target.unitGUID.entry;
+        case SMART_TARGET_CREATURE_RANGE:
+            return step.target.unitRange.creature;
+        case SMART_TARGET_CREATURE_DISTANCE:
+            return step.target.unitDistance.creature;
+        case SMART_TARGET_CLOSEST_CREATURE:
+            return step.target.unitClosest.entry;
+        default:
+            return 0;
+    }
+}
+
+// The owners of the loot that holds an item of a quest's objective, by its own row or a reference's
+std::unordered_set<uint64> WantedOwners(QuestGather const& input)
+{
+    std::unordered_set<uint32> items;
+    for (QuestRecord const& record : input.quests)
+        for (QuestObjective const& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Item)
+                items.insert(objective.target);
+    std::unordered_set<uint32> references;
+    for (LootRow const& row : input.sources.references)
+        if (items.count(row.item))
+            references.insert(row.lootId);
+    std::array<std::unordered_set<uint32>, SOURCE_KINDS> loot;
+    for (std::size_t kind = 0; kind < SOURCE_KINDS; ++kind)
+        for (LootRow const& row : input.sources.tables[kind])
+            if (row.reference ? references.count(row.reference) : items.count(row.item))
+                loot[kind].insert(row.lootId);
+    std::unordered_set<uint64> owners;
+    for (LootOwner const& owner : input.sources.owners)
+        if (owner.kind != SourceKind::Skin && loot[static_cast<std::size_t>(owner.kind)].count(owner.lootId))
+            owners.insert(Detail::EntryKey(owner.entry, owner.kind == SourceKind::Object));
+    return owners;
+}
+
+// Adds the facts of one act: the wanted sources among those it brings out, and those that a creature it brings out
+// brings in turn, right after it came
+void Add(QuestGather& input, std::unordered_set<uint64> const& wanted, BringFact const& act, Sources sources)
+{
+    std::size_t const direct = sources.size();
+    for (std::size_t i = 0; i < direct; ++i)
+        if (!sources[i].second)
+        {
+            Sources const more =
+                OfScript(sources[i].first, SMART_SCRIPT_TYPE_CREATURE,
+                         [](SmartEvent const& event)
+                         {
+                             return event.type == SMART_EVENT_JUST_SUMMONED || event.type == SMART_EVENT_RESPAWN ||
+                                    event.type == SMART_EVENT_AI_INIT || event.type == SMART_EVENT_UPDATE_OOC;
+                         });
+            sources.insert(sources.end(), more.begin(), more.end());
+        }
+    std::sort(sources.begin(), sources.end());
+    sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
+    for (auto const& [entry, isObject] : sources)
+        if (wanted.count(Detail::EntryKey(entry, isObject)) && !(act.how == BringHow::Kill && entry == act.via))
+        {
+            BringFact fact = act;
+            fact.source = entry;
+            fact.sourceObject = isObject;
+            input.brings.push_back(fact);
+        }
+}
+
+// The points of the quest's objectives where the game refuses the item's spell are no places, unless it refuses all
+void KeepUsablePoints(QuestGather& input, uint32 questId, SpellInfo const& spell)
+{
+    for (PoiInput& poi : input.pois)
+    {
+        if (poi.questId != questId || poi.objectiveIndex < 0)
+            continue;
+        std::vector<float> floors = poi.floors;
+        for (std::size_t i = 0; i < floors.size() && i < poi.points.size(); ++i)
+            if (std::isfinite(floors[i]))
+            {
+                uint32 zone = 0;
+                uint32 area = 0;
+                sMapMgr->GetZoneAndAreaId(PHASEMASK_NORMAL, zone, area, poi.mapId, poi.points[i].first,
+                                          poi.points[i].second, floors[i]);
+                if (spell.CheckLocation(poi.mapId, zone, area) != SPELL_CAST_OK)
+                    floors[i] = NO_FLOOR;
+            }
+        if (std::any_of(floors.begin(), floors.end(), [](float floor) { return std::isfinite(floor); }))
+            poi.floors = std::move(floors);
+    }
+}
+
+// A click: the object's own event and spell, its trap's spell, its SmartAI's rows of the use
+Sources OfClick(GameObjectTemplate const& info)
+{
+    Sources sources;
+    if (info.type == GAMEOBJECT_TYPE_GOOBER)
+    {
+        OfEvent(info.goober.eventId, sources);
+        OfSpell(info.goober.spellId, sources);
+    }
+    else if (info.type == GAMEOBJECT_TYPE_CHEST)
+        OfEvent(info.chest.eventId, sources);
+    if (GameObjectTemplate const* trap = sObjectMgr->GetGameObjectTemplate(info.GetLinkedGameObjectEntry()))
+        if (trap->type == GAMEOBJECT_TYPE_TRAP)
+            OfSpell(trap->trap.spellId, sources);
+    if (info.AIName == "SmartGameObjectAI")
+    {
+        Sources const scripted =
+            OfScript(info.entry, SMART_SCRIPT_TYPE_GAMEOBJECT, [](SmartEvent const& event)
+                     { return event.type == SMART_EVENT_GOSSIP_HELLO || event.type == SMART_EVENT_GO_STATE_CHANGED; });
+        sources.insert(sources.end(), scripted.begin(), scripted.end());
+    }
+    return sources;
+}
+}  // namespace
+
+void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherBrings");
+    std::unordered_set<uint64> const wanted = WantedOwners(input);
+
+    // A creature that comes out closed to players opens at the death of others; without them its own death is no act
+    std::unordered_map<uint32, Sources> closed;
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+        if (info.AIName == "SmartAI")
+        {
+            Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE, IsDeath);
+            if (sources.empty())
+                continue;
+            if (SpawnsClosed(entry))
+                closed.emplace(entry, std::move(sources));
+            else
+                Add(input, wanted, {.how = BringHow::Kill, .via = entry, .friendlyTo = friendlyTo(entry)},
+                    std::move(sources));
+        }
+    std::set<std::pair<uint32, uint32>> opens;  // the closed creature, the creature whose death opens it
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+        if (info.AIName == "SmartAI")
+            ForSteps(entry, SMART_SCRIPT_TYPE_CREATURE, IsDeath,
+                     [&closed, &opens, opener = entry](SmartScriptHolder const& step)
+                     {
+                         if (uint32 const to = DataSentTo(step); to != opener && closed.count(to))
+                             opens.emplace(to, opener);
+                     });
+    for (auto const& [entry, opener] : opens)
+        for (uint32 const via : {entry, opener})
+            Add(input, wanted, {.how = BringHow::Kill, .via = via, .friendlyTo = friendlyTo(via)}, closed.at(entry));
+
+    for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
+    {
+        BringFact act{.how = BringHow::Object, .via = entry};
+        if (info.type == GAMEOBJECT_TYPE_GOOBER && info.goober.questId > 0)
+            act.quest = static_cast<uint32>(info.goober.questId);
+        Sources sources = OfClick(info);
+        if (info.ScriptId)
+            for (ScriptBring const& row : SCRIPT_BRINGS)
+                if (row.how == BringHow::Object && row.script == sObjectMgr->GetScriptName(info.ScriptId))
+                    sources.emplace_back(row.source, false);
+        if (!sources.empty())
+            Add(input, wanted, act, std::move(sources));
+    }
+
+    for (uint32 id = 1; id < AREATRIGGER_LIMIT; ++id)
+        if (uint32 const script = sObjectMgr->GetAreaTriggerScriptId(id))
+            if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(id))
+                for (ScriptBring const& row : SCRIPT_BRINGS)
+                    if (row.how == BringHow::Trigger && row.script == sObjectMgr->GetScriptName(script))
+                    {
+                        BringFact act{.how = BringHow::Trigger, .via = id, .mapId = trigger->map};
+                        act.x = trigger->x;
+                        act.y = trigger->y;
+                        act.z = trigger->z;
+                        act.radius = trigger->radius > 0.0f ? trigger->radius
+                                                            : 0.5f * std::hypot(trigger->length, trigger->width);
+                        Add(input, wanted, act, {{row.source, false}});
+                    }
+
+    for (CauldronBring const& row : CAULDRON_BRINGS)
+        for (uint32 const quest : {row.alliance, row.horde})
+        {
+            BringFact act{.how = BringHow::Near, .via = NPC_SCOURGE_CAULDRON, .quest = quest};
+            act.x = row.x;
+            act.y = row.y;
+            act.radius = CAULDRON_FIELD_YARDS;
+            Add(input, wanted, act, {{row.lord, false}});
+        }
+
+    if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
+        for (auto const& [entry, questId] : *starters)
+        {
+            Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE,
+                                       [quest = questId](SmartEvent const& event)
+                                       {
+                                           return event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                                                  (!event.quest.quest || event.quest.quest == quest);
+                                       });
+            if (!sources.empty())
+                Add(input, wanted, {.how = BringHow::Accept, .via = entry, .quest = questId}, std::move(sources));
+        }
+
+    // Only the item that the quest's taking gives: another has to be found first
+    for (UseItem const& item : input.uses.items)
+    {
+        Quest const* const quest = sObjectMgr->GetQuestTemplate(item.questId);
+        if (!quest || quest->GetSrcItemId() != item.itemId)
+            continue;
+        Sources sources;
+        OfSpell(item.spellId, sources);
+        std::size_t const before = input.brings.size();
+        if (!sources.empty())
+            Add(input, wanted, {.how = BringHow::Item, .via = item.itemId, .quest = item.questId}, std::move(sources));
+        if (input.brings.size() > before)
+            if (SpellInfo const* const spell = sSpellMgr->GetSpellInfo(item.spellId))
+                KeepUsablePoints(input, item.questId, *spell);
+    }
+    std::sort(input.brings.begin(), input.brings.end(), [](BringFact const& a, BringFact const& b)
+              { return std::tie(a.how, a.via, a.source, a.quest) < std::tie(b.how, b.via, b.source, b.quest); });
+}
+}  // namespace Planner

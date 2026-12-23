@@ -7,12 +7,14 @@
 #include "PaladinActions.h"
 #include "AiFactory.h"
 #include "Event.h"
+#include "Live.h"
 #include "PaladinHelper.h"
 #include "Pet.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include <algorithm>
 
 CastHolyShieldAction::CastHolyShieldAction(PlayerbotAI* botAI)
@@ -108,4 +110,15 @@ bool CastCancelDivineSacrificeAction::Execute(Event /*event*/)
 bool CastCancelDivineSacrificeAction::isUseful()
 {
     return botAI->HasAura("divine sacrifice", GetTarget(), false, true, -1, true);
+}
+
+// For 30 s after Avenging Wrath the core refuses Divine Shield, Divine Protection and Hand of Protection: against
+// players it waits while Divine Shield is ready and enemies aim at the bot or have hurt it (PvP survival VR18)
+bool CastAvengingWrathAction::isUseful()
+{
+    constexpr float HEALTHY = 80.0f;
+    if (Live::FightsPlayers(bot) && (Survival::PlayersOn(bot) || bot->GetHealthPct() < HEALTHY) &&
+        Survival::Ready(bot, AI_VALUE2(uint32, "spell id", "divine shield")) && !botAI->HasAura("forbearance", bot))
+        return false;
+    return CastBuffSpellAction::isUseful();
 }

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "GatherRateRules.h"
+#include "PlaceMemoryState.h"
 #include "QuestPlanTypes.h"
 
 class ChatHandler;
@@ -43,10 +44,18 @@ struct Situation;
 // creature circuit's refusal (too dangerous) for the map thread's skip row. Economy EC6b: at a checkpoint each lagging
 // gathering line the lap gives no point is offered a catch-up trip (CatchUpRules.h) on the bot's map, priced by
 // `travel` (the job's route cost; empty: the straight line), or named why not (SessionInput::unoffered); the session
-// under way keeps its goal offered in every plan
+// under way keeps its goal offered in every plan. Economy EC36b: a greedy bot's options are weighed by what its places
+// paid (GatherPlaces::Offer)
 void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
                        PathData const& data, std::uint32_t competing, bool shortOfGold, TravelCost const& travel,
                        Goals::Situation& situation);
+
+// Economy EC36b: the place of a planned lap by its first stop, its way None for mixed ways; no zone before a job of a
+// greedy bot built the table of places
+GatherPlaces::Key PlaceOfLap(std::vector<std::uint32_t> const& stops, std::uint32_t herbStops);
+
+// The route searches of one job's gather trips: a checkpoint's catch-up trips (EC6b), a greedy bot's places (EC36b)
+std::uint32_t TripSearches(Snapshot const& snapshot, bool sessionAsked);
 
 // Strength SG8 (PLAN 3.6): the planner worker, when the checkpoint's choice is an earning: the circuit around the bot
 // over the same stops, planned as for a bot short of gold (creatures and a vendor's price count), the one with the most

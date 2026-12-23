@@ -342,6 +342,19 @@ void Examples()
 
     NoteLock(record, 32, 4 * MS, start);
     Check(LockedSchools(record, start + 3 * MS) == 32 && LockedSchools(record, start + 4 * MS) == 0, "a lock ends");
+
+    // The bot's own locks: nature (8), 2 s later arcane (64)
+    Locks locks;
+    locks.Note(8, 5 * MS, start);
+    Check(locks.LeftOfAll(8, start + MS) == 4 * MS && locks.LeftOfAll(8 | 64, start + MS) == 0,
+          "with one of two schools locked the other is free");
+    locks.Note(64, 5 * MS, start + 2 * MS);
+    Check(locks.LeftOfAll(8 | 64, start + 3 * MS) == 2 * MS, "with both locked the first to end counts");
+    locks.Note(8, 5 * MS, start + 3 * MS);
+    Check(locks.LeftOfAll(8, start + 4 * MS) == MS, "a school that is locked keeps its clock");
+    Check(locks.LeftOfAll(8 | 64, start + 5 * MS) == 0 && locks.LeftOfAll(64, start + 5 * MS) == 2 * MS,
+          "a lock of one school ends alone");
+    Check(locks.LeftOfAll(0, start + 3 * MS) == 0, "no school, no lock");
 }
 
 void Styles()
@@ -358,6 +371,10 @@ void Styles()
     Check(StyleOf(paladin, {Form::None, Weapon::Shield}, nullptr) == Style::Unknown,
           "style: a shield says nothing yet");
     Check(StyleOf(paladin, {Form::None, Weapon::TwoHand}, nullptr) == Style::Melee, "style: a two-hander is a fighter");
+    Check(!DeepMana(5000, 0) && !DeepMana(349, 100) && DeepMana(350, 100), "style: a caster's mana bar");
+    Check(StyleOf(paladin, {Form::None, Weapon::Shield, true}, nullptr) == Style::Healer &&
+              StyleOf(paladin, {Form::None, Weapon::TwoHand, true}, nullptr) == Style::Melee,
+          "style: a caster's mana behind a shield is a healer's");
     NoteHeal(record, 2, 1, 5);
     Check(StyleOf(paladin, {Form::None, Weapon::Shield}, &record) == Style::Unknown,
           "style: a heal on itself is no tell");
@@ -380,6 +397,16 @@ void Styles()
               StyleOf(druid, {Form::Tree, Weapon::Staff}, nullptr) == Style::Healer &&
               StyleOf(druid, {Form::Travel, Weapon::Staff}, nullptr) == Style::Unknown,
           "style: a druid by its form");
+    Check(StyleOf(druid, {Form::None, Weapon::TwoHand}, &caster) == Style::Unknown &&
+              StyleOf(druid, {Form::None, Weapon::Staff}, &caster) == Style::Ranged,
+          "style: a druid out of form with a cat's two-hander stays open");
+    Check(StyleOf(priest, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
+              StyleOf(priest, {Form::Shadow, Weapon::Staff, true}, nullptr) == Style::Ranged &&
+              StyleOf(priest, {Form::None, Weapon::Staff, true}, &caster) == Style::Ranged &&
+              StyleOf(druid, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
+              StyleOf(druid, {Form::Moonkin, Weapon::Staff, true}, nullptr) == Style::Ranged &&
+              StyleOf(shaman, {Form::None, Weapon::Shield, true}, nullptr) == Style::Unknown,
+          "style: before the first cast by form and mana bar, a shaman's tells nothing");
     Check(HurtsOf(shaman, {Form::None, Weapon::TwoWeapons}, nullptr) == (PHYSICAL | MAGIC) &&
               HurtsOf(druid, {Form::Animal, Weapon::Staff}, nullptr) == PHYSICAL &&
               HurtsOf({1, Warlock, Orc, 60}, {}, nullptr) == MAGIC,
@@ -389,6 +416,25 @@ void Styles()
         NoteDamage(many, 16 | 4);
     Check(many.damageCasts[2] == many.damageCasts[4] && many.damageCasts[2] < SCHOOL_COUNT_MAX,
           "schools: the counts stay in range");
+}
+
+void Shields()
+{
+    Shot const bolt{true, false, false};
+    Shot const nova{true, true, false};
+    Shot const arrow{false, false, false};
+    Check(!TurnsAway(0, bolt) && !TurnsAway(0, arrow), "shields: none stops nothing");
+    Check(TurnsAway(Reflects, bolt) && !TurnsAway(Reflects, nova) && !TurnsAway(Reflects, arrow),
+          "shields: a reflection takes a spell at one target");
+    Check(TurnsAway(Deflects, bolt) && TurnsAway(Deflects, arrow), "shields: a deflection takes shots too");
+    Check(!TurnsAway(Deflects, {true, false, true}) && !TurnsAway(Deflects, {false, false, true}),
+          "shields: a deflection only from the front");
+    Check(TurnsAway(Repels, {true, true, true}) && !TurnsAway(Repels, arrow), "shields: a cloak takes every spell");
+    Check(TurnsAway(Soaks, bolt) && !TurnsAway(Soaks, arrow), "shields: an absorbing shell takes spells");
+    Shot const sure{true, false, false, true, false};
+    Shot const purge{true, false, false, false, true};
+    Check(!TurnsAway(Repels | Deflects, sure) && TurnsAway(Soaks, sure), "shields: what cannot miss");
+    Check(!TurnsAway(Soaks, purge) && TurnsAway(Repels, purge), "shields: a dispel goes through a shell");
 }
 }  // namespace
 
@@ -404,6 +450,7 @@ int main(int argc, char** argv)
     SamePicture();
     Examples();
     Styles();
+    Shields();
     std::cout << "enemy-picture: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

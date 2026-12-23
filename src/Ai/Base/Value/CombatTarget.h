@@ -21,7 +21,7 @@ namespace CombatTarget
 {
 // AttackersValue::IsPossibleTarget's tests. A PvP-prohibited player or pet also stops the bot's pets attacking it
 EngineRules::Refusal PossibleRefusal(Unit* attacker, Player* bot);
-// PossibleRefusal, then line of sight (AttackersValue::IsValidTarget)
+// PossibleRefusal, then the sight the bot's role needs to act (Steering::SeesToAct; AttackersValue::IsValidTarget)
 EngineRules::Refusal ValidRefusal(Unit* attacker, Player* bot);
 // The current target's test: gone, other map, flags, visibility, the control clause (RefusedForControl), friendly,
 // then ValidRefusal. The attack door (AttackAction::Attack) asks it for every attack

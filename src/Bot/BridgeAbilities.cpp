@@ -63,6 +63,7 @@
 #include "ReadyCheckAction.h"
 #include "SetFocusHealTargetsAction.h"
 #include "ShareQuestAction.h"
+#include "SidePlan.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
@@ -747,6 +748,32 @@ Result AimOnce(ActFacts const& act, Refusal&)
                : Result::Failed;
 }
 
+// side_order (battlegrounds VB20a): the words of SIDE_ORDER_WORDS as the side plan's kinds, by position
+constexpr BgSide::OrderKind SideOrderKinds[] = {BgSide::OrderKind::Guard, BgSide::OrderKind::Take,
+                                                BgSide::OrderKind::Help, BgSide::OrderKind::WithMe,
+                                                BgSide::OrderKind::Free};
+static_assert(std::size(SideOrderKinds) == std::size(BridgeTexts::Acts::SIDE_ORDER_WORDS));
+
+// The person's side alone hears it: an arena has no plan, and a person of the other side none here
+Result SideOrderOnce(ActFacts const& act, Refusal& why)
+{
+    constexpr uint32 most = 15;
+    std::shared_ptr<SidePlan> const plan = SidePlans::Of(act.Bot);
+    if (!plan || !plan->Has(act.Partner) || act.Bot->GetBgTeamId() != act.Partner->GetBgTeamId())
+        return Refuse(why, Refusal::NotWithYou);
+
+    std::string const place = act.Place == BridgeTexts::Acts::SIDE_ORDER_HERE ? "" : act.Place;
+    switch (plan->Ask(act.Partner, SideOrderKinds[act.Request.Choice], place, std::min(act.Request.Count, most)))
+    {
+        case SidePlan::Asked::Taken:
+            return Result::Applied;
+        case SidePlan::Asked::NoPlace:
+            return Refuse(why, Refusal::UnknownPlace);
+        default:
+            return Refuse(why, Refusal::CannotNow);
+    }
+}
+
 // take_seat (groups-2 GR19b): the person takes the seat the bot's request offered it, on the world thread: seated in
 // the bot's group at once, else full, over or no_offer
 Result TakeSeatOnce(ActFacts const& act, Refusal& why)
@@ -828,6 +855,11 @@ constexpr ParamRow AimParams[] = {{"quest",
                                    {},
                                    UnitFilter::Anyone,
                                    QuestFrom::Aim}};
+constexpr ParamRow SideOrderParams[] = {
+    {"order", ParamKind::Choice, OrderField::Choice, BridgeTexts::Acts::SIDE_ORDER_ORDER,
+     BridgeTexts::Acts::SIDE_ORDER_WORDS},
+    {"place", ParamKind::Place, OrderField::PlaceName, BridgeTexts::Acts::SIDE_ORDER_PLACE, {}},
+    {"number", ParamKind::Count, OrderField::Count, BridgeTexts::Acts::SIDE_ORDER_NUMBER, {}}};
 constexpr ParamRow AcceptQuestParams[] = {{"quest",
                                            ParamKind::Quest,
                                            OrderField::QuestId,
@@ -870,6 +902,8 @@ constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownNam
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
 constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer, Refusal::CannotNow};
 constexpr Refusal AimRefusals[] = {Refusal::NotWithYou, Refusal::NoCompany, Refusal::UnknownName, Refusal::CannotNow};
+
+constexpr Refusal SideOrderRefusals[] = {Refusal::NotWithYou, Refusal::UnknownPlace, Refusal::CannotNow};
 
 constexpr Refusal Common[] = {Refusal::Battleground, Refusal::Travelling, Refusal::Dead};
 
@@ -1268,7 +1302,20 @@ constexpr AbilityRow Rows[] = {
      .Refusals = AimRefusals,
      .Effect = AimOnce,
      .Done = Completion::AtOnce,
-     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE}};
+     .StatePhrase = BridgeTexts::Acts::GROUP_AIM_STATE},
+    // Battlegrounds VB20a: the side's bots, not this one alone
+    {.Operation = Intent::SideOrder,
+     .Name = "side_order",
+     .Sentence = BridgeTexts::Acts::SIDE_ORDER_SENTENCE,
+     .Params = SideOrderParams,
+     .Group = GroupRule::PartnerInGroup,
+     .GroupRefusal = Refusal::NotWithYou,
+     .Check = nullptr,
+     .Refusals = SideOrderRefusals,
+     .Effect = SideOrderOnce,
+     .Done = Completion::AtOnce,
+     .StatePhrase = BridgeTexts::Acts::SIDE_ORDER_STATE,
+     .InBattleground = true}};
 
 static_assert(std::size(Rows) == IntentCount, "every Intent has a row");
 
@@ -1678,14 +1725,16 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
     if (partner != Refusal::None)
         return Refuse(why, partner);
 
-    // Battlegrounds and arenas stay playerbots' own (DP.1); a flight path or death leaves the bot nothing to do.
-    if (bot->InBattleground())
-        return Refuse(why, Refusal::Battleground);
+    // Battlegrounds and arenas stay playerbots' own (DP.1), but for an order to the side; a flight path or death leaves
+    // the bot nothing to do.
+    if (bot->InBattleground() != row.InBattleground)
+        return Refuse(why, row.InBattleground ? Refusal::CannotNow : Refusal::Battleground);
 
     if (bot->IsInFlight())
         return Refuse(why, Refusal::Travelling);
 
-    if (!bot->IsAlive())
+    // An order to the side is for others too
+    if (!bot->IsAlive() && !row.InBattleground)
         return Refuse(why, Refusal::Dead);
 
     // Following and the group settings are group play: the partner shares the bot's group. Stay, flee,
@@ -1727,7 +1776,7 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
     }
 
     if (Takes(row, OrderField::PlaceName))
-        act.Place = PlaceNamed(bot, act.Partner, act.Request.PlaceName);
+        act.Place = row.InBattleground ? act.Request.PlaceName : PlaceNamed(bot, act.Partner, act.Request.PlaceName);
 
     // An item among what the bot wears and carries, a spell among what it knows: two lists, one per kind.
     if (Takes(row, OrderField::ItemName))

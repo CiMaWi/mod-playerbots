@@ -1693,8 +1693,7 @@ bool KaelthasSunstriderLootLegendaryWeaponsAction::EquipLegendaryWeapon(uint32 i
             if (bot->CanUseItem(itemProto) != EQUIP_ERR_OK)
                 continue;
 
-            float const score = calculator.CalculateItem(
-                itemProto->ItemId, item->GetItemRandomPropertyId());
+            float const score = calculator.CalculatePiece(item);
             if (score > bestScore)
             {
                 bestScore = score;
@@ -1780,7 +1779,7 @@ bool KaelthasSunstriderUseLegendaryWeaponsAction::UseNetherstrandLongbow()
 
 bool KaelthasSunstriderUseLegendaryWeaponsAction::UseEquippedItemWithPacket(Item* item)
 {
-    if (!item || bot->CanUseItem(item) != EQUIP_ERR_OK || bot->IsNonMeleeSpellCast(true))
+    if (!item || bot->CanUseItem(item) != EQUIP_ERR_OK || bot->IsNonMeleeSpellCast(true, false, true))
         return false;
 
     // The worn piece's own use effect (item-use WI6); an item with none is not used, a refused use ends the tick

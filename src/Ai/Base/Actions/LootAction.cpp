@@ -13,8 +13,10 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
+#include "CompanyRules.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "FoodActions.h"
 #include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "Group.h"
@@ -271,13 +273,31 @@ bool CanTakeKey(Player* player, uint32 itemId)
     return proto && (!proto->MaxCount || !player->HasItemCount(itemId, proto->MaxCount, true));
 }
 
+// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
+bool HasPersonMember(Group* group)
+{
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        if (IsPersonPlayer(ref->GetSource()))
+            return true;
+    }
+
+    return false;
+}
+// GC7: whether this bot leaves dungeon keys to a person (CompanyRules::LeavesKeyToPerson)
+bool LeavesKeys(PlayerbotAI* botAI, Group* group)
+{
+    return CompanyRules::LeavesKeyToPerson(botAI->GetMaster() == botAI->GetBot(), HasOtherGameClientMaster(botAI),
+                                           HasPersonMember(group));
+}
+
 // A dungeon key that a player with a game client in the bot's group can still take.
 bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
     Group* group = bot->GetGroup();
-    if (!group || !bot->GetMap()->IsNonRaidDungeon() || !HasOtherGameClientMaster(botAI) ||
-        !GetLockKeyItems().contains(itemId))
+    if (!group || !bot->GetMap()->IsNonRaidDungeon() || !GetLockKeyItems().contains(itemId) ||
+        !LeavesKeys(botAI, group))
         return false;
 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -294,7 +314,7 @@ bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 bool LootAction::Execute(Event /*event*/)
 {
     if (AI_VALUE(LootObjectStack*, "available loot")->HasInteraction() || bot->GetLootGUID() ||
-        bot->IsNonMeleeSpellCast(false))
+        bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     LootObject lootObject = AI_VALUE(LootObject, "nearest loot");
@@ -304,21 +324,6 @@ bool LootAction::Execute(Event /*event*/)
     context->GetValue<LootObject>("loot target")->Set(lootObject);
     return true;
 }
-
-namespace
-{
-// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
-bool HasPersonMember(Group* group)
-{
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        if (IsPersonPlayer(ref->GetSource()))
-            return true;
-    }
-
-    return false;
-}
-}  // namespace
 
 bool LootAction::isUseful()
 {
@@ -372,6 +377,13 @@ enum ProfessionSpells
 
 bool OpenLootAction::Execute(Event /*event*/) { return TryOpen(false) != LootInteraction::Attempt::Failed; }
 
+// The loot of an emptied corpse is a cast (its skin), which a seated bot does not start (economy EC57)
+static bool LootsByCast(PlayerbotAI* botAI, ObjectGuid target)
+{
+    Creature const* const corpse = botAI->GetCreature(target);
+    return corpse && !corpse->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);
+}
+
 struct OpenLootAction::InteractionAdapter
 {
     OpenLootAction& Action;
@@ -414,6 +426,15 @@ struct OpenLootAction::InteractionAdapter
             return true;
         }
 
+        // PlayerbotAI::CastSpell stands a seated bot and fails that call, which would count as a failed attempt
+        if (Bot.IsSitState() && LootsByCast(Action.botAI, Target.guid))
+        {
+            Bot.SetStandState(UNIT_STAND_STATE_STAND);
+            Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
+            Stack.Trace("prepare", "stand_up");
+            return true;
+        }
+
         // A moment between two loots (PY6): the held transaction consumes the ticks, no window opens yet
         if (uint32 const left = Stack.StandLeft(getMSTime()))
         {
@@ -448,12 +469,18 @@ LootInteraction::Attempt OpenLootAction::TryOpen(bool encounter)
     if (encounter && bot->IsAlive() && botAI->CanMove() && availableLoot->ConsumeExpiry())
         return LootInteraction::Attempt::Prepared;
 
-    if (availableLoot->IsLootPending() || bot->GetLootGUID() || bot->IsNonMeleeSpellCast(false) ||
+    if (availableLoot->IsLootPending() || bot->GetLootGUID() || bot->IsNonMeleeSpellCast(false, false, true) ||
         (!encounter && bot->IsInCombat()) || !bot->IsAlive() || !botAI->CanMove() || bot->GetTransport() ||
         bot->GetVehicle() || LootInTheAir(bot))
         return LootInteraction::Attempt::Failed;
 
-    InteractionAdapter adapter{*this, *bot, *availableLoot, AI_VALUE(LootObject, "loot target"), encounter};
+    // A meal-seated bot starts no cast that can wait (PT8): the skin waits for the meal's end and is no failed attempt,
+    // which would put the hide off (economy EC57)
+    LootObject const target = AI_VALUE(LootObject, "loot target");
+    if (RestToFullAction::CastKeepsMeal(bot) && LootsByCast(botAI, target.guid))
+        return LootInteraction::Attempt::Failed;
+
+    InteractionAdapter adapter{*this, *bot, *availableLoot, target, encounter};
     return LootInteraction::Execute(adapter);
 }
 
@@ -488,7 +515,13 @@ bool OpenLootAction::RequestLoot(LootObject& lootObject)
             default:
                 if (!botAI->HasSkill(SKILL_SKINNING) || !GatherPassBy::Skins(botAI, lootObject.guid) ||
                     !botAI->CastSpell(SKINNING, creature))
+                {
+                    // EC57: why the loot of an emptied corpse was dropped as dry (the core's cast result, -1: no cast)
+                    LOG_DEBUG("playerbots", "{} skins no {}: cast result {}, stand state {}, corpse emptied {}",
+                              bot->GetName(), creature->GetEntry(), botAI->LastPrepareResult(), bot->getStandState(),
+                              creature->loot.isLooted());
                     return false;
+                }
                 NewRpgDoGatherAction::NoteHarvestCast(botAI, lootObject.guid);  // a creature stop's skin (WR20c)
                 GatherPassBy::NoteTake(botAI, lootObject.guid, true);           // a hide that paid (WR13c)
                 return true;
@@ -901,12 +934,9 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
 
     Player* holder = ObjectAccessor::FindPlayer(creature->loot.roundRobinPlayer);
     PlayerbotAI* botAI = holder ? GET_PLAYERBOT_AI(holder) : nullptr;
-    if (!botAI || !HasOtherGameClientMaster(botAI))
-        return;
-
     // Under master loot a white key stays behind the round-robin claim too.
-    Group* group = holder->GetGroup();
-    if (!group || group->GetLootMethod() == FREE_FOR_ALL)
+    Group* group = botAI ? holder->GetGroup() : nullptr;
+    if (!group || !LeavesKeys(botAI, group) || group->GetLootMethod() == FREE_FOR_ALL)
         return;
 
     bool const roundRobin = group->GetLootMethod() == ROUND_ROBIN;
@@ -927,7 +957,7 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
 
     Player* newLooter = nullptr;
     Player* master = botAI->GetMaster();
-    if (master->GetGroup() == group && master->IsAtLootRewardDistance(creature) && CanTakeKey(master, keyId))
+    if (master && master->GetGroup() == group && master->IsAtLootRewardDistance(creature) && CanTakeKey(master, keyId))
         newLooter = master;
 
     for (GroupReference* ref = group->GetFirstMember(); ref && !newLooter; ref = ref->next())

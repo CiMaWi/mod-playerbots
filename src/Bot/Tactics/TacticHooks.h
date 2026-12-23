@@ -54,14 +54,14 @@ struct TacticHooks
     // state.
     static bool OnFocus(BotTactics const& tactics, Unit const* target)
     {
-        return tactics.focusState && IsFocus(tactics, target);
+        return tactics.focusTarget && IsFocus(tactics, target);
     }
 
     // After OnFocus said yes; ownBefore: the own target before the cast
     static bool IsFocusAct(BotTactics const& tactics, Unit const* target, ObjectGuid ownBefore);
 
     // Before a cast. Tactic natural (the turn), owner pvp/positioning (VP): the cast waits for the bot's turn. Only
-    // after FaceTarget held the cast, so there is no test.
+    // after Face held the cast, so there is no test.
     static void NoteTurnWait(BotTactics& tactics, Unit const* target);
 
     // Before a cast. Tactic natural, owner pvp/positioning (VP): the cast that waited for the turn goes ahead. Test:
@@ -123,19 +123,12 @@ struct TacticHooks
 
     // "focus target" value. Tactic focustarget, owner pvp/targets (VG): the raw guid of the bot's focus, or 0. Test:
     // the state (a focus stays after a cleared mask).
-    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusState ? PickedGuid(tactics) : 0; }
+    static uint64 FocusPickGuid(BotTactics const& tactics) { return tactics.focusTarget ? PickedGuid(tactics) : 0; }
 
     // Reaction's think depth. Tactic interrupt, owner pvp/control (VC): the bot's decision on the target's last cast
     static InterruptCastSlot const* DecidedCast(PlayerbotAI* botAI, Unit const* target)
     {
         return OwnsInterrupt(botAI) ? LatestCast(botAI, target) : nullptr;
-    }
-
-    // Heal target. Tactic protect, owner pvp/defense (VR): the tactic picks the partner to protect.
-    static bool ProtectOwnsPick(PlayerbotAI* botAI)
-    {
-        BotTactics& tactics = botAI->GetTactics();
-        return tactics.AnyOn() && tactics.TacticActive(TacticId::Protect);
     }
 
     // The scheduler. Tactic cc (every arena's base), owner pvp/control (VC): how long until the next moment the tactic
