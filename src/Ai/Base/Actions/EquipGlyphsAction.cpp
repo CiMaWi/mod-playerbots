@@ -11,6 +11,7 @@
 #include "ObjectMgr.h"
 #include "Playerbots.h"
 #include "SpellMgr.h"
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,40 +24,42 @@ namespace
 
 void EquipGlyphsAction::BuildGlyphCache()
 {
-    if (!s_GlyphCache.empty())
-        return;
-
-    ItemTemplateContainer const* store = sObjectMgr->GetItemTemplateStore();
-
-    for (auto const& kv : *store)
+    // Filled once and then only read: bots on several map threads can run this at the same time
+    static std::once_flag once;
+    std::call_once(once, []()
     {
-        uint32 itemId = kv.first;
-        ItemTemplate const* proto = &kv.second;
-        if (!proto || proto->Class != ITEM_CLASS_GLYPH)
-            continue;
+        ItemTemplateContainer const* store = sObjectMgr->GetItemTemplateStore();
 
-        // inspect item spell
-        for (uint32 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        for (auto const& kv : *store)
         {
-            uint32 spellId = proto->Spells[i].SpellId;
-            if (!spellId) continue;
+            uint32 itemId = kv.first;
+            ItemTemplate const* proto = &kv.second;
+            if (!proto || proto->Class != ITEM_CLASS_GLYPH)
+                continue;
 
-            SpellInfo const* si = sSpellMgr->GetSpellInfo(spellId);
-            if (!si)         continue;
-
-            for (uint8 eff = 0; eff <= EFFECT_2; ++eff)
+            // inspect item spell
+            for (uint32 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
             {
-                if (si->Effects[eff].Effect != SPELL_EFFECT_APPLY_GLYPH)
-                    continue;
+                uint32 spellId = proto->Spells[i].SpellId;
+                if (!spellId) continue;
 
-                uint32 glyphId = si->Effects[eff].MiscValue;
-                if (!glyphId) continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(spellId);
+                if (!si)         continue;
 
-                if (auto const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
-                    s_GlyphCache[itemId] = {gp, proto};
+                for (uint8 eff = 0; eff <= EFFECT_2; ++eff)
+                {
+                    if (si->Effects[eff].Effect != SPELL_EFFECT_APPLY_GLYPH)
+                        continue;
+
+                    uint32 glyphId = si->Effects[eff].MiscValue;
+                    if (!glyphId) continue;
+
+                    if (auto const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
+                        s_GlyphCache[itemId] = {gp, proto};
+                }
             }
         }
-    }
+    });
 }
 
 EquipGlyphsAction::GlyphInfo const* EquipGlyphsAction::GetGlyphInfo(uint32 itemId)
