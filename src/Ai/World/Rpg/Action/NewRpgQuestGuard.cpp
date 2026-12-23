@@ -168,7 +168,7 @@ void GuardQuestSceneAction::Beside(Creature* giver)
     motion->MoveFollow(giver, Planner::QuestGuard::BESIDE_YARDS, GetFollowAngle());
 }
 
-void GuardQuestSceneAction::Lead()
+bool GuardQuestSceneAction::Lead()
 {
     WorldPosition const& end = botAI->rpgMemos.scene.end;
     if (bot->IsSitState())
@@ -176,8 +176,10 @@ void GuardQuestSceneAction::Lead()
     // A mount would leave the giver behind
     if (bot->IsMounted())
         bot->Dismount();
-    if (bot->GetExactDist(end) > LEAD_REACH_YARDS)
-        MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ());
+    if (bot->isMoving() || bot->GetExactDist(end) <= LEAD_REACH_YARDS)
+        return true;
+    return MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ()) ||
+           refusal != Refusal::NoHeight;
 }
 
 void GuardQuestSceneAction::Rouse(Creature* giver)
@@ -237,7 +239,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
         case Act::Lost:
             // Lost as often as any give-up, the quest is left (QuestLogRules.h GIVE_UP_LIMIT)
             QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
-            End("lost", seen.yards);
+            End(giver && !giver->IsAlive() ? "died" : "lost", seen.yards);
             return true;
         case Act::Defend:
             context->GetValue<Unit*>("current target")->Set(attacker);
@@ -254,7 +256,12 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             Beside(giver);
             return true;
         case Act::Lead:
-            Lead();
+            // An end the bot's search does not reach (q5321: a way of 2,000 yd) is asked once
+            if (!Lead())
+            {
+                QuestFailRecord::Note(bot, scene.quest, SCENE_LOST, 0);
+                End("no_way", bot->GetExactDist(scene.end));
+            }
             return true;
         case Act::Rouse:
             Rouse(giver);

@@ -29,6 +29,7 @@ constexpr std::uint8_t USE_RETRIES = 3;       // refusals that waiting may chang
 constexpr float USE_REACH_MIN_YARDS = 3.0f;   // the walk in: the rule's range less a margin, within these bounds
 constexpr float USE_REACH_MAX_YARDS = 15.0f;
 constexpr float USE_REACH_MARGIN_YARDS = 2.0f;
+constexpr float USE_REACH_RISE_YARDS = 5.0f;  // the room on the floor under a target that hangs over it
 
 // The rule the bot works an objective by: of the objective's own rules, else of the rules that complete the quest
 // (QuestIndex attaches those to the event or to the objectives no spawn places), the first of the objective's kind
@@ -56,10 +57,14 @@ UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind
     return {nullptr, items ? NO_ITEM : NO_SPELL};
 }
 
-// How far from the target the bot stands to use: inside the spell's range, and near enough to see the target
-inline float UseReach(float rangeYards)
+// How far from the target the bot stands to use: inside the spell's range, and near enough to see the target. A target
+// that hangs `rise` yards over the floor (a marker at a tower's top, q10078) is used from the floor under it, as far as
+// the range allows
+inline float UseReach(float rangeYards, float rise = 0.0f)
 {
-    return std::clamp(rangeYards - USE_REACH_MARGIN_YARDS, USE_REACH_MIN_YARDS, USE_REACH_MAX_YARDS);
+    float const inRange = std::max(rangeYards - USE_REACH_MARGIN_YARDS, USE_REACH_MIN_YARDS);
+    float const near = std::min(inRange, USE_REACH_MAX_YARDS);
+    return std::max(near, std::min(inRange, rise + USE_REACH_RISE_YARDS));
 }
 
 // Whether a rule's targets are gameobjects (an item used on an object, a lock's key, a spell focus) or creatures

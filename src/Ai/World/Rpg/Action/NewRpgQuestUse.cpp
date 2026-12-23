@@ -122,6 +122,14 @@ bool LiesDead(Creature const* creature)
            creature->HasDynamicFlag(UNIT_DYNFLAG_DEAD);
 }
 
+// How near a creature the rule's use is made: from the floor under one that hangs over it (UseReach)
+float ReachOf(Planner::QuestUseRule const& rule, Creature const* creature)
+{
+    float const z = creature->GetPositionZ();
+    float const ground = creature->GetMapHeight(creature->GetPositionX(), creature->GetPositionY(), z);
+    return Planner::QuestExec::UseReach(rule.rangeYards, ground > INVALID_HEIGHT ? std::max(z - ground, 0.0f) : 0.0f);
+}
+
 UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule const& rule, Creature* creature)
 {
     UseSeen seen;
@@ -136,8 +144,7 @@ UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule 
     // read as used and never counted. A player does not use a quest item on a target another one is working on
     seen.taken = rule.itemId && rule.spellId && creature->HasAura(rule.spellId) &&
                  !creature->HasAura(rule.spellId, bot->GetGUID());
-    seen.inReach =
-        bot->GetDistance(creature) <= Planner::QuestExec::UseReach(rule.rangeYards) && bot->IsWithinLOSInMap(creature);
+    seen.inReach = bot->GetDistance(creature) <= ReachOf(rule, creature) && bot->IsWithinLOSInMap(creature);
     return seen;
 }
 
@@ -334,6 +341,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     WorldObject* target = go ? static_cast<WorldObject*>(go) : creature;
     float const yards = target ? bot->GetDistance(target) : 0.0f;
+    float const reach = creature ? ReachOf(*rule, creature) : Planner::QuestExec::UseReach(rule->rangeYards);
 
     UseSeen const seen = go ? SeeObject(bot, data, *rule, go) : See(bot, data, *rule, creature);
     UseAct const act = Planner::QuestExec::UseVerdict(seen);
@@ -364,9 +372,8 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     if (data.repointAt)
     {
         bool const late = GetMSTimeDiffToNow(data.repointAt) > Planner::QuestExec::REPOINT_MS;
-        ::GoTo::Answer const answer = late ? ::GoTo::Answer::Failed
-                                           : Approach(data.targetGuid, Planner::QuestExec::UseReach(rule->rangeYards),
-                                                      false, true, data.SightAvoid());
+        ::GoTo::Answer const answer =
+            late ? ::GoTo::Answer::Failed : Approach(data.targetGuid, reach, false, true, data.SightAvoid());
         if (answer == ::GoTo::Answer::Failed)
         {
             Trace(bot, "repoint", late ? "time" : "no_point", static_cast<float>(data.sightPoints), data.questId,
@@ -380,11 +387,15 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         data.repointAt = 0;
         repointed = true;
     }
-    if (act == UseAct::Walk && !repointed)
+    // A creature inside a model (an invisible marker) is never in sight: at its stand point the use is asked, and the
+    // core's own check answers it
+    bool const blind = creature && act == UseAct::Walk && yards <= reach &&
+                       Approach(data.targetGuid, reach, false, false, data.SightAvoid()) == ::GoTo::Answer::There;
+    if (act == UseAct::Walk && !repointed && !blind)
     {
         data.targetPos =
             WorldPosition(bot->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
-        return WalkOn(data, data.targetPos, yards, true, entry, Planner::QuestExec::UseReach(rule->rangeYards));
+        return WalkOn(data, data.targetPos, yards, true, entry, reach);
     }
 
     ResetWalk(data);

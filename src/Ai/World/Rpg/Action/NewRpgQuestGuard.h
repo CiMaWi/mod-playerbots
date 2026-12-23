@@ -39,7 +39,8 @@ public:
 private:
     Unit* FoeOf(Creature* giver) const;
     void Beside(Creature* giver);
-    void Lead();
+    // False: the bot finds no way to where the quest ends
+    bool Lead();
     void Rouse(Creature* giver);
     void End(char const* reason, float yards);
 };

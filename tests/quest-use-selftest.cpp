@@ -145,7 +145,7 @@ void CensusCases()
     Check(targets(90030) == "1:90300/701 2:90300/702 ",
           "one item on two creatures: a rule per objective, none for the creature it is not named for, got " +
               targets(90030));
-    Check(RulesOf(table, 90030).front().rangeYards == 5.0f, "a target's spell with a focus is cast well inside it");
+    Check(RulesOf(table, 90030).front().rangeYards == 6.0f, "a target's spell with a focus is cast well inside it");
     Check(targets(90031) == "0:90310/711 1:90310/712 ", "one item on two objects, got " + targets(90031));
     Check(targets(90032) == "0:90320/721 1:90323/722 ",
           "an objective another item has as its own keeps that item, got " + targets(90032));

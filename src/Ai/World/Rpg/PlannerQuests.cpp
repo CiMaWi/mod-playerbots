@@ -324,6 +324,11 @@ void GatherUses(QuestGather& input)
         spell.classFamily = info->SpellFamilyName != SPELLFAMILY_GENERIC;
         spell.focusId = info->RequiresSpellFocus;
         spell.rangeYards = info->GetMaxRange(info->IsPositive());
+        // A spell round its caster reaches as far as its area (q11245's flares)
+        if (spell.rangeYards <= 0.0f)
+            for (SpellEffectInfo const& effect : info->GetEffects())
+                if (effect.IsEffect() && effect.IsTargetingArea())
+                    spell.rangeYards = std::max(spell.rangeYards, effect.CalcRadius());
         if (spell.focusId)
             if (auto const it = focusObjects.find(spell.focusId); it != focusObjects.end())
             {
