@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <utility>
 
 #include "AllBattlegroundScript.h"
@@ -46,8 +47,8 @@ namespace
 {
 constexpr uint32 CheckIntervalMs = 500;
 constexpr uint32 NoCandidateRetryMs = 5 * IN_MILLISECONDS;
-// A team logged in for a player is not there after this long: the next one
-constexpr uint32 BringRetryMs = 60 * IN_MILLISECONDS;
+// A team that logs in for a player is waited for at most this long
+constexpr uint32 BringMaxMs = 60 * IN_MILLISECONDS;
 constexpr size_t MaxPickRecords = 20;
 
 uint32 UnixNow() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
@@ -85,6 +86,15 @@ MatchmakerPick Matchmaker::Pick(uint32 mmr, bool rated, uint32 waitSeconds,
                                 std::vector<MatchmakerCandidate> const& candidates, std::vector<uint32> const& recent,
                                 MatchmakerSettings const& settings, float roll)
 {
+    MatchmakerPick const ladder = PickAmong(mmr, rated, waitSeconds, candidates, recent, settings, roll, false);
+    return ladder.Index >= 0 ? ladder : PickAmong(mmr, rated, waitSeconds, candidates, recent, settings, roll, true);
+}
+
+MatchmakerPick Matchmaker::PickAmong(uint32 mmr, bool rated, uint32 waitSeconds,
+                                     std::vector<MatchmakerCandidate> const& candidates,
+                                     std::vector<uint32> const& recent, MatchmakerSettings const& settings, float roll,
+                                     bool world)
+{
     MatchmakerPick result;
     // First without every recent opponent; when only those are left, without the newest one
     for (size_t const skipped : {recent.size(), std::min<size_t>(recent.size(), 1)})
@@ -95,7 +105,7 @@ MatchmakerPick Matchmaker::Pick(uint32 mmr, bool rated, uint32 waitSeconds,
         for (size_t i = 0; i < candidates.size(); ++i)
         {
             MatchmakerCandidate const& candidate = candidates[i];
-            if (candidate.Busy || candidate.Pinned ||
+            if (candidate.Busy || candidate.Pinned || candidate.World != world ||
                 std::find(recentBegin, recent.end(), candidate.TeamId) != recent.end())
                 continue;
 
@@ -111,6 +121,7 @@ MatchmakerPick Matchmaker::Pick(uint32 mmr, bool rated, uint32 waitSeconds,
         if (rated)
         {
             window = std::max<uint32>(settings.Window + settings.WindowGrowth * waitSeconds, 1);
+            result.Widened = window < nearest;
             while (window < nearest)
                 window =
                     window > std::numeric_limits<uint32>::max() / 2 ? std::numeric_limits<uint32>::max() : window * 2;
@@ -152,7 +163,7 @@ MatchmakerPick Matchmaker::Pick(uint32 mmr, bool rated, uint32 waitSeconds,
 
 void Matchmaker::OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating)
 {
-    if (!sPlayerbotAIConfig.Ladder.Matchmaker.Enable || arenaType != ARENA_TYPE_2v2 || !IsRealPlayer(leader))
+    if (!sPlayerbotAIConfig.Ladder.Matchmaker.Enable || !IsRealPlayer(leader))
         return;
 
     if (!rated && !sPlayerbotAIConfig.Ladder.Matchmaker.Skirmish)
@@ -379,26 +390,16 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
     MatchmakerPick const pick = Pick(request.Source.Mmr, request.Source.Rated, waitSeconds, candidates,
                                      RecentFor(request), Settings(), frand(0.0f, 1.0f));
     request.PhaseSinceMs = now;
-    if (pick.Index < 0)
+    if (WaitsForLogin(request, candidates, pick, now) || pick.Index < 0)
     {
+        std::string const reason = pick.Index < 0 ? "no free team" : "only a distant team is free";
         if (request.Note.empty())
-            LOG_INFO("playerbots", "Matchmaker: no free team for {} ({} pool teams of the type); retrying",
-                     request.LeaderName, candidates.size());
+            LOG_INFO("playerbots", "Matchmaker: {} for {} ({} bot teams of {}v{}); retrying", reason,
+                     request.LeaderName, candidates.size(), request.Source.ArenaType, request.Source.ArenaType);
 
-        request.Note = "no free team";
-        // One team logs in at a time; the picks go on meanwhile
-        if (!request.BroughtTeamId || getMSTimeDiff(request.BroughtAtMs, now) >= BringRetryMs)
-        {
-            std::vector<uint32> avoid = RecentFor(request);
-            if (request.BroughtTeamId)
-                avoid.push_back(request.BroughtTeamId);
-
-            request.BroughtTeamId = KeptTeams::Instance().Bring(request.Source.ArenaType, request.Source.Mmr, avoid);
-            request.BroughtAtMs = now;
-        }
-
+        request.Note = reason;
         if (request.BroughtTeamId)
-            request.Note = Acore::StringFormat("no free team; team #{} logs in", request.BroughtTeamId);
+            request.Note += Acore::StringFormat("; team #{} logs in", request.BroughtTeamId);
 
         request.DelayMs = NoCandidateRetryMs;
         return;
@@ -448,6 +449,37 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
              "Matchmaker: picked team #{} <{}> for {} ({}, mmr distance {}, window {}, {} eligible, waited {} s)",
              request.TeamId, team->GetName(), request.LeaderName, request.Source.Rated ? "rated" : "skirmish",
              request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0, pick.Window, pick.Eligible, waitSeconds);
+}
+
+bool Matchmaker::WaitsForLogin(Request& request, std::vector<MatchmakerCandidate> const& candidates,
+                               MatchmakerPick const& pick, uint32 now)
+{
+    if (pick.Index >= 0 && !pick.Widened)
+        return false;
+
+    if (request.BroughtTeamId)
+    {
+        bool const arrived =
+            std::any_of(candidates.begin(), candidates.end(), [&request](MatchmakerCandidate const& candidate)
+                        { return candidate.TeamId == request.BroughtTeamId && !candidate.Busy; });
+        if (!arrived && getMSTimeDiff(request.BroughtAtMs, now) < BringMaxMs)
+            return true;
+
+        // One try for a nearer team; for any team at all, the next one
+        if (pick.Index >= 0)
+            return false;
+    }
+
+    std::vector<uint32> avoid = RecentFor(request);
+    if (request.BroughtTeamId)
+        avoid.push_back(request.BroughtTeamId);
+
+    uint32 const closerThan =
+        pick.Index < 0 ? std::numeric_limits<uint32>::max() : Distance(request.Source.Mmr, candidates[pick.Index].Mmr);
+    request.BroughtTeamId =
+        KeptTeams::Instance().Bring(request.Source.ArenaType, request.Source.Mmr, closerThan, avoid);
+    request.BroughtAtMs = now;
+    return request.BroughtTeamId != 0;
 }
 
 void Matchmaker::Release(Request& request, bool dequeue)
@@ -535,16 +567,15 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
     PvPDifficultyEntry const* leaderBracket =
         leader && bgt ? GetBattlegroundBracketByLevel(bgt->GetMapId(), leader->GetLevel()) : nullptr;
     TeamActivity const& activity = TeamActivity::Instance();
-    bool const poolOnly = sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly;
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
     {
         ArenaTeamPurpose const purpose = BotArenaTeams::Instance().PurposeOf(id);
-        if (team->GetType() != arenaType || purpose == ArenaTeamPurpose::None ||
-            (poolOnly && purpose != ArenaTeamPurpose::Ladder))
+        if (team->GetType() != arenaType || purpose == ArenaTeamPurpose::None)
             continue;
 
         MatchmakerCandidate candidate;
         candidate.TeamId = id;
+        candidate.World = purpose == ArenaTeamPurpose::World;
         CandidateTeam entry;
         entry.Team = team;
         std::string reason;
@@ -619,14 +650,13 @@ bool Matchmaker::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     Matchmaker& matchmaker = Instance();
     handler->PSendSysMessage(
         "Matchmaker {}: skirmish {}, delay {}-{} s, window {} + {}/s, width {}, {} recent opponents skipped, timeout "
-        "{} s, {} picks per queue, {}; {} requests",
+        "{} s, {} picks per queue; {} requests",
         sPlayerbotAIConfig.Ladder.Matchmaker.Enable ? "on" : "off",
         sPlayerbotAIConfig.Ladder.Matchmaker.Skirmish ? "on" : "off",
         sPlayerbotAIConfig.Ladder.Matchmaker.DelayMinSeconds, sPlayerbotAIConfig.Ladder.Matchmaker.DelayMaxSeconds,
         sPlayerbotAIConfig.Ladder.Matchmaker.Window, sPlayerbotAIConfig.Ladder.Matchmaker.WindowGrowth,
         sPlayerbotAIConfig.Ladder.Matchmaker.MmrWidth, sPlayerbotAIConfig.Ladder.Matchmaker.RecentOpponents,
         sPlayerbotAIConfig.Ladder.Matchmaker.TimeoutSeconds, sPlayerbotAIConfig.Ladder.Matchmaker.MaxPicks,
-        sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly ? "ladder teams" : "every random bot team",
         matchmaker._requests.size());
 
     uint32 const now = getMSTime();
@@ -678,10 +708,23 @@ bool Matchmaker::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
 bool Matchmaker::HandleCandidatesCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Matchmaker::HandleCandidatesCommand");
-    Optional<uint32> const mmr = args && *args ? Acore::StringTo<uint32>(args) : Optional<uint32>();
-    if (args && *args && !mmr)
+    uint8 type = ARENA_TYPE_2v2;
+    Optional<uint32> mmr;
+    bool valid = true;
+    std::istringstream words(args ? args : "");
+    for (std::string word; words >> word;)
     {
-        handler->SendSysMessage("Usage: .playerbots ladder matchmaker candidates [mmr]");
+        if (word == "2v2" || word == "3v3" || word == "5v5")
+            type = static_cast<uint8>(word[0] - '0');
+        else if (Optional<uint32> const number = Acore::StringTo<uint32>(word))
+            mmr = number;
+        else
+            valid = false;
+    }
+
+    if (!valid)
+    {
+        handler->SendSysMessage("Usage: .playerbots ladder matchmaker candidates [2v2|3v3|5v5] [mmr]");
         handler->SetSentErrorMessage(true);
         return false;
     }
@@ -689,7 +732,7 @@ bool Matchmaker::HandleCandidatesCommand(ChatHandler* handler, char const* args)
     std::vector<MatchmakerCandidate> candidates;
     std::vector<CandidateTeam> teams;
     std::vector<std::string> reasons;
-    BuildCandidates(nullptr, ARENA_TYPE_2v2, candidates, teams, &reasons);
+    BuildCandidates(nullptr, type, candidates, teams, &reasons);
     std::vector<size_t> order(candidates.size());
     for (size_t i = 0; i < order.size(); ++i)
         order[i] = i;
@@ -705,13 +748,14 @@ bool Matchmaker::HandleCandidatesCommand(ChatHandler* handler, char const* args)
         if (!candidate.Busy && !candidate.Pinned)
             ++freeTeams;
 
-        handler->PSendSysMessage("  #{} <{}> mmr {}{}: {}", candidate.TeamId, teams[i].Team->GetName(), candidate.Mmr,
+        handler->PSendSysMessage("  #{} <{}> {}, mmr {}{}: {}", candidate.TeamId, teams[i].Team->GetName(),
+                                 candidate.World ? "world" : "ladder", candidate.Mmr,
                                  mmr ? Acore::StringFormat(" (distance {})", Distance(candidate.Mmr, center)) : "",
                                  reasons[i]);
     }
 
-    handler->PSendSysMessage("{} 2v2 teams, {} free (no level bracket check without a player)", candidates.size(),
-                             freeTeams);
+    handler->PSendSysMessage("{} {}v{} teams, {} free (no level bracket check without a player)", candidates.size(),
+                             type, type, freeTeams);
     return true;
 }
 
@@ -803,6 +847,14 @@ bool Matchmaker::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
         candidate.Busy = true;
 
     check(Pick(PlayerMmr, true, 600, busyOnly, {}, settings, 0.5f).Index < 0, "a pick among busy teams only");
+
+    // A team of the world only while no ladder team is free, and a far one counts as such
+    std::vector<MatchmakerCandidate> mixed = {{1, 2500, false, false}, {2, 1500, false, false, true}};
+    MatchmakerPick const ladderFirst = Pick(PlayerMmr, true, 0, mixed, {}, settings, 0.5f);
+    check(ladderFirst.Index == 0 && ladderFirst.Widened, "a world team was picked before a free ladder team");
+    mixed[0].Busy = true;
+    MatchmakerPick const world = Pick(PlayerMmr, true, 0, mixed, {}, settings, 0.5f);
+    check(world.Index == 1 && !world.Widened, "no world team was picked with every ladder team busy");
 
     // Skirmish: no MMR weight, every free team equally likely
     counts = draw(0, false, 0, {}, candidates, maxDistance);

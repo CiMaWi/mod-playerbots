@@ -562,7 +562,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 26, "Arena team");
         visit(LadderFamily, 8, "Ladder");
-        visit(MatchmakerFamily, 10, "Ladder matchmaker");
+        visit(MatchmakerFamily, 9, "Ladder matchmaker");
         visit(AcquaintanceFamily, 15, "Acquaintance");
         visit(MatchLogFamily, 3, "Match log");
         visit(PvpTestFamily, 3, "PvP test");
@@ -1039,11 +1039,10 @@ void TestWorldFamilies()
     LoadConfigFamily(MatchmakerFamily, matchmaker, ladderEmpty, warn);
     Check(ladder.Role == 0 && ladder.ServerId.empty() && ladder.DepartTimeoutSeconds == 600 &&
               ladder.ContactMinutes == 15 && ladder.Teams2v2 == 60 && ladder.Teams3v3 == 40 && ladder.Teams5v5 == 20 &&
-              ladder.KeptTeams == 3 &&
-              ladder.TeamBots() == 340 && !matchmaker.Enable && matchmaker.DelayMinSeconds == 3 &&
-              matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
-              matchmaker.PoolOnly && ladderEmpty.missingWarnings.size() == 11,
-          "ladder: the defaults; the role, the server id and the seven listed tuning keys warn when missing");
+              ladder.KeptTeams == 3 && ladder.TeamBots() == 340 && !matchmaker.Enable &&
+              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
+              ladderEmpty.missingWarnings.size() == 11,
+          "ladder: the defaults; the role, the server id and the eight listed tuning keys warn when missing");
     FakeReader ladderReader;
     ladderReader.values = {{"Playerbots.Ladder.Role", "7"},
                            {"Playerbots.Ladder.Teams3v3", "9999"},

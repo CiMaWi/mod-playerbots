@@ -12,7 +12,7 @@
 #include "Define.h"
 
 // The ladder's matchmaker (Playerbots.Ladder.Matchmaker.*, Matchmaker.cpp; PlayerbotAIConfig::Ladder.Matchmaker), read
-// once at config load. It answers each 2v2 arena queue of a real player's group with one resident ladder team, queued a
+// once at config load. It answers each arena queue of a real player's group with one resident bot team, queued a
 // few seconds later, so the core pairs the two (the conf.dist text of Playerbots.Ladder.Matchmaker.* describes it).
 struct MatchmakerConfig
 {
@@ -27,7 +27,6 @@ struct MatchmakerConfig
     uint32 TimeoutSeconds = 60;  // 5-3600: a drawn team forms its group and is paired within this
     uint32 MaxPicks = 3;         // 1-100: teams drawn at most for one queue
     bool Skirmish = true;        // answer skirmish queues too
-    bool PoolOnly = true;        // draw only ladder teams
 };
 
 // The ladder (Playerbots.Ladder.*; PlayerbotAIConfig::Ladder), read once at config load

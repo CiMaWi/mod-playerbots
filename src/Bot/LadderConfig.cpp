@@ -34,7 +34,7 @@ constexpr std::array<LadderRow, 8> LadderRows = {{
 
 using MatchmakerRow = ConfigRow<MatchmakerConfig>;
 
-constexpr std::array<MatchmakerRow, 10> MatchmakerRows = {{
+constexpr std::array<MatchmakerRow, 9> MatchmakerRows = {{
     {"DelayMinSeconds", &MatchmakerConfig::DelayMinSeconds, 0, 600, ConfigKind::TuningListed},
     {"DelayMaxSeconds", &MatchmakerConfig::DelayMaxSeconds, 0, 600, ConfigKind::TuningListed},
     {"MmrWidth", &MatchmakerConfig::MmrWidth, 1, 5000},
@@ -44,7 +44,6 @@ constexpr std::array<MatchmakerRow, 10> MatchmakerRows = {{
     {"TimeoutSeconds", &MatchmakerConfig::TimeoutSeconds, 5, 3600, ConfigKind::TuningListed},
     {"MaxPicks", &MatchmakerConfig::MaxPicks, 1, 100},
     {"Skirmish", &MatchmakerConfig::Skirmish, 0, 0},
-    {"PoolOnly", &MatchmakerConfig::PoolOnly, 0, 0},
 }};
 
 }  // namespace

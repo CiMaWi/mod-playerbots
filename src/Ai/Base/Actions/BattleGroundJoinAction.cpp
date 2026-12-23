@@ -233,9 +233,9 @@ bool BGJoinAction::shouldJoinBg(BattlegroundQueueTypeId queueTypeId, Battlegroun
         BracketSize = (uint32)(type * 2);
         TeamSize = (uint32)type;
 
-        // Main's matchmaker (DM.6) answers a real player's 2v2 queue with one resident team of its own: no bot joins
-        // the queues it answers through this action
-        bool const matchmakerRated = sPlayerbotAIConfig.Ladder.Matchmaker.Enable && type == ARENA_TYPE_2v2;
+        // Main's matchmaker (DM.6) answers a real player's arena queue with one resident team: no bot joins the queues
+        // it answers through this action
+        bool const matchmakerRated = sPlayerbotAIConfig.Ladder.Matchmaker.Enable;
         bool const matchmakerSkirmish = matchmakerRated && sPlayerbotAIConfig.Ladder.Matchmaker.Skirmish;
 
         // Check if bots should join Rated Arena (Only captains can queue)

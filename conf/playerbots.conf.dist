@@ -2206,19 +2206,21 @@ Playerbots.Ladder.Teams5v5 = 20
 # Default: 3
 Playerbots.Ladder.KeptTeams = 3
 
-# Main: answers each 2v2 arena queue of a real player's group (rated, and skirmish with
-# Playerbots.Ladder.Matchmaker.Skirmish) with one resident ladder team (Playerbots.Ladder.Teams2v2), queued a few
+# Main: answers each arena queue of a real player's group (2v2, 3v3 and 5v5, rated, and skirmish with
+# Playerbots.Ladder.Matchmaker.Skirmish) with one resident ladder team of that size
+# (Playerbots.Ladder.Teams2v2/3v3/5v5), or, while none of them is free, one of the world's bot teams, queued a few
 # seconds later, so the core pairs the two: set the worldserver's Arena.MaxRatingDifference = 0 and keep bot rated
 # arena auto-join off (Playerbots.Ladder.Role = 1 does that). The team is drawn at random around the group's MMR,
-# weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the
-# player's wait (an empty window doubles until it holds a team). Never drawn: one of the last RecentOpponents teams
-# a player of the group faced (when only those are free, all but the last one), a pinned team
-# (Playerbots.Ladder.ContactMinutes) and a team with a member offline, in a battleground or its queue, a dungeon or
-# raid, the dungeon finder, another level bracket, or moving between servers. A drawn team that has not formed its
-# group, or not been paired, within TimeoutSeconds leaves the queue and another is drawn, up to MaxPicks per queue.
-# When the player leaves the queue the team leaves it too; its group is dissolved then and after the match. A group
-# with fewer players than the arena type is not answered. The recent opponents are kept in memory only. Never on
-# an arena server (Role = 2). Commands: .playerbots ladder matchmaker status|candidates [mmr]|selftest
+# weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the player's
+# wait (an empty window doubles until it holds a team, unless a nearer ladder team is offline: that one logs in first,
+# for up to a minute). Never drawn: one of the last RecentOpponents teams a player of the group faced (when only those
+# are free, all but the last one), a pinned team (Playerbots.Ladder.ContactMinutes) and a team with a member offline,
+# in a battleground or its queue, a dungeon or raid, the dungeon finder, another level bracket, or moving between
+# servers. A drawn team that has not formed its group, or not been paired, within TimeoutSeconds leaves the queue and
+# another is drawn, up to MaxPicks per queue. When the player leaves the queue the team leaves it too; its group is
+# dissolved then and after the match. A group with fewer players than the arena type is not answered. The recent
+# opponents are kept in memory only. Never on an arena server (Role = 2). Commands: .playerbots ladder matchmaker
+# status|candidates [2v2|3v3|5v5] [mmr]|selftest
 # On exactly at Playerbots.Ladder.Role = 1.
 
 # Seconds from the player's queue to the pick: a random value in this range (0-600)
@@ -2243,11 +2245,6 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: 3
 
 # Answer skirmish (unrated) queues too, drawn without the MMR weight
-# Default: 1
-
-# Draw only ladder teams (Playerbots.Ladder.Teams2v2, those in memory here). 0: every 2v2 team of
-# random bots in memory, also the world teams' rosters of up to 3 (the captain and the next free members play; a
-# member in a battleground or its queue still makes the team busy)
 # Default: 1
 
 # PvP gear for ladder bots (a random bot at the maximum level in an arena team; real players and their bots are never

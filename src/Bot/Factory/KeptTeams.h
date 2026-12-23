@@ -34,8 +34,9 @@ public:
 
     bool IsKept(ObjectGuid guid) const { return _members.contains(guid.GetCounter()); }
 
-    // Logs in the offline team nearest to a rating and keeps it for a while. Its id, 0: there is none
-    uint32 Bring(uint8 type, uint32 rating, std::vector<uint32> const& avoid);
+    // Logs in the offline team nearest to a rating, if it is closer than that, and keeps it for a while. Its id, 0:
+    // there is none
+    uint32 Bring(uint8 type, uint32 rating, uint32 closerThan, std::vector<uint32> const& avoid);
 
     // Of each size: teams kept, whole free ones, and the share of the checks that found fewer of these than wanted
     std::string StatusText() const;

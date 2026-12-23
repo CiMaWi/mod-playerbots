@@ -186,7 +186,7 @@ void KeptTeams::Update(uint32 diff)
     RebuildMembers();
 }
 
-uint32 KeptTeams::Bring(uint8 type, uint32 rating, std::vector<uint32> const& avoid)
+uint32 KeptTeams::Bring(uint8 type, uint32 rating, uint32 closerThan, std::vector<uint32> const& avoid)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("KeptTeams::Bring");
     if (!IsReady())
@@ -194,7 +194,11 @@ uint32 KeptTeams::Bring(uint8 type, uint32 rating, std::vector<uint32> const& av
 
     std::vector<KeptTeamRules::Team> const teams = TeamsOf(type);
     std::size_t const index = KeptTeamRules::NearestOffline(teams, rating, avoid);
-    ArenaTeam* team = index < teams.size() ? sArenaTeamMgr->GetArenaTeamById(teams[index].Id) : nullptr;
+    if (index >= teams.size() ||
+        std::max(teams[index].Rating, rating) - std::min(teams[index].Rating, rating) >= closerThan)
+        return 0;
+
+    ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teams[index].Id);
     if (!team)
         return 0;
 

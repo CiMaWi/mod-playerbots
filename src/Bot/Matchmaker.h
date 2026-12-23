@@ -29,6 +29,7 @@ struct MatchmakerCandidate
     uint32 Mmr = 0;
     bool Busy = false;  // a member is offline, in a battleground or its queue, a dungeon or raid, the LFG or a move
     bool Pinned = false;
+    bool World = false;  // no ladder team: drawn only when no ladder team can be
 };
 
 struct MatchmakerSettings
@@ -40,13 +41,15 @@ struct MatchmakerSettings
 
 struct MatchmakerPick
 {
-    int32 Index = -1;     // into the candidates; -1: none could be drawn
-    uint32 Window = 0;    // the MMR window drawn from (0: unrated, no window)
-    uint32 Eligible = 0;  // candidates inside the window
+    int32 Index = -1;      // into the candidates; -1: none could be drawn
+    uint32 Window = 0;     // the MMR window drawn from (0: unrated, no window)
+    uint32 Eligible = 0;   // candidates inside the window
+    bool Widened = false;  // the window doubled: the nearest team is farther than the wait allows
 };
 
-// Main (Playerbots.Ladder.Role = 1, DM.6): answers each 2v2 arena queue of a real player's group with one
-// resident ladder team of the pool, queued a few seconds later, drawn around the group's MMR. The OnAddGroup hook only
+// Main (Playerbots.Ladder.Role = 1, DM.6): answers each arena queue of a real player's group, of
+// every size, with one resident ladder team, else a team of the world, queued a few seconds later, drawn around the
+// group's MMR. The OnAddGroup hook only
 // records the request; the pick, the group formation, the queue and the leftovers run in Update on the world thread.
 // Nothing is persisted.
 class Matchmaker
@@ -58,14 +61,15 @@ public:
         return instance;
     }
 
-    // Draws one candidate: never a busy, pinned or recent one (oldest first; when only recent ones are left, all but
-    // the newest may be drawn), rated inside an MMR window that grows with the wait (an empty window doubles until it
-    // holds a candidate), weighted by 1 / (1 + (distance / MmrWidth)^2); unrated uniformly. roll is in [0, 1). Pure
+    // Draws one candidate, a ladder team if one can be: never a busy, pinned or recent one (oldest first; when only
+    // recent ones are left, all but the newest may be drawn), rated inside an MMR window that grows with the wait (an
+    // empty window doubles until it holds a candidate), weighted by 1 / (1 + (distance / MmrWidth)^2); unrated
+    // uniformly. roll is in [0, 1). Pure
     static MatchmakerPick Pick(uint32 mmr, bool rated, uint32 waitSeconds,
                                std::vector<MatchmakerCandidate> const& candidates, std::vector<uint32> const& recent,
                                MatchmakerSettings const& settings, float roll);
 
-    // AllBattlegroundScript::OnAddGroup: records a real player's group queue (2v2); never touches the queue
+    // AllBattlegroundScript::OnAddGroup: records a real player's group queue; never touches the queue
     void OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating);
     // World thread; returns at once while no request is pending
     void Update(uint32 diff);
@@ -138,14 +142,20 @@ private:
 
     static MatchmakerSettings Settings();
     static char const* PhaseName(Phase phase);
-    // The 2v2 teams the matchmaker may draw (ladder teams, or every random bot team with PoolOnly = 0) with their
-    // state; reasons (optional) says why a team is busy or pinned
+    // The bots' teams of a size with their state; reasons (optional) says why a team is busy or pinned
+    static MatchmakerPick PickAmong(uint32 mmr, bool rated, uint32 waitSeconds,
+                                    std::vector<MatchmakerCandidate> const& candidates,
+                                    std::vector<uint32> const& recent, MatchmakerSettings const& settings, float roll,
+                                    bool world);
     static void BuildCandidates(Player* leader, uint8 arenaType, std::vector<MatchmakerCandidate>& candidates,
                                 std::vector<CandidateTeam>& teams, std::vector<std::string>* reasons);
 
     void TakeIncoming(uint32 now);
     bool Step(Request& request, uint32 now);
     void TryPick(Request& request, Player* leader, uint32 now);
+    // Whether the request waits for an offline team that logs in: none is free, or only one farther away than it
+    bool WaitsForLogin(Request& request, std::vector<MatchmakerCandidate> const& candidates, MatchmakerPick const& pick,
+                       uint32 now);
     void Release(Request& request, bool dequeue);
     void SetOutcome(uint32 serial, std::string const& outcome);
     std::vector<uint32> RecentFor(Request const& request) const;
