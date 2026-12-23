@@ -86,7 +86,7 @@ public:
                 {"bg_place_blood_elf", "Blood Elf", TOWERS[POINT_BLOOD_ELF]},
                 {"bg_place_draenei_ruins", "Draenei Ruins", TOWERS[POINT_DRAENEI_RUINS]},
                 {"bg_place_mage_tower", "Mage Tower", TOWERS[POINT_MAGE_TOWER]},
-                {"bg_place_middle", "the middle", STAND}};
+                {"bg_place_middle", "middle", STAND}};
     }
 
 private:

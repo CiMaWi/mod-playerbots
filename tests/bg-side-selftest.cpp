@@ -945,7 +945,12 @@ void TestCalls()
         board.Foe(3, AT[FA]);
         Check(listen(21) == "help 4 by 1", "they are too many");
         board.Foes.clear();
-        Check(listen(24).empty() && listen(40) == "clear 0 by 1", "and gone, after a while");
+        for (Place& place : board.State.Places)
+            place.Assault = place.Id == FA ? Side::Them : place.Assault;
+        Check(listen(38).empty(), "a place that turns is not clear");
+        for (Place& place : board.State.Places)
+            place.Assault = place.Id == FA ? Side::Nobody : place.Assault;
+        Check(listen(40) == "clear 0 by 1", "and gone, once it is safe");
         next[0] = next[1] = TaskKey();
         Check(listen(60) == "leaving 0 by 2", "the last guard tells that it leaves");
     }
@@ -993,6 +998,8 @@ void TestPersonWatch()
     Check(!person.WorksAt(AT[ST]), "passing by is no guard");
     walk(AT[ST], {1, 0}, 5, NOW + 240 * SECOND);
     Check(person.WorksAt(AT[ST]), "staying is");
+    walk({AT[ST].X - 17, AT[ST].Y}, {7, 0}, 5, NOW + 270 * SECOND);
+    Check(!person.WorksAt(AT[ST]), "nor is running through on foot");
     walk(AT[BS], {0, 0}, 0, NOW + 300 * SECOND, true);
     Check(person.WorksAt(AT[BS]), "so is fighting there");
     person.See(AT[BS], false, false, NOW + 301 * SECOND);

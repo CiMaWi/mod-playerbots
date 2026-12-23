@@ -21,6 +21,7 @@ constexpr std::array<Point, PVP_TEAMS_COUNT> STARTS = {Point{793.6f, -493.8f}, P
 // Before the other side's boss
 constexpr std::array<Point, PVP_TEAMS_COUNT> RALLIES = {Point{-1361.8f, -249.0f}, Point{689.2f, -20.2f}};
 constexpr std::array<Point, PVP_TEAMS_COUNT> MINES = {Point{822.5f, -456.8f}, Point{-860.2f, -12.8f}};
+constexpr std::array<uint32, PVP_TEAMS_COUNT> MINE_CAPTAINS = {AV_CPLACE_MINE_N_3, AV_CPLACE_MINE_S_3};
 constexpr std::array<uint8, PVP_TEAMS_COUNT> MINE_NUMBERS = {AV_NORTH_MINE, AV_SOUTH_MINE};
 constexpr std::array<uint32, PVP_TEAMS_COUNT> CAPTAINS = {AV_CPLACE_TRIGGER16, AV_CPLACE_TRIGGER18};
 constexpr std::array<uint32, PVP_TEAMS_COUNT> BOSSES = {AV_CPLACE_A_BOSS, AV_CPLACE_H_BOSS};
@@ -46,8 +47,8 @@ public:
         {
             BG_AV_NodeInfo const& node = match.GetAVNodeInfo(number);
             bool const isAssaulted = node.State == POINT_ASSAULTED;
-            uint32 const lasts = node.TotalOwnerId == TEAM_NEUTRAL ? BG_AV_SNOWFALL_FIRSTCAP : BG_AV_CAPTIME;
-            isNew |= _nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, lasts);
+            isNew |=
+                _nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, node.Timer);
         }
 
         return isNew;
@@ -78,10 +79,10 @@ public:
 
         field.Boss = PointOf(bg, BOSSES[other]);
         field.Rally = RALLIES[team];
-        field.Mine = MINES[team];
+        // Its captain stands deep inside
+        field.Mine = PointOf(bg, MINE_CAPTAINS[team]).value_or(MINES[team]);
         field.MineIsOurs = match.GetMineOwner(MINE_NUMBERS[team]) == team;
         field.Left = match.GetReinforcements(team);
-        field.TheirLeft = match.GetReinforcements(other);
         state.Extra = Alterac::Tasks(state, field);
         return {};
     }
@@ -95,21 +96,21 @@ public:
 
     std::vector<Landmark> Landmarks(TeamId /*team*/) const override
     {
-        std::vector<Landmark> marks = {{"bg_place_aid_station", "the aid station", {}},
+        std::vector<Landmark> marks = {{"bg_place_aid_station", "aid station", {}},
                                        {"bg_place_stormpike_graveyard", "Stormpike graveyard", {}},
                                        {"bg_place_stonehearth_graveyard", "Stonehearth graveyard", {}},
                                        {"bg_place_snowfall_graveyard", "Snowfall graveyard", {}},
                                        {"bg_place_iceblood_graveyard", "Iceblood graveyard", {}},
                                        {"bg_place_frostwolf_graveyard", "Frostwolf graveyard", {}},
-                                       {"bg_place_relief_hut", "the relief hut", {}},
-                                       {"bg_place_dun_baldar_south", "the south bunker", {}},
-                                       {"bg_place_dun_baldar_north", "the north bunker", {}},
+                                       {"bg_place_relief_hut", "relief hut", {}},
+                                       {"bg_place_dun_baldar_south", "south bunker", {}},
+                                       {"bg_place_dun_baldar_north", "north bunker", {}},
                                        {"bg_place_icewing_bunker", "Icewing bunker", {}},
                                        {"bg_place_stonehearth_bunker", "Stonehearth bunker", {}},
                                        {"bg_place_iceblood_tower", "Iceblood tower", {}},
                                        {"bg_place_tower_point", "Tower Point", {}},
-                                       {"bg_place_frostwolf_east", "the east tower", {}},
-                                       {"bg_place_frostwolf_west", "the west tower", {}}};
+                                       {"bg_place_frostwolf_east", "east tower", {}},
+                                       {"bg_place_frostwolf_west", "west tower", {}}};
         for (size_t node = 0; node < marks.size(); ++node)
             marks[node].At = {BG_AV_ObjectPos[node][0], BG_AV_ObjectPos[node][1]};
 

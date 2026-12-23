@@ -122,7 +122,7 @@ public:
     {
         return {{"bg_place_our_base", "our base", STANDS[team]},
                 {"bg_place_their_base", "their base", STANDS[Battleground::GetOtherTeamId(team)]},
-                {"bg_place_middle", "the middle", MIDDLE}};
+                {"bg_place_middle", "middle", MIDDLE}};
     }
 
 private:

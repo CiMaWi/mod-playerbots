@@ -39,7 +39,7 @@ public:
         if (_track.empty() || Straight(_track.back().At, spot) > AT_PLACE)
             return false;
 
-        return _track.back().Fights || (Watched() && Straight(_track.front().At, spot) <= AT_PLACE);
+        return _track.back().Fights || (Watched() && Straight(_track.front().At, _track.back().At) <= STAYS_YARDS);
     }
 
     // The place this person has been riding towards for a while; NO_PLACE when it does not show
@@ -74,6 +74,7 @@ public:
 
 private:
     static constexpr uint32_t DWELL_MS = 5000;
+    static constexpr float STAYS_YARDS = 15.0f;  // on foot one is twice as far by then
     static constexpr uint32_t GAP_MS = 3000;
 
     struct Step

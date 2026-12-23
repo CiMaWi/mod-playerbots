@@ -24,15 +24,24 @@ bool IsAfterBot(Player const* bot, Player const* enemy)
 
 UntypedValue* ValueContext::carrier_turns(PlayerbotAI* botAI) { return new CarrierTurnValue(botAI); }
 
-bool CarrierTurnValue::Calculate()
+CarrierStay CarrierTurnValue::Calculate()
 {
-    if (PlayerHasFlag::Carries(bot))
-        return Turns() || Waits();
+    if (!PlayerHasFlag::Carries(bot))
+    {
+        _turns = false;
+        _waitedMs = 0;
+        _waitsSinceMs = 0;
+        return CarrierStay::GoesOn;
+    }
 
-    _turns = false;
-    _waitedMs = 0;
-    _waitsSinceMs = 0;
-    return false;
+    if (Turns())
+    {
+        // A fight is no waiting
+        _waitsSinceMs = 0;
+        return CarrierStay::Turns;
+    }
+
+    return Waits() ? CarrierStay::Waits : CarrierStay::GoesOn;
 }
 
 bool CarrierTurnValue::Turns()

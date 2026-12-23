@@ -149,11 +149,6 @@ GameObject* AlteracBanner(BattlegroundAV* bg, uint32 node)
 void SetAlterac(BgStart::State const& state, BgStart::Rosters const& rosters, BattlegroundAV* bg)
 {
     TakeNodes(state, rosters, bg, BG_AV_NODES_MAX, [bg](uint32 node) { return AlteracBanner(bg, node); });
-    for (TeamId team : {TEAM_ALLIANCE, TEAM_HORDE})
-    {
-        if (state.Score[team])
-            bg->SetReinforcements(team, *state.Score[team]);
-    }
 }
 
 void SetIsle(BgStart::State const& state, BgStart::Rosters const& rosters, BattlegroundIC* bg)
@@ -166,6 +161,11 @@ void SetIsle(BgStart::State const& state, BgStart::Rosters const& rosters, Battl
 
     TakeNodes(state, rosters, bg, MAX_NODE_TYPES,
               [bg](uint32 node) { return bg->GetBGObject(bg->GetICNodePoint(node).gameobject_type); });
+}
+
+template <class Bg>
+void SetReinforcements(BgStart::State const& state, Bg* bg)
+{
     for (TeamId team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
         if (state.Score[team])
@@ -273,6 +273,14 @@ void BgStart::SetMatch(State const& state, Rosters const& rosters, Battleground*
         SetAlterac(state, rosters, alterac);
     else if (BattlegroundIC* const isle = bg->ToBattlegroundIC())
         SetIsle(state, rosters, isle);
+}
+
+void BgStart::Finish(State const& state, Battleground* bg)
+{
+    if (BattlegroundAV* const alterac = bg->ToBattlegroundAV())
+        SetReinforcements(state, alterac);
+    else if (BattlegroundIC* const isle = bg->ToBattlegroundIC())
+        SetReinforcements(state, isle);
 }
 
 std::string BgStart::Describe(Battleground* bg)

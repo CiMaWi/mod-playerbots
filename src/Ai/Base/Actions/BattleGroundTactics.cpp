@@ -3803,7 +3803,7 @@ bool BGTactics::moveToObjective(bool ignoreDist)
         // Use portals in Isle of Conquest Base
         if (bgType == BATTLEGROUND_IC)
         {
-            if (IsLockedInsideKeep())
+            if (!DefendsOwnKeep() && IsLockedInsideKeep())
                 return true;
         }
 
@@ -5439,6 +5439,17 @@ bool BGTactics::SeesEnemyNear(Position const& point, float range)
 }
 
 // check Isle of Conquest Keep position
+// Its task is inside its own keep: the way out is not for it
+bool BGTactics::DefendsOwnKeep()
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return false;
+
+    BgSide::PlaceId const keep = bot->GetBgTeamId() == TEAM_ALLIANCE ? NODE_TYPE_GRAVEYARD_A : NODE_TYPE_GRAVEYARD_H;
+    return task->Key.Place == BgSide::Isle::OUR_KEEP || task->Key.Place == keep;
+}
+
 bool BGTactics::IsLockedInsideKeep()
 {
     Battleground* bg = bot->GetBattleground();

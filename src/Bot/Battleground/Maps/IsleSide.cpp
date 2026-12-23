@@ -46,7 +46,7 @@ public:
         {
             ICNodePoint const& node = match.GetICNodePoint(number);
             isNew |= _nodes[number].See(node.needChange ? TEAM_NEUTRAL : node.faction,
-                                        node.needChange ? node.faction : TEAM_NEUTRAL, nowMs, BANNER_STATE_CHANGE_TIME);
+                                        node.needChange ? node.faction : TEAM_NEUTRAL, nowMs, node.timer);
         }
 
         return isNew;
@@ -75,13 +75,8 @@ public:
         for (uint32 const number : GATES[other])
             field.TheirsIsOpen |= IsBroken(bg, number);
 
-        constexpr int attack = 3;
         for (uint32 const number : GATES[team])
-        {
             field.OursIsOpen |= IsBroken(bg, number);
-            if (GameObject const* const gate = bg.GetBGObject(number))
-                field.OursIsPressed |= state.Enemies({gate->GetPositionX(), gate->GetPositionY()}).Number >= attack;
-        }
 
         state.Extra = Isle::Tasks(state, field);
         return {};
@@ -97,11 +92,11 @@ public:
     std::vector<Landmark> Landmarks(TeamId team) const override
     {
         bool const isAlliance = team == TEAM_ALLIANCE;
-        return {{"bg_place_refinery", "the refinery", NODES[NODE_TYPE_REFINERY]},
-                {"bg_place_quarry", "the quarry", NODES[NODE_TYPE_QUARRY]},
-                {"bg_place_docks", "the docks", NODES[NODE_TYPE_DOCKS]},
-                {"bg_place_hangar", "the hangar", NODES[NODE_TYPE_HANGAR]},
-                {"bg_place_workshop", "the workshop", NODES[NODE_TYPE_WORKSHOP]},
+        return {{"bg_place_refinery", "refinery", NODES[NODE_TYPE_REFINERY]},
+                {"bg_place_quarry", "quarry", NODES[NODE_TYPE_QUARRY]},
+                {"bg_place_docks", "docks", NODES[NODE_TYPE_DOCKS]},
+                {"bg_place_hangar", "hangar", NODES[NODE_TYPE_HANGAR]},
+                {"bg_place_workshop", "workshop", NODES[NODE_TYPE_WORKSHOP]},
                 {isAlliance ? "bg_place_our_keep" : "bg_place_their_keep", isAlliance ? "our keep" : "their keep",
                  NODES[NODE_TYPE_GRAVEYARD_A]},
                 {isAlliance ? "bg_place_their_keep" : "bg_place_our_keep", isAlliance ? "their keep" : "our keep",

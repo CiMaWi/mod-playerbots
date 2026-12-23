@@ -142,17 +142,22 @@ bool PlayerHasFlag::Carries(Player* bot)
     return bot->GetGUID() == battleground->GetFlagPickerGUID(Battleground::GetOtherTeamId(bot->GetBgTeamId()));
 }
 
-bool PlayerHasFlag::Stays(PlayerbotAI* botAI)
+bool PlayerHasFlag::Stays(PlayerbotAI* botAI) { return Stay(botAI) != CarrierStay::GoesOn; }
+
+CarrierStay PlayerHasFlag::Stay(PlayerbotAI* botAI)
 {
-    return Carries(botAI->GetBot()) && botAI->GetAiObjectContext()->GetValue<bool>("carrier turns")->Get();
+    return Carries(botAI->GetBot()) ? botAI->GetAiObjectContext()->GetValue<CarrierStay>("carrier turns")->Get()
+                                    : CarrierStay::GoesOn;
 }
 
 bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
+    if (Stays(botAI))
+        return false;
     if (IsCapturingFlag(bot))
         return true;
-    if (!Carries(bot) || Stays(botAI))
+    if (!Carries(bot))
         return false;
     // In its own room, on the way to another hiding place
     constexpr float thereYards = 12.0f;
@@ -164,8 +169,8 @@ bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
 
 bool PlayerHasFlag::IsCapturingFlag(Player* bot)
 {
-    // One that turned on its pursuer fights as any other
-    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && Stays(botAI))
+    // One that turned on its pursuer fights as any other; one that waits for its people picks no fight
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && Stay(botAI) == CarrierStay::Turns)
         return false;
 
     if (bot->InBattleground())

@@ -11,14 +11,20 @@
 
 class PlayerbotAI;
 
-// Whether the bot stays where it is with the flag ("carrier turns"): alone, to fight the one enemy behind it
-// (BgSide::Turns), or, with nobody after it, for its own people (BgSide::WaitsForCompany)
-class CarrierTurnValue : public CalculatedValue<bool>
+enum class CarrierStay : uint8
+{
+    GoesOn,
+    Turns,  // alone, to fight the one enemy behind it (BgSide::Turns)
+    Waits   // with nobody after it, for its own people (BgSide::WaitsForCompany)
+};
+
+// Whether the bot stays where it is with the flag ("carrier turns")
+class CarrierTurnValue : public CalculatedValue<CarrierStay>
 {
 public:
     CarrierTurnValue(PlayerbotAI* botAI) : CalculatedValue(botAI, "carrier turns", 500) {}
 
-    bool Calculate() override;
+    CarrierStay Calculate() override;
 
 private:
     bool Turns();

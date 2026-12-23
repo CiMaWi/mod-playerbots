@@ -40,7 +40,6 @@ struct Field
     std::optional<Point> OurBoss;
     Point BeforeTheirGate;
     bool TheirsIsOpen = false;
-    bool OursIsPressed = false;  // enemies are known before a gate of ours
     bool OursIsOpen = false;
 };
 
@@ -51,7 +50,7 @@ struct Rules
     int SecondHands = 10;    // for the other place with engines, until the first is ours
     int HoldHands = 8;       // until a place turns
     int QuietGuards = 2;     // at an engine place of ours
-    int WatchHands = 4;      // at our keep, once enemies stand before a gate
+    int WatchHands = 4;      // at our keep, once a gate is broken
     int Healers = 4;         // with those who go for the commander
     float BossShare = 0.4f;  // of the side, before their open gate, then it goes in
 };
@@ -140,13 +139,14 @@ private:
 
     void KeepOurs()
     {
-        if (!_field.OurBoss || (!_field.OursIsPressed && !_field.OursIsOpen))
+        // Whole gates keep both sides out
+        if (!_field.OurBoss || !_field.OursIsOpen)
             return;
 
         int const foes = std::max(Foes(*_field.OurBoss), Foes(_field.OurKeep.At));
         int const watch = Share(_rules.WatchHands);
         // Whoever stands before our commander ends the match, so half the side may go home for him
-        int const wanted = _field.OursIsOpen ? std::clamp(foes + 2, watch, std::max(_hands / 2, watch)) : watch;
+        int const wanted = std::clamp(foes + 2, watch, std::max(_hands / 2, watch));
         Task& task = Add(foes ? TaskKind::Relieve : TaskKind::Guard, OUR_KEEP, *_field.OurBoss, wanted, 1, WORTH_KEEP);
         task.End = TaskEnd::Relieved;
         if (_field.OurKeep.Owner != Side::Us || _field.OurKeep.Assault == Side::Them)

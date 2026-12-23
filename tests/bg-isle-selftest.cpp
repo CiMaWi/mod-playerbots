@@ -113,12 +113,11 @@ void TestKeeps()
     tasks = Isle::Tasks(Army(20, {850, 0}), field);
     Check(Find(tasks, TaskKind::BossGroup, Isle::BOSS), "then for the commander");
     Check(!Find(tasks, TaskKind::Guard, Isle::OUR_KEEP), "our keep is whole");
-    field.OursIsPressed = true;
+    field.OursIsOpen = true;
     Task const* watch = nullptr;
     tasks = Isle::Tasks(Army(40, {500, 0}), field);
     watch = Find(tasks, TaskKind::Guard, Isle::OUR_KEEP);
-    Check(watch && watch->Wanted == 4, "a gate under attack gets a watch");
-    field.OursIsOpen = true;
+    Check(watch && watch->Wanted == 4, "a broken gate gets a watch");
     SideState state = Army(40, {500, 0});
     state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 0 ? 12 : 0), 0, 0, 0}; };
     tasks = Isle::Tasks(state, field);

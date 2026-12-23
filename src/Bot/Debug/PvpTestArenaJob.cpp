@@ -870,7 +870,10 @@ void PvpTestArenaJob::UpdateStart(Battleground* bg)
     }
 
     if (BgStart::HasSettled(state, bg))
+    {
+        BgStart::Finish(state, bg);
         _record.Start = BgStart::Describe(bg);
+    }
 }
 
 void PvpTestArenaJob::UpdateMonitor(bool slowTick)

@@ -120,6 +120,14 @@ void TestTowers()
     SideState state = Army(40, {900, 0});
     state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 20 : 0), 0, 0, 0}; };
     Check(!Find(Alterac::Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "not against half their side");
+    field.Ours[0].TurnsAtMs = 500;
+    Check(!Find(Alterac::Tasks(Army(40, {0, 0}), field), TaskKind::Relieve, OUR_TOWER), "nor when its time is up");
+    field.Ours[0].TurnsAtMs = 200000;
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 17 : 0), 0, 0, 0}; };
+    field.Left = 600;
+    Check(!Find(Alterac::Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "nor against seventeen");
+    field.Left = 100;
+    Check(Find(Alterac::Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "unless the match hangs on it");
     field.Ours[0].Burnt = true;
     field.Ours[0].Assault = Side::Nobody;
     field.Ours[0].Owner = Side::Them;
@@ -127,6 +135,11 @@ void TestTowers()
     field.Ours[1].Owner = Side::Them;
     Check(Find(Alterac::Tasks(Army(40, {900, 0}), field), TaskKind::Relieve, OUR_GRAVEYARD),
           "a lost graveyard is taken back");
+    field.Middle.Assault = Side::Them;
+    Check(Find(Alterac::Tasks(Army(40, {600, 0}), field), TaskKind::Take, MIDDLE), "the middle is contested");
+    field.Middle.Owner = Side::Us;
+    field.Middle.TurnsAtMs = 200000;
+    Check(Find(Alterac::Tasks(Army(40, {600, 0}), field), TaskKind::Relieve, MIDDLE), "and won back");
 }
 
 void TestBoss()
@@ -139,6 +152,17 @@ void TestBoss()
     Task const* boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
     Check(boss && Straight(boss->At, field.Rally) < 1, "with two towers burnt the side gathers before him");
     Check(boss && boss->Wanted == 40 && !Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN), "all of it");
+    field.Rally = {1969, 0};
+    SideState half = Army(40, {1200, 0});
+    for (int i = 0; i < 10; ++i)
+        half.Members[i].At = field.Rally;
+    tasks = Alterac::Tasks(half, field);
+    boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
+    Check(boss && Straight(boss->At, field.Rally) < 1, "ten at the rally point are no attack yet");
+    half.Members[0].At = *field.Boss;
+    tasks = Alterac::Tasks(half, field);
+    boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
+    Check(boss && Straight(boss->At, *field.Boss) < 1, "in the fight they go on");
     tasks = Alterac::Tasks(Army(20, {1900, 0}), field);
     boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
     Check(boss && Straight(boss->At, *field.Boss) < 1, "gathered, it goes in");

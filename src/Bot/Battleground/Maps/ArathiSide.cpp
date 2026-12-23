@@ -80,11 +80,11 @@ public:
 
     std::vector<Landmark> Landmarks(TeamId /*team*/) const override
     {
-        std::vector<Landmark> marks = {{"bg_place_stables", "the stables", {}},
-                                       {"bg_place_blacksmith", "the blacksmith", {}},
-                                       {"bg_place_farm", "the farm", {}},
-                                       {"bg_place_lumber_mill", "the lumber mill", {}},
-                                       {"bg_place_gold_mine", "the mine", {}}};
+        std::vector<Landmark> marks = {{"bg_place_stables", "stables", {}},
+                                       {"bg_place_blacksmith", "blacksmith", {}},
+                                       {"bg_place_farm", "farm", {}},
+                                       {"bg_place_lumber_mill", "lumber mill", {}},
+                                       {"bg_place_gold_mine", "mine", {}}};
         for (size_t node = 0; node < marks.size(); ++node)
             marks[node].At = {BG_AB_NodePositions[node][0], BG_AB_NodePositions[node][1]};
 

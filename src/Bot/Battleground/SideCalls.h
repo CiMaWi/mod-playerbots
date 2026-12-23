@@ -48,7 +48,8 @@ public:
                 TaskKey guard;
                 guard.Kind = TaskKind::Guard;
                 guard.Place = place.Id;
-                About(state, next, place.Id, place.At, place.Owner == Side::Us, guard, calls);
+                About(state, next, place.Id, place.At, place.Owner == Side::Us, place.Assault == Side::Them, guard,
+                      calls);
             }
         }
 
@@ -57,7 +58,7 @@ public:
             if (flag.Owner == Side::Us)
             {
                 TaskKey const guard = {TaskKind::Guard, NO_PLACE, Side::Us, true};
-                About(state, next, OUR_FLAG, flag.At, flag.State == FlagState::Home, guard, calls);
+                About(state, next, OUR_FLAG, flag.At, flag.State == FlagState::Home, false, guard, calls);
             }
 
             if (flag.State == FlagState::Carried && flag.CarriedBy == Side::Them)
@@ -70,7 +71,7 @@ public:
 private:
     static constexpr int OUR_FLAG = -1;
     static constexpr int CARRIER = -2;
-    static constexpr float SEES = 60.0f;
+    static constexpr uint32_t ANY_MS = 4000;  // between two calls of a side
     static constexpr uint32_t QUIET_MS = 15000;
     static constexpr uint32_t CARRIER_MS = 30000;
     static constexpr uint32_t CLEAR_MS = 8000;
@@ -90,7 +91,7 @@ private:
     static MemberId Watcher(SideState const& state, Point const& at)
     {
         MemberId watcher = NO_MEMBER;
-        float nearest = SEES;
+        float nearest = AT_PLACE;
         for (Member const& member : state.Members)
         {
             float const yards = Straight(member.At, at);
@@ -104,20 +105,22 @@ private:
         return watcher;
     }
 
-    static bool MayCall(Spot const& spot, uint32_t nowMs, uint32_t quietMs)
+    bool MayCall(Spot const& spot, uint32_t nowMs, uint32_t quietMs) const
     {
-        return !spot.Called || nowMs - spot.CalledMs >= quietMs;
+        return (!spot.Called || nowMs - spot.CalledMs >= quietMs) && (!_called || nowMs - _calledMs >= ANY_MS);
     }
 
-    static void Say(Spot& spot, uint32_t nowMs, Call const& call, std::vector<Call>& calls)
+    void Say(Spot& spot, uint32_t nowMs, Call const& call, std::vector<Call>& calls)
     {
         spot.Called = true;
         spot.CalledMs = nowMs;
+        _called = true;
+        _calledMs = nowMs;
         calls.push_back(call);
     }
 
     void About(SideState const& state, std::vector<std::optional<TaskKey>> const& next, int key, Point const& at,
-               bool isOurs, TaskKey const& guard, std::vector<Call>& calls)
+               bool isOurs, bool turns, TaskKey const& guard, std::vector<Call>& calls)
     {
         if (!isOurs)
         {
@@ -154,7 +157,7 @@ private:
 
         if (spot.Alarmed)
         {
-            if (state.NowMs - spot.FoesMs < CLEAR_MS)
+            if (turns || state.NowMs - spot.FoesMs < CLEAR_MS)
                 return;
 
             spot.Alarmed = false;
@@ -190,6 +193,8 @@ private:
     }
 
     std::unordered_map<int, Spot> _spots;
+    uint32_t _calledMs = 0;
+    bool _called = false;
 };
 }  // namespace BgSide
 

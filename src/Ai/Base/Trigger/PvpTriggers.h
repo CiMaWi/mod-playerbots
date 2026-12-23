@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PVPTRIGGERS_H
 #define PLAYERBOTS_PVPTRIGGERS_H
 
+#include "CarrierTurnValue.h"
 #include "ObjectGuid.h"
 #include "Trigger.h"
 
@@ -48,6 +49,7 @@ public:
     static bool Carries(Player* bot);
     // Has it and stays for now, to fight or for its people (CarrierTurnValue)
     static bool Stays(PlayerbotAI* botAI);
+    static CarrierStay Stay(PlayerbotAI* botAI);
     // Has it and is to go on, fight or not
     static bool IsUnderWay(PlayerbotAI* botAI);
 };

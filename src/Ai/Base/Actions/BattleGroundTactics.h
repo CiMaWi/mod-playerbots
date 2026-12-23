@@ -207,6 +207,7 @@ private:
     bool teamFlagTaken();
     bool useBuff();
     uint32 getPlayersInArea(TeamId teamId, Position point, float range, bool combat = true);
+    bool DefendsOwnKeep();
     bool IsLockedInsideKeep();
 
 protected:

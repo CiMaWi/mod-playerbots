@@ -41,8 +41,7 @@ struct Field
     Point Rally;  // where the side gathers before their boss
     Point Mine;   // our side's
     bool MineIsOurs = false;
-    uint32_t Left = 0;  // reinforcements
-    uint32_t TheirLeft = 0;
+    uint32_t Left = 0;  // our reinforcements
 };
 
 struct Rules
@@ -57,6 +56,7 @@ struct Rules
     int TowersForBoss = 2;   // burnt before the boss is worth a try: each takes strength from him
     size_t Window = 2;       // so many of their places are attacked at a time
     float BossShare = 0.5f;  // of the side, gathered before it goes in
+    uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
 };
 
 namespace Detail
@@ -71,6 +71,7 @@ constexpr float WORTH_MIDDLE = 52.0f;
 constexpr float WORTH_CAPTAIN = 48.0f;
 constexpr float WORTH_ATTACK = 40.0f;
 constexpr float NEAR_BOSS = 200.0f;
+constexpr float AT_BOSS = 20.0f;  // nearer than any rally point
 
 class Planner
 {
@@ -95,13 +96,15 @@ public:
         if (!_field.MineIsOurs)
             Add(TaskKind::Take, MINE, _field.Mine, Share(_rules.MineHands), 1, WORTH_MINE);
 
-        if (_field.Middle.Owner == Side::Nobody && _field.Middle.Assault == Side::Nobody)
-            Add(TaskKind::Take, _field.Middle.Id, _field.Middle.At, Share(_rules.MiddleHands), 1, WORTH_MIDDLE);
-        else
-            Hold(_field.Middle);
-
+        TakeMiddle();
         for (Node const& node : _field.Theirs)
-            Hold(node);
+        {
+            // Taken by us before, and they want it back
+            if (node.Owner == Side::Us)
+                WinBack(node);
+            else
+                Hold(node);
+        }
 
         if (GoesForBoss())
             AddBoss();
@@ -149,6 +152,21 @@ private:
         return ways[std::clamp<int>(hands, 1, static_cast<int>(ways.size())) - 1];
     }
 
+    void TakeMiddle()
+    {
+        Node const& node = _field.Middle;
+        if (node.Owner == Side::Us || node.Assault == Side::Us)
+        {
+            WinBack(node);
+            return;
+        }
+
+        int const usual = Share(_rules.MiddleHands);
+        int const hands = std::max(usual, Foes(node.At) + 1);
+        if (hands <= 2 * usual)
+            Add(TaskKind::Take, node.Id, node.At, hands, 1, WORTH_MIDDLE);
+    }
+
     void WinBack(Node const& node)
     {
         if (node.Burnt || (node.Owner == Side::Us && node.Assault != Side::Them))
@@ -161,13 +179,13 @@ private:
         }
 
         int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
-        // More than a third of the side for one place loses more than the place
-        if (hands > std::max(_hands / 3, Share(_rules.RecallHands)))
+        // More than a third of the side for one place loses more than the place, until the match hangs on it
+        int const most = node.Tower && _field.Left <= _rules.FewLeft ? _hands / 2 : _hands / 3;
+        if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
 
         constexpr float toTurnIt = 12.0f;
-        float const left = node.TurnsAtMs > _state.NowMs ? (node.TurnsAtMs - _state.NowMs) / SECOND_MS
-                                                         : std::numeric_limits<float>::max();
+        float const left = node.TurnsAtMs > _state.NowMs ? (node.TurnsAtMs - _state.NowMs) / SECOND_MS : 0.0f;
         if (node.Tower && SecondsFor(node.At, hands) + toTurnIt > left)
             return;
 
@@ -228,7 +246,7 @@ private:
                                            { return member.Alive && Straight(member.At, *_field.Boss) <= NEAR_BOSS; }));
         // All who have nothing better go; they fight on when some of them have fallen
         bool const fights = std::any_of(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
-                                        { return member.Alive && Straight(member.At, *_field.Boss) <= AT_PLACE; });
+                                        { return member.Alive && Straight(member.At, *_field.Boss) <= AT_BOSS; });
         bool const goesIn = near >= needed || (fights && 2 * near >= needed);
         AddGroup(BOSS, goesIn ? *_field.Boss : _field.Rally, _hands, needed, WORTH_BOSS);
     }
