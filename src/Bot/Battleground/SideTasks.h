@@ -68,6 +68,7 @@ struct MapRules
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
+    bool RestForFlag = false;      // before that who has nothing else to do goes for a flag that belongs to nobody
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -525,9 +526,36 @@ private:
             // Too few for a place of their own: they strengthen the middle
             if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
                 return;
+            if (_rules.RestForFlag && SendForFlag(left))
+                return;
 
             AddReserve(Centre(), left);
         }
+    }
+
+    // With a place to bring it to; too few would only fall one by one
+    bool SendForFlag(int hands)
+    {
+        if (!_held || (hands < _rules.GroupLeast && !_small))
+            return false;
+
+        for (Flag const& flag : _state.Flags)
+        {
+            if (flag.Owner != Side::Nobody)
+                continue;
+            if (flag.CarriedBy == Side::Us)
+                return GiveRest(TaskKind::Escort, hands);
+            bool const theyHaveIt = flag.State == FlagState::Carried;
+            if (GiveRest(theyHaveIt ? TaskKind::Recover : TaskKind::Take, hands, true))
+                return true;
+
+            Task& task = Add(theyHaveIt ? TaskKind::Recover : TaskKind::Take, flag.At, hands, 1, WORTH_RESERVE,
+                             theyHaveIt ? TaskEnd::FlagHome : TaskEnd::FlagTaken);
+            MarkFlag(task, flag);
+            task.Together = true;
+            return true;
+        }
+        return false;
     }
 
     bool GiveRest(TaskKind kind, int free, bool ofFlag = false)
