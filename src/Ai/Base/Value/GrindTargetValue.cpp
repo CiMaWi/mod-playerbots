@@ -222,6 +222,10 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
     {
         auto const covered = std::stable_partition(
             found.begin(), found.end(), [&](Found const& each) { return !WorldPvp::Covers(cover, bot, each.unit); });
+        // In a group the next pass adds what one more member fights: only the last one, which saw all, says there is no
+        // open one
+        if (covered == found.begin() && group && assistCount + 1 < group->GetMembersCount())
+            return nullptr;
         bool const grinds = botAI->rpgInfo.GetStatus() == RPG_WANDER_RANDOM || botAI->rpgInfo.GetStatus() == RPG_IDLE;
         WorldPvp::CoverAct const act = WorldPvp::PickUnderCover(
             botAI, WorldPvp::CoverWork::Grind, covered != found.begin(), covered != found.end(), grinds);
