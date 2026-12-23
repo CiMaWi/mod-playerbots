@@ -96,7 +96,7 @@ public:
 
         field.EnginesLeft = Sign(MaxVehNumWorldState[team]) - Sign(VehNumWorldState[team]);
         LookAtPlayers(match, team, state, field);
-        state.Extra = Wintergrasp::Tasks(state, field);
+        state.Extra = Wintergrasp::Tasks(state, field, _musters[team]);
         for (int number = 0; number < Wintergrasp::WORKSHOPS; ++number)
             state.Named.push_back({static_cast<PlaceId>(number), WORKSHOPS[number].At, field.Workshops[number].Owner});
 
@@ -170,6 +170,7 @@ private:
     }
 
     Battlefield& _war;
+    mutable std::array<Wintergrasp::Muster, PVP_TEAMS_COUNT> _musters;
     std::unordered_map<int32, int32> _signs;
     std::vector<int32> _shown;
 };

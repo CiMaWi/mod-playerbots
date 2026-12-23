@@ -8,6 +8,8 @@
 #define PLAYERBOTS_WINTERGRASPRULES_H
 
 #include <numeric>
+#include <optional>
+#include <utility>
 
 #include "SideTasks.h"
 
@@ -79,6 +81,14 @@ struct Rules
     int TowerHunters = 4;  // for a southern tower that an engine shoots at
 };
 
+// What the attackers remember of their muster from one plan to the next
+struct Muster
+{
+    int Line = 0;
+    uint32_t SinceMs = 0;              // the first of the engines there came
+    std::optional<uint32_t> SetOutMs;  // they went on
+};
+
 namespace Detail
 {
 constexpr float WORTH_RELIC = 100.0f;
@@ -104,10 +114,11 @@ inline bool IsPast(Point const& at, Point const& muster, Point const& goal)
 class Planner
 {
 public:
-    Planner(SideState const& state, Field const& field, Rules const& rules)
+    Planner(SideState const& state, Field const& field, Rules const& rules, Muster& muster)
         : _state(state),
           _field(field),
           _rules(rules),
+          _muster(muster),
           _line(std::ranges::find_if(field.Lines, [](Line const& line) { return !line.Broken; }) - field.Lines.begin()),
           _hands(static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(),
                                                 [](Member const& member) { return !member.Led; })))
@@ -203,31 +214,62 @@ private:
                member.Holds->Place == place;
     }
 
-    // Those who may have an engine built and have none
-    int Builders() const
+    // Those who may have an engine built and have none. A person may never do it
+    int Builders(bool onlyBots) const
     {
-        return static_cast<int>(std::ranges::count_if(
-            _state.Members, [](Member const& member)
-            { return member.Alive && !member.Led && !member.Drives && (member.Abilities & ABILITY_BUILDS); }));
+        return static_cast<int>(std::ranges::count_if(_state.Members,
+                                                      [&](Member const& member)
+                                                      {
+                                                          return member.Alive && !member.Led && !member.Drives &&
+                                                                 !(onlyBots && member.Human) &&
+                                                                 (member.Abilities & ABILITY_BUILDS);
+                                                      }));
+    }
+
+    // The engines that this many of ours can still have built at a time
+    int Buildable(int builders) const
+    {
+        return std::clamp(std::min(builders, _field.EnginesLeft), 0, Share(_rules.CrewHands));
     }
 
     // Engines are faster than those on foot, and one that comes alone is lost at the gate: they and their company
-    // gather before it
-    bool Gathers(int drivers) const
+    // gather before it, but not for long, and who has set out is not called back
+    bool Gathers()
     {
+        constexpr uint32_t patience = 75000;
+        constexpr uint32_t underWay = 20000;  // to pass the point of no return
+        if (std::exchange(_muster.Line, static_cast<int>(_line)) != static_cast<int>(_line))
+            _muster = {static_cast<int>(_line), 0, {}};
+
+        if (_muster.SetOutMs && _state.NowMs - *_muster.SetOutMs < underWay)
+            return false;
+
+        _muster.SetOutMs.reset();
         Line const& line = _field.Lines[_line];
         float const musterYards = Straight(line.Muster, line.Before);
         int engines = 0;
         int company = 0;
+        int bots = 0;
+        int drivers = 0;
         for (Member const& member : _state.Members)
-            if (member.Alive &&
-                (Straight(member.At, line.Muster) < NEAR_MUSTER || Straight(member.At, line.Before) < musterYards))
-                ++(member.Drives ? engines : company);
+        {
+            if (!member.Alive)
+                continue;
 
-        int const together =
-            _field.EnginesLeft && Builders() ? _rules.EnginesTogether : std::min(_rules.EnginesTogether, drivers);
-        if (engines < together)
+            bots += !member.Human && !member.Led;
+            drivers += !member.Human && member.Drives;
+            if (Straight(member.At, line.Muster) < NEAR_MUSTER || Straight(member.At, line.Before) < musterYards)
+                ++(member.Drives ? engines : company);
+        }
+
+        if (!engines)
+        {
+            _muster.SinceMs = 0;
             return true;
+        }
+
+        if (!_muster.SinceMs)
+            _muster.SinceMs = std::max(_state.NowMs, 1u);
 
         // Many are strong enough alone, few hold the gate while most fight elsewhere, and none stands still to be
         // broken
@@ -235,8 +277,17 @@ private:
         for (Workshop const& workshop : _field.Workshops)
             elsewhere += Foes(workshop.At);
 
-        return company < Share(_rules.Company) && engines < 2 * _rules.EnginesTogether &&
-               elsewhere < Share(_rules.Busy) && Foes(line.Muster) <= company;
+        constexpr int full = 40;
+        int const together = std::min(_rules.EnginesTogether, drivers + Buildable(Builders(true)));
+        bool const areStrong = company >= _rules.Company * bots / full || engines >= 2 * _rules.EnginesTogether ||
+                               elsewhere >= Share(_rules.Busy);
+        if ((engines < together || !areStrong) && Foes(line.Muster) <= company &&
+            _state.NowMs - _muster.SinceMs < patience)
+            return true;
+
+        _muster.SinceMs = 0;
+        _muster.SetOutMs = _state.NowMs;
+        return false;
     }
 
     // Drivers keep theirs; the next engines are built at one place. The number of those that drive
@@ -248,8 +299,7 @@ private:
                 std::ranges::count_if(_state.Members, [&](Member const& member) { return DrivesFor(member, place); }));
 
         int const all = std::accumulate(drivers.begin(), drivers.end(), 0);
-        int const builders =
-            std::clamp(std::min({Builders(), _field.EnginesLeft, most - all}), 0, Share(_rules.CrewHands));
+        int const builders = std::clamp(most - all, 0, Buildable(Builders(false)));
         for (int place = 0; place <= KEEP; ++place)
         {
             int const hands = drivers[place] + (place == buildsAt ? builders : 0);
@@ -260,7 +310,7 @@ private:
             Task& crew = Add(TaskKind::Crew, place, builder, hands, WORTH_CREW);
             crew.Needs = ABILITY_BUILDS;
             crew.DriveTo = goal;
-            if (_field.Attack && Gathers(all))
+            if (_field.Attack && _gathers)
                 crew.WaitsAt = _field.Lines[_line].Muster;
         }
 
@@ -302,8 +352,9 @@ private:
             return Straight(_state.Home, at) + Straight(at, _field.Relic);
         };
         int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
+        _gathers = Gathers();
         int const engines = AddCrews(buildsAt, _hands, line.Before);
-        bool const isSiege = engines || (_field.EnginesLeft && Builders() && buildsAt != NOWHERE);
+        bool const isSiege = engines || (_field.EnginesLeft && Builders(true) && buildsAt != NOWHERE);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -334,9 +385,9 @@ private:
         // Behind the engines: who stands before them stops their shots
         constexpr float behind = 15.0f;
         bool const isAtWork = _field.Lead && IsPast(*_field.Lead, line.Muster, line.Before);
-        Point const at = isSiege && !isAtWork && Gathers(engines) ? line.Muster
-                         : engines && _field.Lead                 ? Point{_field.Lead->X - behind, _field.Lead->Y}
-                                                                  : line.Before;
+        Point const at = isSiege && !isAtWork && _gathers ? line.Muster
+                         : engines && _field.Lead         ? Point{_field.Lead->X - behind, _field.Lead->Y}
+                                                          : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
     }
@@ -401,15 +452,24 @@ private:
     SideState const& _state;
     Field const& _field;
     Rules const& _rules;
+    Muster& _muster;
+    bool _gathers = false;
     std::ptrdiff_t const _line;
     int const _hands;
     std::vector<Task> _tasks;
 };
 }  // namespace Detail
 
+inline std::vector<Task> Tasks(SideState const& state, Field const& field, Muster& muster, Rules const& rules = {})
+{
+    return Detail::Planner(state, field, rules, muster).Run();
+}
+
+// Of the moment alone
 inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules = {})
 {
-    return Detail::Planner(state, field, rules).Run();
+    Muster muster;
+    return Tasks(state, field, muster, rules);
 }
 }  // namespace BgSide::Wintergrasp
 

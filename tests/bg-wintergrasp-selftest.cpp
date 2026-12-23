@@ -198,6 +198,85 @@ void TestMuster()
     Check(!waits(), "nobody waits for an engine that cannot be built");
 }
 
+// Plays the attack without a fight, second by second; the second in which the first engine stands before the gate
+int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int enginesLeft)
+{
+    constexpr int longest = 900;
+    constexpr float rides = 14.0f;
+    constexpr float stands = 12.0f;
+    Wintergrasp::Field field = War(true);
+    field.EnginesLeft = enginesLeft;
+    SideState state = Army(bots + persons, {5101, 2186});
+    for (int i = 0; i < bots + persons; ++i)
+    {
+        Member& member = state.Members[i];
+        member.Human = member.Passing = i >= bots;
+        member.Speed = rides;
+        if (i < rankedBots || (i >= bots && i < bots + rankedPersons))
+            member.Abilities |= ABILITY_BUILDS;
+    }
+
+    Wintergrasp::Muster muster;
+    for (int second = 0; second < longest; ++second)
+    {
+        state.NowMs += 1000;
+        field.Lead.reset();
+        for (Member const& member : state.Members)
+            if (member.Drives && (!field.Lead || Straight(member.At, field.Relic) < Straight(*field.Lead, field.Relic)))
+                field.Lead = member.At;
+
+        std::vector<Task> const tasks = Wintergrasp::Tasks(state, field, muster);
+        std::vector<int> const given = AssignTasks(state, tasks);
+        for (size_t i = 0; i < state.Members.size(); ++i)
+        {
+            Member& member = state.Members[i];
+            if (member.Human)
+                continue;
+
+            if (given[i] == NO_TASK)
+            {
+                member.Holds.reset();
+                continue;
+            }
+
+            Task const& task = tasks[given[i]];
+            member.Holds = task.Key;
+            bool const holds = task.WaitsAt && !Wintergrasp::Detail::IsPast(member.At, *task.WaitsAt, *task.DriveTo);
+            Point const to = !member.Drives ? task.At : holds ? *task.WaitsAt : *task.DriveTo;
+            float const yards = Straight(member.At, to);
+            if (yards > stands)
+            {
+                float const part = std::min(1.0f, rides / yards);
+                member.At = {member.At.X + (to.X - member.At.X) * part, member.At.Y + (to.Y - member.At.Y) * part};
+            }
+            else if (member.Drives && !holds)
+                return second;
+            else if (!member.Drives && task.Key.Kind == TaskKind::Crew && field.EnginesLeft > 0)
+            {
+                member.Drives = true;
+                --field.EnginesLeft;
+            }
+        }
+    }
+
+    return longest;
+}
+
+void TestNobodyWaitsForEver()
+{
+    constexpr int soon = 420;
+    bool allCome = true;
+    for (int const bots : {1, 2, 3, 5, 8, 12, 20, 40})
+        for (int const ranked : {1, 2, 4, 40})
+            for (int const engines : {1, 3, 8})
+                allCome &= SecondsToGate(bots, std::min(bots, ranked), 0, 0, engines) < soon;
+
+    Check(allCome, "a side of any size comes to the gate");
+    Check(SecondsToGate(10, 1, 1, 1, 8) < soon && SecondsToGate(20, 4, 20, 0, 8) < soon &&
+              SecondsToGate(10, 10, 30, 0, 4) < soon,
+          "nobody waits for persons who do something else");
+}
+
 // A lone engine at a southern tower is hunted
 void TestTowers()
 {
@@ -341,6 +420,7 @@ int main()
     TestAttackStart();
     TestCrews();
     TestMuster();
+    TestNobodyWaitsForEver();
     TestTowers();
     TestRank();
     TestDefence();
