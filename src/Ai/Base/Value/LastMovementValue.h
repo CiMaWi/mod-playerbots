@@ -53,7 +53,6 @@ public:
     ObjectGuid taxiMaster;
     Unit* lastFollow;
     uint32 lastAreaTrigger;
-    time_t lastFlee;
     uint32 lastMoveToMapId;
     float lastMoveToX;
     float lastMoveToY;
