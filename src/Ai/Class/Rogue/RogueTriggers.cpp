@@ -72,12 +72,3 @@ bool SecondOpeningTrigger::IsActive()
         return false;
     return std::ranges::any_of(bot->getAttackers(), [](Unit const* attacker) { return attacker->IsPlayer(); });
 }
-
-bool GatesOpenSoonTrigger::IsActive()
-{
-    if (!bot->InArena() || bot->HasStealthAura())
-        return false;
-    Battleground const* const arena = bot->GetBattleground();
-    return arena && arena->GetStatus() == STATUS_WAIT_JOIN &&
-           arena->GetStartDelayTime() < rogue::STEALTH_BEFORE_GATES_MS;
-}

@@ -39,14 +39,6 @@ public:
     bool IsActive() override;
 };
 
-// An arena's gates open in a moment and the bot is not stealthed yet
-class GatesOpenSoonTrigger : public Trigger
-{
-public:
-    GatesOpenSoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "gates open soon") {}
-    bool IsActive() override;
-};
-
 // A Rupture at low points supplies Hunger for Blood's bleed (KC.205; the port of upstream #3082, a5c2f40e8): Hunger
 // for Blood known, its self aura missing or in its last 5 s, the target not bleeding, a point held
 class RuptureForHungerTrigger : public Trigger
