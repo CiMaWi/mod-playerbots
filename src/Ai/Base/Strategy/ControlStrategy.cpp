@@ -1146,9 +1146,15 @@ bool CcReadyTrigger::IsActive()
     CcRefreshTable(bot, state, nowMs);
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
-    // On the move and under an enemy's interrupt only what goes at once: a stopped cast locks the school out
-    if (ready &&
-        (bot->isMoving() || (Tune::Value(botAI, Tune::Key::Try1, 1.0f) > 0.0f && CcCastStopped(botAI, bot))))
+    // On the move only what goes at once; a wait that has begun goes on
+    if (ready && bot->isMoving())
+    {
+        ready = CcInstantRows(bot, state, ready);
+        if (!ready)
+            return false;
+    }
+    // Under an enemy's interrupt too: a stopped cast locks the school out
+    if (ready && Tune::Value(botAI, Tune::Key::Try1, 1.0f) > 0.0f && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
     if (float const longS = Tune::Value(botAI, Tune::Key::Try13, 0.0f); ready && longS > 0.0f)
         ready = CcKeepLong(botAI, bot, state, ready, longS);
