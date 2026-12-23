@@ -589,6 +589,9 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
     switch (link.type)
     {
         case TravelLinkType::Walk:
+            // Nothing attacks a ghost: deadly ground costs it nothing (pathing-instances PI9)
+            if (bot.ghost)
+                return WalkSeconds(link, runSpeed, swimSpeed);
             return WalkSeconds(link, runSpeed, swimSpeed) +
                    DangerRules::LinkTerm(graph.LinkCount(), graph.IndexOfLink(link), bot.team, bot.level);
         case TravelLinkType::Portal:
