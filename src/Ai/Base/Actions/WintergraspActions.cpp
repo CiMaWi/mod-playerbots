@@ -227,7 +227,7 @@ bool WarTaskAction::Drive(Task const* task)
 bool WarTaskAction::LeavesPlatform(Unit& engine)
 {
     constexpr float raised = 2.0f;
-    constexpr float highest = 6.0f;
+    constexpr float highest = 14.0f;
     constexpr float wayOut = 25.0f;
     Map const& map = *bot->GetMap();
     float const height = engine.GetPositionZ() - Wintergrasp::FloorAt(map, At(engine));
