@@ -47,6 +47,7 @@
 #include "QuestFailRecord.h"
 #include "QuestIndex.h"
 #include "SkillPathBridge.h"
+#include "SkillPathUpgrades.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
@@ -279,20 +280,33 @@ PathData PathDataNow()
     return data;
 }
 
+// WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used
+// from, else its item level; the item store is read only after the server's start, as the path's prices read it
+static std::uint32_t ProductLevel(std::uint32_t item)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
+}
+
+// The weigher's tables of the published recipe index (logic cost LG21), built by the first job that sees an index and
+// kept for it: a republished index (the drop rows) has another pointer and gets its own. They are immutable, so every
+// worker reads the same object; a job in flight keeps the one it took. ProductLevel reads the item store, as above
+static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipes::RecipeIndex const> const& index)
+{
+    static std::mutex lock;
+    static std::shared_ptr<Recipes::RecipeIndex const> builtFor;
+    static std::shared_ptr<SkillPath::Tables const> built;
+    std::lock_guard<std::mutex> const guard(lock);
+    if (builtFor != index || !built)
+    {
+        built = SkillPathBridge::BuildTables(*index, ProductLevel);
+        builtFor = index;
+    }
+    return built;
+}
+
 namespace
 {
-// Professions WR12: the products of the bot's professions it would wear as upgrades are uses for the path, each worth
-// what the same piece is worth to it at the auction (economy EC55a: GearWorth::Worth). The most demanding ones the
-// bot's level allows are asked (the upgrade check builds an item), within the skill the path's nearness reaches
-constexpr std::size_t UPGRADE_CANDIDATES = 24;
-constexpr std::uint32_t UPGRADE_SKILL_REACH = 75;
-
-struct UpgradeCandidate
-{
-    std::uint32_t level{0};
-    std::uint32_t item{0};
-};
-
 // Item use WI22e (WI.16, PLAN 3.18.5): each worn piece's best perk the bot knows, by the scroll chain's worth (the
 // gain over the present enchant times the hours the piece is worn, ScrollReader::TargetOf; an added socket's by the
 // best gem's gain), as a use of its own craft; none where the piece holds an enchant as good, so a perk cast drops
@@ -321,6 +335,9 @@ void PerkUsesOf(PlayerbotAI* botAI, std::vector<std::uint32_t> const& perks, std
         uses.push_back(want);
 }
 
+// Professions WR12: the products of the bot's professions it would wear as upgrades are uses for the path, each worth
+// what the same piece is worth to it at the auction (economy EC55a: GearWorth::Worth). Which ones are asked:
+// SkillPathUpgrades.h; one behind an open specialisation as if the bot had it
 std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
 {
     std::vector<SkillPath::UseWant> uses;
@@ -332,44 +349,26 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
 
     Player* bot = botAI->GetBot();
     std::uint32_t const level = bot->GetLevel();
-    std::vector<UpgradeCandidate> candidates;
     std::vector<std::uint32_t> perks;
+    // item use WI22e (WI.16): an enchant the bot knows, cast on its own gear (a scroll's key makes an item)
     for (Recipes::Recipe const& recipe : index->Recipes())
-    {
-        // item use WI22e (WI.16): an enchant the bot knows, cast on its own gear (a scroll's key makes an item)
-        if (recipe.effect == Recipes::Effect::Enchant)
-        {
-            if (!Recipes::IsScrollKey(recipe.spell) && !recipe.product && bot->HasSpell(recipe.spell))
-                perks.push_back(recipe.spell);
-            continue;
-        }
-        if (recipe.effect != Recipes::Effect::Make || !recipe.product)
-            continue;
-        std::uint32_t const skill = bot->GetSkillValue(recipe.skill);
-        if (!skill || recipe.minRank > skill + UPGRADE_SKILL_REACH)
-            continue;
-        Recipes::ItemFact const* fact = index->Item(recipe.product);
-        if (!fact || (fact->itemClass != ITEM_CLASS_ARMOR && fact->itemClass != ITEM_CLASS_WEAPON) ||
-            fact->requiredLevel > level)
-            continue;
-        candidates.push_back({fact->requiredLevel, recipe.product});
-    }
-    std::sort(candidates.begin(), candidates.end(), [](UpgradeCandidate const& a, UpgradeCandidate const& b)
-              { return a.level != b.level ? a.level > b.level : a.item < b.item; });
-    candidates.erase(std::unique(candidates.begin(), candidates.end(),
-                                 [](UpgradeCandidate const& a, UpgradeCandidate const& b) { return a.item == b.item; }),
-                     candidates.end());
-    if (candidates.size() > UPGRADE_CANDIDATES)
-        candidates.resize(UPGRADE_CANDIDATES);
+        if (recipe.effect == Recipes::Effect::Enchant && !Recipes::IsScrollKey(recipe.spell) && !recipe.product &&
+            bot->HasSpell(recipe.spell))
+            perks.push_back(recipe.spell);
+    SkillPath::UpgradeBot const crafter{
+        level, [bot](std::uint16_t skill) { return static_cast<std::uint32_t>(bot->GetSkillValue(skill)); },
+        [bot](std::uint32_t spell) { return bot->HasSpell(spell); }, [&index, level](std::uint16_t skill)
+        { return SkillPathBridge::CraftReferenceOf(*TablesFor(index), skill, level); }};
 
     std::optional<GearWorth::InputReader> reader;  // set up at the first upgrade
-    for (UpgradeCandidate const& candidate : candidates)
+    for (SkillPath::UpgradeCandidate const& candidate : SkillPath::UpgradeCandidates(*index, crafter))
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(candidate.item);
         if (!proto)
             continue;
         ItemUpgradeValue check(botAI);  // the upgrade check as it is, for an item the bot does not hold
         check.Qualify(std::to_string(candidate.item));
+        check.asKnown = candidate.specialisation;
         ItemUsage const usage = check.Calculate();
         if (usage != ITEM_USAGE_EQUIP && usage != ITEM_USAGE_REPLACE)
             continue;
@@ -378,7 +377,8 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
         std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0);
         std::uint32_t const worth = input ? GearWorth::Worth(input->worth) : 0;
         if (worth)
-            uses.push_back({candidate.item, 0, static_cast<float>(worth), proto->RequiredLevel, input->slots});
+            uses.push_back({candidate.item, 0, static_cast<float>(worth), proto->RequiredLevel, input->slots,
+                            candidate.specialisation});
     }
     PerkUsesOf(botAI, perks, uses);
     return uses;
@@ -527,31 +527,6 @@ std::function<double(Recipes::Recipe const&, double)> SaleProceedsNow(Player* bo
     auto const sales = std::make_shared<SaleWeigher const>(std::move(index), OwnSalesOf(bot));
     return [sales](Recipes::Recipe const& recipe, double inputs)
     { return sales->weigher.SaleProceeds(recipe, inputs); };
-}
-
-// WPC29 (the references' world, SkillPathBridge::FillReferences): a product's level, the level it is worn or used
-// from, else its item level; the item store is read only after the server's start, as the path's prices read it
-static std::uint32_t ProductLevel(std::uint32_t item)
-{
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-    return proto ? (proto->RequiredLevel ? proto->RequiredLevel : proto->ItemLevel) : 0;
-}
-
-// The weigher's tables of the published recipe index (logic cost LG21), built by the first job that sees an index and
-// kept for it: a republished index (the drop rows) has another pointer and gets its own. They are immutable, so every
-// worker reads the same object; a job in flight keeps the one it took. ProductLevel reads the item store, as above
-static std::shared_ptr<SkillPath::Tables const> TablesFor(std::shared_ptr<Recipes::RecipeIndex const> const& index)
-{
-    static std::mutex lock;
-    static std::shared_ptr<Recipes::RecipeIndex const> builtFor;
-    static std::shared_ptr<SkillPath::Tables const> built;
-    std::lock_guard<std::mutex> const guard(lock);
-    if (builtFor != index || !built)
-    {
-        built = SkillPathBridge::BuildTables(*index, ProductLevel);
-        builtFor = index;
-    }
-    return built;
 }
 
 // The fishing skill a zone's waters ask (skill_fishing_base_level), none where the zone has no pool spot
@@ -764,6 +739,24 @@ std::string QuestText(SkillPath::PathQuest const& quest)
                                quest.id, quest.worth, quest.copper, quest.minutes, quest.quests.size(), step,
                                quest.firstId, quest.ready ? ", ready" : "", lacks.empty() ? "nothing" : lacks);
 }
+
+// WPC7c: the specialisations the bot can still take, each with its quests' bills and what it brings by part, and the
+// pieces it would wear of what each lets it make
+std::string SpecialisationText(SkillPath::Path const& path, std::vector<SkillPath::UseWant> const& uses)
+{
+    std::string text;
+    for (SkillPath::SpecialisationNote const& note : path.specialisations)
+        text += Acore::StringFormat("{}{} quest {} {}{} (bill {:.0f}; soon {:.0f}, held {:.0f}, income {:.0f})",
+                                    text.empty() ? "" : ", ", note.spell, note.quest, note.word,
+                                    note.at ? Acore::StringFormat(" at {}", note.at) : std::string(), note.value,
+                                    note.brings.useSoon, note.brings.recipesHeld, note.brings.income);
+    std::string pieces;
+    for (SkillPath::UseWant const& want : uses)
+        if (want.specialisation)
+            pieces += Acore::StringFormat("{}{} by {} worth {:.0f}", pieces.empty() ? "" : ", ", want.item,
+                                          want.specialisation, want.worthCopperEach);
+    return Acore::StringFormat("{}; pieces: {}", text.empty() ? "none open" : text, pieces.empty() ? "none" : pieces);
+}
 }  // namespace
 
 bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const& verb)
@@ -798,8 +791,9 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
         return false;
     }
     UpkeepNeeds::NeedList needs;
+    SkillPath::PathInputs const inputs = PathInputsOf(botAI);
     std::shared_ptr<SkillPath::Path const> path =
-        NeedsWithPath(snapshot, *upkeep, BotNeedRates(botAI, snapshot), PathInputsOf(botAI), data, needs);
+        NeedsWithPath(snapshot, *upkeep, BotNeedRates(botAI, snapshot), inputs, data, needs);
     if (!path)
     {
         handler->SendErrorMessage("Skill path: none computed for {}", bot->GetName());
@@ -869,6 +863,7 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
             handler->PSendSysMessage("  ... {} steps in all", taken.steps.size());
     }
     handler->PSendSysMessage("  quest: {}", QuestText(path->quest));
+    handler->PSendSysMessage("  specialisations: {}", SpecialisationText(*path, inputs.uses));
     std::string buys;
     for (SkillPath::Purchase const& purchase : path->needs)
         buys += Acore::StringFormat("{}{} {} ({}{})", buys.empty() ? "" : ", ", StepWord(purchase.kind), purchase.spell,

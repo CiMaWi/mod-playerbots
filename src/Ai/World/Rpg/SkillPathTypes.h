@@ -217,6 +217,18 @@ struct PerkNote
     bool claimed{false};  // cast or wanted
 };
 
+// WPC7c: a specialisation the bot can still take, as the weigh found it (the path print): the quest its bill is for,
+// what it brings, and the word why it is or is not a milestone (QuestBill::WhyWord, no_quest, no_worth)
+struct SpecialisationNote
+{
+    std::uint32_t spell{0};
+    std::uint32_t quest{0};
+    char const* word{""};
+    std::uint32_t at{0};  // the quest or item the cause names
+    double value{0.0};    // the bill's
+    Brings brings{};
+};
+
 struct Units
 {
     std::uint32_t item{0};
@@ -263,7 +275,8 @@ struct Path
     std::vector<std::pair<std::uint32_t, char const*>> saleSkips;
     // Item use WI22 review: each perk use the claims weighed, with the word of its outcome (PerkNote), the path print
     std::vector<PerkNote> perks;
-    PathQuest quest;  // WPC7e
+    PathQuest quest;                                  // WPC7e
+    std::vector<SpecialisationNote> specialisations;  // WPC7c
 };
 
 // WPC45a: the quest the path's bill does next, once the bags hold all it asks for; 0: none
@@ -365,8 +378,9 @@ struct UseWant
     std::uint32_t item{0};
     std::uint32_t spell{0};
     float worthCopperEach{0.0f};
-    std::uint32_t level{0};  // the level it is used from
-    std::uint32_t slots{0};  // gear: a bit per slot it takes, one piece made for each (economy EC55a); 0: none
+    std::uint32_t level{0};           // the level it is used from
+    std::uint32_t slots{0};           // gear: a bit per slot it takes, one piece made for each (economy EC55a); 0: none
+    std::uint32_t specialisation{0};  // the one the bot must take first to make it: a use of that lesson alone (WPC7c)
 };
 
 // The bot's own listings a path's crafts for sale read (auction house AH11g): the seller's memory as the bot's thread

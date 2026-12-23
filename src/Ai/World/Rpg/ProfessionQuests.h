@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -77,6 +78,13 @@ inline Specialisation SpecialisationOfRules(std::uint32_t spell, std::uint16_t s
         if (other.set == rule->set && other.spell != spell)
             made.excludes.push_back(other.spell);
     return made;
+}
+
+// Whether a crafter can still take it: it has not, knows its parent and none of the others of its set
+inline bool OpenTo(Specialisation const& specialisation, std::function<bool(std::uint32_t)> const& knows)
+{
+    return !knows(specialisation.spell) && (!specialisation.parent || knows(specialisation.parent)) &&
+           std::none_of(specialisation.excludes.begin(), specialisation.excludes.end(), knows);
 }
 
 // What a craft of the recipe gives a specialist besides (skill_extra_item_template)

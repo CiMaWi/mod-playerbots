@@ -817,7 +817,7 @@ public:
     void AddRecipe(Brings& brings, Recipes::Recipe const& recipe, std::uint32_t at, double weight = 1.0,
                    std::uint32_t also = 0, double less = 0.0) const
     {
-        double const use = UseWorth(recipe);
+        double const use = UseWorth(recipe, also);
         bool const held = HeldRecipe(recipe, also);
         double const income = held || !(use > 0.0) ? IncomeWorth(recipe, at, also) : 0.0;
         double& part = held ? brings.recipesHeld : use > 0.0 ? brings.useSoon : brings.income;
@@ -944,7 +944,8 @@ public:
 
     // WPC43: the specialisations of a skill the bot can still take, each by its cheapest quest: not one it has, nor one
     // beside another of its set, nor one whose parent it lacks. One that brings nothing is priced no bill
-    [[nodiscard]] std::map<std::uint32_t, Lesson> SpecialisationsOf(std::uint16_t skill) const
+    [[nodiscard]] std::map<std::uint32_t, Lesson> SpecialisationsOf(
+        std::uint16_t skill, std::vector<SpecialisationNote>* notes = nullptr) const
     {
         std::map<std::uint32_t, Lesson> lessons;
         if (!_world.questWork)
@@ -952,18 +953,24 @@ public:
         std::function<bool(std::uint32_t)> const knows = Knows();
         for (Recipes::Specialisation const& specialisation : _world.index.Specialisations())
         {
-            if (specialisation.skill != skill || knows(specialisation.spell) ||
-                (specialisation.parent && !knows(specialisation.parent)) || !MayLearn(specialisation.spell) ||
-                std::any_of(specialisation.excludes.begin(), specialisation.excludes.end(), knows))
+            if (specialisation.skill != skill || !Recipes::OpenTo(specialisation, knows) ||
+                !MayLearn(specialisation.spell))
                 continue;
             std::vector<std::size_t> const& teaching = _world.index.QuestsTeaching(specialisation.spell);
             Brings const brings = teaching.empty() ? Brings{} : SpecialisationBrings(specialisation);
             if (!(brings.Total() > 0.0))
+            {
+                if (notes)
+                    notes->push_back({specialisation.spell, 0, teaching.empty() ? "no_quest" : "no_worth"});
                 continue;
+            }
             for (std::size_t const at : teaching)
             {
                 std::uint32_t const quest = _world.index.Quests()[at].quest;
                 QuestBill::Bill const& bill = BillOf(quest, skill);
+                if (notes)
+                    notes->push_back(
+                        {specialisation.spell, quest, QuestBill::WhyWord(bill.why), bill.at, bill.value, brings});
                 if (!bill.Open())
                     continue;
                 auto const [lesson, added] = lessons.try_emplace(specialisation.spell);
@@ -1068,7 +1075,8 @@ public:
                 continue;
             std::vector<std::tuple<std::uint32_t, Milestone, std::uint32_t>> milestones =
                 Milestones(level.skill, level.value);
-            std::map<std::uint32_t, Lesson> const specialisations = SpecialisationsOf(level.skill);
+            std::map<std::uint32_t, Lesson> const specialisations =
+                SpecialisationsOf(level.skill, &path.specialisations);
             for (auto const& [spell, lesson] : specialisations)
                 milestones.emplace_back(std::max(lesson.skill, level.value), Milestone::Specialisation, spell);
             std::stable_sort(milestones.begin(), milestones.end(),
@@ -2541,15 +2549,17 @@ private:
         return _known.count(spell) && !Recipes::IsScrollKey(spell) ? _world.index.RecipeOf(spell) : nullptr;
     }
 
-    // What the bot's uses make a recipe's product worth, value units at the neutral exchange
-    [[nodiscard]] double UseWorth(Recipes::Recipe const& recipe) const
+    // What the bot's uses make a recipe's product worth, value units at the neutral exchange; also: a specialisation it
+    // is taken to know (WPC43), without which a piece only its crafter makes is no use
+    [[nodiscard]] double UseWorth(Recipes::Recipe const& recipe, std::uint32_t also = 0) const
     {
         double worth = 0.0;
         for (ConsumableWant const& want : _consumables)
             if (recipe.product && want.item == recipe.product && want.wantedStock > want.held)
                 worth += static_cast<double>(want.worthCopperEach) * (want.wantedStock - want.held) * _rates.exchange;
         for (UseWant const& want : _uses)
-            if ((want.item && want.item == recipe.product) || (want.spell && want.spell == recipe.spell))
+            if ((!want.specialisation || want.specialisation == also) &&
+                ((want.item && want.item == recipe.product) || (want.spell && want.spell == recipe.spell)))
                 worth +=
                     static_cast<double>(want.worthCopperEach) * _rates.exchange * UseWeight(want.level, _bot.level);
         return worth;

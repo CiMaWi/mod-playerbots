@@ -47,6 +47,7 @@
 #include "SkillPathBridge.h"
 #include "SkillPathRules.h"
 #include "SkillPathTypes.h"
+#include "SkillPathUpgrades.h"
 #include "economy-cases.h"
 #include "profession-quest-rows.h"
 
@@ -1354,6 +1355,7 @@ void CheckRecipeTerms()
         std::uint32_t item{0};    // the item the path's need names, 0 no need
         std::uint32_t copper{0};  // and its price
         double recipesHeld{0.0};  // the most a weighed stretch brings by recipes held
+        std::uint32_t row{0};     // the item its `recipe wanted` row names (NoteWantedRecipes), 0 no row
     };
     auto const run = [&](std::vector<RecipeSource> const& sources, std::vector<Recipes::Standing> const& standings,
                          std::map<std::uint32_t, std::uint32_t> const& listed,
@@ -1397,6 +1399,9 @@ void CheckRecipeTerms()
                 result.item = need.item;
                 result.copper = need.copper;
             }
+        for (Purchase const& wanted : SkillPathBridge::RecipesNotIn(path, nullptr))
+            if (wanted.spell == R_HELM)
+                result.row = wanted.item;
         // a stretch from below the helm's skill brings the recipe as held
         bot.skills = {{SMITH, 40, 150}, {MINER, 100, 150}};
         for (Stretch const& stretch : Weigh(bot, paths).weighed)
@@ -1413,6 +1418,9 @@ void CheckRecipeTerms()
           "WPC41: without the standing its item asks the recipe is not in the path, at the vendor or the house");
     Check(buys(run({asks}, honored, {{PATTERN, LISTED}}), PATTERN, PRICE),
           "WPC41: with the standing the recipe is in the path at the vendor's price (400)");
+    // moved here from the live cases of WPC7c: the row that names the vendor's item, and none for a bot without
+    Check(run({asks}, honored, {}).row == PATTERN && !run({asks}, friendly, {}).row && !run({asks}, {}, {}).row,
+          "WPC41: with the standing its first path writes the item as wanted, without it no row");
 
     // the vendor takes tokens alone
     Check(buys(run({tokens}, {}, {{PATTERN, LISTED}}), PATTERN, LISTED) && none(run({tokens}, {}, {})),
@@ -5534,6 +5542,33 @@ void CheckSpecialisations()
         world = before;
     }
 
+    {
+        // WPC7c: a use marked with the specialisation it needs counts for that lesson alone
+        PathBot marked = bot;
+        marked.uses[0].specialisation = ARMORSMITH;
+        Path const own = pathOf(marked);
+        Stretch const* const lesson = stretchOf(own, ARMORSMITH);
+        Check(taken && lesson && Near(lesson->brings.useSoon, taken->brings.useSoon) && own.quest.id == FIRST_QUEST &&
+                  own.specialisations.size() >= 2,
+              "specialisations (h): a piece marked with it is worth the same to its own lesson");
+        marked.uses[0].specialisation = WEAPONSMITH;
+        Check(!stretchOf(pathOf(marked), ARMORSMITH) && !pathOf(marked).quest.id,
+              "specialisations (h): one marked with another is worth nothing to it");
+        // a plate any smith learns, marked: no milestone without the lesson, one when it is not
+        World const before = world;
+        world.recipes[1].trainerAbilities.clear();
+        marked.uses[0].specialisation = 0;
+        Path const plain = pathOf(marked);
+        Stretch const* const free = Find(plain, SMITH, 60);
+        bool const worn = free && free->brings.useSoon > 0.0;
+        marked.uses[0].specialisation = WEAPONSMITH;
+        Path const without = pathOf(marked);
+        Stretch const* const none = Find(without, SMITH, 60);
+        Check(worn && (!none || none->brings.useSoon == 0.0),
+              "specialisations (h): nor is it worth anything on the way, without the lesson");
+        world = before;
+    }
+
     PathBot modest = bot;
     modest.uses[0].worthCopperEach = 700.0f;
     Path const left = pathOf(modest);
@@ -5651,6 +5686,85 @@ void CheckSpecialisations()
               !std::count_if(early.needs.begin(), early.needs.end(),
                              [](Purchase const& need) { return need.spell == R_BRACERS && !need.quest; }),
           "specialisations (g): not below the skill its trainer asks");
+}
+
+// WPC7c: which pieces the wear check is asked for (SkillPathUpgrades.h). Thirty pieces of level 40 any smith makes, an
+// armour smith's plate and a weapon smith's blade (its plans ask it) of level 30, a hammer smith's of level 30
+void CheckUpgradeCandidates()
+{
+    constexpr std::uint32_t COMMON = 9700;
+    constexpr std::uint32_t COMMONS = 30;
+    constexpr std::uint32_t PLATE = 9740;
+    constexpr std::uint32_t BLADE = 9741;
+    constexpr std::uint32_t HAMMER = 9742;
+    constexpr std::uint32_t REFERENCE = 200;
+    World world = HandWorld();
+    world.recipes.clear();
+    auto const piece = [&world](std::uint32_t item, std::uint32_t level, std::uint32_t rank)
+    {
+        ItemFact fact = Fact(item);
+        fact.itemClass = GEAR_ARMOR;
+        fact.requiredLevel = level;
+        world.items.push_back(fact);
+        world.recipes.push_back(MakeRecipe(SMITH, item + 1000, item, {{THREAD, 1}}, rank + 30, rank + 60, 2000));
+        Trainer(world.recipes.back(), rank, 500);
+        return world.recipes.size() - 1;
+    };
+    for (std::uint32_t at = 0; at < COMMONS; ++at)
+        piece(COMMON + at, 40, 190);
+    std::size_t const plate = piece(PLATE, 30, 210);
+    world.recipes[plate].trainerAbilities = {ARMORSMITH};
+    std::size_t const blade = piece(BLADE, 30, 210);
+    world.recipes[blade].trainers = 0;
+    RecipeSource plans{9743, 1, 300};
+    plans.ability = WEAPONSMITH;
+    world.recipes[blade].items = {plans};
+    std::size_t const hammer = piece(HAMMER, 30, 210);
+    world.recipes[hammer].trainerAbilities = {HAMMERSMITH};
+    for (std::uint32_t const spell : {ARMORSMITH, WEAPONSMITH, HAMMERSMITH})
+        world.specialisations.push_back(Recipes::SpecialisationOfRules(spell, SMITH));
+
+    using Found = std::map<std::uint32_t, std::uint32_t>;  // item -> its specialisation
+    auto const ask = [&world](std::set<std::uint32_t> const& known, std::uint32_t reference, std::uint32_t level = 45)
+    {
+        RecipeIndex const index = world.Index();
+        UpgradeBot const bot{level, [](std::uint16_t skill) { return skill == SMITH ? 215u : 0u; },
+                             [&known](std::uint32_t spell) { return known.count(spell) > 0; },
+                             [reference](std::uint16_t) { return reference; }};
+        std::vector<UpgradeCandidate> const list = UpgradeCandidates(index, bot);
+        Found found;
+        for (UpgradeCandidate const& candidate : list)
+            found[candidate.item] = candidate.specialisation;
+        Check(found.size() == list.size(), "upgrade pieces: each item once");
+        return found;
+    };
+    auto const special = [](Found const& found)
+    {
+        Found only;
+        for (auto const& [item, specialisation] : found)
+            if (specialisation)
+                only[item] = specialisation;
+        return only;
+    };
+    Found const open = ask({}, REFERENCE);
+    Check(open.size() == UPGRADE_CANDIDATES + 2 && special(open) == Found{{PLATE, ARMORSMITH}, {BLADE, WEAPONSMITH}},
+          "upgrade pieces: a smith without a lesson is asked the plate and the blade beside the 24, not the hammer");
+    Found const armourer = ask({ARMORSMITH}, REFERENCE);
+    Check(armourer.size() == UPGRADE_CANDIDATES && special(armourer).empty(),
+          "upgrade pieces: an armour smith is asked no other lesson's piece");
+    Check(special(ask({WEAPONSMITH}, REFERENCE)) == Found{{HAMMER, HAMMERSMITH}},
+          "upgrade pieces: a weapon smith is asked the hammer smith's");
+    Check(special(ask({}, 210 - NEARNESS_SPAN)).empty() &&
+              special(ask({}, 211 - NEARNESS_SPAN)) == Found{{PLATE, ARMORSMITH}},
+          "upgrade pieces: none one rank above the reference (the plate's 210, the plans' 215)");
+    Check(special(ask({}, 0)).size() == 2, "upgrade pieces: without a reference the skill stands in");
+    Check(special(ask({}, REFERENCE, 29)).empty(), "upgrade pieces: none above the bot's level");
+    // any trainer teaches the plate too: a piece like any other
+    Recipe again = world.recipes[plate];
+    again.spell = 9999;
+    again.trainerAbilities.clear();
+    world.recipes.push_back(again);
+    Check(!ask({}, REFERENCE).count(PLATE), "upgrade pieces: what a smith learns without a lesson is among the 24");
 }
 
 // WPC43: a milestone recipe only a quest teaches, reached at 55: its bill is in the stretch, once
@@ -6145,6 +6259,18 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
             "sell "
             "price; what a piece is worth to the bot by the gear rule, scored by item level alone.\n\n";
     index = Specialised(root, std::move(index));
+    {
+        // WPC7c: the pieces a smith of level 52 at 260 would learn by a lesson stand behind hundreds of others, those
+        // of the master smiths behind a second one
+        std::set<std::uint32_t> asked;
+        for (UpgradeCandidate const& candidate :
+             UpgradeCandidates(index, {52, [](std::uint16_t skill) { return skill == SMITH ? 260u : 0u; },
+                                       [](std::uint32_t) { return false; }, [](std::uint16_t) { return 255u; }}))
+            if (candidate.specialisation)
+                asked.insert(candidate.item);
+        Check(asked == std::set<std::uint32_t>{30069, 30070, 30071, 30072, 30073},
+              "WPC7c: a real smith of level 52 is asked the two leggings and the three weapons of the first lessons");
+    }
     auto const everything = [&]
     {
         std::map<std::uint32_t, std::uint32_t> pieces;
@@ -6370,6 +6496,7 @@ int main(int argc, char** argv)
     CheckQuestBounds();
     CheckQuestHandIns();
     CheckSpecialisations();
+    CheckUpgradeCandidates();
     CheckQuestMilestones();
     std::ostringstream search;
     Search(search);

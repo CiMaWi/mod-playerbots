@@ -472,6 +472,16 @@ inline std::shared_ptr<SkillPath::Tables const> BuildTables(
     return tables;
 }
 
+// The same reference of one crafting skill, for a reader on the bot's own thread (SkillPathUpgrades.h); 0: none
+inline std::uint32_t CraftReferenceOf(SkillPath::Tables const& tables, std::uint16_t skill, std::uint32_t level)
+{
+    std::vector<SessionRules::Product> products;
+    for (SkillPath::Tables::Product const& row : tables.products)
+        if (row.skill == skill)
+            products.push_back({row.level, row.orange});
+    return SessionRules::CraftReference(products, level);
+}
+
 inline std::vector<SessionRules::SkillState> FillReferences(SkillPath::PathBot& bot, SkillPath::PathWorld const& world,
                                                             std::uint32_t zone)
 {
