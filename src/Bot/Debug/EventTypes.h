@@ -83,6 +83,7 @@ enum class EventType : uint8_t
     PvpEnthusiasm,
     PvpFlag,  // a persistent bot's PvP flag: up, wanted_down, down (world PvP WP58)
     PvpKill,
+    PvpThreat,  // a flagged enemy player the bot will not fight came or went (world PvP WP66)
     QuestAbandon,
     QuestAccept,
     QuestDone,
@@ -239,6 +240,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::PvpEnthusiasm, "PvpEnthusiasm", ROW_ONLY},
     {EventType::PvpFlag, "PvpFlag", ROW_ONLY},
     {EventType::PvpKill, "PvpKill", ROW_ONLY},
+    {EventType::PvpThreat, "PvpThreat", ROW_ONLY},
     {EventType::QuestAbandon, "QuestAbandon", ROW_ONLY},
     {EventType::QuestAccept, "QuestAccept", ROW_ONLY},
     {EventType::QuestDone, "QuestDone", STARTER_RECORD_ROW},

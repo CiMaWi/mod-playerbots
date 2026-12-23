@@ -2631,6 +2631,16 @@ void CaseWatchQuiet()
                     Check(20, Steering::RefusesRaw(list, false, raw) == refused,
                           "a raw order's kind and the stance refuse it, or let it through, against the table");
                 }
+        // Behind cover with its place shut: no entry says so, and the walk back into sight is refused all the same
+        for (bool const fightRow : {false, true})
+            for (Raw const raw : {Raw::Move, Raw::Turn, Raw::Own, Raw::Order})
+            {
+                List list;
+                if (fightRow)
+                    Replace(list, fight, &entry, 1, 0, 1000);
+                Check(20, Steering::RefusesRaw(list, false, raw, true) == (raw != Raw::Order),
+                      "a bot behind cover without an entry lets a walk through, or keeps an order");
+            }
         for (Raw const raw : {Raw::Move, Raw::Own, Raw::Order})
             Check(20, Steering::IsWalk(raw), "a walk that does not count as one");
         Check(20, !Steering::IsWalk(Raw::Turn), "a turn counts as a walk");

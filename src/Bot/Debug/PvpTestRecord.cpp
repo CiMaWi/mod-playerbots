@@ -115,7 +115,7 @@ std::string BotToJson(PvpTestBotRecord const& bot, std::vector<uint32> const& de
         "\"skill\":{},\"entered\":{},\"damage\":{},\"healing\":{},\"killingBlows\":{},\"deaths\":{},"
         "\"honorableKills\":{},\"casts\":{{\"interrupt\":{},\"defensive\":{},\"dispel\":{},\"crowdControl\":{},"
         "\"ccBreak\":{},\"targetSwitch\":{}}},{},\"real\":{},\"honor\":{},\"personalBefore\":{},"
-        "\"personalAfter\":{},\"mmrChange\":{},\"copyOf\":{},{},{}}}",
+        "\"personalAfter\":{},\"mmrChange\":{},\"copyOf\":{},{},{},{}}}",
         bot.Guid, Quote(bot.Name), Quote(PvpTestRecordWriter::ClassName(bot.ClassId)), static_cast<uint32>(bot.ClassId),
         static_cast<uint32>(bot.RaceId), static_cast<uint32>(bot.Level), Quote(bot.Spec), bot.GearScore,
         bot.Skill < 0 ? std::string("null") : std::to_string(bot.Skill), bot.Entered ? "true" : "false", bot.Damage,
@@ -124,7 +124,8 @@ std::string BotToJson(PvpTestBotRecord const& bot, std::vector<uint32> const& de
         NumberOrNull(bot.PersonalBefore), NumberOrNull(bot.PersonalAfter),
         bot.MmrChangeKnown ? std::to_string(bot.MmrChange) : std::string("null"),
         bot.CopyOf ? std::to_string(bot.CopyOf) : std::string("null"), PvpTestRecordRules::EndStateJson(bot.End),
-        PvpTestRecordRules::DeathsJson(bot.DeathTimes, deaths));
+        PvpTestRecordRules::DeathsJson(bot.DeathTimes, deaths),
+        PvpTestRecordRules::OccasionsJson(Occasion::NAMES, bot.Occasions));
 }
 
 std::string SideToJson(PvpTestSideRecord const& side, std::optional<double> margin, std::vector<uint32> const& deaths)
@@ -167,12 +168,13 @@ std::string SideToJson(PvpTestSideRecord const& side, std::optional<double> marg
     return Acore::StringFormat(
         "{{\"label\":{},\"side\":{},\"teamId\":{},\"faction\":{},\"comp\":[{}],\"bots\":[{}],"
         "\"teamName\":{},\"teamRatingBefore\":{},\"teamRatingAfter\":{},\"mmrBefore\":{},\"mmrAfter\":{},"
-        "\"forced\":{{\"comp\":[{}],\"skill\":{},\"tactics\":{},\"tacticMask\":{}}},{}}}",
+        "\"forced\":{{\"comp\":[{}],\"skill\":{},\"tactics\":{},\"tacticMask\":{},\"tune\":{},\"without\":{}}},{}}}",
         Quote(side.Label), Quote(std::string(1, side.Side)), side.TeamId, Quote(side.Faction), compJson, bots,
         Quote(side.TeamName), NumberOrNull(side.TeamRatingBefore), NumberOrNull(side.TeamRatingAfter),
         NumberOrNull(side.MmrBefore), NumberOrNull(side.MmrAfter), forcedComp, NumberOrNull(side.ForcedSkill),
         side.ForcedTactics ? Quote(*side.ForcedTactics) : std::string("null"), forcedTacticMask,
-        PvpTestRecordRules::MarginJson(margin));
+        side.ForcedTune ? Quote(*side.ForcedTune) : std::string("null"),
+        side.ForcedWithout ? Quote(*side.ForcedWithout) : std::string("null"), PvpTestRecordRules::MarginJson(margin));
 }
 }  // namespace
 
@@ -182,6 +184,12 @@ void PvpTestTakeEndFacts(PvpTestBotRecord& bot, PvpTestCounterBlock const& count
     bot.DeathTimes.clear();
     for (PvpTestRecordRules::DeathStamp const& death : counters.Died)
         bot.DeathTimes.push_back({PvpTestRecordRules::DeathMs(death.Stamp, now, elapsedMs), death.Sequence});
+
+    for (uint32 kind = 0; kind < Occasion::COUNT; ++kind)
+    {
+        PvpTestRecordRules::OccasionStamp const& occasion = counters.Occasions.Stats[kind];
+        bot.Occasions[kind] = {occasion.Count, PvpTestRecordRules::DeathMs(occasion.FirstStamp, now, elapsedMs)};
+    }
 
     if (counters.End.Read)
         bot.End = counters.End;
@@ -277,6 +285,7 @@ std::string PvpTestRecordWriter::ToJson(PvpTestMatchRecord const& record)
     json += SideToJson(record.Sides[0], Margin(record, 0), deaths) + "," +
             SideToJson(record.Sides[1], Margin(record, 1), deaths) + "],";
     json += PvpTestRecordRules::MatchJson(level, record.TickMs, IsFastForward());
+    json += ",\"fight\":" + (record.Fight ? PvpTestFightRules::FactsJson(*record.Fight) : std::string("null"));
     if (record.Score)
         json += Acore::StringFormat(",\"score\":[{},{}]", (*record.Score)[0], (*record.Score)[1]);
 

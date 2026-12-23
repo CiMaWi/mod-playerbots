@@ -29,11 +29,19 @@ public:
     bool Passes(SkillReaction::Event& event, uint32 nowMs) { return SkillReaction::Passes(ring, event, nowMs); }
     // The bar the event is about was gone at goneMs; it would have run to barEndMs (an aura: goneMs)
     void Ended(SkillReaction::Event& event, uint32 goneMs, uint32 barEndMs);
-    // The bot's own cast from fromMs to toMs: it could not look meanwhile. Asked before each Open; one pass per cast
-    void Away(uint32 fromMs, uint32 toMs);
+    // The bot's checks at fromMs and toMs had none between them: it could not look meanwhile. Before the second one
+    void Away(uint32 fromMs, uint32 toMs) { SkillReaction::Away(ring, fromMs, toMs); }
+
+    // The trouble of the key, one without a visible start, stood again from its StartMs on, so an event before is over
+    void Anew(SkillReaction::Key const& key) { SkillReaction::Anew(ring, key); }
+    // The bot's reaction to the key alone, for who needs its length and no event
+    uint32 DrawMs(SkillReaction::Key const& key) const;
 
     uint32 NextDue(uint32 nowMs) const { return SkillReaction::NextDue(ring, nowMs); }
-    bool AnyDue(SkillReaction::Kind kind, uint32 nowMs) const { return SkillReaction::AnyDue(ring, kind, nowMs); }
+    SkillReaction::Event* DueEvent(SkillReaction::Kind kind, uint32 nowMs)
+    {
+        return SkillReaction::DueEvent(ring, kind, nowMs);
+    }
     SkillReaction::Event* Latest(SkillReaction::Kind kind, uint64 unit)
     {
         return SkillReaction::Latest(ring, kind, unit);
@@ -45,10 +53,43 @@ public:
     }
     SkillReaction::Ring const& GetRing() const { return ring; }
 
+    // What the units round the bot read or note, on the thread of the map they share.
+    // The last hit that took the bot's health through a band's edge (BotEvents::CrossesHealthBand); 0 for none
+    void NoteFall(uint32 nowMs) { fallMs = nowMs; }
+    uint32 FallMs() const { return fallMs; }
+    // The types (bits of DispelType) the bot looks for on its friends with a spell it knows (PartyMemberToDispel)
+    void NoteDispels(uint32 typeMask) { dispels |= typeMask; }
+    uint32 Dispels() const { return dispels; }
+    // A friend has a new aura the bot can remove (BotEvents::AllyAura), to be looked at in the bot's next check
+    void NoteFriendAura() { friendAura = true; }
+    bool FriendAura() const { return friendAura; }
+    // Something the bot did not foresee happened (BotEvents::SURPRISE), and it looks at it lookMs later: the first one
+    // since its last check
+    void NoteSurprise(uint32 nowMs, uint32 lookMs)
+    {
+        if (surpriseMs)
+            return;
+
+        surpriseMs = nowMs;
+        surpriseLookMs = lookMs;
+    }
+    // The start of what the bot sees for the first time in this check and nothing dates
+    uint32 FirstLook(uint32 nowMs) const { return SkillReaction::FirstLook(surpriseMs, surpriseLookMs, nowMs); }
+    // The bot has looked at what had come up: its check is over
+    void Looked()
+    {
+        friendAura = false;
+        surpriseMs = 0;
+    }
+
 private:
     SkillReaction::Ring ring;
     SkillReaction::Bot bot;
-    uint32 awayToMs = 0;  // the end of the own cast Away has counted
+    uint32 fallMs = 0;
+    uint32 dispels = 0;
+    bool friendAura = false;
+    uint32 surpriseMs = 0;  // 0 for none
+    uint32 surpriseLookMs = 0;
 };
 
 #endif

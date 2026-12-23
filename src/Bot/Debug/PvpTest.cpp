@@ -6,6 +6,7 @@
 
 #include "PvpTest.h"
 
+#include <algorithm>
 #include <mutex>
 #include <set>
 #include <unordered_set>
@@ -133,6 +134,17 @@ void PvpTestMgr::Report(PvpTestArenaJob const& job)
 
     if (Player* issuer = ObjectAccessor::FindConnectedPlayer(job.GetIssuer()))
         ChatHandler(issuer->GetSession()).SendSysMessage(_lastResult);
+}
+
+bool PvpTestMgr::HoldsForFight(ObjectGuid guid)
+{
+    std::vector<std::unique_ptr<PvpTestFightJob>> const& jobs = Instance()._fightJobs;
+    return std::any_of(jobs.begin(), jobs.end(),
+                       [guid](std::unique_ptr<PvpTestFightJob> const& job)
+                       {
+                           std::vector<ObjectGuid> const members = job->AllMembers();
+                           return std::find(members.begin(), members.end(), guid) != members.end();
+                       });
 }
 
 std::set<ObjectGuid> PvpTestMgr::MembersInUse() const

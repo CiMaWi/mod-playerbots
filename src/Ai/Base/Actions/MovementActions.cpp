@@ -58,6 +58,7 @@
 #include "SpellInfo.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "Unit.h"
 #include "Vehicle.h"
 #include "WaypointMovementGenerator.h"
@@ -1798,6 +1799,10 @@ bool FleeAction::Execute(Event /*event*/)
 
 bool FleeAction::isUseful()
 {
+    // A test can leave the rule out on one side (Tune.h); on without a test
+    if (!Tune::Value(botAI, Tune::Key::Flee, true))
+        return false;
+
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
         return false;
 

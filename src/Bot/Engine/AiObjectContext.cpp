@@ -11,12 +11,14 @@
 #include "Helpers.h"
 #include "HunterAiObjectContext.h"
 #include "MageAiObjectContext.h"
+#include "NameIds.h"
 #include "PaladinAiObjectContext.h"
 #include "PriestAiObjectContext.h"
 #include "RogueAiObjectContext.h"
 #include "ShamanAiObjectContext.h"
 #include "WarlockAiObjectContext.h"
 #include "WarriorAiObjectContext.h"
+#include "Without.h"
 #include "Log.h"
 #include "PlayerbotAI.h"
 #include <mutex>
@@ -59,6 +61,27 @@ void AiObjectContext::BuildAllSharedContexts()
             RogueAiObjectContext::BuildSharedContexts();
             DKAiObjectContext::BuildSharedContexts();
         });
+}
+
+bool AiObjectContext::IsActionName(std::string const& name)
+{
+    for (SharedNamedObjectContextList<Action> const* list :
+         {&sharedActionContexts, &PriestAiObjectContext::sharedActionContexts,
+          &MageAiObjectContext::sharedActionContexts, &WarlockAiObjectContext::sharedActionContexts,
+          &WarriorAiObjectContext::sharedActionContexts, &ShamanAiObjectContext::sharedActionContexts,
+          &PaladinAiObjectContext::sharedActionContexts, &DruidAiObjectContext::sharedActionContexts,
+          &HunterAiObjectContext::sharedActionContexts, &RogueAiObjectContext::sharedActionContexts,
+          &DKAiObjectContext::sharedActionContexts})
+        if (list->creators.count(name))
+            return true;
+    return false;
+}
+
+bool AiObjectContext::ParseWithout(std::string_view text, Without::Set& set, std::string& error)
+{
+    return Without::Parse(
+        text, [](std::string const& name) { return IsActionName(name); },
+        [](std::string const& name) { return NameIds::Of(name); }, set, error);
 }
 
 void AiObjectContext::BuildSharedContexts()

@@ -24,14 +24,15 @@
 #include "CraftValue.h"
 #include "CurrentCcTargetValue.h"
 #include "CurrentTargetValue.h"
+#include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
 #include "DrinkTacticStrategy.h"
-#include "EquipPushRecord.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
 #include "EngageTargetValue.h"
+#include "EquipPushRecord.h"
 #include "EstimatedLifetimeValue.h"
 #include "FightEnemiesValue.h"
 #include "FightListValue.h"
@@ -226,6 +227,7 @@ public:
         creators["missing buff reagent notice"] = &ValueContext::missing_buff_reagent_notice;
         creators["spell cast useful"] = &ValueContext::spell_cast_useful;
         creators["last spell cast"] = &ValueContext::last_spell_cast;
+        creators["dispelled of late"] = &ValueContext::dispelled_of_late;
         creators["last spell cast time"] = &ValueContext::last_spell_cast_time;
         creators["chat"] = &ValueContext::chat;
         creators["has totem"] = &ValueContext::has_totem;
@@ -422,6 +424,7 @@ private:
     static UntypedValue* aoe_heal(PlayerbotAI* botAI) { return new AoeHealValue(botAI); }
 
     static UntypedValue* chat(PlayerbotAI* botAI) { return new ChatValue(botAI); }
+    static UntypedValue* dispelled_of_late(PlayerbotAI* botAI) { return new DispelledValue(botAI); }
     static UntypedValue* last_spell_cast(PlayerbotAI* botAI) { return new LastSpellCastValue(botAI); }
     static UntypedValue* last_spell_cast_time(PlayerbotAI* botAI) { return new LastSpellCastTimeValue(botAI); }
     static UntypedValue* spell_cast_useful(PlayerbotAI* botAI) { return new SpellCastUsefulValue(botAI); }

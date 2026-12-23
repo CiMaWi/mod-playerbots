@@ -275,8 +275,7 @@ public:
 class CastFireNovaAction : public CastSpellAction
 {
 public:
-    CastFireNovaAction(PlayerbotAI* botAI) :
-        CastSpellAction(botAI, "fire nova") {}
+    CastFireNovaAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "fire nova") {}
 
     bool isUseful() override;
 };

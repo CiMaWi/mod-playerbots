@@ -8,6 +8,7 @@
 #define _PLAYERBOT_PVPTESTARENAJOB_H
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -17,6 +18,7 @@
 #include "Common.h"
 #include "ObjectGuid.h"
 #include "PvpTestRecord.h"
+#include "PvpTestSettings.h"
 #include "PvpTestUtil.h"
 #include "SharedDefines.h"
 
@@ -48,6 +50,7 @@ struct PvpTestArenaParams
     std::string SideA;
     std::string SideB;
     uint8 ArenaType = 2;
+    PvpTestLevels Levels;  // level=; not given: the level cap
     // BATTLEGROUND_AA: the map is drawn from the seed
     BattlegroundTypeId Map = BATTLEGROUND_AA;
     bool Rated = false;
@@ -56,21 +59,18 @@ struct PvpTestArenaParams
     std::string MatchId;
     std::string PlanId;
     uint32 PlanIndex = 0;
-    // G0a: the hidden skill forced on each side for this match only (0 = the bots keep their own), and the comp the
-    // plan drew each side for ("class/spec" per slot, empty when no comp was asked); both end up in the record
-    uint8 SkillA = 0;
-    uint8 SkillB = 0;
+    // What is forced on each side for this match only (PvpTestSettings.h), and the comp the plan drew each side for
+    // ("class/spec" per slot, empty when no comp was asked); both end up in the record
+    PvpTestSidesSettings Settings;
     std::vector<std::string> CompA;
     std::vector<std::string> CompB;
-    // G0c: the tactic mask edit of each side ("+x,-y" on the empty mask, "" = no tactic), unset = no tactics row
-    std::optional<std::string> TacticsA;
-    std::optional<std::string> TacticsB;
     // battlegrounds VB11a: how each side of a battleground plays (SidePlan::Order), unset = by the side plan as it is
     std::optional<std::string> PlanA;
     std::optional<std::string> PlanB;
     // test bench VT15b: the state the match is put into when its gates open, unset = the start as it is
     std::optional<BgStart::State> Start;
-    // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
+    // G0e: trace=1: the match keeps its match trace, and the bots leave a natural trace (when that tracer is on and
+    // Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
     // pinned at the gather and unpinned at the tear-down
@@ -131,7 +131,6 @@ private:
     static std::array<uint32, PVP_TEAMS_COUNT> ScoreOf(Battleground const* bg);
     void CaptureScores(Battleground const* arena);
     void SetCounting(bool on);
-    void RestoreSkills();
     bool GatherTemplates(std::vector<std::string>& waiting);
     bool ApplyCopies(std::string& error);
     void RestoreCopies();
@@ -159,8 +158,8 @@ private:
     bool _startSent = false;
     bool _startSet = false;
     bool _acceptFallbackSent = false;
-    // G0a: forced skills were set on the bots (by CaptureRoster) and are restored from the profiles at tear-down
-    bool _skillsApplied = false;
+    // The settings forced on each side, given at the roster capture and taken away at the tear-down
+    std::array<PvpTestForcedSide, 2> _forced;
     // G0j-b: the templates' logins asked for, the copies were pinned, and those this job pinned (it unpins them)
     std::array<bool, 2> _templateLoginRequested{};
     bool _copiesApplied = false;
@@ -177,7 +176,8 @@ private:
 };
 
 // A side from a team name or a name roster of arenaType bots; false with the reason in error
-bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, std::string& error);
+bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestLevels const& levels, PvpTestSide& side,
+                 std::string& error);
 // Fills in the map: a named arena, or one drawn from the seed among the arenas this server has
 bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& error);
 

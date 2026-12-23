@@ -25,6 +25,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
 #include "NewRpgInfo.h"
+#include "NewRpgOutdoorPvP.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -215,6 +216,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         fish && StatusEnd::CleansUp(oldStatus, outcome))
         NewRpgDoFishAction::EndTrip(botAI, *fish, outcome,
                                     note.source ? note.source : (note.word ? note.word : StatusEnd::Word(outcome)));
+    if (auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&info.data);
+        visit && StatusEnd::CleansUp(oldStatus, outcome))
+        NewRpgOutdoorPvpAction::EndVisit(botAI, *visit, outcome, word);
     // A quest given up, by its executor or by whatever ended it: its failure row and record (questing WT35c). A free
     // quest status writes it when abandoned or ended by a give-up word (GoTo's walk deadline too); an order for its
     // failed hand-ins (WQ19b, Pursuit::WritesFailure) and, at its own end below, for the planned takes it leaves open
@@ -310,6 +314,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     std::optional<NewRpgInfo::DoFish> fishing;
     if (auto const* const fish = std::get_if<NewRpgInfo::DoFish>(&info.data))
         fishing = *fish;
+    // An objective's visit gives up its PvP flag wish and its load (outdoor-pvp-objectives WOP14)
+    std::optional<NewRpgInfo::OutdoorPvP> objective;
+    if (auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&info.data))
+        objective = *visit;
     // A planned circuit the reset drops is a span of the observed rate as at a status change (professions WPC13b)
     std::optional<std::pair<GatherRate::Span, uint32>> gathering;
     if (auto const* const gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
@@ -320,6 +328,9 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     if (fishing && !std::holds_alternative<NewRpgInfo::DoFish>(info.data) && botAI->GetBot())
         NewRpgDoFishAction::EndTrip(botAI, *fishing, StatusEnd::Outcome::Interrupted,
                                     farTeleport ? "teleport" : "reset");
+    if (objective && StatusEnd::ResetCleansUp(oldStatus, list) && botAI->GetBot())
+        NewRpgOutdoorPvpAction::EndVisit(botAI, *objective, StatusEnd::Outcome::Interrupted,
+                                         farTeleport ? "teleport" : "reset");
     if (gathering && !std::holds_alternative<NewRpgInfo::DoGather>(info.data))
         Planner::NoteGatherSpan(gathering->first, gathering->second);
     Planner::ResetPlanner(botAI, list);
