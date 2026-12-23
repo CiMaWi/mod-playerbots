@@ -1684,6 +1684,14 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "tune-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg"
+            ],
+            "success": "tune: \\d+ passed, 0 failed"
+        },
+        {
             "file": "step-stamp-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Value"
