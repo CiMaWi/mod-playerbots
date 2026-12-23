@@ -19,8 +19,10 @@ class Unit;
 
 namespace WorldPvp
 {
+struct BotEnthusiasm;
+struct EnthusiasmValues;
 struct GhostValues;
-}
+}  // namespace WorldPvp
 
 // World PvP (WP.19, WP23, WP24): persistent bots in the open world enter and leave fights by their enthusiasm
 // (FightEnthusiasm.cpp, its rules in FightEnthusiasm.h and Enthusiasm.h); there is no fight object. Battlegrounds,
@@ -73,8 +75,9 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
 // Where a player target comes from, PossibleTargetsValue::AcceptUnit (the target list) and EnemyPlayerValue (the PvP
 // combat references), and where it is kept, InvalidTargetValue ("current target"): whether this bot, starting by the
 // rules, leaves `unit` alone (neither picks nor keeps it as its target): it left its fight by its enthusiasm (WP24) and
-// neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet); it answers
-// whoever does. O(1) for a bot that has not left
+// neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet) from nearer than
+// a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. O(1) for a bot that has not
+// left
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
 // The "world pvp retreat" trigger (O(1), cached): the bot left its fight by its enthusiasm and an enemy player attacks
 // it, so it flees (FleeAttackersAction runs from its attackers)
@@ -98,11 +101,22 @@ struct ChoiceNumbers
     bool restored = false;
 };
 ChoiceNumbers ReadChoice(PlayerbotAI* botAI);
+// The whole of it (FightEnthusiasm.h), made on first use, its traits and zone as fresh as their cadence. UpdateFlag
+// keeps the group fresh; only a bot whose group was never read gets it here. For PvpThreat.cpp (WP66)
+BotEnthusiasm const& ReadEnthusiasm(PlayerbotAI* botAI, uint32_t nowMs);
+// The bot is at an outdoor PvP objective it wants to hold, on its way to one or carries for it (true), or no longer: it
+// weighs a fight lower there (JoinObjective), and with FlagReason::Objective raised it may start one. The bot's map
+// thread; cheap to call every tick
+void NoteObjective(PlayerbotAI* botAI, bool atObjective);
+// Whether `enemy` attacks a player of the bot's side and the bot would join against it now (the entering check at any
+// distance; no pick, no row, no cost). For PvpThreat.cpp (WP67a)
+bool WouldJoin(PlayerbotAI* botAI, Player* enemy);
 
 // The enthusiasm and ghost values, built once from the config at each config load (LoadConfigTables:
 // startup and `.reload config`, the world thread) and swapped in whole; a map thread reads the
 // ones published last. PvpTest's fighters are not here: they carry the constraint row onsight (WP.6)
 void PublishConfigValues(WorldPvpConfig const& config);
+EnthusiasmValues const& EnthusiasmConfigValues();
 GhostValues const& GhostConfigValues();
 }  // namespace WorldPvp
 

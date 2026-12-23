@@ -44,8 +44,9 @@ constexpr float AGGRO_MARGIN_YARDS = 3.0f;
 // between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
 // and the default take every height
 constexpr float NO_BAND_YARDS = 1.0e9f;
-constexpr float SIGHT_LAPSE_SECONDS = 1.0f;   // a default keep-out lapses for sight only after this long out of sight
-constexpr float WAY_SIGHT_MOVE_YARDS = 1.0f;  // AT2a3: a way point nearer the bot's place than this is its place
+constexpr float SIGHT_LAPSE_SECONDS = 1.0f;    // a default keep-out lapses for sight only after this long out of sight
+constexpr float THREAT_LAPSE_SECONDS = 20.0f;  // WP67a: ... and for a player, whom the bot remembers, after this long
+constexpr float WAY_SIGHT_MOVE_YARDS = 1.0f;   // AT2a3: a way point nearer the bot's place than this is its place
 constexpr std::uint32_t SIGHT_RECHECK_MS = 500;  // AT1b: the engine's sight of a unit answers the near fill this long
 constexpr float RANK_TOLERANCE_YARDS = 0.25f;
 constexpr float HOLD_YARDS = 1.0f;    // §6.5: how much worse the held last direction may be at a rank broken anyway
@@ -196,6 +197,9 @@ struct Unit
 {
     std::uint64_t id = 0;
     Side side = Side::Enemy;
+    // World PvP WP66: a player. With a reach it is an enemy the bot keeps away from (WP67a): never busy, never taken on
+    // the way, and it moves on
+    bool player = false;
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
@@ -227,6 +231,13 @@ struct Unit
 // A creature that targets or fights the bot: the fight has begun, and the fight's rules own it (AS.32)
 inline bool Fights(Unit const& unit) { return unit.targetsBot || unit.state == UnitState::FightsBot; }
 
+// WP67a: a player the bot keeps away from; no other player has a reach
+inline bool IsThreat(Unit const& unit) { return unit.player && unit.aggroReach > 0.0f; }
+
+// How long out of sight a unit's keep-out lasts. A player behind a tree is not forgotten at once: a way round it leads
+// out of its sight, and back
+inline float LapseSeconds(Unit const& unit) { return IsThreat(unit) ? THREAT_LAPSE_SECONDS : SIGHT_LAPSE_SECONDS; }
+
 // AT.5: whether the engine could let a creature start on the bot from where its keep-out stands: inside its height
 // band, and in sight or out of it for less than SIGHT_LAPSE_SECONDS, so a keep-out does not flicker at a corner. Its
 // range is the keep-out's own disc
@@ -238,9 +249,9 @@ inline bool InBandAndSight(Unit const& unit)
         return band;
     if (mutant == Mutant::ThreatSightAtOnce)
         return band && unit.inSight;
-    return band && (unit.inSight || unit.unseenSeconds < SIGHT_LAPSE_SECONDS);
+    return band && (unit.inSight || unit.unseenSeconds < LapseSeconds(unit));
 #else
-    return unit.heightToBot <= unit.bandYards && (unit.inSight || unit.unseenSeconds < SIGHT_LAPSE_SECONDS);
+    return unit.heightToBot <= unit.bandYards && (unit.inSight || unit.unseenSeconds < LapseSeconds(unit));
 #endif
 }
 
@@ -462,7 +473,7 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
 #else
         bool constexpr busyKept = false;
 #endif
-        if (unit.state != UnitState::Free && !busyKept)
+        if (unit.state != UnitState::Free && !unit.player && !busyKept)
             continue;
         bool dropped = false;
         bool reranked = false;
@@ -1635,8 +1646,12 @@ inline bool WouldAttack(Unit const& unit)
 }
 
 // AT60 (§3.13 rule 1): a creature that fights someone else or runs home starts no fight. It has no default keep-out
-// and is near no resting bot; attention, sight and height measure every creature at its own place (AS.31's disc)
-inline bool Busy(Unit const& unit) { return unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther; }
+// and is near no resting bot; attention, sight and height measure every creature at its own place (AS.31's disc). WP66:
+// a player that fights a creature can turn on the bot whenever it likes, so it is never busy
+inline bool Busy(Unit const& unit)
+{
+    return !unit.player && (unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther);
+}
 
 inline Point KeepOutAnchor(Unit const& unit) { return Point{unit.x, unit.y}; }
 
@@ -1657,11 +1672,14 @@ inline bool KeepOutComes(Watcher const& bot, Unit const& unit)
 
 // Attention (AS.31): a creature that would attack has it within ATTENTION_YARDS, or when the bot's movement enters its
 // default keep-out's disc within ATTENTION_SECONDS (KeepOutComes). A reach shorter than 30 yd counts too: a rider
-// enters it from beyond 30 yd within the second
+// enters it from beyond 30 yd within the second. WP67a: a player the bot keeps away from has it wherever the near
+// picture holds it (ThreatWalkRules.h asks whether it is in the way)
 inline bool HasAttention(Watcher const& bot, Unit const& unit)
 {
     if (!WouldAttack(unit))
         return false;
+    if (IsThreat(unit))
+        return true;
     Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
     if (Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS)
         return true;
@@ -1839,7 +1857,7 @@ inline void SightInto(SightMemo const& memo, std::uint32_t nowMs, Unit& unit)
         return;
     }
 #endif
-    unit.unseenSeconds = memo.seenEver ? static_cast<float>(nowMs - memo.seenMs) / 1000.0f : SIGHT_LAPSE_SECONDS;
+    unit.unseenSeconds = memo.seenEver ? static_cast<float>(nowMs - memo.seenMs) / 1000.0f : LapseSeconds(unit);
 }
 
 inline AttentionList Attend(Watcher const& bot, Unit const* units, std::size_t unitCount)
@@ -1920,8 +1938,8 @@ inline bool EndIsFinal(Way const& way)
     return way.count > 0 && way.fresh && !way.cut;
 }
 
-// The way from the bot along a path's points, cut at WAY_YARDS (its last piece shortened) or at WAY_POINTS
-inline Way WayOf(Point bot, Point const* path, std::size_t count, bool fresh)
+// The way from the bot along a path's points, cut at `longest` yards (its last piece shortened) or at WAY_POINTS
+inline Way WayOf(Point bot, Point const* path, std::size_t count, bool fresh, float longest = WAY_YARDS)
 {
     Way way;
     way.fresh = fresh;
@@ -1937,11 +1955,11 @@ inline Way WayOf(Point bot, Point const* path, std::size_t count, bool fresh)
         }
         Point const from = way.points[way.count - 1];
         float const piece = Length(Sub(path[i], from));
-        if (length + piece >= WAY_YARDS)
+        if (length + piece >= longest)
         {
-            float const share = piece > 0.0f ? (WAY_YARDS - length) / piece : 0.0f;
+            float const share = piece > 0.0f ? (longest - length) / piece : 0.0f;
             way.points[way.count++] = Add(from, Scale(Sub(path[i], from), share));
-            way.cut = length + piece > WAY_YARDS || i + 1 < count;
+            way.cut = length + piece > longest || i + 1 < count;
             break;
         }
         length += piece;
@@ -1983,9 +2001,9 @@ inline void OrderEndOf(Way& way, Point splineEnd, Point orderPoint, WalkEnd cons
 }
 
 // AT61b (AT.27, §3.13 rule 2): the way on to the walk's end: a piece's points, then its order's point, cut at
-// WAY_YARDS as WayOf cuts; any other way as it is. Rule 2 judges the walk's end and prices the way past on it: the end
-// of a piece that lies in a creature's keep-out is no walk's end, and the way past lies beyond it
-inline Way LegWay(Way const& way)
+// `longest` yards as WayOf cuts; any other way as it is. Rule 2 judges the walk's end and prices the way past on it:
+// the end of a piece that lies in a creature's keep-out is no walk's end, and the way past lies beyond it
+inline Way LegWay(Way const& way, float longest = WAY_YARDS)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::WalkPieceFinal)
@@ -2000,7 +2018,7 @@ inline Way LegWay(Way const& way)
     if (count == path.size())
         return way;
     path[count++] = way.orderEnd;
-    return WayOf(way.points[0], path.data(), count, way.fresh);
+    return WayOf(way.points[0], path.data(), count, way.fresh, longest);
 }
 
 inline float WayLength(Way const& way)
@@ -2120,17 +2138,19 @@ inline bool Takeable(Met const& met)
     if (mutant == Mutant::WalkUnknownTakes)
         return met.judged != Judged::Leave;
 #endif
-    return met.judged == Judged::Take;
+    // WP66: never a player the bot keeps away from
+    return !met.unit.player && met.judged == Judged::Take;
 }
 
-// Only a creature with neither wander nor path stays put (AS.33); an unknown one counts as moving (AS.51)
+// Only a creature with neither wander nor path stays put (AS.33); an unknown one counts as moving (AS.51), and so does
+// a player (WP66)
 inline bool Moves(Met const& met)
 {
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::WalkWaitsForStayer)
         return true;
 #endif
-    return met.judged == Judged::Unknown || met.moves;
+    return met.unit.player || met.judged == Judged::Unknown || met.moves;
 }
 
 inline bool Wanted(std::uint64_t id, Met const* met, std::size_t metCount)
@@ -2290,11 +2310,11 @@ inline Watcher AlongWay(Watcher bot, Way const& rest, float speed)
 }
 
 // The walk source withdraws (AS.32) when no creature with attention, the order's target and one that fights aside,
-// is on the rest of its kept way
+// is on the rest of its kept way. A player is no creature's detour's (ThreatWalkRules.h)
 inline bool Withdraws(Way const& rest, Met const* met, std::size_t metCount, float petYards)
 {
     for (std::size_t i = 0; i < metCount; ++i)
-        if (!met[i].wanted && !Fights(met[i].unit) && OnWay(met[i].unit, petYards, rest))
+        if (!met[i].wanted && !IsThreat(met[i].unit) && !Fights(met[i].unit) && OnWay(met[i].unit, petYards, rest))
             return false;
     return true;
 }
@@ -2377,8 +2397,9 @@ enum class NoPast : std::uint8_t
 // was priced to, both fixed. A piece is walked once the bot is within the walk entry's yards of its end
 // (WAY_POINT_YARDS: the layer counts it there) or past its end along it; after both the aim is the walk's point ahead
 // as it moves on (`ahead`), for what is left of the detour. A detour that is no way past aims at `ahead`. A point that
-// moves on with the bot gives no progress the layer can measure (its NoProgress after NO_PROGRESS_MS)
-inline Point PastAim(WalkPast& past, Point bot, Point ahead)
+// moves on with the bot gives no progress the layer can measure (its NoProgress after NO_PROGRESS_MS). `within`: how
+// near a piece's end counts as walked
+inline Point PastAim(WalkPast& past, Point bot, Point ahead, float within = WAY_POINT_YARDS)
 {
     if (!past.on)
         return ahead;
@@ -2388,7 +2409,7 @@ inline Point PastAim(WalkPast& past, Point bot, Point ahead)
     {
         Point const end = ends[past.piece];
         Point const toBot = Sub(bot, end);
-        bool walked = Length(toBot) <= WAY_POINT_YARDS || Dot(toBot, Sub(end, starts[past.piece])) >= 0.0f;
+        bool walked = Length(toBot) <= within || Dot(toBot, Sub(end, starts[past.piece])) >= 0.0f;
 #ifdef STEERING_RULES_MUTANTS
         walked = walked || mutant == Mutant::WalkPastAimsAhead;
 #endif
@@ -2510,7 +2531,8 @@ enum class WalkWhy : std::uint8_t
     WaitedOut,
     StaysPut,
     RunDry,
-    Cheaper  // AT60: a creature the bot can take whose way past costs less time than the fight
+    Cheaper,  // AT60: a creature the bot can take whose way past costs less time than the fight
+    Threat    // WP67a: a player the bot keeps away from
 };
 
 inline char const* WordOf(WalkAnswer answer)
@@ -2521,8 +2543,8 @@ inline char const* WordOf(WalkAnswer answer)
 
 inline char const* WordOf(WalkWhy why)
 {
-    constexpr std::array<char const*, 10> WORDS{"off_way", "fights",     "wanted",    "round",   "takes",
-                                                "moves",   "waited_out", "stays_put", "run_dry", "cheaper"};
+    constexpr std::array<char const*, 11> WORDS{"off_way",    "fights",    "wanted",  "round",   "takes", "moves",
+                                                "waited_out", "stays_put", "run_dry", "cheaper", "threat"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
@@ -2860,10 +2882,11 @@ inline Point Turned(Point a, float angle)
 // 19.8 s where a point farther on cost 3). Both pieces lie outside every default keep-out (PieceClear) and pass the
 // ground, the second asked from the first's end (floors lie over each other). The cheaper valid side, its ground asked
 // first: at most four ground questions. None while the bot lies in the creature's keep-out, or the bot cannot move.
-// `ground(after, angle, yards)`: the floor walked straight from the bot's place (after null) or from an answer's end
+// `ground(after, angle, yards)`: the floor walked straight from the bot's place (after null) or from an answer's end.
+// `slack`: how much the keep-out is widened by
 template <typename PieceGround>
 PastWay WayPast(Bot const& bot, PastEnds const& ends, Unit const& creature, Unit const* units, std::size_t unitCount,
-                Met const* met, std::size_t metCount, PieceGround&& ground)
+                Met const* met, std::size_t metCount, PieceGround&& ground, float slack = WAY_PAST_SLACK_YARDS)
 {
     PastWay none;
     Point centre;
@@ -2882,7 +2905,7 @@ PastWay WayPast(Bot const& bot, PastEnds const& ends, Unit const& creature, Unit
     float const fromBot = Length(toCentre);
     if (fromBot <= radius)
         return none;
-    float const wide = radius + WAY_PAST_SLACK_YARDS;
+    float const wide = radius + slack;
     std::array<PastWay, 2> sides{};
     for (std::size_t s = 0; s < 2; ++s)
     {
@@ -2993,6 +3016,33 @@ PastWay WayPast(Bot const& bot, PastEnds const& ends, Unit const& creature, Unit
     return none;
 }
 
+// The bot's one answer among its creatures': an attack, then danger, a wait, ordering again, going round; among equals
+// the nearest creature
+inline void Settle(WalkIn const& in, WalkOut& out)
+{
+    constexpr std::array<std::uint8_t, 6> PRIORITY{0, 1, 5, 3, 4, 2};  // by WalkAnswer
+    out.answer = WalkAnswer::Nothing;
+    out.lead = 0;
+    std::uint8_t best = 0;
+    float bestYards = 0.0f;
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        WalkChoice const& choice = out.each[i];
+        std::uint8_t const priority = PRIORITY[static_cast<std::size_t>(choice.answer)];
+        if (!priority)
+            continue;
+        float const yards = Length(Sub(Point{in.met[i].unit.x, in.met[i].unit.y}, Point{in.bot.x, in.bot.y}));
+        if (priority > best ||
+            (priority == best && (yards < bestYards || (yards == bestYards && choice.id < out.lead))))
+        {
+            best = priority;
+            bestYards = yards;
+            out.answer = choice.answer;
+            out.lead = choice.id;
+        }
+    }
+}
+
 // The choice (AS.31's table; AS.33; AS.49 to AS.51; AT60), per creature with attention: the order's target is
 // attacked when takeable, else left to its executor; one that fights the bot is the fight's; one off the way gets
 // nothing. On the way, one the bot can take (AT.21): gone round where a way past to a point of the way beyond it
@@ -3001,8 +3051,7 @@ PastWay WayPast(Bot const& bot, PastEnds const& ends, Unit const& creature, Unit
 // One it cannot take: on a way that is not fresh and runs dry, the walk orders again; else where a heading gains
 // ground and the way's own end does not lie in its keep-out, it is gone round; else one that moves is waited for until
 // its net, and one that stays put raises danger. The probe runs at most once, only for a creature on the way the bot
-// cannot take. The bot's one answer: an attack, then danger, a wait, ordering again, going round; among equals the
-// nearest creature.
+// cannot take. The bot's one answer: Settle.
 // `ground(after, angle, yards)`: as WayPast's; the probe asks it from the bot's place
 template <typename PieceGround>
 WalkOut Choose(WalkIn const& in, PieceGround&& ground)
@@ -3023,6 +3072,9 @@ WalkOut Choose(WalkIn const& in, PieceGround&& ground)
         Met const& met = in.met[i];
         WalkChoice& choice = out.each[i];
         choice.id = met.unit.id;
+        // WP67a: a player is ThreatWalkRules.h's (AnswerThreats)
+        if (IsThreat(met.unit))
+            continue;
         if (Wanted(met.unit.id, in.met, out.count))
         {
             choice.why = WalkWhy::Wanted;
@@ -3144,25 +3196,7 @@ WalkOut Choose(WalkIn const& in, PieceGround&& ground)
             choice.why = ranOut ? WalkWhy::WaitedOut : WalkWhy::Moves;
         }
     }
-    constexpr std::array<std::uint8_t, 6> PRIORITY{0, 1, 5, 3, 4, 2};  // by WalkAnswer
-    std::uint8_t best = 0;
-    float bestYards = 0.0f;
-    for (std::size_t i = 0; i < out.count; ++i)
-    {
-        WalkChoice const& choice = out.each[i];
-        std::uint8_t const priority = PRIORITY[static_cast<std::size_t>(choice.answer)];
-        if (!priority)
-            continue;
-        float const yards = Length(Sub(Point{in.met[i].unit.x, in.met[i].unit.y}, Point{in.bot.x, in.bot.y}));
-        if (priority > best ||
-            (priority == best && (yards < bestYards || (yards == bestYards && choice.id < out.lead))))
-        {
-            best = priority;
-            bestYards = yards;
-            out.answer = choice.answer;
-            out.lead = choice.id;
-        }
-    }
+    Settle(in, out);
     return out;
 }
 

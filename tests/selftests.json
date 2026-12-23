@@ -622,6 +622,20 @@
             "success": "pvp-flag: \\d+ passed, 0 failed"
         },
         {
+            "file": "pvp-threat-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp",
+                "src/Ai/Awareness",
+                "src/Ai/Steering",
+                "src/Ai/Base/Table",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Bot/Engine/Table",
+                "src/Mgr/Travel"
+            ],
+            "success": "pvp-threat: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ghost-wait-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
@@ -773,6 +787,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "cooldown-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "target-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "defensive-rules-selftest.cpp",
@@ -1538,6 +1559,16 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "threat-walk-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "threat-walk: \\d+ passed, 0 failed"
         },
         {
             "file": "steering-rules-selftest.cpp",

@@ -118,6 +118,7 @@ namespace WorldPvp
 struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
+struct ThreatMemo;
 }
 
 namespace ItemUse
@@ -129,6 +130,11 @@ struct BotUsable;
 namespace Awareness
 {
 struct Store;
+}
+
+namespace TargetPick
+{
+struct State;
 }
 
 namespace Steering
@@ -864,6 +870,10 @@ public:
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
     // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
+    // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
+    std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The last search for one near the bot (WorldPvp::LookForThreats)
+    std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};
@@ -871,6 +881,8 @@ public:
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved
     std::unique_ptr<ItemUse::BotUsable> botUsable;
+    // Which enemy player the bot fights and since when (PlayerTargetPick.h), lazily in its first such fight; not saved
+    std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved

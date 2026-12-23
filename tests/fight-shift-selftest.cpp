@@ -1064,6 +1064,27 @@ void Points()
     w.picture.leftOut[static_cast<std::size_t>(AR::Side::Enemy)] = 1;
     r = Settle(w, false);
     Check(5, !r.began || r.lead.pass == FS::Pass::Back, "clear ground out of the picture's view is not taken");
+    // World PvP WP67a: a player the bot keeps away from outside a fight has its reach in the picture alone
+    auto const beside = [](float x, float y)
+    {
+        World made = Rim();
+        made.sims.push_back(Creature(5, x, y, 0.0f, 9));
+        made.sims.back().more.creature = false;
+        Decided(made, false, nullptr);
+        for (AR::Seen& seen : made.picture.units)
+            if (seen.guid == 5)
+                seen.reachYards = 40.0f;
+        // While that picture lasts
+        for (int i = 0; i < 20 && !made.shift.began; ++i, made.now += 45)
+            Decided(made, true, nullptr);
+        return made.shift;
+    };
+    r = beside(-3.0f, 35.0f);
+    Check(5, r.began && r.lead.pass == FS::Pass::Clear && IsAt(r.lead.at, -9.0f, 0.0f),
+          "a player whose reach the fight stands in already spoils no clear ground");
+    r = beside(-47.0f, 0.0f);
+    Check(5, r.began && r.lead.pass == FS::Pass::Clear && Dist(r.lead.at, SR::Point{-47.0f, 0.0f}) > 40.0f,
+          "... one whose reach begins beside the fight keeps the bot out of it");
     w = Rim();
     w.groundHidden = true;
     w.trail = AR::Trail{};
