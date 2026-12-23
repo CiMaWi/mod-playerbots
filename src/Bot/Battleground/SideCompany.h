@@ -20,6 +20,7 @@ namespace BgSide
 constexpr float COMPANY_RADIUS = 40.0f;
 constexpr float COMPANY_NEAR = 150.0f;        // from here on nobody waits
 constexpr uint32_t COMPANY_PATIENCE = 30000;  // one wave of the spirit guide
+constexpr int COMPANY_OF_A_WAVE = 12;         // more than these seldom stand up at once: they wait for a second wave
 
 class Company
 {
@@ -47,6 +48,7 @@ public:
                 behind.push_back(&goer);
         }
 
+        uint32_t const patience = least > COMPANY_OF_A_WAVE ? 2 * COMPANY_PATIENCE : COMPANY_PATIENCE;
         int const enough = std::min(least, static_cast<int>(behind.size()));
         std::unordered_map<MemberId, Point> waiting;
         for (Goer const* const goer : behind)
@@ -59,7 +61,7 @@ public:
                     continue;
 
                 here.push_back(other->Id);
-                isLate |= nowMs - _since[other->Id].FirstMs >= COMPANY_PATIENCE;
+                isLate |= nowMs - _since[other->Id].FirstMs >= patience;
             }
 
             if (static_cast<int>(here.size()) >= enough || isLate)
