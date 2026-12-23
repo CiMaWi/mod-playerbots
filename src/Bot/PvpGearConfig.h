@@ -23,11 +23,6 @@ struct PvpGearConfig
     std::string BaseTier;
     // Buying upgrades: on at Ladder.Role = 2 (PlayerbotAIConfig::ApplyLadderRole); elsewhere a test toggle
     bool BuyEnable = false;
-    // The slots in the order the bots buy for them; slots left out follow in the default order. Parsed and checked by
-    // PvpTestShop::Load (unknown names are logged there)
-    std::string BuySlotPriority =
-        "weapon,chest,legs,head,shoulders,hands,feet,waist,wrists,back,neck,rings,trinkets,ranged";
-    bool BuySaveTowardBetter = true;      // save toward the best upgrade the rating allows
     uint32 BuyCheckIntervalMinutes = 60;  // 1-1440: minutes between two checks of every online ladder bot
     uint32 BuyBatchPerTick = 5;           // 1-100: bots checked per world tick
 };

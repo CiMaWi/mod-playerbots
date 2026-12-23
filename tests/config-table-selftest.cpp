@@ -558,7 +558,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(WorldPvpFamily, 7, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 33, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
-        visit(PvpGearFamily, 7, "PvP gear");
+        visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 26, "Arena team");
         visit(LadderFamily, 8, "Ladder");

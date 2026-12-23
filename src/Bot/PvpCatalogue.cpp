@@ -260,9 +260,7 @@ void PvpCatalogue::Load()
             if (cost->reqitem[i])
                 offer.TokenCost = true;
 
-        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-            if (proto->Spells[i].SpellId == static_cast<int32>(CcBreakSpell))
-                offer.CcBreak = true;
+        offer.CcBreak = BreaksControl(proto);
 
         offers.push_back(offer);
     }
@@ -331,11 +329,6 @@ void PvpCatalogue::Load()
         for (CatalogueItem const& item : tier)
             _byEntry[item.Entry] = &item;
 
-    _tokenItems.clear();
-    for (CatalogueItem const& item : catalogue)
-        if (item.TokenCost)
-            _tokenItems.push_back(item.Entry);
-
     // Loadouts WLO6b: the vendors that sell a catalogue item at the price it carries (the cheapest offer), so a bot's
     // pick names a vendor whose row the purchase can use
     _vendorsOf.clear();
@@ -365,17 +358,6 @@ void PvpCatalogue::Load()
     }
     LOG_INFO("server.loading", "PvP gear catalogue: {} items sold by {} vendor entries at their catalogue price",
              _vendorsOf.size(), _pvpVendors.size());
-
-    // The prices no other undercuts in both currencies (sorted by honor: each has fewer arena points than those before)
-    std::vector<std::pair<uint32, uint32>> prices;
-    for (CatalogueItem const& item : catalogue)
-        prices.emplace_back(item.Honor, item.ArenaPoints);
-
-    std::sort(prices.begin(), prices.end());
-    _prices.clear();
-    for (std::pair<uint32, uint32> const& price : prices)
-        if (_prices.empty() || price.second < _prices.back().second)
-            _prices.push_back(price);
 
     std::string summary;
     for (size_t tier = 0; tier < _tiers.size(); ++tier)
@@ -410,16 +392,24 @@ void PvpCatalogue::Load()
             if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry))
                 sets.push_back({item.Entry, item.Tier, static_cast<uint16>(proto->AllowableClass)});
 
-        LOG_INFO("server.loading",
-                 "PvP gear catalogue: the open PvP gear steps, levels {} to {}: left out {} offers of no open step, {} "
-                 "above the level cap; {} items sold for items only (worn, never bought); classes with a set: {} in "
-                 "the catalogue, {} by the arena team rule",
-                 LevelFloor(cap), cap, skipped.OutsideSteps, skipped.AboveCap, _tokenItems.size(),
-                 ContentLocks::PvpSetClasses(sets), ContentLocks::Current().pvpSetClasses);
+        LOG_INFO(
+            "server.loading",
+            "PvP gear catalogue: the open PvP gear steps, levels {} to {}: left out {} offers of no open step, {} "
+            "above the level cap; {} items sold for items only (worn, never bought); classes with a set: {} in "
+            "the catalogue, {} by the arena team rule",
+            LevelFloor(cap), cap, skipped.OutsideSteps, skipped.AboveCap,
+            std::count_if(catalogue.begin(), catalogue.end(), [](CatalogueItem const& item) { return item.TokenCost; }),
+            ContentLocks::PvpSetClasses(sets), ContentLocks::Current().pvpSetClasses);
     }
 
     _loaded = true;
     LOG_INFO("server.loading", ">> PvP gear catalogue in {} ms", GetMSTimeDiffToNow(oldMSTime));
+}
+
+bool PvpCatalogue::BreaksControl(ItemTemplate const* proto)
+{
+    return std::any_of(std::begin(proto->Spells), std::end(proto->Spells),
+                       [](_Spell const& spell) { return spell.SpellId == static_cast<int32>(CcBreakSpell); });
 }
 
 bool PvpCatalogue::IsMaxLevelRandomBot(Player* bot)

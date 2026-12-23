@@ -2282,31 +2282,14 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # only then one that needs a higher rating.
 # Default: "" (the first tier)
 
-# Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements.
-# After every rated arena match and every
-# Playerbots.PvpGear.Buy.CheckIntervalMinutes, a few bots per world tick: an upgrade is an item of a higher tier or,
-# within a tier, of a higher item level, of the same kind (no switch between a two-hander and one-handers; trinket 1
-# stays the PvP trinket; the rings differ), usable by the bot, whose rating requirement the bot meets (the best of
-# min(personal rating, team rating) over its arena teams, the vendor's rule). Per slot the bot aims at the best
-# upgrade its rating allows. The honor and arena points are taken from the character and the loadout row changes; a
-# bot that wears its loadout (in a match, or on an arena server) swaps the slot at once. One log line per purchase;
-# the PvE gear is never touched. Bots earn currency only from battleground honor and the arena point distribution
-# (worldserver Arena.AutoDistributePoints).
+# Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements,
+# after every rated arena match and every Playerbots.PvpGear.Buy.CheckIntervalMinutes, a few bots per world tick. What
+# they buy is what a bot on main buys next with the same points: the item that improves its PvP set most. The points
+# stay on the character; the server keeps what it has spent. One log line per purchase; the PvE gear is never touched.
+# Bots earn currency only from battleground honor and the arena point distribution (worldserver
+# Arena.AutoDistributePoints).
 # Default: 0 (off: nothing is bought); always on with Playerbots.Ladder.Role = 2
 Playerbots.PvpGear.Buy.Enable = 0
-
-# The slots in the order the bots buy for them, comma-separated: weapon (main and off hand; a hunter's ranged slot
-# takes the place before its main hand), ranged, head, neck, shoulders, chest, waist, legs, feet, wrists, hands, back,
-# rings, trinkets, or one slot ("ring 1", "trinket 2", "main hand"). Slots left out follow in the default order
-# (the value below lists the first ten; neck, rings, trinkets and ranged follow).
-# Default: "weapon,chest,legs,head,shoulders,hands,feet,waist,wrists,back,neck,rings,trinkets,ranged"
-
-# 1: a bot saves toward the best upgrade its rating allows: while it cannot pay it, it buys no lesser piece for that
-# slot, and the slots after it in the priority spend only what is left after that piece's price. A piece that needs a
-# currency the bot has none of left is not saved toward (the slot gets the best upgrade the bot can pay): with no
-# arena points, the honor still buys honor pieces. 0: in priority order, each slot gets the best upgrade the bot can
-# pay.
-# Default: 1
 
 # Minutes between two checks of every online ladder bot (1-1440; the checks after a rated arena match come on top).
 # Default: 60

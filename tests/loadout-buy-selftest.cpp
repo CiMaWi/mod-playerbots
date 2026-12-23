@@ -263,6 +263,26 @@ void Pairs()
     Check(three.picks.size() == 2 && SkipOf(three, 303) == BuySkip::SlotTaken, "two trinket slots take two picks");
 }
 
+void Breaker()
+{
+    BuyBot bot = Bot();
+    SetItem(bot, SWAP_TRINKET1, 100, INV_TRINKET, 10.0f);
+    bot.set[SWAP_TRINKET1].ccBreak = true;
+    SetItem(bot, SWAP_TRINKET2, 101, INV_TRINKET, 50.0f);
+    BuyOffer breaker = Offer(2, INV_TRINKET, 80.0f);
+    breaker.ccBreak = true;
+    BuyPick const both = PickBuys(bot, {Offer(1, INV_TRINKET, 100.0f), breaker});
+    Check(both.picks.size() == 2 && both.picks[0].entry == 2 && both.picks[0].slot == SWAP_TRINKET1 &&
+              both.picks[1].slot == SWAP_TRINKET2,
+          "the trinket that frees from control gives way only to its own kind");
+    SetItem(bot, SWAP_TRINKET2, 101, INV_TRINKET, 100.0f);
+    Check(PickBuys(bot, {Offer(1, INV_TRINKET, 100.0f)}).picks.empty(), "however low its own score");
+    BuyBot bare = Bot();
+    BuyOffer other = breaker;
+    other.entry = 3;
+    Check(PickBuys(bare, {breaker, other}).picks.size() == 1, "never two of them");
+}
+
 void Weapons()
 {
     BuyBot bot = Bot();
@@ -547,6 +567,7 @@ int main()
     Margin();
     Order();
     Pairs();
+    Breaker();
     Weapons();
     SearchAll();
     std::cout << "loadout-buy: " << passed << " passed, " << failed << " failed\n";

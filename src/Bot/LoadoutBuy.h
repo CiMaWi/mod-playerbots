@@ -23,6 +23,17 @@ class Player;
 // once and kept per bot, so the needs (map threads) never score the catalogue. WLO6b: each pick names the vendor.
 namespace Loadout
 {
+// An item of a PvP set
+struct SetEntry
+{
+    uint32_t entry = 0;
+    int32_t randomProperty = 0;
+};
+// World thread: what the bot buys next with this purse for this set, largest gain first. atVendors false (a test
+// server's shop, Debug/PvpTestShop): the whole catalogue for honor and arena points alone, no vendor named
+std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, LoadoutStoreRules::SLOTS> const& set,
+                                              LoadoutRules::BuyCost const& purse, bool atVendors);
+
 // World thread: the bot's picks now (its PvP set, honor, arena points, gold, rating, reputation; the PvP weights of its
 // PvP spec), kept for BuyPickOf. A bot with no PvP set, or none to pay with, has none. Scores only the offers the
 // wallet, the level and the rating allow and a vendor sells: the nearest spawn that trades with the bot of an entry

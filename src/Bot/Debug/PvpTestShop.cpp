@@ -179,37 +179,6 @@ bool ResetUsage(ChatHandler* handler)
     return false;
 }
 
-// The default slot priority: the weapon first, then the slots with the most stats
-constexpr std::array<uint8, FillableSlots> DefaultBuyOrder = {
-    EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND,   EQUIPMENT_SLOT_CHEST,    EQUIPMENT_SLOT_LEGS,
-    EQUIPMENT_SLOT_HEAD,     EQUIPMENT_SLOT_SHOULDERS, EQUIPMENT_SLOT_HANDS,    EQUIPMENT_SLOT_FEET,
-    EQUIPMENT_SLOT_WAIST,    EQUIPMENT_SLOT_WRISTS,    EQUIPMENT_SLOT_BACK,     EQUIPMENT_SLOT_NECK,
-    EQUIPMENT_SLOT_FINGER1,  EQUIPMENT_SLOT_FINGER2,   EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2,
-    EQUIPMENT_SLOT_RANGED};
-
-struct SlotWord
-{
-    char const* Name;
-    std::array<uint8, 2> Slots;  // NoSlot: unused
-};
-
-constexpr std::array<SlotWord, 14> SlotWords = {{
-    {"weapon", {EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND}},
-    {"ranged", {EQUIPMENT_SLOT_RANGED, PvpTestShop::NoSlot}},
-    {"head", {EQUIPMENT_SLOT_HEAD, PvpTestShop::NoSlot}},
-    {"neck", {EQUIPMENT_SLOT_NECK, PvpTestShop::NoSlot}},
-    {"shoulders", {EQUIPMENT_SLOT_SHOULDERS, PvpTestShop::NoSlot}},
-    {"chest", {EQUIPMENT_SLOT_CHEST, PvpTestShop::NoSlot}},
-    {"waist", {EQUIPMENT_SLOT_WAIST, PvpTestShop::NoSlot}},
-    {"legs", {EQUIPMENT_SLOT_LEGS, PvpTestShop::NoSlot}},
-    {"feet", {EQUIPMENT_SLOT_FEET, PvpTestShop::NoSlot}},
-    {"wrists", {EQUIPMENT_SLOT_WRISTS, PvpTestShop::NoSlot}},
-    {"hands", {EQUIPMENT_SLOT_HANDS, PvpTestShop::NoSlot}},
-    {"back", {EQUIPMENT_SLOT_BACK, PvpTestShop::NoSlot}},
-    {"rings", {EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2}},
-    {"trinkets", {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2}},
-}};
-
 constexpr uint32 MaxRecentPurchases = 200;
 
 constexpr uint32 DefaultStatsCount = 20;
@@ -313,26 +282,14 @@ void PvpTestShop::Load()
     if (!Catalogue().IsLoaded())
         return;
 
-    std::string unknownSlots;
-    _buyOrder = ParseSlotPriority(sPlayerbotAIConfig.PvpGear.BuySlotPriority, unknownSlots);
-    if (!unknownSlots.empty())
-        LOG_ERROR("playerbots", "Playerbots.PvpGear.Buy.SlotPriority: unknown slot names left out: {}", unknownSlots);
-
     _buyStart = static_cast<uint32>(GetEpochTime().count());
     _baseTier = Catalogue().BaseTier();
     // Loadouts WLO8: no loadout rows; a ladder bot gets its loadout in memory at its login on a test server
     LOG_INFO("server.loading", "PvP gear: season {}, loadouts in memory only", _season);
     if (sPlayerbotAIConfig.PvpGear.BuyEnable)
     {
-        std::string order;
-        for (uint8 slot : _buyOrder)
-            order += (order.empty() ? "" : ", ") + std::string(SlotNames[slot]);
-
-        LOG_INFO("server.loading",
-                 "PvP gear buying: every {} min and after rated arena matches, {} bots per tick, saving toward better "
-                 "{}; slot order {}",
-                 sPlayerbotAIConfig.PvpGear.BuyCheckIntervalMinutes, sPlayerbotAIConfig.PvpGear.BuyBatchPerTick,
-                 sPlayerbotAIConfig.PvpGear.BuySaveTowardBetter ? "on" : "off", order);
+        LOG_INFO("server.loading", "PvP gear buying: every {} min and after rated arena matches, {} bots per tick",
+                 sPlayerbotAIConfig.PvpGear.BuyCheckIntervalMinutes, sPlayerbotAIConfig.PvpGear.BuyBatchPerTick);
     }
 }
 
@@ -355,7 +312,6 @@ void PvpTestShop::ForgetBot(uint32 guid)
     _loadouts.erase(guid);
     _pinnedLoadouts.erase(guid);
     _wallets.erase(guid);
-    _unbuyable.erase(guid);
     std::erase(_buyPending, guid);
     std::erase(_buySweep, guid);
 }
@@ -679,103 +635,6 @@ bool PvpTestShop::PreviewLoadout(Player* bot, std::string const& tier, Loadout& 
     return true;
 }
 
-PvpTestShop::CatalogueItem const* PvpTestShop::NextItem(Player* bot, uint32 guid, Loadout const& loadout,
-                                                        uint8 slot) const
-{
-    CatalogueItem const* current = Catalogue().FindItem(loadout[slot].Item);
-    if (!current)
-        return nullptr;
-
-    uint32 const groupMask = Mask(GroupOf(current->InventoryType));
-    int8 const ccBreak = GroupOf(current->InventoryType) == GROUP_TRINKET ? (current->CcBreak ? 1 : -1) : 0;
-    // An upgrade is a higher tier or, within the tier, a higher item level (as the buying counts it)
-    std::vector<uint32> exclude;
-    for (CatalogueItem const& item : Catalogue().Tiers()[current->Tier])
-        if (item.ItemLevel <= current->ItemLevel)
-            exclude.push_back(item.Entry);
-
-    // Rings: never the other ring's item, and ring 2 not the one ring 1 takes next
-    if (slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2)
-        exclude.push_back(
-            loadout[slot == EQUIPMENT_SLOT_FINGER1 ? EQUIPMENT_SLOT_FINGER2 : EQUIPMENT_SLOT_FINGER1].Item);
-
-    if (slot == EQUIPMENT_SLOT_FINGER2)
-        if (CatalogueItem const* first = NextItem(bot, guid, loadout, EQUIPMENT_SLOT_FINGER1))
-            exclude.push_back(first->Entry);
-
-    // A step's item sold for items only is worn, never bought
-    exclude.insert(exclude.end(), Catalogue().TokenItems().begin(), Catalogue().TokenItems().end());
-
-    uint8 const minTier = current->Tier;
-    if (bot)
-    {
-        StatsWeightCalculator calc(bot);
-        calc.SetPvpSpec(true);
-        // The next upgrade the bot's rating allows; with none, the next one at all
-        Pick next =
-            Best(bot, calc, groupMask, slot, minTier, exclude, ccBreak, bot->GetMaxPersonalArenaRatingRequirement(0));
-        if (!next.Item)
-            next = Best(bot, calc, groupMask, slot, minTier, exclude, ccBreak);
-
-        return next.Item;
-    }
-
-    // Offline: the cheapest item of the same kind for the bot's class and race
-    CharacterCacheEntry const* cache =
-        sCharacterCache->GetCharacterCacheByGuid(ObjectGuid::Create<HighGuid::Player>(guid));
-    ItemTemplate const* currentProto = sObjectMgr->GetItemTemplate(current->Entry);
-    if (!cache || !currentProto)
-        return nullptr;
-
-    int32 const classMask = 1 << (cache->Class - 1);
-    int32 const raceMask = 1 << (cache->Race - 1);
-    CatalogueItem const* next = nullptr;
-    for (size_t tier = minTier; tier < Catalogue().Tiers().size() && !next; ++tier)
-    {
-        for (CatalogueItem const& item : Catalogue().Tiers()[tier])
-        {
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
-            if (!proto || !(groupMask & Mask(GroupOf(item.InventoryType))) || (ccBreak > 0 && !item.CcBreak) ||
-                (ccBreak < 0 && item.CcBreak) || std::find(exclude.begin(), exclude.end(), item.Entry) != exclude.end())
-                continue;
-
-            if (!(proto->AllowableClass & classMask) || !(proto->AllowableRace & raceMask) ||
-                proto->Class != currentProto->Class || proto->SubClass != currentProto->SubClass)
-                continue;
-
-            if (!next || item.Honor + item.ArenaPoints < next->Honor + next->ArenaPoints)
-                next = &item;
-        }
-    }
-
-    return next;
-}
-
-std::string PvpTestShop::NextUpgrade(Player* bot, uint32 guid, Loadout const& loadout, uint8 slot) const
-{
-    CatalogueItem const* current = Catalogue().FindItem(loadout[slot].Item);
-    if (!current)
-        return "not in the catalogue";
-
-    CatalogueItem const* next = NextItem(bot, guid, loadout, slot);
-    if (!next)
-        return current->Tier + 1u >= Catalogue().Tiers().size() ? "none (top tier)" : "none";
-
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(next->Entry);
-    std::string text = Acore::StringFormat("{} {} ({} {}): {} honor, {} arena points, rating {}", next->Entry,
-                                           proto ? proto->Name1 : "?", Catalogue().TierLabel(next->Tier),
-                                           next->ItemLevel, next->Honor, next->ArenaPoints, next->Rating);
-    if (!bot)
-        return text;
-
-    uint32 const rating = bot->GetMaxPersonalArenaRatingRequirement(0);
-    if (bot->GetHonorPoints() >= next->Honor && bot->GetArenaPoints() >= next->ArenaPoints && rating >= next->Rating)
-        return text + "; affordable now";
-
-    return text + Acore::StringFormat("; not yet (has {} honor, {} arena points, rating {})", bot->GetHonorPoints(),
-                                      bot->GetArenaPoints(), rating);
-}
-
 bool PvpTestShop::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("PvpTestShop::HandleStatusCommand");
@@ -965,11 +824,19 @@ bool PvpTestShop::HandleShowCommand(ChatHandler* handler, char const* args)
         else if (proto)
             kind = Acore::StringFormat("class {}.{}", proto->Class, proto->SubClass);
 
-        handler->PSendSysMessage("  {}: {} {} ({} {}, {}); next: {}", SlotNames[slot], data.Item,
-                                 proto ? proto->Name1 : "?", Catalogue().TierLabel(data.Tier),
-                                 proto ? proto->ItemLevel : 0, kind, mgr.NextUpgrade(bot, low, *loadout, slot));
+        handler->PSendSysMessage("  {}: {} {} ({} {}, {})", SlotNames[slot], data.Item, proto ? proto->Name1 : "?",
+                                 Catalogue().TierLabel(data.Tier), proto ? proto->ItemLevel : 0, kind);
     }
 
+    if (!ladder)
+        return true;
+
+    std::string buys;
+    for (LoadoutRules::BuyChoice const& pick : PicksOf(bot, *loadout, VirtualWallet(bot, SpentOf(low))))
+        buys += Acore::StringFormat("{}{} in {} for {} honor, {} arena points", buys.empty() ? "" : "; ", pick.entry,
+                                    SlotNames[pick.slot], pick.cost.honor, pick.cost.arenaPoints);
+
+    handler->PSendSysMessage("  would buy now: {}", buys.empty() ? "nothing" : buys);
     return true;
 }
 
@@ -1105,126 +972,6 @@ bool PvpTestShop::HandleCheckCommand(ChatHandler* handler, char const* args)
     return true;
 }
 
-std::vector<uint8> PvpTestShop::ParseSlotPriority(std::string const& text, std::string& unknown)
-{
-    std::vector<uint8> order;
-    auto const add = [&order](uint8 slot)
-    {
-        if (slot != NoSlot && std::find(order.begin(), order.end(), slot) == order.end())
-            order.push_back(slot);
-    };
-
-    unknown.clear();
-    for (std::string const& part : Split(text, ','))
-    {
-        std::string const word = Lower(Trim(part));
-        if (word.empty())
-            continue;
-
-        bool found = false;
-        for (SlotWord const& entry : SlotWords)
-        {
-            if (word != entry.Name)
-                continue;
-
-            for (uint8 slot : entry.Slots)
-                add(slot);
-            found = true;
-        }
-
-        for (uint8 slot = 0; slot < SlotCount && !found; ++slot)
-        {
-            if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD && word == SlotNames[slot])
-            {
-                add(slot);
-                found = true;
-            }
-        }
-
-        if (!found)
-            unknown += (unknown.empty() ? "" : ", ") + word;
-    }
-
-    for (uint8 slot : DefaultBuyOrder)
-        add(slot);
-
-    return order;
-}
-
-std::vector<PvpTestShop::Purchase> PvpTestShop::DecideBuys(std::vector<BuySlot> const& slots, Wallet& wallet,
-                                                           uint32 rating, bool saveTowardBetter)
-{
-    std::array<uint32, SlotCount> entries{};
-    for (BuySlot const& slot : slots)
-        if (slot.Slot < SlotCount)
-            entries[slot.Slot] = slot.Current;
-
-    auto const key = [](BuyCandidate const& candidate)
-    { return std::make_tuple(candidate.Tier, candidate.Score, candidate.ItemLevel); };
-    uint32 heldHonor = 0;  // kept for the targets of earlier slots (never more than the wallet)
-    uint32 heldArenaPoints = 0;
-    std::vector<Purchase> purchases;
-    for (BuySlot const& slot : slots)
-    {
-        if (slot.Slot >= SlotCount)
-            continue;
-
-        uint32 const freeHonor = wallet.Honor - heldHonor;
-        uint32 const freeArenaPoints = wallet.ArenaPoints - heldArenaPoints;
-        uint32 const pairEntry = slot.Pair < SlotCount ? entries[slot.Pair] : 0;
-        BuyCandidate const* target = nullptr;      // the best upgrade the rating allows
-        BuyCandidate const* affordable = nullptr;  // the best one the wallet pays without a saved currency
-        for (BuyCandidate const& candidate : slot.Candidates)
-        {
-            if (!candidate.Entry || candidate.Rating > rating || (pairEntry && candidate.Entry == pairEntry))
-                continue;
-
-            // Never down, never sideways: a higher tier, or a higher item level within the tier
-            if (slot.Current &&
-                std::tie(candidate.Tier, candidate.ItemLevel) <= std::tie(slot.CurrentTier, slot.CurrentLevel))
-                continue;
-
-            if (!target || key(candidate) > key(*target))
-                target = &candidate;
-
-            bool const payable = candidate.Honor <= freeHonor && candidate.ArenaPoints <= freeArenaPoints;
-            if (payable && (!affordable || key(candidate) > key(*affordable)))
-                affordable = &candidate;
-        }
-
-        if (!target)
-            continue;
-
-        // Saving toward the target: nothing lesser here, and the later slots spend only what is left after its price.
-        // A target that needs a currency of which nothing is left is not saved toward, so honor still buys the honor
-        // items while a bot has no arena points (none come in with Arena.AutoDistributePoints = 0)
-        bool const reachable = (!target->Honor || freeHonor) && (!target->ArenaPoints || freeArenaPoints);
-        if (saveTowardBetter && reachable && (!affordable || key(*affordable) < key(*target)))
-        {
-            heldHonor += std::min(target->Honor, freeHonor);
-            heldArenaPoints += std::min(target->ArenaPoints, freeArenaPoints);
-            continue;
-        }
-
-        if (!affordable)
-            continue;
-
-        wallet.Honor -= affordable->Honor;
-        wallet.ArenaPoints -= affordable->ArenaPoints;
-        entries[slot.Slot] = affordable->Entry;
-        Purchase purchase;
-        purchase.Slot = slot.Slot;
-        purchase.Old = slot.Current;
-        purchase.Entry = affordable->Entry;
-        purchase.Tier = affordable->Tier;
-        purchase.Honor = affordable->Honor;
-        purchase.ArenaPoints = affordable->ArenaPoints;
-        purchases.push_back(purchase);
-    }
-
-    return purchases;
-}
-
 void PvpTestShop::QueueMatchEnd(Battleground* bg)
 {
     // Loadouts WLO8: the ladder's buying feeds the test-only grant; on main a bot buys at a PvP vendor (LoadoutBuy)
@@ -1322,128 +1069,16 @@ void PvpTestShop::NoteWallet(uint32 guid, Wallet const& now, bool countIncome)
     it->second = now;
 }
 
-std::vector<PvpTestShop::Purchase> PvpTestShop::DecideCheckedBuys(
-    std::vector<BuySlot>& slots, Wallet& wallet, uint32 rating, bool saveTowardBetter,
-    std::function<bool(Purchase const&)> const& equippable, std::vector<uint32>& rejected)
+std::vector<LoadoutRules::BuyChoice> PvpTestShop::PicksOf(Player* bot, Loadout const& loadout, Wallet const& wallet)
 {
-    auto const isRejected = [&rejected](uint32 entry)
-    { return std::find(rejected.begin(), rejected.end(), entry) != rejected.end(); };
-    Wallet const start = wallet;
-    std::vector<Purchase> purchases;
-    for (uint8 attempt = 0; attempt < MaxEquipAttempts; ++attempt)
-    {
-        wallet = start;
-        purchases = DecideBuys(slots, wallet, rating, saveTowardBetter);
-        size_t const before = rejected.size();
-        for (Purchase const& purchase : purchases)
-            if (!equippable(purchase))
-                rejected.push_back(purchase.Entry);
+    std::array<::Loadout::SetEntry, LoadoutStoreRules::SLOTS> set{};
+    for (uint8 slot = 0; slot < SlotCount; ++slot)
+        set[slot].entry = loadout[slot].Item;
 
-        if (rejected.size() == before)
-            return purchases;
-
-        for (BuySlot& slot : slots)
-            slot.Candidates.erase(
-                std::remove_if(slot.Candidates.begin(), slot.Candidates.end(),
-                               [&isRejected](BuyCandidate const& candidate) { return isRejected(candidate.Entry); }),
-                slot.Candidates.end());
-    }
-
-    // Still a rejection in the last attempt: only the purchases that passed (a part of a set the wallet pays)
-    wallet = start;
-    std::vector<Purchase> checked;
-    for (Purchase const& purchase : purchases)
-    {
-        if (isRejected(purchase.Entry))
-            continue;
-
-        wallet.Honor -= purchase.Honor;
-        wallet.ArenaPoints -= purchase.ArenaPoints;
-        checked.push_back(purchase);
-    }
-
-    return checked;
-}
-
-std::vector<PvpTestShop::BuySlot> PvpTestShop::BuildBuySlots(Player* bot, Loadout const& loadout, uint32 rating) const
-{
-    std::vector<uint8> order = _buyOrder;
-    if (bot->getClass() == CLASS_HUNTER)
-    {
-        // A hunter's weapon is the ranged one: it takes the place before the main hand
-        order.erase(std::remove(order.begin(), order.end(), static_cast<uint8>(EQUIPMENT_SLOT_RANGED)), order.end());
-        order.insert(std::find(order.begin(), order.end(), static_cast<uint8>(EQUIPMENT_SLOT_MAINHAND)),
-                     static_cast<uint8>(EQUIPMENT_SLOT_RANGED));
-    }
-
-    StatsWeightCalculator calc(bot);
-    calc.SetPvpSpec(true);
-    bool const titanGrip = bot->CanTitanGrip();
-    auto const unbuyable = _unbuyable.find(bot->GetGUID().GetCounter());
-    auto const leftOut = [&unbuyable, this](uint32 entry)
-    {
-        return unbuyable != _unbuyable.end() &&
-               std::find(unbuyable->second.begin(), unbuyable->second.end(), entry) != unbuyable->second.end();
-    };
-    std::vector<BuySlot> slots;
-    for (uint8 slot : order)
-    {
-        // Empty, or not in the catalogue (a changed tier order): nothing to upgrade; a reset rebuilds it
-        CatalogueItem const* current = Catalogue().FindItem(loadout[slot].Item);
-        if (!current)
-            continue;
-
-        BuySlot entry;
-        entry.Slot = slot;
-        entry.Current = current->Entry;
-        entry.CurrentTier = current->Tier;
-        entry.CurrentLevel = current->ItemLevel;
-        if (slot == EQUIPMENT_SLOT_FINGER1)
-            entry.Pair = EQUIPMENT_SLOT_FINGER2;
-        else if (slot == EQUIPMENT_SLOT_FINGER2)
-            entry.Pair = EQUIPMENT_SLOT_FINGER1;
-        else if (slot == EQUIPMENT_SLOT_OFFHAND)
-            entry.Pair = EQUIPMENT_SLOT_MAINHAND;
-
-        // The same kind of item: no switch between a two-hander and one-handers; trinket 1 stays the PvP trinket
-        uint8 const group = GroupOf(current->InventoryType);
-        uint32 groupMask = Mask(group);
-        if (slot == EQUIPMENT_SLOT_MAINHAND && (group == GROUP_ONE_HAND || group == GROUP_MAIN_HAND))
-            groupMask = Mask(GROUP_ONE_HAND) | Mask(GROUP_MAIN_HAND);
-        else if (slot == EQUIPMENT_SLOT_OFFHAND && (group == GROUP_ONE_HAND || group == GROUP_OFF_HAND_WEAPON))
-            groupMask = Mask(GROUP_ONE_HAND) | Mask(GROUP_OFF_HAND_WEAPON);
-
-        int8 const ccBreak = group == GROUP_TRINKET ? (current->CcBreak ? 1 : -1) : 0;
-        for (size_t tier = current->Tier; tier < Catalogue().Tiers().size(); ++tier)
-        {
-            for (CatalogueItem const& item : Catalogue().Tiers()[tier])
-            {
-                if (!(groupMask & Mask(GroupOf(item.InventoryType))) || item.Rating > rating || item.TokenCost ||
-                    std::tie(item.Tier, item.ItemLevel) <= std::tie(current->Tier, current->ItemLevel))
-                    continue;
-
-                if ((ccBreak > 0 && !item.CcBreak) || (ccBreak < 0 && item.CcBreak) ||
-                    (titanGrip && group == GROUP_TWO_HAND && IsPolearmOrStaff(item.Entry)) ||
-                    !Catalogue().CanWear(bot, item) || leftOut(item.Entry))
-                    continue;
-
-                BuyCandidate candidate;
-                candidate.Entry = item.Entry;
-                candidate.Tier = item.Tier;
-                candidate.ItemLevel = item.ItemLevel;
-                candidate.Honor = item.Honor;
-                candidate.ArenaPoints = item.ArenaPoints;
-                candidate.Rating = item.Rating;
-                candidate.Score = calc.CalculateItem(item.Entry, 0, slot);
-                entry.Candidates.push_back(candidate);
-            }
-        }
-
-        // Also without candidates: the pair rule needs every slot's entry
-        slots.push_back(std::move(entry));
-    }
-
-    return slots;
+    LoadoutRules::BuyCost purse;
+    purse.honor = wallet.Honor;
+    purse.arenaPoints = wallet.ArenaPoints;
+    return ::Loadout::PicksFor(bot, set, purse, false);
 }
 
 uint32 PvpTestShop::CheckBuys(uint32 guid)
@@ -1455,10 +1090,7 @@ uint32 PvpTestShop::CheckBuys(uint32 guid)
     LoadoutGrantRules::Spent const spentBefore = SpentOf(guid);
     Wallet wallet = VirtualWallet(bot, spentBefore);
     NoteWallet(guid, wallet, true);
-    // Not even the cheapest catalogue price: no candidates to build (every item costs honor or arena points)
-    if (std::none_of(Catalogue().Prices().begin(), Catalogue().Prices().end(),
-                     [&wallet](std::pair<uint32, uint32> const& price)
-                     { return price.first <= wallet.Honor && price.second <= wallet.ArenaPoints; }))
+    if (!wallet.Honor && !wallet.ArenaPoints)
         return 0;
 
     EnsureLoadout(bot);
@@ -1466,31 +1098,9 @@ uint32 PvpTestShop::CheckBuys(uint32 guid)
     if (found == _loadouts.end())
         return 0;
 
-    // The vendor's rule: the best of min(personal rating, team rating) over the bot's arena teams
     uint32 const rating = bot->GetMaxPersonalArenaRatingRequirement(0);
-    std::vector<BuySlot> slots = BuildBuySlots(bot, found->second, rating);
-    auto const equippable = [bot](Purchase const& purchase)
-    {
-        // A check only: the probe item is deleted at once
-        uint16 dest = 0;
-        InventoryResult const result = bot->CanEquipNewItem(purchase.Slot, dest, purchase.Entry, true);
-        if (result == EQUIP_ERR_OK || IsStateDependent(result))
-            return true;
-
-        LOG_DEBUG("playerbots", "PvP gear buy: {} cannot equip {} in the {} slot (error {}), left out for good",
-                  bot->GetName(), purchase.Entry, SlotNames[purchase.Slot], static_cast<uint32>(result));
-        return false;
-    };
-    std::vector<uint32> rejected;
-    std::vector<Purchase> const purchases =
-        DecideCheckedBuys(slots, wallet, rating, sPlayerbotAIConfig.PvpGear.BuySaveTowardBetter, equippable, rejected);
-    if (!rejected.empty())
-    {
-        std::vector<uint32>& unbuyable = _unbuyable[guid];
-        unbuyable.insert(unbuyable.end(), rejected.begin(), rejected.end());
-    }
-
-    if (purchases.empty())
+    std::vector<LoadoutRules::BuyChoice> const picks = PicksOf(bot, found->second, wallet);
+    if (picks.empty())
         return 0;
 
     // The prices go into the spent total (async event writes), the points stay; the loadout is memory only (WLO8)
@@ -1498,35 +1108,51 @@ uint32 PvpTestShop::CheckBuys(uint32 guid)
     LoadoutGrantRules::Spent spent = spentBefore;
     uint32 const now = static_cast<uint32>(GetEpochTime().count());
     uint32 bought = 0;
-    for (Purchase const& purchase : purchases)
+    for (LoadoutRules::BuyChoice const& pick : picks)
     {
-        CatalogueItem const* item = Catalogue().FindItem(purchase.Entry);
-        spent = LoadoutGrantRules::Paid(spent, purchase.Honor, purchase.ArenaPoints);
-        LoadoutSlot& data = loadout[purchase.Slot];
-        data.Item = purchase.Entry;
-        data.Tier = purchase.Tier;
+        // A check only: the probe item is deleted at once
+        uint16 dest = 0;
+        InventoryResult const result = bot->CanEquipNewItem(pick.slot, dest, pick.entry, true);
+        if (result != EQUIP_ERR_OK && !IsStateDependent(result))
+        {
+            LOG_DEBUG("playerbots", "PvP gear buy: {} cannot equip {} in the {} slot (error {})", bot->GetName(),
+                      pick.entry, SlotNames[pick.slot], static_cast<uint32>(result));
+            continue;
+        }
+
+        CatalogueItem const* item = Catalogue().FindItem(pick.entry);
+        spent = LoadoutGrantRules::Paid(spent, pick.cost.honor, pick.cost.arenaPoints);
+        LoadoutSlot& data = loadout[pick.slot];
+        uint32 const old = data.Item;
+        uint8 const tier = item ? item->Tier : 0;
+        data.Item = pick.entry;
+        data.Tier = tier;
         data.Season = _season;
         data.BoughtAt = now;
+        // A two-hander over both hands
+        if (pick.slot == EQUIPMENT_SLOT_MAINHAND && item && item->InventoryType == INVTYPE_2HWEAPON &&
+            !bot->CanTitanGrip())
+            loadout[EQUIPMENT_SLOT_OFFHAND] = {};
 
         ++bought;
         ++_purchases;
-        _spentHonor += purchase.Honor;
-        _spentArenaPoints += purchase.ArenaPoints;
+        _spentHonor += pick.cost.honor;
+        _spentArenaPoints += pick.cost.arenaPoints;
         LOG_INFO("playerbots",
                  "PvP gear buy: {} {} {} -> {} ({}) cost {} honor {} arena points, rating {} (needs {}), left {}/{}",
-                 bot->GetName(), SlotNames[purchase.Slot], purchase.Old, purchase.Entry,
-                 Catalogue().TierLabel(purchase.Tier), purchase.Honor, purchase.ArenaPoints, rating,
-                 item ? item->Rating : 0, LoadoutGrantRules::WalletOf(bot->GetHonorPoints(), spent.Honor),
+                 bot->GetName(), SlotNames[pick.slot], old, pick.entry, Catalogue().TierLabel(tier), pick.cost.honor,
+                 pick.cost.arenaPoints, rating, item ? item->Rating : 0,
+                 LoadoutGrantRules::WalletOf(bot->GetHonorPoints(), spent.Honor),
                  LoadoutGrantRules::WalletOf(bot->GetArenaPoints(), spent.ArenaPoints));
 
         PurchaseRecord record;
         record.Bot = bot->GetName();
-        record.Slot = purchase.Slot;
-        record.Old = purchase.Old;
-        record.Entry = purchase.Entry;
-        record.Tier = purchase.Tier;
-        record.Honor = purchase.Honor;
-        record.ArenaPoints = purchase.ArenaPoints;
+        record.Slot = pick.slot;
+        record.Old = old;
+        record.Entry = pick.entry;
+        record.Tier = tier;
+        record.Honor = pick.cost.honor;
+        record.ArenaPoints = pick.cost.arenaPoints;
         record.Rating = rating;
         record.At = now;
         _recent.push_back(record);
@@ -1612,11 +1238,10 @@ bool PvpTestShop::HandleStatsCommand(ChatHandler* handler, char const* args)
     }
 
     handler->PSendSysMessage(
-        "PvP gear stats: buying {} (every {} min, {} bots per tick, saving toward better {}); {} online ladder bots, "
+        "PvP gear stats: buying {} (every {} min, {} bots per tick); {} online ladder bots, "
         "mean {:.0f} honor and {:.0f} arena points",
         sPlayerbotAIConfig.PvpGear.BuyEnable ? "on" : "off", sPlayerbotAIConfig.PvpGear.BuyCheckIntervalMinutes,
-        sPlayerbotAIConfig.PvpGear.BuyBatchPerTick, sPlayerbotAIConfig.PvpGear.BuySaveTowardBetter ? "on" : "off",
-        online, online ? static_cast<double>(honor) / online : 0.0,
+        sPlayerbotAIConfig.PvpGear.BuyBatchPerTick, online, online ? static_cast<double>(honor) / online : 0.0,
         online ? static_cast<double>(arenaPoints) / online : 0.0);
     handler->SendSysMessage(
         "By rating band (the best min(personal, team) rating over the bot's arena teams; tier = the lowest tier among "
@@ -1740,171 +1365,6 @@ bool PvpTestShop::HandleGrantCommand(ChatHandler* handler, char const* args)
     return true;
 }
 
-void PvpTestShop::SelftestBuy(std::function<void(bool, std::string const&)> const& check)
-{
-    std::string unknown;
-    std::vector<uint8> order = ParseSlotPriority(
-        "weapon,chest,legs,head,shoulders,hands,feet,waist,wrists,back,neck,rings,trinkets,ranged", unknown);
-    check(order.size() == FillableSlots && order[0] == EQUIPMENT_SLOT_MAINHAND && order[1] == EQUIPMENT_SLOT_OFFHAND &&
-              order.back() == EQUIPMENT_SLOT_RANGED && unknown.empty(),
-          "buy: the default slot priority, weapon first");
-    order = ParseSlotPriority(" Rings, weapon ,bogus", unknown);
-    check(order.size() == FillableSlots && order[0] == EQUIPMENT_SLOT_FINGER1 && order[1] == EQUIPMENT_SLOT_FINGER2 &&
-              order[2] == EQUIPMENT_SLOT_MAINHAND && order[4] == EQUIPMENT_SLOT_CHEST && unknown == "bogus",
-          "buy: a partial priority, the rest in the default order, unknown names listed");
-
-    auto const candidate =
-        [](uint32 entry, uint8 tier, uint16 itemLevel, uint32 honor, uint32 arenaPoints, uint32 rating, float score)
-    {
-        BuyCandidate result;
-        result.Entry = entry;
-        result.Tier = tier;
-        result.ItemLevel = itemLevel;
-        result.Honor = honor;
-        result.ArenaPoints = arenaPoints;
-        result.Rating = rating;
-        result.Score = score;
-        return result;
-    };
-    auto const slotOf = [](uint8 slot, uint32 current, uint8 tier, uint16 itemLevel,
-                           std::vector<BuyCandidate> candidates, uint8 pair = NoSlot)
-    {
-        BuySlot result;
-        result.Slot = slot;
-        result.Current = current;
-        result.CurrentTier = tier;
-        result.CurrentLevel = itemLevel;
-        result.Pair = pair;
-        result.Candidates = std::move(candidates);
-        return result;
-    };
-    Wallet left;
-    auto const decide =
-        [&left](std::vector<BuySlot> const& slots, uint32 honor, uint32 arenaPoints, uint32 rating, bool save)
-    {
-        left.Honor = honor;
-        left.ArenaPoints = arenaPoints;
-        return DecideBuys(slots, left, rating, save);
-    };
-    auto const entries = [](std::vector<Purchase> const& purchases)
-    {
-        std::vector<uint32> result;
-        for (Purchase const& purchase : purchases)
-            result.push_back(purchase.Entry);
-        return result;
-    };
-    using Entries = std::vector<uint32>;
-
-    // A Deadly weapon (tier 1, 213) and a Hateful chest (tier 0, 200); arena-point and honor upgrades
-    BuySlot const weapon = slotOf(EQUIPMENT_SLOT_MAINHAND, 100, 1, 213,
-                                  {candidate(101, 2, 226, 0, 1300, 0, 10.0f), candidate(105, 1, 219, 0, 800, 0, 7.0f)});
-    BuySlot const furiousOnly =
-        slotOf(EQUIPMENT_SLOT_MAINHAND, 100, 1, 213, {candidate(101, 2, 226, 0, 1300, 0, 10.0f)});
-    BuySlot const chest = slotOf(EQUIPMENT_SLOT_CHEST, 200, 0, 200, {candidate(201, 1, 213, 0, 1000, 0, 5.0f)});
-    BuySlot const honorChest = slotOf(EQUIPMENT_SLOT_CHEST, 200, 0, 200, {candidate(203, 1, 213, 30000, 0, 0, 5.0f)});
-    BuySlot const head = slotOf(EQUIPMENT_SLOT_HEAD, 300, 0, 200, {candidate(301, 3, 251, 40000, 0, 1600, 8.0f)});
-
-    check(decide({weapon, chest, head}, 0, 0, 3000, true).empty(), "buy: nothing affordable, nothing bought");
-    check(decide({head}, 50000, 0, 1599, false).empty(), "buy: honor enough but the rating short");
-    check(entries(decide({head}, 50000, 0, 1600, false)) == Entries{301}, "buy: rating and honor enough");
-    check(decide({furiousOnly}, 0, 1299, 3000, false).empty(), "buy: the rating enough but the arena points short");
-    check(entries(decide({weapon, chest}, 0, 1300, 0, true)) == Entries{101},
-          "buy: the weapon first (priority), the chest waits");
-    check(entries(decide({weapon, chest}, 0, 1300, 0, false)) == Entries{101},
-          "buy: saving off, the priority still decides who pays first");
-    check(decide({weapon, chest}, 0, 1000, 0, true).empty(),
-          "buy: saving toward the weapon holds the arena points back (no lesser weapon, no chest)");
-    check(entries(decide({weapon, chest}, 0, 1000, 0, false)) == Entries{105},
-          "buy: saving off buys the best weapon the wallet pays now");
-    check(entries(decide({furiousOnly, chest}, 0, 1000, 0, false)) == Entries{201},
-          "buy: saving off buys the lower-priority slot");
-    check(entries(decide({weapon, honorChest}, 30000, 1000, 0, true)) == Entries{203},
-          "buy: saving arena points still lets an honor piece be bought");
-    check(decide({slotOf(EQUIPMENT_SLOT_HEAD, 400, 4, 270, {candidate(401, 4, 270, 0, 100, 0, 9.0f)})}, 99999, 9999,
-                 3000, false)
-              .empty(),
-          "buy: the top tier at its highest item level, nothing bought");
-    check(decide({slotOf(EQUIPMENT_SLOT_CHEST, 500, 2, 226,
-                         {candidate(501, 1, 245, 100, 0, 0, 50.0f), candidate(502, 2, 226, 100, 0, 0, 60.0f)})},
-                 99999, 9999, 3000, false)
-              .empty(),
-          "buy: never a lower tier or the same item level, whatever the score");
-
-    std::vector<BuyCandidate> const rings = {candidate(601, 2, 226, 1000, 0, 0, 9.0f),
-                                             candidate(602, 2, 226, 1000, 0, 0, 8.0f)};
-    check(entries(decide({slotOf(EQUIPMENT_SLOT_FINGER1, 600, 0, 200, rings, EQUIPMENT_SLOT_FINGER2),
-                          slotOf(EQUIPMENT_SLOT_FINGER2, 603, 0, 200, rings, EQUIPMENT_SLOT_FINGER1)},
-                         5000, 0, 0, false)) == Entries{601, 602},
-          "buy: ring 2 never takes the ring ring 1 just bought");
-    check(decide({slotOf(EQUIPMENT_SLOT_FINGER1, 601, 2, 226, {}, EQUIPMENT_SLOT_FINGER2),
-                  slotOf(EQUIPMENT_SLOT_FINGER2, 603, 0, 200, {candidate(601, 2, 226, 1000, 0, 0, 9.0f)},
-                         EQUIPMENT_SLOT_FINGER1)},
-                 5000, 0, 0, false)
-              .empty(),
-          "buy: ring 2 never takes ring 1's item");
-
-    BuySlot const furious =
-        slotOf(EQUIPMENT_SLOT_MAINHAND, 700, 2, 226, {candidate(701, 2, 239, 0, 1300, 2350, 12.0f)});
-    check(decide({furious}, 0, 5000, 2349, false).empty(), "buy: the Furious 239 weapon not below rating 2350");
-    check(entries(decide({furious}, 0, 5000, 2350, false)) == Entries{701},
-          "buy: the Furious 239 weapon at rating 2350 (within the tier by item level)");
-
-    decide({weapon}, 500, 2000, 0, true);
-    check(left.Honor == 500 && left.ArenaPoints == 700, "buy: the wallet after a buy = before - the cost exactly");
-    BuySlot const head2 = slotOf(EQUIPMENT_SLOT_HEAD, 800, 0, 200, {candidate(801, 1, 213, 0, 1000, 0, 4.0f)});
-    check(decide({chest, head2}, 0, 1500, 0, false).size() == 1 && left.ArenaPoints == 500,
-          "buy: two upgrades, the wallet pays one");
-    check(decide({chest, head2}, 0, 2000, 0, false).size() == 2 && left.ArenaPoints == 0,
-          "buy: two buys in one pass never exceed the wallet");
-
-    // Organic income: honor, no arena points (Arena.AutoDistributePoints = 0); the Relentless chest needs both
-    BuySlot const relentlessChest =
-        slotOf(EQUIPMENT_SLOT_CHEST, 200, 0, 200, {candidate(205, 3, 245, 13200, 770, 0, 9.0f)});
-    BuySlot const honorFeet = slotOf(EQUIPMENT_SLOT_FEET, 900, 0, 200, {candidate(901, 1, 213, 20000, 0, 0, 3.0f)});
-    check(entries(decide({relentlessChest, honorFeet}, 30000, 0, 0, true)) == Entries{901} && left.Honor == 10000,
-          "buy: no arena points, a target that needs them holds no honor back (a later honor item bought)");
-    BuySlot const twoChests =
-        slotOf(EQUIPMENT_SLOT_CHEST, 200, 0, 200,
-               {candidate(205, 3, 245, 13200, 770, 0, 9.0f), candidate(206, 1, 213, 10000, 0, 0, 5.0f)});
-    check(entries(decide({twoChests}, 30000, 0, 0, true)) == Entries{206},
-          "buy: no arena points, the honor chest instead of saving toward the arena-point one");
-    check(decide({relentlessChest, honorFeet}, 30000, 100, 0, true).empty(),
-          "buy: saving toward the chest holds its 13200 honor back (16800 left, the feet cost 20000)");
-    BuySlot const cheapFeet = slotOf(EQUIPMENT_SLOT_FEET, 900, 0, 200, {candidate(902, 1, 213, 15000, 0, 0, 3.0f)});
-    check(entries(decide({relentlessChest, cheapFeet}, 30000, 100, 0, true)) == Entries{902} && left.Honor == 15000 &&
-              left.ArenaPoints == 100,
-          "buy: saving holds only the target's price, the rest buys a later slot");
-
-    // A purchase the bot cannot equip for good is left out and decided again: it holds no currency back
-    auto const notEntry = [](uint32 entry)
-    { return [entry](Purchase const& purchase) { return purchase.Entry != entry; }; };
-    std::vector<BuySlot> probed = {
-        slotOf(EQUIPMENT_SLOT_MAINHAND, 100, 1, 213, {candidate(110, 2, 226, 20000, 0, 0, 10.0f)}),
-        slotOf(EQUIPMENT_SLOT_FEET, 900, 0, 200, {candidate(911, 1, 213, 15000, 0, 0, 3.0f)})};
-    std::vector<uint32> rejected;
-    left.Honor = 30000;
-    left.ArenaPoints = 0;
-    check(entries(DecideCheckedBuys(probed, left, 0, true, notEntry(110), rejected)) == Entries{911} &&
-              rejected == Entries{110} && left.Honor == 15000 && probed[0].Candidates.empty(),
-          "buy: an unequippable weapon is left out, its honor buys the feet");
-    std::vector<BuySlot> probed2 = {
-        slotOf(EQUIPMENT_SLOT_MAINHAND, 100, 1, 213,
-               {candidate(110, 2, 226, 20000, 0, 0, 10.0f), candidate(111, 1, 219, 10000, 0, 0, 7.0f)})};
-    std::vector<BuySlot> probed3 = probed2;
-    rejected.clear();
-    left.Honor = 30000;
-    check(entries(DecideCheckedBuys(probed2, left, 0, true, notEntry(110), rejected)) == Entries{111} &&
-              left.Honor == 20000,
-          "buy: an unequippable target is left out, the next weapon bought");
-    rejected.clear();
-    left.Honor = 30000;
-    check(DecideCheckedBuys(
-              probed3, left, 0, true, [](Purchase const&) { return false; }, rejected)
-                  .empty() &&
-              rejected.size() == 2 && left.Honor == 30000,
-          "buy: nothing equippable, nothing bought and the wallet whole");
-}
-
 bool PvpTestShop::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
 {
     uint32 checks = 0;
@@ -1920,7 +1380,6 @@ bool PvpTestShop::HandleSelftestCommand(ChatHandler* handler, char const* /*args
     };
 
     PvpCatalogue::Selftest(check);
-    SelftestBuy(check);
 
     // GP47: the equip probe's refusal of a unique item the bot already wears in the slot keeps the pick
     check(TakesPick(23264, 23264, EQUIP_ERR_CANT_CARRY_MORE_OF_THIS),

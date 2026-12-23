@@ -11,12 +11,12 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include "Define.h"
 
 class Player;
+struct ItemTemplate;
 
 namespace ContentLocks
 {
@@ -91,16 +91,14 @@ public:
     // Playerbots.PvpGear.BaseTier, or the lowest open step
     uint8 BaseTier() const { return _baseTier; }
     CatalogueItem const* FindItem(uint32 entry) const;
-    // The items sold for items only: never bought with honor or arena points
-    std::vector<uint32> const& TokenItems() const { return _tokenItems; }
-    // The catalogue's (honor, arena points), none cheaper in both
-    std::vector<std::pair<uint32, uint32>> const& Prices() const { return _prices; }
     // Whether the bot can wear it: level, class, armour type, weapon skill
     bool CanWear(Player* bot, CatalogueItem const& item) const;
     // Loadouts WLO6b: the creature entries whose vendor rows sell a catalogue item at its catalogue price (empty: none
     // or not in the catalogue), and whether an entry sells any
     std::vector<uint32> const& VendorsOf(uint32 entry) const;
     bool IsPvpVendor(uint32 creatureEntry) const { return _pvpVendors.contains(creatureEntry); }
+    // The trinket that frees from control
+    static bool BreaksControl(ItemTemplate const* proto);
     // A random bot at the maximum level in an arena team
     static bool IsLadderBot(Player* bot);
     static bool IsMaxLevelRandomBot(Player* bot);
@@ -133,11 +131,9 @@ private:
     std::vector<std::string> _tierNames;
     uint8 _baseTier = 0;
     std::vector<std::vector<CatalogueItem>> _tiers;
-    std::unordered_map<uint32, CatalogueItem const*> _byEntry;  // into _tiers
-    std::vector<uint32> _tokenItems;
+    std::unordered_map<uint32, CatalogueItem const*> _byEntry;   // into _tiers
     std::unordered_map<uint32, std::vector<uint32>> _vendorsOf;  // catalogue item -> vendor entries at its price
     std::unordered_set<uint32> _pvpVendors;
-    std::vector<std::pair<uint32, uint32>> _prices;
 };
 
 #endif

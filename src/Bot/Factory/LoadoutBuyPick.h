@@ -45,7 +45,8 @@ enum class BuySkip : uint8_t
     BelowThreshold,  // does not beat the set's item by the margin
     BeyondCurrency,  // honor, arena points, marks or gold: the wallet (after the earlier picks) cannot pay
     SlotTaken,       // an earlier pick takes the slot (it has the larger gain)
-    SamePair,        // the slot holds it already, or a unique-equipped item the other ring or trinket slot holds
+    SamePair,        // the slot holds it already, a unique-equipped item the other ring or trinket slot holds, or the
+                     // trinket that frees from control is in the way
     Group,           // an off hand next to a two-hander, or a two-hander over a taken off hand
 };
 
@@ -53,7 +54,8 @@ struct BuyItem  // the set's item of a slot (entry 0: empty)
 {
     uint32_t entry = 0;
     uint8_t invType = 0;
-    float score = 0.0f;  // by the PvP weights of the bot's PvP spec, resilience counted
+    float score = 0.0f;    // by the PvP weights of the bot's PvP spec, resilience counted
+    bool ccBreak = false;  // the trinket that frees from control
 };
 
 struct BuyCost
@@ -76,6 +78,7 @@ struct BuyOffer
     int repRank = 0;
     bool usable = true;
     bool unique = false;
+    bool ccBreak = false;
     uint8_t tier = 0;
     uint32_t vendor = 0;  // npc entry, 0 unknown
 };
@@ -270,6 +273,19 @@ inline float ReplacedScore(BuyBot const& bot, BuyOffer const& offer, uint8_t slo
     return score;
 }
 
+// The trinket that frees from control keeps its slot, whatever another one's stats: only its own kind takes it, and a
+// set that has one takes no second
+inline bool TrinketFits(BuyBot const& bot, BuyOffer const& offer, uint8_t slot)
+{
+    if (slot != SWAP_TRINKET1 && slot != SWAP_TRINKET2)
+        return true;
+
+    if (!offer.ccBreak)
+        return !bot.set[slot].ccBreak;
+
+    return bot.set[slot].ccBreak || !(bot.set[SWAP_TRINKET1].ccBreak || bot.set[SWAP_TRINKET2].ccBreak);
+}
+
 inline bool TwoHander(uint8_t invType) { return invType == SWAP_INVTYPE_TWO_HAND; }
 }  // namespace BuyDetail
 
@@ -309,7 +325,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
             float best = 0.0f;
             for (uint8_t slot : slots)
             {
-                if (slot == SWAP_NONE)
+                if (slot == SWAP_NONE || !BuyDetail::TrinketFits(bot, offer, slot))
                     continue;
 
                 float const replaced = BuyDetail::ReplacedScore(bot, offer, slot);
@@ -358,6 +374,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
         entryAt[slot] = bot.set[slot].entry;
         typeAt[slot] = bot.set[slot].invType;
     }
+    bool breakerPicked = false;
     BuyCost wallet = bot.wallet;
     for (Candidate const& candidate : candidates)
     {
@@ -374,6 +391,12 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
 
             if (taken[slot])
                 continue;
+
+            if (!BuyDetail::TrinketFits(bot, offer, slot) || (offer.ccBreak && breakerPicked))
+            {
+                refusal = BuySkip::SamePair;
+                continue;
+            }
 
             if (entryAt[slot] == offer.entry)
             {
@@ -430,6 +453,7 @@ inline BuyPick PickBuys(BuyBot const& bot, std::vector<BuyOffer> const& offers, 
 
         BuyDetail::Pay(wallet, offer.cost);
         taken[target] = true;
+        breakerPicked = breakerPicked || offer.ccBreak;
         entryAt[target] = offer.entry;
         typeAt[target] = offer.invType;
         if (BuyDetail::TwoHander(offer.invType) && !bot.titanGrip)
