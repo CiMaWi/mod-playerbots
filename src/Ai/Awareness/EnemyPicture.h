@@ -93,6 +93,8 @@ EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
 // The schools locked by an interrupt the bot saw, a mask
 uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy);
+// How long an interrupt yet locks all of the schools of the bot itself; 0: one of them is free
+uint32 OwnLockMs(Player const* bot, uint8 schools);
 
 // How the enemy tends to play, by what the bot itself was shown in this and earlier fights (EnemyHabitRules.h); as
 // anybody for a creature, for one hardly met and for one who plays like most

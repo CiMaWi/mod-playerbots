@@ -74,6 +74,10 @@ enum class TacticId : uint8
     // TEMPORARY (positioning VP22a): a bot that lost an enemy to its hiding casts a few areas where it may be
     // (HiddenSearchRules.h). It goes when a comparison has judged it
     Search,
+    // TEMPORARY (positioning VP15): KeepOffRanged, but only while the bot can do no damage anyway: its school is
+    // locked, it is silenced, no enemy can be hit, or it is low with a cast on its way to it. It goes when a comparison
+    // has judged it
+    KeepOffIdle,
     Count
 };
 
@@ -152,6 +156,7 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"stepout", "StepOut", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     // PvE too: once the enemy has hidden, an open-world bot is in no PvP fight any more
     {"search", "Search", TACTIC_SCOPE_ALL, 0},
+    {"keepoffidle", "KeepOffIdle", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

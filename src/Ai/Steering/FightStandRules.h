@@ -104,6 +104,10 @@ constexpr std::uint8_t BARE_LOOKS = 2;       // so many looks in a row at a seen
 constexpr float OFF_WALK_YARDS = 20.0f;
 constexpr float OFF_SPARE_YARDS = 5.0f;
 constexpr float OFF_WALK_SHARE = 0.15f;
+// A ranged damage dealer keeps off only while it could do no damage anyway (Keys::keepOffIdle, §1.21)
+constexpr float IDLE_LOW_PCT = 35.0f;            // [E] under this a cast at it is worth more than its own
+constexpr std::uint32_t IDLE_LINGER_MS = 1000;   // [E] at its place it stays so long: another lock may follow
+constexpr float IDLE_HEALER_COST_YARDS = 40.0f;  // more than the enemies' nearness can cost: its healer goes first
 constexpr std::size_t CASTS_KEPT = 8;
 constexpr std::size_t LEFT_KEPT = 4;
 // Circle (§1.18)
@@ -192,6 +196,14 @@ enum class Mutant : std::uint8_t
     OffRunsOn,         // OFF: a walk follows the one before at once
     OffRestsNear,      // OFF: the bot is well where it stands whoever is near
     OffFromTarget,     // OFF: a ranged bot keeps off its own target too
+    IdleForAll,        // OFF: the idle dealers' key makes the healers keep off too
+    IdleBesideFree,    // OFF: a dealer is idle though one enemy can be hit
+    IdleUnhurt,        // OFF: ... and before a cast at it whatever its health
+    IdleUnnoticed,     // OFF: ... that it has not noticed yet
+    IdleWalksLate,     // OFF: a walk begins though the time left does not cover it
+    IdleFlickers,      // OFF: it leaves its place in the step in which its lock ends
+    IdleWalksOn,       // OFF: ... or walks on to it after that
+    IdleLeavesHealer,  // OFF: it takes a place its own healer does not see or reach
     OutForAll,         // OUT: the healers' key makes the ranged bots step out too
     OutLeavesPatient,  // OUT: a step out begins with a member under the line
     OutIntoCast,       // OUT: ... with a cast to hide from coming
@@ -367,6 +379,8 @@ struct Facts
     // The keys (§1.13)
     float budget = 0.0f;      // the exit budget of its role; 0: no Near; EXIT_FAR_YARDS: cover counts for nothing
     bool keepsOff = false;    // its key is on and the search was given an enemy to keep off (Wish::threats)
+    bool idle = false;        // ... only for as long as it can do no damage (Idles); a place its healer sees and ...
+    float idleWalk = 0.0f;    // ... the walk that is worth the time left (IdleWalk)
     bool hereServes = false;  // ... and it sees its anchor from where it stands, within the bounds of a new place
     float gain = NEAR_GAIN_YARDS;
     float walk = FightCoverRules::STAND_WALK_YARDS;  // how far a stand may lie (WalkOf)
@@ -746,6 +760,7 @@ struct Keys
     bool keepOff = false;        // healers keep out of the range of the enemies' spells ...
     bool keepOffRanged = false;  // ... and ranged damage dealers
     bool stepOut = false;        // healers step out of their place for a control
+    bool keepOffIdle = false;    // ranged damage dealers keep off while they can do no damage
 };
 
 // Whether a role goes round an obstacle
@@ -788,6 +803,75 @@ inline bool KeepsOffHere(FightPlaceRules::Role role, Keys keys)
     return role == FightPlaceRules::Role::Healer   ? keys.keepOff
            : role == FightPlaceRules::Role::Ranged ? keys.keepOffRanged || (keys.keepOff && Wrong(Mutant::OffForAll))
                                                    : false;
+}
+
+// ---- When a ranged damage dealer can do no damage (§1.21) ----
+
+// Whether a role keeps off for as long as it is idle. With keepOffRanged it always does
+inline bool IdlesHere(FightPlaceRules::Role role, Keys keys)
+{
+    return keys.keepOffIdle && !keys.keepOffRanged &&
+           (role == FightPlaceRules::Role::Ranged ||
+            (role == FightPlaceRules::Role::Healer && Wrong(Mutant::IdleForAll)));
+}
+
+// How long yet, by what the bot knows; 0: not at all
+struct Idle
+{
+    std::uint32_t lockedMs = 0;  // its damage is locked by an interrupt, or it is silenced
+    std::uint32_t barredMs = 0;  // no enemy it perceives can be hit (BarredMs)
+    std::uint32_t dangerMs = 0;  // it is low and a cast is on its way to it (DangerMs)
+
+    bool Any() const { return lockedMs || barredMs || dangerMs; }
+};
+
+// `foes`: how long each perceived enemy yet is immune or in a control no one breaks, 0: it can be hit. The first that
+// is free counts. An enemy the bot does not perceive is not among them, so it changes nothing
+inline std::uint32_t BarredMs(std::span<std::uint32_t const> foes)
+{
+    if (foes.empty())
+        return 0;
+    return Wrong(Mutant::IdleBesideFree) ? *std::max_element(foes.begin(), foes.end())
+                                         : *std::min_element(foes.begin(), foes.end());
+}
+
+// What is left of the longest noticed cast at a bot that is low, after Read
+inline std::uint32_t DangerMs(Watches const& watches, float ownPct, std::uint32_t nowMs)
+{
+    if (ownPct >= IDLE_LOW_PCT && !Wrong(Mutant::IdleUnhurt))
+        return 0;
+    std::uint32_t most = 0;
+    for (Watch const& watch : watches)
+        if (watch.bar.cast.caster && watch.seenMs &&
+            (SteeringRules::Ended(watch.bar.cast.dueMs, nowMs) || Wrong(Mutant::IdleUnnoticed)))
+            most = std::max(most, watch.bar.cast.leftMs);
+    return most;
+}
+
+// The longest walk worth the time: there and back before its damage is free again; out of a cast's reach there alone
+inline float IdleWalk(Idle const& idle, float speed)
+{
+    std::uint32_t const there = idle.dangerMs - std::min(idle.dangerMs, ARRIVE_SLACK_MS);
+    std::uint32_t const ms = std::max(std::max(idle.lockedMs, idle.barredMs) / 2, there);
+    return static_cast<float>(ms) / 1000.0f * (speed > 0.0f ? speed : FightPlaceRules::RUN_SPEED);
+}
+
+// Whether the bot keeps off in this step. It begins at once. A bot that has reached its place stays a moment longer;
+// one still on the way there turns to its fight at once. `lastMs`: the last step with a reason, the caller's; 0: none
+inline bool Idles(Idle const& idle, State const& state, Point at, std::uint32_t& lastMs, std::uint32_t nowMs)
+{
+    if (idle.Any())
+    {
+        lastMs = Stamp(nowMs);
+        return true;
+    }
+    bool const there = state.stance == Stance::Near && (SteeringRules::Length(SteeringRules::Sub(at, state.place.at)) <=
+                                                            NEAR_RADIUS + FightCoverRules::CELL_YARDS ||
+                                                        Wrong(Mutant::IdleWalksOn));
+    if (lastMs && there && nowMs - lastMs < IDLE_LINGER_MS && !Wrong(Mutant::IdleFlickers))
+        return true;
+    lastMs = 0;
+    return false;
 }
 
 // Whether a budget asks for cover at all
@@ -1500,6 +1584,8 @@ struct Stepper
     {
         if (f.keepsOff && !named && s.offRestMs && !Wrong(Mutant::OffRunsOn))
             return false;
+        if (f.idle && !named && place.walk > f.idleWalk && !Wrong(Mutant::IdleWalksLate))
+            return false;
         return !FarKey() || !FightCoverRules::Far(place.walk) ||
                ((!s.farRestMs || Wrong(Mutant::WalksAgain)) && !Quiet(place.walk));
     }
@@ -1514,9 +1600,17 @@ struct Stepper
                AsksCover(f.budget) && f.best.exitYards <= f.budget && f.best.cost < from.cost;
     }
 
+    // An idle bot leaves its healer for no place
+    bool HealerServes(FightCoverRules::Stand const& stand) const
+    {
+        return !f.idle || named || stand.healerSees || Wrong(Mutant::IdleLeavesHealer);
+    }
+
     // Whether a place is one: with an exit, or for a bot that keeps off enemies any
     bool Serves(FightCoverRules::Stand const& stand) const
     {
+        if (!HealerServes(stand))
+            return false;
         return named || stand.exitYards < FightCoverRules::EXIT_FAR_YARDS ||
                (f.keepsOff && !Wrong(Mutant::OffNeedsCover));
     }
@@ -1866,7 +1960,7 @@ struct Stepper
             return Open(Wrong(Mutant::BlamesCover) ? Why::NoCover : Why::NoShooter);
         if (!f.searched)
             return Open(Why::NoCover);
-        bool const here = Free(f.here) && WellHere();
+        bool const here = Free(f.here) && HealerServes(f.here) && WellHere();
         bool const covers = Free(f.best) && Serves(f.best);
         bool const best = covers && MayGo(f.best.place);
         // Where it stands unless a gain waits elsewhere: else the hold's end would move it a second time. A named place

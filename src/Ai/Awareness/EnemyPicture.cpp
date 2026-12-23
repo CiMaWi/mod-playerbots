@@ -798,6 +798,15 @@ uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy)
     return record ? Rules::LockedSchools(*record, nowMs) : 0;
 }
 
+uint32 OwnLockMs(Player const* bot, uint8 schools)
+{
+    Clock const* const clock = schools ? bot->CustomData.Get<Clock>(CLOCK_KEY) : nullptr;
+    if (!clock || (clock->lockedSchools & schools) != schools)
+        return 0;
+    uint32 const agoMs = getMSTimeDiff(clock->lockMs, getMSTime());
+    return agoMs < clock->lockForMs ? clock->lockForMs - agoMs : 0;
+}
+
 Heals HealsSeen(PlayerbotAI* botAI, Unit* enemy)
 {
     Player const* const player = PlayerOf(enemy);

@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "ArenaCc.h"
 #include "ArenaFocusTarget.h"
@@ -33,8 +34,10 @@
 #include "Chat.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
+#include "CombatTarget.h"
 #include "ControlStrategy.h"
 #include "Creature.h"
+#include "EnemyPicture.h"
 #include "EngineRules.h"
 #include "EventLog.h"
 #include "EventWanted.h"
@@ -151,6 +154,7 @@ struct StandStore
     FightStandRules::Tally tally;
     bool anchorSeen = false;
     std::uint32_t steppedMs = 0;
+    std::uint32_t idleMs = 0;  // the last step in which a ranged bot could do no damage (FightStandRules::Idles)
 };
 
 struct HiddenStore
@@ -2573,7 +2577,8 @@ FightStandRules::Keys StandKeys(PlayerbotAI const* botAI)
             botAI->TacticEnabledHere(TacticId::NoChase),       botAI->TacticEnabledHere(TacticId::Far28),
             botAI->TacticEnabledHere(TacticId::Wide),          botAI->TacticEnabledHere(TacticId::Circle),
             botAI->TacticEnabledHere(TacticId::CircleAll),     botAI->TacticEnabledHere(TacticId::KeepOff),
-            botAI->TacticEnabledHere(TacticId::KeepOffRanged), botAI->TacticEnabledHere(TacticId::StepOut)};
+            botAI->TacticEnabledHere(TacticId::KeepOffRanged), botAI->TacticEnabledHere(TacticId::StepOut),
+            botAI->TacticEnabledHere(TacticId::KeepOffIdle)};
 }
 
 // The own healer (positioning INTERFACE.md §1.10), picked anew at most every CHECK_MS; nullptr: none
@@ -2983,6 +2988,94 @@ std::size_t FoesNow(Player* bot, std::array<FightStandRules::Foe, FightStandRule
     return count;
 }
 
+// The schools a spec does its damage with (positioning INTERFACE.md §1.21): with all of them locked it has none worth
+// standing for. 0: no interrupt locks it
+std::uint8_t DamageSchools(Player* bot)
+{
+    std::uint8_t const tab = AiFactory::GetPlayerSpecTab(bot);
+    switch (bot->getClass())
+    {
+        case CLASS_MAGE:
+            return tab == MAGE_TAB_ARCANE ? SPELL_SCHOOL_MASK_ARCANE
+                   : tab == MAGE_TAB_FIRE ? SPELL_SCHOOL_MASK_FIRE
+                                          : SPELL_SCHOOL_MASK_FROST;
+        case CLASS_WARLOCK:
+            return tab == WARLOCK_TAB_DESTRUCTION ? SPELL_SCHOOL_MASK_FIRE : SPELL_SCHOOL_MASK_SHADOW;
+        case CLASS_PRIEST:
+            return SPELL_SCHOOL_MASK_SHADOW;
+        case CLASS_SHAMAN:
+            return SPELL_SCHOOL_MASK_NATURE;
+        case CLASS_DRUID:
+            return SPELL_SCHOOL_MASK_NATURE | SPELL_SCHOOL_MASK_ARCANE;
+        default:
+            return 0;
+    }
+}
+
+constexpr std::uint32_t IDLE_LONG_MS = 10000;  // an aura without an end counts as this long
+
+std::uint32_t LeftOf(std::int32_t durationMs)
+{
+    return durationMs < 0 ? IDLE_LONG_MS : static_cast<std::uint32_t>(durationMs);
+}
+
+// How long the bot's damage is locked or silenced, by its own auras and the clock of its own interrupted cast. A
+// hunter's shots are neither
+std::uint32_t OwnLockedMs(Player* bot)
+{
+    if (bot->getClass() == CLASS_HUNTER)
+        return 0;
+    std::uint32_t left = 0;
+    for (AuraType const type : {SPELL_AURA_MOD_SILENCE, SPELL_AURA_MOD_PACIFY_SILENCE})
+        for (AuraEffect const* const effect : bot->GetAuraEffectsByType(type))
+            left = std::max(left, LeftOf(effect->GetBase()->GetDuration()));
+    if (bot->GetSpellHistory()->IsSchoolLocked(SPELL_SCHOOL_MASK_MAGIC))
+        left = std::max(left, EnemyPicture::OwnLockMs(bot, DamageSchools(bot)));
+    return left;
+}
+
+// How long an enemy the bot perceives cannot be hit, by the auras it shows: immune to the bot's kind of damage, or in a
+// control that damage breaks and that the bot's own target choice refuses. 0: it can be hit
+std::uint32_t FoeBarredMs(PlayerbotAI* botAI, Player const* bot, Player* foe)
+{
+    std::uint32_t left = 0;
+    std::uint32_t const schools = bot->getClass() == CLASS_HUNTER ? SPELL_SCHOOL_MASK_NORMAL : SPELL_SCHOOL_MASK_MAGIC;
+    for (AuraType const type : {SPELL_AURA_SCHOOL_IMMUNITY, SPELL_AURA_DAMAGE_IMMUNITY})
+        for (AuraEffect const* const effect : foe->GetAuraEffectsByType(type))
+            if ((static_cast<std::uint32_t>(effect->GetMiscValue()) & schools) == schools &&
+                !effect->GetBase()->IsPassive())
+                left = std::max(left, LeftOf(effect->GetBase()->GetDuration()));
+    if (CombatTarget::BreakableAura(foe))
+        if (CombatTarget::ControlOn const on = CombatTarget::ReadControl(foe);
+            on.present && LeftOf(on.leftMs) > left && CombatTarget::RefusedForControl(botAI, foe))
+            left = LeftOf(on.leftMs);
+    return left;
+}
+
+// Why a ranged bot can do no damage now, but for a cast at it, which only the step's bars tell. The scan of the
+// enemies ends at the first that can be hit: in most steps the first of all
+FightStandRules::Idle IdleNow(PlayerbotAI* botAI, Player* bot)
+{
+    FightStandRules::Idle idle;
+    idle.lockedMs = OwnLockedMs(bot);
+    std::array<std::uint32_t, FightStandRules::FOES_MAX> barred{};
+    std::size_t count = 0;
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit* const other = ref ? ref->GetOther(bot) : nullptr;
+        Player* const foe = other ? other->ToPlayer() : nullptr;
+        if (!ReadsFoe(bot, foe))
+            continue;
+        if (count == barred.size())
+            return idle;
+        barred[count] = FoeBarredMs(botAI, bot, foe);
+        if (!barred[count++])
+            return idle;
+    }
+    idle.barredMs = FightStandRules::BarredMs({barred.data(), count});
+    return idle;
+}
+
 // Whom a ranged damage dealer watches (positioning INTERFACE.md §1.6): the fight's target, or the AI's own while the
 // selection is a friend's. Only an enemy the bot perceives; nullptr: none
 Unit const* StandTarget(PlayerbotAI* botAI, Player* bot, Store const& store)
@@ -3095,12 +3188,14 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
         wish.hasHealer = true;
         wish.healer = PointOf(healer);
         wish.healerMost = sPlayerbotAIConfig.HealDistance - FightStandRules::REACH_SPARE_YARDS;
-        wish.healerCost = FightStandRules::HEALER_COST_YARDS;
+        wish.healerCost = f.idle ? FightStandRules::IDLE_HEALER_COST_YARDS : FightStandRules::HEALER_COST_YARDS;
     }
     if (anchor)
         wish.anchor = PointOf(anchor);
     f.hereServes = seen && FightCoverRules::InReach(f.at, wish);
     wish.walk = FightStandRules::WalkNow(f.walk, f.lowestPct, stand.state.farRestMs != 0);
+    if (f.idle)
+        wish.walk = std::min(wish.walk, f.idleWalk);
     wish.longest = f.walk;
     wish.sideCost = FightStandRules::SideCostOf(f.role, StandKeys(GET_PLAYERBOT_AI(bot)));
     bool const farWay = FightStandRules::OnFarWay(stand.state, f.walk);
@@ -3148,6 +3243,8 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
                     ++rays;
                     healerSees = SeesFromPoint(bot, held.at.x, held.at.y, held.z, healer, true);
                 }
+                // An idle bot's place is none without its healer
+                f.heldFails = f.heldFails || (f.idle && !(healerSees && FightCoverRules::HealerReaches(held.at, wish)));
                 FightCoverRules::Cell const at{held.at.x, held.at.y, held.z};
                 std::size_t const unseen =
                     wish.sideCost > 0.0f && !f.heldFails ? FightCover::Unseen(bot, at, anchor, rays) : 0;
@@ -3547,13 +3644,31 @@ void StandRows(Player* bot, StandStore& stand, FightStandRules::State const& was
 void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::Why why, std::uint32_t now, bool& filled)
 {
     using FightPlaceRules::Why;
-    float const budget = NearBudget(botAI, store.fightRole);
-    bool const hides = FightStandRules::HidesHere(store.fightRole, StandKeys(botAI));
-    bool const limits = FightStandRules::LimitsHere(store.fightRole, StandKeys(botAI));
-    bool const circles = FightStandRules::CirclesHere(store.fightRole, StandKeys(botAI)) && bot->InArena();
-    bool const stepsOut = FightStandRules::StepsOutHere(store.fightRole, StandKeys(botAI));
-    if (!FightStandRules::Runs(store.stand != nullptr, !bot->GetCombatManager().GetPvPCombatRefs().empty(), budget,
-                               hides || limits || circles || stepsOut))
+    FightStandRules::Keys keys = StandKeys(botAI);
+    float budget = FightStandRules::BudgetOf(store.fightRole, keys);
+    bool const hides = FightStandRules::HidesHere(store.fightRole, keys);
+    bool const limits = FightStandRules::LimitsHere(store.fightRole, keys);
+    bool const circles = FightStandRules::CirclesHere(store.fightRole, keys) && bot->InArena();
+    bool const stepsOut = FightStandRules::StepsOutHere(store.fightRole, keys);
+    bool const pvpFight = !bot->GetCombatManager().GetPvPCombatRefs().empty();
+    bool acts = hides || limits || circles || stepsOut;
+    // §1.21: the key alone asks for a step only while the bot can do no damage, or may not for a cast at it
+    bool const mayIdle = pvpFight && FightStandRules::IdlesHere(store.fightRole, keys);
+    bool const low = mayIdle && bot->GetHealthPct() < FightStandRules::IDLE_LOW_PCT;
+    FightStandRules::Idle idle;
+    if (mayIdle)
+    {
+        idle = IdleNow(botAI, bot);
+        if (!acts && budget <= 0.0f && !low && !idle.Any() && store.stand &&
+            store.stand->state.stance == FightStandRules::Stance::Open)
+        {
+            store.stand->cover.reset();
+            store.stand->orders.Take(store.fightForeign);  // an order of now is none for a later lock
+            return;
+        }
+        acts = acts || low || idle.Any();
+    }
+    if (!FightStandRules::Runs(store.stand != nullptr, pvpFight, budget, acts))
         return;
     PerfMonitorScope const scope(Row(ROW_STAND));
     if (!store.stand)
@@ -3585,10 +3700,10 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     f.speed = me.speed;
     f.casting = store.fightSawCast;
     f.budget = budget;
-    f.walk = FightStandRules::WalkOf(f.role, StandKeys(botAI));
+    f.walk = FightStandRules::WalkOf(f.role, keys);
     f.mayHide = hides;
     f.mayCircle = circles;
-    f.circlesAll = StandKeys(botAI).circleAll;
+    f.circlesAll = keys.circleAll;
     f.mayStepOut = stepsOut;
     if (f.casting)
         f.ownLeftMs = CastLeft(bot);
@@ -3602,6 +3717,22 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         {
             FillNear(botAI, bot, store, ROW_NEAR);
             filled = true;
+        }
+        std::size_t rays = 0;
+        if (hides || low || stand.state.stance == FightStandRules::Stance::Behind)
+            rays = ReadCasts(botAI, bot, store, now, f);
+        if (low)
+            idle.dangerMs = FightStandRules::DangerMs(stand.watches, bot->GetHealthPct(), now);
+        // Read for the danger alone it is no cast to hide from
+        if (!hides && stand.state.stance != FightStandRules::Stance::Behind)
+            f.cast = {};
+        f.idle = mayIdle && FightStandRules::Idles(idle, stand.state, f.at, stand.idleMs, now);
+        if (f.idle)
+        {
+            keys.keepOffRanged = true;
+            f.budget = budget = FightStandRules::BudgetOf(f.role, keys);
+            f.walk = std::min(FightStandRules::WalkOf(f.role, keys), FightStandRules::OFF_WALK_YARDS);
+            f.idleWalk = FightStandRules::IdleWalk(idle, f.speed);
         }
         FightStandRules::Range range{ReachNow(store, nullptr), 0.0f};
         Player const* healer = nullptr;
@@ -3628,20 +3759,25 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
             f.watched = FightStandRules::Watched::Target;
             f.anchorId = target->GetGUID().GetRawValue();
             range.least = LeastRange(bot, target);
-            if (FightStandRules::HealerCostOf(f.role, StandKeys(botAI)) > 0.0f)
+            if (f.idle || FightStandRules::HealerCostOf(f.role, keys) > 0.0f)
                 healer = OwnHealerNow(bot, store, now);
+        }
+        // With every enemy barred the AI may have no target: then the place is one near the own healer
+        else if (Player const* const mate = f.idle ? OwnHealerNow(bot, store, now) : nullptr)
+        {
+            f.watched = FightStandRules::Watched::Healer;
+            f.anchorId = mate->GetGUID().GetRawValue();
         }
         std::array<FightStandRules::Foe, FightStandRules::FOES_MAX> foes{};
         std::size_t const foeCount = FoesNow(bot, foes);
         f.mainEnemy = stand.mainEnemy = FightStandRules::MainEnemy({foes.data(), foeCount}, stand.mainEnemy);
         std::array<FightCoverRules::Threat, FightStandRules::FOES_MAX> threats{};
-        std::size_t const threatCount = FightStandRules::KeepsOffHere(f.role, StandKeys(botAI))
-                                            ? FightStandRules::ThreatsOf({foes.data(), foeCount}, f.anchorId, threats)
-                                            : 0;
+        // An idle bot does nothing to its target either: it keeps off that one too, within its reach
+        std::size_t const threatCount =
+            FightStandRules::KeepsOffHere(f.role, keys)
+                ? FightStandRules::ThreatsOf({foes.data(), foeCount}, f.idle ? 0 : f.anchorId, threats)
+                : 0;
         // The whole of the decision to give the own cast up: what comes takes control, and nobody needs the bot (§1.5)
-        std::size_t rays = 0;
-        if (hides || stand.state.stance == FightStandRules::Stance::Behind)
-            rays = ReadCasts(botAI, bot, store, now, f);
         f.mayBreakOwn = f.cast.control && !f.needed;
         shut = StandShut(botAI, bot, store, me, now);
         if (circles || stand.state.stance == FightStandRules::Stance::Circle)
@@ -3659,7 +3795,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         // Round an obstacle the bot looks for no place
         else if (stand.state.stance != FightStandRules::Stance::Circle && (budget > 0.0f || hides || stand.cover))
             StandPlaces(bot, store, shut, range, healer, {threats.data(), threatCount}, now, rays, f);
-        healerCounts = healer != nullptr;
+        healerCounts = healer && FightStandRules::HealerCostOf(f.role, keys) > 0.0f;
     }
     using FightStandRules::End;
     using FightStandRules::Stance;
@@ -3747,7 +3883,6 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         FightCoverRules::Stand const& taken = r.state.why == FightStandRules::Why::Here ? f.here : f.best;
         stand.exitKnown = taken.exitKnown;
         stand.exit = taken.exit;
-        FightStandRules::Keys const keys = StandKeys(botAI);
         if (FightStandRules::OnFarWay(r.state, f.walk) && (keys.far14 || keys.far20 || keys.far28))
             botAI->GetTactics().NoteTacticUse(f.walk > FightStandRules::FARTHER_YARDS ? TacticId::Far28
                                               : f.walk > FightStandRules::FAR_YARDS   ? TacticId::Far20
@@ -3760,6 +3895,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         bool const apart = r.state.why == FightStandRules::Why::Apart || !FightStandRules::AsksCover(f.budget);
         botAI->GetTactics().NoteTacticUse(circling           ? TacticId::NoChase
                                           : apart && healing ? TacticId::KeepOff
+                                          : apart && f.idle  ? TacticId::KeepOffIdle
                                           : apart            ? TacticId::KeepOffRanged
                                           : healing          ? TacticId::Stand
                                                              : TacticId::StandRanged);

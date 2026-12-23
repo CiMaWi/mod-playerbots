@@ -1948,6 +1948,14 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::OffRunsOn, OFF, "a walk follows the one before at once"},
                                {FS::Mutant::OffRestsNear, OFF, "the bot is well beside an enemy"},
                                {FS::Mutant::OffFromTarget, OFF, "a ranged bot keeps off its target"},
+                               {FS::Mutant::IdleForAll, OFF, "the idle dealers' key makes healers keep off"},
+                               {FS::Mutant::IdleBesideFree, OFF, "a dealer with an enemy to hit is idle"},
+                               {FS::Mutant::IdleUnhurt, OFF, "a cast makes an unhurt dealer idle"},
+                               {FS::Mutant::IdleUnnoticed, OFF, "a cast counts before it is noticed"},
+                               {FS::Mutant::IdleWalksLate, OFF, "a walk longer than the lock begins"},
+                               {FS::Mutant::IdleFlickers, OFF, "a place is left as the lock ends"},
+                               {FS::Mutant::IdleWalksOn, OFF, "a walk goes on after the lock"},
+                               {FS::Mutant::IdleLeavesHealer, OFF, "an idle dealer leaves its healer"},
                                {FS::Mutant::OutForAll, OUT, "the healers' key makes ranged bots step out"},
                                {FS::Mutant::OutLeavesPatient, OUT, "a step out leaves a patient"},
                                {FS::Mutant::OutIntoCast, OUT, "a step out begins into a cast"},
@@ -2892,8 +2900,96 @@ void PlayOff(std::uint32_t seed, bool keeps, float gain, OffSum& sum, bool restl
     sum.most = std::max(sum.most, static_cast<double>(walked) / STEPS);
 }
 
+// A ranged damage dealer that keeps off only while it can do no damage (§1.21)
+void KeepsOffIdle()
+{
+    currentCase = "keeping off while idle";
+    using FP::Role;
+    auto const expect = [](bool pass, char const* what) { Check(OFF, pass, what); };
+    FS::Keys keys;
+    keys.keepOffIdle = true;
+    expect(FS::IdlesHere(Role::Ranged, keys) && !FS::IdlesHere(Role::Ranged, {}), "the key is the ranged dealers'");
+    expect(!FS::IdlesHere(Role::Healer, keys) && !FS::IdlesHere(Role::Melee, keys), "... and nobody else's");
+    expect(FS::BudgetOf(Role::Ranged, keys) == 0.0f && !FS::KeepsOffHere(Role::Ranged, keys),
+           "the key alone asks for no place");
+    keys.keepOffRanged = true;
+    expect(!FS::IdlesHere(Role::Ranged, keys), "one that always keeps off needs no reason");
+
+    // The reasons
+    std::array<std::uint32_t, 2> const oneFree{4000, 0};
+    std::array<std::uint32_t, 2> const noneFree{4000, 2500};
+    expect(FS::BarredMs(oneFree) == 0, "an enemy it can hit is enough");
+    expect(FS::BarredMs(noneFree) == 2500, "it waits for the first that is free");
+    expect(FS::BarredMs({}) == 0, "without an enemy it perceives there is nothing to keep off");
+    FS::Watches watches{};
+    watches[0].bar.cast.caster = 9;
+    watches[0].bar.cast.leftMs = 1800;
+    watches[0].bar.cast.dueMs = 99900;
+    watches[0].seenMs = 99600;
+    expect(FS::DangerMs(watches, 30.0f, 100000) == 1800, "a cast at a bot that is low");
+    expect(FS::DangerMs(watches, 60.0f, 100000) == 0, "... not at one that is not");
+    expect(FS::DangerMs(watches, 30.0f, 99800) == 0, "... nor before it has noticed it");
+    watches[0].seenMs = 0;
+    expect(FS::DangerMs(watches, 30.0f, 100000) == 0, "... nor one it has not seen");
+
+    // The walk
+    auto const walk = [](FS::Idle const& idle) { return FS::IdleWalk(idle, 7.0f); };
+    expect(std::fabs(walk({4000, 0, 0}) - 14.0f) < 0.01f && std::fabs(walk({2000, 6000, 0}) - 21.0f) < 0.01f,
+           "there and back within the longer lock");
+    expect(std::fabs(walk({0, 0, 1150}) - 7.0f) < 0.01f && walk({0, 0, 100}) == 0.0f, "there before the cast is over");
+    expect(walk({}) == 0.0f, "no time, no walk");
+
+    auto const facts = []
+    {
+        FS::Facts f = Healer();
+        f.role = Role::Ranged;
+        f.watched = Watched::Target;
+        f.budget = FC::EXIT_FAR_YARDS;
+        f.walk = FS::OFF_WALK_YARDS;
+        f.mainEnemy = 0;
+        f.keepsOff = f.hereServes = f.idle = true;
+        f.idleWalk = FS::IdleWalk({4000, 0, 0}, f.speed);
+        f.here.off = f.here.cost = 10.0f;
+        f.best = StandAt(Point{10.0f, 0.0f}, 10.0f, FC::EXIT_FAR_YARDS, 3.5f);
+        return f;
+    };
+    FS::State const fresh;
+    FS::Facts f = facts();
+    FS::Result r = FS::Step(f, fresh);
+    expect(NearAt(r, Why::Apart, f.best.place.at) && r.hasEntry && !r.stopsReach, "locked for 4 s it walks 10 yd");
+    f.idleWalk = FS::IdleWalk({2000, 0, 0}, f.speed);
+    expect(!FS::Step(f, fresh).hasEntry, "locked for 2 s it does not");
+    f = facts();
+    f.best.healerSees = false;
+    expect(!FS::Step(f, fresh).hasEntry, "not out of its healer's sight or reach");
+    f = facts();
+    f.here.off = f.here.cost = 0.0f;
+    f.here.healerSees = false;
+    expect(FS::Step(f, fresh).state.stance == Stance::Open, "nor does it settle there");
+
+    // The end
+    FS::State const taken = r.state;
+    std::uint32_t lastMs = 0;
+    FS::Idle const none;
+    expect(!FS::Idles(none, fresh, {}, lastMs, 100000), "without a reason it is not idle");
+    expect(FS::Idles({4000, 0, 0}, fresh, {}, lastMs, 100000) && lastMs == 100000, "with one at once");
+    std::uint32_t kept = lastMs;
+    expect(FS::Idles(none, taken, taken.place.at, kept, 100800), "at its place it stays a moment after the lock");
+    expect(FS::Idles({3000, 0, 0}, taken, taken.place.at, kept, 100900) && kept == 100900, "... and for the next one");
+    expect(!FS::Idles(none, taken, taken.place.at, kept, 101900) && !kept, "... but no longer");
+    kept = lastMs;
+    expect(!FS::Idles(none, taken, Point{4.0f, 0.0f}, kept, 100200) && !kept, "on the way there it turns at once");
+    f = facts();
+    f.idle = f.keepsOff = false;
+    f.budget = 0.0f;
+    r = Go(f, r);
+    expect(!r.hasEntry && r.state.stance == Stance::Open, "then nothing holds it");
+}
+
 void KeepsOff(bool prints)
 {
+    currentCase = "keeping off";
+    KeepsOffIdle();
     currentCase = "keeping off";
     using FP::Role;
     auto const expect = [](bool pass, char const* what) { Check(OFF, pass, what); };
