@@ -48,7 +48,7 @@ enum class TacticId : uint8
     // sight; goes with the key healer_cost
     HealReach,
     // TEMPORARY (positioning VP17): healers and ranged damage dealers step out of the sight of a cast at them; goes
-    // with the keys hide_heal and hide_ranged. While a bot has it, the Pillar tactic's triggers answer no
+    // with the keys hide_heal and hide_ranged. While such a bot has it, the Pillar tactic's triggers answer no
     Hide,
     Count
 };

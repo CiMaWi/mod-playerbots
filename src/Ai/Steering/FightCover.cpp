@@ -362,6 +362,8 @@ Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::sp
         Unit const* const enemy = UnitOf(bot, query.enemies[i]);
         if (!enemy)
         {
+            // The memory has it from now on: its discs are laid out anew
+            query.spoilt = query.spoilt && !query.enemies[i];
             query.enemies[i] = 0;
             query.begun = std::max(query.begun, i + 1);
             continue;

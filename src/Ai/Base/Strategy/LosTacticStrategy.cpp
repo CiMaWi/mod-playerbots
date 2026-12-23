@@ -745,8 +745,12 @@ bool PartnerOutOfLosTrigger::IsActive()
 // rank above "break los", so a bot that can kick the bar kicks it instead. O(1) when the tactic is off.
 bool CastAtMeTrigger::IsActive()
 {
-    // Positioning VP17: with Hide the steering layer decides about each cast, so no cast has two owners
-    if (!botAI->TacticEnabledHere(TacticId::Pillar) || botAI->TacticEnabledHere(TacticId::Hide))
+    if (!botAI->TacticEnabledHere(TacticId::Pillar))
+        return false;
+
+    // Positioning VP17: with Hide the steering layer decides about each cast, so no cast has two owners. It hides no
+    // melee bot (FightStandRules::HidesHere): that one keeps this tactic
+    if (botAI->TacticEnabledHere(TacticId::Hide) && (PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsRanged(bot)))
         return false;
 
     uint32 const nowMs = getMSTime();
