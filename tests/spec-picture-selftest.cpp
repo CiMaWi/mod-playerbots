@@ -116,6 +116,8 @@ void TestTargets()
     Check(ToDrain(Style::Healer, 80.0f, 60.0f) && !ToDrain(Style::Healer, KILL_HEALTH - 1.0f, 60.0f) &&
               !ToDrain(Style::Healer, 80.0f, DRAIN_MANA - 1.0f) && !ToDrain(Style::Ranged, 80.0f, 60.0f),
           "a healer with mana that is not near death is drained");
+    Check(ToWeaken(true, 0) && ToWeaken(true, -20) && !ToWeaken(true, -50) && !ToWeaken(false, 0),
+          "heals are weakened where a healer is, once");
     Check(LivesByCasts(Style::Ranged, MAGIC) && !LivesByCasts(Style::Ranged, PHYSICAL) &&
               LivesByCasts(Style::Healer, 0) && !LivesByCasts(Style::Melee, PHYSICAL | MAGIC),
           "casters and healers live by casts, a hunter and a melee player do not");

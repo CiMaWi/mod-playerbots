@@ -952,13 +952,15 @@ Crowd Around(PlayerbotAI* botAI)
 
     Player* const bot = botAI->GetBot();
     Crowd crowd;
-    for (Player* const enemy : ShownEnemies(botAI))
+    std::vector<Player*> const shown = ShownEnemies(botAI);
+    for (Player* const enemy : shown)
     {
         Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
         Rules::Kinds const kinds = Rules::KindsOf(EnemyOf(enemy), record, nowMs);
         Rules::Style const style = Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record);
         crowd.may |= kinds.may;
         crowd.ready |= kinds.ready;
+        crowd.healers = crowd.healers || style == Rules::Style::Healer;
         crowd.casters = crowd.casters || style == Rules::Style::Healer || style == Rules::Style::Ranged;
         // an area around the caster adds no combat reach for a player
         if (enemy->GetTarget() == bot->GetGUID() && bot->GetExactDist(enemy) <= ON_ME_YARDS && !StopsFear(enemy))
@@ -970,6 +972,11 @@ Crowd Around(PlayerbotAI* botAI)
             Rules::Kinds const kinds = Rules::KindsOf(record.enemy, &record, nowMs);
             crowd.may |= kinds.may;
             crowd.ready |= kinds.ready;
+            // a shown one was judged by its look above
+            bool const judged = std::any_of(shown.begin(), shown.end(), [&record](Player const* enemy)
+                                            { return enemy->GetGUID().GetRawValue() == record.enemy.guid; });
+            crowd.healers = crowd.healers ||
+                            (!judged && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer);
         }
     store.aroundKnown = true;
     store.aroundMs = nowMs;
@@ -987,6 +994,13 @@ bool ToDrain(PlayerbotAI* botAI, Unit* target)
     return player && Shown(botAI->GetBot(), player) &&
            Rules::ToDrain(StyleOf(botAI, player), player->GetHealthPct(), player->GetPowerPct(POWER_MANA)) &&
            !MateBurstsOn(botAI->GetBot(), player);
+}
+
+bool ToWeaken(PlayerbotAI* botAI, Unit* target)
+{
+    Player* const player = PlayerOf(target);
+    return player && Shown(botAI->GetBot(), player) &&
+           Rules::ToWeaken(Around(botAI).healers, player->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT));
 }
 
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target)
