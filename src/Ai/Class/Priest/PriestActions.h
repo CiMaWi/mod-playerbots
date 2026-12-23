@@ -300,6 +300,10 @@ public:
         : HealPartyMemberAction(botAI, "guardian spirit", 40.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    // VR6: in fights with players one bot answers a mate's danger
+    bool isUseful() override;
+    bool Execute(Event event) override;
 };
 
 #endif

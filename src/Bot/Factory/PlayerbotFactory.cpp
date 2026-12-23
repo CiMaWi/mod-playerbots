@@ -5,8 +5,12 @@
  */
 
 #include "PlayerbotFactory.h"
-#include "SpellHistory.h"
-#include "PlayerbotsDatabase.h"
+
+#include <array>
+#include <mutex>
+#include <unordered_set>
+#include <utility>
+
 #include "AccountMgr.h"
 #include "AiFactory.h"
 #include "AiObjectContext.h"
@@ -15,10 +19,10 @@
 #include "BotKind.h"
 #include "BotProfessionMgr.h"
 #include "ClassQuestCompletion.h"
-#include "EventLog.h"
-#include "EventLogFormat.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "EventLog.h"
+#include "EventLogFormat.h"
 #include "GemReader.h"
 #include "GemRules.h"
 #include "GuildMgr.h"
@@ -43,6 +47,7 @@
 #include "PlayerbotRepository.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
 #include "Population.h"
 #include "QuestDef.h"
 #include "RandomItemMgr.h"
@@ -50,9 +55,10 @@
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
-#include "StatsWeightCalculator.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
+#include "StatsWeightCalculator.h"
 #include "TalentEraRules.h"
 #include "ThreadCheck.h"
 #include "Trainer.h"
@@ -60,13 +66,6 @@
 #include "Upkeep.h"
 #include "World.h"
 #include "WorldLog.h"
-#include <array>
-#include <mutex>
-#include <unordered_set>
-#include <utility>
-
-#include <array>
-#include <utility>
 
 // The consumable kits a new bot gets and the cleanup list that takes them away again: the factory is the one place
 // that names stone, oil and poison ids (item-use WI19; every use reads the item use index)

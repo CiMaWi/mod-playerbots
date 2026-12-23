@@ -14,6 +14,7 @@
 #include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
+#include "PlaceHoldValue.h"
 #include "PlannerBotState.h"
 #include "PlayerTargetPick.h"
 #include "Playerbots.h"
@@ -43,6 +44,11 @@ bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
 bool AttackEnemyPlayerAction::isUseful()
 {
     if (PlayerHasFlag::IsCapturingFlag(bot))
+        return false;
+
+    // A guard is not drawn away from its place
+    if (!PlaceHold::MayFollow(botAI, GetTarget()) ||
+        (PlaceHold::RidesOn(botAI) && PlaceHold::IsOnTheWay(botAI, GetTarget())))
         return false;
 
     return !sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
@@ -75,8 +81,9 @@ bool AttackEnemyFlagCarrierAction::isUseful()
         return CanRespondToWsgCarrier(botAI, target) && TargetPick::ActsOn(botAI, target);
     }
 
-    if (!target || !ServerFacade::instance().IsDistanceLessOrEqualThan(
-                       ServerFacade::instance().GetDistance2d(bot, target), 100.0f))
+    if (!target || !bot->CanSeeOrDetect(target) ||
+        !ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
+                                                            100.0f))
         return false;
 
     return PlayerHasFlag::IsCapturingFlag(bot);
@@ -253,7 +260,12 @@ bool DpsAssistAction::isUseful()
     if (PlayerHasFlag::IsCapturingFlag(bot))
         return false;
 
-    return true;
+    return !PlaceHold::RidesOn(botAI, true) || !PlaceHold::IsOnTheWay(botAI, GetTarget());
+}
+
+bool TankAssistAction::isUseful()
+{
+    return AttackAction::isUseful() && (!PlaceHold::RidesOn(botAI, true) || !PlaceHold::IsOnTheWay(botAI, GetTarget()));
 }
 
 bool AttackRtiTargetAction::Execute(Event /*event*/)

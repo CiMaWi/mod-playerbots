@@ -46,8 +46,7 @@ inline constexpr auto EscapeRows =
 
 // The pet's row, a heal right above every hunter table's Rotation: Mend Pet below the medium line (KC.19; the low line
 // it had too lies under it); feeding, reviving and the pet's spells stay with the non-combat "pet" list
-inline constexpr auto PetRows =
-    spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
+inline constexpr auto PetRows = spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
 
 // The head of every hunter table's Rotation: a pet that is not out is called in the fight too (KC.76)
 inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUse::Summon));

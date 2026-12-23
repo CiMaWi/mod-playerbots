@@ -3857,7 +3857,8 @@ inline void CompanyWishes(std::vector<Check>& checks)
         want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
         want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
         want(GoalKind::Gather) == Want::Other && want(GoalKind::Fish) == Want::Other &&
-        want(GoalKind::MoveZone) == Want::Other && want(GoalKind::TravelElsewhere) == Want::Other &&
+        want(GoalKind::Objective) == Want::Other && want(GoalKind::MoveZone) == Want::Other &&
+        want(GoalKind::TravelElsewhere) == Want::Other &&
         want(GoalKind::Quest, ROUTE_FAR_REASON, TargetType::Route) == Want::Other &&
         want(GoalKind::Quest, ROUTE_REASON, TargetType::Route) == Want::None && want(GoalKind::SickWait) == Want::None;
     Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");

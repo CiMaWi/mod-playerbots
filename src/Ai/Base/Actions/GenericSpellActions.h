@@ -454,7 +454,9 @@ class CastProtectSpellAction : public CastSpellAction
 public:
     CastProtectSpellAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
 
+    Value<Unit*>* GetTargetValue() override;
     std::string const GetTargetName() override;
+    bool Execute(Event event) override;
     bool isUseful() override;
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
 };

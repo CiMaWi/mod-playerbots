@@ -58,6 +58,10 @@ namespace Tune
 {
 struct TuneSet;  // Tune.h
 }
+namespace Without
+{
+struct Set;  // Without.h
+}
 namespace CombatRecord
 {
 struct State;  // CombatRecord.h
@@ -84,6 +88,10 @@ struct RpgMemos;    // RpgMemos.h
 namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
+}
+namespace Objectives
+{
+struct Memory;  // ObjectiveMemory.h
 }
 namespace EngineRules
 {
@@ -120,6 +128,7 @@ namespace WorldPvp
 struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
+struct ThreatMemo;
 }
 
 namespace ItemUse
@@ -752,6 +761,8 @@ public:
     void AddPvpTestMissedDeath(uint32 deaths);
     void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
+    // The block to write into while the match counts, else null (Occasion)
+    PvpTestCounterBlock* GetPvpTestCountingBlock() { return pvpTestCounting ? pvpTestCounters.get() : nullptr; }
     void CountPvpTestReceivedCc(uint32 drGroup);
     void CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune);
     void CountPvpTestOwnBreak()
@@ -872,6 +883,10 @@ public:
     TestConstraints::Set testConstraints{0};
     // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved
     std::shared_ptr<Tune::TuneSet const> testTune;
+    // What the row `tactics` leaves out for the bot (Without.h); null without it; not saved
+    std::shared_ptr<Without::Set const> testWithout;
+    // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
+    bool LeftOutSpell(uint32 spellId) const;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -889,6 +904,8 @@ public:
     // The RPG actions' memos (RpgMemos.h): the inn checks, the move-far progress, the ghost's and the quest
     // giver's; a reset starts them fresh
     RpgMemos& rpgMemos;
+    // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
+    Objectives::Memory& objectiveMemory;
     // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
     // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
     Pursuit::Clocks& pursuitClocks;
@@ -900,6 +917,10 @@ public:
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
     // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
+    // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
+    std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The last search for one near the bot (WorldPvp::LookForThreats)
+    std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};

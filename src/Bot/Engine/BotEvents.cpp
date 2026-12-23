@@ -13,8 +13,8 @@
 #include "FoodActions.h"
 #include "GameTime.h"
 #include "Group.h"
-#include "ItemUsable.h"
 #include "ItemUse.h"
+#include "Live.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -25,6 +25,7 @@
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SurvivalWatch.h"
 #include "ThreatManager.h"
 #include "Timer.h"
 #include "Unit.h"
@@ -106,7 +107,8 @@ class BotEventsUnitScript : public UnitScript
 public:
     BotEventsUnitScript()
         : UnitScript("BotEventsUnitScript", true,
-                     {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH})
+                     {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
+                      UNITHOOK_ON_DAMAGE_TAKEN})
     {
     }
 
@@ -130,10 +132,17 @@ public:
             botAI->Notify(BotEvents::Damage);
             if (crosses)
                 botAI->GetBotSkill().Reactions().NoteFall(getMSTime());
-            ItemUse::NoteDamageTaken(botAI, damage);  // CF.267: the time to live's measured loss
         }
         if (player->GetGroup() && crosses)
             NotifyGroup(player, BotEvents::AllyHurt);
+    }
+
+    // The hit as it was dealt, an absorbed one too: the time to live's measured loss (CF.267, VR2)
+    void OnDamageTaken(Unit* /*attacker*/, Unit* victim, uint32 damage, uint32 absorbed, SpellSchoolMask schoolMask,
+                       DamageEffectType /*damageType*/) override
+    {
+        if (Player* const player = victim ? victim->ToPlayer() : nullptr)
+            Live::NoteDamage(player, damage, absorbed, (schoolMask & SPELL_SCHOOL_MASK_NORMAL) != 0);
     }
 
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -176,7 +185,11 @@ public:
         if (Player const* const player = unit->ToPlayer())
         {
             if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
+            {
                 botAI->Notify(BotEvents::Died);
+                if (botAI->IsPvpTestCounting())
+                    SurvivalWatch::Died(botAI);
+            }
             NotifyGroup(player, BotEvents::AllyHurt);
         }
 

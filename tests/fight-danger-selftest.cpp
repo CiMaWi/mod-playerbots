@@ -397,10 +397,124 @@ void Burst()
     Check(FightDangerOf(still).danger == 0.0f && FightDangerOf(still).liveS == NO_LOSS_SECONDS,
           "no measured loss and no enemy: no danger, no loss");
 }
+// PvP survival VR1: the bot's own danger in a fight with players
+NearUnit Rival(bool onBot)
+{
+    NearUnit unit = Enemy(Rank::Player, onBot, false);
+    return unit;
+}
+
+struct PlayerScene
+{
+    Situation situation;
+    LiveRules::LossWindow window;
+    LiveRules::PlayerFight fight;
+    std::uint32_t startMs = 100000;
+
+    explicit PlayerScene(std::size_t enemies)
+    {
+        situation = Fight(2, Repeat(Rival(true), enemies));
+        for (std::size_t i = 0; i < enemies; ++i)
+            situation.units[i].guid = i + 1;
+        situation.playerFight = true;
+    }
+
+    void Hit(std::uint32_t atMs, float pct)
+    {
+        window.Add(startMs + atMs, static_cast<std::uint32_t>(pct * 100.0f), true);
+        situation.healthPct -= pct;
+    }
+
+    // What the sampler does, then the danger
+    FightDanger At(std::uint32_t atMs)
+    {
+        std::uint32_t const nowMs = startMs + atMs;
+        situation.playerLoss = window.Read(nowMs);
+        fight.Step(nowMs, true, situation.playerLoss.measured);
+        situation.newcomerStrength = 0.0f;
+        for (std::size_t i = 0; i < situation.unitCount; ++i)
+            if (situation.units[i].onBot && fight.Joins(nowMs, situation.units[i].guid))
+                situation.newcomerStrength += SpendDetail::Strength(situation.units[i], situation.level);
+        situation.fightAgeMs = fight.AgeMs(nowMs);
+        situation.hitInFight = fight.Hit();
+        return FightDangerOf(situation);
+    }
+};
+
+constexpr float LOW_SECONDS = 6.0f;       // DefensiveRules' tiers
+constexpr float CRITICAL_SECONDS = 3.0f;
+
+void Players()
+{
+    bool calm = true;
+    for (std::uint32_t phase = 0; phase < 1000; phase += 10)
+    {
+        PlayerScene scene(1);
+        scene.startMs += phase;
+        scene.At(0);
+        scene.Hit(500, 15.0f);
+        for (std::uint32_t ms = 500; ms < 7000; ms += 100)
+            calm = calm && scene.At(ms).liveS > LOW_SECONDS;
+    }
+    Check(calm, "players: one 15 % hit never makes the low tier due, at any phase of the clock");
+
+    PlayerScene unhurt(2);
+    unhurt.At(0);
+    FightDanger const later = unhurt.At(5000);
+    Check(later.danger == 0.0f && later.liveS == NO_LOSS_SECONDS, "players: unhurt for 5 s with two on the bot");
+    unhurt.situation.units[unhurt.situation.unitCount] = Rival(true);
+    unhurt.situation.units[unhurt.situation.unitCount++].guid = 9;
+    Check(unhurt.At(5100).danger == 0.0f, "players: a third who joins an unhurt bot");
+    for (std::uint32_t ms = 5200; ms < 12000; ms += 100)
+    {
+        unhurt.situation.units[2].onBot = ms % 1000 < 500;
+        calm = calm && unhurt.At(ms).danger == 0.0f;
+    }
+    Check(calm, "players: a caster who swaps his target back and forth");
+
+    PlayerScene lull(2);
+    lull.At(0);
+    lull.Hit(500, 85.0f);
+    lull.At(600);
+    FightDanger const pillar = lull.At(6600);
+    Check(!lull.situation.playerLoss.measured && pillar.liveS <= CRITICAL_SECONDS + 0.01f && pillar.danger > 0.15f,
+          "players: at 15 % in a lull of 6 s the critical tier is due");
+
+    PlayerScene burst(1);
+    burst.At(0);
+    burst.Hit(500, 20.0f);
+    Check(burst.At(500).liveS > LOW_SECONDS, "players: the first 20 % hit is no emergency");
+    burst.Hit(1200, 20.0f);
+    Check(burst.At(1200).liveS <= LOW_SECONDS, "players: the second within 0.7 s makes the low tier due");
+    burst.Hit(1900, 20.0f);
+    Check(burst.At(1900).liveS <= CRITICAL_SECONDS, "players: the third makes the critical tier due");
+
+    burst.situation.heals.Add({0.5f, 1.0f});
+    FightDanger const healed = burst.At(1900);
+    Check(healed.liveS > healed.burstS && healed.burstS <= CRITICAL_SECONDS, "players: a heal about to land");
+
+    PlayerScene drained(1);
+    drained.situation.units[0].healthPct = 10.0f;
+    float const alone = drained.At(0).fightS;
+    drained.situation.enemyHealerSeen = true;
+    Check(drained.At(0).fightS > 5.0f * alone, "players: a low enemy with a healer is not nearly dead");
+
+    // creatures: none of the player facts is read
+    Situation creature = Fight(1, Repeat(Enemy(Rank::Normal, true, false), 2), 60.0f);
+    FightDanger const before = FightDangerOf(creature);
+    creature.playerLoss = {5000.0f, 1.0f, true};
+    creature.enemyHealerSeen = true;
+    creature.newcomerStrength = 4.0f;
+    FightDanger const after = FightDangerOf(creature);
+    Check(before.danger == after.danger && before.liveS == after.liveS && before.fightS == after.fightS &&
+              after.burstS == after.liveS,
+          "creatures: the player facts change nothing");
+}
 }  // namespace
 
 int main()
 {
+    Players();
     Alone();
     Group();
     Monotone();

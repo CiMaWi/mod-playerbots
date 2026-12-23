@@ -1470,6 +1470,7 @@ void TestFreeRows()
     std::map<std::string, uint64_t> const masks = {
         {"escape artist", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"every man for himself", spec::LOSS_OF_CONTROL_AND_MOVEMENT},
+        {"pvp trinket", spec::LOSS_OF_CONTROL_AND_MOVEMENT},
         {"will of the forsaken", spec::MechanicMask(Mechanic::Fear, Mechanic::Sleep, Mechanic::Charm)},
         {"berserker rage", spec::MechanicMask(Mechanic::Fear, Mechanic::Sapped, Mechanic::Knockout)},
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
@@ -2644,29 +2645,32 @@ void TestShamanTotemRecall()
 {
     Check(ShamanRecallHolds(&shaman::RecallTotems),
           "shaman: Totemic Recall only with every standing totem out of reach, Mana Tide and Fire Elemental kept");
-    Check(!ShamanRecallHolds([](std::array<shaman::TotemStand, 4> const& totems)
-          {
-              for (shaman::TotemStand const& totem : totems)
-                  if (totem.standing)
-                      return true;
-              return false;
-          }),
+    Check(!ShamanRecallHolds(
+              [](std::array<shaman::TotemStand, 4> const& totems)
+              {
+                  for (shaman::TotemStand const& totem : totems)
+                      if (totem.standing)
+                          return true;
+                  return false;
+              }),
           "shaman: mutant: recall of any standing totem fails the rule");
-    Check(!ShamanRecallHolds([](std::array<shaman::TotemStand, 4> const& totems)
-          {
-              bool any = false;
-              for (shaman::TotemStand const& totem : totems)
-                  any = any || (totem.standing && totem.distance > shaman::TOTEM_USE_RANGE);
-              return any;
-          }),
+    Check(!ShamanRecallHolds(
+              [](std::array<shaman::TotemStand, 4> const& totems)
+              {
+                  bool any = false;
+                  for (shaman::TotemStand const& totem : totems)
+                      any = any || (totem.standing && totem.distance > shaman::TOTEM_USE_RANGE);
+                  return any;
+              }),
           "shaman: mutant: one totem out of reach is enough fails the rule");
-    Check(!ShamanRecallHolds([](std::array<shaman::TotemStand, 4> const& totems)
-          {
-              std::array<shaman::TotemStand, 4> bare = totems;
-              for (shaman::TotemStand& totem : bare)
-                  totem.keeps = false;
-              return shaman::RecallTotems(bare);
-          }),
+    Check(!ShamanRecallHolds(
+              [](std::array<shaman::TotemStand, 4> const& totems)
+              {
+                  std::array<shaman::TotemStand, 4> bare = totems;
+                  for (shaman::TotemStand& totem : bare)
+                      totem.keeps = false;
+                  return shaman::RecallTotems(bare);
+              }),
           "shaman: mutant: Mana Tide and Fire Elemental recalled fails the rule");
 }
 
@@ -2737,8 +2741,7 @@ void TestHunterPet()
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterPetHolds(rows), name + ": Call Pet is the one Summon row and heads the Rotation");
 
-        auto const at = [](std::vector<spec::Row>& list)
-        {
+        auto const at = [](std::vector<spec::Row>& list) {
             return std::find_if(list.begin(), list.end(),
                                 [](spec::Row const& row) { return row.action == "call pet"; });
         };
@@ -2878,9 +2881,9 @@ void TestHunterEscape()
     }
 }
 
-// The traps by the number of enemies (KC.79): each hunter table has one Explosive Trap row, an area row of two round the
-// bot under the option, and one Immolation Trap row below it for the single enemy in melee; in Survival one Black Arrow
-// row, without Instead, stands above Immolation Trap, whose cooldown it shares
+// The traps by the number of enemies (KC.79): each hunter table has one Explosive Trap row, an area row of two round
+// the bot under the option, and one Immolation Trap row below it for the single enemy in melee; in Survival one Black
+// Arrow row, without Instead, stands above Immolation Trap, whose cooldown it shares
 bool HunterTrapsHolds(std::vector<spec::Row> const& rows, bool survival)
 {
     size_t explosive = 0, immolation = 0, arrow = 0;
@@ -2933,8 +2936,7 @@ void TestHunterTraps()
         std::vector<spec::Row> mutant = rows;
         if (at(mutant, "explosive trap") == mutant.end() || at(mutant, "immolation trap") == mutant.end())
             continue;
-        *at(mutant, "explosive trap") =
-            spec::Spender("explosive trap").When(spec::Trigger("enemy within melee"));
+        *at(mutant, "explosive trap") = spec::Spender("explosive trap").When(spec::Trigger("enemy within melee"));
         Check(!HunterTrapsHolds(mutant, survival), name + ": mutant: Explosive Trap for a single enemy fails the rule");
         mutant = rows;
         std::iter_swap(at(mutant, "explosive trap"), at(mutant, "immolation trap"));
@@ -3072,9 +3074,7 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
 bool HunterControlHolds(std::vector<spec::Row> const& rows)
 {
     auto const at = [&](std::string_view action)
-    {
-        return std::find_if(rows.begin(), rows.end(), [&](spec::Row const& row) { return row.action == action; });
-    };
+    { return std::find_if(rows.begin(), rows.end(), [&](spec::Row const& row) { return row.action == action; }); };
     auto const sting = at("wyvern sting");
     auto const trap = at("freezing trap on cc");
     return sting != rows.end() && trap != rows.end() && sting < trap && sting->kind == spec::Kind::Control;

@@ -315,6 +315,13 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
+    // VT17: a test's side plays without this kind of spell; the engine then takes the action's alternatives
+    if (LeftOutSpell(spellid))
+    {
+        castRefusal = CombatTally::CastRefusal::Impossible;
+        return false;
+    }
+
     // Stun, confusion and fear are judged by Spell::CheckCasterAuras in the test cast below (the spell's own flags, an
     // immunity it grants); no flag allows a cast while jumping or charging
     if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL & ~UNIT_STATE_CONTROLLED))
@@ -618,7 +625,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
 {
-    if (!spellid)
+    if (!spellid || LeftOutSpell(spellid))
         return false;
 
     Pet* pet = bot->GetPet();
