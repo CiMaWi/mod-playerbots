@@ -867,6 +867,13 @@ bool Pending(Player* bot)
     return items && items->active;
 }
 
+bool LastInterrupted(Player* bot)
+{
+    BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
+    return items && items->lastCount &&
+           items->lastUses[(items->lastHead + LAST_USES - 1) % LAST_USES].result.starts_with("interrupted");
+}
+
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs)
 {
     BotItems* items = ItemsOf(botAI);

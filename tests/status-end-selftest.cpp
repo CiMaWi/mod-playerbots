@@ -275,6 +275,19 @@ int main()
                  detail);
     counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_COUNT, true, true), "trip givers: group follow",
                  "a follow trip (FOLLOW_HOLDER, past the last status) keeps cohesion, no errands");
+    // Pathing-instances PI8: the follower steps every living bot's trip and a dead bot's only when it is its ghost's
+    // own
+    for (std::uint32_t holder = 0; holder <= StatusEnd::GHOST_HOLDER; ++holder)
+    {
+        bool const ghost = holder == StatusEnd::STATUS_COUNT + 1;
+        counts.Check(StatusEnd::FollowerSteps(holder, true) == !ghost, "ghost trip: alive",
+                     "a revived bot steps no ghost's trip, every other trip goes on");
+        counts.Check(StatusEnd::FollowerSteps(holder, false) == ghost, "ghost trip: dead",
+                     "a dead bot steps its ghost's trip and no other");
+    }
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::GHOST_HOLDER, true, true) &&
+                     !StatusEnd::TripEndsHolder(StatusEnd::GHOST_HOLDER),
+                 "ghost trip: its holder", "it takes no givers, and its end waits for its caller");
     // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
     // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
     counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",

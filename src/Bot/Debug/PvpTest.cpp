@@ -6,7 +6,6 @@
 
 #include "PvpTest.h"
 
-#include <algorithm>
 #include <mutex>
 #include <set>
 #include <unordered_set>
@@ -25,6 +24,9 @@ namespace
 // G6b: the harness's running arenas, read on the arena's map thread at its end
 std::mutex HarnessArenasLock;
 std::unordered_set<uint32> HarnessArenas;
+// The bots of the open-world fights, read by the random bot manager on the world thread and on map threads
+std::mutex HeldFightersLock;
+std::unordered_set<ObjectGuid> HeldFighters;
 }  // namespace
 
 void PvpTestMgr::MarkHarnessArena(uint32 instanceId, bool harness)
@@ -77,6 +79,7 @@ void PvpTestMgr::Update(uint32 diff)
         }
 
         ReportFight(**itr);
+        HoldFighters((*itr)->AllMembers(), false);
         itr = _fightJobs.erase(itr);
     }
 
@@ -99,6 +102,9 @@ void PvpTestMgr::Shutdown()
 
     for (std::unique_ptr<PvpTestFightJob> const& job : _fightJobs)
         PvpTestRecordWriter::Instance().Write(job->BuildRecord());
+
+    for (std::unique_ptr<PvpTestFightJob> const& job : _fightJobs)
+        HoldFighters(job->AllMembers(), false);
 
     _jobs.clear();
     _fightJobs.clear();
@@ -138,13 +144,20 @@ void PvpTestMgr::Report(PvpTestArenaJob const& job)
 
 bool PvpTestMgr::HoldsForFight(ObjectGuid guid)
 {
-    std::vector<std::unique_ptr<PvpTestFightJob>> const& jobs = Instance()._fightJobs;
-    return std::any_of(jobs.begin(), jobs.end(),
-                       [guid](std::unique_ptr<PvpTestFightJob> const& job)
-                       {
-                           std::vector<ObjectGuid> const members = job->AllMembers();
-                           return std::find(members.begin(), members.end(), guid) != members.end();
-                       });
+    std::lock_guard<std::mutex> guard(HeldFightersLock);
+    return HeldFighters.count(guid) != 0;
+}
+
+void PvpTestMgr::HoldFighters(std::vector<ObjectGuid> const& members, bool hold)
+{
+    std::lock_guard<std::mutex> guard(HeldFightersLock);
+    for (ObjectGuid const& member : members)
+    {
+        if (hold)
+            HeldFighters.insert(member);
+        else
+            HeldFighters.erase(member);
+    }
 }
 
 std::set<ObjectGuid> PvpTestMgr::MembersInUse() const

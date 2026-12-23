@@ -95,6 +95,28 @@ int main()
           "begin: the same outside of an arena");
     Check(After(Dry(), [](Facts& f) { f.drink = false; }) == Phase::None, "begin: no drink");
 
+    Facts hurt = Dry();
+    hurt.manaPct = 100.0f;
+    hurt.drink = false;
+    hurt.healthPct = 40.0f;
+    Check(State().Step(hurt) == Phase::None, "begin: hurt, but somebody heals it or it has no food");
+    hurt.food = true;
+    State meal;
+    Check(meal.Step(hurt) == Phase::Walk, "begin: a meal for a hurt bot whom nobody heals");
+    hurt.atPlace = true;
+    hurt.inCombat = false;
+    hurt.seated = true;
+    hurt.nowMs = 2000;
+    meal.Step(hurt);
+    hurt.nowMs = 2100;
+    Check(meal.Step(hurt) == Phase::Sit, "meal: it sits");
+    hurt.nowMs = 7000;
+    hurt.healthPct = 50.0f;
+    Check(meal.Step(hurt) == Phase::Sit && meal.Paid(), "meal: health pays too");
+    hurt.nowMs = 20000;
+    hurt.healthPct = 86.0f;
+    Check(meal.Step(hurt) == Phase::None && meal.LastEnd() == End::Full, "meal: enough health");
+
     State state = Seated();
     Check(state.Now() == Phase::Sit, "phases: walk, clear, sit");
     Check(state.Step(Sitting(5000, 30.0f)) == Phase::Sit, "sit: no mana yet, no enemy");

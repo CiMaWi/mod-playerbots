@@ -230,6 +230,9 @@ public:
     // own order reads the changed spot at its next look, so its scheduler looks at once). One atomic load while no
     // member has such a mark; the board holds guids only, never a bot
     bool TakeWork(uint64 member);
+    // planner-5 PY15c (PY.12): the member's map thread, a kill of its group (BotEvents::Kill): Leaving says nothing for
+    // QuestGroupRules::KILL_LEAVE_WAIT_MS, so the mates can loot. O(1) under the mutex
+    void NoteKill(uint64 member);
     // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
     // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
     // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members

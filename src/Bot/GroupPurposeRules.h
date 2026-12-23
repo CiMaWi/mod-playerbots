@@ -104,11 +104,6 @@ inline std::string_view WordOf(std::array<std::string_view, N> const& words, uin
     return value < N ? words[value] : std::string_view("?");
 }
 
-// Dungeons WE4: the party cap counts a Dungeon purpose from Ready on (handed over: gathered, on its way, inside); an
-// ask (Assembling, Gathering) costs assembly a few offers within its own deadline and is never counted. The count is
-// checked at the ask only: a party that fills past the limit stays
-inline bool CountsForCap(Kind kind, State state) { return kind == Kind::Dungeon && state == State::Ready; }
-
 inline std::string_view KindWord(Kind kind) { return WordOf(KIND_WORDS, static_cast<uint8_t>(kind)); }
 inline std::string_view StateWord(State state) { return WordOf(STATE_WORDS, static_cast<uint8_t>(state)); }
 inline std::string_view EndWord(EndReason reason) { return WordOf(END_WORDS, static_cast<uint8_t>(reason)); }
@@ -273,6 +268,27 @@ inline WayIn WayInOf(Kind kind, State state, uint8_t step, uint32_t dungeonMap, 
 inline bool HoldsNoTrip(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
     return kind == Kind::Dungeon && state == State::Ready && step >= SET_OUT_STEP && dungeonMap && botMap == dungeonMap;
+}
+
+// Dungeons-3 WF13 (WF.6): one status inside a run. A member HoldsNoTrip speaks for has the status join for its
+// purpose and no trip of a status, whichever way it came in and whatever it did before
+enum class InsideMove : uint8_t
+{
+    Outside,  // not inside its run: the rule says nothing
+    Keep,     // joins its run already and no status holds a trip
+    EndTrip,  // joins its run already, but a status's trip is still held: the trip ends
+    Join      // any other status: a status's trip ends, then join starts
+};
+
+// inside: HoldsNoTrip's answer. joinsRun: the status is join, in the party of this purpose. statusTrip: a trip is held
+// and a status holds it (the follow code's trip is not the member's own and does not count)
+inline InsideMove InsideMoveOf(bool inside, bool joinsRun, bool statusTrip)
+{
+    if (!inside)
+        return InsideMove::Outside;
+    if (!joinsRun)
+        return InsideMove::Join;
+    return statusTrip ? InsideMove::EndTrip : InsideMove::Keep;
 }
 
 // Dungeons-2 WE5: a set-out party (SET_OUT_STEP) whose members are not all inside boundSeconds after its set-out
