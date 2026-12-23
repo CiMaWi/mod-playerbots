@@ -1380,14 +1380,24 @@ private:
                         spell && spell->explores == quest.id && rule->objective < quest.objectives.size())
                         quest.event = QuestEvent::None;
             // An item that nothing above gives a place, or only a point of interest: bought from a vendor, else from
-            // other players
+            // other players. A vendor too where the sources lie on no map the quest is taken or ended on (goods that
+            // one dungeon's creatures drop and every supplier sells)
+            auto const nearHome = [this, &quest](AreaPoint const& area)
+            {
+                auto const onMap = [this, &area](std::uint32_t at) { return places[at].mapId == area.mapId; };
+                return std::any_of(quest.givers.begin(), quest.givers.end(), onMap) ||
+                       std::any_of(quest.enders.begin(), quest.enders.end(), onMap);
+            };
             for (QuestObjective& objective : quest.objectives)
-                if (objective.kind == ObjectiveKind::Item && !objective.given && !objective.sourceKinds &&
-                    objective.use == UseHow::None && objective.bring.how == BringHow::None)
-                {
+            {
+                if (objective.kind != ObjectiveKind::Item || objective.given || objective.use != UseHow::None ||
+                    objective.bring.how != BringHow::None)
+                    continue;
+                if (!objective.sourceKinds || std::none_of(objective.areas.begin(), objective.areas.end(), nearHome))
                     placeBuy(quest, objective);
-                    objective.trade = objective.bring.how == BringHow::None && traded.count(objective.target) != 0;
-                }
+                objective.trade = !objective.sourceKinds && objective.bring.how == BringHow::None &&
+                                  traded.count(objective.target) != 0;
+            }
             addFetches(quest, std::move(parts));
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
             // scene's creature) there is no talk to go to, and an event stays refused
