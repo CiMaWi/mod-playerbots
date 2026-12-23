@@ -1228,13 +1228,11 @@ Picture const& Read(PlayerbotAI* botAI, bool strict)
     return store.picture;
 }
 
-// The search's walkable test of one candidate from the centre; `ground` gets the map's height there
-bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float& ground)
+// Whether the candidate's floor at height `ground` is one the bot walks to from the centre
+bool FloorWalkable(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float ground)
 {
     Map* map = bot->GetMap();
     float const centreZ = centre.GetPositionZ();
-    ground = map->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, centreZ + AwarenessRules::WALK_Z_YARDS, true,
-                            2.0f * AwarenessRules::WALK_Z_YARDS);
     if (ground <= INVALID_HEIGHT || std::fabs(ground - centreZ) > AwarenessRules::WALK_Z_YARDS)
         return false;
     // AS9: refuse water a bot would swim in (or lava and slime), not the shallows it wades
@@ -1259,6 +1257,26 @@ bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot cons
     for (std::size_t i = 1; i < points.size(); ++i)
         length += AwarenessRules::PlanarDistance(points[i - 1].x, points[i - 1].y, points[i].x, points[i].y);
     return length <= AwarenessRules::WALK_DETOUR * straight + AwarenessRules::WALK_DETOUR_YARDS;
+}
+
+// The search's walkable test of one candidate from the centre; `ground` gets the map's height there. PB15b: in a
+// building the highest floor within WALK_Z_YARDS is the storey above or the roof, which no walk reaches: the floor at
+// the centre's own height comes first, the highest one (a rising slope's) only where that is no way
+bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot const& spot, float& ground)
+{
+    constexpr float FLOOR_ABOVE_YARDS = 2.0f;
+    constexpr float SAME_FLOOR_YARDS = 0.05f;
+    auto const floorBelow = [bot, &centre, &spot](float aboveYards)
+    {
+        return bot->GetMap()->GetHeight(bot->GetPhaseMask(), spot.x, spot.y, centre.GetPositionZ() + aboveYards, true,
+                                        AwarenessRules::WALK_Z_YARDS + aboveYards);
+    };
+    ground = floorBelow(FLOOR_ABOVE_YARDS);
+    if (FloorWalkable(bot, centre, spot, ground))
+        return true;
+    float const nearest = ground;
+    ground = floorBelow(AwarenessRules::WALK_Z_YARDS);
+    return std::fabs(ground - nearest) >= SAME_FLOOR_YARDS && FloorWalkable(bot, centre, spot, ground);
 }
 
 // The words after expect=, comma separated, each one of `known`
