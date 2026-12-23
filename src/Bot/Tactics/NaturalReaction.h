@@ -20,7 +20,7 @@
 // kick, a debuff to dispel, a new target) after a human reaction time: log-normal with a median and a spread lerped
 // over skill, at least MinMs, drawn from a hash through the inverse normal CDF (no generator state). An event behind
 // the bot (outside its view cone) costs a penalty, and so does a change of focus from another category.
-// Pure functions: no bots, no config singleton, so .playerbots tactics selftest reaction drives them with synthetic
+// Pure functions: no bots, no config singleton, so tests/tactics-selftest (suite reaction) drives them with synthetic
 // hashes, skills and times. PlayerbotAI::SetPvpSkill caches a ReactionState per bot; SkillMultiplier keeps one
 // ReactionEvent per notice category and the bot's ReactionFocus. Hidden like the skill: only GM commands show them.
 // End to end: the target counts from the event's server time (a cast bar's start, an aura's application)

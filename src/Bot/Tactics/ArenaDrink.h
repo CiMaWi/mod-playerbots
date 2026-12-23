@@ -356,7 +356,7 @@ inline bool DrinkNoItemDue(DrinkBotState& state, DrinkConfig const& config, uint
     return true;
 }
 
-// The selftest (tactics selftest drink; the offline harness runs the same checks)
+// The selftest (tests/tactics-selftest, suite drink)
 template <typename Check>
 void RunDrinkChecks(Check&& check)
 {

@@ -702,7 +702,7 @@ inline KitePillarPick PickKitePillar(ArenaCoverTable const& table, uint32 active
     return best;
 }
 
-// The selftest (tactics selftest kite; the offline harness runs the same checks)
+// The selftest (tests/tactics-selftest, suite kite)
 template <typename Check>
 void RunKiteChecks(Check&& check)
 {
