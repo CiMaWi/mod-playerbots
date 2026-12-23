@@ -2653,13 +2653,15 @@ SteeringRules::Point PointOf(WorldObject const* object) { return {object->GetPos
 // keys near_heal, near_ranged, healer_cost, hide_heal and hide_ranged replace it, and the four tactic ids go with that
 FightStandRules::Keys StandKeys(PlayerbotAI const* botAI)
 {
-    return {botAI->TacticEnabledHere(TacticId::Stand),         botAI->TacticEnabledHere(TacticId::StandRanged),
-            botAI->TacticEnabledHere(TacticId::HealReach),     botAI->TacticEnabledHere(TacticId::Hide),
-            botAI->TacticEnabledHere(TacticId::Far14),         botAI->TacticEnabledHere(TacticId::Far20),
-            botAI->TacticEnabledHere(TacticId::NoChase),       botAI->TacticEnabledHere(TacticId::Far28),
-            botAI->TacticEnabledHere(TacticId::Wide),          botAI->TacticEnabledHere(TacticId::Circle),
-            botAI->TacticEnabledHere(TacticId::CircleAll),     botAI->TacticEnabledHere(TacticId::KeepOff),
-            botAI->TacticEnabledHere(TacticId::KeepOffRanged), botAI->TacticEnabledHere(TacticId::StepOut),
+    // The arena's base tactics cannot be left out by name, so a test switches them off together
+    bool const cover = Tune::Value(botAI, Tune::Key::Cover, true);
+    return {cover && botAI->TacticEnabledHere(TacticId::Stand), botAI->TacticEnabledHere(TacticId::StandRanged),
+            botAI->TacticEnabledHere(TacticId::HealReach),      cover && botAI->TacticEnabledHere(TacticId::Hide),
+            botAI->TacticEnabledHere(TacticId::Far14),          botAI->TacticEnabledHere(TacticId::Far20),
+            botAI->TacticEnabledHere(TacticId::NoChase),        cover && botAI->TacticEnabledHere(TacticId::Far28),
+            botAI->TacticEnabledHere(TacticId::Wide),           botAI->TacticEnabledHere(TacticId::Circle),
+            botAI->TacticEnabledHere(TacticId::CircleAll),      cover && botAI->TacticEnabledHere(TacticId::KeepOff),
+            botAI->TacticEnabledHere(TacticId::KeepOffRanged),  botAI->TacticEnabledHere(TacticId::StepOut),
             botAI->TacticEnabledHere(TacticId::KeepOffIdle)};
 }
 

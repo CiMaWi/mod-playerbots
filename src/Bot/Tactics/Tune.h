@@ -42,6 +42,9 @@
 //  keepoff.spell: how far it stands from one who fights from afar (0: it does not mind him)
 //  back.yards: how much distance a step back from a held or slower enemy opens at most
 //  back.early: how far outside a slowed enemy player's reach a step back from him begins
+//  cover: 0 and a healer has no place near cover, nor any bot one behind it: the arm without the arena's base tactics
+//    stand, keepoff, far28 and hide, also where the side's tactic set names them; no counter of its own: `.playerbots
+//    tactics stats` counts both sides together
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 #define TUNE_KEYS(X)                                            \
@@ -58,6 +61,7 @@
     X(KeepOffSpell, "keepoff.spell", "yards", 0.0f, 45.0f)      \
     X(BackYards, "back.yards", "yards", 5.0f, 30.0f)            \
     X(BackEarly, "back.early", "yards", 0.0f, 15.0f)            \
+    X(Cover, "cover", Tune::ON_OFF, 0.0f, 1.0f)                 \
     X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
