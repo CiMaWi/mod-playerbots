@@ -31,8 +31,8 @@ namespace Survival
 {
 namespace
 {
-constexpr uint32 READ_MS = 200;        // the enemies are looked at this often
-constexpr uint32 NO_DRINK_MS = 10000;  // the bags are asked again after this
+constexpr uint32 READ_MS = 200;    // the enemies are looked at this often
+constexpr uint32 BAGS_MS = 10000;  // the bags are looked into again after this
 constexpr uint32 HIT_MS = 1000;
 constexpr uint32 STEP_MS = 200;  // the look of a waiting or seated bot
 constexpr float MELEE_YARDS = 8.0f;
@@ -40,6 +40,7 @@ constexpr float CORNER_SECONDS = 1.5f;  // the way round what hides the bot
 constexpr float BUSY_YARDS = 20.0f;     // an enemy busy with another comes along only from this near ...
 constexpr float BUSY_SECONDS = 4.0f;    // ... and lets go of him first
 constexpr float NOBODY_SECONDS = 60.0f;
+constexpr float HEALER_YARDS = 60.0f;  // a healer farther off heals nobody here
 
 Drinking* StateOf(PlayerbotAI* botAI)
 {
@@ -57,7 +58,8 @@ bool Seated(Player* bot)
         return false;
     if (bot->HasAura(DRINK_CHEAT_AURA))
         return true;
-    for (AuraType const type : {SPELL_AURA_MOD_POWER_REGEN, SPELL_AURA_OBS_MOD_POWER})
+    for (AuraType const type :
+         {SPELL_AURA_MOD_POWER_REGEN, SPELL_AURA_OBS_MOD_POWER, SPELL_AURA_MOD_REGEN, SPELL_AURA_OBS_MOD_HEALTH})
         for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
             if (effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED)
                 return true;
@@ -112,22 +114,24 @@ float MateSeconds(PlayerbotAI* botAI)
     return least;
 }
 
-bool HasDrink(PlayerbotAI* botAI, Drinking& drinking, uint32 nowMs)
+// What the bags hold, asked again after BAGS_MS
+void LookIntoBags(PlayerbotAI* botAI, Drinking& drinking, uint32 nowMs)
 {
-    if (drinking.noDrinkUntil && static_cast<int32>(drinking.noDrinkUntil - nowMs) > 0)
-        return false;
-    drinking.noDrinkUntil = 0;
-    if (Upkeep::FoodCheat(botAI) || botAI->GetAiObjectContext()->GetValue<uint32>("item count", "drink")->Get() > 0)
-        return true;
-    drinking.noDrinkUntil = std::max<uint32>(nowMs + NO_DRINK_MS, 1);
-    return false;
+    if (drinking.bagsMs && nowMs - drinking.bagsMs < BAGS_MS)
+        return;
+    drinking.bagsMs = nowMs;
+    bool const cheat = Upkeep::FoodCheat(botAI);
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    drinking.drink = botAI->GetBot()->GetMaxPower(POWER_MANA) &&
+                     (cheat || context->GetValue<uint32>("item count", "drink")->Get() > 0);
+    drinking.food = cheat || context->GetValue<uint32>("item count", "food")->Get() > 0;
 }
 
 // In a match, or in a fight with players; the forms and spirits that cannot drink are the action's test. Outside a
 // match the fight's end is what a running plan waits for, so it goes on without one
 bool CouldDrink(Player* bot, bool running)
 {
-    if (!bot->IsAlive() || !bot->GetMaxPower(POWER_MANA) || bot->IsMounted())
+    if (!bot->IsAlive() || bot->IsMounted())
         return false;
     if (Battleground const* const bg = bot->GetBattleground())
         return bg->GetStatus() == STATUS_IN_PROGRESS;
@@ -140,13 +144,27 @@ void AfterEnd(Player* bot, Drinking& drinking)
     drinking.hiding.found = false;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "drink_end",
                        DrinkRules::Word(drinking.state.LastEnd()), drinking.facts.mateSeconds,
-                       {{"mana", drinking.facts.manaPct}, {"paid", drinking.state.Paid() ? 1.0f : 0.0f}}, 0);
+                       {{"mana", drinking.facts.manaPct},
+                        {"health", drinking.facts.healthPct},
+                        {"paid", drinking.state.Paid() ? 1.0f : 0.0f}},
+                       0);
     if (!bot->IsAlive() || !bot->IsSitState())
         return;
     bot->SetStandState(UNIT_STAND_STATE_STAND);
     bot->RemoveAurasDueToSpell(DRINK_CHEAT_AURA);  // a real drink goes with the seat
 }
 }  // namespace
+
+bool HealerNear(Player* bot)
+{
+    if (!bot->GetGroup())
+        return false;
+    for (Player* const member : ReachRule::MembersInReach(bot))
+        if (member && member != bot && member->IsAlive() && PlayerbotAI::IsHeal(member) &&
+            bot->IsWithinDistInMap(member, HEALER_YARDS))
+            return true;
+    return false;
+}
 
 bool DrinkTrigger::IsActive()
 {
@@ -168,18 +186,30 @@ bool DrinkTrigger::IsActive()
         return false;
     }
     facts.nowMs = nowMs;
-    facts.manaPct = bot->GetPowerPct(POWER_MANA);
+    facts.manaPct = bot->GetMaxPower(POWER_MANA) ? bot->GetPowerPct(POWER_MANA) : 100.0f;
+    facts.healthPct = bot->GetHealthPct();
     facts.healer = PlayerbotAI::IsHeal(bot);
     // the gates in the order of their cost; a running plan ends by its own rule
-    if (!running && (facts.manaPct >= (facts.healer ? DrinkRules::HEALER_PCT : DrinkRules::OTHER_PCT) ||
-                     drinking->state.Refused(nowMs) || !HasDrink(botAI, *drinking, nowMs) || Flees(botAI)))
+    if (!running)
     {
-        drinking->hiding.found = false;  // a place found now would be stale at the next plan
-        return false;
+        facts.drink = facts.food = true;  // whether it wants one at all, before the bags are asked
+        bool wants =
+            !drinking->state.Refused(nowMs) && (DrinkRules::WantsMana(facts) || DrinkRules::WantsHealth(facts));
+        if (wants)
+        {
+            LookIntoBags(botAI, *drinking, nowMs);
+            facts.drink = drinking->drink;
+            facts.food = drinking->food && !facts.healer && !HealerNear(bot);
+            wants = (DrinkRules::WantsMana(facts) || DrinkRules::WantsHealth(facts)) && !Flees(botAI);
+        }
+        if (!wants)
+        {
+            drinking->hiding.found = false;  // a place found now would be stale at the next plan
+            return false;
+        }
     }
 
     facts.arena = bot->InArena();
-    facts.drink = true;
     facts.inCombat = bot->IsInCombat();
     facts.seated = Seated(bot);
     if (!drinking->readMs || nowMs - drinking->readMs >= READ_MS)
@@ -213,7 +243,8 @@ bool DrinkTrigger::IsActive()
     DrinkRules::Phase const now = drinking->state.Step(facts);
     if (before == DrinkRules::Phase::None && now != before)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "drink", facts.atPlace ? "here" : "walk",
-                           facts.mateSeconds, {{"mana", facts.manaPct}, {"enemy", facts.enemySeconds}}, 0);
+                           facts.mateSeconds,
+                           {{"mana", facts.manaPct}, {"health", facts.healthPct}, {"enemy", facts.enemySeconds}}, 0);
     else if (before != now && now == DrinkRules::Phase::None)
         AfterEnd(bot, *drinking);
     return now != DrinkRules::Phase::None;
@@ -247,7 +278,9 @@ bool FightDrinkAction::Execute(Event /*event*/)
         bot->AttackStop();
     if (drinking->state.Now() == DrinkRules::Phase::Sit && !drinking->facts.seated)
     {
-        Action* const drink = context->GetAction("drink");
+        // food that gives both counts as a drink too
+        bool const mana = drinking->facts.drink && drinking->facts.manaPct < DrinkRules::FULL_PCT;
+        Action* const drink = context->GetAction(mana ? "drink" : "eat");
         // refused: again at the next look, until the rule ends the plan (DrinkRules::SIT_MS)
         if (!drink || !drink->isPossible() || !drink->Execute(Event("fight drink")))
             return false;

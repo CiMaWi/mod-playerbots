@@ -35,6 +35,7 @@ struct Facts
     std::uint32_t shooters = 0;  // enemies who aim at the bot from afar and see it
     std::uint32_t melee = 0;     // enemies on it at arm's length
     bool healer = false;
+    bool mends = true;            // somebody heals it there, or it can eat
     float mateSeconds = 3600.0f;  // the shortest life among the mates
     bool place = false;           // a place out of sight is known, or the bot is at one
     bool atPlace = false;         // no enemy sees the bot
@@ -68,7 +69,7 @@ constexpr std::string_view Word(End end)
 // a corner saves nothing: they come along
 constexpr bool Wants(Facts const& facts)
 {
-    return !facts.leaves && !facts.held && !facts.killInReach && facts.liveS < TROUBLE_SECONDS &&
+    return facts.mends && !facts.leaves && !facts.held && !facts.killInReach && facts.liveS < TROUBLE_SECONDS &&
            facts.healthPct < TROUBLE_PCT && facts.shooters > 0 && facts.shooters >= facts.melee &&
            !(facts.healer && facts.mateSeconds < MATE_SECONDS && facts.mateSeconds < facts.liveS);
 }

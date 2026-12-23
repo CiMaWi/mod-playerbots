@@ -62,6 +62,7 @@ void Begins()
     };
     refuses([](Facts& f) { f.liveS = 9.0f; }, "begin: lives long");
     refuses([](Facts& f) { f.healthPct = 80.0f; }, "begin: healthy");
+    refuses([](Facts& f) { f.mends = false; }, "begin: nothing heals it there");
     refuses([](Facts& f) { f.shooters = 0; }, "begin: nobody shoots");
     refuses([](Facts& f) { f.shooters = 1, f.melee = 2; }, "begin: mostly melee");
     refuses([](Facts& f) { f.place = false; }, "begin: no place");

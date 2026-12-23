@@ -15,18 +15,24 @@
 #include "Strategy.h"
 #include "Trigger.h"
 
-// PvP survival (VR10): a bot low on mana drinks in a fight with players that goes on, out of the enemies' sight
-// (DrinkRules.h). No engine holds the strategy by itself yet (VR.11): a comparison decides
+// PvP survival (VR10): a bot low on mana, or hurt with nobody to heal it, drinks or eats in a fight with players that
+// goes on, out of the enemies' sight (DrinkRules.h). No engine holds the strategy by itself yet (VR.11): a comparison
+// decides
 namespace Survival
 {
+// A living mate in reach who heals
+bool HealerNear(Player* bot);
+
 // The plan under way; stepped with each look of the trigger
 struct Drinking
 {
     DrinkRules::State state;
     DrinkRules::Facts facts;
-    Hiding hiding;            // a plan's end forgets it
-    uint32 readMs = 0;        // the last read of the enemies
-    uint32 noDrinkUntil = 0;  // the bags were asked and had none
+    Hiding hiding;       // a plan's end forgets it
+    uint32 readMs = 0;   // the last read of the enemies
+    uint32 bagsMs = 0;   // the last look into the bags
+    bool drink = false;  // what they had then
+    bool food = false;
 };
 
 class DrinkTrigger : public Trigger
