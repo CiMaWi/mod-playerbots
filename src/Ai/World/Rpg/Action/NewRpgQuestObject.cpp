@@ -65,7 +65,10 @@ Planner::QuestExec::ObjectSeen See(Player* bot, NewRpgInfo::DoQuest const& data,
     seen.present = go->isSpawned();
     // In use (a goober's or a door's active state), not selectable, or a conditional object the bot's quests do not
     // activate (the server's call for a client, as LootObject::IsLootPossible makes it)
-    seen.ready = go->GetGoState() == GO_STATE_READY && !go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE) &&
+    // An object at rest has the state it was spawned with, which is the open one for some (q12185's pedestal)
+    GameObjectData const* const spawn = go->GetGameObjectData();
+    seen.ready = go->GetGoState() == (spawn ? spawn->go_state : GO_STATE_READY) &&
+                 !go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE) &&
                  (!go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) || go->ActivateToQuest(bot));
     seen.passed = Planner::QuestExec::Remembered(data.passed, go->GetGUID());
     // A container whose opening brings a source out is used, whatever it holds
