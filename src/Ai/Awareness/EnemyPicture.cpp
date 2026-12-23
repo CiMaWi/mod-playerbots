@@ -862,19 +862,19 @@ bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info)
     Player* const player = PlayerOf(enemy);
     bool const magic = info && info->DmgClass == SPELL_DAMAGE_CLASS_MAGIC;
     if (!player || (!magic && (!info || info->DmgClass != SPELL_DAMAGE_CLASS_RANGED)) || info->IsPositive() ||
-        info->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || !Shown(bot, player))
+        info->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || bot->IsFriendlyTo(player) || !Shown(bot, player))
         return false;
 
-    uint32 const nowMs = getMSTime();
+    // The reaction is drawn by the second the shield went up, so that every check gets the same one
     auto const seen = [&](Aura const* aura)
     {
         if (!aura || aura->IsPassive() || aura->GetMaxDuration() <= 0)
             return false;
         BotSkill& skill = botAI->GetBotSkill();
         uint32 const ageMs = static_cast<uint32>(std::max(aura->GetMaxDuration() - aura->GetDuration(), 0));
-        return skill.Full() ||
-               ageMs >= skill.Reactions().DrawMs({SkillReaction::Kind::Aura, player->GetGUID().GetRawValue(),
-                                                  aura->GetSpellInfo()->Id, nowMs - ageMs, 0});
+        return skill.Full() || ageMs >= skill.Reactions().DrawMs(
+                                            {SkillReaction::Kind::Aura, player->GetGUID().GetRawValue(),
+                                             aura->GetSpellInfo()->Id, static_cast<uint32>(aura->GetApplyTime()), 0});
     };
     uint32 const schools = info->GetSchoolMask();
     auto const shows = [&](AuraType type, bool bySchool, int32 sign)
@@ -904,7 +904,10 @@ bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info)
     // as Spell::m_canReflect
     bool const straight = info->IsAffectingArea() || info->HasAttribute(SPELL_ATTR0_IS_ABILITY) ||
                           info->HasAttribute(SPELL_ATTR1_NO_REFLECTION);
-    return Rules::TurnsAway(shields, {magic, straight, behind});
+    bool const sure = info->HasAttribute(SPELL_ATTR3_ALWAYS_HIT) || info->HasAttribute(SPELL_ATTR7_NO_ATTACK_MISS);
+    bool const strips = info->HasEffect(SPELL_EFFECT_DISPEL) || info->HasEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF) ||
+                        info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+    return Rules::TurnsAway(shields, {magic, straight, behind, sure, strips});
 }
 
 bool ShownBurst(PlayerbotAI* botAI, Unit* enemy) { return Shown(botAI->GetBot(), enemy) && ShowsBurst(enemy); }

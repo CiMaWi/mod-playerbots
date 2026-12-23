@@ -404,6 +404,10 @@ void Shields()
           "shields: a deflection only from the front");
     Check(TurnsAway(Repels, {true, true, true}) && !TurnsAway(Repels, arrow), "shields: a cloak takes every spell");
     Check(TurnsAway(Soaks, bolt) && !TurnsAway(Soaks, arrow), "shields: an absorbing shell takes spells");
+    Shot const sure{true, false, false, true, false};
+    Shot const purge{true, false, false, false, true};
+    Check(!TurnsAway(Repels | Deflects, sure) && TurnsAway(Soaks, sure), "shields: what cannot miss");
+    Check(!TurnsAway(Soaks, purge) && TurnsAway(Repels, purge), "shields: a dispel goes through a shell");
 }
 }  // namespace
 

@@ -697,6 +697,8 @@ struct Shot
     bool magic = false;     // else a shot; blows are another matter
     bool straight = false;  // no reflection takes it: an area, an ability
     bool behind = false;    // the enemy cannot see the bot, or it is stunned
+    bool sure = false;      // it cannot miss
+    bool strips = false;    // it removes a buff or stops a cast: no shell takes that up
 };
 
 constexpr std::int32_t SHIELD_SHARE_PCT = 60;  // [E] a weaker one is no reason to hold a spell
@@ -704,8 +706,15 @@ constexpr std::int32_t SHIELD_SHARE_PCT = 60;  // [E] a weaker one is no reason 
 // Whether the shot is wasted on the shields
 constexpr bool TurnsAway(std::uint8_t shields, Shot const& shot)
 {
-    std::uint8_t const stops =
-        (shot.behind ? 0 : Deflects) | (shot.magic ? Repels | Soaks | (shot.straight ? 0 : Reflects) : 0);
+    std::uint8_t stops = 0;
+    if (!shot.behind && !shot.sure)
+        stops |= Deflects;
+    if (shot.magic && !shot.straight)
+        stops |= Reflects;
+    if (shot.magic && !shot.sure)
+        stops |= Repels;
+    if (shot.magic && !shot.strips)
+        stops |= Soaks;
     return (shields & stops) != 0;
 }
 }  // namespace EnemyPictureRules
