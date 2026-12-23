@@ -5537,19 +5537,34 @@ bool PlayerbotAI::IsOpposing(uint8 race1, uint8 race2)
     return (IsAlliance(race1) && !IsAlliance(race2)) || (!IsAlliance(race1) && IsAlliance(race2));
 }
 
+// The forms' auras by their shapeshift form, not by spell name: a name resolves through the spellbook, so it misses a
+// form whose spell the bot no longer knows (Bear Form once Dire Bear Form is learned). Stances, shadowform, stealth and
+// Tree of Life are the same aura type and stay
 void PlayerbotAI::RemoveShapeshift()
 {
-    RemoveAura("bear form");
-    RemoveAura("dire bear form");
-    RemoveAura("moonkin form");
-    RemoveAura("travel form");
-    RemoveAura("cat form");
-    RemoveAura("flight form");
-    bot->RemoveAura(33943);  // The latter added for now as RemoveAura("flight form") currently does not work.
-    RemoveAura("swift flight form");
-    RemoveAura("aquatic form");
-    RemoveAura("ghost wolf");
-    // RemoveAura("tree of life");
+    std::vector<uint32> spells;
+    for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT))
+    {
+        switch (effect->GetMiscValue())
+        {
+            case FORM_CAT:
+            case FORM_TRAVEL:
+            case FORM_AQUA:
+            case FORM_BEAR:
+            case FORM_DIREBEAR:
+            case FORM_GHOSTWOLF:
+            case FORM_FLIGHT_EPIC:
+            case FORM_FLIGHT:
+            case FORM_MOONKIN:
+                spells.push_back(effect->GetId());
+                break;
+            default:
+                break;
+        }
+    }
+    // collected first: removing an aura changes the list walked
+    for (uint32 const spell : spells)
+        bot->RemoveAurasDueToSpell(spell);
 }
 
 // Mirrors Blizzard’s GetAverageItemLevel rules :
