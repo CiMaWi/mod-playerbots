@@ -28,6 +28,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PvpFlag.h"
 #include "PvpThreat.h"
 #include "PvpValues.h"
 #include "Steering.h"
@@ -105,8 +106,9 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         return false;
     }
     PressFlightTool(flight, pursuers, nowMs);
-    // The tool first: a bot that stands turns to its pursuer for it, and the entries would send it off meanwhile
-    if (HinderPursuer(flight, pursuers, nearestYards, nowMs))
+    // The tool first: a bot that stands turns to its pursuer for it, and the entries would send it off meanwhile. One
+    // that hid would show itself again by it
+    if (!bot->HasStealthAura() && HinderPursuer(flight, pursuers, nearestYards, nowMs))
         return true;
     return Run(flight, pursuers, canMove, nowMs);
 }
@@ -148,7 +150,8 @@ void FleeAttackersAction::PressFlightTool(FleeRules::Flight const& flight, std::
     };
     Unit* const nearest = pursuers.empty() ? nullptr : pursuers.front();
     note(FlightTools::Guard(botAI));
-    note(FlightTools::Away(botAI, nearest));
+    if (WorldPvp::Enabled())
+        note(FlightTools::Away(botAI, nearest));
 }
 
 bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, std::vector<Unit*> const& pursuers,
@@ -191,6 +194,7 @@ bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, std::vector<U
     std::sort(foes.begin(), foes.end(),
               [this](Player const* a, Player const* b) { return bot->GetExactDistSq(a) < bot->GetExactDistSq(b); });
 
+    ObjectGuid const selected = bot->GetTarget();
     for (Player* const foe : foes)
     {
         HinderRules::Hold hold;
@@ -198,6 +202,9 @@ bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, std::vector<U
         switch (Hinder::PressAt(botAI, foe, asks, sinceMs < HinderRules::PRESS_MS, hold))
         {
             case Hinder::Press::Pressed:
+                // A cast keeps its target selected where nothing was, and whoever has a player selected counts as his
+                // attacker (Threatens): the bot would seem to fight on until its flight is over
+                bot->SetSelection(selected);
                 ++flight.hinders;
                 flight.hinderMs = nowMs;
                 note("hinder", HinderRules::Word(hold), foe);

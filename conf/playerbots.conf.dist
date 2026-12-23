@@ -2087,7 +2087,8 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # enthusiasm (below) is above its fight line and no enemy player is in view, and takes it back when its enthusiasm falls
 # below that line, when it leaves a fight and when a player kills it. In a person's group it does as that person does.
 # Only a bot that wants to fight begins one, on any realm type. With 0 no bot raises its flag, the realm type sets it at
-# login as for other random bots, and no fight needs a choice. `.playerbots fight flag <bot>` shows a bot's flag.
+# login as for other random bots, no fight needs a choice, and no fight counts as lost (FleeLosing, below): a bot leaves
+# by its enthusiasm alone, when it gets away as its attackers stand. `.playerbots fight flag <bot>` shows a bot's flag.
 # (Range: 0-1.) Default: 1
 Playerbots.WorldPvp.Enable = 1
 

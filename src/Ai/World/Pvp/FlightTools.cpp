@@ -66,7 +66,8 @@ bool Ready(PlayerbotAI* botAI)
 Pressed Guard(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
-    if (bot->HasUnitState(UNIT_STATE_CASTING))
+    // One that hid would show itself again
+    if (bot->HasUnitState(UNIT_STATE_CASTING) || bot->HasStealthAura())
         return {};
     Survival::Pick const pick = Survival::PickFor(botAI, Survival::Use::Flight);
     Unit* const target = pick.spellId ? ObjectAccessor::GetUnit(*bot, pick.target) : nullptr;

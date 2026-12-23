@@ -321,6 +321,16 @@ void TestTerms()
     Check(JoinTerms(killer, v) == TERM_GRUDGE && Near(JoinThreshold(killer, v), 40.0f), "grudge: 20 lower");
     Check(!FactsFor(grudging, Colour::Yellow, false, false, 7, 1000 + PvpKeep::KILLER_SECONDS).killedBot,
           "grudge: ends with the memory");
+    // The decision itself: at 50, its own flag up, it passes a stranger and begins a fight with its killer
+    NewView(grudging, false, 0, v);
+    auto const begins = [&](JoinFacts const& facts)
+    {
+        Entering entering;
+        entering.facts = facts;
+        Judge(entering, grudging, 0, true, v);
+        return entering.enters && entering.pays;
+    };
+    Check(!begins(stranger) && begins(killer), "grudge: it begins a fight with its killer where it passes a stranger");
     NewTraits(grudging, -1.0f, 0.0f, 0.0f, 0.0f, 0, v);
     JoinFacts const peaceful = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
     Check(JoinTerms(peaceful, v) == 0 && Near(JoinThreshold(peaceful, v), 100.0f),
@@ -380,6 +390,10 @@ BotEnthusiasm Engaged(double value, float caution, uint32_t nowMs, EnthusiasmVal
 void TestChase()
 {
     EnthusiasmValues const v = Defaults();
+    Check(IsFoe(true, false, false) && IsFoe(false, true, false) && IsFoe(true, true, false),
+          "foe: an enemy, and anybody where all fight all");
+    Check(!IsFoe(false, false, false) && !IsFoe(true, false, true) && !IsFoe(false, true, true),
+          "foe: not one of its own side after a duel, nor an opponent in one of either side");
     Check(EngagedBy(true, false, true) && EngagedBy(true, true, false) && !EngagedBy(true, false, false) &&
               !EngagedBy(false, true, true),
           "engaged: PvP combat or a held enemy player, open world only");
@@ -410,9 +424,8 @@ void TestChase()
 void TestLeavesNow()
 {
     BotEnthusiasm bot;
-    FightCourse const chased{0.3f, 0.9f, 1, 0, false, false};
-    FightCourse away = chased;
-    away.getsAway = true;
+    bool const chased = HasChance({0.3f, 0.9f, 1, 0, false, false});
+    bool const away = HasChance({0.3f, 0.9f, 1, 0, false, true});
     Check(!LeavesNow(bot, false, away, SECOND), "leaves now: not a bot that does not want to");
     Check(LeavesNow(bot, true, away, 2 * SECOND), "leaves now: at once when it gets away");
     bot = BotEnthusiasm();

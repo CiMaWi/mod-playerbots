@@ -140,21 +140,38 @@ std::atomic<ConfigValues const*> publishedValues{&defaultValues};
 
 EnthusiasmValues const& Values() { return publishedValues.load(std::memory_order_acquire)->enthusiasm; }
 
+bool Duels(Player const* player, Player const* other) { return player->duel && player->duel->Opponent == other; }
+
+// In PvP combat with somebody it fights (IsFoe), by himself or by his pet
+bool InPvpFight(Player* player)
+{
+    auto const& references = player->GetCombatManager().GetPvPCombatRefs();
+    return std::any_of(references.begin(), references.end(),
+                       [player](auto const& entry)
+                       {
+                           Unit* const unit = entry.second->GetOther(player);
+                           Player* const other = unit ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+                           return !other || IsFoe(other->GetTeamId() != player->GetTeamId(),
+                                                  other->IsFFAPvP() && player->IsFFAPvP(), Duels(player, other));
+                       });
+}
+
 // In PvP combat or holding an alive enemy player (or its pet) as its attack target, on an open-world map
-// (battlegrounds and arenas leave the value alone). The target is the victim, or what the AI holds as its current
-// target: a caster has no victim, and one whose casts do not reach a runner has no PvP combat either, so it chased
-// without draining (wp-leave run 4: a shaman and a priest)
+// (battlegrounds, arenas and duels leave the value alone). The target is the victim, or what the AI holds as its
+// current target: a caster has no victim, and one whose casts do not reach a runner has no PvP combat either, so it
+// chased without draining (wp-leave run 4: a shaman and a priest)
 bool EngagedNow(PlayerbotAI* botAI, Player* bot)
 {
     Map const* const map = bot->GetMap();
     bool const openWorld = map && !map->Instanceable();
-    bool const pvpCombat = openWorld && !bot->GetCombatManager().GetPvPCombatRefs().empty();
+    bool const pvpCombat = openWorld && InPvpFight(bot);
     // The target only when the references do not answer already (most ticks of an engaged bot)
     Unit* held = openWorld && !pvpCombat ? bot->GetVictim() : nullptr;
     if (openWorld && !pvpCombat && !held)
         held = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     Player* const enemy = held && held->IsAlive() ? held->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-    return EngagedBy(openWorld, pvpCombat, enemy && enemy->IsAlive() && enemy->GetTeamId() != bot->GetTeamId());
+    return EngagedBy(openWorld, pvpCombat,
+                     enemy && enemy->IsAlive() && enemy->GetTeamId() != bot->GetTeamId() && !Duels(bot, enemy));
 }
 
 // Whether `unit`, in PvP combat with `bot`, attacks it (FightLinkRules::Threatens): its victim is the bot or one of its
@@ -194,7 +211,8 @@ Attackers AttackersOf(Player* bot)
     {
         Unit* const unit = reference->GetOther(bot);
         Player* const enemy = unit && !unit->IsTotem() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-        if (!enemy || !enemy->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || enemy->GetMap() != bot->GetMap())
+        if (!enemy || !enemy->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || enemy->GetMap() != bot->GetMap() ||
+            Duels(bot, enemy))
             continue;
         if (!Threatens(unit, bot) && (enemy == unit || !Threatens(enemy, bot)))
             continue;
@@ -228,7 +246,7 @@ GroupHold GroupHoldAround(Player* bot, EnthusiasmValues const& values)
         GroupMember entry;
         entry.alive = member->IsAlive();
         entry.yards = bot->GetExactDist(member);
-        entry.engaged = !map->Instanceable() && !member->GetCombatManager().GetPvPCombatRefs().empty();
+        entry.engaged = !map->Instanceable() && InPvpFight(member);
         entry.person = IsPersonPlayer(member);
         entry.flagged = entry.person && member->IsPvP();
         entry.raid = group->isBGGroup() || group->isBFGroup();
@@ -387,7 +405,7 @@ Around LookAround(PlayerbotAI* botAI, Player* bot, EnthusiasmValues const& value
             continue;
         Colour const colour = ColourOf(level, player->GetLevel());
         entries.push_back({ownSide, colour, player->GetHealthPct() / 100.0f});
-        if (ownSide &&
+        if (ownSide && Enabled() &&
             StandsWith(colour, bot->GetExactDist(player), player->IsPvP(), bot->IsInSameGroupWith(player), values))
             ++around.allies;
     }
@@ -602,7 +620,8 @@ void RecordEntering(Player* bot, Entering const& entering, EnthusiasmValues cons
 // hold applied, 2: it was losing, 8: with allies; its chances: 4 a way out ready, 16 it got away as they stood, 32
 // outnumbered; 64: none, its wait was over), the enemy players attacking the bot, and its own health and the nearest
 // one's
-void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, float threshold, FightCourse const& course)
+void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, float threshold, FightCourse const& course,
+                 bool chance)
 {
     if (!WorldLog::Active())
         return;
@@ -610,7 +629,7 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, float th
     bool const losing = threshold > state.fleeNow;
     uint32 const terms = (state.groupEngaged ? 1 : 0) | (losing ? 2 : 0) | (course.wayOut ? 4 : 0) |
                          (course.allies ? 8 : 0) | (course.getsAway ? 16 : 0) | (Outnumbered(course) ? 32 : 0) |
-                         (HasChance(course) ? 0 : 64);
+                         (chance ? 0 : 64);
     alternatives.Add({"terms", static_cast<float>(terms)});
     alternatives.Add({"attackers", static_cast<float>(course.attackers)});
     alternatives.Add({"own", 100.0f * course.ownHealth});
@@ -666,7 +685,8 @@ bool GetsAway(Player* bot)
     {
         Unit* const unit = reference->GetOther(bot);
         Player* const enemy = unit && !unit->IsTotem() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-        if (!enemy || !unit->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || unit->GetMap() != bot->GetMap())
+        if (!enemy || !unit->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || unit->GetMap() != bot->GetMap() ||
+            Duels(bot, enemy))
             continue;
         bool const shoots = ShootsAt(unit, bot);
         if ((!shoots && !Threatens(unit, bot)) || !bot->CanSeeOrDetect(unit))
@@ -690,14 +710,17 @@ bool GetsAway(Player* bot)
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
 // that has a chance to get away, or has waited LEAVE_WAIT_MS for one, leaves in one act (it stops its attack, clears
 // its selection and current target, ends its pick, sets its pet passive until the disengaged edge and dismisses its
-// guardians) and writes its row; the flight follows by the trigger when it is attacked. Until then it fights on
+// guardians) and writes its row; the flight follows by the trigger when it is attacked. Until then it fights on. With
+// world PvP off no fight counts as lost, and only getting away as they stand is a chance
 void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
 {
     // Cheap first: the flags, then the value, then the rules. The fight is read only where the losing term could
     // decide, and what chance the bot has only once that would matter
+    bool const on = Enabled();
     double const value = state.engaged && !state.left ? ValueAt(state, nowMs, values) : 0.0;
-    float threshold = LeaveThreshold(state, 1.0f, values);
+    float threshold = on ? LeaveThreshold(state, 1.0f, values) : state.fleeNow;
     FightCourse course;
+    bool chance = false;
     bool wants = Leaves(state, value, bot->IsAlive(), true, threshold);
     if (wants)
     {
@@ -713,12 +736,13 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
         if (wants)
         {
             course.getsAway = GetsAway(bot);
-            course.wayOut = FlightTools::Ready(botAI);
+            course.wayOut = on && FlightTools::Ready(botAI);
+            chance = on ? HasChance(course) : course.getsAway;
             threshold = holds();
             wants = MustLeave(value, threshold);
         }
     }
-    if (!LeavesNow(state, wants, course, nowMs))
+    if (!LeavesNow(state, wants, chance, nowMs))
         return;
     CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
     SettleLeave(state, value, nowMs);
@@ -727,7 +751,7 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
     DropFightTarget(botAI, bot);
     SetPetPassive(botAI, bot, state);
     DismissGuardians(bot);
-    RecordLeave(bot, state, value, threshold, course);
+    RecordLeave(bot, state, value, threshold, course, chance);
 }
 
 // The enemy player attacking the bot now, the nearest of them; guid 0 for none

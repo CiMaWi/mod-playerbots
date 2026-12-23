@@ -238,8 +238,12 @@ struct BotEnthusiasm
     NoWay::State noWay;
 };
 
-// Engaged (PLAN 3.2): on an open-world map, in PvP combat or holding an enemy player (or its pet) as its victim; a
-// chase of a runner out of reach has no combat references, yet it drains the value
+// Whether a player in PvP combat with the bot is one it fights: an enemy, or anybody where all fight all. Not its
+// opponent in a duel, nor one of its own side with whom it is still in combat right after one
+constexpr bool IsFoe(bool otherTeam, bool freeForAll, bool duels) { return !duels && (otherTeam || freeForAll); }
+
+// Engaged (PLAN 3.2): on an open-world map, in PvP combat with one it fights (IsFoe) or holding an enemy player (or
+// its pet) as its victim; a chase of a runner out of reach has no combat references, yet it drains the value
 inline bool EngagedBy(bool openWorld, bool pvpCombat, bool holdsEnemyPlayer)
 {
     return openWorld && (pvpCombat || holdsEnemyPlayer);
@@ -533,14 +537,14 @@ inline void SettleLeave(BotEnthusiasm& bot, double value, uint32_t nowMs)
 // follows it, so that a fight in which nobody gets hurt ends too
 constexpr uint32_t LEAVE_WAIT_MS = 30000;
 
-// One leave check: `wants` is Leaves. Whether it leaves now. While it waits nothing of the leave happens: it keeps its
-// target, its pet and its choice to be flagged, and holds its group's thresholds as before
-inline bool LeavesNow(BotEnthusiasm& bot, bool wants, FightCourse const& course, uint32_t nowMs)
+// One leave check: `wants` is Leaves, `chance` HasChance. Whether it leaves now. While it waits nothing of the leave
+// happens: it keeps its target, its pet and its choice to be flagged, and holds its group's thresholds as before
+inline bool LeavesNow(BotEnthusiasm& bot, bool wants, bool chance, uint32_t nowMs)
 {
     if (wants && !bot.wantsLeave)
         bot.wantsLeaveMs = nowMs;
     bot.wantsLeave = wants;
-    return wants && (HasChance(course) || nowMs - bot.wantsLeaveMs >= LEAVE_WAIT_MS);
+    return wants && (chance || nowMs - bot.wantsLeaveMs >= LEAVE_WAIT_MS);
 }
 
 // Leaving also ends the pick: a scan while engaged opens a new one, and a pick still open when the leave clears on

@@ -153,6 +153,8 @@ void Leave(PlayerbotAI* botAI, Player* bot, PlaceMemo& memo, PlaceLook const& lo
 
 void NoteLeavesFight(PlayerbotAI* botAI)
 {
+    if (!Enabled())
+        return;
     Player const* const bot = botAI->GetBot();
     PlaceMemo& memo = MemoOf(botAI);
     memo.fightKnown = true;
@@ -163,7 +165,7 @@ void NoteLeavesFight(PlayerbotAI* botAI)
 void NoteFightOver(PlayerbotAI* botAI, bool left)
 {
     // One that died left nothing: its ghost and its rise have their own rules
-    if (left && botAI->GetBot()->IsAlive())
+    if (left && Enabled() && botAI->GetBot()->IsAlive())
         MemoOf(botAI).leftMs = CoverStamp(getMSTime());
     else if (botAI->pvpPlace)
         botAI->pvpPlace->leftMs = 0;
