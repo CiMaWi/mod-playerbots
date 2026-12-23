@@ -113,7 +113,7 @@ bool CheckMountStateAction::Execute(Event event)
             bot->RemoveAurasByType(SPELL_AURA_FEATHER_FALL);
     }
     if (!botAI->HasPendingDismount())
-        ClearStaleFlightFlags();
+        ClearStaleFlightFlags(bot);
     // In the air by the real height over the floor (the higher of ground and water), not the flag: a bot on its flyer
     // on the ground keeps the flag, one in the air may lack it (TravelLegs::FightStepOf)
     bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
@@ -426,7 +426,7 @@ void CheckMountStateAction::Dismount(Player* bot, MountRules::How how)
     bot->GetSession()->HandleCancelMountAuraOpcode(emptyPacket);
 }
 
-static void ClearStaleFlightFlagsOf(Player* bot)
+void CheckMountStateAction::ClearStaleFlightFlags(Player* bot)
 {
     if (bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura())
         return;
@@ -438,8 +438,6 @@ static void ClearStaleFlightFlagsOf(Player* bot)
             bot->SendMovementFlagUpdate();
     }
 }
-
-void CheckMountStateAction::ClearStaleFlightFlags() { ClearStaleFlightFlagsOf(bot); }
 
 std::pair<float, float> CheckMountStateAction::FloorBelow(Player* bot)
 {
@@ -468,7 +466,7 @@ void CheckMountStateAction::LandAndDismount(Player* bot)
         !bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT) && !bot->HasIncreaseMountedFlightSpeedAura() &&
         !bot->HasFlyAura())
         FallToFloor(bot, "land");
-    ClearStaleFlightFlagsOf(bot);
+    ClearStaleFlightFlags(bot);
 }
 
 void CheckMountStateAction::CompleteDismount(Player* bot)
@@ -480,13 +478,14 @@ void CheckMountStateAction::CompleteDismount(Player* bot)
 
     FallToFloor(bot, "dismount");
     // A completed dismount leaves no flight flags: the core clears only CAN_FLY, and IsFlying() blocks every cast.
-    ClearStaleFlightFlagsOf(bot);
+    ClearStaleFlightFlags(bot);
 }
 
 void CheckMountStateAction::OrderAirLine(Player* bot, float x, float y, float z)
 {
-    // The core's point generator asks the mesh even for a move that wants no path (its _generatePath), and a bot's
-    // search has no way to or from a point off the floor: nothing was ordered, and the flyer hung where it mounted
+    // The core's point generator asks the mesh for a move that wants no path (its _generatePath) unless the bot
+    // carries the flying flag, and a bot's search has no way to or from a point off the floor: without this state
+    // nothing is ordered for a flyer whose aura came in the air, and it hangs where it is
     bool const asked = !bot->HasUnitState(UNIT_STATE_IGNORE_PATHFINDING);
     if (asked)
         bot->AddUnitState(UNIT_STATE_IGNORE_PATHFINDING);

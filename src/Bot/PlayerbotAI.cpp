@@ -47,6 +47,7 @@
 #include "ChannelMgr.h"
 #include "CharacterPackets.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
@@ -1671,6 +1672,9 @@ void PlayerbotAI::HandleTeleportAck()
         {
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
+            // A bot taken off its flyer in the air: the teleport drops the dismount's own end (UpdateAI), and the
+            // mount's check does not run in a fight, indoors or below the riding level
+            CheckMountStateAction::ClearStaleFlightFlags(bot);
         }
 
         // simulate far teleport latency (cmangos-style)
@@ -1714,6 +1718,7 @@ void PlayerbotAI::HandleTeleportAck()
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
         }
+        CheckMountStateAction::ClearStaleFlightFlags(bot);
 
         // simulate near teleport latency
         SetNextCheckDelay(urand(1000, 2000));
