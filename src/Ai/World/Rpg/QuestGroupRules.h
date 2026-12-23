@@ -197,11 +197,7 @@ constexpr bool Apart(std::optional<std::uint32_t> own, std::optional<std::uint32
 // Whether a goal is the class quest's trip, also with the suffix of a place on another map (GoalModel's MarkOtherMap)
 inline bool IsClassQuest(Goals::Goal const& goal)
 {
-    constexpr std::string_view OTHER_MAP = "_other_map";
-    std::string_view reason = goal.reason;
-    if (reason.ends_with(OTHER_MAP))
-        reason.remove_suffix(OTHER_MAP.size());
-    return goal.kind == Goals::GoalKind::Quest && reason == ClassQuests::REASON_WORD;
+    return goal.kind == Goals::GoalKind::Quest && Goals::ReasonOnMap(goal.reason) == ClassQuests::REASON_WORD;
 }
 
 // Whether a goal is the bot's own far route (its reasons begin route_far; once arrived the goal is the near route's)

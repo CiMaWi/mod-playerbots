@@ -434,7 +434,8 @@ inline CompanyRules::Want WantOf(Option const& option)
         case GoalKind::EliteQuest:
             return Want::Purpose;
         case GoalKind::Quest:
-            if (option.reason == ClassQuests::REASON_WORD)
+            // GC23 (GC.16): a class quest on another map is the same own need (the suffix is read off)
+            if (ReasonOnMap(option.reason) == ClassQuests::REASON_WORD)
                 return Want::ClassQuest;
             return CompanyRules::CompanySet(CompanyOptionOf(option)) ? Want::None : Want::Other;
         case GoalKind::None:
@@ -863,7 +864,7 @@ private:
     void MarkOtherMap(Option& option) const
     {
         if (option.place.map != _bot.position.map)
-            option.reason += "_other_map";
+            option.reason += OTHER_MAP_SUFFIX;
     }
 
     // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth and its minutes; no risk of its own

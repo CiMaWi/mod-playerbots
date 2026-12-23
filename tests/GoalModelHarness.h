@@ -3890,6 +3890,8 @@ inline void CompanyWishes(std::vector<Check>& checks)
         want(GoalKind::Errand, BOUND_HEARTH_REASON) == Want::Errand && want(GoalKind::Hearth, "home") == Want::Hearth &&
         want(GoalKind::Errand, SICK_HEARTH_REASON) == Want::Hearth &&
         want(GoalKind::Quest, ClassQuests::REASON_WORD) == Want::ClassQuest &&
+        want(GoalKind::Quest, "class_quest_other_map") == Want::ClassQuest &&
+        want(GoalKind::Quest, "route_far_other_map", TargetType::Route) == Want::Other &&
         want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
         want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
         want(GoalKind::Gather) == Want::Other && want(GoalKind::Fish) == Want::Other &&
