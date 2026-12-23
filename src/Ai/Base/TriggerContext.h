@@ -20,6 +20,7 @@
 #include "GroupProvisions.h"
 #include "GuildTriggers.h"
 #include "HealthTriggers.h"
+#include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
 #include "KiteTacticStrategy.h"
 #include "LfgTriggers.h"
@@ -134,6 +135,7 @@ public:
         creators["prep drink"] = &TriggerContext::prep_drink;
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
+        creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
         creators["fight lost"] = &TriggerContext::fight_lost;
         creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
         creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };

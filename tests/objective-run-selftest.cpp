@@ -42,9 +42,21 @@ int main()
             for (float const radius : {60.0f, 75.0f, 80.0f, 100.0f})
             {
                 float const reach = WalkReach(point, radius);
-                Check(reach >= 0.4f * radius || radius < 75.0f, std::string("a walk has room to end: ") + point.word);
-                Check(std::hypot(reach, point.rise) <= 0.85f * radius, std::string("it ends inside: ") + point.word);
+                float const aside = std::hypot(point.asideX, point.asideY);
+                // Only Terokkar's towers have their foot aside, and their radius is 75
+                if (aside > 0.0f && radius < 75.0f)
+                    continue;
+                float const room = aside > 0.0f ? 10.0f : 0.4f * radius;
+                Check(reach >= room || radius < 75.0f, std::string("a walk has room to end: ") + point.word);
+                Check(std::hypot(aside + reach, point.rise) <= 0.85f * radius,
+                      std::string("it ends inside: ") + point.word);
             }
+    Check(SetsOutAgain(Outcome::Stuck, "off_mesh", 0), "a way that failed: it sets out again");
+    Check(SetsOutAgain(Outcome::Abandoned, "no_route", 1), "and once more");
+    Check(!SetsOutAgain(Outcome::Stuck, "off_mesh", 2), "not for ever");
+    Check(!SetsOutAgain(Outcome::Danger, "way_blocked", 0), "not into a danger");
+    Check(!SetsOutAgain(Outcome::Abandoned, "trip_deaths", 0), "not after its deaths on the way");
+    Check(!SetsOutAgain(Outcome::Ordered, "order", 0), "not against an order");
     run.inside = true;
     Check(Judge(run).step == Step::Hold, "inside: it holds");
     run.owner.reset();

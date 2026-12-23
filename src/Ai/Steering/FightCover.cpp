@@ -28,7 +28,8 @@ namespace
 using FightCoverRules::Cell;
 using FightCoverRules::Point;
 
-constexpr std::uint32_t FLOOR_MS = 1000;      // the floor is asked anew at most this often
+constexpr std::uint32_t FLOOR_MS = 1000;            // the floor is asked anew at most this often
+constexpr std::uint32_t QUERY_FORGOTTEN_MS = 1000;  // a question nobody asked on for so long is over
 constexpr float WALK_CHANGED_YARDS = 3.0f;    // the stands are solved anew when the walk that allows changed so much
 constexpr float SPOT_EYE_YARDS = 1.0f;        // a spot is looked at this high over its ground
 constexpr float STRAIGHT_SLACK_YARDS = 0.1f;  // a straight walk may end this short of its point ...
@@ -408,14 +409,15 @@ FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to
     return place;
 }
 
-bool Over(Player* bot, Query const& query, std::uint32_t nowMs)
+bool Over(Player* bot, Query const& query, float walk, bool healers, std::uint32_t nowMs)
 {
-    constexpr std::uint32_t forgottenMs = 1000;
-    return !query.live || getMSTimeDiff(query.askedMs, nowMs) > forgottenMs ||
+    return !query.live || query.walk != walk || query.healers != healers ||
+           getMSTimeDiff(query.askedMs, nowMs) > QUERY_FORGOTTEN_MS ||
            FightCoverRules::Apart(query.from, PointOf(bot)) >= FightCoverRules::FLOOR_MOVED_YARDS;
 }
 
-void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, std::uint32_t nowMs)
+void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, float walk, bool healers,
+           std::uint32_t nowMs)
 {
     PerfMonitorScope const scope(RowOf("steering cover"));
     query.count = std::min(enemies.size(), HIDDEN_ENEMIES);
@@ -424,8 +426,19 @@ void Begin(Player* bot, Query& query, std::span<std::uint64_t const> enemies, st
     query.spoilt = false;
     query.live = true;
     query.from = PointOf(bot);
+    query.walk = walk;
+    query.healers = healers;
+    // A larger floor comes in parts, a call each. A bot that asks on keeps it, and the parts it has of the next one
+    if (getMSTimeDiff(query.askedMs, nowMs) > QUERY_FORGOTTEN_MS)
+    {
+        query.search.growth = {};
+        query.search.hasFloor = false;
+        query.search.floorMs = 0;
+    }
     query.askedMs = nowMs;
-    AskFloor(bot, query.search, nowMs);
+    query.floored = FightCoverRules::PartsOf(FightCoverRules::FloorYards(FightCoverRules::HiddenStandWalk(walk))) == 1;
+    if (query.floored)
+        AskFloor(bot, query.search, nowMs);
 }
 
 Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::span<FightCoverRules::Circle const> shut,
@@ -434,6 +447,14 @@ Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::sp
     PerfMonitorScope const scope(RowOf("steering cover"));
     query.askedMs = nowMs;
     FightCoverRules::Floor& floor = query.search.floor;
+    float const standWalk = FightCoverRules::HiddenStandWalk(query.walk);
+    float const most = FightCoverRules::SearchYards(standWalk);
+    if (!query.floored)
+    {
+        query.floored = GrowFloor(bot, query.search, standWalk, nowMs);
+        if (!query.floored && query.search.growth.live)
+            return Answer::Pending;
+    }
     if (!query.search.hasFloor)
     {
         query.live = false;
@@ -456,7 +477,7 @@ Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::sp
         FightCoverRules::Sweep& sweep = query.sweeps[i];
         if (i >= query.begun)
         {
-            FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks);
+            FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks, most);
             FightCoverRules::Begin(sweep, floor, query.search.walks, query.enemies[i], PointOf(enemy),
                                    enemy->GetPositionZ());
             query.begun = i + 1;
@@ -469,7 +490,7 @@ Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::sp
         units[count] = enemy;
         sweeps[count++] = &sweep;
     }
-    FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks);
+    FightCoverRules::WalkFrom(floor, CellOf(bot), shut, query.search.walks, most);
     if (!count)
     {
         // Nobody to hide from: an empty sweep, for the memory's discs
@@ -516,5 +537,22 @@ Answer Ask(Player* bot, Query& query, HiddenRules::Memory const* memory, std::sp
         return Answer::Pending;
     query.live = false;
     return place.found ? Answer::Found : Answer::None;
+}
+
+FightCoverRules::Held Holds(Player* bot, FightCoverRules::Cell const& at, std::span<std::uint64_t const> enemies,
+                            HiddenRules::Memory const* memory, std::span<FightCoverRules::Circle const> shut,
+                            std::size_t& rays)
+{
+    PerfMonitorScope const scope(RowOf("steering cover"));
+    return FightCoverRules::Holds(FightCoverRules::Flat(at), shut,
+                                  memory && HiddenRules::HoldsRest(*memory, at.x, at.y), enemies.size(),
+                                  [&](std::size_t i)
+                                  {
+                                      Unit const* const enemy = UnitOf(bot, enemies[i]);
+                                      if (!enemy)
+                                          return true;
+                                      ++rays;
+                                      return !Steering::SeesFromPoint(bot, at.x, at.y, at.z, enemy, true);
+                                  });
 }
 }  // namespace FightCover

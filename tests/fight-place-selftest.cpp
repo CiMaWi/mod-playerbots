@@ -1118,7 +1118,7 @@ void HardFights()
         w.f.hardFight = FP::HardFight(false, 1.0f, player);
         Step(w, s, false);
         int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
-        Check(13, player && room ? at >= 0 && std::fabs(s.entries[at].range - 12.0f) < 0.01f : at < 0,
+        Check(13, player && room ? at >= 0 && std::fabs(s.entries[at].range - 12.5f) < 0.01f : at < 0,
               "a long step from a slowed player; none from a creature slowed as much, nor out of its own reach");
         Check(12, !player || !room || (at >= 0 && s.entries[at].unitId == 2), "the step leads away from the chaser");
     }
@@ -2152,6 +2152,7 @@ struct Kite
     bool begins = false;
     double yards = 0.0;
     bool whole = false;  // the full distance: it covers the bot's next cast
+    bool most = false;   // a hard fight's: all a step can open
 };
 
 Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, double slack)
@@ -2184,6 +2185,15 @@ Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, doubl
                home <= std::max(25.0, homeNow) + slack;
     };
     double const full = least + returns * cast;
+    double const most = apart + std::min(15.0, 3.0 * (bot - follows));
+    if (f.hardFight && fits(most))
+    {
+        kite.begins = true;
+        kite.whole = most >= full;
+        kite.most = true;
+        kite.yards = most;
+        return kite;
+    }
     if (follows > 0.0)
     {
         double const walk = seconds(full);
@@ -2246,7 +2256,7 @@ void CheckKite(Fight const& before, FP::Memory const& after, StepOut const& s)
         {
             Kite const wide = KiteOf(before, *target, *enemy, SLACK);
             Kite const narrow = KiteOf(before, *target, *enemy, -SLACK);
-            if (wide.begins != narrow.begins)
+            if (wide.begins != narrow.begins || wide.most != narrow.most)
                 ++kites.unsure;
             else
             {
@@ -2281,13 +2291,13 @@ void KiteExamples()
     constexpr std::array<Row, 9> ROWS{{
         {8.0f, 1.0f, false, 18.0f, "from a rooted enemy to where the next cast ends in time"},
         {8.0f, 0.5f, false, 0.0f, "none from an enemy slowed by half: it costs more than it wins"},
-        {8.0f, 0.5f, true, 12.0f, "... but in a hard fight"},
+        {8.0f, 0.5f, true, 12.5f, "... but in a hard fight, all it can open in the time"},
         {8.0f, 0.7f, false, 9.6f, "from an enemy slowed by 70 %"},
-        {8.0f, 0.7f, true, 9.6f, "... in a hard fight as far"},
+        {8.0f, 0.7f, true, 17.3f, "... in a hard fight farther"},
         {8.0f, 0.4f, false, 0.0f, "none from an enemy slowed by 40 %"},
-        {8.0f, 0.4f, true, 0.0f, "... nor in a hard fight: it takes too long"},
+        {8.0f, 0.4f, true, 10.1f, "... but in a hard fight, though the next cast needs more"},
         {7.0f, 0.5f, false, 0.0f, "none from a slower runner slowed by half"},
-        {7.0f, 0.5f, true, 11.25f, "... but in a hard fight"},
+        {7.0f, 0.5f, true, 14.0f, "... but in a hard fight"},
     }};
     StepOut s;
     for (Row const& row : ROWS)
@@ -2477,8 +2487,12 @@ void KitePlayed()
                 float const back = rooted ? run : f.enemySpeed;
                 float const full = f.enemyReach + FP::BACK_MARGIN_YARDS + back * f.nextCastSeconds;
                 whole = w.memory.back.yards >= full - 0.01f;
-                Check(10, rooted || whole, "a step from an enemy that follows is never shortened");
-                walk = (full - yards) / (f.speed - (rooted ? 0.0f : f.enemySpeed));
+                Check(10, rooted || whole || f.hardFight,
+                      "a step from an enemy that follows is shortened in a hard fight only");
+                walk = (std::max(full, w.memory.back.yards) - yards) / (f.speed - (rooted ? 0.0f : f.enemySpeed));
+                // A hard fight's step promises the next cast only where the enemy's hold or slow lasts for it
+                if (f.hardFight)
+                    whole = whole && (rooted ? rootLeft >= walk : f.slowLeftSeconds >= walk + f.nextCastSeconds);
                 onMs = now;
                 ++played.steps;
             }
