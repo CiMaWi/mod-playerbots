@@ -20,8 +20,6 @@ namespace DispelRules
 {
 // Tuning: a damage over time whose damage left reaches this share of the unit's maximum health is heavy
 constexpr std::uint64_t HEAVY_DOT_PCT = 20;
-// The lowest tier counts while the dispeller has more mana than this share, or none (CF.283 (2))
-constexpr float REST_MANA_PCT = 60.0f;
 // Against players (PvP targets VG23), where whoever put an effect there puts it back:
 constexpr std::uint64_t WORTH_PCT = 10;        // [E] an enemy's heal or shield below this share of its health stays
 constexpr std::int32_t WORTH_BOOST_PCT = 15;   // [E] and a haste or a damage bonus below this
@@ -315,8 +313,14 @@ constexpr bool BelowFloor(std::int32_t leftMs, std::uint32_t floorMs)
     return floorMs && leftMs > 0 && static_cast<std::uint32_t>(leftMs) < floorMs;
 }
 
-// The lowest tier counts only while the dispeller has no mana or more than REST_MANA_PCT (CF.283 (2))
-constexpr bool RestAllowed(bool hasMana, float manaPct) { return !hasMana || manaPct > REST_MANA_PCT; }
+// The lowest tier counts only while the dispeller has no mana or more than the line, the medium mana line (KC.265)
+constexpr bool RestAllowed(bool hasMana, float manaPct, float linePct) { return !hasMana || manaPct > linePct; }
+
+// The lowest tier waits while the healer's patient is critical (KC.266)
+constexpr bool Due(Tier tier, bool patientCritical)
+{
+    return tier != Tier::None && (tier != Tier::Rest || !patientCritical);
+}
 
 // CF.280 (2): the dispeller's own slow or root while one of its Free rows that frees it is ready
 constexpr std::uint64_t FREED_MECHANICS =

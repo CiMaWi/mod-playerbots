@@ -19,30 +19,33 @@ namespace paladin
 {
 inline constexpr auto ProtectionRows = spec::Rows(
     // Survive, Dispel
-    SurviveRows, CureRows, FreedomRows,
+    ProtSurviveRows, CureRows, FreedomRows,
     // Interrupt: the interrupts, then Hand of Reckoning and the old chain behind it
     InterruptRows, spec::Taunt("hand of reckoning"), spec::Taunt("righteous defense"), spec::Taunt("avenger's shield"),
     spec::Taunt("judgement of wisdom"), spec::Taunt("judgement of light"),
     // Flight (awareness AS12b): the move tools and the racials
     FleeMoveRows, race::RaceRows,
-    // Heal: Divine Sacrifice for the group, cancelled right after it is up
-    ProtectRows, spec::Heal("divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard),
+    // Heal: the bot's own heal while solo; Divine Sacrifice for the group, cancelled right after it is up
+    ProtectRows, SoloSelfHealRows, spec::Heal("divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("cancel divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard)
         .When(spec::Has("divine sacrifice")),
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
-    // Rotation; Holy Shield's trigger renews it early: it keeps the rule
-    SnareRows, spec::Renewal("holy shield", Subject::Self),
+    // Rotation: the heals under the shield first; Holy Shield's trigger renews it early: it keeps the rule
+    BubbleHealRows, SnareRows, spec::Renewal("holy shield", Subject::Self),
     spec::Spender("hammer of wrath").When(spec::Trigger("target critical health")), ProtSealRows, ThreatRows,
-    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 3),
-    spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),
-    spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
-    spec::Aoe("judgement of light", spec::Centre::Target, 2),
-    spec::Spender("consecration").When(spec::Trigger("enough mana")), race::RaceCooldownRows,
+    // Holy Wrath's action asks for an undead or a demon in its reach (KC.236)
+    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("holy wrath", spec::Centre::Self, 2),
+    spec::Aoe("avenger's shield", spec::Centre::Target, 3), spec::Aoe("judgement of wisdom", spec::Centre::Target, 3),
+    spec::Aoe("judgement of light", spec::Centre::Target, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 2),
+    spec::Aoe("judgement of wisdom", spec::Centre::Target, 2), spec::Aoe("judgement of light", spec::Centre::Target, 2),
+    spec::Spender("consecration").When(DamageManaLine), race::RaceCooldownRows,
     spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
-    // the old defaults; Judgement of Light stands in for Judgement of Wisdom
+    // the old defaults; Judgement of Light stands in for Judgement of Wisdom; Avenger's Shield on one target (KC.232)
+    // after Hammer of the Righteous; then Exorcism on the mana line (KC.227)
     spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),
-    spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
+    spec::Spender("avenger's shield"), spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
+    spec::Spender("exorcism").When(DamageManaLine),
     // Filler
     spec::Filler("melee"));
 

@@ -57,6 +57,16 @@ enum class TacticId : uint8
     // TEMPORARY (positioning VP19): a melee bot does not run after an enemy player that circles out of its healer's
     // sight; goes when a value is chosen
     NoChase,
+    // TEMPORARY (positioning VP14a, round 2): Far14's and Far20's third value, up to 28 yd; and with Stand or
+    // StandRanged a place is worth more if it also sees the ground beside whom the bot watches. They go when a value is
+    // chosen
+    Far28,
+    Wide,
+    // TEMPORARY (positioning VP21): healers and ranged damage dealers go round a pillar before an enemy melee player
+    // that is as fast as they are and has not reached them (Circle), or also under its strikes (CircleAll). They go
+    // when a comparison has judged them
+    Circle,
+    CircleAll,
     Count
 };
 
@@ -130,6 +140,10 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"far14", "Far14", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"far20", "Far20", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"nochase", "NoChase", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"far28", "Far28", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"wide", "Wide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"circle", "Circle", TACTIC_SCOPE_ARENA, 0},
+    {"circleall", "CircleAll", TACTIC_SCOPE_ARENA, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

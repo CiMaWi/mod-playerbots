@@ -17,6 +17,10 @@ namespace WarlockTap
 // The tap costs health: it is allowed only while health stands above the medium health line (65 %)
 constexpr bool HealthAllows(uint8_t healthPct, uint8_t mediumHealth) { return healthPct > mediumHealth; }
 
+// With enemy players about, the health is what they fight for: the tap waits until the mana runs out (VM9)
+constexpr uint8_t DRY_MANA_PCT = 20;
+constexpr bool ManaAsksAmongPlayers(uint8_t manaPct) { return manaPct <= DRY_MANA_PCT; }
+
 // The non-combat upkeep's trigger: a mana user below 85 % mana whose health allows the tap
 constexpr bool UpkeepDue(uint8_t healthPct, uint8_t mediumHealth, bool hasMana, uint8_t manaPct)
 {

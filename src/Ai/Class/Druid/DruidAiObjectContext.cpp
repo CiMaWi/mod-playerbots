@@ -5,6 +5,7 @@
  */
 
 #include "DruidAiObjectContext.h"
+#include "ComboFinishTrigger.h"
 #include "DruidActions.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearActions.h"
@@ -88,23 +89,18 @@ public:
     {
         creators["thorns"] = &DruidTriggerFactoryInternal::thorns;
         creators["thorns on main tank"] = &DruidTriggerFactoryInternal::thorns_on_main_tank;
-        creators["faerie fire (feral)"] = &DruidTriggerFactoryInternal::faerie_fire_feral;
         creators["mark of the wild"] = &DruidTriggerFactoryInternal::mark_of_the_wild;
         creators["mark of the wild on party"] = &DruidTriggerFactoryInternal::mark_of_the_wild_on_party;
         creators["party member cure poison"] = &DruidTriggerFactoryInternal::party_member_cure_poison;
         creators["tree form"] = &DruidTriggerFactoryInternal::tree_form;
         creators["nature's swiftness active"] = &DruidTriggerFactoryInternal::natures_swiftness_active;
         creators["party member remove curse"] = &DruidTriggerFactoryInternal::party_member_remove_curse;
-        creators["mangle (bear)"] = &DruidTriggerFactoryInternal::mangle_bear_trigger;
         creators["lacerate"] = &DruidTriggerFactoryInternal::lacerate_trigger;
         creators["ferocious bite time"] = &DruidTriggerFactoryInternal::ferocious_bite_time;
-        creators["ferocious bite execute"] = &DruidTriggerFactoryInternal::ferocious_bite_execute;
-        creators["no healer dps strategy"] = &DruidTriggerFactoryInternal::no_healer_dps_strategy;
+        creators["target dies before next point"] = &DruidTriggerFactoryInternal::target_dies_before_next_point;
         creators["starfall"] = &DruidTriggerFactoryInternal::starfall;
-        creators["predator's swiftness"] = &DruidTriggerFactoryInternal::predators_swiftness;
-        creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
-        creators["rejuvenation blanket"] = &DruidTriggerFactoryInternal::rejuvenation_blanket;
-        creators["wild growth blanket"] = &DruidTriggerFactoryInternal::wild_growth_blanket;
+        creators["wrath eclipse turn"] = &DruidTriggerFactoryInternal::wrath_eclipse_turn;
+        creators["starfire eclipse turn"] = &DruidTriggerFactoryInternal::starfire_eclipse_turn;
         creators["healer should attack and not blanketing"] =
             &DruidTriggerFactoryInternal::healer_should_attack_and_not_blanketing;
         creators["aquatic form"] = &DruidTriggerFactoryInternal::aquatic_form;
@@ -114,27 +110,25 @@ private:
     static Trigger* natures_swiftness_active(PlayerbotAI* botAI) { return new NaturesSwiftnessActiveTrigger(botAI); }
     static Trigger* thorns(PlayerbotAI* botAI) { return new ThornsTrigger(botAI); }
     static Trigger* thorns_on_main_tank(PlayerbotAI* botAI) { return new ThornsOnMainTankTrigger(botAI); }
-    static Trigger* faerie_fire_feral(PlayerbotAI* botAI) { return new FaerieFireFeralTrigger(botAI); }
     static Trigger* mark_of_the_wild(PlayerbotAI* botAI) { return new MarkOfTheWildTrigger(botAI); }
     static Trigger* mark_of_the_wild_on_party(PlayerbotAI* botAI) { return new MarkOfTheWildOnPartyTrigger(botAI); }
     static Trigger* party_member_cure_poison(PlayerbotAI* botAI) { return new PartyMemberCurePoisonTrigger(botAI); }
     static Trigger* tree_form(PlayerbotAI* botAI) { return new TreeFormTrigger(botAI); }
     static Trigger* party_member_remove_curse(PlayerbotAI* botAI) { return new DruidPartyMemberRemoveCurseTrigger(botAI); }
-    static Trigger* mangle_bear_trigger(PlayerbotAI* botAI) { return new MangleBearTrigger(botAI); }
     static Trigger* lacerate_trigger(PlayerbotAI* botAI) { return new LacerateTrigger(botAI); }
     static Trigger* ferocious_bite_time(PlayerbotAI* botAI) { return new FerociousBiteTimeTrigger(botAI); }
-    static Trigger* ferocious_bite_execute(PlayerbotAI* botAI) { return new FerociousBiteExecuteTrigger(botAI); }
-    static Trigger* no_healer_dps_strategy(PlayerbotAI* botAI) { return new NoHealerDpsStrategyTrigger(botAI); }
-    static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
-    static Trigger* predators_swiftness(PlayerbotAI* botAI) { return new PredatorsSwiftnessTrigger(botAI); }
-    static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }
-    static Trigger* rejuvenation_blanket(PlayerbotAI* botAI)
+    static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {
-        return new BlanketHotTrigger(botAI, "rejuvenation blanket", "rejuvenation");
+        return new ComboFinishTrigger(botAI, {"mangle (cat)", "claw"});
     }
-    static Trigger* wild_growth_blanket(PlayerbotAI* botAI)
+    static Trigger* starfall(PlayerbotAI* botAI) { return new StarfallTrigger(botAI); }
+    static Trigger* wrath_eclipse_turn(PlayerbotAI* botAI)
     {
-        return new BlanketHotTrigger(botAI, "wild growth blanket", "wild growth");
+        return new EclipseTurnTrigger(botAI, "wrath eclipse turn", false);
+    }
+    static Trigger* starfire_eclipse_turn(PlayerbotAI* botAI)
+    {
+        return new EclipseTurnTrigger(botAI, "starfire eclipse turn", true);
     }
     static Trigger* healer_should_attack_and_not_blanketing(PlayerbotAI* botAI)
     {
@@ -168,6 +162,10 @@ public:
         creators["cancel cat form"] = &DruidAiObjectContextInternal::cancel_cat_form;
         creators["cancel moonkin form"] = &DruidAiObjectContextInternal::cancel_moonkin_form;
         creators["cancel aquatic form"] = &DruidAiObjectContextInternal::cancel_aquatic_form;
+        creators["reshift cat form"] = &DruidAiObjectContextInternal::reshift_cat_form;
+        creators["reshift bear form"] = &DruidAiObjectContextInternal::reshift_bear_form;
+        creators["reshift dire bear form"] = &DruidAiObjectContextInternal::reshift_dire_bear_form;
+        creators["reshift moonkin form"] = &DruidAiObjectContextInternal::reshift_moonkin_form;
         creators["mangle (bear)"] = &DruidAiObjectContextInternal::mangle_bear;
         creators["maul"] = &DruidAiObjectContextInternal::maul;
         creators["bash"] = &DruidAiObjectContextInternal::bash;
@@ -266,6 +264,10 @@ private:
     static Action* cancel_cat_form(PlayerbotAI* botAI) { return new CastCancelCatFormAction(botAI); }
     static Action* cancel_moonkin_form(PlayerbotAI* botAI) { return new CastCancelMoonkinFormAction(botAI); }
     static Action* cancel_aquatic_form(PlayerbotAI* botAI) { return new CastCancelAquaticFormAction(botAI); }
+    static Action* reshift_cat_form(PlayerbotAI* botAI) { return new CastReshiftCatFormAction(botAI); }
+    static Action* reshift_bear_form(PlayerbotAI* botAI) { return new CastReshiftBearFormAction(botAI); }
+    static Action* reshift_dire_bear_form(PlayerbotAI* botAI) { return new CastReshiftDireBearFormAction(botAI); }
+    static Action* reshift_moonkin_form(PlayerbotAI* botAI) { return new CastReshiftMoonkinFormAction(botAI); }
     static Action* mangle_bear(PlayerbotAI* botAI) { return new CastMangleBearAction(botAI); }
     static Action* maul(PlayerbotAI* botAI) { return new CastMaulAction(botAI); }
     static Action* bash(PlayerbotAI* botAI) { return new CastBashAction(botAI); }
@@ -382,14 +384,12 @@ class DruidValueContextInternal : public NamedObjectContext<UntypedValue>
 public:
     DruidValueContextInternal()
     {
-        creators["eclipse solar proc time"] = &DruidValueContextInternal::eclipse_solar_proc_time;
-        creators["eclipse lunar proc time"] = &DruidValueContextInternal::eclipse_lunar_proc_time;
+        creators["last eclipse"] = &DruidValueContextInternal::last_eclipse;
         creators["blanket hot target"] = &DruidValueContextInternal::blanket_hot_target;
     }
 
 private:
-    static UntypedValue* eclipse_solar_proc_time(PlayerbotAI* botAI) { return new EclipseSolarProcTimeValue(botAI); }
-    static UntypedValue* eclipse_lunar_proc_time(PlayerbotAI* botAI) { return new EclipseLunarProcTimeValue(botAI); }
+    static UntypedValue* last_eclipse(PlayerbotAI* botAI) { return new LastEclipseValue(botAI); }
     static UntypedValue* blanket_hot_target(PlayerbotAI* botAI) { return new BlanketHotTargetValue(botAI); }
 };
 

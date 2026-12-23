@@ -520,7 +520,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
         visit(AvoidFamily, 17, "Avoid");
-        visit(InterruptFamily, 38, "Interrupt");
+        visit(InterruptFamily, 37, "Interrupt");
         visit(DefensiveFamily, 30, "Defensive");
         visit(FakeFamily, 20, "Fake");
         visit(LosFamily, 14, "Los");
