@@ -397,18 +397,95 @@ void Draws()
     Patient const patient = Classify(Make(1, 500, NO_LOSS, false, false, 10.0f), BARS);
     Patient const urgent = Classify(Make(2, 200, NO_LOSS, false, false, 12.0f), BARS);
     Patient const milder = Classify(Make(3, 800, NO_LOSS, false, false, 12.0f), BARS);
-    Check(HealRules::Draws(urgent, patient, contact), "an unseen member before the patient draws");
-    Check(!HealRules::Draws(milder, patient, contact), "an unseen member after the patient does not");
-    Check(HealRules::Draws(milder, Patient{}, contact), "with no patient any unseen member draws");
-    Check(!HealRules::Draws(Patient{}, patient, contact), "no unseen member, no draw");
-    Check(!HealRules::Draws(Classify(Make(4, 100, NO_LOSS, false, true, 12.0f), BARS), patient, contact),
+    Check(HealRules::Draws(true, urgent, patient, contact), "an unseen member before the patient draws");
+    Check(!HealRules::Draws(true, milder, patient, contact), "an unseen member after the patient does not");
+    Check(HealRules::Draws(true, milder, Patient{}, contact), "with no patient any unseen member draws");
+    Check(!HealRules::Draws(true, Patient{}, patient, contact), "no unseen member, no draw");
+    Check(!HealRules::Draws(true, Classify(Make(4, 100, NO_LOSS, false, true, 12.0f), BARS), patient, contact),
           "a pet or charmed unit never draws");
-    Check(!HealRules::Draws(Classify(Make(5, 200, NO_LOSS, false, false, contact), BARS), patient, contact),
+    Check(!HealRules::Draws(true, Classify(Make(5, 200, NO_LOSS, false, false, contact), BARS), patient, contact),
           "a member at contact does not draw");
-    Check(HealRules::Draws(Classify(Make(6, 200, NO_LOSS, false, false, contact + 0.01f), BARS), patient, contact),
-          "a member just beyond contact draws");
-    Check(!HealRules::Draws(Classify(Make(7, 500, NO_LOSS, false, false, 12.0f), BARS), patient, contact),
+    Check(
+        HealRules::Draws(true, Classify(Make(6, 200, NO_LOSS, false, false, contact + 0.01f), BARS), patient, contact),
+        "a member just beyond contact draws");
+    Check(!HealRules::Draws(true, Classify(Make(7, 500, NO_LOSS, false, false, 12.0f), BARS), patient, contact),
           "an equal member farther than the patient comes after it");
+    // KC32: out of a fight no heal reach walks
+    Check(!HealRules::Draws(false, urgent, patient, contact), "out of a fight an unseen member does not draw");
+    Check(!HealRules::Draws(false, urgent, Patient{}, contact), "nor with no patient");
+}
+
+// The pick's pass over the members it skipped by sight alone (PartyMemberToHeal::Calculate)
+Patient Unseen(std::vector<Patient> const& skipped, float contact)
+{
+    Patient kept;
+    for (Patient const& patient : skipped)
+        if (KeepsUnseen(patient, kept, contact))
+            kept = patient;
+    return kept;
+}
+
+// KC32: a pet, a charmed unit or a member at contact, which may not draw, hides no less urgent member who may
+void Hidden()
+{
+    float const contact = 0.45f;
+    Patient const pet = Classify(Make(1, 100, NO_LOSS, false, true, 12.0f), BARS);
+    Patient const touched = Classify(Make(2, 100, NO_LOSS, false, false, contact), BARS);
+    Patient const player = Classify(Make(3, 600, NO_LOSS, false, false, 12.0f), BARS);
+    Check(pet.found && Before(pet, player) && Before(touched, player), "the pet and the member at contact come first");
+    for (auto const& skipped : {std::vector<Patient>{pet, player}, std::vector<Patient>{player, pet}})
+        Check(HealRules::Draws(true, Unseen(skipped, contact), Patient{}, contact) &&
+                  Unseen(skipped, contact).guid == player.guid,
+              "an urgent unseen pet does not hide a less urgent unseen player");
+    for (auto const& skipped : {std::vector<Patient>{touched, player}, std::vector<Patient>{player, touched}})
+        Check(Unseen(skipped, contact).guid == player.guid, "nor does an unseen member at contact");
+    Check(!Unseen({pet, touched}, contact).found, "with nobody who may draw none is kept");
+
+    // over generated sets: the draw is the least of those that may draw, when he comes before the patient
+    Gen gen;
+    bool same = true;
+    int draws = 0;
+    int hidden = 0;
+    for (int round = 0; round < 20000; ++round)
+    {
+        std::vector<Patient> skipped;
+        std::uint32_t const count = 1 + gen.Next(5);
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            Patient const patient =
+                Classify(Make(10 + i, 1 + gen.Next(MAX), static_cast<float>(gen.Next(30)), false, gen.Chance(40),
+                              gen.Chance(20) ? 0.0f : 1.0f + static_cast<float>(gen.Next(30))),
+                         BARS);
+            if (patient.found)
+                skipped.push_back(patient);
+        }
+        Patient const seen =
+            gen.Chance(30)
+                ? Patient{}
+                : Classify(Make(99, 1 + gen.Next(MAX), static_cast<float>(gen.Next(30)), false, false, 5.0f), BARS);
+        std::vector<Patient> sorted = skipped;
+        std::sort(sorted.begin(), sorted.end(), Before);
+        auto const first = std::find_if(sorted.begin(), sorted.end(),
+                                        [&](Patient const& p) { return !p.pet && p.distance > contact; });
+        bool const expected = first != sorted.end() && (!seen.found || Before(*first, seen));
+        Patient const kept = Unseen(skipped, contact);
+        bool const drawn = HealRules::Draws(true, kept, seen, contact);
+        same = same && drawn == expected && (!drawn || kept.guid == first->guid);
+        draws += drawn;
+        hidden += drawn && first != sorted.begin();
+    }
+    Check(same, "the draw is the most urgent unseen member who may draw, in every set");
+    Check(draws > 1000 && hidden > 1000, "the sets hold draws, and draws behind a more urgent pet or touched member");
+}
+
+// KC32: a heal reach held back by its own running walk is no failed reach
+void Walks()
+{
+    Check(ReachWalks(true, 5000, 5000, true), "its own last move runs: it walks");
+    Check(!ReachWalks(true, 5000, 5000, false), "its own last move ended and the bot stands: refused");
+    Check(!ReachWalks(true, 5000, 6000, true), "another action's move holds it back: refused");
+    Check(!ReachWalks(true, 0, 0, true), "it never ordered a move: refused");
+    Check(!ReachWalks(false, 5000, 5000, true), "refused for another cause while it moves: refused");
 }
 }  // namespace
 
@@ -423,6 +500,8 @@ int main()
     Stops();
     Live();
     Draws();
+    Hidden();
+    Walks();
     std::cout << "heal-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

@@ -78,7 +78,7 @@ Player* GetFirstPlayerSpellTarget(Spell* spell, Unit* caster)
     if (!spell || !caster)
         return nullptr;
 
-    if (Unit* unitTarget = spell->m_targets.GetUnitTarget())
+    if (Unit* unitTarget = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()))
         return unitTarget->ToPlayer();
 
     std::list<TargetInfo> const& targets = *spell->GetUniqueTargetInfo();

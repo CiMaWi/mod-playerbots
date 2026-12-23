@@ -1185,6 +1185,21 @@ public:
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
     }
 
+    // Map thread (the harness's timeout: world thread), after the core revived the dead and before it refills the
+    // living: the end state of a counting bot (test bench VT6)
+    void OnBattlegroundEndReward(Battleground* bg, Player* player, TeamId /*winnerTeam*/) override
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+        if (!botAI)
+            return;
+
+        auto const score = bg->GetPlayerScores()->find(player->GetGUID().GetCounter());
+        if (score != bg->GetPlayerScores()->end())
+            botAI->AddPvpTestMissedDeath(score->second->GetDeaths());
+
+        botAI->ReadPvpTestEndState();
+    }
+
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
         BGTactics::ClearBotStrategies(bg->GetInstanceID());

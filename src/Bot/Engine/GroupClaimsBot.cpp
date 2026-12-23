@@ -160,7 +160,7 @@ std::size_t Others(PlayerbotAI* botAI, std::array<Store const*, MAXRAIDSIZE>& ou
 // The hold's control auras (CF.140 (1)): the claim's control kinds without the silence, which holds nothing
 bool HoldAura(std::uint32_t aura) { return IsControlAura(aura) && aura != AURA_MOD_SILENCE; }
 
-// The aura kinds the core's break-by-damage test reads (Unit::HasBreakableByDamageCrowdControlAura)
+// The aura kinds the break tests read (Unit::HasBreakableByDamageCrowdControlAura's five, and Hex's pacify-silence)
 ControlRules::AuraKind BreakKind(uint32 aura)
 {
     switch (aura)
@@ -175,10 +175,27 @@ ControlRules::AuraKind BreakKind(uint32 aura)
             return ControlRules::AuraKind::Root;
         case SPELL_AURA_TRANSFORM:
             return ControlRules::AuraKind::Transform;
+        case SPELL_AURA_MOD_PACIFY_SILENCE:
+            return ControlRules::AuraKind::PacifySilence;
         default:
             return ControlRules::AuraKind::Other;
     }
 }
+
+std::array<ControlRules::EffectKind, 3> BreakEffects(SpellInfo const* spell)
+{
+    std::array<ControlRules::EffectKind, 3> effects{};
+    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
+    {
+        SpellEffectInfo const& effect = spell->Effects[i];
+        effects[i] = ControlRules::EffectKind{effect.IsAura(), BreakKind(effect.ApplyAuraName)};
+    }
+    return effects;
+}
+
+// The core gives the control auras of such a spell a damage cap (AuraEffect::CalculateAmount: proc flags and no
+// triggered spell) and removes them once damage has used it up (HandleBreakableCCAuraProc)
+bool HasDamageCap(SpellInfo const* spell) { return spell->ProcFlags && !spell->HasAura(SPELL_AURA_PROC_TRIGGER_SPELL); }
 
 // CF.141 (4): the units with a seen live Control claim of the group's other bots and their break bit, for one reader
 // and one world update (one map, one thread: a map thread updates its bots one after another, so one list a thread)
@@ -292,13 +309,13 @@ bool BreaksByDamage(SpellInfo const* spell)
     if (SpellInfo const* const trapSpell = TrapSpellOf(spell).spell)
         spell = trapSpell;
 
-    std::array<ControlRules::EffectKind, 3> effects{};
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        SpellEffectInfo const& effect = spell->Effects[i];
-        effects[i] = ControlRules::EffectKind{effect.IsAura(), BreakKind(effect.ApplyAuraName)};
-    }
-    return ControlRules::ControlBreaks(effects, (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0);
+    return ControlRules::ControlBreaks(
+        BreakEffects(spell), (spell->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0, HasDamageCap(spell));
+}
+
+bool CappedHold(SpellInfo const* spell)
+{
+    return spell && ControlRules::CappedHold(BreakEffects(spell), HasDamageCap(spell));
 }
 
 ReliefEffects ReliefOf(SpellInfo const* tool)

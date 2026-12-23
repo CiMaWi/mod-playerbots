@@ -327,12 +327,28 @@ void PvpTestArenaJob::Abort(std::string const& reason)
         return;
 
     // The scores die with the arena, so a stopped fight keeps what was counted so far
-    if (_stage == Stage::Monitor)
+    bool const monitored = _stage == Stage::Monitor;
+    if (monitored)
     {
         if (Battleground* arena = sBattlegroundMgr->GetBattleground(_instanceId, _bgTypeId))
             CaptureScores(arena);
 
         _result.FightMs = _fightStarted ? _totalMs - _fightStartMs : 0;
+    }
+
+    // VT6: no arena end reads a stopped match, so it is read live
+    if (monitored)
+    {
+        for (PvpTestSideRecord& sideRecord : _record.Sides)
+        {
+            for (PvpTestBotRecord& bot : sideRecord.Bots)
+            {
+                ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(bot.Guid);
+                Player const* player = ObjectAccessor::FindConnectedPlayer(guid);
+                if (player && player->InBattleground())
+                    PvpTestReadEndState(bot, player);
+            }
+        }
     }
 
     _result.Outcome = "stopped";
@@ -349,6 +365,9 @@ void PvpTestArenaJob::Update(uint32 diff)
     _stageMs += diff;
     _totalMs += diff;
     _tickMs += diff;
+    if (_fightStarted && _stage == Stage::Monitor)
+        ++_fightTicks;
+
     bool const slowTick = _tickMs >= TickIntervalMs;
     if (slowTick)
         _tickMs = 0;
@@ -702,13 +721,16 @@ void PvpTestArenaJob::CaptureRoster()
                  _sideB.Label, _record.MatchId, traced);
 }
 
-// Counting on zeroes the executed casts, so the count starts with the fight; off when the match is torn down
+// On at the gates, for a bot that does not count yet (CaptureRoster zeroed the counters); off when the match is torn
+// down
 void PvpTestArenaJob::SetCounting(bool on)
 {
     for (ObjectGuid const& guid : AllMembers())
     {
         Player* player = ObjectAccessor::FindConnectedPlayer(guid);
-        if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+        PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
+        // VT6: at the gates a bot that already counts (since CaptureRoster) keeps what the preparation counted
+        if (botAI && !(on && botAI->IsPvpTestCounting()))
             botAI->SetPvpTestCounting(on);
     }
 }
@@ -716,7 +738,8 @@ void PvpTestArenaJob::SetCounting(bool on)
 // The battleground's score map dies with the battleground, and a bot that leaves takes its score entry along, so this
 // runs on every slow tick while the fight is on and again when the winner is first seen. It only ever fills in: a bot
 // whose entry is already gone keeps the values of the last snapshot. A bot that never had a score entry never entered
-// the arena; its scores stay zero.
+// the arena; its scores stay zero. The deaths and the end state (VT6) come from the bot itself, so they do not need
+// the entry.
 void PvpTestArenaJob::CaptureScores(Battleground const* arena)
 {
     auto const* scores = arena->GetPlayerScores();
@@ -724,6 +747,11 @@ void PvpTestArenaJob::CaptureScores(Battleground const* arena)
     {
         for (PvpTestBotRecord& bot : sideRecord.Bots)
         {
+            Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
+            PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
+            if (botAI && _fightStarted)
+                PvpTestTakeEndFacts(bot, botAI->GetPvpTestCounters(), _totalMs - _fightStartMs);
+
             auto const itr = scores->find(bot.Guid);
             if (itr == scores->end() || !itr->second)
                 continue;
@@ -735,8 +763,7 @@ void PvpTestArenaJob::CaptureScores(Battleground const* arena)
             bot.Deaths = itr->second->GetDeaths();
             bot.HonorableKills = itr->second->GetHonorableKills();
 
-            Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
-            if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
+            if (botAI)
             {
                 PvpTestCounterBlock const& counters = botAI->GetPvpTestCounters();
                 bot.Casts = counters.Executed;
@@ -759,6 +786,7 @@ PvpTestMatchRecord PvpTestArenaJob::BuildRecord() const
     record.Reason = _result.Reason;
     record.FailedStage = _result.FailedStage;
     record.FightMs = _result.FightMs;
+    record.TickMs = PvpTestRecordRules::MeanTickMs(_result.FightMs, _fightTicks);
     record.TotalMs = _result.TotalMs ? _result.TotalMs : _totalMs;
     if (record.Outcome.empty())
     {

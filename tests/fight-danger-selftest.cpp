@@ -9,7 +9,9 @@
 // own and the group's value alike; the group cases (five against three normal enemies low, against six elites hard,
 // a boss raises the group's value to its floor and leaves the own, a member missing from the list lowers the group's
 // life, an enemy on a pet waits, a held or fleeing one waits, a dead member is none); life and fight seconds
-// monotone; a seeded search over random situations for the value's bounds. Item use's own selftest keeps Danger's.
+// monotone; the burst term of a measured loss (KC.28: a weak, a nearly dead or no living enemy; a steady small loss;
+// none without a measured loss); a seeded search over random situations for the value's bounds. Item use's own
+// selftest keeps Danger's.
 
 #include <algorithm>
 #include <cmath>
@@ -333,33 +335,67 @@ void Search(std::uint32_t seed, std::uint32_t rounds)
     Check(floor == 0, "search: a living boss floors the group's value (" + std::to_string(floor) + " below)");
 }
 
-// CF17c (CF.189): the highest health share of the fight's living enemies, the defensive rule's tenth
-NearUnit Wounded(float healthPct)
+// KC.28: a measured loss is also weighed as a burst of BURST_SECONDS, against a weak or nearly dead enemy and with no
+// living enemy sampled; without a measured loss the value is the old one (the expected loss has no burst term)
+NearUnit Wounded(float healthPct, std::uint8_t level = LEVEL)
 {
     NearUnit unit = Enemy(Rank::Normal, true, false);
     unit.healthPct = healthPct;
+    unit.level = level;
     return unit;
 }
 
-void EnemyLeft()
+// The bot at healthPct with a measured loss of lossPct of its health a second
+Situation Losing(std::vector<NearUnit> const& units, float healthPct, float lossPct)
 {
-    Check(FightDangerOf(Fight(1, {})).topEnemyLeft == 0.0f, "enemy left: no enemy, none left");
-    Check(Near(FightDangerOf(Fight(1, {Wounded(40.0f)})).topEnemyLeft, 0.4f, 0.0001f),
-          "enemy left: one enemy at 40 % leaves 0.4");
-    Check(Near(FightDangerOf(Fight(1, {Wounded(8.0f), Wounded(70.0f), Wounded(30.0f)})).topEnemyLeft, 0.7f, 0.0001f),
-          "enemy left: several enemies leave the highest share");
-    Check(Near(FightDangerOf(Fight(1, {Wounded(0.0f), Wounded(5.0f)})).topEnemyLeft, 0.05f, 0.0001f),
-          "enemy left: a dead enemy counts for nothing");
-    Check(FightDangerOf(Fight(1, {Wounded(0.0f)})).topEnemyLeft == 0.0f, "enemy left: only a dead enemy, none left");
-    NearUnit away = Wounded(90.0f);
-    away.inFight = false;
-    Check(Near(FightDangerOf(Fight(1, {away, Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
-          "enemy left: an enemy out of the fight is not counted");
-    Check(Near(FightDangerOf(Fight(3, {Member(100.0f), Wounded(20.0f)})).topEnemyLeft, 0.2f, 0.0001f),
-          "enemy left: a member is no enemy");
-    Situation calm = Fight(1, {Wounded(60.0f)});
-    calm.inFight = false;
-    Check(FightDangerOf(calm).topEnemyLeft == 0.0f, "enemy left: no fight, none left");
+    Situation situation = Fight(1, units, healthPct);
+    situation.healthLossPerSecond = lossPct * static_cast<float>(situation.maxHealth) / 100.0f;
+    return situation;
+}
+
+void Burst()
+{
+    // 31 % to 2 % in two samples a second apart (14.5 % a second): above 0.15 at either, against a weak enemy (a grey
+    // one of level 1 at full health) and against an enemy at 5 %, which the fight term alone puts at 0.07 on the first
+    std::vector<NearUnit> const weak = {Wounded(100.0f, 1)};
+    std::vector<NearUnit> const dying = {Wounded(5.0f)};
+    for (float const health : {31.0f, 16.5f})
+    {
+        std::string const at = health > 20.0f ? " at 31 %" : " at 16.5 %";
+        Check(FightDangerOf(Losing(weak, health, 14.5f)).danger > 0.15f, "burst: 14.5 %/s against a weak enemy" + at);
+        Check(FightDangerOf(Losing(dying, health, 14.5f)).danger > 0.15f,
+              "burst: 14.5 %/s against an enemy at 5 %" + at);
+    }
+    Check(Near(FightDangerOf(Losing(dying, 31.0f, 14.5f)).liveS, 31.0f / 14.5f, 0.001f),
+          "burst: the measured loss sets the life seconds against a nearly dead enemy");
+
+    // no living enemy sampled: none at all, or only a dead one; 20 %/s at 40 % lives 2 s
+    NearUnit fallen = Wounded(0.0f);
+    for (std::vector<NearUnit> const& units : {std::vector<NearUnit>{}, std::vector<NearUnit>{fallen}})
+    {
+        FightDanger const value = FightDangerOf(Losing(units, 40.0f, 20.0f));
+        std::string const which = units.empty() ? "no enemy" : "a dead enemy";
+        Check(value.fightS == 0.0f, "burst: " + which + " leaves no fight seconds");
+        Check(value.danger > 0.15f, "burst: " + which + ", 20 %/s at 40 % is above 0.15");
+        Check(Near(value.liveS, 2.0f, 0.001f), "burst: " + which + ", 20 %/s at 40 % lives 2 s");
+    }
+
+    // a steady small loss stays quiet: 2 %/s at 80 % against an enemy at 10 %, and the fight term decides against a
+    // fresh normal enemy (about 0.08)
+    Check(FightDangerOf(Losing({Wounded(10.0f)}, 80.0f, 2.0f)).danger < 0.05f,
+          "burst: a steady 2 %/s at 80 % against an enemy at 10 % stays below 0.05");
+    float const fresh = FightDangerOf(Losing({Wounded(100.0f)}, 80.0f, 2.0f)).danger;
+    Check(Near(fresh, SpendDetail::DangerOfRatio(KILL_SECONDS * 0.02f / 0.8f), 0.0001f) && Near(fresh, 0.08f, 0.01f),
+          "burst: against a fresh enemy the fight term alone decides (0.08)");
+
+    // without a measured loss the old value: one enemy at 10 % on a bot at full health, the expected loss
+    FightDanger const expected = FightDangerOf(Fight(1, {Wounded(10.0f)}));
+    Check(Near(expected.danger, SpendDetail::DangerOfRatio(KILL_SECONDS * 0.1f * (1.0f / KILLED_SECONDS)), 0.00001f),
+          "no measured loss: the fight term alone, no burst");
+    Check(Near(expected.liveS, KILLED_SECONDS, 0.01f), "no measured loss: the expected loss sets the life seconds");
+    Situation still = Fight(1, {});
+    Check(FightDangerOf(still).danger == 0.0f && FightDangerOf(still).liveS == NO_LOSS_SECONDS,
+          "no measured loss and no enemy: no danger, no loss");
 }
 }  // namespace
 
@@ -368,7 +404,7 @@ int main()
     Alone();
     Group();
     Monotone();
-    EnemyLeft();
+    Burst();
     Search(20261218u, 100000u);
     std::cout << "fight-danger: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
