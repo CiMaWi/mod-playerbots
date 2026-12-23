@@ -53,6 +53,7 @@ Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster);
 
 // Heroic Throw of a warrior with both ranks of Gag Order: the talent's own spell silences the unit it hits, so the
 // tool's effects do not show it (one rank does so at every other throw, too few to count on)
+inline constexpr uint32 HEROIC_THROW = 57755;
 bool SilencesByTalent(SpellInfo const* tool, Unit const* caster);
 
 // The hold's `immune` test (CF.140 (1)): one of the tool's control effects aimed at the unit (an aura of the stun,

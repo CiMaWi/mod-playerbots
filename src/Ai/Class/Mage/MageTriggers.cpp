@@ -143,10 +143,13 @@ bool FlamestrikeNearbyTrigger::IsActive()
 
 bool TargetFrozenTrigger::IsActive()
 {
+    constexpr uint32 HUNGERING_COLD = 51209;
     Unit* const target = AI_VALUE(Unit*, "current target");
     if (!target || target->HasAuraState(AURA_STATE_FROZEN) != frozen)
         return false;
-    // A root is there to be used up; a stun or a sheep that damage ends is a mate's control
-    return !frozen || (!target->HasBreakableByDamageAuraType(SPELL_AURA_MOD_STUN, 0) &&
-                       !target->HasBreakableByDamageAuraType(SPELL_AURA_MOD_CONFUSE, 0));
+    // A root is there to be used up; a stun or a sheep that damage ends is a mate's control, and so is Hungering Cold,
+    // which ends at the first hit without the flag that says so
+    return !frozen ||
+           (!target->HasBreakableByDamageAuraType(SPELL_AURA_MOD_STUN, 0) &&
+            !target->HasBreakableByDamageAuraType(SPELL_AURA_MOD_CONFUSE, 0) && !target->HasAura(HUNGERING_COLD));
 }

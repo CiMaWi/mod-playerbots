@@ -9,7 +9,6 @@
 #include <cmath>
 
 #include "CombatTarget.h"
-#include "GroupClaimsBot.h"
 #include "LeapLanding.h"
 #include "NaturalTurn.h"
 #include "PetDefines.h"
@@ -258,14 +257,14 @@ bool ElementalFreezeAction::isUseful()
     if (!elemental || elemental->GetEntry() != NPC_WATER_ELEMENTAL_TEMP || !elemental->IsAlive() || !target)
         return false;
 
-    // Every test the cast makes: it stops the bolt under way, so it may not fail after that
+    // Every test the cast makes: it stops the bolt under way, so it may not fail after that. The root is what it is for
     SpellInfo const* const freeze = sSpellMgr->GetSpellInfo(ELEMENTAL_FREEZE);
-    if (!freeze || elemental->GetSpellHistory()->HasCooldown(ELEMENTAL_FREEZE) ||
-        elemental->HasUnitState(UNIT_STATE_CONTROLLED) || elemental->HasAuraType(SPELL_AURA_MOD_SILENCE) ||
+    if (!freeze || !elemental->GetSpellHistory()->IsReady(freeze) || elemental->HasUnitState(UNIT_STATE_CONTROLLED) ||
+        elemental->HasUnitFlag(UNIT_FLAG_SILENCED) ||
         static_cast<int32>(elemental->GetPower(POWER_MANA)) <
             freeze->CalcPowerCost(elemental, freeze->GetSchoolMask()) ||
-        elemental->GetExactDist(target) > freeze->GetMaxRange(false) || !elemental->IsWithinLOSInMap(target) ||
-        !GroupClaims::ControlLands(freeze, target, elemental))
+        elemental->GetExactDist(target) > freeze->GetMaxRange(false) || target->IsImmunedToSpell(freeze, elemental) ||
+        target->IsImmunedToSpellEffect(freeze, EFFECT_1, elemental))
         return false;
 
     // Its damage would end a control that a mate holds on the target or beside it
@@ -278,7 +277,7 @@ bool ElementalFreezeAction::isUseful()
             CombatTarget::BreakableControl(botAI, unit))
             return false;
     }
-    return true;
+    return elemental->IsWithinLOSInMap(target);
 }
 
 bool ElementalFreezeAction::Execute(Event /*event*/)

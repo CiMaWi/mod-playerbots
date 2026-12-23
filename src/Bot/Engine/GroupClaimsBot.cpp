@@ -45,7 +45,6 @@ static_assert(AURA_MOD_CONFUSE == SPELL_AURA_MOD_CONFUSE && AURA_MOD_CHARM == SP
 
 namespace
 {
-constexpr uint32 HEROIC_THROW = 57755;
 constexpr uint32 GAG_ORDER_RANK_2 = 12958;
 constexpr uint32 GAG_ORDER_SILENCE = 18498;
 
@@ -416,6 +415,9 @@ Press ReadPress(Unit const* caster, SpellInfo const* info, Unit* target)
     press.enemy = caster->IsHostileTo(target);
     press.effects = ToolEffects(info, target, caster);
     press.cast = ReadRunning(target).cast;
+    // A talent's silence counts as the end of a cast, not as a control of who casts nothing
+    if (!press.cast.running && SilencesByTalent(info, caster))
+        return {};
     return press;
 }
 

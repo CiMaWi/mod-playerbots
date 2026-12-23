@@ -215,6 +215,10 @@ Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
             continue;
         if (mate)
         {
+            // Heroic Throw stops a cast only by its talent
+            if (spellId == GroupClaims::HEROIC_THROW &&
+                !GroupClaims::SilencesByTalent(sSpellMgr->GetSpellInfo(spellId), bot))
+                continue;
             held.mateAnswer = true;
             held.mateTool = held.mateTool || protects;
             continue;
