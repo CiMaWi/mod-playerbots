@@ -406,7 +406,8 @@ struct Visited
 class VisitBook
 {
 public:
-    // A stored row; false (left out) for a row of another kind, without a place, or a second row of one place
+    // A stored row; false (no new place) for a row of another kind, without a place, or a second row of one place,
+    // of which the newer is kept (LC41: two stored continent rows can count to one continent)
     bool Load(Row row)
     {
         std::optional<VisitPlace> const place = VisitPlaceOf(row);
@@ -414,7 +415,10 @@ public:
             return false;
 
         uint64_t const key = KeyOf(*place, *place == VisitPlace::Zone ? row.Zone : row.Map);
-        return _rows.emplace(key, std::move(row)).second;
+        auto const [found, added] = _rows.try_emplace(key, row);
+        if (!added && row.Time > found->second.Time)
+            found->second = std::move(row);
+        return added;
     }
 
     // The bot entered a zone at now: a dungeon or raid is one place (its map), elsewhere the zone, and the continent

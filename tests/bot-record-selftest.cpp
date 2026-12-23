@@ -439,6 +439,17 @@ void Visits()
               "a continent row stored on the start zone's map loads as one row where it counts to");
         uint32_t id = 900;
         std::vector<Visited> const later = reread.Enter(azuremyst, now + 50, id);
+        // the newer of the two is the one kept, whichever is read first
+        for (bool const newerFirst : {false, true})
+        {
+            VisitBook two;
+            Row newer = kept;
+            newer.Time = moved.Time + 10;
+            two.Load(newerFirst ? newer : moved);
+            two.Load(newerFirst ? moved : newer);
+            Check(two.Size() == 1 && two.Rows()[0].EventId == newer.EventId && two.Rows()[0].Time == newer.Time,
+                  "of two stored rows for one continent the newer is kept");
+        }
         Check(later.size() == 2 && !later[1].Added && later[1].Visit.Time == now + 50 && reread.Size() == 2,
               "an entry after the load moves its time and adds no continent row");
     }
