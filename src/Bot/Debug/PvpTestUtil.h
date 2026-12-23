@@ -65,7 +65,7 @@ std::string FormatDuration(uint32 ms);
 std::string DescribeMember(ObjectGuid const& guid);
 void LeaveQueues(Player* player);
 // Ammunition, reagents and poisons filled up as at the bot's creation: a lab bot fights hundreds of times and nothing
-// else gives it any, so a later fight would be played without them
+// else gives it any
 void Restock(Player* player);
 // The levels asked for, or the server's level cap when none were
 PvpTestLevels LevelsOrCap(PvpTestLevels const& levels);

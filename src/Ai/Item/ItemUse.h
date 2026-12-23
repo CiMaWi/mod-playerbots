@@ -105,7 +105,7 @@ struct BuffState
     std::uint32_t queuedMs{0};   // when the queue was filled
     std::uint32_t mealMs{0};     // when the last buff meal began (BUFF_MEAL_MS long), 0 none
     std::uint32_t seenSerial{0};
-    bool seenMatch{false};  // it stood in a battleground or an arena: an arena wipes the coatings at the door
+    bool seenMatch{false};  // it stood in a battleground or an arena, where BuffBot::slows holds
     std::uint8_t seenAhead{0};
     bool started{false};
 };
