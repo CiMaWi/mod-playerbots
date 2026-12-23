@@ -1408,6 +1408,16 @@
             "success": "pvp-fight: \\d+ passed, 0 failed"
         },
         {
+            "file": "match-trace-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "match-trace: \\d+ passed, 0 failed"
+        },
+        {
             "file": "pvp-record-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"
