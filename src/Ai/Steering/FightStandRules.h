@@ -131,7 +131,12 @@ enum class Mutant : std::uint8_t
     WalksAgain,        // FAR: a long walk begins at once after one that came to nothing
     WalksForever,      // FAR: a long walk has no end in time
     HoldsFromStart,    // FAR: the hold of a place runs while the bot is on its long way there
-    GainOverCover      // FAR: a long walk to the only exit needs the gain too
+    GainOverCover,     // FAR: a long walk to the only exit needs the gain too
+    ChasesOn,          // VP19: a circler is never let go
+    LimitsUnasked,     // VP19: the healer's key makes a melee bot let go
+    LeavesOrdered,     // VP19: a target somebody ordered is let go too
+    TrailsUnseen,      // VP19: a place counts whether the healer saw the bot there or not
+    TrustsHealer       // VP19: a place counts though the healer no longer sees it
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -558,14 +563,14 @@ struct Mate
 };
 
 // Whether a step asks anything: a stance is held already, or an enemy player is in the fight and the budget lets the
-// bot stand near cover. A fight with creatures ends here
-inline bool Runs(bool holds, bool pvpFight, float budget, bool hides = false)
+// bot stand near cover, or `acts`: it hides from casts or lets a circler go. A fight with creatures ends here
+inline bool Runs(bool holds, bool pvpFight, float budget, bool acts = false)
 {
-    return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && (budget > 0.0f || hides));
+    return holds || ((pvpFight || Wrong(Mutant::StandsAlone)) && (budget > 0.0f || acts));
 }
 
 // What is switched on for the bot (§1.13): near cover for healers and for ranged damage dealers, the own healer's
-// sight, a hide from a cast
+// sight, a hide from a cast, the melee limit
 struct Keys
 {
     bool nearHeal = false;
@@ -574,6 +579,7 @@ struct Keys
     bool hide = false;
     bool far14 = false;  // with one of the first two alone; the larger wins
     bool far20 = false;
+    bool noChase = false;
 };
 
 // Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
@@ -581,6 +587,13 @@ inline bool HidesHere(FightPlaceRules::Role role, Keys keys)
 {
     return keys.hide && (role == FightPlaceRules::Role::Healer || role == FightPlaceRules::Role::Ranged ||
                          Wrong(Mutant::HidesMelee));
+}
+
+// Whether a role lets go of a target that circles (VP19): who has to be beside it
+inline bool LimitsHere(FightPlaceRules::Role role, Keys keys)
+{
+    return (role == FightPlaceRules::Role::Melee || role == FightPlaceRules::Role::Tank) &&
+           (keys.noChase || (keys.healer && Wrong(Mutant::LimitsUnasked)));
 }
 
 // The exit budget of a role; 0: it takes no place
@@ -873,6 +886,90 @@ inline float WayLeft(Place const& place, Point at)
     return left;
 }
 
+// ---- The melee limit's facts (§1.10, VP19) ----
+
+struct Chased  // the target of a melee bot, one it perceives; id 0: none
+{
+    std::uint64_t id = 0;
+    bool player = false;
+    bool ordered = false;  // somebody named it: followed round every corner
+    bool inSight = false;
+    float yards = 0.0f;
+};
+
+struct Chase
+{
+    Circler watch;
+    std::uint64_t healer = 0;
+    FightCoverRules::Cell at;  // the last place where that healer had the bot in sight and in its reach
+    bool known = false;
+    std::uint32_t askedMs = 0;
+};
+
+// The melee limit has the bot
+inline bool Circling(State const& state) { return state.stance == Stance::Near && state.why == Why::Circler; }
+
+// ... and this is the target it let go
+inline bool LetGo(State const& state, Chase const& chase, std::uint64_t target)
+{
+    return target && Circling(state) && chase.watch.target == target;
+}
+
+// One step's look at the chase: the facts `circled` and `healerSaw`, and the held place's. While the target is out of
+// sight the own healer's sight of the bot is asked each CHECK_MS, and in the step it turns out to circle; the place is
+// asked again before the bot goes back to it and while it stands there, for the healer walks too. asks.Serves(cell): a
+// ray, the healer sees the cell and reaches it; asks.Way(cell): the way there, asked only of a circler. Returns the
+// rays
+template <class Asks>
+std::size_t Track(Chase& chase, State const& state, Chased const& target, std::uint64_t healer,
+                  FightCoverRules::Cell bot, Facts& f, Asks const& asks)
+{
+    bool const may = target.player && (!target.ordered || Wrong(Mutant::LeavesOrdered));
+    bool const circled = chase.watch.circles;
+    f.circled =
+        Circles(chase.watch, may ? target.id : 0, target.inSight, target.yards, f.nowMs) && !Wrong(Mutant::ChasesOn);
+    if (chase.healer != healer)
+    {
+        chase.healer = healer;
+        chase.known = false;
+        chase.askedMs = 0;
+    }
+    if (!healer)
+        return 0;
+    bool const due = !chase.askedMs || f.nowMs - chase.askedMs >= FightCoverRules::CHECK_MS;
+    if (Circling(state))
+    {
+        f.healerSaw = state.place;
+        if (!due)
+            return 0;
+        chase.askedMs = Stamp(f.nowMs);
+        f.heldAsked = true;
+        f.heldFails = !asks.Serves({state.place.at.x, state.place.at.y, state.place.z}) && !Wrong(Mutant::TrustsHealer);
+        return 1;
+    }
+    if (target.inSight || (!due && (circled || !f.circled)))
+        return 0;
+    chase.askedMs = Stamp(f.nowMs);
+    std::size_t rays = 1;
+    if (asks.Serves(bot) || Wrong(Mutant::TrailsUnseen))
+    {
+        chase.at = bot;
+        chase.known = true;
+    }
+    Point const at = FightCoverRules::Flat(chase.at);
+    if (!f.circled || !chase.known || IsLeft(state, at) ||
+        Yards(FightCoverRules::Flat(bot), at) > FightCoverRules::SEARCH_WALK_YARDS)
+        return rays;
+    if (Yards(FightCoverRules::Flat(bot), at) > 0.0f && !Wrong(Mutant::TrustsHealer))
+    {
+        ++rays;
+        chase.known = asks.Serves(chase.at);
+    }
+    if (chase.known)
+        f.healerSaw = asks.Way(chase.at);
+    return rays;
+}
+
 // One step's work on the state; Step below runs it in the interface's order
 struct Stepper
 {
@@ -1160,8 +1257,7 @@ struct Stepper
     // The melee limit. True: it has the bot
     bool Limits()
     {
-        bool const holds = s.stance == Stance::Near && s.why == Why::Circler;
-        if (holds)
+        if (Circling(s))
         {
             End const end = PlaceEnds(!f.healerSaw.found);
             if (end != End::None || !f.circled)

@@ -109,6 +109,11 @@ FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, f
 // the way stays as it was
 bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut);
 
+// The way to a place the bot knows, on the floor round it, asked now if there is none; not found: there is no way
+// within a search's walk
+FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to,
+                             std::span<FightCoverRules::Circle const> shut, std::uint32_t nowMs);
+
 // ---- The nearest place out of the sight of all (positioning INTERFACE.md section 1.11, `HiddenPlace`) ----
 
 constexpr std::size_t HIDDEN_ENEMIES = 5;  // the nearest so many

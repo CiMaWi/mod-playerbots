@@ -385,11 +385,25 @@ bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span
             return false;
         Drawn const drawn = FightCoverRules::Draw(store.floor, walks, cell, shut, Ground{bot}, ground, place);
         if (drawn == Drawn::Yes)
+        {
+            FightCoverRules::EndAt(place, {way.at.x, way.at.y, way.z}, shut, Ground{bot});
             way = place;
+        }
         if (drawn != Drawn::Closed)
             return drawn == Drawn::Yes;
     }
     return false;
+}
+
+FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to,
+                             std::span<FightCoverRules::Circle const> shut, std::uint32_t nowMs)
+{
+    KeepFloor(bot, store, nowMs);
+    FightCoverRules::Place place;
+    place.at = FightCoverRules::Flat(to);
+    place.z = to.z;
+    place.found = store.hasFloor && DrawAgain(bot, store, place, shut);
+    return place;
 }
 
 bool Over(Player* bot, Query const& query, std::uint32_t nowMs)
