@@ -41,7 +41,6 @@
 #include "DBUpdater.h"
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
-#include "DefensiveTacticStrategy.h"
 #include "DungeonCatalog.h"
 #include "DungeonOffer.h"
 #include "DungeonRunMgr.h"
@@ -456,11 +455,9 @@ public:
         BotProfessionMgr::NoteSkillChange(player, skillId, value, newValue);
     }
 
-    // The caster's map thread, every cast of every player: each part filters first. G5d: a bot's self or partner
-    // defensive (tactics.defSelf/defPartner bookkeeping); G5e: the kick memory and kicksBaited.
+    // The caster's map thread, every cast of every player: each part filters first
     void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
     {
-        NoteDefensiveCast(player, spell);
         // G5e: a kick seen used (the kick memory of the bots that see it, tactics.kicksBaited)
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)

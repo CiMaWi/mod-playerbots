@@ -13,7 +13,6 @@
 namespace
 {
 using KiteRow = ConfigRow<KiteConfig>;
-using DrinkRow = ConfigRow<DrinkConfig>;
 using JumpRow = ConfigRow<JumpConfig>;
 
 // The caps of the old reads (a larger value is capped, now with a warning)
@@ -41,21 +40,6 @@ constexpr std::array<KiteRow, 15> KiteRows = {{
     {"PanicBelowSkill", &KiteConfig::PanicBelowSkill, 0, MaxSkill},
 }};
 
-constexpr std::array<DrinkRow, 12> DrinkRows = {{
-    {"KnownFromSkill", &DrinkConfig::KnownFromSkill, 0, MaxSkill},
-    {"EffortMin", &DrinkConfig::EffortMin, 0, MaxPct},
-    {"PrepEffortMin", &DrinkConfig::PrepEffortMin, 0, MaxPct},
-    {"PrepBelowPct", &DrinkConfig::PrepBelowPct, 0, MaxPct},
-    {"PrepMinLeftMs", &DrinkConfig::PrepMinLeftMs, 0, MaxMs},
-    {"SafeBelowPct", &DrinkConfig::SafeBelowPct, 0, MaxPct},
-    {"SafeBelowPctHealer", &DrinkConfig::SafeBelowPctHealer, 0, MaxPct},
-    {"EnemyYards", &DrinkConfig::EnemyYards, 0, MaxCount},
-    {"QuietMs", &DrinkConfig::QuietMs, 0, MaxMs},
-    {"PartnerMinHpPct", &DrinkConfig::PartnerMinHpPct, 0, MaxPct},
-    {"BreakEnemyYards", &DrinkConfig::BreakEnemyYards, 0, MaxCount},
-    {"NoDrinkLogMs", &DrinkConfig::NoDrinkLogMs, 0, MaxMs},
-}};
-
 constexpr std::array<JumpRow, 10> JumpRows = {{
     {"KnownFromSkill", &JumpConfig::KnownFromSkill, 0, MaxSkill},
     {"ChaseFromAggression", &JumpConfig::ChaseFromAggression, 0, MaxSkill},
@@ -71,18 +55,11 @@ constexpr std::array<JumpRow, 10> JumpRows = {{
 }  // namespace
 
 ConfigFamily<KiteConfig> const KiteFamily{"Playerbots.Tactics.Kite.", KiteRows};
-ConfigFamily<DrinkConfig> const DrinkFamily{"Playerbots.Tactics.Drink.", DrinkRows};
 ConfigFamily<JumpConfig> const JumpFamily{"Playerbots.Tactics.Jump.", JumpRows};
 
 KiteConfig& KiteConfigStorage()
 {
     static KiteConfig values;
-    return values;
-}
-
-DrinkConfig& DrinkConfigStorage()
-{
-    static DrinkConfig values;
     return values;
 }
 

@@ -33,8 +33,8 @@
 //    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
 //  cc.choice: 1 and the enemy to control is chosen by ControlChoice.h, 0 the one with the highest maximum health
 //  cc.stun: 1 and the bot's own target gets a stun too, for cc.choice 1; both count in the counters of cc.cast
-//  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
-//    by skill, Playerbots.Tactics.Defensive.HpPctAtSkill*); counter defSelf; tactic `defensive`
+//  def.hp: against players every Defensive row is due from this health, whatever its tier; for the bench's careful
+//    opponents; counters svBig, svSmall
 //  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
 //    for the bench's opponents
 //  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same

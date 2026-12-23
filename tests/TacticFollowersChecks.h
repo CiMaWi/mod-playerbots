@@ -52,10 +52,10 @@ void RunFollowerChecks(Check const& check)
                 }
             }
 
-            // The four followers' tactics and Fake, which no follower reads
-            for (uint32 maskBits = 0; maskBits < 32; ++maskBits)
+            // The three followers' tactics and Fake, which no follower reads
+            for (uint32 maskBits = 0; maskBits < 16; ++maskBits)
             {
-                uint32 mask = (maskBits & 16) ? TacticBit(TacticId::Fake) : 0;
+                uint32 mask = (maskBits & 8) ? TacticBit(TacticId::Fake) : 0;
                 for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
                 {
                     if (maskBits & (1u << index))
@@ -81,7 +81,6 @@ void RunFollowerChecks(Check const& check)
                     bool const natural = trackEnable && here(TacticFollower::Natural);
                     bool const interrupt = interruptFollows && here(TacticFollower::Interrupt);
                     bool const focus = here(TacticFollower::FocusTarget) || focusPick;
-                    bool const defensive = counting || here(TacticFollower::Defensive);
                     TacticCheckInputs inputs;
                     inputs.Counting = counting;
                     inputs.Leftover = memoryOpen || focusPick;
@@ -89,7 +88,7 @@ void RunFollowerChecks(Check const& check)
                     inputs.Stored = stored;
                     inputs.Probed = probed;
                     ++cases;
-                    if ((observe || natural || interrupt || focus || defensive) && !TacticCheckLive(table, inputs) &&
+                    if ((observe || natural || interrupt || focus) && !TacticCheckLive(table, inputs) &&
                         firstUnsound.empty())
                         firstUnsound = std::format("switches {} scope seed {} mask {} case {}", switchBits, scopeSeed,
                                                    maskBits, caseBits);
@@ -100,7 +99,7 @@ void RunFollowerChecks(Check const& check)
 
     check(firstInexact.empty(), "the follower table is the followers' guards per context " + firstInexact);
     check(firstUnsound.empty(), "the live test admits every follower whose guard passes " + firstUnsound);
-    check(cases == 4 * (scopeAll + 1) * 32 * 8 * contexts * contexts, "the follower cases ran in full");
+    check(cases == 4 * (scopeAll + 1) * 16 * 8 * contexts * contexts, "the follower cases ran in full");
 
     // Main's switches (tactics off, memory on): a bot outside a match is not live, one in a battleground is
     TacticFollowerTable const offTable = BuildTacticFollowerTable(TacticFollowerSwitches());
@@ -111,8 +110,8 @@ void RunFollowerChecks(Check const& check)
     check(TacticCheckLive(offTable, plain), "tactics off, memory on: a bot in a battleground is live");
     plain.Probed = TacticContext::OpenWorldPvp;
     check(!TacticCheckLive(offTable, plain), "tactics off, memory on: open-world PvP is not live");
-    check(TacticFollowersOfMask(TacticBit(TacticId::Fake) | TacticBit(TacticId::Trinket)) == 0,
-          "no follower reads the Fake or Trinket bits");
+    check(TacticFollowersOfMask(TacticBit(TacticId::Fake) | TacticBit(TacticId::Kite)) == 0,
+          "no follower reads the Fake or Kite bits");
 }
 
 #endif

@@ -155,8 +155,8 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     else
         return;
 
-    // G5a: tactics.breakMs of every break (CF.340), breakWasted of a break the Trinket tactic answered
-    CcNoteBreakCast(this, spellId);
+    // tactics.breakMs of every break (CF.340)
+    CcNoteBreakCast(this);
 }
 
 void PlayerbotAI::CountPvpTestReceivedCc(uint32 drGroup)

@@ -17,22 +17,18 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+trinket,-los), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// (tacticsA=+dispel,-los), the GM commands and the activation counters. Adding a tactic: one entry before Count and
 // one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
     Cc,
     OwnCc,
-    Trinket,
     Dispel,
     Interrupt,
-    Defensive,
-    Protect,
     Fake,
     Los,
     Pillar,
     Kite,
-    Drink,
     Natural,
     Jump,
     FocusTarget,
@@ -121,16 +117,12 @@ struct TacticDefinition
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
-    {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
     {"interrupt", "Interrupt", TACTIC_SCOPE_ALL, 0},
-    {"defensive", "Defensive", TACTIC_SCOPE_ALL, 0},
-    {"protect", "Protect", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"los", "Los", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"pillar", "Pillar", TACTIC_SCOPE_ARENA, 0},
     {"kite", "Kite", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"drink", "Drink", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},

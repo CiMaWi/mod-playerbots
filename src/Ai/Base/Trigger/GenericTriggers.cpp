@@ -15,7 +15,6 @@
 #include "CombatTarget.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
-#include "DefensiveTacticStrategy.h"
 #include "EstimatedLifetimeValue.h"
 #include "GenericBuffUtils.h"
 #include "ItemUsable.h"
@@ -394,7 +393,7 @@ bool InterruptSpellTrigger::IsActive()
 bool DeflectSpellTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    if (!target || !target->IsNonMeleeSpellCast(true) || target->GetTarget() != bot->GetGUID())
+    if (!target || !target->IsNonMeleeSpellCast(true, false, true) || target->GetTarget() != bot->GetGUID())
         return false;
 
     uint32 spellid = context->GetValue<uint32>("spell id", spell)->Get();

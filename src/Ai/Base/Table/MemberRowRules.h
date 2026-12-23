@@ -135,7 +135,7 @@ inline bool SingleCastFree(spec::Subject subject, bool singleTarget, bool ownOnA
     return subject != spec::Subject::Party || !singleTarget || !ownOnAnyUnit;
 }
 
-// KC.24: the protect pick (PartyMemberToProtect, outside the Protect tactic): a grouped member under 30 % with
+// KC.24: the protect pick (PartyMemberToProtect's upstream picker): a grouped member under 30 % with
 // attackers, no tank and no flag carrier; the lowest such member is the unit
 inline constexpr float PROTECT_HEALTH_PCT = 30.0f;
 

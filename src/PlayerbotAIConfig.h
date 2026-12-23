@@ -115,8 +115,6 @@ struct BankMailConfig;
 struct BotAttributeParams;
 struct CadenceParams;
 struct CcConfig;
-struct DefensiveConfig;
-struct DrinkConfig;
 struct FakeConfig;
 struct FleeConfig;
 struct FocusConfig;
@@ -468,9 +466,7 @@ public:
     CcConfig& TacticCc;
     // Playerbots.Tactics.Interrupt.*: the Interrupt tactic's numbers (ArenaInterrupt.h, G5b)
     InterruptConfig& TacticInterrupt;
-    // Playerbots.Tactics.Defensive.* (G5d) and .Fake.* (G5e): the numbers of those tactics (ArenaDefensive.h,
-    // NaturalCast.h)
-    DefensiveConfig& TacticDefensive;
+    // Playerbots.Tactics.Fake.* (G5e): the numbers of the fake casts (NaturalCast.h)
     FakeConfig& TacticFake;
     // Playerbots.Natural.Facing.* (G2a) and .Track.* (G2b): natural turning and chasing in PvP (NaturalTurn.h,
     // NaturalMove.h); Enable 0 keeps the instant facing snap and the exact chase point
@@ -500,10 +496,9 @@ public:
     // Playerbots.Tactics.Los.* (G2e) and .Pillar.* (G2f): the numbers of those tactics (ArenaCover.h)
     LosConfig& TacticLos;
     PillarConfig& TacticPillar;
-    // Playerbots.Tactics.Kite.* (G3a), .Drink.* (G3b) and .Jump.* (G2g): the numbers of those tactics
+    // Playerbots.Tactics.Kite.* (G3a) and .Jump.* (G2g): the numbers of those tactics
     // (ArenaKiteConfig.h)
     KiteConfig& TacticKite;
-    DrinkConfig& TacticDrink;
     JumpConfig& TacticJump;
 
     bool FreeMethodLoot;

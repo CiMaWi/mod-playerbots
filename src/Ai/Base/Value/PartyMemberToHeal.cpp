@@ -16,7 +16,6 @@
 #include "BattlegroundWS.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
-#include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -502,13 +501,10 @@ Unit* HealerLowMana::Calculate()
     return (Unit*)calc.param;
 }
 
-// In PvP the Protect tactic owns the pick (DefensivePartnerToProtect, G5d, DT.3). Elsewhere upstream's picker
-// answers (#3042): a group member under attack below the health line, never a tank or a flag carrier
+// Against players the pick is Survival's (MateToProtect, by the spell). Elsewhere upstream's picker answers (#3042): a
+// group member under attack below the health line, never a tank or a flag carrier
 Unit* PartyMemberToProtect::Calculate()
 {
-    if (TacticHooks::ProtectOwnsPick(botAI))
-        return DefensivePartnerToProtect(botAI);
-
     if (!qualifier.empty() && bot->GetGroup())
     {
         if (!spellId)
