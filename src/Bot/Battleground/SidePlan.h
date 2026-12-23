@@ -94,6 +94,7 @@ private:
         BgSide::Muster Muster;
         std::optional<BgSide::Point> TurnsBackTo;  // where who gives way goes; nothing when nobody does
         uint8 Shuns = 0;
+        bool ShunsOnTheWay = false;  // to a place, on a map without a muster point
         BgSide::Company Company;
         BgSide::CallBook Calls;
         BgSide::OrderBook Orders;
