@@ -1553,11 +1553,11 @@ private:
             if (quest != quests.end() && quest->id == partner.partnerOf)
                 for (QuestObjective& objective : quest->objectives)
                     if (objective.kind == ObjectiveKind::Item && objective.target == partner.partnerItem &&
-                        !objective.given && !objective.sourceKinds && !objective.trade &&
-                        objective.use == UseHow::None && objective.bring.how == BringHow::None &&
-                        objective.talk.how == TalkHow::None)
+                        !objective.given && !objective.sourceKinds && objective.use == UseHow::None &&
+                        objective.bring.how == BringHow::None && objective.talk.how == TalkHow::None)
                     {
                         objective.partner = partner.id;
+                        objective.trade = false;  // the partner pays it for sure, players may not
                         wanted = true;
                     }
             if (!wanted)

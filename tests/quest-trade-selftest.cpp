@@ -125,6 +125,7 @@ void Partners()
     in.sources.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back(row);
     in.sources.owners.push_back({SourceKind::Corpse, 103, 800});
     in.sources.spawns.push_back({800, false, 0, 10.0f, 10.0f, 10.0f});
+    in.traded.insert(110);
     QuestIndex const index = QuestIndex::Build(std::move(in));
     QuestRecord const& served = *index.Find(10);
     QuestRecord const& partner = *index.Find(11);
