@@ -86,6 +86,16 @@ struct Member
     std::uint64_t unit = 0;
 };
 
+// A foe out of view: only what stays true of it is told. A healer out of view still counts as a healer
+constexpr Member Unseen(std::uint64_t unit, bool alive, bool healer)
+{
+    Member member;
+    member.unit = unit;
+    member.alive = alive;
+    member.healer = healer;
+    return member;
+}
+
 struct Side
 {
     std::array<Member, MEMBERS_MAX> members{};

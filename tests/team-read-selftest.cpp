@@ -110,6 +110,13 @@ void RaceCases()
     Check(NextDeath(side, n).unit == 2, "race: the dead lose no race");
     side.members[1].known = false;
     Check(!NextDeath(side, n).known, "race: nothing known, no next death");
+
+    Side unseen;
+    unseen.Add(Unit(1, 4));
+    unseen.Add(Unseen(2, true, true));
+    Check(std::fabs(NextDeath(unseen, n).inS - 12.0f) < 0.01f, "race: a healer out of view still helps");
+    unseen.members[1] = Unseen(2, false, true);
+    Check(std::fabs(NextDeath(unseen, n).inS - 4.0f) < 0.01f && Dead(unseen) == 1, "race: who left counts as dead");
 }
 
 void PhaseCases()
