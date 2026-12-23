@@ -88,6 +88,7 @@ inline CcSpellData ResolveCcSpell(uint32 spellId)
     data.CastMs = cast->CastTimeEntry ? static_cast<uint32>(std::max<int32>(cast->CastTimeEntry->CastTime, 0)) : 0;
     data.RangeYards = cast->GetMaxRange(false);
     data.DamageInterrupts = (aura->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) != 0;
+    data.Dispel = static_cast<uint8>(aura->Dispel);
     data.Valid = true;
     return data;
 }
