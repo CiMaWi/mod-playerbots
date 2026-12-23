@@ -225,7 +225,9 @@ bool HealedNow(Unit* unit, std::span<Unit* const> enemies)
 
     for (Unit* caster : enemies)
     {
-        Spell const* const spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        Spell const* spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!spell)
+            spell = caster->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         if (!spell || !GroupClaims::IsHeal(spell->GetSpellInfo()))
             continue;
         ObjectGuid const selected = caster->GetTarget();
