@@ -27,6 +27,7 @@ private:
     bool Man(BgSide::Point const& guns);
     bool Hunt(BgSide::Task const& task);
     bool GoTo(BgSide::Point const& at, float near);
+    bool Hop(Position const& edge, Position const& down);
     // Over or through the fortress's walls while they stand. Empty: no wall is in the way
     std::optional<bool> PassWall(Unit const& mover, BgSide::Point const& at);
 };

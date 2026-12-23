@@ -266,6 +266,9 @@ bool WarTaskAction::GoTo(Point const& at, float near)
     if (Straight(At(*mover), at) <= near)
         return false;
 
+    if (Wintergrasp::Hill const* const hill = bot->GetVehicle() ? nullptr : Wintergrasp::HillUnder(*bot))
+        return Hop(hill->Edge, hill->Foot);
+
     if (std::optional<bool> const passes = PassWall(*mover, at))
         return *passes;
 
@@ -314,15 +317,20 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
 
     // Onto the wall beside the gate and down on its other side
     static Position const top(5152.5f, 2827.0f, 421.9f);
-    constexpr float onTop = 5.0f;
-    if (mover.GetExactDist(top) > onTop)
-        return MoveTo(bot->GetMapId(), top.GetPositionX(), top.GetPositionY(), top.GetPositionZ());
-
     constexpr float ahead = 22.0f;
+    Point const down = {top.GetPositionX() - ahead, top.GetPositionY()};
+    return Hop(top, {down.X, down.Y, Wintergrasp::FloorAt(*bot->GetMap(), down)});
+}
+
+bool WarTaskAction::Hop(Position const& edge, Position const& down)
+{
+    constexpr float atEdge = 5.0f;
     constexpr float forward = 10.0f;
     constexpr float up = 5.0f;
+    if (bot->GetExactDist(edge) > atEdge)
+        return MoveTo(bot->GetMapId(), edge.GetPositionX(), edge.GetPositionY(), edge.GetPositionZ());
+
     GetOff();
-    Point const down = {top.GetPositionX() - ahead, top.GetPositionY()};
-    bot->GetMotionMaster()->MoveJump(down.X, down.Y, Wintergrasp::FloorAt(*bot->GetMap(), down), forward, up);
+    bot->GetMotionMaster()->MoveJump(down.GetPositionX(), down.GetPositionY(), down.GetPositionZ(), forward, up);
     return true;
 }

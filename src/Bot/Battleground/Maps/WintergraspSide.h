@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_WINTERGRASPSIDE_H
 #define PLAYERBOTS_WINTERGRASPSIDE_H
 
+#include <algorithm>
 #include <array>
 
 #include "BattlefieldWG.h"
@@ -39,6 +40,30 @@ inline Player* DriverOf(Unit const* engine)
 inline bool IsInside(Point const& at)
 {
     return (at.X > 5163.0f && at.Y > 2747.0f && at.Y < 2934.0f) || (at.X > 5279.0f && at.Y > 2631.0f && at.Y < 3047.0f);
+}
+
+// Most graveyards lie on hills whose only way down is too steep to walk: who rises there hops down from the edge
+struct Hill
+{
+    Position Edge;
+    Position Foot;
+};
+inline Hill const* HillUnder(WorldObject const& object)
+{
+    constexpr float wholeTop = 50.0f;
+    constexpr float belowEdge = 1.0f;
+    static std::array<Hill, 5> const hills = {
+        {{{5105.9f, 2284.3f, 366.9f}, {5108.8f, 2283.5f, 364.5f}},    // northeastern workshop
+         {{5131.2f, 2177.3f, 388.5f}, {5131.5f, 2186.1f, 380.8f}},    // Alliance
+         {{5029.6f, 3704.3f, 372.0f}, {5025.1f, 3700.5f, 363.7f}},    // Horde
+         {{4334.8f, 3248.9f, 386.3f}, {4341.1f, 3253.9f, 374.9f}},    // southwestern workshop
+         {{4334.9f, 2411.2f, 388.3f}, {4341.3f, 2411.2f, 374.7f}}}};  // southeastern workshop
+    auto const hill = std::ranges::find_if(hills,
+                                           [&](Hill const& one) {
+                                               return object.GetExactDist2d(one.Edge) < wholeTop &&
+                                                      object.GetPositionZ() > one.Edge.GetPositionZ() - belowEdge;
+                                           });
+    return hill == hills.end() ? nullptr : &*hill;
 }
 
 // The front wall's top reaches farther out than its foot
