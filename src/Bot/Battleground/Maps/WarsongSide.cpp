@@ -53,6 +53,8 @@ MapRules WarsongRules()
     rules.RestEscorts = true;
     rules.QuietLane = true;
     rules.EscortsBothOut = 4;
+    // Against four: 21 won, ten lost of 34 matches (2026-12-23); all nine lost
+    rules.Hunters = 7;
     return rules;
 }
 
