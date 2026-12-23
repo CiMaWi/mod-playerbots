@@ -2017,6 +2017,9 @@ bool BGTactics::ExecuteWsgRoute()
     _wsgState._wsgRouteBlocked = false;
     ValidateWsgRoute();
     UpdateWsgRouteLane();
+    // A corridor that leads past the gathering point goes on far behind it
+    if (IsNearWsgMuster())
+        ClearWsgRoute();
     CheckWsgRouteProgress();
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
     if (lastMove.priority > MovementPriority::MOVEMENT_NORMAL &&
@@ -2043,10 +2046,26 @@ bool BGTactics::ExecuteWsgRoute()
         return moved;
     }
 
+    // Nor does it jump down from the level it is to wait on
+    if (IsNearWsgMuster())
+        return false;
+
     WsgJumpResult jumpResult = WsJumpDown();
     if (jumpResult == WsgJumpResult::Blocked)
         _wsgState._wsgRouteBlocked = true;
     return jumpResult == WsgJumpResult::Moved;
+}
+
+bool BGTactics::IsNearWsgMuster()
+{
+    constexpr float walksStraight = 150.0f;
+    constexpr float sameLevel = 12.0f;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
+        return false;
+
+    PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
+    return goal.isSet() && std::fabs(goal.z - bot->GetPositionZ()) < sameLevel;
 }
 
 bool BGTactics::CanStartWsgRouteFallback()
@@ -2067,7 +2086,7 @@ bool WsgObjectiveApproachAction::Execute(Event /*event*/) { return moveToObjecti
 
 bool WsgObjectiveCorridorAction::isUseful()
 {
-    return CanStartWsgRouteFallback() && WsgObjectiveRouteAction::isUseful();
+    return CanStartWsgRouteFallback() && !IsNearWsgMuster() && WsgObjectiveRouteAction::isUseful();
 }
 
 bool WsgObjectiveCorridorAction::Execute(Event /*event*/) { return selectObjectiveWp(vPaths_WS); }
@@ -2163,7 +2182,10 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
     if (task.WaitsAt)
     {
-        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
+        constexpr float aboveTerraces = 45.0f;
+        Position point(task.WaitsAt->X, task.WaitsAt->Y);
+        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
+                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
         constexpr float musterSpread = 8.0f;
         return bot->GetRandomPoint(point, musterSpread);
     }

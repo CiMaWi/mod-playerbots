@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdio>
 
+#include "SideMuster.h"
 #include "WarsongRules.h"
 
 using namespace BgSide;
@@ -228,6 +229,48 @@ void TestCompany()
     Check(!waits(0, 3, 0, 100, 0) && !waits(0, 3, 0, 500, most), "not when nearly there, not for ever");
     Check(!WaitsForCompany({0, 3, 0, 500, 0}, 0), "the rule is off");
 }
+
+void TestMeeting()
+{
+    auto const turns = [](int ours, int theirs, uint8_t margin, bool before = false, bool fights = false)
+    { return GivesWay({ours, theirs, fights}, margin, before); };
+    Check(turns(1, 2, 1) && turns(3, 5, 2), "it turns back before more than it can take on");
+    Check(!turns(2, 2, 1) && !turns(3, 4, 2), "even, or fewer than the margin, it goes on");
+    Check(turns(3, 4, 2, true) && !turns(4, 4, 2, true), "once back it stays until they are as many");
+    Check(!turns(1, 5, 1, true, true), "who fights already fights on");
+    Check(!turns(1, 5, 0), "the rule is off");
+}
+
+void TestMusterKeeps()
+{
+    Point const at = {300.0f, 0.0f};
+    Point const goal = {900.0f, 0.0f};
+    std::vector<Muster::Goer> goers;
+    for (MemberId id = 1; id <= 7; ++id)
+        goers.push_back({id, {500.0f, 0.0f}, true, goal});
+    goers[6].At = {400.0f, 0.0f};
+    auto const waiting = [&](Muster& muster, int keeps, uint32_t nowMs)
+    { return muster.Waiting(goers, at, 5, 20000, nowMs, keeps); };
+    Muster loose;
+    Check(waiting(loose, 0, 1000).empty(), "without the rule one alone behind the others goes on");
+    Muster close;
+    Check(waiting(close, 3, 1000) == std::vector<MemberId>({7}), "with it that one turns back");
+    for (size_t i = 0; i < 4; ++i)
+        goers[i].Alive = false;
+    Check(waiting(close, 3, 6000).size() == 3, "two who are left of a group turn back, too");
+    goers[4].At = goers[5].At = {800.0f, 0.0f};
+    Check(waiting(close, 3, 11000) == std::vector<MemberId>({7}), "unless they are nearly there");
+
+    // Two held up long enough go as two, and are not called back at once
+    for (Muster::Goer& goer : goers)
+        goer = {goer.Id, {100.0f, 0.0f}, true, goal};
+    goers[0].At = goers[1].At = at;
+    Muster few;
+    waiting(few, 3, 1000);
+    Check(waiting(few, 3, 61000).size() == 5, "after a long wait two go");
+    goers[0].At = goers[1].At = {500.0f, 0.0f};
+    Check(waiting(few, 3, 66000).size() == 5, "and go on");
+}
 }  // namespace
 
 int main()
@@ -238,6 +281,8 @@ int main()
     TestTasks();
     TestChase();
     TestCompany();
+    TestMeeting();
+    TestMusterKeeps();
     std::printf("bg-warsong selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

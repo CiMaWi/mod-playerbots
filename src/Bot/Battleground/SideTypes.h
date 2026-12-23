@@ -151,6 +151,7 @@ struct Task
     uint8_t Lane = ANY_LANE;    // the way across the field the whole group takes
     std::optional<Point> DriveTo;  // where a crew takes its engine
     std::optional<Point> WaitsAt;  // for the rest of its group, before it sets out
+    bool GivesWay = false;         // on its way back to WaitsAt from more enemies than its people there can take on
     bool Tools = false;         // the carrier uses its class's own means on the run
     bool Turns = false;         // the carrier fights a lone pursuer
     uint8_t WaitsFor = 0;       // seconds a trip the carrier may wait for its people
@@ -173,6 +174,7 @@ struct Member
     bool Human = false;
     bool Led = false;           // a bot that follows its own player
     bool Drives = false;        // an engine
+    bool Fights = false;        // is in combat
     uint32_t StandsUpAtMs = 0;  // while dead
     float Speed = RUN_SPEED;    // with its mount where it can ride
     uint16_t Abilities = 0;
