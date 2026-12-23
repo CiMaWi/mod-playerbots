@@ -9,10 +9,12 @@
 
 // The one mount owner (travel WT44, C2-6), Player-free: whether a bot may mount now and on what. Both mount paths
 // ask it: CheckMountStateAction::Execute (a ground mount, or the master's kind) and a travel fly leg's MountToFly
-// (NewRpgRoute.cpp, a flyer, through TravelLegs::TakeFlyTry). tests/travel-lifecycle-selftest.cpp and
-// travel-legs-selftest.cpp drive it. Included by .cpp files and TravelLegRules.h (the action's header declares the
-// types forward).
+// (NewRpgRoute.cpp, a flyer, through TravelLegs::TakeFlyTry); and how the mount action's casts are tried.
+// tests/travel-lifecycle-selftest.cpp and travel-legs-selftest.cpp drive it. Included by .cpp files and
+// TravelLegRules.h (the action's header declares the types forward).
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace MountRules
@@ -91,6 +93,51 @@ inline FlyTry FlyTryOf(Verdict const& verdict, bool settled)
     if (!settled)
         return FlyTry::Settle;
     return verdict.allowed ? FlyTry::Cast : FlyTry::Refused;
+}
+
+// After a mount try that failed the mount action asks again only this much later: a bot whose casts keep failing would
+// else stop at every check. One that is on foot meanwhile walks on
+constexpr std::uint32_t RETRY_MS = 30000;
+
+// failedAt: getMSTime of the last failed try, 0 for none
+constexpr bool RetryDue(std::uint32_t failedAt, std::uint32_t now) { return !failedAt || now - failedAt >= RETRY_MS; }
+
+// What the bot was doing at a try that started no cast
+struct TryFacts
+{
+    bool stands = true;    // on its feet: a cast by a sitting bot only stands it up, or leaves it to its meal
+    bool cooling = false;  // the global cooldown runs
+    bool rides = false;    // a move that could not be stopped goes on (Steering::Refuses)
+};
+
+// Whether that try is a failure to wait after: not one a moment changes by itself
+constexpr bool Failed(TryFacts const& facts) { return facts.stands && !facts.cooling && !facts.rides; }
+
+// The mounts of one group, each asked once from a drawn start, until one's cast begins: the index, or count when none
+template <typename CastOf>
+std::size_t CastInTurn(std::size_t count, std::size_t start, CastOf const& cast)
+{
+    for (std::size_t i = 0; i < count; ++i)
+        if (std::size_t const at = (start + i) % count; cast(at))
+            return at;
+    return count;
+}
+
+// How long the bot's own moves wait for a mount's cast: its time and a margin, at most HOLD_MAX_MS; 0 for an instant
+constexpr std::uint32_t HOLD_MARGIN_MS = 500;
+constexpr std::uint32_t HOLD_MAX_MS = 5000;
+
+constexpr std::uint32_t HoldMs(std::uint32_t castMs)
+{
+    return castMs ? std::min(castMs + HOLD_MARGIN_MS, HOLD_MAX_MS) : 0;
+}
+
+// What is left at `now` of a hold of delayMs set at setAt (getMSTime)
+constexpr std::uint32_t HoldLeftMs(std::uint32_t setAt, float delayMs, std::uint32_t now)
+{
+    std::uint32_t const passed = now - setAt;
+    std::uint32_t const delay = delayMs > 0.0f ? static_cast<std::uint32_t>(delayMs) : 0;
+    return delay > passed ? delay - passed : 0;
 }
 
 inline char const* HowWord(How how)

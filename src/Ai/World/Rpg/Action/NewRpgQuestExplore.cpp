@@ -161,7 +161,7 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
             // On an order its need closes and the order goes on, its aim kept (questing-3 QT32)
             if (data.order)
             {
-                CloseTrigger(data);
+                CloseWorked(data, "trigger", false);
                 return true;
             }
             data.tried.push_back(data.place);
