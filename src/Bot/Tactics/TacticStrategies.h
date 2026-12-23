@@ -16,7 +16,8 @@
 // row is wanted when the bot's mask holds one of its tactics or the engine's build context lies in a base scope of one
 // (CF.338: cc and owncc in an arena's engine); its triggers and multipliers test the tactic's gate at run time.
 // Protect, Fake, Natural, Jump, FocusTarget, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28,
-// Wide, Circle and CircleAll have no strategy of their own: their hooks and followers test the gate.
+// Wide, Circle, CircleAll, KeepOff and KeepOffRanged have no strategy of their own: their hooks and followers test the
+// gate.
 enum class TacticEngine : uint8
 {
     Combat,
@@ -53,7 +54,7 @@ constexpr std::array<TacticStrategyRow, 14> TACTIC_STRATEGY_ROWS = {{
 }};
 
 // The classes whose cleanses free a partner of crowd control: paladin 2, priest 5, shaman 7 (SharedDefines.h's
-// Classes; the number here keeps the header free of the core, so the tactics selftest compiles it alone)
+// Classes; the number here keeps the header free of the core, so tests/tactics-selftest compiles it alone)
 constexpr bool TacticCleanser(uint8 classId) { return classId == 2 || classId == 5 || classId == 7; }
 
 // Is the row's strategy in an engine built in this context for a bot with this mask

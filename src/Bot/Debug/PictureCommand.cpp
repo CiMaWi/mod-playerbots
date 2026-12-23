@@ -15,6 +15,9 @@
 #include "EnemyPicture.h"
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
 
 namespace PictureCommand
 {
@@ -23,11 +26,13 @@ namespace
 using namespace EnemyPictureRules;
 
 constexpr std::array<char const*, TOOL_KINDS> KIND_NAMES = {
-    "interrupt", "silence", "stun",    "fear",  "disorient", "root",      "snare",      "closer", "escape", "stealth",
-    "immunity",  "defence", "breakcc", "burst", "disarm",    "stopspell", "manaattack", "reset",  "horror", "charm"};
+    "interrupt", "silence",   "stun",       "fear",     "disorient", "root",    "snare",
+    "closer",    "escape",    "stealth",    "immunity", "defence",   "breakcc", "burst",
+    "disarm",    "stopspell", "manaattack", "reset",    "horror",    "charm",   "bigheal"};
 constexpr std::array<char const*, EnemyHabitRules::HABITS> HABIT_NAMES = {"defends_early", "holds_defence",
                                                                           "breaks_stun", "interrupts", "chases"};
 constexpr std::array<char const*, 3> TENDENCY_NAMES = {"usual", "seldom", "often"};
+constexpr std::array<char const*, 5> CHANCE_NAMES = {"none", "spent", "maybe", "expected", "ready"};
 constexpr std::array<char const*, 4> STYLE_NAMES = {"unknown", "melee", "ranged", "healer"};
 
 std::string NamesOf(uint32 kinds)
@@ -84,6 +89,18 @@ bool ShowHabits(ChatHandler* handler)
     }
     return true;
 }
+// The table: what each tool weighs, and under which controls it can still be pressed
+bool ShowTools(ChatHandler* handler)
+{
+    for (std::size_t i = 0; i < TOOLS.size(); ++i)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(TOOLS[i].spell);
+        handler->PSendSysMessage("TOOL {} {}: {} weight {} under {} mate {}", TOOLS[i].spell,
+                                 info ? info->SpellName[0] : "?", NamesOf(TOOLS[i].kinds), WeightOf(TOOLS[i]),
+                                 NamesOf(EnemyPicture::UnderMasks()[i]), WorksOn(TOOLS[i].spell, Whom::Mate));
+    }
+    return true;
+}
 }  // namespace
 
 bool HandleCommand(ChatHandler* handler, char const* args)
@@ -93,9 +110,11 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     std::string enemyName;
     if (in >> botName && botName == "habits")
         return ShowHabits(handler);
+    if (botName == "tools")
+        return ShowTools(handler);
     if (!(in >> enemyName))
     {
-        handler->SendErrorMessage("Usage: playerbots picture <bot> <enemy player> | habits");
+        handler->SendErrorMessage("Usage: playerbots picture <bot> <enemy player> | habits | tools");
         return false;
     }
 
@@ -114,6 +133,18 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     for (std::size_t i = 0; i < TOOL_KINDS; ++i)
         if (Back const seen = EnemyPicture::BackOf(botAI, enemy, 1u << i); seen.known)
             back += Acore::StringFormat(" {}={}..{}", KIND_NAMES[i], seen.earliestMs, seen.latestMs);
+    std::string foresees;
+    for (std::size_t i = 0; i < TOOL_KINDS; ++i)
+        if (Foresight const seen = EnemyPicture::Foresee(botAI, enemy, Ask{1u << i}); seen.chance != Chance::None)
+            foresees +=
+                Acore::StringFormat(" {}={}:{}..{}", KIND_NAMES[i], CHANCE_NAMES[static_cast<std::size_t>(seen.chance)],
+                                    seen.earliestMs, seen.latestMs);
+    Mind const mind = EnemyPicture::MindOf(botAI);
+    std::size_t watched = 0;
+    uint32 const nowMs = getMSTime();
+    for (Record const& record : botAI->enemyPicture->memory.records)
+        for (Use const& use : record.uses)
+            watched += Watched(use, nowMs);
     std::string habits;
     for (std::size_t i = 0; i < EnemyHabitRules::HABITS; ++i)
     {
@@ -124,11 +155,14 @@ bool HandleCommand(ChatHandler* handler, char const* args)
             TENDENCY_NAMES[static_cast<std::size_t>(EnemyPicture::TendencyOf(botAI, enemy, habit))]);
     }
     handler->PSendSysMessage(
-        "PICTURE {} of {}: style {} hurts {} locked {} may {} ready {} spent {} back{} habits{}", bot->GetName(),
-        enemy->GetName(), STYLE_NAMES[static_cast<std::size_t>(EnemyPicture::StyleOf(botAI, enemy))],
+        "PICTURE {} of {}: style {} hurts {} locked {} may {} ready {} spent {} back{} foresees{} immune {} watches "
+        "{}/{} for {} "
+        "ms off {} habits{}",
+        bot->GetName(), enemy->GetName(), STYLE_NAMES[static_cast<std::size_t>(EnemyPicture::StyleOf(botAI, enemy))],
         hurts ? std::string(hurts & PHYSICAL ? "p" : "") + (hurts & MAGIC ? "m" : "") : std::string("-"),
         EnemyPicture::LockedSchools(botAI, enemy), NamesOf(kinds.may), NamesOf(kinds.ready), NamesOf(kinds.spent),
-        back.empty() ? " -" : back, habits);
+        back.empty() ? " -" : back, foresees.empty() ? " -" : foresees, NamesOf(EnemyPicture::ImmuneTo(botAI, enemy)),
+        watched, mind.clocks, mind.rememberMs, mind.errorPct, habits);
     return true;
 }
 }  // namespace PictureCommand

@@ -13,7 +13,7 @@
 
 #include "SkillGrowth.h"
 
-// The exit checks of G6b (tactics selftest growth and the scratchpad harness): check(bool ok, std::string what)
+// The exit checks of G6b (tests/tactics-selftest, suite growth): check(bool ok, std::string what)
 template <typename Check>
 void RunSkillGrowthChecks(Check&& check)
 {

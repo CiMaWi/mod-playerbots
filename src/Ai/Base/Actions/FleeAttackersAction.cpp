@@ -26,6 +26,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PvpValues.h"
 #include "StringFormat.h"
+#include "SurvivalPick.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
@@ -95,6 +96,8 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         End(flight, outcome, foes, nearestYards, nowMs);
         return false;
     }
+    if (Guard(flight, nowMs))
+        return true;
     if (HinderPursuer(flight, nearestYards, nowMs))
         return true;
     // A bot that cannot move now (rooted, stunned, feared) waits and may fight back meanwhile
@@ -146,6 +149,20 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
         y /= foes;
     }
     return foes;
+}
+
+bool FleeAttackersAction::Guard(FleeRules::Flight const& flight, uint32 nowMs)
+{
+    Survival::Pick const pick = Survival::PickFor(botAI, Survival::Use::Flight);
+    if (!pick.spellId)
+        return false;
+    Unit* const target = ObjectAccessor::GetUnit(*bot, pick.target);
+    if (!target || !botAI->CanCastSpell(pick.spellId, target) || !botAI->CastSpell(pick.spellId, target))
+        return false;
+    if (WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, "guard", pick.reason,
+                           static_cast<float>(nowMs - flight.startMs), {{"health", bot->GetHealthPct()}}, pick.spellId);
+    return true;
 }
 
 bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, float nearestYards, uint32 nowMs)

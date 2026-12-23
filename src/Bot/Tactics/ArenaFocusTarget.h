@@ -215,7 +215,7 @@ struct FocusTargetPick
 
 namespace ArenaFocusTargetTest
 {
-// `tactics selftest focus`'s G4e cases (pure; Tactics.cpp's RunFocusSelftest calls them, an offline harness too)
+// The G4e cases of tests/tactics-selftest's suite focus (pure)
 template <typename Check>
 void RunFocusTargetSelftest(Check&& check)
 {

@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotCircleMgr.h"
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
@@ -1002,6 +1003,7 @@ public:
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
         BotPastMgr::Instance().Load();  // The bots' past (LC20a): one query per table, before any bot logs in
         BotStores::RegisterForget("past", [](uint32 guid) { BotPastMgr::Instance().Forget(guid); });
+        BotCircleMgr::Instance().Load();  // Who knew whom (LC20d): one query, after the pasts; registers its forget
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
@@ -1135,6 +1137,8 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
+            // Persistent bots whose creation is not finished; returns at once when there is none
+            TimeHookCall("WorldHook Creations", [] { sRandomPlayerbotMgr.UpdateCreations(); });
             // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
             {
                 StallScope const managerScope("WorldHook UpdateAI",

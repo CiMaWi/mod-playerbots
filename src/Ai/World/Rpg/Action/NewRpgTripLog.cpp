@@ -56,7 +56,7 @@ void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::Leg
 }
 
 // A graph link's walk (WT58): its trip decision row, walk_link once the walk moved on past it or walk_link_failed when
-// the leg failed on it: how (stored, nodes, fallback, refused), its moves, its ends' node ids and its hops
+// the leg failed on it: how (stored, nodes, fallback, refused), its moves and its ends' node ids
 void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& walk, bool done)
 {
     if (!walk.Active())
@@ -65,19 +65,18 @@ void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& 
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, done ? "walk_link" : "walk_link_failed",
                        TravelWalk::RowWord(walk), static_cast<float>(walk.moves),
                        {{"from", static_cast<float>(graph.GetNode(walk.from).id)},
-                        {"to", static_cast<float>(graph.GetNode(walk.to).id)},
-                        {"hops", static_cast<float>(walk.hops)}},
+                        {"to", static_cast<float>(graph.GetNode(walk.to).id)}},
                        data.tripId);
     // PA54 trace (debug log, once per failed link; Vetteri's walk_link_failed stored): the stored point the walk had
     // ordered and the bot's spot when the leg failed on it
     if (!done)
         LOG_DEBUG("playerbots",
-                  "[Route] {} walk_link_failed {} on link {}>{}: point {}/{}, {} moves, {} hops, {} strikes; at "
+                  "[Route] {} walk_link_failed {} on link {}>{}: point {}/{}, {} moves, {} strikes; at "
                   "({:.1f}, {:.1f}, {:.1f})",
                   bot->GetName(), TravelWalk::RowWord(walk), graph.GetNode(walk.from).id, graph.GetNode(walk.to).id,
                   walk.point == TravelWalk::NO_POINT ? -1 : static_cast<int64>(walk.point) + 1,
                   walk.link == TravelWalk::NO_LINK ? 0 : graph.PathOf(graph.GetLink(walk.link)).size(), walk.moves,
-                  walk.hops, walk.strikes, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+                  walk.strikes, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
 }
 
 // A fly leg's end (WU10): its trip rows, fly_leg when done or fly_leg_failed (as walk_leg: how the bot went, its
