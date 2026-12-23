@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "AiObjectContext.h"
 #include "ArenaInterruptSpells.h"
 #include "Battleground.h"
 #include "CellImpl.h"
@@ -24,6 +25,8 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "Spell.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -37,6 +40,9 @@ namespace
 {
 constexpr float SEEN_YARDS = 60.0f;
 constexpr uint32 TEACH_EVERY_MS = 1000;
+constexpr uint32 KEEP_ANSWER_MS = 250;
+constexpr float AROUND_YARDS = 40.0f;
+constexpr uint32 AROUND_SEEN_MS = 10000;
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
 // On the enemy itself, for all who watch it: when a cast that only teaches how it fights was last noted, and the lock
@@ -63,23 +69,32 @@ Place PlaceOf(Player const* bot)
 
 Player* PlayerOf(Unit* enemy) { return enemy ? enemy->ToPlayer() : nullptr; }
 
-Rules::Record const* RecordOf(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
-{
-    std::unique_ptr<Store>& store = botAI->enemyPicture;
-    if (store && store->place != PlaceOf(botAI->GetBot()))
-        store.reset();
-    return store ? Rules::Find(store->memory, enemy->GetGUID().GetRawValue(), nowMs) : nullptr;
-}
-
-Rules::Record& Note(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
+// The bot's store, made at need, empty in a new place
+Store& StoreOf(PlayerbotAI* botAI)
 {
     std::unique_ptr<Store>& store = botAI->enemyPicture;
     if (!store)
         store = std::make_unique<Store>();
     Place const place = PlaceOf(botAI->GetBot());
     if (store->place != place)
-        *store = Store{place, {}};
-    return Rules::Touch(store->memory, EnemyOf(enemy), nowMs);
+    {
+        *store = Store{};
+        store->place = place;
+    }
+    return *store;
+}
+
+Rules::Record const* RecordOf(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
+{
+    return Rules::Find(StoreOf(botAI).memory, enemy->GetGUID().GetRawValue(), nowMs);
+}
+
+Rules::Record& Note(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
+{
+    Store& store = StoreOf(botAI);
+    store.kindsOf.Clear();  // the kept answers are out of date
+    store.aroundKnown = false;
+    return Rules::Touch(store.memory, EnemyOf(enemy), nowMs);
 }
 
 // The player behind a cast: itself, or the owner of a pet; a totem is no pet
@@ -300,7 +315,14 @@ Rules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy)
     if (!player)
         return {};
     uint32 const nowMs = getMSTime();
-    return Rules::KindsOf(EnemyOf(player), RecordOf(botAI, player, nowMs), nowMs);
+    Store& store = StoreOf(botAI);
+    if (store.kindsOf != player->GetGUID() || getMSTimeDiff(store.kindsMs, nowMs) >= KEEP_ANSWER_MS)
+    {
+        store.kinds = Rules::KindsOf(EnemyOf(player), RecordOf(botAI, player, nowMs), nowMs);
+        store.kindsOf = player->GetGUID();
+        store.kindsMs = nowMs;
+    }
+    return store.kinds;
 }
 
 Rules::Back BackOf(PlayerbotAI* botAI, Unit* enemy, uint32 kind)
@@ -363,5 +385,47 @@ bool ShownBurst(PlayerbotAI* botAI, Unit* enemy)
                 if (enemy->HasAura(rank))
                     return true;
     return false;
+}
+
+bool Sheds(PlayerbotAI* botAI, Unit* enemy)
+{
+    Player* const player = PlayerOf(enemy);
+    if (!player || !Shown(botAI->GetBot(), player))
+        return false;
+    Rules::Form const form = FormOf(player);
+    if (player->getClass() == CLASS_DRUID && (form == Rules::Form::Animal || form == Rules::Form::Travel))
+        return true;
+    for (AuraEffect const* effect : player->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
+        if (!effect->GetBase()->IsPassive() &&
+            (effect->GetMiscValue() == MECHANIC_SNARE || effect->GetMiscValue() == MECHANIC_ROOT))
+            return true;
+    for (AuraEffect const* effect : player->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY_MASK))
+        if (!effect->GetBase()->IsPassive())
+            return true;
+    return false;
+}
+
+uint32 ReadyAround(PlayerbotAI* botAI)
+{
+    uint32 const nowMs = getMSTime();
+    Store& store = StoreOf(botAI);
+    if (store.aroundKnown && getMSTimeDiff(store.aroundMs, nowMs) < KEEP_ANSWER_MS)
+        return store.readyAround;
+
+    Player* const bot = botAI->GetBot();
+    uint32 ready = 0;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Player* const enemy = PlayerOf(botAI->GetUnit(guid));
+        if (enemy && enemy->IsAlive() && Shown(bot, enemy) && bot->IsWithinDistInMap(enemy, AROUND_YARDS))
+            ready |= Rules::KindsOf(EnemyOf(enemy), RecordOf(botAI, enemy, nowMs), nowMs).ready;
+    }
+    for (Rules::Record const& record : store.memory.records)
+        if (record.enemy.guid && Rules::Since(record.seenMs, nowMs) < AROUND_SEEN_MS)
+            ready |= Rules::KindsOf(record.enemy, &record, nowMs).ready;
+    store.aroundKnown = true;
+    store.aroundMs = nowMs;
+    store.readyAround = ready;
+    return ready;
 }
 }  // namespace EnemyPicture

@@ -45,6 +45,7 @@
 #include "DruidCatTable.h"
 #include "DruidRestoTable.h"
 #include "ElementalTable.h"
+#include "EnemyPictureRules.h"
 #include "EnhancementTable.h"
 #include "FuryTable.h"
 #include "HolyDpsTable.h"
@@ -549,7 +550,8 @@ inline constexpr auto FreeMask =
 inline constexpr auto FreeInstead =
     spec::Rows(spec::MoveTool("escape artist", spec::Purpose::Free).Instead("x"), spec::Filler("melee"));
 inline constexpr auto TooManyWhen =
-    spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()), spec::Filler("melee"));
+    spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()),
+               spec::Filler("melee"));
 inline constexpr auto TooManyNeeds = spec::Rows(
     spec::Spender("x").Requires(spec::Knows("a"), spec::Knows("b")).Requires(spec::Knows("c")), spec::Filler("melee"));
 // CFK3: a Taunt row shares the Interrupt band in either order, and stands above the Move band
@@ -1686,6 +1688,74 @@ bool HasTerm(spec::Row const& row, spec::Atom atom)
     return false;
 }
 
+// Class matchups VM3: the terms that ask the enemy picture. No term but TargetIsCreature holds against a creature, a
+// term asks only the answer it needs, and of several kinds or styles one is enough
+void TestPictureTerms()
+{
+    using namespace EnemyPictureRules;
+    int asked = 0;
+    auto const holds =
+        [&asked](spec::Term const& term, bool hasTarget, bool isPlayer, Style style, Kinds kinds, bool sheds)
+    {
+        asked = 0;
+        return spec::PictureTermHolds(
+            term, hasTarget, isPlayer,
+            [&]()
+            {
+                ++asked;
+                return style;
+            },
+            [&]()
+            {
+                ++asked;
+                return kinds;
+            },
+            [&]()
+            {
+                ++asked;
+                return sheds;
+            });
+    };
+    Kinds const all{~0u, ~0u, ~0u};
+    std::array<spec::Term, 5> const ofPlayers = {spec::TargetIsPlayer(), spec::TargetStyle(Style::Melee, Style::Ranged),
+                                                 spec::TargetReady(Fear), spec::TargetSpent(Escape),
+                                                 spec::TargetSheds()};
+    bool creature = true;
+    bool player = true;
+    for (spec::Term const& term : ofPlayers)
+    {
+        creature = creature && !holds(term, true, false, Style::Melee, all, true) && asked == 0 &&
+                   !holds(term, false, false, Style::Melee, all, true) && asked == 0;
+        player = player && holds(term, true, true, Style::Melee, all, true) &&
+                 asked == (term.atom == spec::Atom::TargetIsPlayer ? 0 : 1);
+        Check(!spec::TermNeedsName(term.atom), "picture term is nameless");
+    }
+    Check(creature, "no picture term holds against a creature or without a target, and none asks for more");
+    Check(player, "every picture term holds against a player that shows it, asking one answer");
+    Check(holds(spec::TargetIsCreature(), true, false, Style::Unknown, {}, false) &&
+              !holds(spec::TargetIsCreature(), true, true, Style::Unknown, {}, false) &&
+              !holds(spec::TargetIsCreature(), false, false, Style::Unknown, {}, false),
+          "TargetIsCreature needs a target that is no player");
+    Check(!holds(ofPlayers[1], true, true, Style::Unknown, {}, false) &&
+              holds(spec::TargetStyle(Style::Unknown), true, true, Style::Unknown, {}, false),
+          "an unknown style is a style of its own");
+    Kinds const fear{Fear | Stun, Fear, Stun};
+    Check(holds(spec::TargetReady(Fear | Snare), true, true, Style::Melee, fear, false) &&
+              !holds(spec::TargetReady(Stun), true, true, Style::Melee, fear, false) &&
+              holds(spec::TargetSpent(Stun | Snare), true, true, Style::Melee, fear, false) &&
+              !holds(spec::TargetSpent(Fear), true, true, Style::Melee, fear, false),
+          "ready and spent are asked apart, one kind of several is enough");
+
+    spec::Row const four =
+        spec::MoveTool("blink back", spec::Purpose::Escape)
+            .When(spec::TargetIsPlayer(), spec::TargetReady(Closer), spec::EnemyReady(Fear), spec::TargetSheds());
+    Check(four.whenCount == 4 && spec::CheckRow(four) == spec::Fault::None, "a row holds four terms");
+    Check(spec::CheckRow(four.When(spec::Solo())) == spec::Fault::TooManyTerms, "a fifth term is a fault");
+    Check(spec::CheckRow(spec::MoveTool("blink back", spec::Purpose::Escape).When(spec::EnemyReady(0))) ==
+              spec::Fault::EmptyMask,
+          "a term without a kind is a fault");
+}
+
 void TestHeldAndUnattacked()
 {
     spec::Term const unheld = spec::TargetUnheld();
@@ -1699,8 +1769,8 @@ void TestHeldAndUnattacked()
                                 .When(spec::Trigger("no firestarter strategy"), unheld, spec::Attackers(1));
     Check(three.whenCount == 3 && spec::CheckRow(three) == spec::Fault::None,
           "a row of three terms with TargetUnheld passes the row check");
-    spec::Row const four = three.When(unattacked);
-    Check(spec::CheckRow(four) == spec::Fault::TooManyTerms, "a fourth term is still TooManyTerms");
+    spec::Row const five = three.When(unattacked, spec::Solo());
+    Check(spec::CheckRow(five) == spec::Fault::TooManyTerms, "a fifth term is TooManyTerms");
     Check(spec::CheckRow(spec::Recover("evocation", spec::ManaTier::Low).When(unattacked)) == spec::Fault::None,
           "a Recover row with Unattacked passes the row check");
 
@@ -3148,6 +3218,7 @@ int main()
     TestShedRedirectRows();
     TestThreatHold();
     TestRelieveUse();
+    TestPictureTerms();
     TestHeldAndUnattacked();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();

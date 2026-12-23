@@ -13,37 +13,13 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "EnemyKinds.h"
+
 // Class matchups VM1: what a bot has seen of an enemy player, and what follows from it. Pure: EnemyPicture.cpp notes
 // the casts the server showed the bot and reads the form and the weapon. Nothing here can hold a talent, a cooldown or
 // a strategy of the enemy, so two enemies with the same public events get the same answers
 namespace EnemyPictureRules
 {
-// A kind of tool, one bit each
-enum Tool : std::uint32_t
-{
-    Interrupt = 1u << 0,
-    Silence = 1u << 1,
-    Stun = 1u << 2,
-    Fear = 1u << 3,  // what a fear ward stops, a tremor ends
-    Disorient = 1u << 4,
-    Root = 1u << 5,
-    Snare = 1u << 6,
-    Closer = 1u << 7,  // brings the enemy into its reach
-    Escape = 1u << 8,  // takes it out of the other's reach, or out of a snare
-    Stealth = 1u << 9,
-    Immunity = 1u << 10,
-    Defence = 1u << 11,
-    BreakControl = 1u << 12,  // ends a control on it, or keeps one off
-    Burst = 1u << 13,
-    Disarm = 1u << 14,
-    StopSpell = 1u << 15,  // takes a spell away: reflection, grounding, the shell
-    ManaAttack = 1u << 16,
-    Reset = 1u << 17,   // clears the clocks of other tools
-    Horror = 1u << 18,  // no ward and no tremor
-    Charm = 1u << 19    // charm and sleep: a tremor ends them, a ward does not stop them
-};
-constexpr std::size_t TOOL_KINDS = 20;
-
 // The core's class and race ids
 enum PlayerClass : std::uint8_t
 {
@@ -526,15 +502,6 @@ inline Back BackOf(Record const& record, std::uint32_t kind, std::uint32_t nowMs
     }
     return back;
 }
-
-// How the enemy fights, as seen
-enum class Style : std::uint8_t
-{
-    Unknown,
-    Melee,
-    Ranged,
-    Healer
-};
 
 // The form and the weapon everybody sees
 enum class Form : std::uint8_t

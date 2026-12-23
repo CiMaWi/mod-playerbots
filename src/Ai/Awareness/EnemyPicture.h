@@ -37,6 +37,13 @@ struct Store
 {
     Place place;
     EnemyPictureRules::Memory memory;
+    // The answers the tables ask every tick, kept for a moment: of the last enemy asked about, and of all of them
+    ObjectGuid kindsOf;
+    uint32 kindsMs = 0;
+    EnemyPictureRules::Kinds kinds;
+    bool aroundKnown = false;
+    uint32 aroundMs = 0;
+    uint32 readyAround = 0;
 };
 
 // A cast went off. Before its effects (OnPlayerSpellCast): a spell that hides its caster, seen while it still is.
@@ -79,6 +86,11 @@ Cast RunningCast(PlayerbotAI* botAI, Unit* enemy);
 
 // Whether it shows a big damage buff
 bool ShownBurst(PlayerbotAI* botAI, Unit* enemy);
+// Whether it shows a form or a buff that sheds roots and snares
+bool Sheds(PlayerbotAI* botAI, Unit* enemy);
+// The kinds of tool any enemy of the fight may have ready: those shown within 40 yd, and those out of sight whose cast
+// was seen a moment ago
+uint32 ReadyAround(PlayerbotAI* botAI);
 }  // namespace EnemyPicture
 
 #endif

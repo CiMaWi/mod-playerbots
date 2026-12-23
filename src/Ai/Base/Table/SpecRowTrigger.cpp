@@ -29,6 +29,7 @@
 #include "CureTriggers.h"
 #include "DBCStores.h"
 #include "DefensiveRules.h"
+#include "EnemyPicture.h"
 #include "ExclusiveRowRules.h"
 #include "FreeRules.h"
 #include "GenericBuffUtils.h"
@@ -1553,6 +1554,22 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             return spec::UnheldTermHolds(target != nullptr, target && target->isFrozen(),
                                          target && target->HasRootAura());
         }
+        case spec::Atom::TargetIsPlayer:
+        case spec::Atom::TargetIsCreature:
+        case spec::Atom::TargetStyle:
+        case spec::Atom::TargetReady:
+        case spec::Atom::TargetSpent:
+        case spec::Atom::TargetSheds:
+        {
+            Unit* const target = currentTarget->Get();
+            return spec::PictureTermHolds(
+                term, target != nullptr, target && target->IsPlayer(),
+                [this, target]() { return EnemyPicture::StyleOf(botAI, target); },
+                [this, target]() { return EnemyPicture::KindsOf(botAI, target); },
+                [this, target]() { return EnemyPicture::Sheds(botAI, target); });
+        }
+        case spec::Atom::EnemyReady:
+            return (EnemyPicture::ReadyAround(botAI) & term.number) != 0;
         case spec::Atom::Solo:
             return !bot->GetGroup();
         case spec::Atom::Grouped:

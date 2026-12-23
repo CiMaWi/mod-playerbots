@@ -1613,6 +1613,7 @@
             "file": "spec-table-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Table",
+                "src/Ai/Awareness",
                 "src/Ai/Base/Table",
                 "tests/stubs/table",
                 "src/Ai/Base/Value",
@@ -1917,7 +1918,8 @@
         {
             "file": "enemy-picture-selftest.cpp",
             "includes": [
-                "src/Ai/Awareness"
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
             ],
             "args": [
                 "{dbc}"
