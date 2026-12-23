@@ -4572,6 +4572,14 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
         return battleMasterGUID;
 
     float dist1 = FLT_MAX;
+    std::vector<std::pair<float, CreatureData const*>> notLoaded;
+
+    auto const servesBot = [bot](Unit* Bm)
+    {
+        AreaTableEntry const* zone = sAreaTableStore.LookupEntry(Bm->GetZoneId());
+        return zone && !(zone->team == 4 && bot->GetTeamId() == TEAM_ALLIANCE) &&
+               !(zone->team == 2 && bot->GetTeamId() == TEAM_HORDE) && Bm->getDeathState() != DeathState::Dead;
+    };
 
     for (auto i = begin(Bms); i != end(Bms); ++i)
     {
@@ -4588,7 +4596,10 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
 
         Unit* Bm = PlayerbotAI::GetUnit(data);
         if (!Bm)
+        {
+            notLoaded.emplace_back(ServerFacade::instance().GetDistance2d(bot, data->posX, data->posY), data);
             continue;
+        }
 
         // return first available guid on map if queue from anywhere
         if (!BattlegroundMgr::IsArenaType(bgTypeId))
@@ -4597,17 +4608,7 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
             break;
         }
 
-        AreaTableEntry const* zone = sAreaTableStore.LookupEntry(Bm->GetZoneId());
-        if (!zone)
-            continue;
-
-        if (zone->team == 4 && bot->GetTeamId() == TEAM_ALLIANCE)
-            continue;
-
-        if (zone->team == 2 && bot->GetTeamId() == TEAM_HORDE)
-            continue;
-
-        if (Bm->getDeathState() == DeathState::Dead)
+        if (!servesBot(Bm))
             continue;
 
         float dist2 = ServerFacade::instance().GetDistance2d(bot, data->posX, data->posY);
@@ -4615,6 +4616,20 @@ ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundType
         {
             dist1 = dist2;
             battleMasterGUID = Bm->GetGUID();
+        }
+    }
+
+    // Playerbots.ArenaOnly: the bots wait in few places, so the grids of their continent's battlemasters may all be
+    // unloaded; the bot's own map thread loads the nearest one that serves it
+    if (!battleMasterGUID && sPlayerbotAIConfig.ArenaOnly.Enable && BattlegroundMgr::IsArenaType(bgTypeId))
+    {
+        std::sort(notLoaded.begin(), notLoaded.end());
+        for (auto const& [distance, data] : notLoaded)
+        {
+            bot->GetMap()->LoadGrid(data->posX, data->posY);
+            Unit* Bm = PlayerbotAI::GetUnit(data);
+            if (Bm && servesBot(Bm))
+                return Bm->GetGUID();
         }
     }
 
