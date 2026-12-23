@@ -321,8 +321,8 @@ World Generate(Gen& gen)
             slot.state = gen.Chance(0.2f) ? QuestPlan::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 22));
-            for (std::uint16_t& held : slot.items)  // QS24a: items held for the item objectives
-                held = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
+            for (std::size_t i = 0; i < QUEST_ITEMS; ++i)  // QS24a: items held for the item objectives
+                slot.items[i] = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
             w.log.push_back(slot);
         }
         w.index.quests.push_back(std::move(quest));

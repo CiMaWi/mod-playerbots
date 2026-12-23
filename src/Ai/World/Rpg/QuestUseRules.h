@@ -81,6 +81,11 @@ struct UseSpell
     std::vector<std::uint32_t>
         triggers;                // the spells its effects cast, theirs too (QuestUseCredits.h's hits), ascending
     std::uint32_t completes{0};  // the quest its quest-complete effect completes
+    std::uint32_t explores{0};   // the quest whose event its event script gives
+    float nearYards{0.0f};       // the spell asks for a named creature this near its caster; 0: it does not
+    bool weakOnly{false};        // it takes a target below a fifth of its health only
+    // The spell asks that none of these living creatures is this near its caster (entry, yards), ascending
+    std::vector<std::pair<std::uint32_t, float>> blockers;
 };
 
 // A quest's source item (StartItem, ItemDrop1-4) or required item with an on-use spell
@@ -267,15 +272,16 @@ struct QuestUseStats
     std::uint32_t handLost{0};    // hand rows whose quest or goal the index does not hold
 };
 
-// Whether a spell with these targets can be used in the kind of rule
+// Whether a spell with these targets can be used in the kind of rule: a spell without a unit target that asks for a
+// creature nearby is used beside that creature
 inline bool UseFits(UseKind kind, UseSpell const& spell)
 {
     switch (kind)
     {
         case UseKind::UnitAlive:
-            return (spell.targets & UseTarget::UNIT) != 0;
+            return (spell.targets & UseTarget::UNIT) != 0 || spell.nearYards > 0.0f;
         case UseKind::UnitDead:
-            return (spell.targets & (UseTarget::UNIT | UseTarget::DEAD)) != 0;
+            return (spell.targets & (UseTarget::UNIT | UseTarget::DEAD)) != 0 || spell.nearYards > 0.0f;
         case UseKind::Object:
             return (spell.targets & UseTarget::OBJECT) != 0;
         case UseKind::Focus:
@@ -856,7 +862,7 @@ private:
         SortUnique(units);
         SortUnique(objects);
         UseKind const unitKind = dead ? UseKind::UnitDead : UseKind::UnitAlive;
-        if (!units.empty() && UseFits(unitKind, spell))
+        auto const onUnits = [&]()
         {
             // A use at the named creature that completes the quest is its event's, not the creature's kill goal's
             // (q9666: the banner on the slain lord)
@@ -870,7 +876,10 @@ private:
             }
             named = units;
             return Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
-        }
+        };
+        bool const takesUnit = (spell.targets & (UseTarget::UNIT | (dead ? UseTarget::DEAD : 0))) != 0;
+        if (!units.empty() && takesUnit)
+            return onUnits();
         if (!objects.empty() && UseFits(UseKind::Object, spell))
         {
             named = objects;
@@ -897,6 +906,12 @@ private:
             if (rule.objective == USE_COMPLETES_QUEST && !rule.credits)
                 rule.objective = FollowingGoal(quest, item.itemId);
             return true;
+        }
+        // Used beside the creature the spell asks for (q9666: the banner by the slain lord)
+        if (!units.empty() && spell.nearYards > 0.0f)
+        {
+            rule.rangeYards = spell.nearYards;
+            return onUnits();
         }
         return false;
     }

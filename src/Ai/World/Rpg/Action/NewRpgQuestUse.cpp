@@ -9,7 +9,9 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 
+#include "AttackersValue.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "Item.h"
@@ -19,6 +21,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgSoughtTarget.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectGuid.h"
 #include "PlannerIndexViews.h"
@@ -50,6 +53,7 @@ using Planner::QuestExec::UseAct;
 using Planner::QuestExec::UseSeen;
 
 constexpr uint32 QUEST_USE_RETRY_MS = 1500;  // between two requests at one target after a retriable refusal
+constexpr uint8 BEFORE_USE_ATTACKS = 8;      // attacks begun at one target before its use; over it, it is passed over
 
 // A quest_exec decision row (world-log.md): ref is the quest
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -147,7 +151,25 @@ bool LiesDead(Creature const* creature)
            creature->HasDynamicFlag(UNIT_DYNFLAG_DEAD);
 }
 
-UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule const& rule, Creature* creature)
+// The use's spell in the index, null for an object itself used
+Planner::UseSpell const* SpellOf(Planner::QuestIndex const* index, Planner::QuestUseRule const& rule)
+{
+    return index && rule.spellId ? index->uses.Spell(rule.spellId) : nullptr;
+}
+
+// The nearest creature the spell does not take near its caster that the bot may fight, null without one
+Creature* BlockerOf(Player* bot, Planner::UseSpell const* spell)
+{
+    if (!spell)
+        return nullptr;
+    for (auto const& [entry, yards] : spell->blockers)
+        if (Creature* creature = bot->FindNearestCreature(entry, yards); creature && SoughtTarget::Open(bot, creature))
+            return creature;
+    return nullptr;
+}
+
+UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule const& rule,
+            Planner::UseSpell const* spell, Creature* creature)
 {
     UseSeen seen;
     seen.pending = ItemUse::Pending(bot);
@@ -157,6 +179,8 @@ UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule 
     seen.dead = LiesDead(creature);
     seen.wantDead = WantsDead(rule);
     seen.passed = Planner::QuestExec::Remembered(data.passed, creature->GetGUID());
+    seen.strong = spell && spell->weakOnly && !creature->HasAuraState(AURA_STATE_HEALTHLESS_20_PERCENT);
+    seen.foe = Planner::QuestExec::NeedsFight(seen) && SoughtTarget::Open(bot, creature);
     // WT35b: q9303's inoculation credits the caster whose aura ends first; a second bot's use on the same owlkin
     // read as used and never counted. A player does not use a quest item on a target another one is working on
     seen.taken = rule.itemId && rule.spellId && creature->HasAura(rule.spellId) &&
@@ -253,17 +277,23 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     WorldObject* nearest = nullptr;
     float nearestYards = range;
+    bool nearestFights = false;
+    Planner::UseSpell const* spell = SpellOf(index.get(), *rule);
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     auto const consider = [&](WorldObject* target, UseSeen seen)
     {
         if (SkipListed(data, target) || !OnOrder(data, target, nodes.get()))
             return;  // questing WQ20: one the order does not take (not of its place, off the way)
         seen.pending = false;
+        // One the use takes as it is comes before one to fight first (a corpse before the living)
         float const yards = bot->GetDistance(target);
-        if (Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < nearestYards)
+        bool const fights = Planner::QuestExec::NeedsFight(seen);
+        if (Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range &&
+            std::tie(fights, yards) < std::tie(nearestFights, nearestYards))
         {
             nearest = target;
             nearestYards = yards;
+            nearestFights = fights;
         }
     };
     std::size_t candidates = 0;
@@ -280,7 +310,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         std::list<Creature*> creatures;
         bot->GetCreatureListWithEntryInGrid(creatures, entries, range);
         for (Creature* creature : creatures)
-            consider(creature, See(bot, data, *rule, creature));
+            consider(creature, See(bot, data, *rule, spell, creature));
         candidates = creatures.size();
     }
     if (!nearest)
@@ -299,6 +329,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     data.useAskedAt = 0;
     data.usePending = false;
     data.useStep = 0;
+    data.useInFight = false;
     data.sightPoints = 0;
     data.repointAt = 0;
     Trace(bot, "hold", "use", nearestYards, data.questId,
@@ -379,7 +410,10 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     WorldObject* target = go ? static_cast<WorldObject*>(go) : creature;
     float const yards = target ? bot->GetDistance(target) : 0.0f;
 
-    UseSeen const seen = go ? SeeObject(bot, data, *rule, go) : See(bot, data, *rule, creature);
+    Planner::UseSpell const* spell = SpellOf(index.get(), *rule);
+    UseSeen seen = go ? SeeObject(bot, data, *rule, go) : See(bot, data, *rule, spell, creature);
+    Creature* const blocker = seen.inReach && !seen.pending ? BlockerOf(bot, spell) : nullptr;
+    seen.blocked = blocker != nullptr;
     UseAct const act = Planner::QuestExec::UseVerdict(seen);
     Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != UseAct::Walk, sinceLast);
     if (act == UseAct::Wait)
@@ -432,6 +466,9 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     }
 
     ResetWalk(data);
+    if (act == UseAct::Fight)
+        return FightBeforeUse(data, Planner::QuestExec::NeedsFight(seen) ? creature : blocker,
+                              spell && spell->weakOnly);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     if (bot->IsMounted())
@@ -533,6 +570,94 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
             ++data.useTries;
             return true;
     }
+}
+
+bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight)
+{
+    if (Judge(data, foe) == Planner::TargetJudgement::Left)
+    {
+        PassOver(data, "left");
+        return true;
+    }
+    if (!AttackersValue::IsPossibleTarget(foe, bot))
+    {
+        PassOver(data, "invalid");
+        return true;
+    }
+    if (!data.attackedAt)
+        data.attackedAt = std::max<uint32>(getMSTime(), 1);
+    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
+    data.useFoe = foe->GetGUID();
+    bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    data.useFoe.Clear();
+    if (attacked && !dismounts)
+    {
+        data.useInFight = useInFight;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "attack", "before_use",
+                           static_cast<float>(++data.attackCalls), {{"entry", static_cast<float>(foe->GetEntry())}},
+                           data.questId);
+    }
+    if (data.attackCalls >= BEFORE_USE_ATTACKS ||
+        (!attacked && Planner::QuestExec::AfterCast(data.useTries++) == Planner::QuestExec::Refusal::PassOver))
+        PassOver(data, "attack");
+    return true;
+}
+
+bool NewRpgDoQuestAction::UseInFight(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    auto* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    if (!data || !data->useInFight || !bot->IsInCombat())
+        return false;
+    if (data->usePending)
+    {
+        if (ItemUse::Pending(bot))
+            return true;
+        data->usePending = false;
+        data->actedAt = std::max<uint32>(getMSTime(), 1);
+    }
+    if (data->actedAt)
+    {
+        // Used: the foe is left alone while its script answers; then the bot fights on
+        if (GetMSTimeDiffToNow(data->actedAt) < Planner::QuestExec::HoldMs(data->useHoldMs))
+            return true;
+        data->useInFight = false;
+        return false;
+    }
+    Unit* const foe = botAI->GetUnit(data->targetGuid);
+    if (!foe || !foe->IsAlive() || !foe->HasAuraState(AURA_STATE_HEALTHLESS_20_PERCENT))
+        return false;
+    // Weak: no blow may kill it before the use
+    if (bot->GetVictim())
+        bot->AttackStop();
+    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+    if (data->useAskedAt && GetMSTimeDiffToNow(data->useAskedAt) < QUEST_USE_RETRY_MS)
+        return true;
+    data->useAskedAt = getMSTime();
+
+    std::shared_ptr<Planner::QuestIndex const> index;
+    char const* word = nullptr;
+    Planner::QuestUseRule const* rule = RuleFor(bot, *data, index, word);
+    Item* const item = rule && rule->itemId ? bot->GetItemByEntry(rule->itemId) : nullptr;
+    if (!item)
+    {
+        data->useInFight = false;
+        return false;
+    }
+    data->useHoldMs = rule->waitMs;
+    if (bot->isMoving() && !Steering::Refuses(botAI))
+        bot->StopMoving();
+    ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(item, foe->ToCreature(), nullptr, *rule));
+    TraceUse(bot, *rule, Planner::QuestExec::UseRowWord(result.outcome, result.cause), bot->GetDistance(foe),
+             foe->GetEntry());
+    if (result.outcome == ItemUse::Outcome::Used)
+        data->actedAt = std::max<uint32>(getMSTime(), 1);
+    else if (result.outcome == ItemUse::Outcome::Pending)
+        data->usePending = true;
+    else if (++data->useTries >= Planner::QuestExec::USE_RETRIES)
+        data->useInFight = false;  // it cannot be used here: the fight goes on
+    return true;
 }
 
 bool NewRpgDoQuestAction::HoldUseChannel(PlayerbotAI* botAI)
