@@ -976,7 +976,6 @@ private:
     bool Gates(uint32 elapsed, bool minimal, UpdateFrame& frame);       // what holds the check back
     bool CastWait(UpdateFrame& frame);                                  // the bot's own cast or channel
     void Step(uint32 elapsed, bool minimal, UpdateFrame const& frame);  // the engine, the work chain, the sleep
-    void YieldQueued(uint32 nowMs, uint32 remainingMs);
     void UpdateAIGroupMaster();
     // The counts behind CountPvpTestOwnBreak, CountPvpTestPartnerDispel and CountTactic, once the flag is set
     // (PvpTestCounters.cpp)
@@ -1069,7 +1068,7 @@ protected:
     void Sleep();
     void SleepUntil(uint32 timerMs);
     uint32 NextTimerMs();
-    // The bot's last action left it busy: a wait, a cast, a global cooldown, out of combat a move
+    // The bot's last action left it busy: a wait, a cast, a global cooldown with its mash gap, out of combat a move
     bool TookTime();
     bool GcdRunning(uint32* leftMs = nullptr);
     // A check inside the mash gap (Pace.h) sleeps to the gap's end

@@ -655,7 +655,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     tactics->RefreshNaturalTiming(probed);
 
     // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
-    // the busy bot and the queue-like follow-up
+    // and the busy bot
     frame.nowMs = getMSTime();
     frame.busyModel = tactics->BusyModel(pvpSkill);
     // The tactics' check hook: the opponent memory, the tracking ring and the interrupt, focus and defensive
@@ -891,28 +891,6 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
     return false;
 }
 
-// The next check its draw after the end of the own cast or GCD when that comes before the regular check (the
-// bot's own timer, its stagger left out), else the regular check
-void PlayerbotAI::YieldQueued(uint32 nowMs, uint32 remainingMs)
-{
-    uint32 const checkMs = GetReactDelay();
-    uint64 const guid = bot->GetGUID().GetCounter();
-    uint32 const regular = checkMs + CheckStaggerMs(guid, checkStaggerMs);
-    uint32 const draw = QueueDrawMs(botSkill->GetReactionTypes(), SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
-    uint32 const delay = QueueCheckDelayMs(remainingMs, regular, draw);
-    if (delay >= regular)
-    {
-        YieldThread(bot, checkMs);
-        return;
-    }
-
-    nextAICheckDelay = delay;
-    lastCheckDelay = delay;
-    ++tactics->reactionBusy.QueuedChecks;
-    if (PerfMonitor::IsEnabled())
-        PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::QueuedCheck"));
-}
-
 bool PlayerbotAI::CastWait(UpdateFrame& frame)
 {
     uint32 const nowMs = frame.nowMs;
@@ -994,9 +972,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 else
                 {
                     // Wait for spell cast: to its end (the scheduler's timer), an event looks at it before
-                    if (busyModel)
-                        YieldQueued(nowMs, ownLeft);
-                    else if (tactics->cadenceCombat)
+                    if (tactics->cadenceCombat)
                         YieldThread(bot, GetReactDelay());
                     else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
                         SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
@@ -1006,10 +982,9 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                     // casttrace: the cast wait's row of an open fight (one relaxed load while nothing is traced)
                     if (CombatRecord::Any() && fightTally.IsOpen())
                         CombatTrace::OffEngineCastWait(this,
-                                                       busyModel                ? "queued"
-                                                       : tactics->cadenceCombat ? "yield"
-                                                       : patient                ? "watch"
-                                                                                : "sleep",
+                                                       tactics->cadenceCombat ? "yield"
+                                                       : patient              ? "watch"
+                                                                              : "sleep",
                                                        spellInfo->Id, spellTarget, ownLeft);
                     return true;
                 }
@@ -1145,20 +1120,13 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     if (stoppedForKick)
         tactics->NoteUnfollowedStop(nowMs);
 
-    // The GCD of the spell the bot cast last (its end noted once, when it begins): the queue's follow-up
-    if (busyModel && nextAICheckDelay == 0)
+    // The GCD of the spell the bot cast last (its end noted once, when it begins): the busy bot's rules read it
+    if (busyModel && nextAICheckDelay == 0 && static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
     {
         LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
         SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
         if (info && info->StartRecoveryCategory != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info))
-        {
-            if (static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
-                tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
-
-            YieldQueued(nowMs, tactics->reactionBusy.GcdEndMs - nowMs);
-            WakeForDue();
-            return;
-        }
+            tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
     }
 
     Sleep();

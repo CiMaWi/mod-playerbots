@@ -245,29 +245,6 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
               std::format("deep checks {:.1f} % at Wisdom 50 (configured {} %), or the wait not from Patience",
                           deepChosen * 100.0 / Draws, mid.ThinkDeepPercent));
 
-        // The queue-like follow-up: after an own cast or GCD that ends before the next check, the check lands within
-        // the draw of the end (exactly at it when that is before the regular check), never later than the regular one
-        bool queueOk = true;
-        for (ReactionTypeState const* prices : {&low, &high})
-        {
-            for (uint32 draw = 0; draw < Draws; ++draw)
-            {
-                uint64 const hash = SplitMix64(draw * 31 + 5);
-                uint32 const drawMs = QueueDrawMs(*prices, hash);
-                uint32 const remaining = static_cast<uint32>((hash >> 40) % 300);
-                uint32 const delay = QueueCheckDelayMs(remaining, 100, drawMs);
-                bool const endsFirst = remaining < 100;
-                queueOk = queueOk && drawMs >= prices->QueueMinMs && drawMs <= prices->QueueMaxMs && delay <= 100 &&
-                          (endsFirst ? delay >= remaining && delay - remaining <= drawMs &&
-                                           (remaining + drawMs > 100 || delay == remaining + drawMs)
-                                     : delay == 100);
-            }
-        }
-
-        check(queueOk, std::format("the follow-up check does not land within its draw of the end ({}-{} ms at "
-                                   "Speed 1, {}-{} ms at 99) or comes after the regular check",
-                                   low.QueueMinMs, low.QueueMaxMs, high.QueueMinMs, high.QueueMaxMs));
-
         // The opponent memory: the fake rate after the casts and cancels seen (an interrupt is no cancel, the same
         // cast seen twice one cast), a repeated spell predicted, bounded to its slots, cleared for the next match
         uint32 const tolerance = params.Memory.EndToleranceMs;
@@ -375,10 +352,10 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
 
         say(
             std::format("types at attribute 50: choice {:.0f} ms per doubling, load {} ms / {} %, ease "
-                        "{}/{}/{}/{} ms, think {}/{} ms (deep {} %), anticipate {:.2f}, queue {}-{} ms",
+                        "{}/{}/{}/{} ms, think {}/{} ms (deep {} %), anticipate {:.2f}",
                         mid.HickMsPerDoubling, mid.LoadMsPerEvent, mid.LoadMissPercentPerEvent, mid.EaseMs[0],
                         mid.EaseMs[1], mid.EaseMs[2], mid.EaseMs[3], mid.ThinkShortcutMs, mid.ThinkDeepMs,
-                        mid.ThinkDeepPercent, mid.AnticipateShare, mid.QueueMinMs, mid.QueueMaxMs));
+                        mid.ThinkDeepPercent, mid.AnticipateShare));
     }
 }
 

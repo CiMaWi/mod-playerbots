@@ -37,12 +37,15 @@
 //    the plan turns from the healer); counter planSwitch; tactic `plan`
 //  focus.hold: how long a chosen target is kept (the default is by skill, *HoldMsAtSkill*); counters holdSwitch,
 //    planSwitch; tactics `focustarget`, `plan`
+//  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
+//    counter: the trace's `press` rows
 #define TUNE_KEYS(X)                                        \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)               \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
     X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
-    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)
+    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)        \
+    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
 {

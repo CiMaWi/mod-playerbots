@@ -80,7 +80,7 @@ public:
         if (!row.Id || row.Dated || row.Marks != MARK_NONE || _hesitation->HeldShare <= 0.0f)
             return true;
 
-        return Pace::Ask(*_state, *_hesitation, row.Id, row.Rank, load(), _nowMs, cooldownOver);
+        return Pace::Ask(*_state, *_hesitation, row.Id, row.Rank, load, _nowMs, cooldownOver);
     }
 
     // Whether a held row that is possible is to be kept for the pass's end
@@ -104,6 +104,9 @@ public:
         _kept.erase(_kept.begin());
         return first;
     }
+
+    // For the time the row's action runs
+    Pace::GoingOut GoesOut(Row const& row) const { return Pace::GoingOut(_state, Counts(row) ? row.Id : 0); }
 
     // The row ran
     Pace::Pressed Went(Row const& row)

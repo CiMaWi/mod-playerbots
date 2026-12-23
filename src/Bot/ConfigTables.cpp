@@ -131,6 +131,7 @@ struct RetiredSwitches
     bool NaturalMovement = false;
     bool NaturalThink = false;
     bool NaturalQueue = false;
+    bool NaturalQueueTimes = false;
     bool NaturalMemory = false;
     bool NaturalReaction = false;
     bool NaturalEndToEnd = false;
@@ -260,6 +261,15 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalQueueRows = {{
 }};
 ConfigFamily<RetiredSwitches> const RetiredNaturalQueueFamily{"Playerbots.Natural.Reaction.Queue.Enable",
                                                               RetiredNaturalQueueRows};
+// The wait after the bot's own cast is the mash gap now (Pace.h)
+constexpr std::array<ConfigRow<RetiredSwitches>, 4> RetiredNaturalQueueTimesRows = {{
+    {"MinMsAtSkill1", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+    {"MaxMsAtSkill1", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+    {"MinMsAtSkill99", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+    {"MaxMsAtSkill99", &RetiredSwitches::NaturalQueueTimes, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalQueueTimesFamily{"Playerbots.Natural.Reaction.Queue.",
+                                                                   RetiredNaturalQueueTimesRows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalMemoryRows = {{
     {"", &RetiredSwitches::NaturalMemory, 0, 0, ConfigKind::Retired},
 }};
@@ -398,7 +408,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ReactionEaseFamily, sPlayerbotAIConfig.NaturalReaction.Ease),
         MakeEntry(ReactionThinkFamily, sPlayerbotAIConfig.NaturalReaction.Think),
         MakeEntry(ReactionAnticipateFamily, sPlayerbotAIConfig.NaturalReaction.Anticipate),
-        MakeEntry(ReactionQueueFamily, sPlayerbotAIConfig.NaturalReaction.Queue),
         MakeEntry(ReactionReevalFamily, sPlayerbotAIConfig.NaturalReaction.Reeval),
         MakeEntry(ReactionMemoryFamily, sPlayerbotAIConfig.NaturalReaction.Memory),
         MakeEntry(CadenceFamily, sPlayerbotAIConfig.NaturalCadence),
@@ -458,6 +467,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalMovementFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalThinkFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalQueueFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalQueueTimesFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalMemoryFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalReactionFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalEndToEndFamily, RetiredSwitchValues),

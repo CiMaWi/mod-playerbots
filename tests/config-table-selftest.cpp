@@ -541,7 +541,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ReactionEaseFamily, 9, "Reaction ease");
         visit(ReactionThinkFamily, 8, "Reaction think");
         visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
-        visit(ReactionQueueFamily, 4, "Reaction queue");
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
         visit(CadenceFamily, 4, "Cadence");
@@ -864,7 +863,6 @@ void TestReactionFamilies()
 {
     ReactionParams reaction;
     ReactionEaseParams ease;
-    ReactionQueueParams queue;
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
 
@@ -897,11 +895,6 @@ void TestReactionFamilies()
     Check(ease.MsAt1[0] == 500 && ease.MsAt1[1] == 501 && ease.MsAt1[2] == 502 && ease.MsAt1[3] == 503 &&
               ease.MsAt99[0] == 0 && ease.MsAt99[1] == 5 && ease.MsAt99[2] == 120 && ease.FocusDexterity == 99,
           "reaction: each ease price raised to 1 ms above the one before, the dexterity clamped");
-    reader.values = {{"Playerbots.Natural.Reaction.Queue.MinMsAtSkill1", "400"},
-                     {"Playerbots.Natural.Reaction.Queue.MinMsAtSkill99", "5"}};
-    LoadConfigFamily(ReactionQueueFamily, queue, reader, warn);
-    Check(queue.MinMsAt1 == 400 && queue.MaxMsAt1 == 400 && queue.MinMsAt99 == 5 && queue.MaxMsAt99 == 80,
-          "reaction: the queue's Max raised to Min at one end only");
 
     CadenceParams cadence;
     FakeReader cadenceEmpty;

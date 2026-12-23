@@ -263,7 +263,10 @@ bool ReactionEngine::StartReaction()
         // action's duration to PlayerbotAI::SetActionDuration, which routes reactions back
         // to SetReactionDuration below.
         Action* const action = incomingReaction.GetAction();
-        reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
+        {
+            Pace::GoingOut const goingOut = pace.GoesOut(incomingRow);
+            reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
+        }
         if (reactionExecuted)
         {
             // a cast reaction answers for a combat table row (CF.81): traced as the combat engine traces its rows

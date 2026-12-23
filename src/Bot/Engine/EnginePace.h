@@ -43,7 +43,8 @@ public:
     // The action as a row of that relevance. After the multipliers: the last ask of the skill multiplier dates it
     PacePass::Row RowOf(Action* action, float rank, uint8 marks);
     bool Goes(EnginePass& pass, PacePass::Row const& row, Action* action);
-    // A reaction starts an update after its pass
+    // A reaction starts an update after its pass: for the time its action runs, and once it ran
+    Pace::GoingOut GoesOut(PacePass::Row const& row) const;
     void Went(PacePass::Row const& row);
 
 private:

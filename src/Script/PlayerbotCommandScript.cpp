@@ -352,6 +352,7 @@ public:
             // Tests: a bot or a creature casts on order, a bot is hurt (they change the world: cheats)
             {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
             {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
+            {"testkill", TestCaster::HandleKillCommand, SEC_GAMEMASTER, Console::Yes},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},

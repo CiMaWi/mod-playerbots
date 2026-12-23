@@ -57,6 +57,9 @@ Pace::Hesitation Holder()
     return holder;
 }
 
+// The end of the gap after a cast's start, with a global cooldown of 1.5 s
+constexpr uint32 FREE = 1500 + Pace::MashGapMs;
+
 bool Ask(Pace::State& state, Pace::Hesitation const& who, uint32 id, float rank, uint32 now, bool cooldownOver = true)
 {
     return Pace::Ask(state, who, id, rank, CALM, now, [cooldownOver] { return cooldownOver; });
@@ -286,8 +289,8 @@ void RunWishEnds()
     }
 
     state = start;
-    Pace::BeginCheck(state, COMBAT, 0, base + 1550);
-    Pace::Press(state, FILLER, 1.0f, base + 1550);
+    Pace::BeginCheck(state, COMBAT, 0, base + FREE);
+    Pace::Press(state, FILLER, 1.0f, base + FREE);
     Check(!IsWanted(state, PROC) && Pace::NextDue(state, base) == UINT32_MAX, "the pass came past it: still wanted");
     Pace::BeginCheck(state, COMBAT, 0, base + 3000);
     Check(!Ask(state, who, PROC, 9.0f, base + 3000), "wanted anew it keeps the old wish");
@@ -396,37 +399,37 @@ void RunGap()
 
     Pace::State state = Fighting(base);
     Pace::NoteBusy(state, 1500, base);
-    Check(!Pace::IsFree(state, base) && !Pace::IsFree(state, base + 1549) && Pace::IsFree(state, base + 1550),
+    Check(!Pace::IsFree(state, base) && !Pace::IsFree(state, base + FREE - 1) && Pace::IsFree(state, base + FREE),
           "free one gap after the global cooldown");
     // Looked at in the gap and after it, the end stays where it was
-    Pace::BeginCheck(state, COMBAT, 0, base + 1530);
-    Check(Pace::FreeAt(state) == base + 1550, "a look in the gap moves it");
-    Check(Pace::PressAt(state, base + 900) == base + 1550 && Pace::PressAt(state, base + 1700) == base + 1700,
+    Pace::BeginCheck(state, COMBAT, 0, base + FREE - 1);
+    Check(Pace::FreeAt(state) == base + FREE, "a look in the gap moves it");
+    Check(Pace::PressAt(state, base + 900) == base + FREE && Pace::PressAt(state, base + 1700) == base + 1700,
           "the waits are added");
 
     // The bot's timer: the gap's end, from wherever it looks (the end of its cast wakes it inside the gap), or a hold's
     // end if that comes first; none for a button that is due
     Pace::State timed = Fighting(base);
     Pace::NoteBusy(timed, 1500, base);
-    Check(Pace::NextLook(timed, base) == 1550 && Pace::NextLook(timed, base + 1549) == 1 &&
-              Pace::NextLook(timed, base + 1550) == UINT32_MAX,
+    Check(Pace::NextLook(timed, base) == FREE && Pace::NextLook(timed, base + FREE - 1) == 1 &&
+              Pace::NextLook(timed, base + FREE) == UINT32_MAX,
           "no look at the end of the gap");
     Ask(timed, Holder(), PROC, 9.0f, base);
     uint32 const hold = Pace::NextDue(timed, base);
-    Check(Pace::NextLook(timed, base) == std::min(hold, 1550u) &&
-              Pace::NextLook(timed, base + hold) == (hold < 1550 ? 1550 - hold : UINT32_MAX),
+    Check(Pace::NextLook(timed, base) == std::min(hold, FREE) &&
+              Pace::NextLook(timed, base + hold) == (hold < FREE ? FREE - hold : UINT32_MAX),
           "no look at the end of the hold");
 
     // A press off the global cooldown leaves the bot free: the cast goes right after it
-    Pace::BeginCheck(state, COMBAT, 0, base + 1550);
-    Pace::Press(state, STRIKE, 9.0f, base + 1550);
-    Pace::BeginCheck(state, COMBAT, 0, base + 1550);
-    Check(Pace::IsFree(state, base + 1550), "a press off the global cooldown begins a gap");
+    Pace::BeginCheck(state, COMBAT, 0, base + FREE);
+    Pace::Press(state, STRIKE, 9.0f, base + FREE);
+    Pace::BeginCheck(state, COMBAT, 0, base + FREE);
+    Check(Pace::IsFree(state, base + FREE), "a press off the global cooldown begins a gap");
 
     // An own cast that breaks off frees the bot then
     Pace::NoteBusy(state, 3000, base + 2000);
     Pace::BeginCheck(state, COMBAT, 0, base + 3000);
-    Check(Pace::FreeAt(state) == base + 3050, "a cast broken off binds the bot to its old end");
+    Check(Pace::FreeAt(state) == base + 3000 + Pace::MashGapMs, "a cast broken off binds the bot to its old end");
 
     // The answer to a dated event is never asked for: with every other button held it goes at its own due time
     Pace::Hesitation const who = Holder();
@@ -447,7 +450,7 @@ void RunGap()
             Ask(held, who, id, 9.0f, seen);
 
         uint32 const at = Pace::PressAt(held, SkillReaction::Due(cast));
-        late += at != Pace::Later(seen + 1550, cast.DueMs) || !SkillReaction::Passes(ring, cast, at);
+        late += at != Pace::Later(seen + FREE, cast.DueMs) || !SkillReaction::Passes(ring, cast, at);
         held.Opening = true;
         Pace::Press(held, STRIKE, 20.0f, at);
         late += held.Opening || IsWanted(held, STRIKE);
@@ -511,7 +514,7 @@ void PlaySeed(Play& play, Rotation const& rotation, Pace::Hesitation const* who,
     std::vector<Row> const& rows = rotation.rows;
     size_t const count = rows.size();
     uint32 const fightCount = FIGHT_MS / fights.lengthMs;
-    uint32 const gapMs = who ? Pace::MashGapMs : BotEvents::TIMER_MIN_MS;
+    uint32 const gapMs = Pace::MashGapMs;
     ReactionState const reaction = ComputeReactionState(ReactionParams(), 50, 1.0f);
 
     // The chances come at the same times whatever the bot does

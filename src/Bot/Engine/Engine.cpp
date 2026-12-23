@@ -581,7 +581,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 if (castRead)
                     botAI->ClearPrepareResult();
                 lastTried = action->getName();
-                actionExecuted = ListenAndExecute(action, event);
+                {
+                    Pace::GoingOut const goingOut = pass.GoesOut(row);
+                    actionExecuted = ListenAndExecute(action, event);
+                }
                 if (pmo)
                     pmo->finish();
 

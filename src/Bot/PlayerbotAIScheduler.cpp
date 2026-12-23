@@ -32,6 +32,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "World.h"
 
 namespace
@@ -187,7 +188,11 @@ bool PlayerbotAI::GcdRunning(uint32* leftMs)
     return true;
 }
 
-bool PlayerbotAI::PaceRuns() const { return currentState == BOT_STATE_COMBAT && bot->IsAlive() && !botSkill->Full(); }
+bool PlayerbotAI::PaceRuns() const
+{
+    return currentState == BOT_STATE_COMBAT && bot->IsAlive() && !botSkill->Full() &&
+           Tune::Value(this, Tune::Key::Pace, true);
+}
 
 uint32 PlayerbotAI::BusyMs()
 {
@@ -225,7 +230,7 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
     if (busyMs != 0 || Pace::IsFree(pace, nowMs))
         return false;
 
-    nextAICheckDelay = Pace::FreeAt(pace) - nowMs;
+    nextAICheckDelay = std::max(nextAICheckDelay, Pace::FreeAt(pace) - nowMs);
     lastCheckDelay = nextAICheckDelay;
     sleepCause = BotEvents::Cause::Timer;
     // The check that follows is still the one these events brought
@@ -352,11 +357,18 @@ bool PlayerbotAI::TookTime()
     // one struck in the same update would hold the bot in the fight it has just left
     if (bot->HasUnitState(UNIT_STATE_DIED))
         return true;
-    // The tactics' own timing: one decision a check
-    if (bot->InBattleground() || tactics->cadenceCombat)
-        return true;
-    // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown
-    return bot->IsInCombat() ? GcdRunning() : bot->isMoving();
+    // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown and the
+    // mash gap after it
+    if (!bot->IsInCombat())
+        return bot->isMoving();
+
+    if (!PaceRuns())
+        return GcdRunning();
+
+    uint32 const nowMs = getMSTime();
+    Pace::State& pace = botSkill->GetPace();
+    Pace::NoteBusy(pace, BusyMs(), nowMs);
+    return !Pace::IsFree(pace, nowMs);
 }
 
 // The check goes on while its steps take no time (BotEvents::ChainGoesOn), in combat too: a piece of work (drop the

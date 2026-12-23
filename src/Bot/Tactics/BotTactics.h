@@ -51,7 +51,7 @@ public:
 
     // The tactic states' numbers from the bot's (new) skill: PlayerbotAI::SetPvpSkill, after BotSkill::SetSkill
     void SetSkill(uint8 skill);
-    // The busy bot and the queue-like follow-up (G0h3-b) apply: UpdateAI's cast wait and the reaction engine (CF11).
+    // The busy bot (G0h3-b) applies: UpdateAI's cast wait and the reaction engine (CF11).
     // A bot with a skill where the cadence runs, in combat in a match whose gates are open
     bool BusyModel(uint8 pvpSkill) const { return cadenceCombat && pvpSkill != 0; }
     // The skill's numbers live in BotSkill; these forwards keep the old names
@@ -72,7 +72,7 @@ public:
     ReactionState const& GetReactionState() const { return botSkill.GetReactionState(); }      // VS15
     ReactionTypeState const& GetReactionTypes() const { return botSkill.GetReactionTypes(); }  // VS15
     // What the bot saw its enemies cast and cancel in the current match (DT.12; bounded), and its own cast and GCD
-    // ends for the queue-like follow-up and the busy-bot rules (G0h3-b). The bot's own update only.
+    // ends for the busy-bot rules (G0h3-b). The bot's own update only.
     OpponentMemory& GetOpponentMemory() { return opponentMemory; }
     ReactionBusyState& GetReactionBusy() { return reactionBusy; }
     bool HasFullSkillAbility() { return botSkill.Full(); }  // VS15
@@ -152,7 +152,7 @@ public:
 
 private:
     // PlayerbotAI reads and writes the state in place where its own control flow decides (CS16e kept these):
-    // UpdateAI's timing flags, queued check (reactionBusy) and an own cast's end, and GetReactDelay (cadenceCombat)
+    // UpdateAI's timing flags, the bot's busy times (reactionBusy), and GetReactDelay (cadenceCombat)
     friend class PlayerbotAI;
     friend struct TacticHooks;  // the tactic states where the base AI reads them
 

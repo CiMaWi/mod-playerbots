@@ -26,8 +26,8 @@
 // Reaction types: a choice costs a Hick's-law price per doubling of the real options (Wisdom), a predicted event (the
 // opponent memory's) a shorter draw (Foresight), other open events a load penalty and a miss share (Focus, which keeps
 // them off the most important one), a hard button its ease price (Dexterity) and a decision its thinking time (Wisdom:
-// shortcut or deep check). SetPvpSkill caches the prices per bot in a ReactionTypeState. Also here: the queue-like
-// follow-up after the bot's own cast or GCD, the busy bot's interrupt rules and the per-match OpponentMemory.
+// shortcut or deep check). SetPvpSkill caches the prices per bot in a ReactionTypeState. Also here: the busy
+// bot's interrupt rules and the per-match OpponentMemory.
 
 // Per bot, cached by SetPvpSkill: ln(median) and sigma of the reaction time at the bot's skill
 struct ReactionState
@@ -50,8 +50,6 @@ struct ReactionTypeState
     uint32 ThinkDeepPercent = 0;
     uint32 PatienceWaitMs = 0;
     float AnticipateShare = 0.0f;
-    uint32 QueueMinMs = 0;
-    uint32 QueueMaxMs = 0;
 };
 
 // The attributes the prices come from (abilities 1-99, the Patience trait 0-100)
@@ -91,7 +89,6 @@ constexpr uint64 Miss = 0xBB67AE8584CAA73BULL;
 constexpr uint64 Behind = 0x3C6EF372FE94F82CULL;
 constexpr uint64 Switch = 0xA54FF53A5F1D36F2ULL;
 constexpr uint64 Think = 0x510E527FADE682D1ULL;
-constexpr uint64 Queue = 0x9B05688C2B3E6C1FULL;
 }  // namespace ReactionSalt
 
 // The inverse of the standard normal CDF (Acklam's rational approximation, relative error below 1.2e-9)
@@ -178,9 +175,6 @@ inline ReactionTypeState ComputeReactionTypeState(ReactionParams const& params, 
         (static_cast<float>(params.Think.PatienceWaitMsAt100) - params.Think.PatienceWaitMsAt0) * patience + 0.5f);
     state.AnticipateShare =
         std::clamp(at(params.Anticipate.ShareAt1, params.Anticipate.ShareAt99, inputs.Foresight), 0.0f, 0.95f);
-    state.QueueMinMs = atRounded(params.Queue.MinMsAt1, params.Queue.MinMsAt99, inputs.Speed);
-    state.QueueMaxMs =
-        std::max(state.QueueMinMs, atRounded(params.Queue.MaxMsAt1, params.Queue.MaxMsAt99, inputs.Speed));
     return state;
 }
 
@@ -305,23 +299,6 @@ inline uint32 CheckStaggerMs(uint64 guid, uint32 staggerMs)
     return static_cast<uint32>(guid % (static_cast<uint64>(staggerMs) + 1));
 }
 
-// The queue-like follow-up (G0h3-b): the bot's own cast or GCD ends remainingMs from now; its next check comes drawMs
-// after that end when this is before its regular check (checkMs), else at the regular check. Never later, so no check
-// within the GCD is lost (the kicks, breaks and defensives off the GCD keep theirs).
-inline uint32 QueueCheckDelayMs(uint32 remainingMs, uint32 checkMs, uint32 drawMs)
-{
-    if (remainingMs >= checkMs)
-        return checkMs;
-
-    return std::min(checkMs, remainingMs + drawMs);
-}
-
-// The follow-up's draw (Speed): a human mashing the button
-inline uint32 QueueDrawMs(ReactionTypeState const& state, uint64 hash)
-{
-    return UniformFromHash(SplitMix64(hash ^ ReactionSalt::Queue), state.QueueMinMs, state.QueueMaxMs);
-}
-
 // User note 1 (G0h3-b): the bot stops its own cast for a kick of an important enemy cast when finishing its own would
 // leave the kick too late (the own cast ends within BusyMarginMs of the enemy's end, or after it)
 inline bool StopOwnCastForKick(ReactionReevalParams const& params, uint32 enemyCastMs, uint32 enemyRemainingMs,
@@ -360,7 +337,6 @@ struct ReactionBusyState
     uint32 KickStopMs = 0;
     uint32 KickTargetGuid = 0;
     uint32 KickSpellId = 0;
-    uint32 QueuedChecks = 0;
     uint32 StoppedCasts = 0;
     uint32 UnfollowedStops = 0;
     uint32 SkippedBusy = 0;

@@ -100,6 +100,11 @@ bool EnginePace::Goes(EnginePass& pass, PacePass::Row const& row, Action* action
     return pass.Goes(row, load, [&] { return CooldownOver(ButtonOf(action), row.Id); });
 }
 
+Pace::GoingOut EnginePace::GoesOut(PacePass::Row const& row) const
+{
+    return Pace::GoingOut(&botAI->GetBotSkill().GetPace(), PacePass::Counts(row) ? row.Id : 0);
+}
+
 void EnginePace::Went(PacePass::Row const& row)
 {
     if (PacePass::Counts(row))

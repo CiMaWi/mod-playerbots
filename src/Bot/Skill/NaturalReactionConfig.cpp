@@ -21,7 +21,6 @@ using LoadRow = ConfigRow<ReactionLoadParams>;
 using EaseRow = ConfigRow<ReactionEaseParams>;
 using ThinkRow = ConfigRow<ReactionThinkParams>;
 using AnticipateRow = ConfigRow<ReactionAnticipateParams>;
-using QueueRow = ConfigRow<ReactionQueueParams>;
 using ReevalRow = ConfigRow<ReactionReevalParams>;
 using MemoryRow = ConfigRow<ReactionMemoryParams>;
 using CadenceRow = ConfigRow<CadenceParams>;
@@ -114,20 +113,6 @@ constexpr std::array<AnticipateRow, 2> AnticipateRows = {{
     {"ShareAtSkill99", &ReactionAnticipateParams::ShareAt99, 0.0f, 0.95f},
 }};
 
-// Max at least Min at both ends (the old reads raised Max silently)
-void FinishQueue(ReactionQueueParams& out)
-{
-    out.MaxMsAt1 = std::max(out.MinMsAt1, out.MaxMsAt1);
-    out.MaxMsAt99 = std::max(out.MinMsAt99, out.MaxMsAt99);
-}
-
-constexpr std::array<QueueRow, 4> QueueRows = {{
-    {"MinMsAtSkill1", &ReactionQueueParams::MinMsAt1, 0, MaxMs},
-    {"MaxMsAtSkill1", &ReactionQueueParams::MaxMsAt1, 0, MaxMs},
-    {"MinMsAtSkill99", &ReactionQueueParams::MinMsAt99, 0, MaxMs},
-    {"MaxMsAtSkill99", &ReactionQueueParams::MaxMsAt99, 0, MaxMs},
-}};
-
 constexpr std::array<ReevalRow, 4> ReevalRows = {{
     {"Enable", &ReactionReevalParams::Enable, 0, 0, ConfigKind::NotYet},
     {"ImportantCastMs", &ReactionReevalParams::ImportantCastMs, 0, MaxMs},
@@ -164,8 +149,6 @@ ConfigFamily<ReactionEaseParams> const ReactionEaseFamily{"Playerbots.Natural.Re
 ConfigFamily<ReactionThinkParams> const ReactionThinkFamily{"Playerbots.Natural.Reaction.Think.", ThinkRows};
 ConfigFamily<ReactionAnticipateParams> const ReactionAnticipateFamily{"Playerbots.Natural.Reaction.Anticipate.",
                                                                       AnticipateRows};
-ConfigFamily<ReactionQueueParams> const ReactionQueueFamily{"Playerbots.Natural.Reaction.Queue.", QueueRows,
-                                                            &FinishQueue};
 ConfigFamily<ReactionReevalParams> const ReactionReevalFamily{"Playerbots.Natural.Reaction.Reeval.", ReevalRows};
 ConfigFamily<ReactionMemoryParams> const ReactionMemoryFamily{"Playerbots.Natural.Reaction.Memory.", MemoryRows};
 ConfigFamily<CadenceParams> const CadenceFamily{"Playerbots.Natural.Cadence.", CadenceRows};
