@@ -571,6 +571,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     spell->m_targets.SetUnitTarget(target);
     spell->m_CastItem = castItem;
     spell->m_targets.SetItemTarget(itemTarget);
+    // The spell's own script may refuse it too (Survival Instincts out of the feral forms); prepare loads it as well
+    spell->LoadScripts();
     SpellCastResult result = spell->CheckCast(true);
     delete spell;
     if (testPmo)

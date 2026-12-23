@@ -7,6 +7,7 @@
 #include "DruidShapeshiftActions.h"
 
 #include "NaturalTurn.h"
+#include "PartyMemberToHeal.h"
 #include "Playerbots.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -35,7 +36,7 @@ SpellInfo const* ForbiddenInForm(PlayerbotAI* botAI, std::string const& spell)
 // PlayerbotAI::CastSpell lets wait: the bot walks, walks first or its stance waits and a move breaks the cast, or it
 // turns to the target first (only a standing bot under the natural facing turns, else it snaps round and casts). Then
 // the core's own test without the form: CanCastSpell cannot tell, since the core answers "wrong form" before it reads
-// the range
+// the range. A heal its patient does not need is refused too: the bot would stop it as it starts (CF.269)
 bool CastRefused(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
 {
     Player* const bot = botAI->GetBot();
@@ -58,10 +59,12 @@ bool CastRefused(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
         case SPELL_FAILED_NOT_STANDING:
         case SPELL_FAILED_NOT_INFRONT:
         case SPELL_FAILED_UNIT_NOT_INFRONT:
-            return false;
+            break;
         default:
             return true;
     }
+    Unit* const patient = PartyMemberToHeal::WatchedPatient(spell.get());
+    return patient && PartyMemberToHeal::HealNotNeeded(botAI, spell.get(), patient);
 }
 }  // namespace
 
