@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "SideTasks.h"
+#include "WintergraspWays.h"
 
 // What a side of Wintergrasp's war does, from what every player's map shows. Free of game types
 // (tests/bg-wintergrasp-selftest.cpp). The relic lies behind three closed lines that only engines open. Engines are
@@ -348,8 +349,8 @@ private:
         // Engines are built where the way of a crew and that of its engine are the shortest together
         auto const wayOver = [&](int number)
         {
-            Point const& at = _field.Workshops[number].At;
-            return Straight(_state.Home, at) + Straight(at, _field.Relic);
+            StopId const at = NearestStop(_field.Workshops[number].At);
+            return WayYards(false)[NearestStop(_state.Home)][at] + WayYards(true)[at][GATE];
         };
         int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
         _gathers = Gathers();

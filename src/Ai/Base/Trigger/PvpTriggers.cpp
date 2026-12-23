@@ -15,6 +15,7 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "SideTypes.h"
 #include "Timer.h"
 
@@ -61,6 +62,8 @@ bool BgWaitingTrigger::IsActive()
 
     return false;
 }
+
+bool WarActiveTrigger::IsActive() { return !bot->InBattleground() && SidePlans::InMatch(bot); }
 
 bool BgActiveTrigger::IsActive()
 {

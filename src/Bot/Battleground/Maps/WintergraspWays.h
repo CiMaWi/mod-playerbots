@@ -193,6 +193,13 @@ inline WayTable const& WayYards(bool dry)
     return dry ? dryOnes : all;
 }
 
+inline StopId NearestStop(Point const& at)
+{
+    return static_cast<StopId>(
+        std::ranges::min_element(WAY_STOPS, {}, [&](Stop const& stop) { return Straight(stop.At, at); }) -
+        WAY_STOPS.begin());
+}
+
 // One bot's walk to a far place. It keeps to the stop it heads for: chosen anew at every step, two ways of about the
 // same length would turn it back and forth
 class FarWalk

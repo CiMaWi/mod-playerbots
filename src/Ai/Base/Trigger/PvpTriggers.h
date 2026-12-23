@@ -148,6 +148,15 @@ public:
     bool IsActive() override;
 };
 
+// A match outside the battlegrounds: Wintergrasp's war
+class WarActiveTrigger : public Trigger
+{
+public:
+    WarActiveTrigger(PlayerbotAI* botAI) : Trigger(botAI, "war active", 1) {}
+
+    bool IsActive() override;
+};
+
 class BgInviteActiveTrigger : public Trigger
 {
 public:

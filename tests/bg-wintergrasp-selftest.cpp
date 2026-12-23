@@ -262,6 +262,22 @@ int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int 
     return longest;
 }
 
+// The way to the other northern workshop leads past the enemy's gate
+void TestBuildsWhereTheWayIsShort()
+{
+    Wintergrasp::Field field = War(true);
+    field.EnginesLeft = 8;
+    field.Workshops[1].Owner = Side::Us;
+    SideState state = Army(40, {5101, 2186});
+    for (Member& member : state.Members)
+        member.Abilities |= ABILITY_BUILDS;
+
+    std::vector<Task> const tasks = Wintergrasp::Tasks(state, field);
+    Check(std::ranges::any_of(tasks,
+                              [](Task const& task) { return task.Key.Kind == TaskKind::Crew && task.Key.Place == 2; }),
+          "engines are built where no crew passes the gate");
+}
+
 void TestNobodyWaitsForEver()
 {
     constexpr int soon = 420;
@@ -421,6 +437,7 @@ int main()
     TestCrews();
     TestMuster();
     TestNobodyWaitsForEver();
+    TestBuildsWhereTheWayIsShort();
     TestTowers();
     TestRank();
     TestDefence();
