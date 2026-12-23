@@ -11,9 +11,10 @@
 #include <cstdint>
 
 // Questing-coverage WQC1 `escort`: a quest whose giver starts a scene at the accept (it walks off, or is attacked where
-// it stands). From the accept on the bot stays beside the giver and fights what attacks it until the quest is ready or
-// failed; the rest of the RPG waits. A scene that never began or broke off leaves the quest open: the executor takes
-// it again at the giver (QuestExecRules.h BeatVerdict). Pure, for the selftest (tests/quest-guard-selftest.cpp)
+// it stands) or follows its player. From the accept on the bot stays beside the giver, or leads it to the one the quest
+// ends at, and fights what attacks it until the quest is ready or failed; the rest of the RPG waits. A scene that never
+// began or broke off leaves the quest open: the executor takes it again at the giver (QuestExecRules.h BeatVerdict).
+// Pure, for the selftest (tests/quest-guard-selftest.cpp)
 namespace Planner::QuestGuard
 {
 constexpr float BESIDE_YARDS = 6.0f;           // the follow's distance
@@ -33,6 +34,7 @@ struct Seen
     bool moving{false};
     bool attacked{false};  // a creature the bot may attack fights the giver
     bool needsRest{false};
+    bool follows{false};  // the giver follows the bot, which knows where the quest ends
 };
 
 struct Run
@@ -40,6 +42,7 @@ struct Run
     std::uint32_t startedAt{0};
     std::uint32_t presentAt{0};
     std::uint32_t movedAt{0};
+    bool led{false};  // the giver has followed the bot
 };
 
 enum class Act : std::uint8_t
@@ -50,6 +53,8 @@ enum class Act : std::uint8_t
     Defend,   // fight its attacker
     CloseUp,  // walk to it
     Rest,     // leave the bot its meal, its loot
+    Lead,     // walk on to where the quest ends, the giver behind
+    Rouse,    // a giver led so far stopped following: the quest's own item gets it up again
     Stay      // beside it
 };
 
@@ -61,6 +66,8 @@ inline Act Verdict(Run& run, Seen const& seen, std::uint32_t now)
         run.presentAt = now;
     if (seen.present && (seen.moving || seen.attacked))
         run.movedAt = now;
+    if (seen.present && seen.follows)
+        run.led = true;
     if (now - run.startedAt >= LONGEST_MS || now - run.movedAt >= QUIET_MS || now - run.presentAt >= GONE_MS)
         return Act::Lost;
     if (!seen.present)
@@ -71,7 +78,12 @@ inline Act Verdict(Run& run, Seen const& seen, std::uint32_t now)
         return Act::Defend;
     if (seen.needsRest && seen.yards <= REST_YARDS)
         return Act::Rest;
-    return seen.yards > FAR_YARDS ? Act::CloseUp : Act::Stay;
+    // A follower that fell behind is waited for: it catches up
+    if (seen.follows)
+        return seen.yards > FAR_YARDS ? Act::Stay : Act::Lead;
+    if (seen.yards > FAR_YARDS)
+        return Act::CloseUp;
+    return run.led && !seen.moving ? Act::Rouse : Act::Stay;
 }
 }  // namespace Planner::QuestGuard
 

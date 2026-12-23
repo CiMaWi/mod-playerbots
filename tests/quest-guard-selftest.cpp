@@ -67,6 +67,15 @@ void Verdicts()
           "too far behind, the bot closes up though hurt");
     Check(Once({.present = false}) == Act::Await, "a giver out of sight for a moment is awaited");
     Check(Once({.yards = LOST_YARDS}) == Act::Lost, "a scene beyond every bound is lost");
+    Check(Once({.yards = 4.0f, .follows = true}) == Act::Lead, "a giver that follows the bot is led");
+    Check(Once({.yards = FAR_YARDS + 1.0f, .moving = true, .follows = true}) == Act::Stay,
+          "a follower that fell behind is waited for");
+    Check(Once({.yards = 4.0f, .attacked = true, .follows = true}) == Act::Defend, "an attacked follower is defended");
+    Run led{START, START, START};
+    Verdict(led, {.yards = 4.0f, .moving = true, .follows = true}, START + LOOK);
+    Check(Verdict(led, {.yards = 4.0f}, START + 2 * LOOK) == Act::Rouse, "a follower that stopped is roused");
+    Check(Verdict(led, {.yards = FAR_YARDS + 1.0f}, START + 3 * LOOK) == Act::CloseUp,
+          "the bot goes back to one that stopped far behind");
 }
 
 void Scenes()

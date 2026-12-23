@@ -14,6 +14,7 @@
 
 #include "AttackersValue.h"
 #include "Creature.h"
+#include "Item.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PlannerIndexViews.h"
@@ -26,7 +27,9 @@
 #include "QuestGuardRules.h"
 #include "QuestIndex.h"
 #include "RpgMemos.h"
+#include "Spell.h"
 #include "Steering.h"
+#include "TargetedMovementGenerator.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -38,6 +41,8 @@ constexpr float FOE_YARDS = 50.0f;
 constexpr float REST_HEALTH = 55.0f;
 constexpr float REST_MANA = 30.0f;
 constexpr float RESTED = 90.0f;                   // a meal begun goes on to here
+constexpr float LEAD_REACH_YARDS = 2.0f;          // a follower's quest ends within talking distance of its goal
+constexpr uint32 ROUSE_MS = 5000;
 constexpr char const* SCENE_LOST = "scene_lost";  // the give-up's cause
 
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -52,6 +57,39 @@ bool NeedsRest(Player* bot)
     float const health = bot->GetHealthPct();
     float const power = mana ? bot->GetPowerPct(POWER_MANA) : 100.0f;
     return bot->IsSitState() ? health < RESTED || power < RESTED : health < REST_HEALTH || power < REST_MANA;
+}
+
+// Where the quest ends on the bot's map, for a giver the bot leads there; none for one that ends at its giver
+WorldPosition EndOf(Player* bot, Planner::QuestRecord const& record, uint32 giver)
+{
+    WorldPosition end;
+    float nearest = 0.0f;
+    for (Planner::QuestObjective const& objective : record.objectives)
+    {
+        if (objective.kind != Planner::ObjectiveKind::Turnin)
+            continue;
+        for (Planner::AreaPoint const& area : objective.areas)
+        {
+            if (area.mapId != bot->GetMapId() || area.ender == giver)
+                continue;
+            float const yards = bot->GetExactDist2d(area.x, area.y);
+            if (end == WorldPosition() || yards < nearest)
+            {
+                end = WorldPosition(area.mapId, area.x, area.y, area.z);
+                nearest = yards;
+            }
+        }
+    }
+    return end;
+}
+
+bool Follows(Creature* giver, Player* bot)
+{
+    MotionMaster* const motion = giver->GetMotionMaster();
+    if (motion->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+        return false;
+    auto const* follow = dynamic_cast<FollowMovementGenerator<Creature> const*>(motion->top());
+    return follow && follow->GetTarget() == bot;
 }
 }  // namespace
 
@@ -78,7 +116,8 @@ void QuestGuard::Begin(PlayerbotAI* botAI, Quest const* quest, ObjectGuid giver)
         return;
     uint32 const now = getMSTime();
     QuestSceneMemo& scene = botAI->rpgMemos.scene;
-    scene = {quest->GetQuestId(), giver, std::move(foes), {now, now, now}};
+    scene = {quest->GetQuestId(),   giver,          std::move(foes), EndOf(bot, *record, giver.GetEntry()),
+             quest->GetSrcItemId(), {now, now, now}};
     Trace(bot, "scene", "begin", 0.0f, scene.quest, {{"entry", static_cast<float>(giver.GetEntry())}});
 }
 
@@ -129,6 +168,32 @@ void GuardQuestSceneAction::Beside(Creature* giver)
     motion->MoveFollow(giver, Planner::QuestGuard::BESIDE_YARDS, GetFollowAngle());
 }
 
+void GuardQuestSceneAction::Lead()
+{
+    WorldPosition const& end = botAI->rpgMemos.scene.end;
+    if (bot->IsSitState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    // A mount would leave the giver behind
+    if (bot->IsMounted())
+        bot->Dismount();
+    if (bot->GetExactDist(end) > LEAD_REACH_YARDS)
+        MoveTo(end.GetMapId(), end.GetPositionX(), end.GetPositionY(), end.GetPositionZ());
+}
+
+void GuardQuestSceneAction::Rouse(Creature* giver)
+{
+    QuestSceneMemo& scene = botAI->rpgMemos.scene;
+    Item* const item = scene.item ? bot->GetItemByEntry(scene.item) : nullptr;
+    if (!item || GetMSTimeDiffToNow(scene.rousedAt) < ROUSE_MS)
+        return;
+    scene.rousedAt = getMSTime();
+    bot->StopMoving();
+    SpellCastTargets targets;
+    targets.SetUnitTarget(giver);
+    bot->CastItemUseSpell(item, targets, 0, 0);
+    Trace(bot, "scene", "rouse", bot->GetDistance(giver), scene.quest, {{"item", static_cast<float>(scene.item)}});
+}
+
 void GuardQuestSceneAction::End(char const* reason, float yards)
 {
     QuestSceneMemo& scene = botAI->rpgMemos.scene;
@@ -157,6 +222,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
         attacker = FoeOf(giver);
         seen.attacked = attacker != nullptr;
         seen.needsRest = NeedsRest(bot);
+        seen.follows = scene.end != WorldPosition() && Follows(giver, bot);
         scene.x = giver->GetPositionX();
         scene.y = giver->GetPositionY();
     }
@@ -187,8 +253,18 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
         case Act::CloseUp:
             Beside(giver);
             return true;
-        case Act::Await:
+        case Act::Lead:
+            Lead();
+            return true;
+        case Act::Rouse:
+            Rouse(giver);
+            return true;
         case Act::Stay:
+            // A follower that fell behind is waited for
+            if (seen.follows && bot->isMoving() && !Steering::Refuses(botAI))
+                bot->StopMoving();
+            break;
+        case Act::Await:
             break;
     }
     return true;
