@@ -6,8 +6,10 @@
 
 #include "StrikeTotemAction.h"
 
+#include <algorithm>
 #include <span>
 
+#include "CastPayNow.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "SpellHistory.h"
@@ -64,7 +66,7 @@ std::span<char const* const> SpellsOf(uint8 type)
     static constexpr char const* SHAMAN[] = {"frost shock", "earth shock", "lava lash"};
     static constexpr char const* MAGE[] = {"ice lance", "fire blast", "arcane barrage"};
     static constexpr char const* WARLOCK[] = {"shadowburn"};
-    static constexpr char const* DRUID[] = {"moonfire", "mangle (cat)", "claw", "mangle (bear)"};
+    static constexpr char const* DRUID[] = {"moonfire", "mangle (bear)"};
     switch (type)
     {
         case CLASS_WARRIOR:
@@ -102,63 +104,80 @@ bool InRange(Player* bot, Unit* totem, SpellInfo const* info)
 
 uint32 StrikeFor(PlayerbotAI* botAI, Unit* totem)
 {
-    for (char const* const name : SpellsOf(botAI->GetBot()->getClass()))
+    Player* const bot = botAI->GetBot();
+    // A strike that builds combo points takes those on the own target away; the priest's hurts the priest
+    uint8 const type = bot->getClass();
+    if ((type == CLASS_ROGUE && bot->GetComboPoints()) ||
+        (type == CLASS_PRIEST && bot->GetHealthPct() < TotemRules::OWN_HURT_HEALTH_PCT))
+        return 0;
+    for (char const* const name : SpellsOf(type))
     {
         uint32 const id = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
         SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
-        if (info && !info->CalcCastTime(botAI->GetBot()) &&
-            !botAI->GetBot()->GetSpellHistory()->HasGlobalCooldown(info) &&
-            info->CheckShapeshift(botAI->GetBot()->GetShapeshiftForm()) == SPELL_CAST_OK &&
-            InRange(botAI->GetBot(), totem, info) && botAI->CanCastSpell(id, totem))
+        if (info && !info->CalcCastTime(bot) && !bot->GetSpellHistory()->HasGlobalCooldown(info) &&
+            info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK && InRange(bot, totem, info) &&
+            CanPayNow(bot, info) && botAI->CanCastSpell(id, totem))
             return id;
     }
     return 0;
 }
+
+// A totem of a player the bot or its group fights; in an arena there are no others
+bool OfFight(Player* bot, Unit* totem, GuidVector const& attackers)
+{
+    ObjectGuid const owner = totem->GetOwnerGUID();
+    return owner.IsPlayer() && (bot->InArena() || owner == bot->GetTarget() ||
+                                std::find(attackers.begin(), attackers.end(), owner) != attackers.end());
+}
 }  // namespace
 
-Unit* TotemToStrikeValue::Calculate()
+ObjectGuid TotemToStrikeValue::Calculate()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || !(bot->InBattleground() || (target && target->IsPlayer())))
-        return nullptr;
-
     bool const fights = target && target->IsAlive();
-    if (!TotemRules::Spare(fights, fights && bot->IsWithinLOSInMap(target), fights ? bot->GetExactDist(target) : 0.0f,
-                           PlayerbotAI::IsMelee(bot)))
-        return nullptr;
+    if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || (fights ? !target->IsPlayer() : !bot->InBattleground()))
+        return ObjectGuid::Empty;
+
+    bool const inSight = fights && bot->IsWithinLOSInMap(target);
+    if (!TotemRules::Spare(fights, inSight, fights ? bot->GetExactDist(target) : 0.0f, PlayerbotAI::IsMelee(bot)))
+        return ObjectGuid::Empty;
 
     GuidVector const totems = AI_VALUE(GuidVector, "nearest totems");
     if (totems.empty())
-        return nullptr;
+        return ObjectGuid::Empty;
 
-    Sides const sides = SidesOf(botAI, bot, AI_VALUE(GuidVector, "attackers"));
-    Unit* best = nullptr;
+    GuidVector const attackers = AI_VALUE(GuidVector, "attackers");
+    Sides const sides = SidesOf(botAI, bot, attackers);
+    ObjectGuid best;
     TotemRules::Worth most = TotemRules::Worth::None;
     for (ObjectGuid const guid : totems)
     {
         Unit* const totem = botAI->GetUnit(guid);
         if (!totem || !totem->IsAlive() || totem->GetHealth() > TotemRules::ONE_HIT_HEALTH ||
-            !totem->GetOwnerGUID().IsPlayer() || !bot->IsValidAttackTarget(totem))
+            !OfFight(bot, totem, attackers) || !bot->IsValidAttackTarget(totem))
             continue;
-        TotemRules::Worth const worth =
-            TotemRules::WorthOf(sSpellMgr->GetFirstSpellInChain(totem->GetUInt32Value(UNIT_CREATED_BY_SPELL)), sides,
-                                bot->GetExactDist(totem));
+        uint32 const firstRank = sSpellMgr->GetFirstSpellInChain(totem->GetUInt32Value(UNIT_CREATED_BY_SPELL));
+        TotemRules::Worth const worth = TotemRules::WorthOf(firstRank, sides, bot->GetExactDist(totem));
         // Never a turn for it: the fight goes on where the bot looks
         if (worth > most && bot->HasInArc(CAST_ANGLE_IN_FRONT, totem) && bot->IsWithinLOSInMap(totem) &&
             StrikeFor(botAI, totem))
         {
-            best = totem;
+            best = guid;
             most = worth;
         }
     }
+    // What reaches the own target goes there
+    if (best && inSight && StrikeFor(botAI, target))
+        return ObjectGuid::Empty;
     return best;
 }
 
-bool TotemToStrikeTrigger::IsActive() { return AI_VALUE(Unit*, "totem to strike") != nullptr; }
+bool TotemToStrikeTrigger::IsActive() { return !AI_VALUE(ObjectGuid, "totem to strike").IsEmpty(); }
 
 bool StrikeTotemAction::Execute(Event /*event*/)
 {
-    Unit* const totem = AI_VALUE(Unit*, "totem to strike");
+    // The totem may be gone since the value found it
+    Unit* const totem = botAI->GetUnit(AI_VALUE(ObjectGuid, "totem to strike"));
     uint32 const id = totem && totem->IsAlive() ? StrikeFor(botAI, totem) : 0;
     return id && botAI->CastSpell(id, totem);
 }

@@ -14,6 +14,7 @@
 namespace TotemRules
 {
 constexpr std::uint32_t ONE_HIT_HEALTH = 200;  // [E] a totem with more health than this takes more than one strike
+constexpr float OWN_HURT_HEALTH_PCT = 60.0f;   // [E] a priest with less does not pay for a strike with health
 constexpr float NEAR_YD = 8.0f;                // [E] a totem that burns its surroundings counts more within this
 constexpr float MELEE_REACH_YD = 8.0f;         // [E] a melee bot is busy with a target within this
 constexpr float RANGED_REACH_YD = 36.0f;       // [E] and any other bot within this
@@ -36,12 +37,11 @@ enum class Worth : std::uint8_t
     Much
 };
 
-// By the first rank of the spell that set it
+// By the first rank of the spell that set it. Mana Tide is not here: it takes more than one strike
 constexpr Worth WorthOf(std::uint32_t firstRank, Sides const& sides, float distance)
 {
     switch (firstRank)
     {
-        case 16190:  // Mana Tide
         case 30706:  // Totem of Wrath
             return Worth::Much;
         case 8177:  // Grounding

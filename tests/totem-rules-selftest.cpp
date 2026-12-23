@@ -29,8 +29,8 @@ void Check(bool ok, std::string const& what)
 void Totems()
 {
     using namespace TotemRules;
-    constexpr std::array<std::uint32_t, 15> SPELLS{16190, 30706, 8177, 8143, 2484, 8170, 8512, 8075,
-                                                   3738,  8227,  5394, 8190, 5675, 3599, 5730};
+    constexpr std::array<std::uint32_t, 14> SPELLS{30706, 8177, 8143, 2484, 8170, 8512, 8075,
+                                                   3738,  8227, 5394, 8190, 5675, 3599, 5730};
     // A side with more in it never makes a totem worth less
     for (std::uint32_t const spell : SPELLS)
         for (std::uint32_t mask = 0; mask < 64; ++mask)
