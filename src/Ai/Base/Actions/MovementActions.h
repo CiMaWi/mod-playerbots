@@ -59,6 +59,7 @@ protected:
         Map,         // the target is on another map
         CannotMove,  // PlayerbotAI::CanMove says no
         Sees,        // ReachCombatTo: in reach and the layer's sight memo sees the target
+        Range,       // ReachCombatTo: the target is over the search bound's range (SearchBound.h)
         Mesh,        // the path's type (refusalDetail) is not one the call walks
         NoLos,       // MoveToLOS: no point of the path (refusalDetail: their count) sees the target
         Refused,     // MoveTo: the steering layer holds the bot's raw moves back

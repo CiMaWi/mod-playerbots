@@ -13,6 +13,7 @@
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "SearchBound.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -20,6 +21,17 @@
 #include "WorldPvp.h"
 
 using EngineRules::Refusal;
+
+namespace
+{
+// Whether the unit's victim is the bot, a member of its group or a unit one of them controls
+bool FightsOurSide(Unit const* unit, Player const* bot)
+{
+    Unit const* const victim = unit->GetVictim();
+    Player const* const side = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    return side && (side == bot || (bot->GetGroup() && bot->GetGroup() == side->GetGroup()));
+}
+}  // namespace
 
 Refusal CombatTarget::PossibleRefusal(Unit* attacker, Player* bot)
 {
@@ -205,6 +217,10 @@ CombatTarget::Cause CombatTarget::InvalidCause(PlayerbotAI* botAI, Unit* target)
     // player or a player's pet
     if (side && WorldPvp::LeftAlone(botAI, target))
         return {Clause::LeftAlone};
+
+    // No approach is asked over the search bound's range (MovementAction::ReachCombatTo)
+    if (Acore::CornerPath::OverRange(bot->GetExactDist2d(target)) && !FightsOurSide(target, bot))
+        return {Clause::Range};
 
     EngineRules::Refusal const refusal = CombatTarget::Refusal(bot, target);
     if (refusal == EngineRules::Refusal::None)

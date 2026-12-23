@@ -132,7 +132,7 @@ bool ReachTargetAction::Reach(Unit* target)
 }
 
 // CF.326 (casttrace): combat_sample traceLabel, the branch the Execute ended in: `granted` (the fight layer moves the
-// bot), `path` (a move ordered; `end`: the yards to its end), or the refusal (`move`, `sees`, `mesh`, `nolos`,
+// bot), `path` (a move ordered; `end`: the yards to its end), or the refusal (`move`, `sees`, `range`, `mesh`, `nolos`,
 // `moveto`, `none`); then the layer's why and sight for the anchor, and last the height to it (`dz`) where room is left
 void ReachTargetAction::TraceBranch(Unit* target, bool done)
 {
@@ -165,6 +165,9 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
                 break;
             case Refusal::Sees:
                 branch = "sees";
+                break;
+            case Refusal::Range:
+                branch = "range";
                 break;
             case Refusal::Mesh:
                 branch = "mesh";

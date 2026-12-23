@@ -12,7 +12,8 @@
 
 bool InvalidTargetValue::Calculate()
 {
-    // The one function the attack door asks too (CF.89, I-C10): unavailable, nofight, left_alone, then the predicate
+    // The one function the attack door asks too (CF.89, I-C10): unavailable, nofight, left_alone,
+    // range, then the predicate
     Unit* target = AI_VALUE(Unit*, qualifier);
     CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
     if (!cause)

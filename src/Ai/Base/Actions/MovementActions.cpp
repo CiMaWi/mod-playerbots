@@ -895,6 +895,14 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
         return false;
     }
 
+    // Over the search bound's range no approach is asked (pathing-2 PB47b): a target that fights neither the bot nor a
+    // mate is dropped as invalid (CombatTarget::InvalidCause), and any other way that far is a trip's
+    if (Acore::CornerPath::OverRange(bot->GetExactDist2d(tx, ty)))
+    {
+        refusal = Refusal::Range;
+        return false;
+    }
+
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
