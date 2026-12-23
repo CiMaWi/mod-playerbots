@@ -29,6 +29,8 @@
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
+#include "GroupIntentsBot.h"
+#include "Live.h"
 #include "MatchTrace.h"
 #include "Pet.h"
 #include "Player.h"
@@ -40,6 +42,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "Timer.h"
 #include "Tune.h"
 
@@ -321,8 +324,8 @@ CcRowMask CcSavedRows(CcBotState const& state, float reserve, bool onHealer)
 constexpr uint8 HURT_PCT = 70;            // [E] a heal on one below it is worth stopping
 constexpr uint32 ENDS_IN_MS = 900;        // [E] a cast with less left is about to end
 constexpr uint32 LONG_CAST_MS = 1900;     // [E] a cast of so long is worth stopping for its damage
-constexpr uint8 PRESSED_PCT = 50;         // [E] a mate below it with two enemies on it needs relief
-constexpr uint8 PRESSED_ALONE_PCT = 33;   // [E] and with one
+constexpr float PRESSED_S = 8.0f;         // one of ours who lives no longer is in trouble (survival, VR)
+constexpr float PROTECTED = 0.4f;         // a strong defence runs on it
 
 // What a control of the enemy would be for
 void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Player*> const& mates,
@@ -346,27 +349,18 @@ void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Pla
                        (enemy.heavy || (!heal && cast.castMs >= LONG_CAST_MS));
     }
 
-    // Whom it attacks, and how much that one needs relief
-    auto const attacks = [](Unit* foe, Player* mate)
-    { return foe->GetVictim() == mate || foe->GetTarget() == mate->GetGUID(); };
-    auto const relief = [&](Player* mate)
-    {
-        if (!mate->IsAlive() || !attacks(unit, mate) || enemy.healer)
-            return;
-        float const health = mate->GetHealthPct();
-        if (health >= PRESSED_PCT)
-            return;
-        uint32 on = 0;
-        for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
-            if (Unit* const foe = botAI->GetUnit(guid); foe && foe->IsPlayer() && foe->IsAlive() && attacks(foe, mate))
-                ++on;
-        if (on >= 2 || health < PRESSED_ALONE_PCT)
-            enemy.urgency = std::max(enemy.urgency, 1.0f - health / PRESSED_PCT);
-    };
-    relief(bot);
+    // Whom it attacks, and how soon that one dies (survival's reading)
+    if (enemy.healer)
+        return;
     for (Player* const mate : mates)
-        if (mate != bot)
-            relief(mate);
+    {
+        if (!mate->IsAlive() || (unit->GetVictim() != mate && unit->GetTarget() != mate->GetGUID()) ||
+            (mate != bot && GroupIntents::ProtectedByMate(botAI, mate)) ||
+            Survival::Protected(mate, Survival::PhysicalShare(botAI, mate)) >= PROTECTED)
+            continue;
+
+        enemy.urgency = std::max(enemy.urgency, 1.0f - Live::Of(botAI, mate).liveS / PRESSED_S);
+    }
 }
 
 // The time before the end of the team's control at which a bot turns to the next one
