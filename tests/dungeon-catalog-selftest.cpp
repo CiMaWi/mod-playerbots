@@ -343,6 +343,74 @@ void FoodRules()
     Check(!PickByRules(vendors, Team::Alliance, 13), "no place just beyond the bound");
 }
 
+FinderFacts BaseRaidFinder()
+{
+    FinderFacts finder = BaseFinder();
+    finder.mapId = 409;
+    finder.minLevel = 60;
+    finder.maxLevel = 83;
+    finder.targetMin = 60;
+    finder.typeId = FINDER_TYPE_RAID;
+    finder.groupId = FINDER_GROUP_CLASSIC_RAID;
+    finder.size = 40;
+    return finder;
+}
+
+Row BaseRaidRow()
+{
+    Row row;
+    row.id = 48;
+    row.trigger = 3528;
+    row.tier = 1;
+    row.tanksMin = 3;
+    row.tanksMax = 5;
+    row.healersMin = 8;
+    row.healersMax = 12;
+    return row;
+}
+
+// PvE development WPE30: raid rows beside party rows, and the raid's candidates
+void Raids()
+{
+    FinderFacts const finder = BaseRaidFinder();
+    TriggerFacts trigger = BaseTrigger();
+    trigger.targetMapId = finder.mapId;
+    TriggerFacts const none;
+    Row const row = BaseRaidRow();
+    Check(CheckRaidRow(row, finder, trigger, none) == RowRefusal::None, "a sound raid row is accepted");
+    Check(CheckRow(row, finder, trigger) == RowRefusal::NotClassicParty, "a raid row is refused as a party's");
+    Check(CheckRaidRow(BaseRow(), BaseFinder(), BaseTrigger(), none) == RowRefusal::NotClassicRaid,
+          "a party row is refused as a raid's");
+    Row seats = row;
+    seats.tanksMin = 6;
+    Check(CheckRaidRow(seats, finder, trigger, none) == RowRefusal::BadSeats, "a range upside down is refused");
+    seats = row;
+    seats.healersMax = 35;
+    Check(CheckRaidRow(seats, finder, trigger, none) == RowRefusal::BadSeats, "seats that fill the raid are refused");
+    Row doored = row;
+    doored.door = 1468;
+    Check(CheckRaidRow(doored, finder, trigger, none) == RowRefusal::UnknownTrigger, "an unknown door is refused");
+    TriggerFacts door = BaseTrigger();
+    door.mapId = 0;
+    door.x = 5.0f;
+    Entry const outer = RaidEntryOf(doored, finder, trigger, door);
+    Check(outer.outsideMapId == 0 && outer.x == 5.0f && outer.size == 40, "the raid gathers at its outer door");
+
+    Entry const raid = RaidEntryOf(row, finder, trigger, none);
+    Check(raid.outsideMapId == trigger.mapId && raid.askFrom == 60, "without a door the entrance's outside point");
+    Check(LeastToGo(40) == 36 && LeastToGo(20) == 18, "the least to go is the size less a tenth");
+    auto const judged = [&](bool open, std::uint32_t copy, bool mayEnter, std::uint32_t leaderCopy)
+    { return CheckRaider(raid, open, 60, RaidFacts{copy, mayEnter}, leaderCopy); };
+    Check(judged(true, 0, true, 0) == RaidRefusal::None, "an unsaved member with entry is a candidate");
+    Check(judged(false, 0, true, 0) == RaidRefusal::Tier, "a closed tier offers nothing");
+    Check(judged(true, 0, false, 0) == RaidRefusal::Entry, "without entry no candidate");
+    Check(judged(true, 7, true, 0) == RaidRefusal::Lockout, "saved, the leader not: saved elsewhere");
+    Check(judged(true, 7, true, 8) == RaidRefusal::Lockout, "saved to another copy than the leader's");
+    Check(judged(true, 8, true, 8) == RaidRefusal::None, "the leader's save picks the copy");
+    Check(judged(true, 0, true, 8) == RaidRefusal::None, "an unsaved member joins the leader's copy");
+    Check(CheckRaider(raid, true, 59, RaidFacts{0, true}, 0) == RaidRefusal::Band, "below the band");
+}
+
 // The dungeon finder's records, read as the talent selftest reads its tables: header (records, fields, record size,
 // string block size), then records of uint32 fields
 std::vector<std::vector<std::uint32_t>> ReadDbc(std::filesystem::path const& file)
@@ -375,6 +443,30 @@ std::vector<std::uint32_t> CatalogueIds(std::filesystem::path const& file)
             ids.push_back(static_cast<std::uint32_t>(std::strtoul(line.c_str() + 1, nullptr, 10)));
     }
     return ids;
+}
+
+// The raid rows of the seeding update are Classic raids by the finder's records
+void RaidRows(std::filesystem::path const& root, std::filesystem::path const& dbc)
+{
+    std::vector<std::uint32_t> const ids =
+        CatalogueIds(root / "data" / "sql" / "playerbots" / "updates" / "2026_12_24_03_playerbots_raid_catalogue.sql");
+    Check(ids.size() == 5, "the raid update lists 5 ids, found " + std::to_string(ids.size()));
+    std::vector<std::vector<std::uint32_t>> const records = ReadDbc(dbc / "LFGDungeons.dbc");
+    for (std::uint32_t const id : ids)
+    {
+        auto const found = std::find_if(records.begin(), records.end(), [id](std::vector<std::uint32_t> const& r)
+                                        { return r.size() > 31 && r[0] == id; });
+        FinderFacts finder;
+        if (found != records.end())
+        {
+            std::vector<std::uint32_t> const& r = *found;
+            finder.typeId = r[26];
+            finder.difficulty = r[24];
+            finder.expansion = r[29];
+            finder.groupId = r[31];
+        }
+        Check(IsClassicRaid(finder) && !IsClassicParty(finder), "id " + std::to_string(id) + " is a Classic raid");
+    }
 }
 
 Entry BaseEntry() { return EntryOf(BaseRow(), BaseFinder(), BaseTrigger()); }
@@ -827,6 +919,8 @@ int main(int argc, char** argv)
 
     Refusals();
     FoodRules();
+    Raids();
+    RaidRows(argv[1], argv[2]);
     Wish();
     AskFromRows(argv[1], argv[2]);
     GatheringTable();

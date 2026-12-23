@@ -23,7 +23,9 @@ namespace DungeonCatalog
 {
 struct Catalogue
 {
-    std::vector<Entry> entries;  // by band, then id
+    std::vector<Entry> entries;  // the party rows, by band, then id
+    // The raid rows (WPE30), same order; kept apart so no party path offers, asks or walks them
+    std::vector<Entry> raids;
     bool provisionsResolved = false;
     bool gatheringResolved = false;
     bool questsResolved = false;  // dungeons WD27: Entry::quests filled
@@ -33,6 +35,14 @@ struct Catalogue
         for (Entry const& entry : entries)
             if (entry.row.id == id)
                 return &entry;
+        return nullptr;
+    }
+
+    Entry const* FindRaid(std::uint32_t id) const
+    {
+        for (Entry const& raid : raids)
+            if (raid.row.id == id)
+                return &raid;
         return nullptr;
     }
 };
@@ -45,6 +55,10 @@ void Load();
 void TryResolve();
 // Any thread: the published catalogue (null before Load); a reader keeps its copy alive
 std::shared_ptr<Catalogue const> Current();
+
+// World thread, at a raid's ask (WPE30): the raid copy the member is saved to and whether the entrance would take it
+// (the raid group the core also asks for is the group's, not the member's); CheckRaider judges them
+RaidFacts RaidFactsOf(Player* member, Entry const& raid);
 
 // The bot's own thread (dungeons WD8a, WD.22): the bot is a member of a set-out dungeon party on its way in
 // (GroupPurposeMgr::GoesIn) and its entrance's outside point is not deadly for the gathered party at the bot's level;

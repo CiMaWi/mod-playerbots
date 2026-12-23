@@ -19,8 +19,10 @@
 #include "Awareness.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "DisableMgr.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "InstanceSaveMgr.h"
 #include "Log.h"
 #include "ObjectMgr.h"
 #include "PlannerIndexViews.h"
@@ -66,6 +68,9 @@ FinderFacts FinderOf(std::uint32_t id)
     facts.difficulty = dungeon->Difficulty;
     facts.expansion = dungeon->ExpansionLevel;
     facts.groupId = dungeon->GroupID;
+    if (facts.typeId == FINDER_TYPE_RAID)
+        if (MapDifficulty const* map = GetMapDifficultyData(facts.mapId, Difficulty(facts.difficulty)))
+            facts.size = map->maxPlayers;
     return facts;
 }
 
@@ -129,21 +134,22 @@ void Resolve()
     auto next = std::make_shared<Catalogue>(*current);
     std::vector<Planner::VendorOffer> const& offers = upkeep->Offers(Planner::UpkeepStock::Food);
     std::array<std::uint32_t, TEAMS> found{};
-    for (Entry& entry : next->entries)
-    {
-        std::unordered_set<std::uint32_t> foodVendors;
-        for (Planner::VendorOffer const& offer : offers)
-            if (FoodOfferCounts(offer.GoldOnly(), offer.requiredFaction, offer.requiredLevel, entry.minLevel))
-                foodVendors.insert(offer.vendorEntry);
-        for (std::size_t team = 0; team < TEAMS; ++team)
+    for (std::vector<Entry>* list : {&next->entries, &next->raids})
+        for (Entry& entry : *list)
         {
-            entry.provisions[team] = ProvisionsOf(entry, static_cast<Team>(team), *indexes, foodVendors);
-            found[team] += entry.provisions[team].found ? 1 : 0;
+            std::unordered_set<std::uint32_t> foodVendors;
+            for (Planner::VendorOffer const& offer : offers)
+                if (FoodOfferCounts(offer.GoldOnly(), offer.requiredFaction, offer.requiredLevel, entry.minLevel))
+                    foodVendors.insert(offer.vendorEntry);
+            for (std::size_t team = 0; team < TEAMS; ++team)
+            {
+                entry.provisions[team] = ProvisionsOf(entry, static_cast<Team>(team), *indexes, foodVendors);
+                found[team] += entry.provisions[team].found ? 1 : 0;
+            }
         }
-    }
     next->provisionsResolved = true;
-    LOG_INFO("playerbots", "Dungeon catalogue: provisions places for {} of {} dungeons (alliance), {} (horde)",
-             found[0], next->entries.size(), found[1]);
+    LOG_INFO("playerbots", "Dungeon catalogue: provisions places for {} of {} rows (alliance), {} (horde)", found[0],
+             next->entries.size() + next->raids.size(), found[1]);
     _slot.Publish(std::move(next));
 }
 
@@ -162,52 +168,54 @@ void ResolveGathering()
     auto next = std::make_shared<Catalogue>(*current);
     std::array<std::uint32_t, TEAMS> found{};
     std::array<std::uint32_t, TEAMS> refusedOutside{};
-    for (Entry& entry : next->entries)
-    {
-        Meeting const outside = OutsideOf(entry);
-        std::vector<Meeting> candidates;
-        for (std::uint32_t const index :
-             graph.NearestNodes(entry.outsideMapId, entry.x, entry.y, entry.z, GATHERING_NODES))
+    for (std::vector<Entry>* list : {&next->entries, &next->raids})
+        for (Entry& entry : *list)
         {
-            TravelGraphNode const& node = graph.GetNode(index);
-            if (!node.waitStop)
-                candidates.push_back({node.mapId, node.x, node.y, node.z});
-        }
-        for (std::size_t team = 0; team < TEAMS; ++team)
-        {
-            TeamId const side = SideOf(static_cast<Team>(team));
-            auto const refused = [&](Meeting const& point)
+            Meeting const outside = OutsideOf(entry);
+            std::vector<Meeting> candidates;
+            for (std::uint32_t const index :
+                 graph.NearestNodes(entry.outsideMapId, entry.x, entry.y, entry.z, GATHERING_NODES))
             {
-                return Awareness::GroundAt(point.mapId, point.x, point.y, point.z, entry.maxLevel, side) ==
-                       DangerRules::Ground::Deadly;
-            };
-            Gathering const gathering = GatheringOf(outside, candidates, refused);
-            entry.gathering[team] = gathering;
-            DangerRules::Ground const lone =
-                Awareness::GroundAt(outside.mapId, outside.x, outside.y, outside.z, entry.maxLevel, side);
-            DangerRules::Ground const party =
-                Awareness::GroundAt(outside.mapId, outside.x, outside.y, outside.z, entry.maxLevel, side,
-                                    DangerRules::Condition{100, false, PARTY_MEMBERS});
-            found[team] += gathering.found ? 1 : 0;
-            refusedOutside[team] += lone == DangerRules::Ground::Deadly ? 1 : 0;
-            std::string const place = gathering.found
-                                          ? Acore::StringFormat("{:.0f}yd at {} {:.1f} {:.1f} {:.1f}",
-                                                                gathering.distance, gathering.place.mapId,
-                                                                gathering.place.x, gathering.place.y, gathering.place.z)
-                                          : std::string("none");
-            LOG_INFO("playerbots",
-                     "Dungeon catalogue: gathering {} '{}' {} level {} reach {}: outside {} lone, {} party; {} read, "
-                     "{} refused; place {}",
-                     entry.row.id, entry.name, TEAM_WORDS[team], entry.maxLevel,
-                     REACH_WORDS[static_cast<std::size_t>(entry.ReachOf(static_cast<Team>(team)))], GroundWord(lone),
-                     GroundWord(party), gathering.read, gathering.refused, place);
+                TravelGraphNode const& node = graph.GetNode(index);
+                if (!node.waitStop)
+                    candidates.push_back({node.mapId, node.x, node.y, node.z});
+            }
+            for (std::size_t team = 0; team < TEAMS; ++team)
+            {
+                TeamId const side = SideOf(static_cast<Team>(team));
+                auto const refused = [&](Meeting const& point)
+                {
+                    return Awareness::GroundAt(point.mapId, point.x, point.y, point.z, entry.maxLevel, side) ==
+                           DangerRules::Ground::Deadly;
+                };
+                Gathering const gathering = GatheringOf(outside, candidates, refused);
+                entry.gathering[team] = gathering;
+                DangerRules::Ground const lone =
+                    Awareness::GroundAt(outside.mapId, outside.x, outside.y, outside.z, entry.maxLevel, side);
+                DangerRules::Ground const party =
+                    Awareness::GroundAt(outside.mapId, outside.x, outside.y, outside.z, entry.maxLevel, side,
+                                        DangerRules::Condition{100, false, PARTY_MEMBERS});
+                found[team] += gathering.found ? 1 : 0;
+                refusedOutside[team] += lone == DangerRules::Ground::Deadly ? 1 : 0;
+                std::string const place =
+                    gathering.found ? Acore::StringFormat("{:.0f}yd at {} {:.1f} {:.1f} {:.1f}", gathering.distance,
+                                                          gathering.place.mapId, gathering.place.x, gathering.place.y,
+                                                          gathering.place.z)
+                                    : std::string("none");
+                LOG_INFO(
+                    "playerbots",
+                    "Dungeon catalogue: gathering {} '{}' {} level {} reach {}: outside {} lone, {} party; {} read, "
+                    "{} refused; place {}",
+                    entry.row.id, entry.name, TEAM_WORDS[team], entry.maxLevel,
+                    REACH_WORDS[static_cast<std::size_t>(entry.ReachOf(static_cast<Team>(team)))], GroundWord(lone),
+                    GroundWord(party), gathering.read, gathering.refused, place);
+            }
         }
-    }
     next->gatheringResolved = true;
     LOG_INFO("playerbots",
-             "Dungeon catalogue: gathering places for {} of {} dungeons (alliance), {} (horde); outside points refused "
+             "Dungeon catalogue: gathering places for {} of {} rows (alliance), {} (horde); outside points refused "
              "lone {} (alliance), {} (horde)",
-             found[0], next->entries.size(), found[1], refusedOutside[0], refusedOutside[1]);
+             found[0], next->entries.size() + next->raids.size(), found[1], refusedOutside[0], refusedOutside[1]);
     _slot.Publish(std::move(next));
 }
 
@@ -321,10 +329,18 @@ void Load()
             row.reach[static_cast<std::size_t>(Team::Alliance)] = fields[5].Get<uint8>();
             row.reach[static_cast<std::size_t>(Team::Horde)] = fields[6].Get<uint8>();
             row.offered = fields[7].Get<uint8>() != 0;
+            row.tier = fields[8].Get<uint8>();
+            row.tanksMin = fields[9].Get<uint8>();
+            row.tanksMax = fields[10].Get<uint8>();
+            row.healersMin = fields[11].Get<uint8>();
+            row.healersMax = fields[12].Get<uint8>();
+            row.door = fields[13].Get<uint32>();
 
             FinderFacts const finder = FinderOf(row.id);
             TriggerFacts const trigger = TriggerOf(row.trigger);
-            RowRefusal const refusal = CheckRow(row, finder, trigger);
+            bool const raid = IsClassicRaid(finder);
+            TriggerFacts const door = row.door ? TriggerOf(row.door) : TriggerFacts{};
+            RowRefusal const refusal = raid ? CheckRaidRow(row, finder, trigger, door) : CheckRow(row, finder, trigger);
             if (refusal != RowRefusal::None)
             {
                 LOG_ERROR("playerbots", "Dungeon catalogue: row {} left out ({})", row.id,
@@ -332,13 +348,18 @@ void Load()
                 ++refused;
                 continue;
             }
-            catalogue->entries.push_back(EntryOf(row, finder, trigger));
+            if (raid)
+                catalogue->raids.push_back(RaidEntryOf(row, finder, trigger, door));
+            else
+                catalogue->entries.push_back(EntryOf(row, finder, trigger));
         } while (result->NextRow());
     }
 
-    std::sort(catalogue->entries.begin(), catalogue->entries.end(), [](Entry const& a, Entry const& b)
-              { return std::tie(a.minLevel, a.maxLevel, a.row.id) < std::tie(b.minLevel, b.maxLevel, b.row.id); });
-    LOG_INFO("server.loading", ">> Loaded {} dungeon catalogue rows ({} left out)", catalogue->entries.size(), refused);
+    for (std::vector<Entry>* list : {&catalogue->entries, &catalogue->raids})
+        std::sort(list->begin(), list->end(), [](Entry const& a, Entry const& b)
+                  { return std::tie(a.minLevel, a.maxLevel, a.row.id) < std::tie(b.minLevel, b.maxLevel, b.row.id); });
+    LOG_INFO("server.loading", ">> Loaded {} dungeon catalogue rows and {} raid rows ({} left out)",
+             catalogue->entries.size(), catalogue->raids.size(), refused);
     _slot.Publish(std::move(catalogue));
     _resolvePending = true;
     _gatherPending = true;
@@ -365,6 +386,21 @@ void TryResolve()
 }
 
 std::shared_ptr<Catalogue const> Current() { return _slot.Current(); }
+
+RaidFacts RaidFactsOf(Player* member, Entry const& raid)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("DungeonCatalog::RaidFactsOf");
+    RaidFacts facts;
+    Difficulty const difficulty = RAID_DIFFICULTY_10MAN_NORMAL;  // the only one of a Classic raid
+    if (InstancePlayerBind const* bind =
+            sInstanceSaveMgr->PlayerGetBoundInstance(member->GetGUID(), raid.mapId, difficulty);
+        bind && bind->perm && bind->save)
+        facts.copy = bind->save->GetInstanceId();
+    // A closed map is asked first: Satisfy would send the member the closed message
+    facts.mayEnter = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, raid.mapId, nullptr) &&
+                     member->Satisfy(sObjectMgr->GetAccessRequirement(raid.mapId, difficulty), raid.mapId, false);
+    return facts;
+}
 
 bool PartyWalksIn(Player const* bot)
 {
@@ -442,6 +478,20 @@ bool HandleCatalogueCommand(ChatHandler* handler, char const* args)
                 ids += Acore::StringFormat("{}{}", ids.empty() ? "" : " ", quest);
             handler->PSendSysMessage("DUNGEON {} quests: {}", entry.row.id, ids);
         }
+    }
+    for (Entry const& raid : catalogue->raids)
+    {
+        if (!filter.empty() && (!byId || raid.row.id != filterId))
+            continue;
+        ++shown;
+        handler->PSendSysMessage(
+            "DUNGEON raid {} '{}' map {} tier {} size {} least {} tanks {}-{} healers {}-{} band {}-{} ask {} open {} "
+            "offered {} trigger {} at {} {:.1f} {:.1f} {:.1f} {} {}",
+            raid.row.id, raid.name, raid.mapId, raid.row.tier, raid.size, LeastToGo(raid.size), raid.row.tanksMin,
+            raid.row.tanksMax, raid.row.healersMin, raid.row.healersMax, raid.minLevel, raid.maxLevel, raid.askFrom,
+            sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, raid.mapId, nullptr) ? "no" : "yes",
+            raid.row.offered ? "yes" : "no", raid.row.trigger, raid.outsideMapId, raid.x, raid.y, raid.z,
+            GatheringText(*catalogue, raid, Team::Alliance), GatheringText(*catalogue, raid, Team::Horde));
     }
     if (!filter.empty() && !shown)
         handler->PSendSysMessage("DUNGEON catalogue: no dungeon {}", filter);

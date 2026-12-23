@@ -21,7 +21,10 @@
 // (DungeonCatalog.cpp) feeds the table row, the dungeon finder's facts and the entrance trigger's facts as plain data.
 // tests/dungeon-catalog-selftest.cpp checks it.
 //
-// - A row names a Classic five-player dungeon (or wing) by its finder id; a row the facts refuse is left out.
+// - A row names a Classic five-player dungeon (or wing) or a Classic raid by its finder id; a row the facts refuse is
+//   left out. Party and raid rows are kept apart: nothing that reads the party rows ever sees a raid.
+// - A raid row (PvE development WPE30) adds its tier and the seats by role; its size is the map's. A bot saved to
+//   another copy than the leader's, or one the entrance refuses, is no candidate.
 // - Offered (WD.14) only with measured run minutes, so an offered entry is never without minutes for a faction that
 //   walks or has the finder.
 // - The provisions place per faction (WD.26): the vendor of food payable in gold, open to every reputation, for the
@@ -42,6 +45,9 @@ constexpr std::uint32_t FINDER_TYPE_DUNGEON = 1;
 constexpr std::uint32_t FINDER_DIFFICULTY_NORMAL = 0;
 constexpr std::uint32_t FINDER_EXPANSION_CLASSIC = 0;
 constexpr std::uint32_t FINDER_GROUP_CLASSIC = 1;
+// A Classic raid's
+constexpr std::uint32_t FINDER_TYPE_RAID = 2;
+constexpr std::uint32_t FINDER_GROUP_CLASSIC_RAID = 6;
 
 enum class Team : std::uint8_t
 {
@@ -71,6 +77,14 @@ struct Row
     float wipeRate = 0.0f;    // wipes per run
     std::array<std::uint8_t, TEAMS> reach{};
     bool offered = false;
+    // Raid rows only (0 in a party row): the progression tier, the seats by role as ranges (the rest deal damage), and
+    // the trigger of the outer door the raid gathers at where the entrance lies inside another instance (0: none)
+    std::uint8_t tier = 0;
+    std::uint8_t tanksMin = 0;
+    std::uint8_t tanksMax = 0;
+    std::uint8_t healersMin = 0;
+    std::uint8_t healersMax = 0;
+    std::uint32_t door = 0;
 };
 
 // The finder's row for the id, as the loader reads it
@@ -88,6 +102,7 @@ struct FinderFacts
     std::uint32_t difficulty = 0;
     std::uint32_t expansion = 0;
     std::uint32_t groupId = 0;
+    std::uint32_t size = 0;  // the map's most players (MapDifficulty.dbc); read for raids only
 };
 
 // The entrance trigger's outside position and where it leads: the teleport's map and arrival point
@@ -113,11 +128,13 @@ enum class RowRefusal : std::uint8_t
     TriggerElsewhere,
     BadReach,
     BadNumber,
-    OfferedUnmeasured
+    OfferedUnmeasured,
+    NotClassicRaid,
+    BadSeats
 };
-constexpr std::array<std::string_view, 8> ROW_REFUSAL_WORDS = {
-    "",          "unknown_id", "not_classic_party", "unknown_trigger", "trigger_elsewhere",
-    "bad_reach", "bad_number", "offered_unmeasured"};
+constexpr std::array<std::string_view, 10> ROW_REFUSAL_WORDS = {
+    "",          "unknown_id", "not_classic_party",  "unknown_trigger",  "trigger_elsewhere",
+    "bad_reach", "bad_number", "offered_unmeasured", "not_classic_raid", "bad_seats"};
 
 inline bool IsClassicParty(FinderFacts const& finder)
 {
@@ -143,12 +160,20 @@ inline std::uint32_t AskFrom(FinderFacts const& finder)
     return from;
 }
 
-inline RowRefusal CheckRow(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger)
+inline bool IsClassicRaid(FinderFacts const& finder)
 {
-    if (!finder.found)
-        return RowRefusal::UnknownId;
-    if (!IsClassicParty(finder) || !finder.minLevel || finder.minLevel > finder.maxLevel || finder.maxLevel > 255)
-        return RowRefusal::NotClassicParty;
+    return finder.typeId == FINDER_TYPE_RAID && finder.difficulty == FINDER_DIFFICULTY_NORMAL &&
+           finder.expansion == FINDER_EXPANSION_CLASSIC && finder.groupId == FINDER_GROUP_CLASSIC_RAID;
+}
+
+inline bool SoundBand(FinderFacts const& finder)
+{
+    return finder.minLevel && finder.minLevel <= finder.maxLevel && finder.maxLevel <= 255;
+}
+
+// What party and raid rows share: the entrance and the row's own figures
+inline RowRefusal CheckFigures(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger)
+{
     if (!trigger.found)
         return RowRefusal::UnknownTrigger;
     if (trigger.targetMapId != finder.mapId || !std::isfinite(trigger.x) || !std::isfinite(trigger.y) ||
@@ -163,6 +188,37 @@ inline RowRefusal CheckRow(Row const& row, FinderFacts const& finder, TriggerFac
         return RowRefusal::OfferedUnmeasured;
     return RowRefusal::None;
 }
+
+inline RowRefusal CheckRow(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger)
+{
+    if (!finder.found)
+        return RowRefusal::UnknownId;
+    if (!IsClassicParty(finder) || !SoundBand(finder))
+        return RowRefusal::NotClassicParty;
+    return CheckFigures(row, finder, trigger);
+}
+
+// A raid row; `door` is read only where the row names one
+inline RowRefusal CheckRaidRow(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger,
+                               TriggerFacts const& door)
+{
+    if (!finder.found)
+        return RowRefusal::UnknownId;
+    if (!IsClassicRaid(finder) || !SoundBand(finder) || !finder.size || finder.size > 255)
+        return RowRefusal::NotClassicRaid;
+    RowRefusal const figures = CheckFigures(row, finder, trigger);
+    if (figures != RowRefusal::None)
+        return figures;
+    if (row.door && !door.found)
+        return RowRefusal::UnknownTrigger;
+    if (!row.tier || !row.tanksMin || row.tanksMin > row.tanksMax || !row.healersMin ||
+        row.healersMin > row.healersMax || std::uint32_t(row.tanksMax) + row.healersMax >= finder.size)
+        return RowRefusal::BadSeats;
+    return RowRefusal::None;
+}
+
+// The least number a raid of this size goes with: the size less a tenth
+inline std::uint8_t LeastToGo(std::uint8_t size) { return static_cast<std::uint8_t>(size - size / 10); }
 
 // Whether a vendor's food offer makes it a provisions place for the band: gold alone, no reputation, the lowest level
 inline bool FoodOfferCounts(bool goldOnly, std::uint32_t requiredFaction, std::uint32_t requiredLevel,
@@ -252,6 +308,7 @@ struct Entry
     std::uint8_t askFrom = 0;    // the level asked and joined from, up to maxLevel (WE.2, AskFrom)
     std::uint8_t targetMin = 0;  // the game's target band, for the console line; 0: none
     std::uint8_t targetMax = 0;
+    std::uint8_t size = 0;  // a raid's; 0 in a party entry
     std::uint32_t outsideMapId = 0;
     float x = 0.0f;
     float y = 0.0f;
@@ -293,6 +350,57 @@ inline Entry EntryOf(Row const& row, FinderFacts const& finder, TriggerFacts con
     entry.insideY = trigger.targetY;
     entry.insideZ = trigger.targetZ;
     return entry;
+}
+
+// An accepted raid row (CheckRaidRow passed): its outside position is the outer door's where the row names one
+inline Entry RaidEntryOf(Row const& row, FinderFacts const& finder, TriggerFacts const& trigger,
+                         TriggerFacts const& door)
+{
+    Entry entry = EntryOf(row, finder, trigger);
+    entry.size = static_cast<std::uint8_t>(finder.size);
+    if (row.door)
+    {
+        entry.outsideMapId = door.mapId;
+        entry.x = door.x;
+        entry.y = door.y;
+        entry.z = door.z;
+    }
+    return entry;
+}
+
+// One member's facts of a raid, read on the world thread at the ask (DungeonCatalog::RaidFactsOf)
+struct RaidFacts
+{
+    std::uint32_t copy = 0;  // the raid copy the member is saved to; 0: none
+    bool mayEnter = false;   // meets the entry requirements
+};
+
+// Saved to another copy than the one the group goes to: the leader's save, or a new copy where the leader has none
+inline bool LockedOut(std::uint32_t copy, std::uint32_t leaderCopy) { return copy && copy != leaderCopy; }
+
+enum class RaidRefusal : std::uint8_t
+{
+    None,
+    Tier,
+    Band,
+    Lockout,
+    Entry
+};
+constexpr std::array<std::string_view, 5> RAID_REFUSAL_WORDS = {"", "tier", "band", "lockout", "entry"};
+
+// Why a member is no candidate of a raid whose leader is saved to `leaderCopy` (0: not saved)
+inline RaidRefusal CheckRaider(Entry const& raid, bool tierOpen, std::uint8_t level, RaidFacts const& member,
+                               std::uint32_t leaderCopy)
+{
+    if (!tierOpen)
+        return RaidRefusal::Tier;
+    if (level < raid.askFrom || level > raid.maxLevel)
+        return RaidRefusal::Band;
+    if (LockedOut(member.copy, leaderCopy))
+        return RaidRefusal::Lockout;
+    if (!member.mayEnter)
+        return RaidRefusal::Entry;
+    return RaidRefusal::None;
 }
 
 // The wish's facts of the dungeon for one faction; the caller supplies the tier and the walk (negative: none)

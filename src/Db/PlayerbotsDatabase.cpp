@@ -124,7 +124,8 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     // Dungeons WD5b: the dungeon catalogue, read once at startup
     PrepareStatement(PLAYERBOTS_SEL_DUNGEON_CATALOGUE,
                      "SELECT `id`, `wing`, `area_trigger`, `run_minutes`, `wipes_per_run`, `reach_alliance`, "
-                     "`reach_horde`, `offered` FROM `playerbots_dungeon_catalogue`",
+                     "`reach_horde`, `offered`, `tier`, `tanks_min`, `tanks_max`, `healers_min`, `healers_max`, "
+                     "`door_trigger` FROM `playerbots_dungeon_catalogue`",
                      CONNECTION_SYNCH);
     // Dungeons WD5d: the dungeons each bot finished, read once at startup, a new pair written at a run's end
     PrepareStatement(PLAYERBOTS_SEL_BOT_DUNGEON_ALL, "SELECT `guid`, `dungeon` FROM `playerbots_bot_dungeon`",
