@@ -290,10 +290,7 @@ Value<Unit*>* GroupBuffOnPartyAction::GetTargetValue()
     return context->GetValue<Unit*>("party member without aura", MakeAuraQualifierForBuff(spell));
 }
 
-CastShootAction::CastShootAction(
-    PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0)
-{
-}
+CastShootAction::CastShootAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0) {}
 
 // The action lives until the logout, the weapon may not
 void CastShootAction::ReadWeapon()
