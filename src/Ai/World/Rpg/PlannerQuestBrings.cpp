@@ -260,7 +260,8 @@ uint32 DataSentTo(SmartScriptHolder const& step)
     }
 }
 
-// The owners of the loot that holds an item of a quest's objective, by its own row or a reference's
+// The owners of the loot that holds an item of a quest's objective, by its own row or a reference's, and the creatures
+// to kill, which only matter where no spawn is one
 std::unordered_set<uint64> WantedOwners(QuestGather const& input)
 {
     std::unordered_set<uint32> items;
@@ -281,6 +282,10 @@ std::unordered_set<uint64> WantedOwners(QuestGather const& input)
     for (LootOwner const& owner : input.sources.owners)
         if (owner.kind != SourceKind::Skin && loot[static_cast<std::size_t>(owner.kind)].count(owner.lootId))
             owners.insert(Detail::EntryKey(owner.entry, owner.kind == SourceKind::Object));
+    for (QuestRecord const& record : input.quests)
+        for (QuestObjective const& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Kill)
+                owners.insert(Detail::EntryKey(objective.target, false));
     return owners;
 }
 

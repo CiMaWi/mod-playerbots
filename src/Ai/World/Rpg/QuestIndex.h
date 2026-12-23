@@ -1112,12 +1112,15 @@ private:
                 quest->event = QuestEvent::None;  // its event is the trigger's
             }
 
-        // An item that no spawned source holds: the act that brings a source out (QuestBringRules.h), at the act's
-        // places
+        // An item that no spawned source holds, or a creature to kill that no spawn is: the act that brings a source or
+        // the creature out (QuestBringRules.h), at the act's places
         auto const placeBring = [&](std::uint32_t questId, QuestObjective& objective)
         {
             std::vector<HiddenSource> hidden;
-            for (ItemSource const& source : sources.SourcesOf(objective.target))
+            bool const kills = objective.kind == ObjectiveKind::Kill;
+            if (kills)
+                hidden.push_back({objective.target, false});
+            for (ItemSource const& source : kills ? std::vector<ItemSource>{} : sources.SourcesOf(objective.target))
                 if (source.chance >= SOURCE_CHANCE_FLOOR && !source.spawns && source.kind != SourceKind::Skin)
                     hidden.push_back({source.entry, source.kind == SourceKind::Object});
             if (hidden.empty())
@@ -1141,8 +1144,14 @@ private:
                     }
                 return found;
             };
-            std::vector<BringFact> const picked = QuestBrings::Pick(
-                brings, questId, hidden, [&placesOf](BringFact const& fact) { return !placesOf(fact).empty(); });
+            std::vector<BringFact> const picked =
+                QuestBrings::Pick(brings, questId, hidden,
+                                  [&placesOf, kills](BringFact const& fact)
+                                  {
+                                      // A creature that the quest's item or its accept brings is a use's or a scene's
+                                      return !placesOf(fact).empty() &&
+                                             (!kills || (fact.how != BringHow::Item && fact.how != BringHow::Accept));
+                                  });
             if (picked.empty())
                 return;
             QuestBring& bring = objective.bring;
@@ -1411,6 +1420,9 @@ private:
                     placeAtGiver(objective);
             if (quest.event == QuestEvent::Script && AtGiver(quest.eventUse.talk.how) && quest.eventUse.areas.empty())
                 placeAtGiver(quest.eventUse);
+            for (QuestObjective& objective : quest.objectives)
+                if (objective.kind == ObjectiveKind::Kill && Detail::FreeForAct(objective, false))
+                    placeBring(quest.id, objective);
             for (HandBring const& row : handBrings)
                 for (QuestObjective& objective : quest.objectives)
                     if (row.quest == quest.id && objective.kind == ObjectiveKind::Kill && objective.target == row.goal)
