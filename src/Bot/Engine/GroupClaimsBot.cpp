@@ -537,6 +537,9 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         if (float const line = Tune::Value(botAI, Tune::Key::Try5, 0.0f);
             line > 0.0f && c.stoppable && castTarget->IsPlayer() && !c.heal && !c.control)
             c.stoppable = castTarget != unit && Ours(bot, castTarget) && Live::Of(botAI, castTarget->ToPlayer()).liveS < line;
+        // Trial: no interrupt at all, to see what interrupts are worth
+        if (Tune::Value(botAI, Tune::Key::Try5, 0.0f) < 0.0f)
+            c.stoppable = false;
         units[count++] = unit;
     };
 

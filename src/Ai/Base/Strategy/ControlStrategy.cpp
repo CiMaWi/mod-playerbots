@@ -1352,6 +1352,9 @@ bool CcReadyTrigger::IsActive()
 {
     if (!botAI->TacticEnabledHere(TacticId::Cc))
         return false;
+    // Trial: no control at all, to see what controls are worth
+    if (Tune::Value(botAI, Tune::Key::Try7, 0.0f) >= 100.0f)
+        return false;
 
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
