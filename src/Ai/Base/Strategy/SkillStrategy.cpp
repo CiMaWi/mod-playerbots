@@ -448,15 +448,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
     {
         case ReactionAnswer::Interrupt:
         {
-            std::optional<SkillReaction::Key> cast = ReactionKeys::OnCast(target, nowMs);
-            // The Interrupt tactic's press on a bar that is gone (TacticHooks::InterruptDue; both go with VS9) answers
-            // that cast: a new event would add a second reaction to it
-            if (!cast && target)
-                if (InterruptCastSlot const* const slot = TacticHooks::DecidedCast(botAI, target);
-                    slot && slot->SeeLagMs != 0 && slot->ActiveAtMs != 0 &&
-                    nowMs - slot->ActiveAtMs <= ArenaInterrupt::SEE_COMMITTED_PRESS_MS)
-                    cast = SkillReaction::Key{Kind::Cast, unit, slot->SpellId, slot->StartMs};
-
+            std::optional<SkillReaction::Key> const cast = ReactionKeys::OnCast(target, nowMs);
             if (!cast)
                 return open({Kind::Control, unit, 0, firstLookMs});
 
@@ -639,9 +631,15 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     // A press the bot could no longer hold back when the bar it picked went
     if (interrupt && target)
-        if (SkillReaction::Event* const late = reactions.LatePick(now);
-            late && late->What.Unit == target->GetGUID().GetRawValue())
-            return reactions.Passes(*late, now);
+        if (SkillReaction::Event* const late = reactions.LatePick(now, target->GetGUID().GetRawValue()))
+        {
+            bool const wasAnswered = late->Answered;
+            bool const passes = reactions.Passes(*late, now);
+            if (passes && !wasAnswered)
+                TraceEvent("late", botAI, actionClass.Category, *late, ReactionBusyAnswer::None, 0, now);
+
+            return passes;
+        }
 
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for

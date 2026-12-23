@@ -185,11 +185,9 @@ struct ReactionParams
     float ConeDegrees = 200.0f;
     uint32 FocusTimeoutMs = 2000;
     // On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach
-    // the server), DisplayMs the client's frame and display delay. ServerTickMs, for the busy stop (Reeval) only: the
-    // server ticks (-1: half the bot's map update)
+    // the server), DisplayMs the client's frame and display delay
     uint32 PingMs = 60;
     uint32 DisplayMs = 30;
-    int32 ServerTickMs = -1;
     // G0h3's parts
     ReactionChoiceParams Choice;
     ReactionLoadParams Load;

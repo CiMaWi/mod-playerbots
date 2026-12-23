@@ -520,7 +520,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
         visit(AvoidFamily, 17, "Avoid");
-        visit(InterruptFamily, 38, "Interrupt");
+        visit(InterruptFamily, 37, "Interrupt");
         visit(DefensiveFamily, 30, "Defensive");
         visit(FakeFamily, 20, "Fake");
         visit(LosFamily, 14, "Los");
@@ -535,7 +535,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 15, "Reaction");
+        visit(ReactionFamily, 14, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
@@ -871,7 +871,7 @@ void TestReactionFamilies()
     FakeReader empty;
     LoadConfigFamily(ReactionFamily, reaction, empty, warn);
     LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400,
+    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.DisplayMs == 30 && reaction.BehindMaxMs == 400,
           "reaction: the defaults");
     Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
@@ -883,10 +883,10 @@ void TestReactionFamilies()
     FakeReader reader;
     reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
                      {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
-                     {"Playerbots.Natural.Reaction.ServerTickMs", "-5"},
+                     {"Playerbots.Natural.Reaction.ConeDegrees", "5"},
                      {"Playerbots.Natural.Reaction.MinMs", "20000"}};
     uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
+    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ConeDegrees == 10.0f &&
               reaction.MinMs == 10000,
           "reaction: Max raised to Min, two values clamped with a warning");
 

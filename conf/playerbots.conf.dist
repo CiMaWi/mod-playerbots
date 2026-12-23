@@ -1899,13 +1899,10 @@ Playerbots.Natural.Reaction.ConeDegrees = 200
 Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
 
 # On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach the
-# server), DisplayMs the client's frame and display. ServerTickMs is read only where a bot stops its own cast for an
-# interrupt (Reeval.Enable below): the server's ticks, -1 = half the bot's last map update. The playerbots.reaction
-# trace lines show each event's key, start, due time and pass. Ping and display 0-10000 ms, ServerTickMs -1 to 1000.
-# Default: PingMs 60, DisplayMs 30, ServerTickMs -1
+# server), DisplayMs the client's frame and display. The playerbots.reaction trace lines show each event's key, start,
+# due time and pass. Range: 0-10000 ms. Default: PingMs 60, DisplayMs 30
 Playerbots.Natural.Reaction.PingMs = 60
 Playerbots.Natural.Reaction.DisplayMs = 30
-Playerbots.Natural.Reaction.ServerTickMs = -1
 
 # Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Queue, Reeval, Memory) are tuning
 # values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
@@ -2568,13 +2565,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Interrupt.HoldPolicy = 0
 # Playerbots.Tactics.Interrupt.HoldTrendHorizonMs = 10000
 #
-# SeeCancelLag (13e-decide): 1 = a cast bar that ends (finished, cancelled or cut) stays in the judging kicker's view
-# for its reaction delay (the reaction model's median plus ping, display and the deep check), so a kick it committed on
-# that bar goes on the ended bar while it cannot yet see the end (a fake's cancel baits it; the kick is spent); a kick
-# committed while the bar was in view goes out when the kicker's reaction passes, until the bar as seen would have run
-# out (at most 1.5 s after the commit). 0 (the default) reads the bar's end live, as before. (Range 0-1.)
-# Playerbots.Tactics.Interrupt.SeeCancelLag = 0
-#
 # With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
 # specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, the death
 # knight's strangulate (30 yards; mind freeze is 5, so strangulate is the long-range kick and the backup while mind
@@ -2584,7 +2574,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # the cost of the stance change's rage and one tick. 0 (the default): an Arms warrior never interrupts. Read when the
 # bot's engine is built (login or strategy reset), not on a config reload.
 # Playerbots.Tactics.Interrupt.ArmsPummel = 0
-# (Ranges: UsePctAtSkill1 0-100, HoldPolicy, SeeCancelLag and ArmsPummel 0-1, AttentionMsAtSkill1 and
+# (Ranges: UsePctAtSkill1 0-100, HoldPolicy and ArmsPummel 0-1, AttentionMsAtSkill1 and
 # HoldTrendHorizonMs 0-60000; larger values are capped.)
 #
 # Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from

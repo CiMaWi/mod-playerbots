@@ -517,6 +517,31 @@ void RunEndedBar()
     SR::Ended(event, bot, PARAMS, base + 2000, base + 2000);
     Check(event.GoneMs == base + 300 && !event.RanOut, "the second end overwrites the first");
 
+    // Broken off and begun again at once: the press on its way goes out into the new bar, the new one has its own
+    // delay, and that press is the bot's answer to both should the new bar go too
+    {
+        SR::Bot const slow = MakeBot(50);
+        SR::Ring two;
+        SR::Event& first = Look(two, slow, Cast(base), base);
+        SR::Pick(first);
+        uint32 const gone = first.DueMs - 20;
+        SR::Ended(first, slow, PARAMS, gone, base + 10000);
+        SR::Event& second = Look(two, slow, Cast(gone), gone);
+        SR::Pick(second);
+        Check(&second != &first && second.DueMs - gone >= SOONEST && second.DueMs != first.DueMs,
+              "the second cast takes over the first one's delay");
+        Check(SR::LatePick(two, first.DueMs, CASTER) == &first && !SR::LatePick(two, first.DueMs, CASTER + 1) &&
+                  SR::Passes(two, first, first.DueMs),
+              "the press on its way as the next bar begins");
+        SR::PressAt(two, SR::Kind::Cast, CASTER);
+        SR::Ended(second, slow, PARAMS, first.DueMs + 10, gone + 10000);
+        bool any = false;
+        for (uint32 now = first.DueMs; now != first.DueMs + 5000; now += 10)
+            any = any || SR::LatePick(two, now);
+
+        Check(!any, "one press answers both bars");
+    }
+
     // While the bar runs, a press out does not hold a second button
     SR::Ring running;
     SR::Event& cast = Look(running, bot, Cast(base), base);

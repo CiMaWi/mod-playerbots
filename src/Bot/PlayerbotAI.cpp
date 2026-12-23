@@ -50,6 +50,7 @@
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
 #include "CastBreakRules.h"
+#include "CastWatch.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
@@ -4340,12 +4341,15 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
                 return true;
             }
             // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
-            GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
+            GroupClaims::Press const claimPress = CastWatch::ReadPress(this, pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
             // the action set the pet's cooldown when it cast (the check above left none)
             bool const pressed = pet->GetSpellHistory()->HasCooldown(spellId);
             if (pressed)
+            {
                 GroupClaims::Write(this, claimPress, spellId, spellInfo->CalcCastTime(pet));
+                CastWatch::Pressed(this, claimPress);
+            }
             return pressed;
         }
 
@@ -4575,7 +4579,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     bool const interruptVain = tallyInterrupt && !CombatRecord::CastStoppable(target);
     // CF.125: the press's claim by its effect, read before the cast (which may stop the cast it claims); a press at a
     // place (no unit target) claims nothing
-    GroupClaims::Press const claimPress = GroupClaims::ReadPress(bot, spellInfo, targets.GetUnitTarget());
+    GroupClaims::Press const claimPress = CastWatch::ReadPress(this, bot, spellInfo, targets.GetUnitTarget());
 
     if (counting)
     {
@@ -4697,6 +4701,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     forceRebuff.NoteCast(spellInfo);
     // the press started: its claim (a refused press wrote none above)
     GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
+    CastWatch::Pressed(this, claimPress);
     // CF.169 (1): a control damage breaks, started at the bot's victim or with the victim in its area at its own
     // centre, stops the bot's swing and shot (a player's stop-attack); the next pick decides
     if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))

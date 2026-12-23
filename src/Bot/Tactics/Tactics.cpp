@@ -2188,15 +2188,13 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     ReactionParams const& timing = config.NaturalReaction;
     handler->PSendSysMessage(
         "  natural timing: cadence contexts {}, check {} ms, stagger {} ms; here: scope {}, combat {}, faster "
-        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms, for the busy stop ticks {}",
+        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms",
         FormatTacticScope(config.NaturalCadence.Contexts), config.NaturalCadence.CheckMs,
         config.NaturalCadence.StaggerMs, botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
         botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no",
         botAI->GetTactics().IsNaturalCadenceActive() ? "yes" : "no",
         SkillStretchApplies(botAI->GetTactics().IsSkillStretchOff(), config.NaturalCadence.SkillStretch) ? "on" : "off",
-        timing.PingMs, timing.DisplayMs,
-        timing.ServerTickMs < 0 ? std::string("half the map update")
-                                : Acore::StringFormat("{} ms", timing.ServerTickMs));
+        timing.PingMs, timing.DisplayMs);
     ReactionTypeState const& prices = botAI->GetTactics().GetReactionTypes();
     auto const onOff = [](bool on) { return on ? "on" : "off"; };
     handler->PSendSysMessage(

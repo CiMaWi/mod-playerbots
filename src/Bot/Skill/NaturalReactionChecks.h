@@ -303,6 +303,19 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
         float const rate = memory.FakeRate(7, params.Memory.MinCasts);
         memoryOk = memoryOk && seen && seen->CastsSeen == casts && seen->CancelsSeen == cancels &&
                    std::fabs(rate - static_cast<float>(cancels) / casts) < 1e-6f;
+        // Told by the casts' hooks: a bar that went early waits for the check that reads why; the same spell begun
+        // again at once was a cancel, another cast's end says nothing
+        OpponentMemory told;
+        told.NoteCast(8, 100, clock + 2000, clock, tolerance, 41);
+        told.NoteBroken(8, 40, clock + 10);
+        memoryOk = memoryOk && told.Find(8)->BrokenMs == 0;
+        told.NoteBroken(8, 41, clock + 20);
+        told.NoteCast(8, 100, clock + 2020, clock + 20, tolerance, 42);
+        memoryOk =
+            memoryOk && told.Find(8)->CastsSeen == 2 && told.Find(8)->CancelsSeen == 1 && told.Find(8)->BrokenMs == 0;
+        told.NoteBroken(8, 42, clock + 600);
+        told.NoteCastGone(8, clock + 600, tolerance, true);
+        memoryOk = memoryOk && told.Find(8)->CancelsSeen == 1 && told.Find(8)->ViewEndMs == 0;
         // A new cast before the end of the one in view: that one was cancelled, and another spell is not predicted
         memory.NoteCast(9, 200, clock + 2000, clock, tolerance);
         memory.NoteCast(9, 300, clock + 2300, clock + 300, tolerance);
@@ -347,40 +360,18 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
                   BusyFreeDueMs(-350, 0) == 0,
               "the kick's due without the busy time is not the due time from the own cast's start on");
 
-        // One stop per enemy cast: a bot whose kick never follows and that starts its next own cast at once, checked
-        // every 100 ms through a 3 s enemy cast with a pushback, stops once; none in the backoff after that wasted
-        // stop, one again after it; a followed stop leaves the next cast its own
-        ReactionBusyState watch;
-        uint32 stops = 0;
-        uint32 const castStart = 10000;
-        uint32 const castMs = 3000;
-        for (uint32 now = castStart; now < castStart + castMs; now += 100)
-        {
-            uint32 const end = castStart + castMs + (now >= castStart + 1000 ? 250 : 0);
-            if (!watch.Watches(7, 116, end, castMs / 2))
-                watch.Watch(7, 116, end, castStart + 600);
-
-            if (watch.StopDue(now))
-            {
-                watch.NoteStop(now, 7, 2139);
-                watch.NoteStopUnfollowed(now);
-                ++stops;
-            }
-        }
-
-        uint32 const inBackoff = castStart + castMs + 500;
-        watch.Watch(7, 116, inBackoff + castMs, inBackoff + 600);
-        bool const backedOff = !watch.StopDue(inBackoff + 600) && !watch.StopDue(inBackoff + castMs);
-        uint32 const after = castStart + 600 + REACTION_STOP_BACKOFF_MS;
-        watch.Watch(7, 116, after + castMs, after);
-        bool const again = watch.StopDue(after);
-        watch.NoteStop(after, 7, 2139);
-        bool const spent = !watch.StopDue(after + 100);
-        watch.Watch(8, 116, after + 2 * castMs, after + castMs);
-        check(stops == 1 && backedOff && again && spent && watch.StopDue(after + castMs) && watch.UnfollowedStops == 1,
-              std::format("the busy stop is not once per enemy cast: {} stops in one cast, backoff {}, after it "
-                          "{}, spent {}",
-                          stops, backedOff ? "held" : "broken", again ? "due" : "not due", spent ? "yes" : "no"));
+        // None in the backoff after a stop the kick did not follow, one again after it; a followed stop leaves the
+        // next cast its own
+        ReactionBusyState busy;
+        bool const first = busy.MayStop(10000);
+        busy.NoteStop(10000, 7, 2139);
+        busy.NoteStopUnfollowed(10000);
+        bool const backedOff = !busy.MayStop(10001) && !busy.MayStop(9999 + REACTION_STOP_BACKOFF_MS);
+        bool const again = busy.MayStop(10000 + REACTION_STOP_BACKOFF_MS);
+        busy.NoteStop(10000 + REACTION_STOP_BACKOFF_MS, 7, 2139);
+        check(first && backedOff && again && busy.MayStop(10100 + REACTION_STOP_BACKOFF_MS) &&
+                  busy.UnfollowedStops == 1 && busy.StoppedCasts == 2,
+              "the busy stop's backoff after an unfollowed stop");
 
         say(
             std::format("types at attribute 50: choice {:.0f} ms per doubling, load {} ms / {} %, ease "

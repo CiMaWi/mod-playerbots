@@ -121,6 +121,7 @@ struct Event
     bool Pressed = false;   // the answer is out
     bool Picked = false;    // the bot chose it as the cast to stop
     bool Skipped = false;   // no answer will do
+    bool Stopped = false;   // the bot stopped its own cast for the answer
     bool Closed = false;    // something newer took its place
     bool BarGone = false;
     bool RanOut = false;  // with BarGone: at its foreseeable end
@@ -491,6 +492,14 @@ inline void Away(Ring& ring, uint32 fromMs, uint32 toMs)
 // The answer is out: after the bar's end there is no second one. While it runs, another button needs no new reaction.
 inline void Press(Event& event) { event.Pressed = true; }
 
+// The same for whatever the bot has seen of the kind about the unit
+inline void PressAt(Ring& ring, Kind kind, uint64 unit)
+{
+    for (Event& event : ring.Events)
+        if (event.Used && event.What.Type == kind && event.What.Unit == unit)
+            Press(event);
+}
+
 // The bot chose this cast to stop: if its bar goes, LatePick still knows it and its unit
 inline void Pick(Event& event) { event.Picked = true; }
 
@@ -577,11 +586,12 @@ inline Event* Underway(Ring& ring, Kind kind, uint32 id, uint32 nowMs)
     return latest;
 }
 
-// The cast the bot had picked whose bar is gone and whose press still goes out, now or when it is due; nullptr for none
-inline Event* LatePick(Ring& ring, uint32 nowMs)
+// The cast the bot had picked whose bar is gone and whose press still goes out, now or when it is due; unit: of this
+// one only. nullptr for none
+inline Event* LatePick(Ring& ring, uint32 nowMs, uint64 unit = 0)
 {
     for (Event& event : ring.Events)
-        if (event.Picked && event.BarGone && CanPass(event, nowMs))
+        if (event.Picked && event.BarGone && (!unit || event.What.Unit == unit) && CanPass(event, nowMs))
             return &event;
 
     return nullptr;

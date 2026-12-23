@@ -37,7 +37,7 @@ void FinishReaction(ReactionParams& out)
     out.SwitchMaxMs = std::max(out.SwitchMinMs, out.SwitchMaxMs);
 }
 
-constexpr std::array<ReactionRow, 15> ReactionRows = {{
+constexpr std::array<ReactionRow, 14> ReactionRows = {{
     {"MedianMsAtSkill1", &ReactionParams::MedianMsAtSkill1, 50.0f, 10000.0f, ConfigKind::TuningListed},
     {"MedianMsAtSkill99", &ReactionParams::MedianMsAtSkill99, 50.0f, 10000.0f, ConfigKind::TuningListed},
     {"SigmaAtSkill1", &ReactionParams::SigmaAtSkill1, 0.0f, 2.0f, ConfigKind::TuningListed},
@@ -51,7 +51,6 @@ constexpr std::array<ReactionRow, 15> ReactionRows = {{
     {"FocusTimeoutMs", &ReactionParams::FocusTimeoutMs, 0, MaxMs, ConfigKind::TuningListed},
     {"PingMs", &ReactionParams::PingMs, 0, MaxMs, ConfigKind::TuningListed},
     {"DisplayMs", &ReactionParams::DisplayMs, 0, MaxMs, ConfigKind::TuningListed},
-    {"ServerTickMs", &ReactionParams::ServerTickMs, -1, 1000, ConfigKind::TuningListed},
     {"Positioning.Enable", &ReactionParams::PositioningEnable, 0, 0, ConfigKind::TuningListed},
 }};
 

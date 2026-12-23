@@ -272,12 +272,6 @@ inline uint64 ReactionEventHash(uint64 guid, uint8 category, uint32 startMs)
     return SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ startMs ^ ReactionSalt::Event);
 }
 
-// The busy stop's target: the reaction plus the modelled round trip, the display and the server ticks
-inline uint32 EndToEndTargetMs(ReactionParams const& params, uint32 readyMs, uint32 tickMs)
-{
-    return readyMs + params.PingMs + params.DisplayMs + tickMs;
-}
-
 // The check interval of a reaction trigger or value (cure, dispel): at most the natural cadence's while its faster
 // check runs, so the first look and the later queries of the answer follow the cadence; else its own (1: every check)
 inline uint32 ReactionCheckIntervalMs(uint32 intervalMs, bool cadenceActive, uint32 cadenceCheckMs)
@@ -355,18 +349,13 @@ inline int32 BusyFreeDueMs(int32 dueInMs, uint32 ownMs) { return std::max(dueInM
 // After a stop for a kick the engine did not cast (it chose another action or target), no stop for this long
 constexpr uint32 REACTION_STOP_BACKOFF_MS = 30000;
 
-// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, the enemy cast it watches
-// while casting (its due time from the cast's start), a stop for a kick and a skipped kick, and the busy path's counts
+// Per bot (G0h3-b, its own update only): the bot's own cast and GCD as it last saw them, a stop for a kick and a
+// skipped kick, and the busy path's counts
 struct ReactionBusyState
 {
     uint32 CastStartMs = 0;
     uint32 CastEndMs = 0;
     uint32 GcdEndMs = 0;
-    uint32 WatchGuid = 0;
-    uint32 WatchSpellId = 0;
-    uint32 WatchEndMs = 0;
-    uint32 WatchDueMs = 0;
-    bool WatchSpent = false;   // the watched cast had its stop
     uint32 NoStopUntilMs = 0;  // 0: none
     uint32 KickStopMs = 0;
     uint32 KickTargetGuid = 0;
@@ -376,36 +365,14 @@ struct ReactionBusyState
     uint32 UnfollowedStops = 0;
     uint32 SkippedBusy = 0;
 
-    // The enemy cast watched: the same while its bar keeps the spell and its end moves within toleranceMs (pushback)
-    bool Watches(uint32 guid, uint32 spellId, uint32 endMs, uint32 toleranceMs) const
-    {
-        uint32 const moved = endMs > WatchEndMs ? endMs - WatchEndMs : WatchEndMs - endMs;
-        return WatchGuid == guid && WatchSpellId == spellId && moved <= toleranceMs;
-    }
-
-    void Watch(uint32 guid, uint32 spellId, uint32 endMs, uint32 dueMs)
-    {
-        WatchGuid = guid;
-        WatchSpellId = spellId;
-        WatchEndMs = endMs;
-        WatchDueMs = dueMs;
-        WatchSpent = false;
-    }
-
-    // One stop per enemy cast, from its due time, none within the backoff after a stop the kick did not follow (a
-    // re-armed watch would stop every later own cast during the same enemy cast)
-    bool StopDue(uint32 nowMs) const
-    {
-        return WatchGuid != 0 && !WatchSpent && static_cast<int32>(nowMs - WatchDueMs) >= 0 &&
-               (NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0);
-    }
+    // None within the backoff after a stop the kick did not follow
+    bool MayStop(uint32 nowMs) const { return NoStopUntilMs == 0 || static_cast<int32>(nowMs - NoStopUntilMs) >= 0; }
 
     void NoteStop(uint32 nowMs, uint32 targetGuid, uint32 kickSpellId)
     {
         KickStopMs = nowMs;
         KickTargetGuid = targetGuid;
         KickSpellId = kickSpellId;
-        WatchSpent = true;
         NoStopUntilMs = 0;
         ++StoppedCasts;
     }
@@ -429,6 +396,8 @@ struct OpponentMemorySlot
     uint32 SpellId = 0;      // the last cast seen
     uint32 PrevSpellId = 0;  // the cast seen before it
     uint32 ViewEndMs = 0;    // the end of the cast bar in view (0: none)
+    uint32 CastId = 0;       // that cast's identity (GroupClaims::CastIdentity), 0 unknown
+    uint32 BrokenMs = 0;     // that bar went before its end then (0: not); the bot's next check reads why, as it sees
     uint32 LastSeenMs = 0;
     uint16 CastsSeen = 0;
     uint16 CancelsSeen = 0;
@@ -513,24 +482,37 @@ struct OpponentMemory
             ++slot.CancelsSeen;
 
         slot.ViewEndMs = 0;
+        slot.BrokenMs = 0;
     }
 
     // A cast in view (its spell and its bar's end): the same cast again changes nothing, a new one first closes the
     // one in view
-    void NoteCast(uint32 guid, uint32 spellId, uint32 endMs, uint32 nowMs, uint32 toleranceMs)
+    void NoteCast(uint32 guid, uint32 spellId, uint32 endMs, uint32 nowMs, uint32 toleranceMs, uint32 castId = 0)
     {
         OpponentMemorySlot& slot = Touch(guid, nowMs);
-        if (slot.ViewEndMs != 0 && slot.SpellId == spellId && SameEnd(slot.ViewEndMs, endMs, toleranceMs))
+        if (slot.ViewEndMs != 0 && slot.BrokenMs == 0 && slot.SpellId == spellId &&
+            SameEnd(slot.ViewEndMs, endMs, toleranceMs))
             return;
 
+        // Who casts again at once was not interrupted
         if (slot.ViewEndMs != 0)
-            CloseCast(slot, nowMs, toleranceMs, false);
+            CloseCast(slot, slot.BrokenMs ? slot.BrokenMs : nowMs, toleranceMs, false);
+
+        slot.CastId = castId;
 
         slot.PrevSpellId = slot.SpellId;
         slot.SpellId = spellId;
         slot.ViewEndMs = std::max(endMs, 1u);
         if (slot.CastsSeen < UINT16_MAX)
             ++slot.CastsSeen;
+    }
+
+    // The bar in view, of this cast, went before its end
+    void NoteBroken(uint32 guid, uint32 castId, uint32 nowMs)
+    {
+        uint32 const index = IndexOf(guid);
+        if (index != OPPONENT_MEMORY_SLOTS && Slots[index].ViewEndMs != 0 && Slots[index].CastId == castId)
+            Slots[index].BrokenMs = std::max(nowMs, 1u);
     }
 
     // The enemy shows no cast any more

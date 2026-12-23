@@ -98,8 +98,7 @@ struct TacticHooks
         return botAI->GetTactics().AnyOn() && botAI->TacticEnabledHere(TacticId::Interrupt);
     }
 
-    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due. Its answer on an
-    // ended bar (InterruptSeesEndedBar) goes with pvp/skill-reaction (VS9).
+    // Interrupt trigger, only after OwnsInterrupt said yes: the kick on the target is due.
     static bool InterruptDue(PlayerbotAI* botAI, Unit* target, std::string const& spell);
 
     // Interrupt target. Tactic interrupt, owner pvp/control (VC): the tactic picks the enemy to kick.

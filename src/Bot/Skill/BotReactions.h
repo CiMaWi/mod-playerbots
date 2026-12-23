@@ -46,7 +46,8 @@ public:
     {
         return SkillReaction::Latest(ring, kind, unit);
     }
-    SkillReaction::Event* LatePick(uint32 nowMs) { return SkillReaction::LatePick(ring, nowMs); }
+    SkillReaction::Event* LatePick(uint32 nowMs, uint64 unit) { return SkillReaction::LatePick(ring, nowMs, unit); }
+    void PressAt(SkillReaction::Kind kind, uint64 unit) { SkillReaction::PressAt(ring, kind, unit); }
     SkillReaction::Event* Underway(SkillReaction::Kind kind, uint32 id, uint32 nowMs)
     {
         return SkillReaction::Underway(ring, kind, id, nowMs);

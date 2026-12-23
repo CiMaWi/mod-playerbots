@@ -8,6 +8,7 @@
 
 #include "Awareness.h"
 #include "BotSkill.h"
+#include "CastWatch.h"
 #include "Creature.h"
 #include "FoodActions.h"
 #include "GameTime.h"
@@ -198,10 +199,18 @@ public:
     }
 
     // A spell a unit begins of its own will (no triggered one): the bots a creature fights hear of it, and the bot a
-    // hostile spell is aimed at
+    // hostile spell is aimed at; in a match every bot that sees a player's cast bar begin (CastWatch), which no
+    // triggered spell has
     void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/) override
     {
-        if (!spell || !caster || spell->IsTriggered())
+        if (!spell || !caster)
+            return;
+
+        // An instant spell is over by now
+        if (spell->GetCastTime() > 0 && spell->getState() == SPELL_STATE_PREPARING)
+            CastWatch::Began(spell, caster);
+
+        if (spell->IsTriggered())
             return;
 
         // What the answers of the reaction trace led to (SkillStrategy.cpp), on the same clock
@@ -223,16 +232,20 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use and awareness hear every cast and cancel
+    // Item use and awareness hear every cast and cancel; a channel's bar begins with its cast
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
         Awareness::OnSpellCast(spell, caster);
+        if (spell && caster && spell->getState() == SPELL_STATE_CASTING && spell->GetSpellInfo()->IsChanneled())
+            CastWatch::Began(spell, caster);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override
     {
         ItemUse::OnSpellCastCancel(spell, caster);
+        if (spell && caster)
+            CastWatch::Gone(spell, caster);
     }
 };
 }  // namespace

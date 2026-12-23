@@ -152,6 +152,8 @@ struct RetiredSwitches
     bool AutoAvoidAoe = false;
     bool TellWhenAvoidAoe = false;
     bool TacticsEnable = false;
+    bool SeeCancelLag = false;
+    bool ServerTickMs = false;
 };
 
 RetiredSwitches RetiredSwitchValues;
@@ -353,6 +355,16 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredTellWhenAvoidAoeRows 
 }};
 ConfigFamily<RetiredSwitches> const RetiredTellWhenAvoidAoeFamily{"Playerbots.TellWhenAvoidAoe",
                                                                   RetiredTellWhenAvoidAoeRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredSeeCancelLagRows = {{
+    {"", &RetiredSwitches::SeeCancelLag, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredSeeCancelLagFamily{"Playerbots.Tactics.Interrupt.SeeCancelLag",
+                                                              RetiredSeeCancelLagRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredServerTickMsRows = {{
+    {"", &RetiredSwitches::ServerTickMs, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredServerTickMsFamily{"Playerbots.Natural.Reaction.ServerTickMs",
+                                                              RetiredServerTickMsRows};
 
 // CS22c-j add one line per family
 std::vector<ConfigTableEntry> BuildRegistry()
@@ -467,6 +479,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredAutoAvoidAoeFamily, RetiredSwitchValues),
         MakeEntry(RetiredTellWhenAvoidAoeFamily, RetiredSwitchValues),
         MakeEntry(RetiredTacticsEnableFamily, RetiredSwitchValues),
+        MakeEntry(RetiredSeeCancelLagFamily, RetiredSwitchValues),
+        MakeEntry(RetiredServerTickMsFamily, RetiredSwitchValues),
     };
     // One family per tactic (Playerbots.Tactics.<ConfigName>.)
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
