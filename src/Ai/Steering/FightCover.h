@@ -100,6 +100,9 @@ struct Store
     bool exitWhole = false;         // ... with the rays along its edges ...
     FightCoverRules::Point exitAt;  // ... and where the bot was then
     FightCoverRules::Place exit;
+
+    // The best place is due and its sweep is whole: the next step solves it, if it has the rays
+    bool SolveWaits() const { return bestDue && (!hidesFrom || (main.live && main.sweep.done)); }
 };
 
 // One step of the search with at most `rays` rays: what the caller's own looks left of FightCoverRules::RAYS_STEP.

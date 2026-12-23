@@ -139,6 +139,7 @@ struct StandStore
     std::size_t ring = 0;
     std::uint64_t chaser = 0;
     std::uint32_t chaserMs = 0;
+    bool chaserSkipped = false;  // the last step left its ray to a solve that waited
     std::uint32_t circleCastMs = 0;
     std::uint32_t castWantedMs = 0;  // 0: none
     std::uint32_t castLengthMs = 0;  // ... and how long that one takes
@@ -1183,7 +1184,8 @@ std::size_t PathAhead(Player* bot, std::array<SteeringRules::Point, FightPlaceRu
 void BreakPath(PlayerbotAI* botAI, Player* bot, Store& store, bool stop)
 {
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
-    if (!stop)
+    // The engine's own move (a fear, a knockback) is no path of the bot's: clearing it would end what carries the bot
+    if (!stop || Carried(bot))
         return;
     MotionMaster* const motion = bot->GetMotionMaster();
     if (motion->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
@@ -3586,7 +3588,12 @@ std::size_t CircleFacts(PlayerbotAI* botAI, Player* bot, Store& store, SteeringR
     f.chaser.slowed = pace.enemySpeed < SLOWER * me.speed;
     f.chaser.faster = pace.enemySpeed > FASTER * me.speed;
     f.chaser.alone = after <= (heldAfter ? 1u : 0u);
-    f.chaser.inSight = SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), chaser, false);
+    // A solve needs a whole step's rays, so one that waits has every second step to itself
+    bool const skips = !circles && !stand.chaserSkipped && stand.cover && stand.cover->SolveWaits();
+    stand.chaserSkipped = skips;
+    std::size_t const rays = skips ? 0 : 1;
+    f.chaser.inSight =
+        !skips && SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), chaser, false);
     if (f.chaser.inSight)
     {
         f.chaser.at = PointOf(chaser);
@@ -3600,7 +3607,7 @@ std::size_t CircleFacts(PlayerbotAI* botAI, Player* bot, Store& store, SteeringR
     {
         f.ring = &(*stand.rings)[stand.ring];
         f.ringShut = FightCoverRules::Shut(stand.state.place.at, shut);
-        return 1;
+        return rays;
     }
     float least = FightStandRules::ENTER_YARDS;
     FightCoverRules::Cell entry;
@@ -3617,14 +3624,14 @@ std::size_t CircleFacts(PlayerbotAI* botAI, Player* bot, Store& store, SteeringR
         f.ring = &ring;
     }
     if (!f.ring)
-        return 1;
+        return rays;
     f.ringShut = FightCoverRules::Shut(FightCoverRules::Flat(entry), shut);
     constexpr float ON_IT_YARDS = 0.5f;
     f.ringClear = least <= ON_IT_YARDS ||
                   SteeringRules::Passes(GroundAt(bot, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
                                                  std::atan2(entry.y - f.at.y, entry.x - f.at.x), least - ON_IT_YARDS),
                                         least - ON_IT_YARDS);
-    return 1;
+    return rays;
 }
 
 // The facts of a step out for a control (positioning INTERFACE.md §1.20, VP18b): the wish of the control rules, whose
@@ -4150,7 +4157,17 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         if ((!aimed.straight || spent) && (stand.cover || back) &&
             (r.changed || getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS))
         {
-            stand.noWay = !stand.cover || !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut, circling || back);
+            // A long way goes round every enemy player, as its solve did; none such: round the one the bot is shut from
+            auto const draws = [&](std::span<FightCoverRules::Circle const> closed)
+            { return FightCover::DrawAgain(bot, *stand.cover, stand.way, closed, circling || back); };
+            bool drawn = false;
+            if (stand.cover && FightStandRules::OnFarWay(r.state, f.walk))
+            {
+                std::vector<FightCoverRules::Circle> beside = FoesShut(bot, store, f.speed);
+                beside.insert(beside.end(), shut.begin(), shut.end());
+                drawn = draws(beside);
+            }
+            stand.noWay = !drawn && !(stand.cover && draws(shut));
             stand.wayCut = stand.wayCut && stand.noWay;
             if (stand.noWay && back)
                 stand.noWay = !FightCover::PathTo(bot, stand.way, stand.wayCut);
