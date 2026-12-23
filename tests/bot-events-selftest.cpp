@@ -37,10 +37,11 @@ int main()
     // No event, no wake
     Check(!WakeFor(0, 200).any, "no event wakes nothing");
 
-    // A surprise waits one reaction time; with a foreseen event among them the bot looks at once
+    // The look at a surprise waits a human's shortest reaction; with a foreseen event among them the bot looks at once
     Wake const hit = WakeFor(Damage, 200);
     Check(hit.any && !hit.urgent && hit.inMs == 200, "damage: one reaction time, no urgency");
-    Check(WakeFor(Damage | AuraOn | EnemyCast | AllyHurt, 250).inMs == 250, "surprises together: one reaction time");
+    Check(WakeFor(Damage | AuraOn | EnemyCast | AllyHurt | AllyAura, 250).inMs == 250,
+          "surprises together: one reaction time");
     Check(WakeFor(Damage | CastEnd, 200).inMs == 0, "a surprise with the cast's end: at once");
     for (std::uint32_t const foreseen : {AuraOwn, AuraOff, AuraGone, Kill, Hit, CastEnd, MoveEnd, VictimGone, Packet})
         Check(WakeFor(foreseen, 300).inMs == 0 && !WakeFor(foreseen, 300).urgent,
@@ -189,7 +190,7 @@ int main()
         {
             // Every bit is counted once: the kinds of all bits together are every kind, in order
             std::vector<std::uint32_t> const all = EmptyEventKinds(BotEvents::KindEnd - 1);
-            bool every = all.size() == 18;
+            bool every = all.size() == 19;
             for (std::uint32_t i = 0; i < all.size(); ++i)
                 every = every && all[i] == (1u << i);
             Check(every, "empty event: all bits, each once");

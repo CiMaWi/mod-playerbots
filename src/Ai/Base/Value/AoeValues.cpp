@@ -387,7 +387,7 @@ Unit* GroundPlaceOf(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target
     ObjectGuid const best =
         botAI->GetAiObjectContext()->GetValue<ObjectGuid>("area ground", static_cast<int32>(spellInfo->Id))->Get();
     Unit* const unit = botAI->GetUnit(best);
-    return unit ? unit : target;
+    return unit && botAI->GetBot()->CanSeeOrDetect(unit) ? unit : target;
 }
 
 std::uint8_t HeldInCastArea(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point,

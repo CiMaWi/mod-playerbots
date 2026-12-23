@@ -18,6 +18,7 @@
 #include "AwarenessRules.h"
 #include "CombatTarget.h"
 #include "Creature.h"
+#include "GatherPassBy.h"
 #include "GoToRules.h"
 #include "LastMovementValue.h"
 #include "Log.h"
@@ -72,7 +73,9 @@ Unit* NewRpgAttackQuestTargetAction::GetTarget()
 {
     // Awareness AS18c: the creature the walk attacks (Steering::AttackOnWay), named while the walk's call runs
     ObjectGuid const walk(Steering::AttackOnWay(botAI));
-    ObjectGuid const target = !walk.IsEmpty() ? walk : SoughtTarget::Held(botAI->rpgInfo);
+    // Economy EC9b: the kill on the way, named while its attack runs
+    ObjectGuid const way = GatherPassBy::WayTarget(botAI);
+    ObjectGuid const target = !walk.IsEmpty() ? walk : !way.IsEmpty() ? way : SoughtTarget::Held(botAI->rpgInfo);
     if (!target.IsAnyTypeCreature())
         return nullptr;
 
@@ -136,8 +139,8 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
         }
     }
 
-    // Off the mount and on with the attack in the same step: the mount action would mount the bot again before the
-    // next one (the executor writes the dismount row)
+    // Off the mount and on with the attack in the same call: a melee bot some 25 yards from a target that stands still
+    // would mount again before the next one (CheckMountStateAction's mount distance). The executor writes the row
     if (bot->IsMounted())
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
@@ -178,8 +181,9 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
 {
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
-    // A loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill or a chain's kill step:
-    // KillEntries (WT35g: the creatures whose kill credits an unspawned objective, what an event's use summons)
+    // QuestExec::SeekCreatures: a loot objective: the creatures its item drops from (QuestIndex.h SeekEntries); a kill
+    // or a chain's kill step: KillEntries (WT35g: the creatures whose kill credits an unspawned objective, what an
+    // event's use summons)
     std::vector<uint32> entries;
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
@@ -187,9 +191,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     if (record && objective < Planner::QuestExec::ObjectiveCount(*record))
     {
         Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
-        entries = data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot)
-                      ? work.seek
-                      : Planner::QuestExec::KillEntries(work);
+        entries =
+            Planner::QuestExec::SeekCreatures(work, static_cast<Planner::QuestExec::Work>(data.work), data.bringing);
     }
     if (entries.empty() && quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] > 0)
         entries.push_back(static_cast<uint32>(quest->RequiredNpcOrGo[slot]));
@@ -368,6 +371,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     // Planner-3 PV4: a kill or loot target reached and not seen (a use or cast has its own sight handling, QS29); a
     // mate's foe (WS18e) is the mate's fight, not the order's work, and is not passed over for it
     bool const killOrLoot = !data.assist && (data.work == static_cast<uint8>(Planner::QuestExec::Work::Kill) ||
+                                             data.work == static_cast<uint8>(Planner::QuestExec::Work::Bring) ||
                                              data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot));
     if (inReach && killOrLoot && Planner::QuestExec::BlindReached(yards, INTERACTION_DISTANCE, inSight))
     {

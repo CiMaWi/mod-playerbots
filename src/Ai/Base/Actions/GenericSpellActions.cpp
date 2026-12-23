@@ -9,10 +9,10 @@
 #include <ctime>
 #include <unordered_set>
 
-#include "ArenaCcSpells.h"
 #include "Awareness.h"
-#include "CcTacticStrategy.h"
 #include "Chat.h"
+#include "DispelFacts.h"
+#include "EstimatedLifetimeValue.h"
 #include "Event.h"
 #include "FoodActions.h"
 #include "GenericBuffUtils.h"
@@ -26,6 +26,8 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
+#include "TacticHooks.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -150,7 +152,11 @@ bool CastAuraSpellAction::isUseful()
         return false;
 
     // A Renewal row asks within its lead (CF.79): the action does not refuse what the rule made due
-    Aura* aura = botAI->GetAura(spell, GetTarget(), isOwner, checkDuration);
+    Unit* const target = GetTarget();
+    Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
+    // PvP targets VG23: a mark that would not stay on an enemy player
+    if (!aura && target && DispelFacts::MarkWaits(botAI, AI_VALUE2(uint32, "spell id", spell), target))
+        return false;
     return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
            ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
@@ -374,6 +380,20 @@ bool CastCrowdControlSpellAction::isUseful() { return true; }
 
 std::string const CastProtectSpellAction::GetTargetName() { return "party member to protect"; }
 
+Value<Unit*>* CastProtectSpellAction::GetTargetValue()
+{
+    return context->GetValue<Unit*>("party member to protect", spell);
+}
+
+bool CastProtectSpellAction::Execute(Event event)
+{
+    Unit* const mate = GetTarget();
+    if (!CastSpellAction::Execute(event))
+        return false;
+    Survival::NoteProtects(botAI, mate, getName(), spell);
+    return true;
+}
+
 bool CastProtectSpellAction::isUseful() { return GetTarget() && !botAI->HasAura(spell, GetTarget()); }
 
 bool CastVehicleSpellAction::isPossible()
@@ -406,22 +426,13 @@ bool CastDebuffSpellAction::isUseful()
     if (target->IsPlayer())
         return true;
 
-    // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's pet controls it whatever its health;
-    // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
-    // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
-    // debuff as before G4d
-    if (target->GetCharmerOrOwnerPlayerOrPlayerItself() && botAI->TacticEnabledHere(TacticId::Cc))
-    {
-        SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
-        if (info &&
-            CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false))))
-            return true;
-    }
+    if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
+        return true;
 
     // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
     // chaser, not the debuff's damage, so the life time does not apply
     if (Awareness::Fleeing(botAI))
         return true;
 
-    return (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
+    return EstimatedLifeSeconds(botAI, target) >= needLifeTime;
 }

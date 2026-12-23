@@ -63,7 +63,7 @@ Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
 ObjectGuid Held(NewRpgInfo const& info)
 {
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data))
-        return quest->targetGuid;
+        return quest->useFoe.IsEmpty() ? quest->targetGuid : quest->useFoe;
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         return gather->targetGuid;
     return ObjectGuid::Empty;

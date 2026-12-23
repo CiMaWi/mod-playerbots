@@ -44,7 +44,8 @@ using Clock = std::chrono::steady_clock;
 // map) and is dropped; the longest arena is far shorter
 constexpr std::chrono::hours MaxAge{3};
 constexpr size_t MaxCaptures = 256;
-constexpr size_t MaxKept = 64;
+// Claims and hand-offs, one per harness match in flight (a claim pushed out loses its match's trace)
+constexpr size_t MaxKept = 256;
 constexpr uint32 StampLength = 14;
 
 // What the hook of a member update saw
@@ -62,13 +63,16 @@ struct Capture
     // The bots count their casts for this match (not when a harness job counts); the casts of the bots that left
     // before the end, by guid: they stop counting when they leave
     bool Counted = false;
-    std::unordered_map<uint64, std::array<uint32, 6>> Leavers;
+    std::unordered_map<uint64, PvpTestCounterBlock> Leavers;
+    // VT6: the server clock at the gates, for the times of the deaths
+    uint32 StartStamp = getMSTime();
     Clock::time_point Created = Clock::now();
 };
 
 struct HarnessClaim
 {
     std::string MatchId;
+    bool Trace = false;
     Clock::time_point Created = Clock::now();
 };
 
@@ -152,7 +156,8 @@ void Prune(Map& map, size_t cap)
 void MergeExtras(PvpTestMatchRecord const& from, PvpTestMatchRecord& to)
 {
     to.Server = from.Server;
-    to.Real = from.Real;
+    // The harness's own mark stays: a member the organic view never saw keeps it too
+    to.Real = to.Real || from.Real;
     to.RatingsKnown = from.RatingsKnown;
     for (size_t index = 0; index < to.Sides.size(); ++index)
     {
@@ -182,8 +187,8 @@ void MergeExtras(PvpTestMatchRecord const& from, PvpTestMatchRecord& to)
     }
 }
 
-// The harness claimed this arena: its match id
-bool IsClaimed(uint32 instanceId, std::string& matchId)
+// The harness claimed this arena: its match id and whether it wants the trace
+bool IsClaimed(uint32 instanceId, std::string& matchId, bool& trace)
 {
     std::lock_guard<std::mutex> guard(RegistryLock);
     auto const claim = Claims.find(instanceId);
@@ -191,6 +196,7 @@ bool IsClaimed(uint32 instanceId, std::string& matchId)
         return false;
 
     matchId = claim->second.MatchId;
+    trace = claim->second.Trace;
     return true;
 }
 
@@ -373,7 +379,8 @@ void FinishRecord(Battleground* bg, TeamId winnerTeam, bool counted, Capture& ca
             auto const leaver = capture.Leavers.find(bot.Guid);
             if (leaver != capture.Leavers.end())
             {
-                bot.Casts = leaver->second;
+                bot.Casts = leaver->second.Executed;
+                PvpTestTakeEndFacts(bot, leaver->second, getMSTimeDiff(capture.StartStamp, getMSTime()));
                 continue;
             }
 
@@ -386,6 +393,7 @@ void FinishRecord(Battleground* bg, TeamId winnerTeam, bool counted, Capture& ca
             if (botAI && botAI->IsPvpTestCounting())
             {
                 bot.Casts = botAI->GetPvpTestCounters().Executed;
+                PvpTestTakeEndFacts(bot, botAI->GetPvpTestCounters(), getMSTimeDiff(capture.StartStamp, getMSTime()));
                 botAI->SetPvpTestCounting(false);
             }
         }
@@ -442,12 +450,13 @@ void MatchLog::Stamp(PvpTestMatchRecord& record)
         record.MatchId = NewMatchId();
 }
 
-void MatchLog::Claim(uint32 instanceId, std::string const& matchId)
+void MatchLog::Claim(uint32 instanceId, std::string const& matchId, bool trace)
 {
     std::lock_guard<std::mutex> guard(RegistryLock);
     Prune(Claims, MaxKept - 1);
     HarnessClaim claim;
     claim.MatchId = matchId;
+    claim.Trace = trace;
     Claims[instanceId] = std::move(claim);
 }
 
@@ -475,11 +484,12 @@ void MatchLog::OnArenaStart(Battleground* bg)
     Capture capture;
     // A harness job counts the casts itself (from the start of its fight)
     std::string claimedId;
-    capture.Counted = !IsClaimed(instanceId, claimedId);
+    bool forceTrace = false;
+    capture.Counted = !IsClaimed(instanceId, claimedId, forceTrace);
     capture.Record = BuildRoster(bg, true, capture.Counted);
     // The id is known from the start (M10: the trace is chosen by it); a harness match has the id of its claim
     capture.Record.MatchId = capture.Counted ? NewMatchId() : claimedId;
-    MatchTrace::Begin(instanceId, capture.Record.MatchId);
+    MatchTrace::Begin(instanceId, capture.Record.MatchId, forceTrace);
     NaturalTrace::OnArenaStart(bg, capture.Record.MatchId);
     {
         std::lock_guard<std::mutex> guard(RegistryLock);
@@ -531,7 +541,7 @@ void MatchLog::OnLeave(Battleground* bg, Player* player)
     if (!capture->second.Counted)
         return;
 
-    capture->second.Leavers[player->GetGUID().GetCounter()] = botAI->GetPvpTestCounters().Executed;
+    capture->second.Leavers[player->GetGUID().GetCounter()] = botAI->GetPvpTestCounters();
     botAI->SetPvpTestCounting(false);
 }
 
@@ -725,7 +735,15 @@ bool MatchLog::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
         side.Bots.push_back(bot);
     }
 
+    organic.Sides[0].Bots[0].Level = 80;
+    organic.Sides[0].Bots[0].End = PvpTestRecordRules::MakeEndState(500, 1000, 0, 0, false);
+    organic.Sides[1].Bots[0].DeathTimes.push_back({41000, 7});
+
     std::string const line = PvpTestRecordWriter::ToJson(organic);
+    check(Contains(line, "\"health\":500,\"maxHealth\":1000") &&
+              Contains(line, "\"deathTimes\":[{\"ms\":41000,\"order\":1}]") && Contains(line, "\"margin\":0.5000") &&
+              Contains(line, "\"margin\":-0.5000") && Contains(line, "\"level\":80,\"tickMs\":null,\"fast\":"),
+          "the end state, the deaths, the margins and the match facts are written");
     check(WellFormed(line), "the organic record is well-formed JSON");
     check(Contains(line, "\"schema\":1"), "schema stays 1");
     check(

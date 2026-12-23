@@ -39,6 +39,7 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStatusEnd.h"
 #include "NodeOffers.h"
 #include "ObjectAccessor.h"
@@ -218,6 +219,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
 {
     std::vector<Planner::QuestOrderOpen> const before = std::move(run.open);
     run.open = Planner::QuestFieldExec::Open(needs);
+    run.fetchMark = Planner::FetchMark(bot, run.open);
     // The takes the order expects (questing WQ18b), after the log's needs: the seeks index those
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(bot, run);
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
@@ -356,6 +358,12 @@ void NoteOrderCredits(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data
     };
     auto const gone = [bot](uint32 questId) { return bot->GetQuestStatus(questId) == QUEST_STATUS_NONE; };
     changed = changed || Planner::QuestFieldExec::CountAgain(run.open, worked, gone);
+    // Questing-coverage: an item a use waited for came, or the last one went with its use
+    if (Planner::FetchMark(bot, run.open) != run.fetchMark)
+    {
+        changed = true;
+        run.lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+    }
     if (!rise && !changed)
         return;
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
@@ -420,7 +428,7 @@ void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint
         return;
     std::vector<Planner::QuestSlot> const slots = LogSlots(bot);
     std::vector<uint16> items;
-    items.reserve(slots.size() * Planner::QUEST_ITEMS);
+    items.reserve(slots.size() * (Planner::QUEST_ITEMS + Planner::QUEST_FETCHES));
     for (Planner::QuestSlot const& slot : slots)
         items.insert(items.end(), slot.items.begin(), slot.items.end());
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
@@ -823,18 +831,18 @@ bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
         return false;
     // The take's own checks (the giver offers it, the bot may talk to it, Player::CanTakeQuest but its status check,
     // which the held quest fails), asked before the drop, so a take the game would refuse never empties the slot: the
-    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). No give-up:
-    // QuestLogRules' Abandon is untouched, and the stats count no drop
+    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). A timed
+    // quest skips the one-at-a-time check, which its own running clock fails (WQC1). No give-up: QuestLogRules'
+    // Abandon is untouched, and the stats count no drop
     Creature* const creature = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
     if (!creature || !creature->hasQuest(questId) || !bot->SatisfyQuestExclusiveGroup(quest, false) ||
         !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
         !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||
         !bot->SatisfyQuestReputation(quest, false) || !bot->SatisfyQuestPreviousQuest(quest, false) ||
-        !bot->SatisfyQuestTimed(quest, false) || !bot->SatisfyQuestNextChain(quest, false) ||
-        !bot->SatisfyQuestPrevChain(quest, false) || !bot->SatisfyQuestBreadcrumb(quest, false) ||
-        !bot->SatisfyQuestDay(quest, false) || !bot->SatisfyQuestWeek(quest, false) ||
-        !bot->SatisfyQuestMonth(quest, false) || !bot->SatisfyQuestSeasonal(quest, false) ||
-        !bot->SatisfyQuestConditions(quest, false))
+        !bot->SatisfyQuestNextChain(quest, false) || !bot->SatisfyQuestPrevChain(quest, false) ||
+        !bot->SatisfyQuestBreadcrumb(quest, false) || !bot->SatisfyQuestDay(quest, false) ||
+        !bot->SatisfyQuestWeek(quest, false) || !bot->SatisfyQuestMonth(quest, false) ||
+        !bot->SatisfyQuestSeasonal(quest, false) || !bot->SatisfyQuestConditions(quest, false))
         return false;
     DropQuestSlot(bot, slot, QUEST_RESTART_WORD);
     AcceptQuest(quest, giver);
@@ -848,6 +856,7 @@ bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
     p << guid << quest->GetQuestId() << unk1;
     p.rpos(0);
     bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(p);
+    QuestGuard::Begin(botAI, quest, guid);
 
     return true;
 }
@@ -1067,15 +1076,8 @@ NewRpgBaseAction::PlaceAnswer NewRpgBaseAction::QuestPlaces(uint32 questId, std:
     else if (status == QUEST_STATUS_INCOMPLETE)
     {
         QuestStatusData const& progress = bot->getQuestStatusMap().at(questId);
-        auto const open = [quest, &progress](int32 slot)
-        {
-            if (slot >= 0 && slot < QUEST_OBJECTIVES_COUNT)
-                return quest->RequiredNpcOrGo[slot] != 0 &&
-                       progress.CreatureOrGOCount[slot] < quest->RequiredNpcOrGoCount[slot];
-            int32 const item = slot - QUEST_OBJECTIVES_COUNT;
-            return item >= 0 && item < QUEST_ITEM_OBJECTIVES_COUNT && quest->RequiredItemId[item] != 0 &&
-                   progress.ItemCount[item] < quest->RequiredItemCount[item];
-        };
+        auto const open = [this, quest, &progress](int32 slot)
+        { return slot >= 0 && Planner::LogSlotOpen(bot, quest, progress, slot); };
         Player* const player = bot;
         auto const hasSkill = [player](uint16 skill) { return player->HasSkill(skill); };
         Planner::QuestPlaces::Skip skip;

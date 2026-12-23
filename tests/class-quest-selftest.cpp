@@ -1623,6 +1623,14 @@ void HeldSteps()
     G::GoalPlan const second = PlanOf(holding({Slot(STEP_A, false, true)}), context, plain);
     Check(Ranks(TripTo(second.ranked, away(2400.0f))) && Trips(second.ranked) == 1,
           "held step: with the first objective done the trip goes to the second's field " + Ranked(second));
+    // A use that waits for its item (QuestObjective::needs) is no place yet: the trip goes to the item's
+    Planner::QuestIndex fetched = one;
+    for (Planner::QuestRecord& record : fetched.quests)
+        if (record.id == STEP_A)
+            record.objectives[0].needs = record.objectives[1].poiIndex;
+    G::GoalPlan const unfetched = PlanOf(holding({Slot(STEP_A, false)}), contextOf(fetched), plain);
+    Check(Ranks(TripTo(unfetched.ranked, away(2400.0f))) && Trips(unfetched.ranked) == 1,
+          "held step: a use that waits for its item is passed over for the item's field " + Ranked(unfetched));
     G::GoalPlan const ready = PlanOf(holding({Slot(STEP_A, true)}), context, plain);
     Check(Ranks(TripTo(ready.ranked, away(-2400.0f))) && Trips(ready.ranked) == 1,
           "held step: a complete step's trip goes to its far hand-in " + Ranked(ready));

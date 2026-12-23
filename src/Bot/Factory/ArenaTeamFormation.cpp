@@ -705,7 +705,7 @@ float ArenaTeamFormation::TeamFit(ArenaTeam* team, Player* candidate, bool* used
     {
         classes.push_back(member.Class);
         float skill = 0.0f;
-        if (BotSkill(member.Guid.GetCounter(), skill))
+        if (LookupBotSkill(member.Guid.GetCounter(), skill))
         {
             skillSum += skill;
             ++skillCount;
@@ -713,7 +713,7 @@ float ArenaTeamFormation::TeamFit(ArenaTeam* team, Player* candidate, bool* used
     }
 
     float candidateSkill = 0.0f;
-    bool const known = skillCount && BotSkill(candidate->GetGUID().GetCounter(), candidateSkill);
+    bool const known = skillCount && LookupBotSkill(candidate->GetGUID().GetCounter(), candidateSkill);
     float const diff = known ? candidateSkill - skillSum / static_cast<float>(skillCount) : 0.0f;
     float const tolerance = Tolerance(LadderPercentile(team->GetId()));
     if (known && std::fabs(diff) > tolerance)

@@ -17,6 +17,7 @@
 #include "LastMovementValue.h"
 #include "LootObjectStack.h"
 #include "NaturalTurn.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
@@ -56,6 +57,8 @@ bool AttackMyTargetAction::Execute(Event /*event*/)
 
     botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({guid});
     // The master's explicit order (CF.88): its unit is exempt from the control clause and the drop's mark
+    if (AI_VALUE(ObjectGuid, "ordered target") != guid)
+        Steering::NoteOrder(botAI, getName());
     context->GetValue<ObjectGuid>("ordered target")->Set(guid);
     bool result = Attack(botAI->GetUnit(guid));
     if (result)
@@ -195,6 +198,7 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     context->GetValue<Unit*>("old target")->Set(oldTarget);
     context->GetValue<Unit*>("current target")->Set(target);
+    TargetPick::NoteTarget(botAI, target);
     context->GetValue<LootObjectStack*>("available loot")->Get()->Add(guid);
 
     LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
@@ -264,6 +268,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
 bool AttackAction::ShouldMelee(Unit* target) const
 {
+    // The first swing would end the stealth before an opener on a player; the "melee" filler starts it after
+    if (bot->HasStealthAura() && target->IsPlayer())
+        return false;
     return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
 }
 

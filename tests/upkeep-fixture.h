@@ -60,6 +60,7 @@ constexpr std::uint32_t VENDOR_STABLE = 5003;
 constexpr std::uint32_t VENDOR_MOUNTS = 5004;
 constexpr std::uint32_t VENDOR_GENERAL = 5005;  // bread and arrows
 constexpr std::uint32_t VENDOR_POISON = 5006;   // two poisons of one grade, the bigger lot dearer per unit
+constexpr std::uint32_t VENDOR_RUNE = 5007;     // the mage's rune and no other reagent
 
 constexpr std::uint32_t ITEM_BREAD = 4540;
 constexpr std::uint32_t ITEM_GOOD_BREAD = 4542;
@@ -74,7 +75,12 @@ constexpr std::uint32_t ITEM_DEADLY_1 = 2892;      // level 28, lot 5, dearer pe
 constexpr std::uint32_t ITEM_BULLET = 2516;        // cheaper than the arrows: a bow must still never get them
 constexpr std::uint32_t ITEM_MEAT = 117;
 constexpr std::uint32_t ITEM_POWDER = 17020;
-constexpr std::uint32_t ITEM_FIGURINE = 16583;  // a warlock reagent of a quest's spell, on no trainer list
+constexpr std::uint32_t ITEM_FIGURINE = 16583;   // a warlock reagent of a quest's spell, on no trainer list
+constexpr std::uint32_t ITEM_RUNE = 17031;       // the mage's teleports: spare
+constexpr std::uint32_t ITEM_MAPLE = 17034;      // the druid's Rebirth at 20 ...
+constexpr std::uint32_t ITEM_IRONWOOD = 17038;   // ... and at 60
+constexpr std::uint32_t ITEM_THORNROOT = 17026;  // Gift of the Wild at 60
+constexpr std::uint32_t ITEM_SYMBOL = 21177;     // the paladin's, sold by the 20
 constexpr std::uint32_t ITEM_HORSE = 2414;
 constexpr std::uint32_t ITEM_FAST_HORSE = 18776;
 constexpr std::uint32_t ITEM_GRYPHON = 25470;
@@ -235,6 +241,11 @@ UpkeepGather FixtureInput()
                    poisons[2],
                    powder,
                    Item(ITEM_FIGURINE, CLASS_MISC, 1, 1000, 1, 0),
+                   Item(ITEM_RUNE, CLASS_MISC, 1, 1000, 1, 0),
+                   Item(ITEM_MAPLE, CLASS_MISC, 1, 200, 1, 0),
+                   Item(ITEM_IRONWOOD, CLASS_MISC, 1, 2000, 1, 0),
+                   Item(ITEM_THORNROOT, CLASS_MISC, 1, 1000, 1, 0),
+                   Item(ITEM_SYMBOL, CLASS_MISC, 1, 3000, 20, 0),
                    Mount(ITEM_HORSE, 1 * GOLD, 75, RACE_HUMAN),
                    Mount(ITEM_WOLF, 1 * GOLD / 2, 75, RACE_ORC),
                    Mount(ITEM_FAST_HORSE, 10 * GOLD, 150, RACE_HUMAN),
@@ -257,6 +268,12 @@ UpkeepGather FixtureInput()
         {VENDOR_GENERAL, ITEM_ARROW, 0, 0, 0, true},
         {VENDOR_REAGENT, ITEM_POWDER, 0, 0, 0, true},
         {VENDOR_REAGENT, ITEM_FIGURINE, 0, 0, 0, true},
+        {VENDOR_REAGENT, ITEM_RUNE, 0, 0, 0, true},
+        {VENDOR_REAGENT, ITEM_MAPLE, 0, 0, 0, true},
+        {VENDOR_REAGENT, ITEM_IRONWOOD, 0, 0, 0, true},
+        {VENDOR_REAGENT, ITEM_THORNROOT, 0, 0, 0, true},
+        {VENDOR_REAGENT, ITEM_SYMBOL, 0, 0, 0, true},
+        {VENDOR_RUNE, ITEM_RUNE, 0, 0, 0, true},
         {VENDOR_MOUNTS, ITEM_HORSE, 0, 0, 0, true},
         {VENDOR_MOUNTS, ITEM_WOLF, 0, 0, 0, true},
         {VENDOR_MOUNTS, ITEM_FAST_HORSE, 0, 0, 0, true},
@@ -264,7 +281,9 @@ UpkeepGather FixtureInput()
         {VENDOR_MOUNTS, ITEM_FAST_GRYPHON, 0, 0, 0, true},
         {VENDOR_MOUNTS, ITEM_BADGE_GRYPHON, 0, 0, 2400, true},  // gold and badges
     };
-    input.reagents = {{ITEM_POWDER, CLASS_MAGE}, {ITEM_FIGURINE, CLASS_WARLOCK}};
+    input.reagents = {{ITEM_POWDER, CLASS_MAGE},   {ITEM_FIGURINE, CLASS_WARLOCK}, {ITEM_RUNE, CLASS_MAGE},
+                      {ITEM_MAPLE, CLASS_DRUID},   {ITEM_IRONWOOD, CLASS_DRUID},   {ITEM_THORNROOT, CLASS_DRUID},
+                      {ITEM_SYMBOL, CLASS_PALADIN}};
     return input;
 }
 
@@ -327,6 +346,15 @@ void Mark(std::vector<std::uint64_t>& bits, TrainerList const& list, std::uint32
         SetSpellBit(bits, position);
 }
 
+// The class reagents the bot buys, sorted by item; it keeps them too
+inline void ShopsReagents(Snapshot& bot, std::vector<ClassReagents::Purchase> bought)
+{
+    bot.boughtReagents = std::move(bought);
+    bot.knownReagents.clear();
+    for (ClassReagents::Purchase const& purchase : bot.boughtReagents)
+        bot.knownReagents.push_back(purchase.item);
+}
+
 // A bot that knows its class spells up to trainedTo and the riding ranks given; every spell fits it
 Snapshot Bot(UpkeepIndex const& index, std::uint8_t cls, std::uint8_t level, std::uint32_t money,
              std::uint8_t trainedTo, std::vector<std::uint32_t> const& riding = {})
@@ -350,7 +378,7 @@ Snapshot Bot(UpkeepIndex const& index, std::uint8_t cls, std::uint8_t level, std
     }
     // SPELL_MAGE_POWDER, learned at level 10
     if (cls == CLASS_MAGE && trainedTo >= 10)
-        bot.knownReagents = {ITEM_POWDER};
+        ShopsReagents(bot, {{ITEM_POWDER, 1, false}});
     TrainerList const* ridingList = index.RidingList(bot.race);
     bot.knownRidingSpells = SpellBits(ridingList->spells.size());
     bot.canLearnRidingSpells = SpellBits(ridingList->spells.size());
@@ -381,7 +409,11 @@ Snapshot Bot(UpkeepIndex const& index, std::uint8_t cls, std::uint8_t level, std
         bot.ammoDamage = DAMAGE_ARROW;
     }
     NeedRates const rates;
-    for (UpkeepStock const kind : {UpkeepStock::Food, UpkeepStock::Water, UpkeepStock::Ammo, UpkeepStock::Reagent})
+    for (ClassReagents::Purchase const& purchase : bot.boughtReagents)
+        bot.stock.push_back({purchase.item,
+                             StockUnits(static_cast<float>(purchase.units), 0.0f, StockCap(UpkeepStock::Reagent)),
+                             StockBit(UpkeepStock::Reagent)});
+    for (UpkeepStock const kind : {UpkeepStock::Food, UpkeepStock::Water, UpkeepStock::Ammo})
         if (std::uint32_t const target = StockTarget(bot, rates, kind))
             bot.stock.push_back({1000u + static_cast<std::uint32_t>(kind), target, StockBit(kind), 0,
                                  kind == UpkeepStock::Ammo ? bot.ammoSubClass : std::uint8_t(0),

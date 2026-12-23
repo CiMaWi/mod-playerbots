@@ -167,7 +167,7 @@ struct ItemData
     std::uint8_t inventoryType{0};
     std::uint16_t itemLevel{0};
     bool conjured{false};
-    bool notInArena{false};  // ITEM_FLAG_NOT_USEABLE_IN_ARENA
+    bool notInArena{false};  // the core lets no player use it in an arena
     std::uint8_t requiredLevel{0};
     std::uint16_t skill{0};
     std::uint16_t skillRank{0};

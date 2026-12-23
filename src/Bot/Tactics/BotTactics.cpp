@@ -31,6 +31,7 @@
 #include "NaturalTurn.h"
 #include "PerfMonitor.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PvpTestCounters.h"
@@ -39,6 +40,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "TacticFollowers.h"
+#include "TacticHooks.h"
 
 namespace
 {
@@ -89,11 +91,8 @@ void FillParams(PathBotState& state, uint8 skill, BotAttributeValues const& attr
 }
 }  // namespace
 
-BotTactics::BotTactics(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
-
-uint32 BotTactics::GetCheckStaggerMs() const
+BotTactics::BotTactics(PlayerbotAI* botAI, Player* bot, BotSkill& botSkill) : botAI(botAI), bot(bot), botSkill(botSkill)
 {
-    return CheckStaggerMs(bot->GetGUID().GetCounter(), botAI->checkStaggerMs);
 }
 
 BotTactics::~BotTactics() = default;
@@ -105,77 +104,31 @@ void PlayerbotAI::SetPvpSkill(uint8 skill, uint8 firstRoll)
     pvpSkill = skill;
     pvpSkillFirstRoll = firstRoll ? firstRoll : skill;
     skillNoticeCounters = SkillNoticeCounters();
-    tactics->SetSkill(skill, pvpSkillFirstRoll);
+    botSkill->SetSkill(skill, pvpSkillFirstRoll);
+    tactics->SetSkill(skill);
 }
 
-void BotTactics::SetSkill(uint8 skill, uint8 firstRoll)
+void BotTactics::SetSkill(uint8 skill)
 {
-    skillReactFactor = 1.0f;
-    skillNoticeMissPercent = 0;
-    skillNoticeDelayMs = 0;
-    reactionTypes = ReactionTypeState();
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    // Called before the bot's first update (login) or on the world thread (GM commands, the harness, lab pins and
-    // reapply): MapMgr::Update waits for the map threads before the commands and world scripts run, so no map thread
-    // reads these values while they change one after another.
-    // The hashes' guid: the bot's own, or a lab copy's template (G0j-b); they never see the percentile
-    uint64 const guid = attributeTemplate ? attributeTemplate : (bot ? bot->GetGUID().GetCounter() : 0);
-    // The attributes from the skill and the guid (BotAttributes.h; with the defaults every ability is the skill).
-    // DT.14: the learnable ones read the (grown) skill, the fixed ones the first roll (G6b; the skill without growth)
-    SkillDistributionParams const distribution{config.Skill.DistributionUniform, config.Skill.Mean, config.Skill.Sd,
-                                               config.Skill.Min, config.Skill.Max};
-    attributes = ComputeBotAttributes(config.SkillAttributes, distribution, skill, firstRoll, guid);
-    // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
-    tacticGate = ComputeTacticGate(config.SkillGate, config.Tactics.Settings,
-                                   AttributeGateInputs(config.SkillAttributes, attributes, skill), guid);
-    // Speed carries the reaction draw, D3's stretch and D4's notice delay; Focus D4's miss share. Cached whether
-    // the natural reaction is active or not, so a .reload config can turn it on for logged-in bots.
-    uint8 const speed = attributes.Get(BotAttribute::Speed);
-    reactionState = ComputeReactionState(config.NaturalReaction, speed, config.SkillGate.CurveExponent);
     // The tactic states' numbers (hold and plan, crowd control, defensive, fake, facing, tracking, paths), whatever
     // their Enable says; skill 0 gives the skill-99 values. Only the states that exist: an accessor that makes one
     // later computes them from the same skill (FillParams)
+    BotAttributeValues const& attributes = botSkill.GetAttributes();
+    uint8 const effort = botSkill.GetTacticGate().Effort;
     if (focusState)
-        FillParams(*focusState, skill, attributes, tacticGate.Effort);
+        FillParams(*focusState, skill, attributes, effort);
     if (ccState)
-        FillParams(*ccState, skill, attributes, tacticGate.Effort);
+        FillParams(*ccState, skill, attributes, effort);
     if (defensiveState)
-        FillParams(*defensiveState, skill, attributes, tacticGate.Effort);
+        FillParams(*defensiveState, skill, attributes, effort);
     if (fakeState)
-        FillParams(*fakeState, skill, attributes, tacticGate.Effort);
+        FillParams(*fakeState, skill, attributes, effort);
     if (turnState)
-        FillParams(*turnState, skill, attributes, tacticGate.Effort);
+        FillParams(*turnState, skill, attributes, effort);
     if (trackState)
-        FillParams(*trackState, skill, attributes, tacticGate.Effort);
+        FillParams(*trackState, skill, attributes, effort);
     if (pathState)
-        FillParams(*pathState, skill, attributes, tacticGate.Effort);
-    if (skill == 0)
-        return;
-
-    // 0 at 1, 1 at 99, bent by Playerbots.Skill.CurveExponent (1.0: the straight line, as before)
-    float const speedPosition = SkillPosition(speed);
-    float const focusPosition = SkillPosition(attributes.Get(BotAttribute::Focus));
-    float const exponent = config.SkillGate.CurveExponent;
-    // G0h3's prices from Speed, Wisdom, Focus, Dexterity, Foresight and Patience, also with the parts off
-    ReactionTypeInputs typeInputs;
-    typeInputs.Speed = speed;
-    typeInputs.Wisdom = attributes.Get(BotAttribute::Wisdom);
-    typeInputs.Focus = attributes.Get(BotAttribute::Focus);
-    typeInputs.Dexterity = attributes.Get(BotAttribute::Dexterity);
-    typeInputs.Foresight = attributes.Get(BotAttribute::Foresight);
-    typeInputs.Patience = attributes.Get(BotAttribute::Patience);
-    reactionTypes = ComputeReactionTypeState(config.NaturalReaction, typeInputs, exponent);
-    if (config.Skill.ReactActive)
-        skillReactFactor =
-            SkillLerp(config.Skill.ReactFactorLow, config.Skill.ReactFactorHigh, speedPosition, exponent);
-
-    if (config.Skill.NoticeActive)
-    {
-        skillNoticeMissPercent = SkillLerpRounded(config.Skill.NoticeMissPercentLow, config.Skill.NoticeMissPercentHigh,
-                                                  focusPosition, exponent);
-        skillNoticeDelayMs =
-            SkillLerpRounded(config.Skill.NoticeDelayMsLow, config.Skill.NoticeDelayMsHigh, speedPosition, exponent);
-    }
+        FillParams(*pathState, skill, attributes, effort);
 }
 
 FocusBotState& BotTactics::GetFocusState()
@@ -184,7 +137,7 @@ FocusBotState& BotTactics::GetFocusState()
     if (!focusState)
     {
         focusState = std::make_unique<FocusBotState>();
-        FillParams(*focusState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*focusState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *focusState;
@@ -195,7 +148,7 @@ CcBotState& BotTactics::GetCcState()
     if (!ccState)
     {
         ccState = std::make_unique<CcBotState>();
-        FillParams(*ccState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*ccState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *ccState;
@@ -214,7 +167,7 @@ DefensiveBotState& BotTactics::GetDefensiveState()
     if (!defensiveState)
     {
         defensiveState = std::make_unique<DefensiveBotState>();
-        FillParams(*defensiveState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*defensiveState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *defensiveState;
@@ -225,7 +178,7 @@ FakeBotState& BotTactics::GetFakeState()
     if (!fakeState)
     {
         fakeState = std::make_unique<FakeBotState>();
-        FillParams(*fakeState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*fakeState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *fakeState;
@@ -236,7 +189,7 @@ TurnBotState& BotTactics::GetTurnState()
     if (!turnState)
     {
         turnState = std::make_unique<TurnBotState>();
-        FillParams(*turnState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*turnState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *turnState;
@@ -247,7 +200,7 @@ TrackBotState& BotTactics::GetTrackState()
     if (!trackState)
     {
         trackState = std::make_unique<TrackBotState>();
-        FillParams(*trackState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*trackState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *trackState;
@@ -258,7 +211,7 @@ PathBotState& BotTactics::GetPathState()
     if (!pathState)
     {
         pathState = std::make_unique<PathBotState>();
-        FillParams(*pathState, botAI->GetPvpSkill(), attributes, tacticGate.Effort);
+        FillParams(*pathState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
     }
 
     return *pathState;
@@ -404,7 +357,10 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
 
     // CF.340: the focus counters are the base's, for every counting bot
     if (inputs.Counting)
+    {
         FocusSampleTarget(botAI, nowMs);
+        TargetPick::Sample(botAI, nowMs);
+    }
 
     // G5d: the Defensive tactic's health sampler, focus and opener while it is on here; deaths with a self-defensive
     // ready on both sides of a harness match
@@ -444,37 +400,10 @@ void BotTactics::LogLiveMiss() const
     }
 }
 
-// The cast hooks (CS5 design 4.1): CastSpell calls BeforeCast before its stand check and AfterCast once the cast
-// is prepared
-void BotTactics::BeforeCast(Unit* target, SpellInfo const* spellInfo)
-{
-    // G2a: a cast that waited for the bot's turn goes ahead (tactics.turnWaitMs; casts that need the facing only)
-    if (turnState && turnState->CastWaitSinceMs != 0 && (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
-    {
-        // the span ends here whatever it was (a wait at another target, or one the bot gave up, counts nothing)
-        uint32 const waitMs = turnState->TakeCastWait(target->GetGUID().GetRawValue(), getMSTime());
-        if (waitMs != 0)
-        {
-            ++turnState->CastWaits;
-            turnState->CastWaitMs += waitMs;
-            botAI->CountTactic(TacticCounter::TurnWaitMs, waitMs);
-        }
-    }
-}
-
+// CastSpell calls AfterCast once the cast is prepared (the hooks before it: TacticHooks.h)
 void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note)
 {
-    if (note.followsKick && note.interruptHit.Use == InterruptUse::Kick)
-        NoteInterruptKick(botAI, bot, spellInfo, note.interruptHit, getMSTime());
-
-    // 13e-decide fix (Interrupt.SeeCancelLag): the bot pressed an interrupt at the enemy's cast; the ended bar it still
-    // sees is then no bait (no second interrupt on it, InterruptSpellTrigger)
-    if (interruptState && target && target != bot && sPlayerbotAIConfig.TacticInterrupt.SeeCancelLag &&
-        InterruptUseOf(spellInfo) != InterruptUse::None)
-    {
-        if (InterruptCastSlot* const slot = interruptState->Latest(target->GetGUID().GetCounter()))
-            slot->PressedMs = std::max(getMSTime(), 1u);
-    }
+    TacticHooks::NoteKick(botAI, bot, target, spellInfo, note);
 
     if (note.counting)
     {
@@ -522,13 +451,18 @@ void BotTactics::AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* sp
     if (note.notesFocus)
         NoteFocusAct(botAI, bot, spellInfo, target, note.oldSel, note.ownBefore, note.counting, note.drGroup);
 
-    // G5e: a long cast may be a fake (one tactic test; a pending fake ends with a new long cast)
-    if (botAI->TacticEnabledHere(TacticId::Fake) || (fakeState && fakeState->Pending()))
-        DecideFakeCast(botAI, bot, spellId, getMSTime());
+    TacticHooks::DecideFake(botAI, bot, spellId);
 
     // G0e: a cast with a cast time begins (an instant one was cast inside prepare: its finish row is enough)
     if (NaturalTrace::Any())
         NaturalTrace::OnBotCastStart(bot, spell, target);
+}
+
+void BotTactics::NoteOwnCast(Spell* spell, uint32 nowMs)
+{
+    int32 const leftMs = std::max(0, spell->GetCastTimeRemaining());
+    reactionBusy.CastStartMs = nowMs - static_cast<uint32>(std::max(0, spell->GetCastTime() - leftMs));
+    reactionBusy.CastEndMs = nowMs + static_cast<uint32>(leftMs);
 }
 
 // The own cast at a check (UpdateAI, a spell still preparing): its window as the bot sees it, and the busy stop
@@ -537,9 +471,7 @@ bool BotTactics::OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, 
 {
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
     bool stoppedForKick = false;
-    reactionBusy.CastStartMs =
-        nowMs - static_cast<uint32>(std::max(0, currentSpell->GetCastTime() - static_cast<int32>(ownLeft)));
-    reactionBusy.CastEndMs = nowMs + ownLeft;
+    NoteOwnCast(currentSpell, nowMs);
     if (busyModel && reaction.Reeval.Enable)
     {
         if (PerfMonitor::IsEnabled())
@@ -567,23 +499,12 @@ void BotTactics::NoteUnfollowedStop(uint32 nowMs)
     }
 }
 
-bool BotTactics::HasFullSkillAbility()
-{
-    if (botAI->GetPvpSkill() == 0)
-        return true;
-
-    if (sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight())
-        return true;
-
-    return botAI->IsSkillExempt();
-}
-
 bool BotTactics::TacticActive(TacticId id)
 {
     if (!botAI->TacticEnabledHere(id))
         return false;
 
-    return TacticGatePasses(tacticGate, id, HasFullSkillAbility(), bot->GetGUID().GetCounter(),
+    return TacticGatePasses(botSkill.GetTacticGate(), id, botSkill.Full(), bot->GetGUID().GetCounter(),
                             sPlayerbotAIConfig.Skill.NoticeWindowMs, getMSTime());
 }
 
@@ -626,7 +547,7 @@ void BotTactics::RefreshNaturalTiming(TacticContext context)
         botAI->SetWork(BotWork::TimingRow, timingCombat);
 
     cadenceCombat = timingCombat;
-    stretchOff = timingScope && ScopeAllows(config.NaturalReaction.Contexts, context);
+    stretchOff = timingScope;
     botAI->checkStaggerMs = cadenceCombat ? config.NaturalCadence.StaggerMs : UPSTREAM_CHECK_STAGGER_MS;
     if (!measured || !timingScope)
         return;
@@ -634,16 +555,4 @@ void BotTactics::RefreshNaturalTiming(TacticContext context)
     PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::Checks (scope)"));
     if (timingCombat)
         PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::Checks (combat)"));
-}
-
-float BotTactics::GetEffectiveSkillReactFactor() const
-{
-    // Where the natural cadence and reaction both run, the reaction model carries the skill, unless
-    // Natural.Cadence.SkillStretch keeps the stretch (G6d-a)
-    if (skillReactFactor == 1.0f || !sPlayerbotAIConfig.Skill.ReactActive ||
-        !SkillStretchApplies(stretchOff, sPlayerbotAIConfig.NaturalCadence.SkillStretch))
-        return 1.0f;
-    if (sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight())
-        return 1.0f;
-    return skillReactFactor;
 }

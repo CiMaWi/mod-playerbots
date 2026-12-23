@@ -57,6 +57,8 @@ public:
 
 protected:
     Unit* FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions = {});
+    // The same over the units named
+    Unit* FindTargetAmong(GuidVector const& units, FindTargetStrategy* strategy, GuidSet const& exclusions = {});
 };
 
 class RpgTargetValue : public ManualSetValue<GuidPosition>

@@ -2038,7 +2038,7 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
         Q,
         B
     };
-    constexpr std::uint32_t PORTAL = 195142;
+    static constexpr std::uint32_t PORTAL = 195142;
     auto const route = [&](std::uint8_t teams, std::uint8_t level, std::uint8_t botTeam, std::uint8_t botLevel)
     {
         TravelGraph graph;
@@ -2086,6 +2086,62 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     check(!route(TravelGraph::TAXI_HORDE, 58, 0, 80), "G148: a bot of the other side is routed through the portal");
     check(route(TRAVEL_BOTH_TEAMS, 0, 0, 1), "a portal without a gate is refused");
     check(!route(0, 80, 1, 80), "a raid or keyed portal (no side) is given to a bot");
+
+    // The way through a dungeon with two entrances: A > X (in the dungeon) > B is shorter than the road A - B
+    auto const through = [&](std::uint32_t middleMap, TravelRoute::Point const& from, TravelRoute::Point const& to)
+    {
+        enum : std::uint32_t
+        {
+            NEAR,
+            MIDDLE,
+            FAR
+        };
+        TravelGraph graph;
+        TravelGraphBuilder builder;
+        builder.AddNode(NEAR, "near", 0, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(MIDDLE, "middle", middleMap, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(FAR, "far", 0, 3000.0f, 0.0f, 0.0f);
+        auto const link = [&builder](std::uint32_t a, std::uint32_t b, TravelLinkType type, std::uint32_t object)
+        {
+            for (auto const& [start, end] : {std::pair{a, b}, std::pair{b, a}})
+            {
+                TravelGraphBuilder::LinkRow row;
+                row.fromId = start;
+                row.toId = end;
+                row.type = static_cast<std::uint32_t>(type);
+                row.object = object;
+                row.distance = type == TravelLinkType::Walk ? 3000.0f : 0.1f;
+                row.extraCost = type == TravelLinkType::Walk ? 0.0f : 3.0f;
+                builder.AddLink(row);
+            }
+        };
+        link(NEAR, MIDDLE, TravelLinkType::StaticPortal, PORTAL);
+        link(MIDDLE, FAR, TravelLinkType::StaticPortal, PORTAL + 1);
+        link(NEAR, FAR, TravelLinkType::Walk, 0);
+        std::string error;
+        builder.EndLinks(error);
+        builder.AddPoint(NEAR, FAR, 0, 0, 1500.0f, 0.0f, 0.0f);
+        builder.Finish(graph, error);
+        graph.Publish(0, 0);
+        TravelRoute::Request request;
+        request.snapshot.runSpeed = 7.0f;
+        request.snapshot.level = 60;
+        request.snapshot.position = from;
+        request.goal = to;
+        TravelRoute::Result const result = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+        std::size_t const portals =
+            static_cast<std::size_t>(std::count_if(result.legs.begin(), result.legs.end(), [](auto const& leg)
+                                                   { return leg.type == TravelRoute::LegType::StaticPortal; }));
+        return result.ok ? static_cast<int>(portals) : -1;
+    };
+    constexpr std::uint32_t DUNGEON = 329;
+    TravelRoute::Point const near{0, 1.0f, 0.0f, 0.0f};
+    TravelRoute::Point const far{0, 3001.0f, 0.0f, 0.0f};
+    TravelRoute::Point const inside{DUNGEON, 1.0f, 0.0f, 0.0f};
+    check(through(DUNGEON, near, far) == 0, "a route leads through a dungeon with two entrances");
+    check(through(530, near, far) == 2, "the way over another map of the open world is refused");
+    check(through(DUNGEON, near, inside) == 1, "a dungeon is not reached any more");
+    check(through(DUNGEON, inside, far) == 1, "a bot in a dungeon finds no way out");
     return checks;
 }
 

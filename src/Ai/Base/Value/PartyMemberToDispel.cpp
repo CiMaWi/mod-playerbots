@@ -18,6 +18,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "ReactionKeys.h"
 #include "SpellMgr.h"
 
 namespace
@@ -29,6 +30,9 @@ struct Range
     float hostile;
 };
 
+// Asked again this soon it is the same check: the trigger, its row and the action read one pick
+constexpr uint32 SAME_CHECK_MS = 10;
+
 DispelRules::Role RoleOf(Player* player)
 {
     if (PlayerbotAI::IsHeal(player))
@@ -39,10 +43,14 @@ DispelRules::Role RoleOf(Player* player)
 
 Unit* PartyMemberToDispel::Get()
 {
-    // A cached value older than the cadence's interval is computed again; without the cadence nothing changes
-    if (lastCheckTime && botAI->GetTactics().IsNaturalCadenceActive() &&
-        getMSTime() - lastCheckTime >=
-            ReactionCheckIntervalMs(checkInterval, true, sPlayerbotAIConfig.NaturalCadence.CheckMs))
+    // A cached value older than the cadence's interval is computed again, and one of an earlier update once the answer
+    // to an aura is due or a friend has a new one
+    uint32 const now = getMSTime();
+    uint32 const ageMs = now - lastCheckTime;
+    bool const cadence = botAI->GetTactics().IsNaturalCadenceActive();
+    uint32 const cadenceMs = ReactionCheckIntervalMs(checkInterval, true, sPlayerbotAIConfig.NaturalCadence.CheckMs);
+    if (lastCheckTime &&
+        ((cadence && ageMs >= cadenceMs) || (ageMs >= SAME_CHECK_MS && ReactionKeys::LookAtAuras(botAI, now))))
         lastCheckTime = 0;
 
     return PartyMemberValue::Get();
@@ -77,6 +85,13 @@ Unit* PartyMemberToDispel::Calculate()
             range = Range{spellInfo->GetMaxRange(true, bot), spellInfo->GetMaxRange(false, bot)};
     }
 
+    uint32 const now = getMSTime();
+    uint32 const dispelMask = dispelType < 32 ? 1u << dispelType : 0;
+    // From now on the bot is told when a friend gets such an aura (BotEvents::AllyAura)
+    if (range)
+        botAI->GetBotSkill().Reactions().NoteDispels(dispelMask);
+
+    bool const anyDue = ReactionKeys::AuraDue(botAI, now);
     uint64 const readyFrees = ReadyFrees();
     Player* const master = GetMaster();
     float const reach = sPlayerbotAIConfig.SpellDistance * 2;
@@ -95,7 +110,8 @@ Unit* PartyMemberToDispel::Calculate()
             return;
 
         DispelRules::Rank const rank{DispelFacts::WorstTier(botAI, unit, dispelType, unit == bot ? readyFrees : 0),
-                                     role, isMaster, walk};
+                                     role, isMaster, walk,
+                                     anyDue && ReactionKeys::DueDispel(botAI, unit, dispelMask, now)};
         if (!DispelRules::Before(rank, pickRank) || GroupClaims::SeenDispel(botAI, unit, dispelType) ||
             !CastSees(bot, unit))
             return;
@@ -125,7 +141,7 @@ Unit* PartyMemberToDispel::Calculate()
                 !ReachRule::InReach(bot, player))
                 continue;
             member(player, walk++);
-            if (DispelRules::Unbeatable(pickRank))
+            if (DispelRules::Unbeatable(pickRank) && (!anyDue || pickRank.due))
                 return best;
         }
     return best;

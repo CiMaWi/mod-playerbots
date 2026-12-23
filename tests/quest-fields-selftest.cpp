@@ -321,8 +321,8 @@ World Generate(Gen& gen)
             slot.state = gen.Chance(0.2f) ? QuestPlan::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 22));
-            for (std::uint16_t& held : slot.items)  // QS24a: items held for the item objectives
-                held = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
+            for (std::size_t i = 0; i < QUEST_ITEMS; ++i)  // QS24a: items held for the item objectives
+                slot.items[i] = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
             w.log.push_back(slot);
         }
         w.index.quests.push_back(std::move(quest));
@@ -372,7 +372,7 @@ std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, Que
             left = done >= objective.count ? 0 : objective.count - done;
         }
         std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;  // QS24a: an item at its count less those held
-        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(QUEST_ITEMS))
+        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(slot.items.size()))
         {
             std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
             left = held >= left ? 0 : left - held;
@@ -731,6 +731,13 @@ void Kinds()
     std::vector<Need> const explored = Needs(index, done, 0, Pricing{}, ALONE);
     Check(explored.size() == 1 && explored[0].kind == NeedKind::Talk,
           "an explored slot has no explore need, its other objectives still have theirs");
+
+    // Outdoor-pvp-objectives WOP15: a held objective's quest is the visit's work; only its hand-in is the route's
+    for (QuestRecord& quest : index.quests)
+        quest.flags |= QuestFlag::PVP | QuestFlag::DAILY;
+    std::vector<Need> const visits = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(visits.size() == 1 && visits[0].quest == 73 && visits[0].kind == NeedKind::HandIn,
+          "a held PvP daily gives no need, a complete one its hand-in");
 }
 
 // Questing-4 QU25: an event beaten out of its giver (q1640) is one talk need, its source the giver
@@ -754,6 +761,21 @@ void Beat()
               needs[0].sources.size() == 1 && needs[0].sources[0].kind == FieldKind::Creature &&
               needs[0].sources[0].entry == GIVER,
           "a beaten giver's event is one talk need, its source the giver");
+}
+
+// Questing-coverage WQC1: a kill credit another creature's talk gives is a talk need at that creature
+void OtherTalker()
+{
+    constexpr std::uint32_t TARGET = 15221;
+    constexpr std::uint32_t TALKER = 15171;
+    QuestObjective told = MakeObjective(ObjectiveKind::Kill, TARGET, 1, 0);
+    told.talk = {TalkHow::Select, 6540, 0, TEAM_BOTH, TALKER};
+    QuestIndex const index = FixedIndex({MakeQuest(8304, 300, {told})}, SourceGather{});
+    std::vector<QuestSlot> const log = {{8304, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(needs.size() == 1 && needs[0].kind == NeedKind::Talk && needs[0].sources.size() == 1 &&
+              needs[0].sources[0].entry == TALKER,
+          "a credit another creature's talk gives is sought at that creature alone");
 }
 
 // Questing-4 QU39 (QU.19): what a stop counts of a quest's worth (1 here): a credit the quest's worth times its share
@@ -1865,6 +1887,7 @@ int main(int argc, char** argv)
     UpgradeWorth();
     Kinds();
     Beat();
+    OtherTalker();
     GeneratedLogs(seed);
     Steps();
     PlacesAndTakes();

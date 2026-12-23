@@ -9,11 +9,13 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include "AiObjectContext.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "FleeConfig.h"
+#include "HinderPress.h"
 #include "ItemUsable.h"
 #include "Log.h"
 #include "Map.h"
@@ -22,9 +24,12 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PvpValues.h"
 #include "StringFormat.h"
+#include "SurvivalPick.h"
 #include "Timer.h"
 #include "WorldLog.h"
+#include "WorldPvp.h"
 
 namespace
 {
@@ -91,10 +96,36 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         End(flight, outcome, foes, nearestYards, nowMs);
         return false;
     }
+    if (Guard(flight, nowMs))
+        return true;
+    if (HinderPursuer(flight, nearestYards, nowMs))
+        return true;
     // A bot that cannot move now (rooted, stunned, feared) waits and may fight back meanwhile
     if (!canMove)
         return false;
     return StepAway(flight, x, y, nowMs);
+}
+
+std::vector<Unit*> FleeAttackersAction::Pursuers() const
+{
+    std::vector<Unit*> pursuers;
+    // The PvP combat references hold whoever attacks the bot or it attacked. (getAttackers() holds only the units
+    // whose melee victim the bot is: no caster.) The references outlive a vanish: a hidden attacker does not count
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit* other = ref ? ref->GetOther(bot) : nullptr;
+        if (!other || other->IsTotem())
+            continue;
+        // A pet stands for its owner: it is as fast as the bot and cannot be shaken, but it turns back when he falls
+        // behind, and the way out leads away from him
+        if (Player* const owner = other->GetCharmerOrOwnerPlayerOrPlayerItself();
+            owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap() && owner->IsAlive())
+            other = owner;
+        if (other->IsInWorld() && other->GetMapId() == bot->GetMapId() && other->IsAlive() &&
+            !IsHiddenEnemyPlayer(bot, other) && std::find(pursuers.begin(), pursuers.end(), other) == pursuers.end())
+            pursuers.push_back(other);
+    }
+    return pursuers;
 }
 
 uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
@@ -103,14 +134,8 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
     y = 0.0f;
     nearestYards = 0.0f;
     uint32 foes = 0;
-    // The PvP combat references hold whoever attacks the bot or it attacked. (getAttackers() holds only the units
-    // whose melee victim the bot is: no caster)
-    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    for (Unit* const other : Pursuers())
     {
-        Unit* const other = ref ? ref->GetOther(bot) : nullptr;
-        if (!other || !other->IsInWorld() || other->GetMapId() != bot->GetMapId() || !other->IsAlive() ||
-            other->IsTotem())
-            continue;
         float const yards = bot->GetExactDist2d(other);
         if (!foes || yards < nearestYards)
             nearestYards = yards;
@@ -124,6 +149,90 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
         y /= foes;
     }
     return foes;
+}
+
+bool FleeAttackersAction::Guard(FleeRules::Flight const& flight, uint32 nowMs)
+{
+    Survival::Pick const pick = Survival::PickFor(botAI, Survival::Use::Flight);
+    if (!pick.spellId)
+        return false;
+    Unit* const target = ObjectAccessor::GetUnit(*bot, pick.target);
+    if (!target || !botAI->CanCastSpell(pick.spellId, target) || !botAI->CastSpell(pick.spellId, target))
+        return false;
+    if (WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, "guard", pick.reason,
+                           static_cast<float>(nowMs - flight.startMs), {{"health", bot->GetHealthPct()}}, pick.spellId);
+    return true;
+}
+
+bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, float nearestYards, uint32 nowMs)
+{
+    uint32 const sinceMs = nowMs - flight.startMs;
+    bool const over = !flight.hinderNoted && sinceMs >= HinderRules::PRESS_MS;
+    bool const asks = HinderRules::Asks(sinceMs, flight.hinders, nowMs - flight.hinderMs, nearestYards);
+    if (!over && !asks)
+        return false;
+
+    auto const note = [&](char const* choice, char const* reason, Player const* foe)
+    {
+        flight.hinderNoted = true;
+        if (!WorldLog::Active())
+            return;
+        WorldLogFormat::Alternatives alternatives;
+        if (foe)
+        {
+            alternatives.Add({"class", static_cast<float>(foe->getClass())});
+            alternatives.Add({"levels", static_cast<float>(foe->GetLevel()) - static_cast<float>(bot->GetLevel())});
+        }
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, choice, reason, static_cast<float>(sinceMs),
+                           alternatives, foe ? foe->GetGUID().GetCounter() : 0);
+    };
+
+    // The nearest first; one who is held already needs no tool, and nobody presses one at a player he does not see
+    std::vector<Player*> foes;
+    bool held = false;
+    for (Unit* const other : Pursuers())
+    {
+        Player* const foe = other->ToPlayer();
+        if (!foe || !bot->CanSeeOrDetect(foe))
+            continue;
+        if (foe->HasUnitState(UNIT_STATE_CONTROLLED))
+            held = true;
+        else
+            foes.push_back(foe);
+    }
+    std::sort(foes.begin(), foes.end(),
+              [this](Player const* a, Player const* b) { return bot->GetExactDistSq(a) < bot->GetExactDistSq(b); });
+
+    for (Player* const foe : foes)
+    {
+        HinderRules::Hold hold;
+        // In the first moment it waits for a turn towards the pursuer; later on it takes another tool or runs on
+        switch (Hinder::PressAt(botAI, foe, asks, sinceMs < HinderRules::PRESS_MS, hold))
+        {
+            case Hinder::Press::Pressed:
+                ++flight.hinders;
+                flight.hinderMs = nowMs;
+                note("hinder", HinderRules::Word(hold), foe);
+                WorldPvp::NoteAnswered(botAI);
+                WorldPvp::NoteHeldOff(botAI, nowMs);
+                return true;
+            case Hinder::Press::Turns:
+                return true;
+            case Hinder::Press::NotReady:
+                flight.hinderKnown = true;
+                break;
+            case Hinder::Press::None:
+                break;
+        }
+    }
+    if (over)
+        note("none",
+             flight.hinderKnown     ? "late"
+             : foes.empty() && held ? "held"
+                                    : "no_tool",
+             foes.empty() ? nullptr : foes.front());
+    return false;
 }
 
 void FleeAttackersAction::End(FleeRules::Flight& flight, FleeRules::Outcome outcome, uint32 foes, float nearestYards,
