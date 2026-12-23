@@ -27,5 +27,6 @@ void AddPlayerbotsBridgeCommandscript();
 void AddPlayerbotsGuildCommandscript();
 void AddPlayerbotsLabCommandscript();
 void AddPlayerbotsRouteCommandscript();
+void AddPlayerbotsVisitCommandscript();
 
 #endif
