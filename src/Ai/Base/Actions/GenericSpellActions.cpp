@@ -25,6 +25,7 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "TacticHooks.h"
 #include "WorldPacket.h"
 
@@ -377,6 +378,20 @@ bool CastCrowdControlSpellAction::isPossible() { return botAI->CanCastSpell(getN
 bool CastCrowdControlSpellAction::isUseful() { return true; }
 
 std::string const CastProtectSpellAction::GetTargetName() { return "party member to protect"; }
+
+Value<Unit*>* CastProtectSpellAction::GetTargetValue()
+{
+    return context->GetValue<Unit*>("party member to protect", spell);
+}
+
+bool CastProtectSpellAction::Execute(Event event)
+{
+    Unit* const mate = GetTarget();
+    if (!CastSpellAction::Execute(event))
+        return false;
+    Survival::NoteProtects(botAI, mate, getName(), spell);
+    return true;
+}
 
 bool CastProtectSpellAction::isUseful() { return GetTarget() && !botAI->HasAura(spell, GetTarget()); }
 

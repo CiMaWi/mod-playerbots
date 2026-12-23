@@ -29,6 +29,7 @@
 #include "TestOrders.h"
 #include "Timer.h"
 #include "Tune.h"
+#include "Without.h"
 #include "WorldLog.h"
 
 namespace
@@ -124,6 +125,7 @@ void UndoTactics(Player& bot)
     uint32 const before = botAI->GetTacticMask();
     botAI->SetTacticMask(0);
     botAI->testTune.reset();
+    botAI->testWithout.reset();
     SyncTacticStrategies(bot, before, 0);
 }
 
@@ -198,6 +200,10 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
         uint32 const was = botAI->GetTacticMask();
         botAI->SetTacticMask(order.tactics);
         botAI->testTune = order.tune;
+        if (order.without || botAI->testWithout)
+            LOG_INFO("playerbots", "[Route] {} without: {}", bot->GetName(),
+                     order.without ? order.without->text : "none");
+        botAI->testWithout = order.without;
         if (before & TestConstraints::TACTICS)
             SyncTacticStrategies(*bot, was, order.tactics);
     }

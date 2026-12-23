@@ -18,6 +18,7 @@
 #include "Group.h"
 #include "Item.h"
 #include "ItemUse.h"
+#include "Live.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -26,6 +27,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Without.h"
 
 namespace
 {
@@ -54,6 +56,8 @@ Item* CcWornPvpTrinket(Player* bot)
     return nullptr;
 }
 
+}  // namespace
+
 bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
 {
     if (bot->GetSpellHistory()->HasCooldown(SPELL_PVP_TRINKET))
@@ -63,6 +67,8 @@ bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
     return item && bot->CanUseItem(item) == EQUIP_ERR_OK;
 }
 
+namespace
+{
 bool CcRacialReady(Player* bot, uint32 spellId)
 {
     return bot->HasSpell(spellId) && !bot->GetSpellHistory()->HasCooldown(spellId);
@@ -245,7 +251,16 @@ void TacticTrinketStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 bool CcMattersTrigger::IsActive() { return CcBreakAnswer(botAI) != CcBreaker::None; }
 
-bool PvpTrinketAction::isUseful() { return CcBreakAnswer(botAI) == CcBreaker::Trinket; }
+// The old tactic's answer where it is on, else the table row's rule has decided (VR5)
+bool PvpTrinketAction::isUseful()
+{
+    // VT17: the trinket is used as an item, past the cast gate
+    if (Without::Kinds(botAI) & Without::TRINKET)
+        return false;
+    if (botAI->TacticEnabledHere(TacticId::Trinket))
+        return CcBreakAnswer(botAI) == CcBreaker::Trinket;
+    return Live::FightsPlayers(bot) && CcTrinketReady(bot, botAI->GetTactics().GetCcState());
+}
 
 bool PvpTrinketAction::Execute(Event /*event*/)
 {

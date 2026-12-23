@@ -32,6 +32,7 @@
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "Value.h"
+#include "Without.h"
 
 void Reaction::SetAction(Action* inAction)
 {
@@ -119,6 +120,14 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 if (reactionNode)
                 {
                     Action* reaction = InitializeAction(reactionNode);
+                    // VT17: a test's side plays without this action; its alternatives stand in where it was useful
+                    if (reaction && Without::LeavesAction(botAI, *reactionNode))
+                    {
+                        if (reaction->isUseful() && (canControlSelf || reaction->isUsefulWithoutControl()))
+                            MultiplyAndPush(reactionNode->getAlternatives(), reactionRelevance + 0.03f, false,
+                                            reactionEvent, "alt");
+                        reaction = nullptr;
+                    }
                     // A cast reaction breaks the own cast: a Defensive always, an Interrupt where note 1 says so. An
                     // answer the pet casts plays at once and breaks nothing; note 1 weighs a break, so it is not asked
                     CastBreak::Reason breakWhy = CastBreak::Reason::None;
@@ -308,6 +317,8 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool canControlSelf, b
                     : std::max<uint32>(1u, static_cast<uint32>(sPlayerbotAIConfig.ReactDelay * skillFactor));
             if (aiReactionUpdateDelay < reset)
                 aiReactionUpdateDelay = minimal ? reset * 10 : reset;
+
+            botAI->WakeForDue();
         }
     }
 

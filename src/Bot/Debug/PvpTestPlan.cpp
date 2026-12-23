@@ -165,9 +165,10 @@ char const* PoolName(PvpTestPool pool)
     return "unknown";
 }
 
-// The comps pool's candidates: the maximum-level random bots with their spec and equipment, from two queries when the
-// plan starts (none while it runs). The spec follows AiFactory::GetPlayerSpecTab: the tab with the most points in
-// the active talent spec (the first on a tie), the class default without points.
+// The comps pool's candidates: the random bots of the plan's levels with their spec and equipment, from two queries
+// when the plan starts (none while it runs). The spec follows AiFactory::GetPlayerSpecTab: the tab with the most points
+// in the active talent spec (the first on a tie); without points the class default at the level cap, and below it no
+// spec (the bot fills a slot of its class).
 void LoadCompCandidates(PvpTestPlan& plan)
 {
     struct Build
@@ -177,9 +178,11 @@ void LoadCompCandidates(PvpTestPlan& plan)
         std::array<uint32, PvpTestRoster::TalentTabCount> Points = {};
     };
 
+    PvpTestLevels const levels = LevelsOrCap(plan.Levels);
     uint32 const maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
     QueryResult characters = CharacterDatabase.Query(
-        "SELECT guid, class, activeTalentGroup, equipmentCache FROM characters WHERE level = {}", maxLevel);
+        "SELECT guid, class, activeTalentGroup, equipmentCache, level FROM characters WHERE level BETWEEN {} AND {}",
+        levels.Min, levels.Max);
     if (!characters)
         return;
 
@@ -190,7 +193,7 @@ void LoadCompCandidates(PvpTestPlan& plan)
         ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(fields[0].Get<uint32>());
         std::string ignored;
         CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
-        if (!entry || !CheckBot(guid, ignored))
+        if (!entry || !CheckBot(guid, plan.Levels, ignored))
             continue;
 
         Build& build = builds[guid.GetCounter()];
@@ -199,12 +202,13 @@ void LoadCompCandidates(PvpTestPlan& plan)
         build.Candidate.ClassId = fields[1].Get<uint8>();
         build.ActiveMask = 1u << fields[2].Get<uint8>();
         build.Candidate.ItemLevel = EquipmentItemLevel(fields[3].Get<std::string>());
+        build.Candidate.Level = entry->Level;
     } while (characters->NextRow());
 
     QueryResult talents = CharacterDatabase.Query(
         "SELECT t.guid, t.spell, t.specMask FROM character_talent t JOIN characters c ON c.guid = t.guid "
-        "WHERE c.level = {}",
-        maxLevel);
+        "WHERE c.level BETWEEN {} AND {}",
+        levels.Min, levels.Max);
     if (talents)
     {
         do
@@ -234,6 +238,13 @@ void LoadCompCandidates(PvpTestPlan& plan)
     for (auto& entry : builds)
     {
         Build& build = entry.second;
+        bool const talented = build.Points[0] + build.Points[1] + build.Points[2] > 0;
+        if (!talented && build.Candidate.Level < maxLevel)
+        {
+            plan.CompCandidates.push_back(std::move(build.Candidate));
+            continue;
+        }
+
         uint8 tab = 0;
         switch (build.Candidate.ClassId)
         {
@@ -253,7 +264,7 @@ void LoadCompCandidates(PvpTestPlan& plan)
                 break;
         }
 
-        if (build.Points[0] + build.Points[1] + build.Points[2] > 0)
+        if (talented)
         {
             tab = 0;
             for (uint8 other = 1; other < PvpTestRoster::TalentTabCount; ++other)
@@ -324,19 +335,19 @@ bool PvpTestMgr::LaunchPlanMatch(std::string& error)
 {
     PvpTestArenaParams params;
     params.Seed = _plan->SeedBase + _plan->Launched;
+    params.Levels = _plan->Levels;
     if (!DrawRoster(*_plan, MembersInUse(), params))
         return false;
 
+    params.Settings = _plan->Settings;
     // G0a: skill=<hi>:<lo>: side A is high on odd matches and low on even ones
     if (_plan->SkillHigh)
     {
         bool const sideAHigh = (_plan->Launched + 1) % 2 == 1;
-        params.SkillA = sideAHigh ? _plan->SkillHigh : _plan->SkillLow;
-        params.SkillB = sideAHigh ? _plan->SkillLow : _plan->SkillHigh;
+        params.Settings[0].Skill = sideAHigh ? _plan->SkillHigh : _plan->SkillLow;
+        params.Settings[1].Skill = sideAHigh ? _plan->SkillLow : _plan->SkillHigh;
     }
 
-    params.TacticsA = _plan->TacticsA;
-    params.TacticsB = _plan->TacticsB;
     params.Trace = _plan->Trace;
     params.PlanId = _plan->Id;
     params.PlanIndex = _plan->Launched + 1;
@@ -413,9 +424,9 @@ std::string PvpTestMgr::DescribePlan() const
 
     return Acore::StringFormat(
         "PVPTEST plan {}: total {}, launched {}, finished {} (failed {}, stopped {}), active {}, concurrency {}, seed "
-        "base {}, pool {}, map {}{}{}{}{}; last: {}; records: {}",
+        "base {}, pool {}, map {}, level {}{}{}{}{}; last: {}; records: {}",
         plan.Id, plan.Total, plan.Launched, plan.Finished, plan.Failed, plan.Stopped, ActivePlanJobs(),
-        plan.Concurrency, plan.SeedBase, PoolName(plan.Pool), plan.MapKey,
+        plan.Concurrency, plan.SeedBase, PoolName(plan.Pool), plan.MapKey, LevelsText(LevelsOrCap(plan.Levels)),
         plan.SkillHigh ? Acore::StringFormat(", skill {}:{}", plan.SkillHigh, plan.SkillLow) : std::string(),
         plan.StopRequested ? " (stopped)" : "",
         plan.EndedEarly.empty() ? "" : " (ended early: " + plan.EndedEarly + ")",

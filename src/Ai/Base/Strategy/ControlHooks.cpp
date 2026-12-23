@@ -36,6 +36,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 namespace
 {
@@ -146,10 +147,11 @@ void CcNoteChainLanding(Unit* unit, Player* caster, Aura const* aura, uint8 grou
                 "playerbots",
                 "CC {}: {} (skill {}, lead {} ms) {} ({}) on {} after {}, gap {} ms, lasts {} ms, at {} ms, react "
                 "{} ms, busy {}",
-                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(), state.Params.ChainLeadMs,
-                aura->GetSpellInfo()->SpellName[0], PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT],
-                unit->GetName(), PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs,
-                durationMs, nowMs, state.ChainReactMs, busy ? "yes" : "no");
+                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(),
+                Tune::Value(casterAI, Tune::Key::CcLead, state.Params.ChainLeadMs), aura->GetSpellInfo()->SpellName[0],
+                PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT], unit->GetName(),
+                PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs, durationMs, nowMs,
+                state.ChainReactMs, busy ? "yes" : "no");
         }
     }
 

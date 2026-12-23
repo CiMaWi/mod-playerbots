@@ -13,6 +13,7 @@
 
 #include "ItemUseKinds.h"
 #include "ItemUseTypes.h"
+#include "LiveRules.h"
 
 // Item use plan, INTERFACE 1.9: what the bot carries that it could use, and the situation it is in. Pure and std
 // only, any thread. Written by WI13 (the spend rule's Danger reads the Situation); WI14's ItemOfferRules.h includes
@@ -175,6 +176,14 @@ struct Situation
     // engine only for the spots the pick needs (NextSightCheck), every other bit stays 0; all set: no sight known
     std::uint32_t aimSight{~std::uint32_t(0)};
     std::uint8_t selfCovered{0};  // WI21a: the GroupAura bits the bot carries (read as NearUnit::coveredAuras)
+    // PvP survival (VR1, VR2): read only in a fight with a player in it; elsewhere the figures above decide alone
+    bool playerFight{false};
+    LiveRules::Loss playerLoss;       // the damage taken, absorbs included
+    LiveRules::Landings heals;        // the direct heals under way at the bot
+    std::uint32_t fightAgeMs{0};
+    bool hitInFight{false};
+    float newcomerStrength{0.0f};     // of the enemies on the bot who joined late
+    bool enemyHealerSeen{false};      // an enemy of the fight was seen healing
 };
 }  // namespace ItemUse
 

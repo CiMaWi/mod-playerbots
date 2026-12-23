@@ -501,6 +501,17 @@ void TestNumbers()
     Check((outside & MASK) == 0 && (outside >> FLAG_NUMBER_BITS) == MASK, "numbers: outside the bits, cut");
 }
 
+void TestChose()
+{
+    bool right = true;
+    for (uint8_t reasons = 0; reasons <= ALL_REASONS; ++reasons)
+        for (bool const atObjective : {false, true})
+            right = right &&
+                    ChoseToFight(reasons, atObjective) == (HasReason(reasons, FlagReason::Willing) ||
+                                                           (HasReason(reasons, FlagReason::Objective) && atObjective));
+    Check(right, "chose: its own mood, or an objective only while it is there for it");
+}
+
 void TestWords()
 {
     Check(FlagReasonsText(0) == "none" && FlagReasonsText(5) == "willing,order" &&
@@ -523,6 +534,7 @@ int main()
     TestDrop();
     TestLoginWish();
     TestNumbers();
+    TestChose();
     TestWords();
     std::printf("pvp-flag: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

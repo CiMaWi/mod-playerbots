@@ -66,7 +66,7 @@ struct Facts
     std::uint64_t unit = 0;      // the enemy's guid, for equal scores only
     float health = 1.0f;         // its health share
     float reachS = 0.0f;         // seconds until the bot can act on it, 0 in reach
-    bool stuck = false;          // the bot is held in place
+    bool stuck = false;          // the bot is held in place, or no longer runs after it (Steering::CannotReach)
     std::uint32_t unseenMs = 0;  // since the bot itself last saw it
     float passes = 1.0f;      // the share of the bot's damage its shown auras let through, above 1 when it takes more
     float tough = 1.0f;       // what the team must get through to kill it (ToughShare)
