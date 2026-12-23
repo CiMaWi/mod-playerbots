@@ -737,4 +737,16 @@ void NoteNoSearch(PlayerbotAI* botAI, HiddenSearch::Answer answer)
     if (Store* const store = botAI->hidden.get())
         HiddenSearch::Refused(store->search, answer, getMSTime());
 }
+
+bool GuardStays(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI->hidden.get();
+    if (!store || !store->guard.live)
+        return false;
+    if (store->guard.anchor == botAI->GetBot()->GetGUID().GetRawValue())
+        return true;
+    using NamedPlaceRules::Holding;
+    Holding const held = Steering::PlaceHeld(botAI, Steering::NamedBy::Guard);
+    return held == Holding::Coming || held == Holding::There;
+}
 }  // namespace HiddenMemory

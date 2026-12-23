@@ -48,6 +48,8 @@ bool SearchDue(PlayerbotAI const* botAI);  // one pointer test for a bot that re
 HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI);
 void NoteSearch(PlayerbotAI* botAI, HiddenSearch::Order const& order, HiddenSearch::Area const& area, bool channel);
 void NoteNoSearch(PlayerbotAI* botAI, HiddenSearch::Answer answer);
+// On guard beside its teammate, on the way there, or where it stands because the enemy would go for the bot itself
+bool GuardStays(PlayerbotAI* botAI);
 }  // namespace HiddenMemory
 
 #endif

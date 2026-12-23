@@ -31,6 +31,7 @@
 #include "Event.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
+#include "HiddenMemory.h"
 #include "IVMapMgr.h"
 #include "LastMovementValue.h"
 #include "PathGenerator.h"
@@ -5534,10 +5535,8 @@ bool ArenaTactics::Execute(Event /*event*/)
         }
     }
 
-    // Positioning VP23: beside the teammate it guards the bot is not sent off to the middle
-    using NamedPlaceRules::Holding;
-    Holding const guards = Steering::PlaceHeld(botAI, Steering::NamedBy::Guard);
-    if (guards == Holding::Coming || guards == Holding::There)
+    // Positioning VP23: on guard the bot is not sent off to the middle
+    if (HiddenMemory::GuardStays(botAI))
         return false;
 
     if (!bot->IsInCombat())
