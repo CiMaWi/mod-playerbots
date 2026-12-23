@@ -21,7 +21,8 @@ class PlayerbotAI;
 // buffs, controls, casts seen before; of a mate its goals. Made when asked, at most every READ_MS; nobody asks, no cost
 namespace TeamRead
 {
-constexpr uint32 READ_MS = 500;  // [E]
+constexpr uint32 READ_MS = 500;    // [E]
+constexpr uint32 KNOWN_MS = 2000;  // an enemy's role and cooldowns: a second more or less decides nothing [E]
 
 struct Store
 {
@@ -31,6 +32,12 @@ struct Store
         ObjectGuid guid;
         uint8 playerClass = 0;
         bool alive = true;
+        // What moves slowly, looked up every KNOWN_MS
+        uint32 knownMs = 0;
+        bool known = false;
+        bool heals = false;
+        bool spent = false;    // a breaker, a defence or an immunity, and none of the kind is back
+        bool answers = false;  // a defence, an immunity or an escape may be ready
     };
 
     uint32 instanceId = 0;

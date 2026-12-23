@@ -119,6 +119,7 @@ struct Reader
     std::array<bool, Rules::MEMBERS_MAX> enemyHeals{};
     Rules::Form form = Rules::Form::Race;
     std::uint64_t about = 0;  // the unit the last phase was about
+    uint32 nowMs = 0;
 
     bool Heals(Player* player, bool mate) const
     {
@@ -161,10 +162,28 @@ struct Reader
                 store.mates[store.mateCount++] = Store::Mate{own[i]->GetGUID(), ownHeals[i]};
         }
         for (std::size_t i = 0; i < enemyCount; ++i)
-            enemyHeals[i] = enemy[i] && Heals(enemy[i], false);
+        {
+            Store::Foe& foe = store.foes[i];
+            if (enemy[i] && (!foe.known || nowMs - foe.knownMs >= KNOWN_MS))
+                Know(foe, enemy[i]);
+            enemyHeals[i] = enemy[i] && foe.heals;
+        }
     }
 
-    Rules::Member Read(std::size_t index, bool mate) const
+    // What moves slowly and costs a walk over habits or the list of tools
+    void Know(Store::Foe& foe, Player* player) const
+    {
+        foe.known = true;
+        foe.knownMs = nowMs;
+        foe.heals = Heals(player, false);
+        EnemyPictureRules::Kinds const kinds = EnemyPicture::KindsOf(botAI, player);
+        foe.spent =
+            kinds.spent & (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
+        foe.answers =
+            kinds.ready & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity | EnemyPictureRules::Escape);
+    }
+
+    Rules::Member Read(Store const& store, std::size_t index, bool mate) const
     {
         auto const& side = mate ? own : enemy;
         auto const& heals = mate ? ownHeals : enemyHeals;
@@ -191,7 +210,7 @@ struct Reader
         if (signs)
             ReadSigns(player, mate, member);
         else
-            ReadChance(player, mate, member);
+            ReadChance(player, mate ? nullptr : &store.foes[index], member);
         // Only a unit in danger is worth the look for its healer
         if (danger)
         {
@@ -212,9 +231,9 @@ struct Reader
     }
 
     // What a window asks for: who bursts, who of the enemies has spent its answers and who is fought by the bot's side
-    void ReadChance(Player* player, bool mate, Rules::Member& member) const
+    void ReadChance(Player* player, Store::Foe const* foe, Rules::Member& member) const
     {
-        if (mate)
+        if (!foe)
         {
             member.bursting = EnemyPicture::ShownBurst(botAI, player);
             member.proc = ShowsProc(player);
@@ -222,11 +241,8 @@ struct Reader
         }
         // Behind its buff a victim is none, in danger or not
         member.defended = member.defended || (!member.healer && Defended(player));
-        EnemyPictureRules::Kinds const kinds = EnemyPicture::KindsOf(botAI, player);
-        member.spent =
-            kinds.spent & (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
-        member.answers =
-            kinds.ready & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity | EnemyPictureRules::Escape);
+        member.spent = foe->spent;
+        member.answers = foe->answers;
         for (std::size_t i = 0; i < ownCount; ++i)
             if (own[i]->IsAlive() && own[i]->GetTarget() == player->GetGUID())
                 ++member.reachedBy;
@@ -302,20 +318,21 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
             reader.own[reader.ownCount++] = member;
     NoteFoes(botAI, match, store, reader);
     reader.about = store.state.unit;
+    reader.nowMs = nowMs;
     reader.ReadRoles(store);
 
     Rules::Facts facts;
     bool blows = false;
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
-        facts.own.Add(reader.Read(i, true));
+        facts.own.Add(reader.Read(store, i, true));
         blows = blows || (reader.own[i]->IsAlive() && Live::Of(botAI, reader.own[i]).loss.measured);
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
         Rules::Member member;
         if (reader.enemy[i])
-            member = reader.Read(i, false);
+            member = reader.Read(store, i, false);
         member.unit = store.foes[i].guid.GetRawValue();
         member.alive = store.foes[i].alive;
         facts.enemy.Add(member);
