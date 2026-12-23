@@ -50,6 +50,8 @@ constexpr std::uint8_t WeightOf(ToolRow const& row)
     return row.longestS >= 20 ? 20 : 10;
 }
 
+constexpr std::uint8_t WEIGHT_LOGGED = 65;  // from the resets on: what decides fights
+
 // What a bot of an ability (0 to 99; 0: full ability) keeps in mind
 struct Mind
 {

@@ -33,6 +33,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "WorldLog.h"
 
 namespace EnemyPicture
 {
@@ -193,7 +194,18 @@ bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, uint32 nowMs)
 
 void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, uint8 tool, uint32 nowMs)
 {
-    if (!Notices(botAI, enemy, tool, nowMs))
+    bool const notices = Notices(botAI, enemy, tool, nowMs);
+    if (float const weight = Rules::WeightOf(Rules::TOOLS[tool]); weight >= Rules::WEIGHT_LOGGED)
+    {
+        bool const spent = Rules::OnCooldown(Rules::TOOLS[tool], Rules::UseOf(&record, tool), nowMs);
+        bool const seen = Rules::TOOLS[tool].has == Rules::Has::Trained || record.known.test(tool);
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Picture, notices ? "noticed" : "missed",
+                           spent  ? "spent"
+                           : seen ? "ready"
+                                  : "unseen",
+                           weight, {}, Rules::TOOLS[tool].spell);
+    }
+    if (!notices)
         return;
     uint32 const draw = static_cast<uint32>(
         SplitMix64(botAI->GetBot()->GetGUID().GetRawValue() ^ SplitMix64(OccasionOf(enemy, tool, nowMs))) >> 32);
