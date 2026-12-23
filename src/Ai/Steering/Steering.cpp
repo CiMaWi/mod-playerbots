@@ -26,6 +26,7 @@
 #include "CastBreakRules.h"
 #include "CellImpl.h"
 #include "Chat.h"
+#include "CheckMountStateAction.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
 #include "Creature.h"
@@ -75,6 +76,7 @@
 #include "TestOrders.h"
 #include "ThreatWalkRules.h"
 #include "Timer.h"
+#include "TravelLegRules.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -935,17 +937,28 @@ FightShiftRules::UnitFacts ShiftFactsOf(Player* bot, Unit* unit)
     return more;
 }
 
+// Whether the bot is in the air. The flag alone does not say it: a bot that rides its flying mount on the ground
+// carries it too (TravelLegs::InTheAir)
+bool InTheAir(Player* bot)
+{
+    if (!bot->IsFlying())
+        return false;
+    auto const [groundZ, waterZ] = CheckMountStateAction::FloorBelow(bot);
+    return TravelLegs::InTheAir(bot->GetPositionZ(), std::max(groundZ, waterZ));
+}
+
 // WP67a: the players the bot keeps away from now (WorldPvp::LookForThreats). None while it fights or flees, whose
 // rules move it then (a player's keep-out would take it from the creature it fights); for a follower, whose leader
-// keeps away for all; while it flies, for the layer's steps need the ground (it would hang in the air); while it swims,
+// keeps away for all; in the air, for the layer's steps need the ground (it would hang there); while it swims,
 // or stands at a ship's dock or deck; and once it goes past them. A way round or a wait that led it into the water goes
 // on there: it would walk back out into the reach, again and again
 WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     bool const led = store.threatLed && SteeringRules::Holds(store.list, SourceValue(Source::Walk));
-    if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || bot->IsFlying() ||
-        (bot->IsInWater() && !led) || bot->GetTransport() || bot->GetVehicle() || Awareness::Fleeing(botAI) ||
-        SteeringRules::Holds(store.list, SourceValue(Source::Flight)) || NewRpgTravelAction::AtTransport(botAI))
+    if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || (bot->IsInWater() && !led) ||
+        bot->GetTransport() || bot->GetVehicle() || Awareness::Fleeing(botAI) ||
+        SteeringRules::Holds(store.list, SourceValue(Source::Flight)) || NewRpgTravelAction::AtTransport(botAI) ||
+        InTheAir(bot))
         return {};
     Player const* const leader = botAI->GetMaster();
     if (leader && leader != bot && ReachRule::InReach(bot, leader) &&
@@ -3355,11 +3368,13 @@ void Arm(PlayerbotAI* botAI, Raw raw)
 
 // The watch's step (AS16, §19.6): every WATCH_MS while armed and no source has entries, the near picture and the
 // attention rule, nothing else; a creature newly with attention wakes the AI. It disarms once the bot stands, fights,
-// dies, boards or flies. Its whole step goes to a row by the units seen
+// dies, boards or flies. An order that waits for the end of a cast (a mount's) has no spline yet and brings no new arm
+// when it starts, so the watch waits with it. Its whole step goes to a row by the units seen
 void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.nextWatchMs = now + SteeringRules::WATCH_MS;
-    SteeringRules::WatchIn const in = WatchOf(botAI, bot, !bot->movespline->Finalized());
+    bool const ordered = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
+    SteeringRules::WatchIn const in = WatchOf(botAI, bot, ordered || !bot->movespline->Finalized());
     if (!SteeringRules::Watches(in))
     {
         Disarm(store);

@@ -23,8 +23,9 @@ void NoteLeavesFight(PlayerbotAI* botAI);
 // A fight is over (the disengaged edge); `left`: the bot had left it
 void NoteFightOver(PlayerbotAI* botAI, bool left);
 
-// The trigger `leaving`: whether the bot has a reason to give its place up. A few compares for a bot without a threat
-// and without a fight it left within PLACE_LEFT_MS; else one look per PLACE_LOOK_MS
+// The trigger `leaving`: whether the bot has a reason to give its place up. A few compares for an unflagged bot without
+// a threat and without a fight it left within PLACE_LEFT_MS; one look per PLACE_LOOK_MS with either; and one per
+// PLACE_QUIET_LOOK_MS for a flagged bot without them, for somebody may come for it while it stands
 bool PlaceDue(PlayerbotAI* botAI);
 // Its action: gives the place up and begins the leaving. False: no reason holds any more, or the bot stays, for nobody
 // may attack it and its plan has nothing elsewhere. A `decision leave` row either way

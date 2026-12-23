@@ -92,11 +92,11 @@ PlaceLook LookAtPlace(PlayerbotAI* botAI, Player* bot, PlaceMemo const& memo, ui
     facts.flagged = bot->IsPvP();
     facts.left = LeftFight(memo, nowMs);
     facts.shortened = TestConstraints::GiveUpShortened(botAI->testConstraints);
+    // The look finds a threat, and keeps its stay unbroken, for a bot that does nothing which asks for one
+    if (facts.flagged)
+        LookForThreats(botAI);
     if (botAI->pvpThreats && botAI->pvpThreats->count)
     {
-        // The look keeps the stay of a threat unbroken for a bot that does nothing which asks for one
-        if (facts.flagged)
-            LookForThreats(botAI);
         facts.threatMs = LongestStayMs(*botAI->pvpThreats, nowMs);
         look.work = WorkUnderCover(botAI);
         facts.coveredMs = look.work.ms;
@@ -163,13 +163,16 @@ void NoteFightOver(PlayerbotAI* botAI, bool left)
 
 bool PlaceDue(PlayerbotAI* botAI)
 {
+    Player* const bot = botAI->GetBot();
+    if (!bot || !Enabled())
+        return false;
     uint32 const nowMs = getMSTime();
     bool const left = botAI->pvpPlace && LeftFight(*botAI->pvpPlace, nowMs);
-    if (!left && !(botAI->pvpThreats && botAI->pvpThreats->count))
+    bool const known = botAI->pvpThreats && botAI->pvpThreats->count;
+    if (!WatchesPlace(left, known, bot->IsPvP()))
         return false;
-    Player* const bot = botAI->GetBot();
     PlaceMemo& memo = MemoOf(botAI);
-    return bot && PlaceLookDue(memo, nowMs) && LookAtPlace(botAI, bot, memo, nowMs).why != PlaceWhy::None;
+    return PlaceLookDue(memo, nowMs, !left && !known) && LookAtPlace(botAI, bot, memo, nowMs).why != PlaceWhy::None;
 }
 
 bool GiveUpPlace(PlayerbotAI* botAI)

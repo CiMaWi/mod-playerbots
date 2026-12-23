@@ -649,6 +649,14 @@ void TestPlaceBound()
         memo.gaveUpMs = CoverStamp(start);
         Check(!MayGiveUp(memo, start + PLACE_BOUND_MS - 1) && MayGiveUp(memo, start + PLACE_BOUND_MS + 1),
               "place: one in the bound" + at);
+        PlaceMemo quiet;
+        Check(PlaceLookDue(quiet, start, true) && !PlaceLookDue(quiet, start + PLACE_QUIET_LOOK_MS - 1, true) &&
+                  PlaceLookDue(quiet, start + PLACE_LOOK_MS + 1) &&
+                  PlaceLookDue(quiet, start + PLACE_LOOK_MS + PLACE_QUIET_LOOK_MS + 2, true),
+              "place: a look less often while no threat is known" + at);
+        Check(WatchesPlace(false, false, true) && WatchesPlace(false, true, false) &&
+                  WatchesPlace(true, false, false) && !WatchesPlace(false, false, false),
+              "place: a flagged bot that stands looks round for itself" + at);
         Check(PlaceLookDue(memo, start) && !PlaceLookDue(memo, start + PLACE_LOOK_MS - 1) &&
                   PlaceLookDue(memo, start + PLACE_LOOK_MS + 1),
               "place: a look at its cadence" + at);

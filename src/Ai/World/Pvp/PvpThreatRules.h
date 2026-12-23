@@ -345,6 +345,7 @@ constexpr uint32_t PLACE_SHORT = 12;             // both by this much shorter un
 constexpr uint32_t PLACE_BOUND_MS = 600 * 1000;  // one place in this time [E]
 constexpr uint32_t PLACE_LEFT_MS = 60 * 1000;    // a fight it left counts this long after the fight's end
 constexpr uint32_t PLACE_LOOK_MS = 500;          // the trigger looks this often ...
+constexpr uint32_t PLACE_QUIET_LOOK_MS = 2000;   // ... this often while no threat is known [E] ...
 constexpr uint32_t PLACE_STAY_MS = 60 * 1000;    // ... and this long not after an answer that it stays
 
 struct PlaceMemo
@@ -395,9 +396,13 @@ constexpr bool LeftFight(PlaceMemo const& memo, uint32_t nowMs)
     return memo.leftMs && nowMs - memo.leftMs < PLACE_LEFT_MS;
 }
 
-inline bool PlaceLookDue(PlaceMemo& memo, uint32_t nowMs)
+// Whether the trigger looks at all: a fight was left, a threat is known, or the bot's flag is up. Somebody may come for
+// a flagged bot that stands and does nothing which looks round for it (a walk, a rest and a pick do)
+constexpr bool WatchesPlace(bool left, bool known, bool flagged) { return left || known || flagged; }
+
+inline bool PlaceLookDue(PlaceMemo& memo, uint32_t nowMs, bool quiet = false)
 {
-    if (memo.lookMs && nowMs - memo.lookMs < PLACE_LOOK_MS)
+    if (memo.lookMs && nowMs - memo.lookMs < (quiet ? PLACE_QUIET_LOOK_MS : PLACE_LOOK_MS))
         return false;
     memo.lookMs = CoverStamp(nowMs);
     return true;
