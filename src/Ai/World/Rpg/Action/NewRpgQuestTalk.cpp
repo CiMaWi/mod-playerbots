@@ -186,6 +186,8 @@ Planner::QuestExec::BeatSeen SeeBeat(Player* bot, NewRpgInfo::DoQuest const& dat
     seen.passed = Planner::QuestExec::Remembered(data.passed, creature->GetGUID());
     seen.hostile = bot->IsHostileTo(creature) || creature->IsHostileTo(bot);
     seen.busy = creature->IsInCombat() || creature->IsInEvadeMode();
+    seen.away = (creature->GetCreatureTemplate()->npcflag & UNIT_NPC_FLAG_QUESTGIVER) != 0 &&
+                !creature->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);
     seen.inReach = bot->GetDistance(creature) <= QUEST_TALK_REACH_YARDS && bot->IsWithinLOSInMap(creature);
     return seen;
 }
@@ -450,7 +452,8 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
 
     Unit* unit = botAI->GetUnit(data.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
-    BeatAct const act = Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature));
+    Planner::QuestExec::BeatSeen const seen = SeeBeat(bot, data, creature);
+    BeatAct const act = Planner::QuestExec::BeatVerdict(seen);
     Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, act != BeatAct::Walk, sinceLast);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     if (act == BeatAct::Skip)
@@ -464,7 +467,10 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
         PassOver(data, "restarts");
         return true;
     }
-    if (Planner::QuestExec::PursuitOver(data.engagedMs))
+    // Its tries bound the take, which a long wait at the giver leaves its turn
+    if (act != BeatAct::Restart &&
+        Planner::QuestExec::PursuitOver(data.engagedMs,
+                                        seen.away ? Planner::QuestExec::BEAT_AWAY_MS : Planner::QuestExec::PURSUIT_MS))
     {
         PassOver(data, "clock");
         return true;

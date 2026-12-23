@@ -1238,6 +1238,13 @@ void TalkVerdicts()
     BeatSeen other = giver;
     other.busy = true;
     Check(BeatVerdict(other) == BeatAct::Hold, "friendly but in another's fight: held, no take into that fight");
+    BeatSeen away = giver;
+    away.away = true;
+    BeatSeen awayFar = away;
+    awayFar.inReach = false;
+    Check(BeatVerdict(away) == BeatAct::Hold && BeatVerdict(awayFar) == BeatAct::Walk &&
+              !PursuitOver(PURSUIT_MS, BEAT_AWAY_MS) && PursuitOver(BEAT_AWAY_MS, BEAT_AWAY_MS),
+          "in another player's scene, no quest on offer: walked to, then waited for beyond the pursuit clock");
     BeatSeen ownFight = giver;
     ownFight.inCombat = true;
     Check(BeatVerdict(ownFight) == BeatAct::Hold, "the bot in a fight of its own: held");

@@ -634,8 +634,8 @@ struct ActOfQuest
 // that is open to players
 inline bool FreeForAct(QuestObjective const& objective, bool closed)
 {
-    bool const nothingToKill = objective.placeFrom == PlaceFrom::Target ? closed && !objective.talk.creature
-                                                                        : objective.placeFrom != PlaceFrom::Sources;
+    bool const nothingToKill =
+        objective.placeFrom == PlaceFrom::Target ? closed : objective.placeFrom != PlaceFrom::Sources;
     return objective.use == UseHow::None && objective.bring.how == BringHow::None &&
            objective.act.how == ActHow::None &&
            (objective.talk.how == TalkHow::None || objective.talk.how == TalkHow::Unknown) &&
@@ -1148,9 +1148,8 @@ private:
                 QuestBrings::Pick(brings, questId, hidden,
                                   [&placesOf, kills](BringFact const& fact)
                                   {
-                                      // A creature that the quest's item or its accept brings is a use's or a scene's
-                                      return !placesOf(fact).empty() &&
-                                             (!kills || (fact.how != BringHow::Item && fact.how != BringHow::Accept));
+                                      // A creature that the quest's accept brings is a scene's
+                                      return !placesOf(fact).empty() && (!kills || fact.how != BringHow::Accept);
                                   });
             if (picked.empty())
                 return;
@@ -1170,6 +1169,22 @@ private:
             }
             Detail::KeepLargest(areas);
             std::tie(objective.areas, objective.placeFrom) = std::make_pair(std::move(areas), PlaceFrom::Sources);
+        };
+        // An object used for a creature that no spawn is (its rule names no spell): the click brings the creature out
+        auto const clickBring = [this, &placeBring](QuestRecord const& quest, QuestObjective& objective)
+        {
+            objective.use = UseHow::None;
+            placeBring(quest.id, objective);
+            if (objective.bring.how != BringHow::None)
+                return;
+            objective.bring.how = BringHow::Object;
+            objective.seek = {objective.target};
+            std::size_t const own = static_cast<std::size_t>(&objective - quest.objectives.data());
+            for (auto [rule, last] = uses.RulesFor(quest.id); rule != last; ++rule)
+                if (rule->kind == UseKind::Object && !rule->spellId &&
+                    (rule->objective == own || rule->objective >= quest.objectives.size()))
+                    for (std::uint32_t const entry : rule->entries)
+                        QuestBrings::AddEntry(objective.bring.entries, entry);
         };
         // Where an item objective's item comes from
         auto const placeItem = [this, &areasOfItem](QuestObjective& objective)
@@ -1423,6 +1438,9 @@ private:
             for (QuestObjective& objective : quest.objectives)
                 if (objective.kind == ObjectiveKind::Kill && Detail::FreeForAct(objective, false))
                     placeBring(quest.id, objective);
+                else if (objective.kind == ObjectiveKind::Kill && objective.use == UseHow::Object &&
+                         areasOfTarget(objective.target, false).empty())
+                    clickBring(quest, objective);
             for (HandBring const& row : handBrings)
                 for (QuestObjective& objective : quest.objectives)
                     if (row.quest == quest.id && objective.kind == ObjectiveKind::Kill && objective.target == row.goal)

@@ -56,6 +56,8 @@ constexpr std::uint32_t Q_SPAWNED = 8;   // the click's creature, and a spawned 
 constexpr std::uint32_t Q_UNKNOWN = 9;   // a hidden source without an act
 constexpr std::uint32_t Q_OTHER = 10;    // Q_ACCEPT's item for a quest whose giver brings nothing
 constexpr std::uint32_t Q_NOPLACE = 11;  // the act's creature has no spawn
+constexpr std::uint32_t Q_USED = 12;     // a creature to kill that the use of an object makes
+constexpr std::uint32_t Q_CALLED = 13;   // a creature to kill that the quest's item calls
 constexpr std::uint32_t HIDDEN = 5000;   // + the quest: its hidden source
 constexpr std::uint32_t VIA = 6000;      // + the quest: what the act is done at
 constexpr std::uint32_t FOCUS = 7000;
@@ -142,6 +144,22 @@ QuestGather Gather()
     in.sources.spawns.push_back({HIDDEN, false, MAP, 850.0f, 0.0f, 10.0f});
 
     in.brings.push_back(Fact(BringHow::Kill, Q_NOPLACE));
+
+    for (std::uint32_t const id : {Q_USED, Q_CALLED})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 20;
+        quest.minLevel = 15;
+        quest.xpBase = 1000;
+        quest.objectives.push_back({ObjectiveKind::Kill, HIDDEN + id, 1, 0, {}});
+        in.quests.push_back(quest);
+        in.pois.push_back({id, 0, MAP, {{900.0f, 0.0f}}, {12.0f}, 1});
+    }
+    in.uses.creators.push_back({VIA + Q_USED, HIDDEN + Q_USED});
+    at(VIA + Q_USED, true, 1000.0f);
+    in.brings.push_back(Fact(BringHow::Item, Q_CALLED));
+    in.brings.back().quest = Q_CALLED;
     return in;
 }
 
@@ -182,6 +200,10 @@ void Acts(QuestIndex const& index)
           "an item used at the objective's point of interest");
     Check(Brings(index, Q_FOCUS, BringHow::Item, VIA + Q_FOCUS, 700.0f) && Of(index, Q_FOCUS).bring.reach == 6.0f,
           "an item used within its spell focus");
+    Check(Brings(index, Q_USED, BringHow::Object, VIA + Q_USED, 1000.0f) &&
+              Of(index, Q_USED).seek == std::vector<std::uint32_t>{HIDDEN + Q_USED},
+          "the object whose use makes the creature to kill");
+    Check(Brings(index, Q_CALLED, BringHow::Item, VIA + Q_CALLED, 900.0f), "the item that calls the creature to kill");
 }
 
 void Unchanged(QuestIndex const& index)

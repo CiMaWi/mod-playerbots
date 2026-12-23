@@ -21,7 +21,8 @@ struct HandBring
     std::uint32_t goal{0};              // the kill objective's creature
     std::uint32_t item{0};              // set down first, before any foe is fought
     std::vector<std::uint32_t> foes{};  // whose deaths beside it count; empty: it gives the credit by itself
-    std::uint32_t anchor{0};  // the creature at whose spawns it is set down; 0: at the foes', or the goal's place
+    // The creature at whose spawns it is set down, without a spawn the goal's place; 0: at the foes'
+    std::uint32_t anchor{0};
 };
 
 namespace HandBrings
@@ -34,7 +35,7 @@ inline std::vector<HandBring> Rows()
         {10458, 21094, 30094, {21061}},
         {10480, 21095, 30094, {21059}},
         {10481, 21096, 30094, {21060}},
-        {11169, 23811, 33101, {4344, 4345}},
+        {11169, 23811, 33101, {4344, 4345}, 23811},  // the game takes the totem only inside the quest's own area
         // The crystal that banishes the demons killed beside it
         {11026, 23327, 32696, {19973, 20557, 22195, 22202, 22204, 22286, 22291, 22327}},
         // A keg, a meal and charges, which others come to or which go off

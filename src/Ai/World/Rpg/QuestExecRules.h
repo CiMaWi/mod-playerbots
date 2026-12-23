@@ -723,25 +723,27 @@ struct BeatSeen
     bool inCombat{false};
     std::uint8_t restarts{0};
     bool settling{false};
+    bool away{false};  // it offers no quest while the scene it began for another player lasts
 };
 
 enum class BeatAct : std::uint8_t
 {
     Skip,     // gone or passed over: the next giver
-    Hold,     // a fight, its evade or another's fight with the giver: wait, the pursuit clock bounds it
+    Hold,     // a fight, its evade, another's fight or scene with the giver: wait, the pursuit clock bounds it
     Walk,     // into reach
     Restart,  // friendly and idle in reach: the quest dropped and taken again in one call, which starts the fight
     PassOver  // BEAT_RESTARTS restarts at this hold gave no credit
 };
 
 constexpr std::uint8_t BEAT_RESTARTS = 3;
-constexpr std::uint32_t BEAT_SETTLE_MS = 5000;  // longer than the 3 s a giver's script takes to turn hostile
+constexpr std::uint32_t BEAT_SETTLE_MS = 5000;         // longer than the 3 s a giver's script takes to turn hostile
+constexpr std::uint32_t BEAT_AWAY_MS = 6 * 60 * 1000;  // the longest wait at a giver that serves another player
 
 inline BeatAct BeatVerdict(BeatSeen const& seen)
 {
     if (!seen.present || seen.passed)
         return BeatAct::Skip;
-    if (seen.inCombat || seen.hostile || seen.busy || seen.settling)
+    if (seen.inCombat || seen.hostile || seen.busy || seen.settling || (seen.away && seen.inReach))
         return BeatAct::Hold;
     if (!seen.inReach)
         return BeatAct::Walk;
@@ -835,7 +837,7 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, bool
     return pause;
 }
 
-inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
+inline bool PursuitOver(std::uint32_t engagedMs, std::uint32_t mostMs = PURSUIT_MS) { return engagedMs >= mostMs; }
 
 // Planner-3 PV4: a kill or loot candidate's class for the pick, 0 best (AwarenessRules::PickCandidate::tier): in sight
 // and within `bandYards` of the bot's height, else 1. One the picture does not hold has no known sight and counts as
