@@ -196,6 +196,11 @@ void TestTowers()
     tasks = Tasks(state, field, rules);
     Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_TOWER)->Wanted == 21,
           "as one: also against half their side");
+    field.Ours[0].Owner = Side::Them;
+    field.Ours[0].Assault = Side::Us;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Check(Find(tasks, TaskKind::HoldAssault, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
+          "as one: who holds a place on its way back to us stays");
 }
 
 void TestBoss()

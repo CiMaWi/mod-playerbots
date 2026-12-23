@@ -1823,10 +1823,6 @@ bool BGTactics::Execute(Event /*event*/)
                 return true;
         }
 
-        // In combat too: a jump broken off leaves it in the air
-        if (bgType == BATTLEGROUND_EY && FinishEyeJump())
-            return true;
-
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;
 
@@ -1876,6 +1872,10 @@ bool BGTactics::Execute(Event /*event*/)
 
     if (getName() == "check flag")
     {
+        // In combat too, where nothing else brings it down: a jump broken off leaves it in the air
+        if (bgType == BATTLEGROUND_EY && FinishEyeJump())
+            return true;
+
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;
     }
