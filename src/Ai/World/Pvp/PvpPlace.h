@@ -30,6 +30,11 @@ bool PlaceDue(PlayerbotAI* botAI);
 // may attack it and its plan has nothing elsewhere. A `decision leave` row either way
 bool GiveUpPlace(PlayerbotAI* botAI);
 
+// The bot has just risen (LeaveDangerAction, after awareness's own judgement of the rise): with a threat near it
+// leaves, whatever PLACE_BOUND_MS says, for that bound and the ground given up outlive a death (WP61). A sick bot rests
+// instead, and the steering layer keeps its rest out of every reach
+void LeaveRise(PlayerbotAI* botAI);
+
 // Whether a bot under way because of a player may let go: with its flag up it is clear as the flag's own rule has it
 // (ClearLongEnough), else no threat is in its picture
 bool LeavingClear(PlayerbotAI* botAI);

@@ -2107,14 +2107,6 @@ Playerbots.WorldPvp.Flag.Margin = 0
 # below).
 # (Ranges: EscapeYards 1-2000; CorneredSeconds 1-600; BoundSeconds 1-600.) Defaults: 40, 6, 30
 
-# No camping (persistent bots in the open world). The ghost of a bot whose corpse has an enemy player (alive, of the
-# other team, flagged or not) within GhostEnemyYards waits as a ghost and checks again every GhostRecheckSeconds; once
-# the enemy has gone it runs to its corpse, and GhostSpiritHealerSeconds after its release (counted from the release,
-# never reset by a recheck) it takes the spirit healer instead. (Ranges: GhostEnemyYards 0-2000; GhostRecheckSeconds
-# 1-600; GhostSpiritHealerSeconds 0-86400.) Defaults: 40, 15, 300
-Playerbots.WorldPvp.GhostRecheckSeconds = 15
-Playerbots.WorldPvp.GhostSpiritHealerSeconds = 300
-
 # Enthusiasm (persistent bots in the open world; a bot enters a fight by it, `.playerbots fight enthusiasm <bot>`
 # shows it). Every bot has one value on a scale of 0 to Max points; it is not saved and starts at a random level at
 # login. While the bot is not engaged (in PvP combat with an enemy player) it rises by

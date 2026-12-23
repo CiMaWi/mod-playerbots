@@ -441,8 +441,8 @@ public:
         return botAI && FightListValue::HandleCommand(handler, botAI, std::string_view(rest));
     }
 
-    // `playerbots fight flag <bot> [test|willing on|off] | clear` (WP58): the bot's PvP flag, its reasons and timer
-    // (PvpFlag.h)
+    // `playerbots fight flag <bot> [test|willing on|off] | clear | expire` (WP58): the bot's PvP flag, its reasons and
+    // timer (PvpFlag.h)
     static bool HandleFightFlagCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);

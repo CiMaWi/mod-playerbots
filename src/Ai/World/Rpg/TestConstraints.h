@@ -486,7 +486,7 @@ inline bool FlyLegFails(Set set, float flownYards, float legYards, bool inTheAir
 inline bool FlyFailAborts(Set set) { return (set & FLYABORT) != 0; }
 // flee, read by the world PvP retreat trigger (WorldPvpStrategy.cpp); its apply and undo do nothing
 inline bool Flees(Set set) { return (set & FLEE) != 0; }
-// realmaster, read by world PvP's real master (WorldPvp::RealMasterOf, GhostWait.cpp; nothing to apply or undo): the
+// realmaster, read by world PvP's real master (WorldPvp::RealMasterOf; nothing to apply or undo): the
 // bot never starts, joins its master's fights, never leaves by enthusiasm and its ghost waits for no enemy
 inline bool HasRealMaster(Set set) { return (set & REALMASTER) != 0; }
 // onsight, read by world PvP's place of a bot (FightEnthusiasm.cpp PlaceOf, the engaged rows; nothing to apply or

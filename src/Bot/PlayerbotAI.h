@@ -117,7 +117,6 @@ struct BotLog;
 
 namespace WorldPvp
 {
-struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
 struct PlaceMemo;
@@ -887,8 +886,6 @@ public:
     Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
-    // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
-    std::unique_ptr<WorldPvp::PvpMemory> pvpMemory;
     // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
     // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved

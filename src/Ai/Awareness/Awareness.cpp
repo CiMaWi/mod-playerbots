@@ -43,7 +43,6 @@
 #include "GameTime.h"
 #include "GearLevelRules.h"
 #include "GenericSpellActions.h"
-#include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
@@ -67,6 +66,8 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PvpCover.h"
+#include "PvpFlag.h"
+#include "PvpFlagRules.h"
 #include "PvpThreat.h"
 #include "PvpThreatRules.h"
 #include "ReachRule.h"
@@ -4256,7 +4257,6 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     facts.deathsInRow = std::max<std::uint32_t>(1, store.row);
     // The grave's facts stay at their defaults here (known, not at it): they decide only which step of the healer's
     // way or of the bound, which the spirit healer action asks again with them (NextOfDeadAtGrave)
-    memo.holdRecheckMs = 0;
     // The seconds as a ghost: from the corpse when it lies here, else from the death edge or the memo's first ask
     std::int64_t const now = static_cast<std::int64_t>(GetEpochTime().count());
     AwarenessRules::GhostClock clock;
@@ -4284,16 +4284,6 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     }
     facts.corpseYards = bot->GetExactDist2d(corpse);
     facts.reclaimHere = corpse->IsWithinDistInMap(bot, CORPSE_RECLAIM_RADIUS, true);
-    // AW33b: world PvP's hold of the ghost is a fact only on a PvP realm (where its fight rules ask it, AW44); on a
-    // normal realm no enemy player's wait holds a ghost, and no hold's recheck sleeps past the bound
-    if (!facts.ownedByPlayer && sWorld->IsPvPRealm())
-    {
-        WorldPvp::GhostPlan const plan = WorldPvp::PlanGhostFor(botAI, corpse);
-        facts.playerHold = plan.step == WorldPvp::GhostStep::Corpse         ? AwarenessRules::PlayerHold::None
-                           : plan.step == WorldPvp::GhostStep::SpiritHealer ? AwarenessRules::PlayerHold::Healer
-                                                                            : AwarenessRules::PlayerHold::Wait;
-        memo.holdRecheckMs = plan.recheckMs;
-    }
     Player* leader = botAI->GetGroupLeader();
     if (leader && leader != bot)
     {
@@ -4331,6 +4321,12 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, facts.worth);
         facts.best = memo.point;
         facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
+        // World PvP WP61: a ghost that players keep from its corpse takes its choice to fight back, whatever killed it:
+        // its flag then ends by the core's timer, and with it the longer reach
+        if (TestConstraints::GiveUpShortened(botAI->testConstraints))
+            facts.playerWaitSeconds /= AwarenessRules::PLAYER_WAIT_SHORT;
+        if (facts.best.onlyPlayers)
+            WorldPvp::Drop(botAI, WorldPvp::FlagReason::Willing);
     }
     return AskAndKeep(memo);
 }
@@ -4567,7 +4563,8 @@ bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
     if (!store || !bot || !bot->IsAlive() || bot->InBattleground() || botAI->HasGameClientMaster())
         return false;
     // AS15: the recovery runs after a flight's end as after a rise; the sickness counts for a bot that rose (AW41)
-    facts.resting = store->recovery.on;
+    // World PvP WP61: a bot that rose near a player it keeps away from walks off first
+    facts.resting = store->recovery.on && !(store->leaving.active && store->leaving.fromRise);
     facts.sick = store->rose && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     return true;
 }
@@ -5309,7 +5306,7 @@ bool WalksFromPlayer(PlayerbotAI* botAI)
     return store && store->leaving.cause == AwarenessRules::LeaveCause::Player && LeaveWalks(botAI);
 }
 
-void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y)
+void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, bool fromRise)
 {
     Leaving& leaving = OwnStore(botAI).leaving;
     leaving = Leaving{};
@@ -5319,6 +5316,17 @@ void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float 
     leaving.originMap = mapId;
     leaving.originX = x;
     leaving.originY = y;
+    leaving.fromRise = fromRise;
+    if (fromRise)
+        Steering::Clear(botAI, Steering::Source::Recover);
+}
+
+void EndLeaving(PlayerbotAI* botAI)
+{
+    Store& store = OwnStore(botAI);
+    // The recovery's watch is armed anew where the bot is now (RecoveryTick)
+    store.recoverArm = store.recoverArm || (store.leaving.fromRise && store.recovery.on);
+    store.leaving = Leaving{};
 }
 
 bool LeaveWalks(PlayerbotAI* botAI)

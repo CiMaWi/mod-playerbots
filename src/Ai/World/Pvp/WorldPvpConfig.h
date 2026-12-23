@@ -83,13 +83,6 @@ struct WorldPvpConfig
     uint32_t ScanYards = 40;
     uint32_t GraveyardYards = 80;
 
-    // --- The ghost's wait (WP7, GhostWait.h) ---
-    // A ghost waits while an enemy is within GhostEnemyYards of its corpse, checks again every GhostRecheckSeconds and
-    // takes the spirit healer after GhostSpiritHealerSeconds
-    uint32_t GhostEnemyYards = 40;
-    uint32_t GhostRecheckSeconds = 15;
-    uint32_t GhostSpiritHealerSeconds = 300;
-
     // --- Enthusiasm (WP22, read; WP23/WP24 decide by it) ---
     WorldPvpEnthusiasmConfig Enthusiasm;
 };
@@ -107,7 +100,7 @@ WorldPvpConfig& WorldPvpConfigStorage();
 
 namespace WorldPvp
 {
-// The yards of "nothing there" (no enemy at a corpse, no graveyard on a map)
+// The yards of "nothing there" (no graveyard on a map)
 constexpr float FAR_YARDS = 1.0e9f;
 }  // namespace WorldPvp
 
