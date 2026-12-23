@@ -93,8 +93,13 @@ inline void Settle(Player& player, std::uint32_t nowMs)
 inline void NoteStun(Player& player, std::uint32_t lastsMs, bool answer, std::uint32_t nowMs)
 {
     Settle(player, nowMs);
-    player.helplessMs = nowMs;
-    player.helplessForMs = lastsMs;
+    // the later end of two that overlap
+    std::uint32_t const since = nowMs - player.helplessMs;
+    if (since >= player.helplessForMs || player.helplessForMs - since < lastsMs)
+    {
+        player.helplessMs = nowMs;
+        player.helplessForMs = lastsMs;
+    }
     if (!answer || player.stunForMs)
         return;  // no choice, or still in the one before
     player.stunMs = nowMs;

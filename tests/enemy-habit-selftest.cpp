@@ -103,7 +103,10 @@ void Stuns(std::uint32_t startMs)
     Check(moments(player).seen == 3 && moments(player).did == 1, at + "a short one is over when it ends");
     NoteStun(player, 6000, false, startMs + 40000);
     Check(Stunned(player, startMs + 45000) && !Stunned(player, startMs + 46000), at + "helpless while it lasts");
-    Settle(player, startMs + 47000);
+    NoteStun(player, 10000, false, startMs + 60000);
+    NoteStun(player, 2000, false, startMs + 61000);
+    Check(Stunned(player, startMs + 69000), at + "a short one does not end a longer one");
+    Settle(player, startMs + 72000);
     Check(moments(player).seen == 3, at + "without an answer it is no moment");
 }
 

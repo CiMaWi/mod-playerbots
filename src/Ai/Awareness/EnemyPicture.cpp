@@ -549,7 +549,9 @@ void OnSpellCast(Spell const* spell, Unit* caster)
 
 void OnStun(Player* victim, Aura const* aura)
 {
-    if (!aura->HasEffectType(SPELL_AURA_MOD_STUN) || aura->GetDuration() <= 0)
+    // One that ends by damage tells nothing: nobody spends an answer on it, and its end is not seen here
+    if (!aura->HasEffectType(SPELL_AURA_MOD_STUN) || aura->GetDuration() <= 0 ||
+        (aura->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE))
         return;
     Unit* const caster = aura->GetCaster();
     Player* const actor = ActorOf(caster);
