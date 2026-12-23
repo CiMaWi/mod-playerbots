@@ -12,6 +12,7 @@
 #include "Battlefield.h"
 #include "BattlefieldMgr.h"
 #include "GameTime.h"
+#include "Group.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Playerbots.h"
@@ -29,15 +30,21 @@ constexpr char const* NON_COMBAT =
 
 std::unordered_set<ObjectGuid> fighters;
 
-// A bot of a person's goes where its person goes
+// A bot of a person's, or in a person's group, goes where its person goes
 bool Joins(Player* bot, Battlefield const& war)
 {
+    auto const isAway = [&](Player* player)
+    { return player && IsPersonPlayer(player) && !war.IsPlayerInBattlefield(player->GetGUID()); };
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI || IsSelfBot(bot) || bot->IsBeingTeleported())
         return false;
 
-    Player* const master = botAI->GetMaster();
-    return !master || !IsPersonPlayer(master) || war.IsPlayerInBattlefield(master->GetGUID());
+    if (Group* const group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (isAway(ref->GetSource()))
+                return false;
+
+    return !isAway(botAI->GetMaster());
 }
 
 void TakeInvitations(Battlefield& war)
@@ -72,7 +79,11 @@ void KeepFighting(Player* bot)
         botAI->ChangeStrategy(COMBAT, BOT_STATE_COMBAT);
 
     if (!botAI->HasStrategy(WAR, BOT_STATE_NON_COMBAT))
+    {
         botAI->ChangeStrategy(NON_COMBAT, BOT_STATE_NON_COMBAT);
+        if (Player* const master = botAI->GetMaster(); master && IsPersonPlayer(master))
+            botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
+    }
 
     fighters.insert(bot->GetGUID());
 }

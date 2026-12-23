@@ -22,6 +22,8 @@ using namespace BgSide;
 constexpr uint32 GUN_SHOT = 51421;
 constexpr float GUN_YARDS = 70.0f;
 constexpr float AT_SPOT = 12.0f;
+constexpr float WHOLE_FORTRESS = 400.0f;
+constexpr float BURNS = 10.0f;  // percent of an engine's health
 constexpr uint32 OPENS = 6247;  // the relic's lock
 constexpr uint32 GNOMISH_ENGINEER = 30499;
 constexpr uint32 GOBLIN_MECHANIC = 30400;
@@ -96,6 +98,10 @@ bool WarTaskAction::isUseful()
 bool WarTaskAction::Execute(Event /*event*/)
 {
     std::optional<Task> const task = AI_VALUE(std::optional<Task>, "side task");
+    // Who follows a person has no task, and sits where its person put it
+    if (Player* const master = botAI->GetMaster(); !task && master && IsPersonPlayer(master))
+        return false;
+
     if (bot->GetVehicle())
         return Drive(task ? &*task : nullptr);
 
@@ -117,7 +123,7 @@ bool WarTaskAction::Execute(Event /*event*/)
     switch (task->Key.Kind)
     {
         case TaskKind::Crew:
-            return GoTo(task->At, INTERACTION_DISTANCE) || Build();
+            return BoardLeft() || GoTo(task->At, INTERACTION_DISTANCE) || Build();
         case TaskKind::Gunner:
             return Man(task->At) || GoTo(task->At, AT_SPOT);
         case TaskKind::HuntEngine:
@@ -125,6 +131,17 @@ bool WarTaskAction::Execute(Event /*event*/)
         default:
             return GoTo(task->At, AT_SPOT);
     }
+}
+
+// An engine without a driver keeps its place among those a side may have, so it is taken before another is built
+bool WarTaskAction::BoardLeft()
+{
+    constexpr float near = 40.0f;
+    std::list<Creature*> engines;
+    bot->GetCreatureListWithEntryInGrid(engines, {Wintergrasp::ENGINES.begin(), Wintergrasp::ENGINES.end()}, near);
+    auto const left = std::ranges::find_if(
+        engines, [&](Creature const* engine) { return IsEmpty(engine) && engine->GetHealthPct() > 2 * BURNS; });
+    return left != engines.end() && Board(*left);
 }
 
 // The engineer builds what the rank allows and seats the one who asked
@@ -168,13 +185,18 @@ bool WarTaskAction::Drive(Task const* task)
     if (base->GetEntry() == NPC_WINTERGRASP_TOWER_CANNON)
         return FireGun(task);
 
-    // One that burns is left, before it takes its driver with it
-    constexpr float burns = 10.0f;
     auto const shot = std::ranges::find(SHOTS, base->GetEntry(), &Shot::Engine);
-    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo || shot == SHOTS.end() ||
-        base->GetHealthPct() < burns)
+    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo || shot == SHOTS.end())
     {
         bot->ExitVehicle();
+        return true;
+    }
+
+    // One that burns is left, before it takes its driver with it, and burns down: a wreck keeps the place of a new one
+    if (base->GetHealthPct() < BURNS)
+    {
+        bot->ExitVehicle();
+        base->KillSelf();
         return true;
     }
 
@@ -283,9 +305,7 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
     if (isInside == (Wintergrasp::IsInside(at) || Wintergrasp::IsAtFrontGuns(at)))
         return {};
 
-    constexpr float wholeFortress = 400.0f;
-    GameObject const* const gate = mover.FindNearestGameObject(Wintergrasp::LINE_OBJECTS[0], wholeFortress);
-    if (!gate || gate->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED)
+    if (!IsGateWhole(mover))
         return {};
 
     if (!Defends(*bot))
@@ -296,14 +316,14 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
         if (!isInside)
             return {};
 
-        GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::ENGINE_PORTAL, wholeFortress);
+        GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::ENGINE_PORTAL, WHOLE_FORTRESS);
         return portal &&
                MoveTo(bot->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ());
     }
 
     if (!isInside)
     {
-        GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::PORTAL, wholeFortress);
+        GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::PORTAL, WHOLE_FORTRESS);
         if (!portal)
             return {};
 
@@ -322,6 +342,20 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
     return Hop(top, {down.X, down.Y, Wintergrasp::FloorAt(*bot->GetMap(), down)});
 }
 
+// The search is wide, and the gate does not change from one step to the next
+bool WarTaskAction::IsGateWhole(Unit const& mover)
+{
+    constexpr uint32 keeps = 2 * IN_MILLISECONDS;
+    if (uint32 const now = getMSTime(); !_gateSeenMs || getMSTimeDiff(_gateSeenMs, now) > keeps)
+    {
+        GameObject const* const gate = mover.FindNearestGameObject(Wintergrasp::LINE_OBJECTS[0], WHOLE_FORTRESS);
+        _isGateWhole = gate && gate->GetDestructibleState() != GO_DESTRUCTIBLE_DESTROYED;
+        _gateSeenMs = now;
+    }
+
+    return _isGateWhole;
+}
+
 bool WarTaskAction::Hop(Position const& edge, Position const& down)
 {
     constexpr float atEdge = 5.0f;
@@ -329,6 +363,9 @@ bool WarTaskAction::Hop(Position const& edge, Position const& down)
     constexpr float up = 5.0f;
     if (bot->GetExactDist(edge) > atEdge)
         return MoveTo(bot->GetMapId(), edge.GetPositionX(), edge.GetPositionY(), edge.GetPositionZ());
+
+    if (!botAI->CanMove())
+        return false;
 
     GetOff();
     bot->GetMotionMaster()->MoveJump(down.GetPositionX(), down.GetPositionY(), down.GetPositionZ(), forward, up);

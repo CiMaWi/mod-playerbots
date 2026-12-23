@@ -1844,7 +1844,7 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
 
     // Playerbots.ArenaOnly.Enable: a waiting bot that died comes back where it stands; team members are grouped, so
     // the revive in ProcessBot(Player*) below never sees them
-    if (sPlayerbotAIConfig.ArenaOnly.Enable && player->isDead() && !player->InBattleground() &&
+    if (sPlayerbotAIConfig.ArenaOnly.Enable && player->isDead() && !SidePlans::InMatch(player) &&
         !player->IsBeingTeleported() && player->GetLevel() >= sPlayerbotAIConfig.RandomBotMinLevel)
     {
         player->ResurrectPlayer(1.0f);
@@ -1916,7 +1916,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
     if (sPlayerbotAIConfig.ArenaOnly.Enable && bot->GetLevel() >= sPlayerbotAIConfig.RandomBotMinLevel)
     {
         // A bot that died outside a match comes back where it stands
-        if (bot->isDead())
+        if (bot->isDead() && !SidePlans::InMatch(bot))
         {
             bot->ResurrectPlayer(1.0f);
             bot->SpawnCorpseBones();

@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "Battlefield.h"
+#include "BattlefieldMgr.h"
 #include "Battleground.h"
 #include "BattlegroundIC.h"
 #include "Chat.h"
@@ -111,12 +112,18 @@ float SpeedOf(Player const* player)
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
-bool FollowsItsPlayer(Player* player)
+bool FollowsItsPlayer(SideMatch const& match, Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Player* const master = botAI ? botAI->GetMaster() : nullptr;
-    return master && master != player && IsPersonPlayer(master) &&
-           master->GetBattlegroundId() == player->GetBattlegroundId();
+    if (!master || master == player || !IsPersonPlayer(master))
+        return false;
+
+    if (match.Bg())
+        return master->GetBattlegroundId() == player->GetBattlegroundId();
+
+    Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+    return war && war->IsPlayerInBattlefield(master->GetGUID());
 }
 
 MemberId IdOf(Player const* player) { return player->GetGUID().GetCounter(); }
@@ -128,7 +135,7 @@ Member MemberOf(SideMatch const& match, Player* player, uint32 nowMs)
     member.At = {player->GetPositionX(), player->GetPositionY()};
     member.Alive = player->IsAlive();
     member.Human = IsPersonPlayer(player);
-    member.Led = FollowsItsPlayer(player);
+    member.Led = FollowsItsPlayer(match, player);
     member.Drives = player->GetVehicle() && player->GetVehicleBase()->GetEntry() != NPC_KEEP_CANNON;
     member.Speed = SpeedOf(player);
     if (member.Alive)
