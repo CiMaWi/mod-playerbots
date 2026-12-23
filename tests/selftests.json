@@ -1425,6 +1425,16 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "quest-trade-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-use-credits-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"

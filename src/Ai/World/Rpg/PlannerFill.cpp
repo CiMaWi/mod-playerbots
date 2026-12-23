@@ -67,6 +67,7 @@
 #include "PlannerIndexes.h"
 #include "PlannerInternal.h"
 #include "PlannerPool.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -1072,8 +1073,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
-            {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };
@@ -1269,7 +1269,9 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
             continue;
         if (record.level > 0 && record.level <= grey)
             continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) && PlaceGate::GiverOpen(bot, *quests, record))
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) &&
+                                                                          PlaceGate::GiverOpen(bot, *quests, record) &&
+                                                                          ItemsInReach(bot, record, *quest))
             snapshot.takeable.push_back(record.id);
     }
 }

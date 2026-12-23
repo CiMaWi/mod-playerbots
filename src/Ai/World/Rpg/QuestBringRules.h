@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 // An item whose sources no spawn holds (questing-coverage, `item_after_activation`): the creature or the container that
@@ -30,18 +31,21 @@ enum class BringHow : std::uint8_t
     Trigger,  // a walk into an area trigger
     Accept,   // the quest taken at its giver
     Item,     // a quest item used at the objective's place
+    Buy,      // the item bought from a vendor: nothing comes out, the act itself gives the item
+    Make,     // the item put together from its parts in the bags, or taken out of a container there; so too
     Count
 };
 constexpr std::size_t BRING_HOWS = static_cast<std::size_t>(BringHow::Count);
-constexpr std::array<char const*, BRING_HOWS> BRING_HOW_NAMES = {"none",    "object", "kill", "near",
-                                                                 "trigger", "accept", "item"};
+constexpr std::array<char const*, BRING_HOWS> BRING_HOW_NAMES = {"none",   "object", "kill", "near", "trigger",
+                                                                 "accept", "item",   "buy",  "make"};
 
 inline char const* BringHowName(BringHow how) { return BRING_HOW_NAMES[static_cast<std::size_t>(how)]; }
 
 // Whether the act is done at a creature or an object, which a look seeks; the other acts are done at a place
 constexpr bool BringsAtTarget(BringHow how)
 {
-    return how == BringHow::Object || how == BringHow::Kill || how == BringHow::Near || how == BringHow::Accept;
+    return how == BringHow::Object || how == BringHow::Kill || how == BringHow::Near || how == BringHow::Accept ||
+           how == BringHow::Buy;
 }
 
 // One act and one source that it brings out
@@ -61,14 +65,48 @@ struct BringFact
     float radius{0.0f};  // Trigger: its size. Near: the spawn lies within this of x, y; 0: every spawn brings it
 };
 
-// What an item objective keeps: the act and the entries it is done at (gameobjects for Object, creatures for Kill, Near
-// and Accept, the trigger, the item). The sources that come are the objective's `seek` and `seekObjects`
+// A vendor of the item for gold alone: one that always has it, or one with a few of it now and then where no vendor
+// always has it
+struct SellFact
+{
+    std::uint32_t item{0};
+    std::uint32_t vendor{0};
+    std::uint8_t hostileTo{0};  // 1 << team for each side the vendor does not serve
+};
+
+// An item of the quest that the bot must have before it makes another, and its slot (POI_FIRST_FETCH..)
+struct MakePart
+{
+    std::int32_t slot{0};
+    std::uint32_t item{0};
+    std::uint32_t count{1};
+};
+
+// How a quest's item is made in the bags: `via` used on the bot puts the parts together, or it is a container that is
+// opened (with `key` used on it first where it has a lock). The parts are what the world must give; an item the quest
+// gives when it is taken is none
+struct MakeFact
+{
+    std::uint32_t quest{0};
+    std::uint32_t item{0};
+    std::uint32_t via{0};
+    bool opens{false};
+    std::uint32_t key{0};
+    std::vector<MakePart> parts{};
+};
+
+// What an item objective keeps: the act and the entries it is done at (gameobjects for Object, creatures for Kill,
+// Near, Accept and Buy, the trigger, the item). The sources that come are the objective's `seek` and `seekObjects`
 struct QuestBring
 {
     BringHow how{BringHow::None};
     std::vector<std::uint32_t> entries{};
     float reach{0.0f};  // Item: the spell focus's radius around the place; 0: at the place
     bool first{false};  // no source counts before the act: foes beside what the item brings (QuestHandBrings.h)
+    // Make: whether the entry is a container to open, its key, and the slots of the parts it waits for
+    bool opens{false};
+    std::uint32_t key{0};
+    std::vector<std::int32_t> parts{};
 };
 
 // The entry of a source that no spawn holds
@@ -86,6 +124,7 @@ constexpr std::uint32_t SETTLE_MS = 10 * 1000;
 // the same target. Less than the look round of a place, so a place is not given up between two acts
 constexpr std::uint32_t AGAIN_MS = 40 * 1000;
 constexpr std::size_t ENTRIES = 8;  // the entries an objective keeps at most (SEEK_ENTRIES)
+constexpr std::size_t VENDORS = 4;  // the vendors' places kept per side, the nearest to the quest's givers and enders
 
 // The facts of one act for the quest that bring one of the hidden sources. The acts in the order of BringHow: a click
 // before a kill, an act at a target before one at a place; `usable(fact)` says whether the act has a place
@@ -131,7 +170,7 @@ inline Turn TurnOf(BringHow how, bool brought, std::uint32_t sinceMs)
         return Turn::Act;
     if (sinceMs >= AGAIN_MS)
         return Turn::Again;
-    bool const many = how == BringHow::Object || how == BringHow::Kill || how == BringHow::Near;
+    bool const many = how == BringHow::Object || how == BringHow::Kill || how == BringHow::Near || how == BringHow::Buy;
     return sinceMs < SETTLE_MS || !many ? Turn::Wait : Turn::Act;
 }
 
@@ -147,6 +186,17 @@ inline bool ActOver(bool interrupted, bool gained, std::uint32_t sinceMs)
 inline std::uint32_t StayMs(BringHow how)
 {
     return how == BringHow::Near || how == BringHow::Accept ? AGAIN_MS : SETTLE_MS;
+}
+
+// The item that a spell's script puts together, half of the time another one: a skull that is tested (q5206), meat that
+// is purified (q9361). No data names what they make; 0 for any other spell
+constexpr std::uint32_t MadeByScript(std::uint32_t spell)
+{
+    constexpr std::pair<std::uint32_t, std::uint32_t> MAKES[] = {{17271, 13155}, {29200, 23248}};
+    for (auto const& [making, item] : MAKES)
+        if (making == spell)
+            return item;
+    return 0;
 }
 }  // namespace QuestBrings
 }  // namespace Planner

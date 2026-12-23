@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 16;  // 16: a use beyond a nearest distance (questing-coverage)
+constexpr std::uint32_t FORMAT = 17;          // 17: bought, assembled and partner quests' items
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -60,7 +60,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<QuestBring> S>
 void Fields(Io& io, S& s)
 {
-    io(s.how, s.entries, s.reach);
+    io(s.how, s.entries, s.reach, s.opens, s.key, s.parts);
 }
 
 template <typename Io, Is<BringFact> S>
@@ -73,7 +73,7 @@ template <typename Io, Is<QuestObjective> S>
 void Fields(Io& io, S& s)
 {
     io(s.kind, s.target, s.count, s.poiIndex, s.areas, s.placeFrom, s.polygon, s.sourceKinds, s.seek, s.seekObjects,
-       s.talk, s.use, s.useKind, s.brings, s.given, s.bring, s.needs);
+       s.talk, s.use, s.useKind, s.brings, s.given, s.trade, s.partner, s.bring, s.needs);
 }
 
 template <typename Io, Is<QuestRecord> S>
@@ -82,7 +82,7 @@ void Fields(Io& io, S& s)
     io(s.id, s.level, s.minLevel, s.maxLevel, s.raceMask, s.classMask, s.zoneOrSort, s.type, s.suggestedPlayers,
        s.flags, s.xpBase, s.holidayRuns, s.holidayPays, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup,
        s.breadcrumbFor, s.givers, s.enders, s.objectives, s.prevAny, s.event, s.eventUse, s.refused, s.impossible,
-       s.worldState, s.abroadRaces, s.foeLevel, s.foeRank);
+       s.worldState, s.abroadRaces, s.foeLevel, s.foeRank, s.partnerOf, s.partnerItem);
 }
 
 template <typename Io, Is<QuestRelation> S>

@@ -60,8 +60,8 @@
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestLevelRules.h"
-#include "QuestPlanTypes.h"
 #include "QuestPlaceGate.h"
+#include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
@@ -205,12 +205,26 @@ QuestRecord RecordOf(Quest const* quest)
                     return true;
         return false;
     };
+    // A repeatable quest open only beside another one, which asks for what it pays (QuestRecord::partnerOf). What the
+    // taking of that other one gave is given for it too
+    Quest const* const served = quest->IsRepeatable() && quest->GetPrevQuestId() < 0
+                                    ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(-quest->GetPrevQuestId()))
+                                    : nullptr;
+    for (uint32 const item : quest->RewardItemId)
+        if (served && item && !record.partnerOf &&
+            std::find(std::begin(served->RequiredItemId), std::end(served->RequiredItemId), item) !=
+                std::end(served->RequiredItemId))
+        {
+            record.partnerOf = served->GetQuestId();
+            record.partnerItem = item;
+        }
     for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i])
         {
             record.objectives.push_back(
                 {ObjectiveKind::Item, quest->RequiredItemId[i], quest->RequiredItemCount[i], POI_FIRST_ITEM + i, {}});
-            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]);
+            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]) ||
+                                             (served && served->GetSrcItemId() == quest->RequiredItemId[i]);
         }
     return record;
 }
@@ -416,6 +430,8 @@ void GatherUses(QuestGather& input)
             std::sort(list->begin(), list->end());
             list->erase(std::unique(list->begin(), list->end()), list->end());
         }
+        if (!spell.creates)
+            spell.creates = QuestBrings::MadeByScript(spellId);
         for (std::size_t r = 0; spell.creates && r < info->Reagent.size(); ++r)
             if (info->Reagent[r] > 0 && info->ReagentCount[r] > 0)
                 spell.reagents.emplace_back(static_cast<uint32>(info->Reagent[r]), info->ReagentCount[r]);
@@ -423,6 +439,7 @@ void GatherUses(QuestGather& input)
         return true;
     };
 
+    std::unordered_map<uint32, std::vector<uint32>> const packed = PackedItems();
     std::unordered_set<uint32> kills;
     for (QuestRecord const& record : input.quests)
         for (QuestObjective const& objective : record.objectives)
@@ -438,6 +455,10 @@ void GatherUses(QuestGather& input)
             sources.push_back({id, quest->ItemDrop[i], 0, {}, POI_FIRST_FETCH + i});
         for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
             sources.push_back({id, quest->RequiredItemId[i], 0, {}, POI_FIRST_ITEM + i, true});
+        // What the start item's package holds is there as soon as the bot has opened it
+        if (auto const pack = packed.find(quest->GetSrcItemId()); quest->GetSrcItemId() && pack != packed.end())
+            for (uint32 const item : pack->second)
+                sources.push_back({id, item, 0, {}, POI_NONE});
         for (std::size_t i = 0; i < sources.size(); ++i)
         {
             bool const known = std::any_of(sources.begin(), sources.begin() + static_cast<std::ptrdiff_t>(i),
@@ -656,6 +677,30 @@ std::optional<std::vector<TalkWay::Choice>> WayTo(CreatureTemplate const& info, 
 
 namespace
 {
+// The items a SmartAI row puts into the player's bags, by its own action or by a spell it casts; `gives(item)` for each
+template <typename Gives>
+void ItemsGivenBy(SmartScriptHolder const& row, Gives gives)
+{
+    switch (row.action.type)
+    {
+        case SMART_ACTION_ADD_ITEM:
+            gives(row.action.item.entry);
+            break;
+        case SMART_ACTION_CAST:
+        case SMART_ACTION_CROSS_CAST:
+        case SMART_ACTION_INVOKER_CAST:
+            if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell))
+            {
+                for (SpellEffectInfo const& effect : spell->GetEffects())
+                    if (effect.Effect == SPELL_EFFECT_CREATE_ITEM)
+                        gives(effect.ItemType);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 // World thread, in GatherQuests (questing-coverage WQC1): whether taking the quest at the creature gives its event with
 // nothing for the bot to do: an accept row leads to the event's credit and summons no one to fight or guard. The event
 // is then no work: the quest turns complete by itself and is handed in
@@ -710,8 +755,9 @@ struct TalkCredits
     std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
-    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
-    std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
+    std::unordered_map<uint32, TalkCredit> events;              // quest -> the creature that gives its event
+    std::unordered_map<uint32, std::vector<TalkCredit>> items;  // item -> the creatures that hand it out
+    std::unordered_map<uint32, std::vector<uint32>> spawned;    // every creature the world spawns -> its spawns
 };
 
 // World thread, in GatherQuests (WT35f, WT35g, questing-coverage WQC1): how the SmartAI creatures give credits by
@@ -753,9 +799,16 @@ TalkCredits GatherTalkCredits()
             if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask)
                 continue;
             std::vector<std::pair<uint32, bool>> credits;  // the entry, whether it is a quest
+            std::vector<uint32> items;
             LeadsTo(script, row,
-                    [&credits](SmartScriptHolder const& step)
+                    [&credits, &items](SmartScriptHolder const& step)
                     {
+                        ItemsGivenBy(step,
+                                     [&items](uint32 item)
+                                     {
+                                         if (item)
+                                             items.push_back(item);
+                                     });
                         CreditsOf(step,
                                   [&credits](uint32 entry, bool isQuest)
                                   {
@@ -764,7 +817,7 @@ TalkCredits GatherTalkCredits()
                                   });
                         return false;
                     });
-            if (credits.empty())
+            if (credits.empty() && items.empty())
                 continue;
             TalkCredit talk;
             talk.creature = creature;
@@ -784,6 +837,9 @@ TalkCredits GatherTalkCredits()
                 if (!added && better(talk, held->second))
                     held->second = talk;
             };
+            for (uint32 const item : items)
+                if (talk.how != TalkHow::Unknown)
+                    found.items[item].push_back(talk);
             for (auto const& [entry, isQuest] : credits)
             {
                 if (isQuest)
@@ -796,6 +852,49 @@ TalkCredits GatherTalkCredits()
             }
         }
     }
+    return found;
+}
+
+// Whether the option of a talk is there for a bot on the quest, as far as its conditions name quests: 2 when one names
+// this quest, 1 when none names any, 0 when they name others only
+uint32 OffersFor(TalkCredit const& talk, uint32 questId)
+{
+    uint32 offers = 1;
+    if (talk.how != TalkHow::Select)
+        return offers;
+    GossipMenuItemsMapBounds const items = sObjectMgr->GetGossipMenuItemsMapBounds(talk.menu);
+    for (auto it = items.first; it != items.second; ++it)
+    {
+        if (it->second.OptionID != talk.option)
+            continue;
+        for (Condition const* condition : it->second.Conditions)
+        {
+            if (condition->NegativeCondition ||
+                (condition->ConditionType != CONDITION_QUESTTAKEN && condition->ConditionType != CONDITION_QUESTSTATE))
+                continue;
+            if (condition->ConditionValue1 == questId)
+                return 2;
+            offers = 0;
+        }
+    }
+    return offers;
+}
+
+// The talk that hands out a quest's item: one whose option names the quest first, a creature the world spawns before
+// another, the lowest entry
+TalkCredit ItemTalkOf(TalkCredits const& credits, uint32 questId, uint32 item)
+{
+    TalkCredit found;
+    std::pair<uint32, bool> best{0, false};
+    if (auto const it = credits.items.find(item); it != credits.items.end())
+        for (TalkCredit const& talk : it->second)
+        {
+            std::pair const rank{OffersFor(talk, questId), credits.spawned.count(talk.creature) != 0};
+            if (!rank.first || (found.creature && rank <= best))
+                continue;
+            found = talk;
+            best = rank;
+        }
     return found;
 }
 
@@ -1055,6 +1154,18 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 }
                 objective.talk = cached->second;
             }
+    // Questing-coverage: an item a creature hands out in its talk; the index drops the talk where the item has another
+    // source (placeTalk)
+    for (QuestRecord& record : input.quests)
+        for (QuestObjective& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Item)
+            {
+                objective.talk = ItemTalkOf(talkCredits, record.id, objective.target);
+                if (!objective.talk.creature)
+                    continue;
+                objective.talk.friendlyTo = talkerSides(objective.talk.creature);
+                targets.insert(Detail::EntryKey(objective.talk.creature, false));
+            }
     // WQC1: a creature to kill that no spawn holds and the giver brings out at the accept: the giver's scene
     std::unordered_map<uint32, QuestRecord*> summoned;
     for (QuestRecord& record : input.quests)
@@ -1196,6 +1307,10 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     // The creatures whose kills credit another one, which the index seeks where that one is not to be killed
     for (KillCreditSource const& source : input.uses.killCredits)
         targets.insert(Detail::EntryKey(source.creature, false));
+    // The vendors of the quests' items
+    GatherQuestItems(input, hostileTo);
+    for (SellFact const& sell : input.sells)
+        targets.insert(Detail::EntryKey(sell.vendor, false));
     for (HitCredit const& hit : input.uses.hitCredits)
         targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
     for (HandUse const& use : input.uses.handUses)

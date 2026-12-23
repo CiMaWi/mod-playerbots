@@ -204,6 +204,8 @@ protected:
     // and the same for the open needs of an arrived order
     bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageBring(NewRpgInfo::DoQuest& data);
+    // Whether the item worked on can be made at once: that needs no place, only its parts in the bags
+    bool MakesHere(NewRpgInfo::DoQuest const& data);
     bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
     // Puts on what the quest's start item gives (a disguise) near the work; true while that takes the tick
     bool PutOn(NewRpgInfo::DoQuest& data, float yards);

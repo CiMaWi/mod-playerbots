@@ -222,7 +222,14 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     // A fight holds the engagement; the combat actions fight. The walk to the object is bounded by its stall (WalkOn),
     // the pursuit clock counts in reach only
     if (bot->IsInCombat())
+    {
+        // A container opened as the fight began still holds its loot: it is opened again after it
+        GameObject const* const opened =
+            data.actedAt && !data.bringing ? botAI->GetGameObject(data.targetGuid) : nullptr;
+        if (opened && opened->GetGoType() == GAMEOBJECT_TYPE_CHEST && !LootObject(bot, data.targetGuid).IsEmpty())
+            data.actedAt = 0;
         return false;
+    }
     uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
     data.lastEngage = getMSTime();
 

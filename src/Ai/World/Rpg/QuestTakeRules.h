@@ -311,7 +311,7 @@ float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t leve
 // the answer, taken before them, cannot hold
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
 {
-    if (Holds(bot.rewarded, quest.id))
+    if (!quest.partnerOf && Holds(bot.rewarded, quest.id))
         return Reason::Done;
     if (Holds(bot.inLog, quest.id))
         return Reason::InLog;
@@ -319,7 +319,7 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::GivenUp;
     if (Listed(quest))
         return Reason::Impossible;
-    if (quest.flags & REPEAT_FLAGS)
+    if ((quest.flags & REPEAT_FLAGS) && !(quest.partnerOf && Holds(bot.inLog, quest.partnerOf)))
         return Reason::Repeatable;
     if (RefusedFor(quest, SideOfRace(bot.race)))
         return Reason::Unsupported;

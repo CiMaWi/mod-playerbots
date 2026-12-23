@@ -106,6 +106,12 @@ void GatherCalls(QuestGather& input);
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
 // PlannerQuestActs.cpp: adds the acts that a script credits (QuestGather::acts). World thread, in GatherQuests
 void GatherActs(QuestGather& input);
+// PlannerQuestItems.cpp: what each container item always holds (item_loot_template at a full chance), items ascending
+std::unordered_map<uint32, std::vector<uint32>> PackedItems();
+// PlannerQuestItems.cpp: adds the vendors of the quests' items and how such items are made in the bags
+// (QuestGather::sells, makes). World thread, in GatherQuests after the uses; hostileTo: the sides a creature template
+// does not serve
+void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> const& hostileTo);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 

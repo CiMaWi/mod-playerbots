@@ -236,11 +236,13 @@ inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestI
 
 namespace Detail
 {
-// An objective a need comes from: not the turn-in POI among the objectives, not an item the quest gives when taken
+// An objective a need comes from: not the turn-in POI among the objectives, not an item the quest gives when taken,
+// not one bought from other players or paid by a partner quest
 inline bool Worked(QuestRecord const& quest, std::uint32_t at)
 {
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
-    return !(at < quest.objectives.size() && objective.kind == ObjectiveKind::Turnin) && !objective.given;
+    return !(at < quest.objectives.size() && objective.kind == ObjectiveKind::Turnin) && !objective.given &&
+           !objective.ComesElsewhere();
 }
 
 // The quest's credits before the hand-in: each worked objective's count (at least 1)
@@ -276,9 +278,8 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
 // Whether a use waits for its item, which the world must give first (QuestObjective::needs)
 inline bool Waits(QuestRecord const& quest, QuestObjective const& objective, QuestSlot const& slot)
 {
-    return objective.needs != POI_NONE &&
-           std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
-                       { return item.poiIndex == objective.needs && LeftOf(item, slot) > 0; });
+    return std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
+                       { return NeedsSlot(objective, item.poiIndex) && LeftOf(item, slot) > 0; });
 }
 
 inline float SecondsOf(QuestObjective const& objective)

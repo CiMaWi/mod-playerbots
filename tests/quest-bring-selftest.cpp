@@ -8,7 +8,9 @@
 // `item_after_activation`): an item objective that no spawned source holds gets the act that brings one out, at the
 // act's own places and for the sides that can do it; one with a spawned source stays loot or a chest, and one without
 // a known act stays refused; a click goes before a kill; an act of one quest serves no other; the look seeks what came
-// before the act's targets, and the planner's need names both; the wait after an act (settle, next target, again).
+// before the act's targets, and the planner's need names both; the wait after an act (settle, next target, again); an
+// item that only vendors have is bought at the nearest ones that serve the bot's side, one with a spawned source never;
+// an item made in the bags waits for each of its parts at its count, and one whose part has no place is not made.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
 // /I src/Ai/Awareness /I src/Ai/Item tests/quest-bring-selftest.cpp
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <vector>
 
 #include "QuestExecRules.h"
+#include "QuestFetchRules.h"
 #include "QuestFields.h"
 
 using namespace Planner;
@@ -243,8 +246,8 @@ void Seeks(QuestIndex const& index)
 
 void Turns()
 {
-    for (BringHow const how :
-         {BringHow::Object, BringHow::Kill, BringHow::Near, BringHow::Trigger, BringHow::Accept, BringHow::Item})
+    for (BringHow const how : {BringHow::Object, BringHow::Kill, BringHow::Near, BringHow::Trigger, BringHow::Accept,
+                               BringHow::Item, BringHow::Buy})
     {
         std::string const name = BringHowName(how);
         bool const one = how == BringHow::Trigger || how == BringHow::Accept || how == BringHow::Item;
@@ -259,10 +262,111 @@ void Turns()
     Check(!ActOver(false, true, SETTLE_MS - 1) && ActOver(false, true, SETTLE_MS),
           "an act whose source gave its item is over after the settle time");
 }
+
+// An item of each quest: 1 sold by vendors, 2 made of two parts, 3 taken out of a package the quest gives, 4 made of a
+// part that nothing drops, 5 sold by a vendor and dropped by a creature
+constexpr std::uint32_t PART = 2000;
+constexpr std::int32_t FIRST = POI_FIRST_FETCH;
+constexpr std::int32_t SECOND = POI_FIRST_FETCH + 1;
+
+QuestIndex GotItems()
+{
+    QuestGather in;
+    for (std::uint32_t id = 1; id <= 5; ++id)
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 20;
+        quest.minLevel = 15;
+        quest.xpBase = 1000;
+        quest.objectives.push_back({ObjectiveKind::Item, 1000 + id, 2, POI_FIRST_ITEM, {}});
+        in.quests.push_back(quest);
+        in.relations.push_back({id, 90, false, false});
+    }
+    in.places.push_back({MAP, 1000.0f, 0.0f, 10.0f, 90, false});
+    auto const vendor = [&in](std::uint32_t entry, float x, std::uint8_t hostileTo)
+    {
+        in.sells.push_back({1001, entry, hostileTo});
+        in.targets.push_back({entry, false, MAP, x, 0.0f, 10.0f});
+    };
+    vendor(500, 1100.0f, 1u << HORDE);
+    for (std::uint32_t i = 1; i <= 6; ++i)
+        vendor(500 + i, 1100.0f + 1000.0f * i, 0);
+    in.sells.push_back({1005, 501, 0});
+    auto const drops = [&in](std::uint32_t item, float x)
+    {
+        LootRow row;
+        row.lootId = row.item = item;
+        row.chance = 100.0f;
+        in.sources.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back(row);
+        in.sources.owners.push_back({SourceKind::Corpse, item, item});
+        in.sources.spawns.push_back({item, false, MAP, x, 0.0f, 10.0f});
+    };
+    drops(1005, 50.0f);
+    drops(PART, 100.0f);
+    drops(PART + 1, 900.0f);
+    in.makes.push_back({2, 1002, PART, false, 0, {{FIRST, PART, 1}, {SECOND, PART + 1, 5}}});
+    in.makes.push_back({3, 1003, PART + 2, true, 0, {}});
+    in.makes.push_back({4, 1004, PART, false, 0, {{FIRST, PART, 1}, {SECOND, PART + 9, 1}}});
+    return QuestIndex::Build(std::move(in));
+}
+
+void Items()
+{
+    QuestIndex const index = GotItems();
+    QuestObjective const& sold = Of(index, 1);
+    Check(sold.bring.how == BringHow::Buy && WorkOf(sold) == Work::Bring && sold.areas.size() == VENDORS + 1,
+          "an item only vendors have is bought, at the nearest vendors for each side");
+    Check(StepOf(index, 1, ALLIANCE).place->x == 1100.0f && StepOf(index, 1, HORDE).place->x == 2100.0f,
+          "a vendor hostile to the side is no place for it");
+    Check(QuestFields::Detail::SourcesOf(index, *index.Find(1), 0, QuestFields::NeedKind::Use).size() == VENDORS + 1,
+          "the planner's need names the vendors");
+    Check(Of(index, 5).bring.how == BringHow::None && WorkOf(Of(index, 5)) == Work::Loot,
+          "an item with a spawned source is looted, whoever sells it");
+
+    QuestRecord const& made = *index.Find(2);
+    QuestObjective const* const one = QuestFetch::FetchOf(made, FIRST);
+    QuestObjective const* const five = QuestFetch::FetchOf(made, SECOND);
+    Check(Of(index, 2).bring.how == BringHow::Make && one && five && one->count == 1 && five->count == 5 &&
+              five->target == PART + 1,
+          "the parts of a made item are own objectives at their counts");
+    auto const stepWith = [&made](bool first, bool second)
+    {
+        auto const log = [](std::int32_t slot) { return slot == POI_FIRST_ITEM; };
+        auto const open = [&](std::int32_t slot)
+        {
+            return QuestFetch::IsFetch(slot) ? QuestFetch::ToFetch(made, slot, slot == FIRST ? first : second, log)
+                                             : log(slot);
+        };
+        return Next(
+            made, {true, false}, open, MAP, 0.0f, 0.0f, ALLIANCE, [](std::uint16_t) { return true; }, {}, {},
+            [](std::vector<Candidate> const&) { return -1; });
+    };
+    Check(stepWith(false, false).work == Work::Loot && stepWith(true, false).work == Work::Loot &&
+              stepWith(true, false).place->x == 900.0f && stepWith(false, true).place->x == 100.0f,
+          "each part that is missing is fetched, whichever comes first");
+    Check(stepWith(true, true).work == Work::Bring, "with all parts it is made");
+    QuestSlot slot;
+    slot.quest = 2;
+    slot.items[QUEST_ITEMS] = 1;
+    slot.items[QUEST_ITEMS + 1] = 4;
+    Check(QuestFields::Detail::LeftOf(*five, slot) == 1 && QuestFields::Detail::Waits(made, made.objectives[0], slot),
+          "the planner counts the parts left and lets the making wait");
+    slot.items[QUEST_ITEMS + 1] = 5;
+    Check(!QuestFields::Detail::Waits(made, made.objectives[0], slot), "with the last part it waits no more");
+
+    QuestObjective const& packed = Of(index, 3);
+    Check(packed.bring.how == BringHow::Make && packed.bring.opens && packed.bring.parts.empty() &&
+              StepOf(index, 3).place->x == 1000.0f,
+          "a package the quest gives is opened where it is taken");
+    Check(StepOf(index, 4).act == Act::Refused && index.Find(4)->objectives.size() == 1,
+          "an item whose part has no place stays refused");
+}
 }  // namespace
 
 int main()
 {
+    Items();
     QuestIndex const index = QuestIndex::Build(Gather());
     Acts(index);
     Unchanged(index);
