@@ -373,6 +373,16 @@ public:
         return key;
     }
 
+    // Who logs out first when bots must go: those past their minimum online time, then the most over-served
+    static bool LogoutBefore(LoginKey const& a, LoginKey const& b)
+    {
+        if (a.ready != b.ready)
+            return a.ready;
+        if (a.credit != b.credit)
+            return a.credit < b.credit;
+        return a.tie < b.tie;
+    }
+
     static bool Before(LoginKey const& a, LoginKey const& b)
     {
         if (a.ready != b.ready)
@@ -987,17 +997,18 @@ struct LogoutFacts
     bool dead = false;  // a body or a ghost: it comes back in the world, not after a logout (upkeep WU34)
     bool purpose =
         false;  // a live group purpose: its group's, or its own before a group exists (groups and guilds WS1a)
+    bool keptTeam = false;  // its ladder team stays online whole (KeptTeams)
 };
 
 // The facts that keep the bot online, one bit each in the order of the fields (bit 0: not in world ... bit 10: a
-// game-client master, bit 11: dead, bit 12: a live group purpose); the world log's Logout row carries this set as its
-// id, so a new fact is appended, never inserted
+// game-client master, bit 11: dead, bit 12: a live group purpose, bit 13: a kept ladder team); the world log's Logout
+// row carries this set as its id, so a new fact is appended, never inserted
 inline uint32_t LogoutKeeps(LogoutFacts const& facts)
 {
     bool const keeps[] = {!facts.inWorld,     facts.teleporting,       facts.inFlight,         facts.inCombat,
                           facts.grouped,      facts.inBgOrArena,       facts.inBattlefield,    facts.lfgActive,
                           facts.ladderMoving, facts.onInstanceableMap, facts.gameClientMaster, facts.dead,
-                          facts.purpose};
+                          facts.purpose,      facts.keptTeam};
     uint32_t bits = 0;
     for (uint32_t i = 0; i < std::size(keeps); ++i)
         if (keeps[i])

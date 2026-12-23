@@ -14,12 +14,10 @@ namespace
 {
 using PvpGearRow = ConfigRow<PvpGearConfig>;
 
-constexpr std::array<PvpGearRow, 7> PvpGearRows = {{
+constexpr std::array<PvpGearRow, 5> PvpGearRows = {{
     {"TierOrder", &PvpGearConfig::TierOrder, 0, 0},
     {"BaseTier", &PvpGearConfig::BaseTier, 0, 0},
     {"Buy.Enable", &PvpGearConfig::BuyEnable, 0, 0, ConfigKind::Test},
-    {"Buy.SlotPriority", &PvpGearConfig::BuySlotPriority, 0, 0},
-    {"Buy.SaveTowardBetter", &PvpGearConfig::BuySaveTowardBetter, 0, 0},
     {"Buy.CheckIntervalMinutes", &PvpGearConfig::BuyCheckIntervalMinutes, 1, 1440, ConfigKind::TuningListed},
     {"Buy.BatchPerTick", &PvpGearConfig::BuyBatchPerTick, 1, 100, ConfigKind::TuningListed},
 }};

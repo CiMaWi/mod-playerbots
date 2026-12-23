@@ -374,6 +374,20 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "kept-team-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "kept-team: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "partner-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "partner-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "piece-worth-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"
@@ -683,6 +697,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "team-activity-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "team-activity: \\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",
@@ -876,6 +897,13 @@
                 "tests/stubs/guid"
             ],
             "success": "person-invites: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "comp-strength-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "comp-strength: \\d+ passed, 0 failed"
         },
         {
             "file": "company-rules-selftest.cpp",

@@ -1769,7 +1769,9 @@ Playerbots.Company.KnowScore = 60
 # Also: .playerbots ladder teams [pinned|busy] (the teams in memory with rating, MMR, members online, time hosted,
 # busy and pinned), pin <arenaTeamId> [minutes] (a GM pin, test aid; 0 unpins), drain (no arena team member queues;
 # queued members and running matches carry on; not kept over a restart) and undrain. Meant for the hub's ladder
-# tooling. With Playerbots.Ladder.Role = 0 the commands refuse.
+# tooling. The commands refuse with Playerbots.Ladder.Role = 0, and with CharacterDatabase.WorkerThreads or
+# PlayerbotsDatabase.WorkerThreads above 1: a second worker could still be writing a member after the team was
+# reported saved.
 #
 # Ladder role of this server (0 = off, 1 = main, 2 = arena instance). Read at startup.
 # 0 (default): as without the option; the moves are off.
@@ -1782,7 +1784,8 @@ Playerbots.Company.KnowScore = 60
 # 2 (arena instance): only the bots the roster hosts log in (the online cap is their count at most) and every other
 # arena team is dropped from memory at startup (no DB writes; an empty roster hosts nothing). Bot arena teams are
 # never created, deleted, formed or recruited for (RandomBotArenaTeam*Count count as 0; DeleteRandomBotArenaTeams,
-# ArenaTeam.Formation.Enable and ArenaRecruit.Enable as 0), and the bots buy PvP gear (PvpGear.Buy.Enable as 1).
+# ArenaTeam.Formation.Enable and ArenaRecruit.Enable as 0), the bots buy PvP gear (PvpGear.Buy.Enable as 1), and
+# outside a match they only wait for the next one (ArenaOnly.Enable as 1).
 Playerbots.Ladder.Role = 0
 
 # Name of this server in .playerbots ladder status (e.g. main, arena1). Default: empty
@@ -2188,30 +2191,47 @@ Playerbots.Ladder.DepartTimeoutSeconds = 600
 # Default: 15
 Playerbots.Ladder.ContactMinutes = 15
 
-# Main role (Playerbots.Ladder.Role = 1): the number of 2v2 teams in the ladder pool (0-5000). A pool team is two
-# random bots at the maximum level that are in no other arena team; the teams away on an arena server count. While
-# the pool is short, main pairs free bots at the maximum level of one faction into new 2v2 teams every 30 s (at most
-# 10 per check; a pair of offline bots is founded by an online bot below the maximum level, which leaves at once), and
-# the random bot arena team assignment leaves such bots to the pool. Pool teams stay out of the random bot team joins
-# and the formation. An automatic Playerbots.RandomBotAccountCount counts 2 bots per pool team on top of
-# MaxRandomBots, so main still fills its online cap while the pool is away. Ignored with any other role.
-# Commands: .playerbots ladder pool status|build|selftest
-# Default: 0 (no pool)
-Playerbots.Ladder.PoolTeams = 0
+# Main role (Playerbots.Ladder.Role = 1): the number of ladder teams of each size (0-5000), those away on an arena
+# server included. A ladder team has exactly the members its size needs, all random bots at the maximum level that are
+# in no other arena team, and it keeps them: only a player's team invite or a deleted bot opens a place. Every 30 s main
+# refills teams short of a member, then founds missing ones (at most 10 per check) from free bots of one faction, the
+# partners chosen as Playerbots.ArenaTeam.Formation.Enable describes; a team of offline bots is founded by an online
+# bot below the maximum level, which leaves at once. While a team is missing, the world's bot teams
+# (Playerbots.RandomBotArenaTeam*Count) leave such bots to the ladder. An automatic Playerbots.RandomBotAccountCount
+# counts the ladder teams' bots on top of MaxRandomBots, so main still fills its online cap while they are away.
+# Ignored with any other role. What a team is for is kept in playerbots_arena_team; the first start with the table
+# empty makes ladder teams of the 2v2 pairs at the maximum level (with a ladder role) and world teams of all others.
+# Commands: .playerbots ladder pool status|build
+# Default: 60, 40, 20 (340 bots)
+Playerbots.Ladder.Teams2v2 = 60
+Playerbots.Ladder.Teams3v3 = 40
+Playerbots.Ladder.Teams5v5 = 20
 
-# Main: answers each 2v2 arena queue of a real player's group (rated, and skirmish with
-# Playerbots.Ladder.Matchmaker.Skirmish) with one resident pool team (Playerbots.Ladder.PoolTeams), queued a few
+# Main role: whole ladder teams of each size kept online and free, spread over the ratings, so that one can answer a
+# player's arena queue at any time (0-100). Their members log in together and stay for one to three hours, then other
+# teams take their turn; as many other random bots log out, so the number of bots online stays the same. Kept
+# teams take a third of the bot cap at most (3 teams of each size are 30 bots) and queue for no battleground
+# meanwhile. When no free
+# team fits a player's queue, the nearest offline team logs in for it, whatever this value is.
+# Command: .playerbots ladder pool status
+# Default: 3
+Playerbots.Ladder.KeptTeams = 3
+
+# Main: answers each arena queue of a real player's group (2v2, 3v3 and 5v5, rated, and skirmish with
+# Playerbots.Ladder.Matchmaker.Skirmish) with one resident ladder team of that size
+# (Playerbots.Ladder.Teams2v2/3v3/5v5), or, while none of them is free, one of the world's bot teams, queued a few
 # seconds later, so the core pairs the two: set the worldserver's Arena.MaxRatingDifference = 0 and keep bot rated
 # arena auto-join off (Playerbots.Ladder.Role = 1 does that). The team is drawn at random around the group's MMR,
-# weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the
-# player's wait (an empty window doubles until it holds a team). Never drawn: one of the last RecentOpponents teams
-# a player of the group faced (when only those are free, all but the last one), a pinned team
-# (Playerbots.Ladder.ContactMinutes) and a team with a member offline, in a battleground or its queue, a dungeon or
-# raid, the dungeon finder, another level bracket, or moving between servers. A drawn team that has not formed its
-# group, or not been paired, within TimeoutSeconds leaves the queue and another is drawn, up to MaxPicks per queue.
-# When the player leaves the queue the team leaves it too; its group is dissolved then and after the match. A group
-# with fewer players than the arena type is not answered. The recent opponents are kept in memory only. Never on
-# an arena server (Role = 2). Commands: .playerbots ladder matchmaker status|candidates [mmr]|selftest
+# weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the player's
+# wait (an empty window doubles until it holds a team, unless a nearer ladder team is offline: that one logs in first,
+# for up to a minute). Never drawn: one of the last RecentOpponents teams a player of the group faced (when only those
+# are free, all but the last one), a pinned team (Playerbots.Ladder.ContactMinutes) and a team with a member offline,
+# in a battleground or its queue, a dungeon or raid, the dungeon finder, another level bracket, or moving between
+# servers. A drawn team that has not formed its group, or not been paired, within TimeoutSeconds leaves the queue and
+# another is drawn, up to MaxPicks per queue. When the player leaves the queue the team leaves it too; its group is
+# dissolved then and after the match. A group with fewer players than the arena type is not answered. The recent
+# opponents are kept in memory only. Never on an arena server (Role = 2). Commands: .playerbots ladder matchmaker
+# status|candidates [2v2|3v3|5v5] [mmr]|selftest
 # On exactly at Playerbots.Ladder.Role = 1.
 
 # Seconds from the player's queue to the pick: a random value in this range (0-600)
@@ -2236,11 +2256,6 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: 3
 
 # Answer skirmish (unrated) queues too, drawn without the MMR weight
-# Default: 1
-
-# Draw only pool teams (Playerbots.Ladder.PoolTeams, the ladder residents in memory here). 0: every 2v2 team of
-# random bots in memory, also the formation rosters of up to 4 (the captain and the next free members play; a
-# member in a battleground or its queue still makes the team busy)
 # Default: 1
 
 # PvP gear for ladder bots (a random bot at the maximum level in an arena team; real players and their bots are never
@@ -2276,31 +2291,14 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # only then one that needs a higher rating.
 # Default: "" (the first tier)
 
-# Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements.
-# After every rated arena match and every
-# Playerbots.PvpGear.Buy.CheckIntervalMinutes, a few bots per world tick: an upgrade is an item of a higher tier or,
-# within a tier, of a higher item level, of the same kind (no switch between a two-hander and one-handers; trinket 1
-# stays the PvP trinket; the rings differ), usable by the bot, whose rating requirement the bot meets (the best of
-# min(personal rating, team rating) over its arena teams, the vendor's rule). Per slot the bot aims at the best
-# upgrade its rating allows. The honor and arena points are taken from the character and the loadout row changes; a
-# bot that wears its loadout (in a match, or on an arena server) swaps the slot at once. One log line per purchase;
-# the PvE gear is never touched. Bots earn currency only from battleground honor and the arena point distribution
-# (worldserver Arena.AutoDistributePoints).
+# Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements,
+# after every rated arena match and every Playerbots.PvpGear.Buy.CheckIntervalMinutes, a few bots per world tick. What
+# they buy is what a bot on main buys next with the same points: the item that improves its PvP set most. The points
+# stay on the character; the server keeps what it has spent. One log line per purchase; the PvE gear is never touched.
+# Bots earn currency only from battleground honor and the arena point distribution (worldserver
+# Arena.AutoDistributePoints).
 # Default: 0 (off: nothing is bought); always on with Playerbots.Ladder.Role = 2
 Playerbots.PvpGear.Buy.Enable = 0
-
-# The slots in the order the bots buy for them, comma-separated: weapon (main and off hand; a hunter's ranged slot
-# takes the place before its main hand), ranged, head, neck, shoulders, chest, waist, legs, feet, wrists, hands, back,
-# rings, trinkets, or one slot ("ring 1", "trinket 2", "main hand"). Slots left out follow in the default order
-# (the value below lists the first ten; neck, rings, trinkets and ranged follow).
-# Default: "weapon,chest,legs,head,shoulders,hands,feet,waist,wrists,back,neck,rings,trinkets,ranged"
-
-# 1: a bot saves toward the best upgrade its rating allows: while it cannot pay it, it buys no lesser piece for that
-# slot, and the slots after it in the priority spend only what is left after that piece's price. A piece that needs a
-# currency the bot has none of left is not saved toward (the slot gets the best upgrade the bot can pay): with no
-# arena points, the honor still buys honor pieces. 0: in priority order, each slot gets the best upgrade the bot can
-# pay.
-# Default: 1
 
 # Minutes between two checks of every online ladder bot (1-1440; the checks after a rated arena match come on top).
 # Default: 60
@@ -3000,9 +2998,9 @@ Playerbots.RandomBotAutoJoinRatedArenaQueueSlots = 1
 # Default: 0 (the slots and the count above apply)
 Playerbots.RandomBotAutoJoinRatedArenaUncapped = 0
 
-# Arena only, for lab and arena servers (forced off with Playerbots.Ladder.Role = 1). When 1, a random bot outside a
-# battleground or arena only waits for its next match: its non-combat strategies are reduced to the packet handlers,
-# chat commands and the battleground join ("default", "chat", "bg"), so no RPG, questing, grinding, looting, trading,
+# Arena only, for lab and arena servers (off with Playerbots.Ladder.Role = 1, on with Role = 2). When 1, a random
+# bot outside a battleground or arena only waits for its next match: its non-combat strategies are reduced to the
+# packet handlers, chat commands and the battleground join ("default", "chat", "bg"), so no RPG, questing, grinding, looting, trading,
 # vendoring, mail, auction, buffs, food, gear or talent changes; the random bot manager does no randomize, refresh or
 # level teleport for it (a bot below Playerbots.RandomBotMinLevel, i.e. a new character, still gets its first
 # randomize). Its combat and dead strategies are reduced to "default" and "chat" too (it does not fight, release
@@ -3025,6 +3023,7 @@ Playerbots.ArenaOnly.SpreadContinents = 1
 # You may need to first delete all arena teams, then reinitialize bots.
 # Warning: Reinitializing bots completely resets them (command in game: .playerbots rndbot init)
 # Bots only join one arena team to avoid queueing issues. Take that into account when increasing count.
+# In a living world only bots that like fighting join or found one, so a high count means as many as they give.
 # Default: 2v2: 10 (20 Bots), 3v3: 10 (30 bots), 5v5: 5 (25 bots)
 Playerbots.RandomBotArenaTeam2v2Count = 10
 Playerbots.RandomBotArenaTeam3v3Count = 10
@@ -3045,22 +3044,29 @@ Playerbots.ArenaTeam.Seed.Spread = 800
 Playerbots.ArenaTeam.Seed.NoiseSd = 100
 
 # Arena team formation (1 = on, 0 = off)
-# When 1, randombot arena teams are formed by partner score instead of at random, and their rosters change over time.
-# A score from skill closeness (the hidden skill; unknown skill counts as neutral) and class
-# synergy (a healer beside damage dealers, tank and healer, no class twice) decides which team a bot joins. A roster may
+# When 1, the world's bot arena teams (Playerbots.RandomBotArenaTeam*Count) are formed by partner score instead of at
+# random, and their rosters change over time. The score holds skill closeness (the hidden skill; unknown skill counts as
+# neutral), how strong the line-up is (or class synergy without strengths, see below), and a small bonus for a spec few
+# teams have. Every team of 5 and four of five teams of 3 take a healer, none more than two (a team of 2: one), and no
+# line-up is made by more than a tenth of the world's teams or of the ladder teams. An offline bot counts by its stored
+# spec. The ladder teams of
+# Playerbots.Ladder.Teams* choose their partners by the same rule, whatever this option says; when nobody has fitted for
+# three minutes, a ladder team takes anyone. A roster may
 # hold more members than the team size (up to MaxRoster); every queue takes a random set of the available members
-# (the captain is always in: only the captain queues). After a lost match the member with the longest current loss
-# streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team over
-# first. A bot never joins the team it left last again (remembered in memory until it leaves another team; a restart
+# (the captain is always in: only the captain queues). After a lost rated match the member with the longest current
+# loss streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team
+# over first, and a team whose last member leaves ends. A bot never joins the team it left last again (remembered in
+# memory until it leaves another team; a restart
 # forgets it). Teams short of members recruit online randombots without a team (same faction and arena bracket), the
 # teams below MinMembers first. Teams low on the bot ladder are forgiving (rare leaves, a wide skill tolerance,
-# weighted-random picks: more varied pairings), teams at the top strict (frequent leaves, a narrow tolerance, the
-# best-scoring recruit). The values in between follow the team's rating rank among the bot teams of its type. Every
+# more varied picks), teams at the top strict (frequent leaves, a narrow tolerance, nearly always the
+# best-scoring recruit). The values in between follow the team's rating rank among the world teams of its type. Every
 # membership change runs on the world thread every
-# UpdateSeconds; loss streaks are kept in memory only (a restart starts them at 0). The starting values below are not
+# UpdateSeconds; the loss streaks survive a restart (playerbots_bot_arena). The starting values below are not
 # tuned yet. GM command: .playerbots arena teams (works from the console) lists every bot team and its roster.
 #   UpdateSeconds (5..3600): the pass interval.
-#   MaxRoster2v2 (2..4), MaxRoster3v3 (3..6), MaxRoster5v5 (5..10): the most members a team holds.
+#   MaxRoster2v2 (2..4), MaxRoster3v3 (3..6), MaxRoster5v5 (5..10): the most members a team holds (3, 4 and 6: one
+#     spare).
 #   MinMembers (2..10, never below the team size): fewer members recruit; a team at this size loses no member.
 #   RandomPair (1/0): the queuing members are a random set of the roster, else the roster order (as before).
 #   RepickEachQueue (1/0): with RandomPair, a roster larger than the team size re-forms its group with a fresh random
@@ -3069,7 +3075,7 @@ Playerbots.ArenaTeam.Seed.NoiseSd = 100
 #   LeaveChanceBottom, LeaveChanceTop (0..100 percent): the chance per lost match at the bottom and the top.
 #   MinTeamStaySeconds (0..86400): no member leaves a team within this time after its last join or leave.
 #   ToleranceBottom, ToleranceTop (1..98 skill points): the largest skill gap to the team's mean a recruit may have.
-#   SynergyWeight (0.0..1.0): the share of class synergy in the score (the rest is skill closeness).
+#   SynergyWeight (0.0..1.0): the share of class synergy in the score without line-up strengths.
 #   RecruitsPerPass (0..100): the most recruits per pass, over all teams.
 #   RecruitAboveMinChance (0..100 percent): the chance per pass that a team between MinMembers and its max roster takes
 #     one more member (not within MinTeamStaySeconds of its last change). 0 = only teams below MinMembers recruit, so
@@ -3083,32 +3089,22 @@ Playerbots.ArenaTeam.LeaveChanceTop = 50
 Playerbots.ArenaTeam.MinTeamStaySeconds = 600
 Playerbots.ArenaTeam.RecruitAboveMinChance = 0
 
-# Comp learning (needs Formation.Enable): the partner score above also learns which comps win, from the hub's
-# comp-strength.json (tools/comp-strength.js: wins per comp and team-rating band from the ladder's match records). A
-# candidate's learned value for a team is the mean, over the playing groups it may form with the other members, of the
-# group comp's shrunk win rate in the team's rating band (or the nearest band with games) plus an exploration bonus
-# that is large for comps with few games (an upper confidence bound). The score becomes fit * (1 - weight) + learned *
-# weight, and the recruit is picked by a softmax over the scores. Weight, exploration and softmax temperature follow the
-# team's rating rank among the bot teams of its type: the bottom explores varied comps (low weight, high exploration,
-# a warm pick), the top leans on strong comps with some variance (high weight, a cold pick that is never certain). A
-# member's comp entry is "class/spec" as the match records name it, from the online bot, else the last one seen, else
-# the class alone (pooling every spec of it). A team without a learned term (no rating band with games, a roster too
-# small for a playing group) scores and picks as with the option off. The table is read when the option is first seen
-# on (startup or a config reload), again within 5 minutes after the file changes (the farm's daily refresh) and by the
-# console command below; a missing, broken or oversized (above 16 MB) file keeps learning off (or the previous table);
-# rows with numbers out of range are skipped and counted in the load line. 0 = the formation scores and picks exactly
-# as before. GM command (works from the console):
-# .playerbots arena comps [reload | selftest | teams]: the table, comp diversity per band, reload, the pure selftest,
-# every team's playing-group comps. Formation joins log the learned value and the groups' wins/games.
-#   Enable (1/0): learn comps.
-#   File: the table; empty = comp-strength.json in the configs folder (configs/, beside worldserver.conf); a relative
-#     path is relative to that folder.
-#   WeightBottom, WeightTop (0.0..1.0): the share of the learned value in the score at the bottom and the top.
-#   ExploreBottom, ExploreTop (0.0..2.0): the exploration factor (bonus = factor * sqrt(ln(band games + 1) / (comp
-#     games + 1))).
-#   TemperatureBottom, TemperatureTop (0.01..10.0): the softmax temperature of the recruit pick.
-#
-Playerbots.ArenaTeam.CompLearning.Enable = 0
+# Rated matches an hour that a living world's teams play among themselves (0-120), where no ladder answers players
+# (Playerbots.Ladder.Role = 0): a free team of bots at the level cap queues, and the matchmaker answers it with another
+# one, by the settings of Playerbots.Ladder.Matchmaker.*. Only members in no group play, and nobody is moved for it. A
+# team with too few members at the cap (it was raised) waits for them. Default: 0 (no such matches)
+Playerbots.ArenaTeam.WorldMatchesPerHour = 0
+
+# Line-up strengths: the partner score above also holds how strong the line-up is. The hub's tools/comp-fit.js learns it
+# from fast test matches and writes comp-strength.json: one number for each spec, and one for each two specs together.
+# A candidate counts by what it adds to the team: its own number and its numbers with the other members. The share of
+# this in the score, and how surely the best candidate is taken, grow with the team's place on the bot ladder. A bot
+# whose spec is not known counts as the mean of its class.
+# The file is comp-strength.json beside worldserver.conf. The server reads it at the start and again within 5 minutes
+# after it changes. Without the file, or when it was made for another level cap, class synergy alone speaks.
+# GM command (works from the console): .playerbots arena comps [reload | on | off | selftest | teams].
+# Default: 1 (on; a test sets 0)
+Playerbots.ArenaTeam.CompLearning.Enable = 1
 
 # Scouting: a real player's arena team invite to a randombot goes through a hidden rule instead of being accepted
 # always. The bot accepts only if it is not loyal to a winning team AND the inviting team's rating is near what the bot
@@ -3116,7 +3112,8 @@ Playerbots.ArenaTeam.CompLearning.Enable = 0
 # counts as the population mean 50, so the rule still applies). The acquaintance score
 # widens the allowed rating gap but never replaces the test: a big gap always refuses.
 # Otherwise the bot refuses in character (texts arena_team_recruit_*, translatable; never a number, never the skill).
-# Invites from other bots keep today's behaviour. 0 = every invite is accepted as before.
+# Invites from other bots keep today's behaviour. 0 = no such rule: a bot in no
+# arena team accepts every invite, one in a bot team refuses.
 # The starting values below are not tuned yet (E4).
 #   RatingAtSkill1, RatingAtSkill99 (0..10000): the team rating a bot of skill 1 / 99 considers its own level (linear).
 #   DeltaBase (0..10000): the rating gap every bot allows. DeltaPerAcquaintancePoint (0.0..1000.0): extra gap per

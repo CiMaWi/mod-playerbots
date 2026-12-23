@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotArenaTeams.h"
 #include "BotCircleMgr.h"
 #include "BotEvents.h"
 #include "BotKind.h"
@@ -59,8 +60,10 @@
 #include "GuildTaskMgr.h"
 #include "HiddenMemory.h"
 #include "ItemUseIndex.h"
+#include "KeptTeams.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "LoadoutBuy.h"
 #include "LoadoutStore.h"
 #include "LoadoutSwap.h"
@@ -87,7 +90,8 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PlayerbotsDatabase.h"
 #include "PlayerbotsRequiredTables.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
+#include "PvpTestShop.h"
 #include "PvpKeep.h"
 #include "PvpTest.h"
 #include "PvpTestUtil.h"
@@ -1061,9 +1065,10 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
-        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
+        PvpCatalogue::Instance().Load();
+        PvpTestShop::Instance().Load();  // reads the catalogue
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
-        BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
+        BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpTestShop::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
@@ -1168,10 +1173,13 @@ public:
             TimeHookCall("WorldHook PvpTest", [diff] { PvpTestMgr::Instance().Update(diff); });
             // Opt-in arena team moves; returns at once when none is pending
             TimeHookCall("WorldHook Ladder", [diff] { LadderMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook LadderTeams", [diff] { LadderTeams::Instance().Update(diff); });
+            // Main: whole ladder teams kept online; returns at once with any other role
+            TimeHookCall("WorldHook KeptTeams", [diff] { KeptTeams::Instance().Update(diff); });
             // Opt-in answers to real players' arena queues; idle without one
             TimeHookCall("WorldHook Matchmaker", [diff] { Matchmaker::Instance().Update(diff); });
             // Deferred PvP gear unwears, opt-in buying; returns at once when idle
-            TimeHookCall("WorldHook PvpGear", [diff] { PvpGearMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook PvpGear", [diff] { PvpTestShop::Instance().Update(diff); });
             // Queued world-thread operations (arena group formation, PvP gear swaps, ...)
             TimeHookCall("WorldHook Operations", [diff] { PlayerbotWorldThreadProcessor::instance().Update(diff); });
             // Grown skills for logged-in bots outside a fight; returns at once when none is queued
@@ -1289,14 +1297,15 @@ public:
         SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
-        PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
+        BotArenaTeams::QueueMatchEnd(bg, winnerTeam);  // Map thread: the bots' losses in their arena teams
+        PvpTestShop::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
     // Map thread: the PvP build and set go on (queued to the world thread)
     void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override
     {
-        PvpGearMgr::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
+        PvpTestShop::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
         Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build and set, before the gates open
     }
 

@@ -17,6 +17,7 @@
 #include "CommandShared.h"
 #include "EventLogFormat.h"
 #include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "Matchmaker.h"
 #include "ObjectAccessor.h"
 #include "PlannerService.h"
@@ -77,9 +78,8 @@ public:
         };
 
         static ChatCommandTable playerbotsLadderPoolCommandTable = {
-            {"status", LadderMgr::HandlePoolStatusCommand, SEC_GAMEMASTER, Console::Yes},
-            {"build", LadderMgr::HandlePoolBuildCommand, SEC_GAMEMASTER, Console::Yes},
-            {"selftest", LadderMgr::HandlePoolSelftestCommand, SEC_GAMEMASTER, Console::Yes},
+            {"status", LadderTeams::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
+            {"build", LadderTeams::HandleBuildCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsLadderMatchmakerCommandTable = {

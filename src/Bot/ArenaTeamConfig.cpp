@@ -14,7 +14,7 @@ namespace
 {
 using ArenaTeamRow = ConfigRow<ArenaTeamConfig>;
 
-constexpr std::array<ArenaTeamRow, 28> ArenaTeamRows = {{
+constexpr std::array<ArenaTeamRow, 27> ArenaTeamRows = {{
     {"Seed.Enable", &ArenaTeamConfig::SeedEnable, 0, 0, ConfigKind::Test},
     {"Seed.Spread", &ArenaTeamConfig::SeedSpread, 0, 3000, ConfigKind::Test},
     {"Seed.NoiseSd", &ArenaTeamConfig::SeedNoiseSd, 0, 1000, ConfigKind::Test},
@@ -34,13 +34,12 @@ constexpr std::array<ArenaTeamRow, 28> ArenaTeamRows = {{
     {"ToleranceTop", &ArenaTeamConfig::ToleranceTop, 1, 98},
     {"SynergyWeight", &ArenaTeamConfig::SynergyWeight, 0, 1},
     {"RecruitsPerPass", &ArenaTeamConfig::RecruitsPerPass, 0, 100},
+    {"WorldMatchesPerHour", &ArenaTeamConfig::WorldMatchesPerHour, 0, 120, ConfigKind::TuningListed},
     {"RecruitAboveMinChance", &ArenaTeamConfig::RecruitAboveMinChance, 0, 100, ConfigKind::TuningListed},
-    {"CompLearning.Enable", &ArenaTeamConfig::CompLearningEnable, 0, 0, ConfigKind::TuningListed},
+    {"CompLearning.Enable", &ArenaTeamConfig::CompLearningEnable, 0, 0, ConfigKind::Test},
     {"CompLearning.File", &ArenaTeamConfig::CompLearningFile, 0, 0},
     {"CompLearning.WeightBottom", &ArenaTeamConfig::CompLearningWeightBottom, 0, 1},
     {"CompLearning.WeightTop", &ArenaTeamConfig::CompLearningWeightTop, 0, 1},
-    {"CompLearning.ExploreBottom", &ArenaTeamConfig::CompLearningExploreBottom, 0, 2},
-    {"CompLearning.ExploreTop", &ArenaTeamConfig::CompLearningExploreTop, 0, 2},
     {"CompLearning.TemperatureBottom", &ArenaTeamConfig::CompLearningTemperatureBottom, 0.01, 10},
     {"CompLearning.TemperatureTop", &ArenaTeamConfig::CompLearningTemperatureTop, 0.01, 10},
 }};
