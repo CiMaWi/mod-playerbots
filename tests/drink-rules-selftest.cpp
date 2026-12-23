@@ -1,0 +1,133 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// PvP survival VR10 (DrinkRules.h): the phases of a drink in a fight, its ends and its refusal.
+
+#include <cstdint>
+#include <iostream>
+#include <string>
+
+#include "DrinkRules.h"
+
+using namespace DrinkRules;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    ++(ok ? passed : failed);
+    if (!ok)
+        std::cout << "FAIL: " << what << "\n";
+}
+
+Facts Dry(std::uint32_t nowMs = 1000)
+{
+    Facts facts;
+    facts.nowMs = nowMs;
+    facts.manaPct = 30.0f;
+    facts.healer = true;
+    facts.arena = true;
+    facts.drink = true;
+    facts.place = true;
+    facts.inCombat = true;
+    return facts;
+}
+
+Phase After(Facts facts, void (*change)(Facts&))
+{
+    change(facts);
+    return State().Step(facts);
+}
+
+// A state that sits, begun at 1000: at the place by 2000, out of combat by 4000
+State Seated()
+{
+    State state;
+    state.Step(Dry(1000));
+    Facts facts = Dry(2000);
+    facts.atPlace = true;
+    state.Step(facts);
+    facts.nowMs = 4000;
+    facts.inCombat = false;
+    state.Step(facts);
+    return state;
+}
+
+Facts Sitting(std::uint32_t nowMs, float manaPct)
+{
+    Facts facts = Dry(nowMs);
+    facts.atPlace = true;
+    facts.inCombat = false;
+    facts.seated = true;
+    facts.manaPct = manaPct;
+    return facts;
+}
+}  // namespace
+
+int main()
+{
+    Check(State().Step(Dry()) == Phase::Walk, "begin: a dry healer");
+    Check(After(Dry(), [](Facts& f) { f.atPlace = true; }) == Phase::Clear, "begin: at the place already");
+    Check(After(Dry(), [](Facts& f) { f.manaPct = 65.0f; }) == Phase::None, "begin: mana left");
+    Check(After(Dry(),
+                [](Facts& f)
+                {
+                    f.healer = false;
+                    f.manaPct = 50.0f;
+                }) == Phase::None,
+          "begin: no healer, a lower line");
+    Check(After(Dry(), [](Facts& f) { f.preparation = true; }) == Phase::None, "begin: not in the preparation");
+    Check(After(Dry(), [](Facts& f) { f.mateSeconds = 10.0f; }) == Phase::None, "begin: a mate needs the bot");
+    Check(After(Dry(), [](Facts& f) { f.enemySeconds = 5.0f; }) == Phase::None,
+          "begin: an enemy is there before the first mana");
+    Check(After(Dry(),
+                [](Facts& f)
+                {
+                    f.enemySeconds = 5.0f;
+                    f.arena = false;
+                }) == Phase::Walk,
+          "begin: the same outside of an arena");
+    Check(After(Dry(), [](Facts& f) { f.drink = false; }) == Phase::None, "begin: no drink");
+
+    State state = Seated();
+    Check(state.Now() == Phase::Sit, "phases: walk, clear, sit");
+    Check(state.Step(Sitting(5000, 30.0f)) == Phase::Sit, "sit: no mana yet, no enemy");
+    State broken = state;
+    Facts coming = Sitting(5500, 30.0f);
+    coming.enemySeconds = 2.0f;
+    Check(broken.Step(coming) == Phase::None && broken.LastEnd() == End::Enemy, "sit: an enemy before the first mana");
+    Check(broken.Step(Dry(15000)) == Phase::None && broken.Step(Dry(15600)) == Phase::Walk,
+          "refusal: 10 s after a drink for nothing");
+    coming.nowMs = 7000;
+    State waits = state;
+    Check(waits.Step(coming) == Phase::Sit, "sit: the first mana comes before the enemy");
+
+    state.Step(Sitting(8500, 40.0f));
+    Check(state.Paid(), "sit: it paid");
+    State mate = state;
+    Facts needed = Sitting(9000, 45.0f);
+    needed.mateSeconds = 7.0f;
+    Check(mate.Step(needed) == Phase::None && mate.LastEnd() == End::Mate, "sit: once paid a mate counts for more");
+    Check(mate.Step(Dry(9500)) == Phase::Walk, "again: at once after a drink that paid");
+    State full = state;
+    Check(full.Step(Sitting(20000, 86.0f)) == Phase::None && full.LastEnd() == End::Full, "sit: enough mana");
+    Facts over = Sitting(20000, 60.0f);
+    over.seated = false;
+    Check(state.Step(over) == Phase::None && state.LastEnd() == End::Used, "sit: the drink is used up, the bot stands");
+
+    State fight;
+    Facts stuck = Dry(1000);
+    stuck.atPlace = true;
+    fight.Step(stuck);
+    stuck.nowMs = 9000;
+    Check(fight.Step(stuck) == Phase::None && fight.LastEnd() == End::Combat, "clear: the combat does not end");
+
+    std::cout << "drink-rules: " << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}

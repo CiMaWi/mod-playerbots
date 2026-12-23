@@ -1950,6 +1950,20 @@
             "success": "protect-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "drink-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "drink-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "regroup-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "regroup-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "live-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"
