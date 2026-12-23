@@ -268,9 +268,16 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
             bot->SetSelection(attacker->GetGUID());
             if (bot->IsMounted())
                 bot->Dismount();
-            // Out of sight or already fought: the bot closes up with the giver, where its attacker is
+            // Out of sight or already fought: the bot closes up with the giver, where its attacker is, or with a foe
+            // that waits elsewhere in the arena (q12427's, 65 yd off and below the stands)
             if (!Attack(attacker))
-                Beside(giver);
+            {
+                if (giver->getAttackers().count(attacker) || bot->IsInCombat())
+                    Beside(giver);
+                else
+                    MoveTo(attacker->GetMapId(), attacker->GetPositionX(), attacker->GetPositionY(),
+                           attacker->GetPositionZ());
+            }
             return true;
         case Act::Rest:
             return false;
