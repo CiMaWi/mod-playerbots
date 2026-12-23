@@ -1325,7 +1325,6 @@ public:
             Record(*record.used, item, quantity, quantity, record.skill, record.dueSkill);
     }
 
-    // The tools got with one of the sources' items: the item and the category it covers
     // WPC42: the wait a cast of the recipe takes (Recipes::WaitKey); 0: none, it is cast as often as wanted
     [[nodiscard]] std::uint64_t WaitOf(Recipes::Recipe const& recipe) const
     {
@@ -1333,6 +1332,7 @@ public:
         return wait && _world.fault == Fault::CategoryIgnored ? Recipes::CastSpell(recipe.spell) : wait;
     }
 
+    // The tools got with one of the sources' items: the item and the category it covers
     void Acquire(Acquired& acquired, std::uint32_t item) const
     {
         acquired.items.insert(item);
