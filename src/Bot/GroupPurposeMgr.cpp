@@ -790,9 +790,11 @@ void GroupPurposeMgr::Publish()
     auto view = std::make_shared<View>();
     for (Purpose const* purpose : _book.All())
     {
-        ViewEntry const entry{purpose->asker,    purpose->group, purpose->kind,  purpose->state,
-                              purpose->deadline, purpose->map,   purpose->x,     purpose->y,
-                              purpose->z,        purpose->step,  purpose->target};
+        bool const withPerson = purpose->kind == Kind::Dungeon && purpose->group &&
+                                CompanyRules::IsCompany(RosterOf(sGroupMgr->GetGroupByGUID(purpose->group)));
+        ViewEntry const entry{purpose->asker,    purpose->group, purpose->kind,   purpose->state,
+                              purpose->deadline, purpose->map,   purpose->x,      purpose->y,
+                              purpose->z,        purpose->step,  purpose->target, withPerson};
         view->byAsker.emplace(purpose->asker, entry);
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);
@@ -829,6 +831,9 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     Purpose const* held = _book.ByAsker(asker);
     uint32 const heldGroup = held ? held->group : 0;
     Kind const heldKind = held ? held->kind : Kind::Company;
+    // Groups-3 GC8 (GC.4): a dungeon's party with a person is not released, it is the person's company again
+    bool const withPerson = heldGroup && heldKind == Kind::Dungeon &&
+                            CompanyRules::IsCompany(RosterOf(sGroupMgr->GetGroupByGUID(heldGroup)));
     if (release && QuestOn(asker, reason, step))
     {
         if (CompanyRules::AsksAfterEnd(true, release, heldKind, reason))
@@ -865,10 +870,10 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     // WD26): a job out publishes to none
     if (QuestingParty(ReturnsAs(*ended)) && ended->group)
         QuestGroupBoard::Instance().Forget(ended->group, static_cast<uint32>(EndCode(reason, ended->step)));
-    if (release)
+    if (CompanyRules::ReleasesAtEnd(release, ended->kind, withPerson))
         Release(ended->group);
     // Groups-2 GR12a: a group that lives on without its purpose and holds a person and a random bot is a company now
-    if (ended->group && CompanyRules::AsksAfterEnd(false, release, ended->kind, reason))
+    if (ended->group && CompanyRules::AsksAfterEnd(false, release, ended->kind, reason, withPerson))
         ApplyCompany(ended->group, CompanyRules::Event::PurposeEnded);
 
     return true;

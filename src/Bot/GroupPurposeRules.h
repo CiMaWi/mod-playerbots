@@ -92,9 +92,9 @@ struct Purpose
     EndReason reason = EndReason::None;
     uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
-    // Dungeons WD26: the kind a reopened purpose came from (ReopensAs: Questing), which it returns to at its end
-    // (ReturnsAs); Meet, stored 0, for a purpose set as it is or back to its first kind. A Company's aim (groups-2
-    // GR11): the kind it replaced, with an elite quest's id in target
+    // Dungeons WD26: the kind a reopened purpose came from (ReopensAs): Questing, which it returns to at its end
+    // (ReturnsAs), or a Company, which it does not; Meet, stored 0, for a purpose set as it is or back to its first
+    // kind. A Company's aim (groups-2 GR11): the kind it replaced, with an elite quest's id in target
     Kind origin = Kind::Meet;
 };
 
@@ -151,19 +151,22 @@ inline Kind AfterReady(Kind kind) { return kind == Kind::EliteQuest ? Kind::Ques
 inline bool QuestingParty(Kind kind) { return AfterReady(kind) == Kind::Questing; }
 // A Ready purpose of `from` may take a request of `to` (WS3b): a questing group asks for an elite quest's helpers
 // through its own purpose, which assembles again and comes back at Ready; or for a dungeon (dungeons WD26, WD.32),
-// which runs and returns to questing at its end
+// which runs and returns to questing at its end. A person's company goes to a dungeon the same way (groups-3 GC8), but
+// under a bot as its asker, and ends there: CompanyRules::Step makes the group a company again
 inline bool ReopensAs(Kind from, Kind to)
 {
-    return from == Kind::Questing && (to == Kind::EliteQuest || to == Kind::Dungeon);
+    return (from == Kind::Questing && (to == Kind::EliteQuest || to == Kind::Dungeon)) ||
+           (from == Kind::Company && to == Kind::Dungeon);
 }
 // The kind a purpose that ends while its group lives goes on as (GroupPurposeMgr::QuestOn): its origin when it was
-// reopened, else the kind it goes on as at Ready. The kind itself: it ends (a Company always: its origin is its aim)
+// reopened, else the kind it goes on as at Ready. The kind itself: it ends (a Company always: its origin is its aim; a
+// company's dungeon too: a company is a person's, never its asker's)
 inline Kind ReturnsAs(Purpose const& purpose)
 {
     if (purpose.kind == Kind::Company)
         return Kind::Company;
 
-    return purpose.origin != Kind::Meet ? purpose.origin : AfterReady(purpose.kind);
+    return purpose.origin != Kind::Meet && purpose.origin != Kind::Company ? purpose.origin : AfterReady(purpose.kind);
 }
 // The origin a stored purpose may hold: none, the kind it reopened from, or a Company's aim (questing, an elite quest)
 inline bool OriginFits(Purpose const& purpose)
@@ -535,13 +538,17 @@ public:
 
     // A questing group asks for what an elite quest lacks (WS3b) or for a dungeon (WD26): its Ready purpose takes the
     // request's kind, meeting place, target, deadline, needs and step and assembles again, remembering the kind it came
-    // from (origin); its asker and group stay. False when the asker
-    // has none, it is not Ready, the kinds do not reopen (ReopensAs) or the deadline does not fit the new kind
+    // from (origin); its asker and group stay. A company's passes from its person to the request's asker, a bot
+    // (groups-3 GC8). False when the asker has none, it is not Ready, the kinds do not reopen (ReopensAs), the deadline
+    // does not fit the new kind, or a company's request names no free bot
     bool Reopen(uint32_t asker, Purpose const& request, uint32_t now)
     {
         auto const it = _byAsker.find(asker);
         if (it == _byAsker.end() || it->second.state != State::Ready || !ReopensAs(it->second.kind, request.kind) ||
             (HasDeadline(request.kind) ? request.deadline <= now : request.deadline != 0))
+            return false;
+        bool const company = it->second.kind == Kind::Company;
+        if (company && (!request.asker || _byAsker.count(request.asker)))
             return false;
 
         Purpose& reopened = it->second;
@@ -556,7 +563,7 @@ public:
         reopened.needs = request.needs;
         reopened.step = request.step;
         reopened.state = State::Assembling;
-        return true;
+        return !company || Reseat(asker, request.asker);
     }
 
     // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c, WS3b): it takes the

@@ -94,9 +94,9 @@ void KindRules()
               GroupPurposeRules::AfterReady(Kind::Company) == Kind::Company,
           "a company is no questing party (the board does not plan it)");
     Check(!GroupPurposeRules::ReopensAs(Kind::Company, Kind::EliteQuest) &&
-              !GroupPurposeRules::ReopensAs(Kind::Company, Kind::Dungeon) &&
+              GroupPurposeRules::ReopensAs(Kind::Company, Kind::Dungeon) &&
               !GroupPurposeRules::ReopensAs(Kind::Questing, Kind::Company),
-          "no purpose reopens as or from a company");
+          "no purpose reopens as a company, and a company only as a dungeon (groups-3 GC8)");
     Check(GroupPurposeRules::DisbandReason(Kind::Company) == EndReason::Cancelled, "a disbanded company is cancelled");
 
     for (Aim const aim : {Aim{}, Aim{Kind::Questing, 0}, Aim{Kind::EliteQuest, ELITE_QUEST}})

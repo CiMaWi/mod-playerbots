@@ -304,15 +304,23 @@ inline bool Releases(Outcome const& outcome)
     return outcome.move == Move::End && outcome.reason == EndReason::PersonLeft;
 }
 
+// Whether a purpose's end, asked to release its bots, does (GroupPurposeMgr::EndPurpose): a dungeon's party with a
+// person stays together, as the person's company again (groups-3 GC8, GC.4)
+inline bool ReleasesAtEnd(bool release, Kind ended, bool withPerson)
+{
+    return release && !(withPerson && ended == Kind::Dungeon);
+}
+
 // Whether a purpose's end asks Step for the group that lives on (GroupPurposeMgr::EndPurpose): `returned`, the purpose
 // went back to questing (a dungeon's run end, an elite request's: QuestOn); else one that ended without its release,
-// but not the company's own end nor the replace that makes one. A release takes the members out
-inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reason)
+// but not the company's own end nor the replace that makes one. A release takes the members out, but for a dungeon's
+// party with a person (withPerson, ReleasesAtEnd)
+inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reason, bool withPerson = false)
 {
     if (returned)
         return true;
 
-    return !release && ended != Kind::Company && reason != EndReason::Replaced;
+    return !ReleasesAtEnd(release, ended, withPerson) && ended != Kind::Company && reason != EndReason::Replaced;
 }
 
 // Whether a bot takes a master at all (the accept, a real player's login beside it): never a random bot
@@ -364,11 +372,11 @@ inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster, ui
 }
 
 // GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
-// before (an account alt), and a member of a company (random bots, which have no master). `purpose` is the cached kind
-// of the bot's group purpose
-inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& purpose)
+// before (an account alt), and a member of a company (random bots, which have no master) or of a dungeon party with a
+// person (GC8). `purpose` is the cached kind of the bot's group purpose, withPerson the view's
+inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& purpose, bool withPerson = false)
 {
-    return masterIsPerson || purpose == Kind::Company;
+    return masterIsPerson || purpose == Kind::Company || (withPerson && purpose == Kind::Dungeon);
 }
 
 // GC7 (GR.25): the user's packets that also reach the random bots of their own group; every other packet of theirs is

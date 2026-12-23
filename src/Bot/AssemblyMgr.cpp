@@ -354,7 +354,9 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
     if (Group const* group = asker->GetGroup())
     {
         GroupPurposeRules::Purpose const* questing = purposes.ByGroup(group->GetGUID().GetCounter());
-        if (!questing || questing->state != State::Ready || !GroupPurposeRules::ReopensAs(questing->kind, order.kind) ||
+        // A company's dungeon is not asked here: its purpose is the person's (DungeonCompanyRules::Transition)
+        if (!questing || questing->kind != Kind::Questing || questing->state != State::Ready ||
+            !GroupPurposeRules::ReopensAs(questing->kind, order.kind) ||
             !ObjectAccessor::FindConnectedPlayer(PlayerGuid(questing->asker)))
             return refuse(REFUSED_GROUPED, "the bot is in a group: a request starts alone or from a questing group");
         // Dungeons WD26: the asker's needs are its own lone party's; the group's are the roles its members leave open

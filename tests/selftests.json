@@ -868,6 +868,16 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "dungeon-company-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "dungeon-company-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "person-invites-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

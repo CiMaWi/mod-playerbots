@@ -44,8 +44,9 @@ public:
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
-        uint8 step = 0;     // assembly's current step (WS12e: city sends the asker to a capital)
-        uint32 target = 0;  // the kind's target (a dungeon's catalogue id, dungeons WD6a), 0 for none
+        uint8 step = 0;           // assembly's current step (WS12e: city sends the asker to a capital)
+        uint32 target = 0;        // the kind's target (a dungeon's catalogue id, dungeons WD6a), 0 for none
+        bool withPerson = false;  // a dungeon's party that holds a person (groups-3 GC8), as of the last publish
     };
     struct View
     {
