@@ -170,6 +170,19 @@ void TestTowers()
     Task const* const captain = Find(last, TaskKind::Relieve, Alterac::OUR_CAPTAIN);
     Check(all && captain && all->Wanted == 10 && captain->Wanted == 10, "two in danger share that half");
     field.OurCaptain.reset();
+    Alterac::Node const other = field.Ours[1];
+    field.Ours[1] = field.Ours[0];
+    field.Ours[1].Id = OUR_GRAVEYARD;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 10, "so do two towers");
+    field.Ours[1].TurnsAtMs = 20000;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 20 && !Find(last, TaskKind::Relieve, OUR_GRAVEYARD),
+          "one that burns before anybody is there takes nobody from the other");
+    field.Ours[1] = other;
+    field.OurCaptain.reset();
     field.CaptainCalls = false;
     field.Theirs[0].Burnt = field.Theirs[1].Burnt = false;
     field.Ours[0].Burnt = true;
