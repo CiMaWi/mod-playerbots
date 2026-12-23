@@ -94,7 +94,7 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         End(flight, outcome, foes, nearestYards, nowMs);
         return false;
     }
-    if (Hinder(flight, nowMs))
+    if (Hinder(flight, nearestYards, nowMs))
         return true;
     // A bot that cannot move now (rooted, stunned, feared) waits and may fight back meanwhile
     if (!canMove)
@@ -108,14 +108,23 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
     y = 0.0f;
     nearestYards = 0.0f;
     uint32 foes = 0;
+    std::vector<Unit*> seen;
     // The PvP combat references hold whoever attacks the bot or it attacked. (getAttackers() holds only the units
     // whose melee victim the bot is: no caster)
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
-        Unit* const other = ref ? ref->GetOther(bot) : nullptr;
-        if (!other || !other->IsInWorld() || other->GetMapId() != bot->GetMapId() || !other->IsAlive() ||
-            other->IsTotem())
+        Unit* other = ref ? ref->GetOther(bot) : nullptr;
+        if (!other || other->IsTotem())
             continue;
+        // A pet stands for its owner: it is as fast as the bot and cannot be shaken, but it turns back when he falls
+        // behind, and the way out leads away from him
+        if (Player* const owner = other->GetCharmerOrOwnerPlayerOrPlayerItself();
+            owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap() && owner->IsAlive())
+            other = owner;
+        if (!other->IsInWorld() || other->GetMapId() != bot->GetMapId() || !other->IsAlive() ||
+            std::find(seen.begin(), seen.end(), other) != seen.end())
+            continue;
+        seen.push_back(other);
         float const yards = bot->GetExactDist2d(other);
         if (!foes || yards < nearestYards)
             nearestYards = yards;
@@ -131,15 +140,17 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
     return foes;
 }
 
-bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, uint32 nowMs)
+bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, float nearestYards, uint32 nowMs)
 {
-    if (flight.hindered)
+    uint32 const sinceMs = nowMs - flight.startMs;
+    bool const over = !flight.hinderNoted && sinceMs >= HinderRules::PRESS_MS;
+    bool const asks = HinderRules::Asks(sinceMs, flight.hinders, nowMs - flight.hinderMs, nearestYards);
+    if (!over && !asks)
         return false;
 
-    uint32 const sinceMs = nowMs - flight.startMs;
     auto const note = [&](char const* choice, char const* reason, Player const* foe)
     {
-        flight.hindered = true;
+        flight.hinderNoted = true;
         if (!WorldLog::Active())
             return;
         WorldLogFormat::Alternatives alternatives;
@@ -169,7 +180,6 @@ bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, uint32 nowMs)
     std::sort(foes.begin(), foes.end(),
               [this](Player const* a, Player const* b) { return bot->GetExactDistSq(a) < bot->GetExactDistSq(b); });
 
-    bool known = false;
     for (Player* const foe : foes)
     {
         HinderRules::Foe const seen{
@@ -185,21 +195,26 @@ bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, uint32 nowMs)
             uint32 const spell = AI_VALUE2(uint32, "spell id", tool.spell);
             if (!spell || !bot->HasSpell(spell))
                 continue;
-            known = true;
+            flight.hinderKnown = true;
             Unit* const target = tool.around ? static_cast<Unit*>(bot) : foe;
-            if (sinceMs >= HinderRules::PRESS_MS || !botAI->CanCastSpell(spell, target))
+            if (!asks || !botAI->CanCastSpell(spell, target))
                 continue;
             if (botAI->CastSpell(spell, target))
             {
+                ++flight.hinders;
+                flight.hinderMs = nowMs;
                 note("hinder", HinderRules::Word(tool.hold), foe);
                 WorldPvp::NoteAnswered(botAI);
+                return true;
             }
-            // Pressed, or it turns towards the pursuer first
-            return true;
+            // It turns towards the pursuer first; later on it runs on instead
+            if (sinceMs < HinderRules::PRESS_MS)
+                return true;
         }
     }
-    if (sinceMs >= HinderRules::PRESS_MS)
-        note("none", known ? "late" : foes.empty() && held ? "held" : "no_tool", foes.empty() ? nullptr : foes.front());
+    if (over)
+        note("none", flight.hinderKnown ? "late" : foes.empty() && held ? "held" : "no_tool",
+             foes.empty() ? nullptr : foes.front());
     return false;
 }
 

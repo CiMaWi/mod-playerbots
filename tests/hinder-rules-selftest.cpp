@@ -5,7 +5,8 @@
  */
 
 // Selftest of the tool a fleeing bot presses at its pursuer (src/Ai/World/Pvp/HinderRules.h, open-world fights VW16):
-// which hold helps against whom, the reach, a tool that is not ready, and how a pursuer hurts.
+// which hold helps against whom, the reach, a tool that is not ready, how a pursuer hurts and when a
+// flight asks.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Pvp tests/hinder-rules-selftest.cpp
 
@@ -68,12 +69,22 @@ void Pursuers()
     Check(PursuerOf(7, false, true) == Pursuer::Caster && PursuerOf(7, false, false) == Pursuer::Contact,
           "a shaman by its cast");
 }
+
+void Moments()
+{
+    Check(Asks(0, 0, 0, 30.0f) && !Asks(PRESS_MS, 0, 0, 30.0f), "the start lasts 1.5 s, whatever the distance");
+    Check(Asks(9000, 0, 0, 10.0f), "later one who is on the bot is worth the first tool");
+    Check(!Asks(1000, 1, 900, 3.0f) && Asks(5000, 1, AGAIN_MS, 3.0f), "a while between two");
+    Check(!Asks(9000, 1, 8000, 10.5f), "no second one at a distance");
+    Check(!Asks(20000, PRESSES, 9000, 3.0f), "three in a flight");
+}
 }  // namespace
 
 int main()
 {
     Tools();
     Pursuers();
+    Moments();
     std::printf("hinder-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

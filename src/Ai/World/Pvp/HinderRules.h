@@ -150,9 +150,21 @@ constexpr int Best(std::uint8_t playerClass, Foe const& foe, std::uint32_t tried
     return best;
 }
 
-// One tool per flight, pressed within this time of its start: a tool under the global cooldown or a turn towards the
-// pursuer still counts, the bot runs meanwhile. Later the tool would cost more way than it gains
+// When a flight asks for a tool. At its start, within this time: a tool under the global cooldown or a turn towards the
+// pursuer still counts, the bot runs meanwhile
 constexpr std::uint32_t PRESS_MS = 1500;
+// Later, each time a pursuer is on the bot again: this close, this long after the last tool, so many in one flight. A
+// tool wins a few seconds, and who has a way to close in is back after it
+constexpr float ON_BOT_YARDS = 10.0f;
+constexpr std::uint32_t AGAIN_MS = 4000;
+constexpr std::uint32_t PRESSES = 3;
+
+constexpr bool Asks(std::uint32_t sinceStartMs, std::uint32_t presses, std::uint32_t sincePressMs, float yards)
+{
+    if (!presses && sinceStartMs < PRESS_MS)
+        return true;
+    return presses < PRESSES && yards <= ON_BOT_YARDS && (!presses || sincePressMs >= AGAIN_MS);
+}
 
 // The world log's word of a hold (literals: the log keeps the pointer)
 constexpr char const* Word(Hold hold)

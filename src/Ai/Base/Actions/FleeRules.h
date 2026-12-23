@@ -17,8 +17,8 @@ namespace FleeRules
 enum class Outcome : std::uint8_t
 {
     None,
-    Escaped,   // out of PvP combat, or the escape distance from every attacker
-    Cornered,  // the nearest attacker got no farther for the cornered time
+    Escaped,   // out of PvP combat, or clear of every attacker
+    Cornered,  // the nearest attacker, close behind, got no farther for the cornered time
     Bound      // the flight's time bound
 };
 
@@ -40,6 +40,12 @@ constexpr char const* Word(Outcome outcome)
 
 // A gain is the nearest attacker this much farther than ever before in the flight
 constexpr float GAIN_YARDS = 1.0f;
+// A flight runs on this far past the escape distance, where the next one would begin: a pursuer who is dropped at the
+// escape distance itself is back within it a second later
+constexpr float CLEAR_FACTOR = 1.5f;
+// Farther behind than this a pursuer corners nobody: one who is as fast as the bot does not catch it, and one who
+// stops to cast falls back. The flight goes on until its bound
+constexpr float CORNERED_YARDS = 10.0f;
 // A turn adds at most this much to the time without a gain, so a pause of the bot's AI (a stun, a delay) counts once
 constexpr std::uint32_t TURN_MS = 1000;
 
@@ -70,8 +76,11 @@ struct Flight
     bool lookFailed = false;
     bool lookHolds = false;
     std::uint32_t lookMs = 0;
-    // The flight's one tool against a pursuer (HinderRules.h) is pressed, or its time is over
-    bool hindered = false;
+    // The tools pressed at pursuers (HinderRules.h), the last one's time, and whether the start's row is written
+    std::uint32_t hinders = 0;
+    std::uint32_t hinderMs = 0;
+    bool hinderNoted = false;
+    bool hinderKnown = false;
 };
 
 // Whether a flight begins: enemy players are in PvP combat with the bot, the nearest closer than the escape distance,
@@ -92,19 +101,19 @@ inline void Begin(Flight& flight, float nearestYards, std::uint32_t nowMs)
 
 // One turn of a flight under way. `foes`: the enemy players in PvP combat with the bot, `nearestYards` the nearest's
 // distance; `canMove`: the bot is not rooted, stunned or the like. The time without a gain counts only turns in which
-// the bot can move, and the measure starts again from where the nearest attacker is when it can move again
+// the bot can move and the nearest attacker is close behind, and the measure starts again from where he is after that
 inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, bool canMove, std::uint32_t nowMs,
                      Limits const& limits)
 {
     std::uint32_t const turnMs = std::min<std::uint32_t>(nowMs - flight.lastMs, TURN_MS);
     flight.lastMs = nowMs;
-    if (!foes || nearestYards >= limits.escapeYards)
+    if (!foes || nearestYards >= limits.escapeYards * CLEAR_FACTOR)
         return Outcome::Escaped;
     if (nowMs - flight.startMs >= limits.boundMs)
-        return Outcome::Bound;
-    if (!canMove || nearestYards >= flight.bestYards + GAIN_YARDS)
+        return nearestYards >= limits.escapeYards ? Outcome::Escaped : Outcome::Bound;
+    if (!canMove || nearestYards >= flight.bestYards + GAIN_YARDS || nearestYards > CORNERED_YARDS)
     {
-        flight.bestYards = nearestYards;
+        flight.bestYards = std::min(nearestYards, CORNERED_YARDS);
         flight.noGainMs = 0;
         return Outcome::None;
     }
