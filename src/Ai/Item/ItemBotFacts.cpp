@@ -108,9 +108,10 @@ std::uint32_t EnchantOf(Record const& record)
 }  // namespace
 
 // No names, no ids: the spell data says it
-PoisonKind PoisonKindOf(Record const& record)
+PoisonKind PoisonKindOf(Record const& record) { return PoisonKindOfEnchant(EnchantOf(record)); }
+
+PoisonKind PoisonKindOfEnchant(std::uint32_t enchantId)
 {
-    std::uint32_t const enchantId = EnchantOf(record);
     SpellItemEnchantmentEntry const* enchant = enchantId ? sSpellItemEnchantmentStore.LookupEntry(enchantId) : nullptr;
     if (!enchant)
         return PoisonKind::None;

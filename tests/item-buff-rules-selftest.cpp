@@ -840,6 +840,26 @@ void CoatCases()
     Check(CoatEntry(Coat(duelist, threeKinds, rogueSword), threeKinds) == 43233 &&
               CoatEntry(Coat(duelist, threeKinds, rogueSword, true), threeKinds) == 3775,
           "coat: against players a rogue who spends the stacks keeps the deadly one on the main hand");
+    Check(CoatEntry(Coat(duelist, poisons, rogueSword), poisons) == 43231 &&
+              CoatEntry(Coat(duelist, poisons, rogueSword, true), poisons) == 43233,
+          "coat: without a slowing poison to take the stacks stay on the off hand");
+    TargetView worn = rogueSword;
+    worn.itemHasCoating = true;
+    auto const over = [&](BuffBot const& bot, PoisonKind kind)
+    {
+        std::vector<PoisonKind> kinds;
+        for (UsableEntry const& entry : threeKinds.list)
+            kinds.push_back(PoisonKindOfEntry(entry.item.entry));
+        return PickCoating(bot, threeKinds.list, threeKinds.records, {}, worn, true, kinds, kind).reason;
+    };
+    BuffBot hunter = duelist;
+    hunter.slows = false;
+    Check(over(duelist, PoisonKind::Deadly) != BuffReason::Coated &&
+              over(duelist, PoisonKind::Slowing) == BuffReason::Coated &&
+              over(hunter, PoisonKind::Slowing) != BuffReason::Coated &&
+              over(hunter, PoisonKind::Deadly) == BuffReason::Coated &&
+              over(duelist, PoisonKind::None) == BuffReason::Coated,
+          "coat: a coated weapon is coated anew only when the slowing poison comes or goes");
     poisons.list[0].count = 0;
     Check(CoatEntry(Coat(rogue, poisons, rogueSword), poisons) == 43233,
           "coat: the deadly poison fills the main hand when the instant is used up");

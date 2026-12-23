@@ -4955,8 +4955,7 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
                                     DEADLY_POISON_IV,
                                     DEADLY_POISON_III,
                                     DEADLY_POISON_II,
-                                    DEADLY_POISON,
-                                    CRIPPLING_POISON};
+                                    DEADLY_POISON};
 
     for (Item* item : items)
     {

@@ -62,6 +62,7 @@ using ItemUse::CoatingStats;
 using ItemUse::InControl;
 using ItemUse::ItemsOf;
 using ItemUse::PoisonKindOf;
+using ItemUse::PoisonKindOfEnchant;
 using ItemUse::RoleOf;
 using ItemUse::ViewOfWeapon;
 using ItemUse::WeightsOf;
@@ -90,6 +91,7 @@ struct Holdings
     std::vector<ItemUse::Record> records;
     std::vector<std::uint32_t> auraGroups;
     std::vector<std::int32_t> auraAmounts;
+    bool inBattleground{false};             // a queued bot that enters one asks again (BuffBot::slows)
     std::array<std::uint32_t, 2> coat{};    // WI8b: the temporary enchantment on the main and the off hand, 0: none
     std::vector<Item*> scrolls;             // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
     std::vector<Item*> gems;                // WI22d: the gems in the bags
@@ -222,6 +224,7 @@ void ReadReach(Player* bot, Holdings& held)
 
 void ReadCoats(Player* bot, Holdings& held)
 {
+    held.inBattleground = bot->InBattleground();
     for (std::size_t i = 0; i < COAT_SLOTS.size(); ++i)
     {
         Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, COAT_SLOTS[i]);
@@ -234,6 +237,7 @@ std::uint64_t SignatureOf(Holdings const& held)
     std::uint64_t hash = FNV_OFFSET;
     Mix(hash, held.coat[0]);
     Mix(hash, held.coat[1]);
+    Mix(hash, held.inBattleground);
     for (ItemUse::UsableEntry const& entry : held.list)
     {
         Mix(hash, entry.record);
@@ -318,7 +322,9 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     buffBot.classMask = 1u << (bot->getClass() - 1);
     buffBot.reach = held.reach;
     constexpr uint32 SPELL_MUTILATE_RANK_1 = 1329;
-    buffBot.slows = ahead == ItemUse::Ahead::Battleground;  // class matchups VM10; arenas too
+    // class matchups VM10: in a battleground or an arena, or by the console's word; not while only queued, when the bot
+    // still fights creatures
+    buffBot.slows = ahead == ItemUse::Ahead::Battleground && (bot->InBattleground() || !bot->InBattlegroundQueue());
     buffBot.stacks = bot->HasSpell(SPELL_MUTILATE_RANK_1);  // the Assassination talent: Envenom spends the stacks
     return buffBot;
 }
@@ -354,8 +360,9 @@ std::vector<HandPick> PickCoats(Player* bot, ItemUse::BuffBot const& buffBot, Ho
             Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, COAT_SLOTS[hand]);
             if (!weapon)
                 continue;
-            ItemUse::CoatPick const pick = ItemUse::PickCoating(buffBot, coatList, held.records, coatStats,
-                                                                ViewOfWeapon(weapon), hand == 1, coatKinds);
+            ItemUse::CoatPick const pick =
+                ItemUse::PickCoating(buffBot, coatList, held.records, coatStats, ViewOfWeapon(weapon), hand == 1,
+                                     coatKinds, PoisonKindOfEnchant(held.coat[hand]));
             if (pick.index < 0)
                 continue;
             coats.push_back({pick, COAT_SLOTS[hand]});
@@ -565,8 +572,16 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
         ItemUse::UsableEntry const& entry = held.list[static_cast<std::size_t>(hand.pick.index)];
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, ItemUse::CoatChoice(hand.pick),
                            ItemUse::BuffReasonWord(hand.pick.reason), hand.pick.score, {}, entry.item.entry);
-        if (hand.pick.use)
-            state.queue.push_back(ItemUse::BuffUse{entry.item.guid, entry.item.entry, hand.slot});
+        if (!hand.pick.use)
+            continue;
+        // a poison in another's place: the old one is wiped off first, as a player cancels it
+        if (Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, hand.slot);
+            weapon && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
+        {
+            bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
+            weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
+        }
+        state.queue.push_back(ItemUse::BuffUse{entry.item.guid, entry.item.entry, hand.slot});
     }
     for (EnchantPieces::ScrollUse const& use : scrolls)
     {
