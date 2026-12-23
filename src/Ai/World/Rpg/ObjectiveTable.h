@@ -68,8 +68,12 @@ struct Point
     PointStates states;
     std::uint32_t credit{0};  // the creature its capture counts as in the area's quests; 0: none of its own
     float rise{0.0f};         // it hangs this far above the ground, atop a tower no way leads up to
+    // Where a way to it goes, from the point: aside of a tower whose own floor no walk joins and no flight lands on
+    float asideX{0.0f};
+    float asideY{0.0f};
 
-    // Where a walk to it goes: the ground under it
+    constexpr float FootX() const { return x + asideX; }
+    constexpr float FootY() const { return y + asideY; }
     constexpr float FootZ() const { return z - rise; }
 };
 
@@ -182,11 +186,11 @@ inline constexpr Point HELLFIRE_POINTS[] = {
     {182173, -290.016f, 3702.42f, 56.6729f, "stadium", {2472, 2471, 2470}, 19029},
 };
 inline constexpr Point TEROKKAR_POINTS[] = {
-    {183104, -3081.65f, 5335.03f, 17.1853f, "northwest", {2681, 2683, 2682}, 0, 39.0f},
-    {183411, -2939.9f, 4788.73f, 18.987f, "north", {2686, 2684, 2685}, 0, 39.0f},
-    {183412, -3174.94f, 4440.97f, 16.2281f, "northeast", {2690, 2688, 2689}, 0, 39.0f},
-    {183413, -3603.31f, 4529.15f, 20.9077f, "southeast", {2696, 2694, 2695}, 0, 39.0f},
-    {183414, -3812.37f, 4899.3f, 17.7249f, "south", {2693, 2691, 2692}, 0, 39.0f},
+    {183104, -3081.65f, 5335.03f, 17.1853f, "northwest", {2681, 2683, 2682}, 0, 38.6f, 0.0f, 34.0f},
+    {183411, -2939.9f, 4788.73f, 18.987f, "north", {2686, 2684, 2685}, 0, 39.1f, 0.0f, 34.0f},
+    {183412, -3174.94f, 4440.97f, 16.2281f, "northeast", {2690, 2688, 2689}, 0, 38.0f, 0.0f, 34.0f},
+    {183413, -3603.31f, 4529.15f, 20.9077f, "southeast", {2696, 2694, 2695}, 0, 38.7f, -24.0f, 24.0f},
+    {183414, -3812.37f, 4899.3f, 17.7249f, "south", {2693, 2691, 2692}, 0, 38.8f, 24.0f, -24.0f},
 };
 inline constexpr Point ZANGARMARSH_POINTS[] = {
     {182523, 303.243f, 6841.36f, 40.1245f, "east", {2652, 2650, 2651}},

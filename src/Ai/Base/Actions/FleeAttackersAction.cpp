@@ -15,7 +15,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "FleeConfig.h"
-#include "HinderRules.h"
+#include "HinderPress.h"
 #include "ItemUsable.h"
 #include "Log.h"
 #include "Map.h"
@@ -95,7 +95,7 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         End(flight, outcome, foes, nearestYards, nowMs);
         return false;
     }
-    if (Hinder(flight, nearestYards, nowMs))
+    if (HinderPursuer(flight, nearestYards, nowMs))
         return true;
     // A bot that cannot move now (rooted, stunned, feared) waits and may fight back meanwhile
     if (!canMove)
@@ -148,7 +148,7 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
     return foes;
 }
 
-bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, float nearestYards, uint32 nowMs)
+bool FleeAttackersAction::HinderPursuer(FleeRules::Flight& flight, float nearestYards, uint32 nowMs)
 {
     uint32 const sinceMs = nowMs - flight.startMs;
     bool const over = !flight.hinderNoted && sinceMs >= HinderRules::PRESS_MS;
@@ -189,34 +189,24 @@ bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, float nearestYards, 
 
     for (Player* const foe : foes)
     {
-        HinderRules::Foe const seen{
-            HinderRules::PursuerOf(foe->getClass(), foe->IsInFeralForm(), foe->HasUnitState(UNIT_STATE_CASTING)),
-            bot->GetDistance(foe), foe->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED),
-            foe->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE)};
-        uint32 tried = 0;
-        for (int best = HinderRules::Best(bot->getClass(), seen, tried); best != HinderRules::NONE;
-             best = HinderRules::Best(bot->getClass(), seen, tried))
+        HinderRules::Hold hold;
+        // In the first moment it waits for a turn towards the pursuer; later on it takes another tool or runs on
+        switch (Hinder::PressAt(botAI, foe, asks, sinceMs < HinderRules::PRESS_MS, hold))
         {
-            HinderRules::Tool const& tool = HinderRules::TOOLS[best];
-            tried |= 1u << best;
-            uint32 const spell = AI_VALUE2(uint32, "spell id", tool.spell);
-            if (!spell || !bot->HasSpell(spell))
-                continue;
-            flight.hinderKnown = true;
-            Unit* const target = tool.around ? static_cast<Unit*>(bot) : foe;
-            if (!asks || !botAI->CanCastSpell(spell, target))
-                continue;
-            if (botAI->CastSpell(spell, target))
-            {
+            case Hinder::Press::Pressed:
                 ++flight.hinders;
                 flight.hinderMs = nowMs;
-                note("hinder", HinderRules::Word(tool.hold), foe);
+                note("hinder", HinderRules::Word(hold), foe);
                 WorldPvp::NoteAnswered(botAI);
+                WorldPvp::NoteHeldOff(botAI, nowMs);
                 return true;
-            }
-            // It turns towards the pursuer first; later on it runs on instead
-            if (sinceMs < HinderRules::PRESS_MS && !tool.around && !bot->HasInArc(static_cast<float>(M_PI), foe))
+            case Hinder::Press::Turns:
                 return true;
+            case Hinder::Press::NotReady:
+                flight.hinderKnown = true;
+                break;
+            case Hinder::Press::None:
+                break;
         }
     }
     if (over)

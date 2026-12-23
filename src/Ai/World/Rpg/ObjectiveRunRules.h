@@ -30,6 +30,7 @@ struct RunTuning
     std::uint32_t noProgressMs{4 * 60 * 1000};  // the bar has not moved the bot's way for this long
     std::uint32_t maxDeaths{3};                 // deaths at the objective in one visit
     std::uint32_t onward{2};                    // points taken in one visit without a quest that wants more
+    std::uint32_t lostWays{2};                  // ways that fail before one more ends the visit
 };
 
 enum class Step : std::uint8_t
@@ -108,13 +109,23 @@ inline bool Failed(StatusEnd::Outcome outcome, std::string_view word)
            word == "no_progress" || word == "no_load" || word == "no_quest";
 }
 
-// How near its foot a walk to a point ends: half the radius, and less where the point hangs so high that this would
-// end outside (the core measures in 3D)
+// Whether the bot sets out again after a way that failed: another start often finds one. Not into a danger, and not
+// after its deaths on the way
+inline bool SetsOutAgain(StatusEnd::Outcome outcome, std::string_view word, std::uint32_t lost,
+                         RunTuning const& tuning = {})
+{
+    return lost < tuning.lostWays &&
+           (outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Abandoned) && word != "death" &&
+           word != "trip_deaths";
+}
+
+// How near its foot a walk to a point ends: half the radius, and less where the point hangs so high, or its foot lies
+// so far aside, that this would end outside (the core measures in 3D)
 inline float WalkReach(Point const& point, float radius)
 {
     float const sure = 0.8f * radius;
     float const level = std::sqrt(std::max(0.0f, sure * sure - point.rise * point.rise));
-    return std::min(0.5f * radius, level);
+    return std::min(0.5f * radius, std::max(0.0f, level - std::hypot(point.asideX, point.asideY)));
 }
 
 inline constexpr std::uint8_t ALL_WANTED = 0xFF;
