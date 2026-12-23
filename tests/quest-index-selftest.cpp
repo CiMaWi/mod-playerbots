@@ -1062,6 +1062,54 @@ void SourcePlaces()
     Check(SameIndex(idx, again), "the build with sources is deterministic");
 }
 
+// Questing-coverage: a place that a quest's state opens stays only for a side without another one for the quest; the
+// items that call a person go through the build as they are
+void Gates()
+{
+    constexpr std::uint32_t OPEN = 1101;    // always there
+    constexpr std::uint32_t PHASED = 1102;  // in a phase
+    constexpr std::uint32_t MASKED = 1103;  // hostile to the Horde until an aura
+    constexpr std::uint32_t ENEMY = 1104;   // hostile to the Horde for good
+    QuestGather in;
+    for (std::uint32_t const id : {201, 202, 203, 204})
+        in.quests.push_back(Quest(id, 10, 8));
+    auto const place = [&in](std::uint32_t entry, float x)
+    {
+        QuestPlace one;
+        one.mapId = MAP_A;
+        one.x = x;
+        one.entry = entry;
+        in.places.push_back(one);
+        return &in.places.back();
+    };
+    in.places.reserve(4);
+    place(OPEN, 0.0f);
+    place(PHASED, 200.0f)->gatePhase = 2;
+    QuestPlace* const masked = place(MASKED, 400.0f);
+    masked->gateFaction = 7;
+    masked->gateSides = 1u << 1;
+    place(ENEMY, 600.0f)->hostileTo = 1u << 1;
+    in.relations = {{201, OPEN, false, true},   {201, PHASED, false, true}, {202, PHASED, false, true},
+                    {203, ENEMY, false, true},  {203, PHASED, false, true}, {204, MASKED, false, true},
+                    {204, PHASED, false, true}, {204, PHASED, false, false}};
+    in.calls = {{202, 9001, 1105, false, true}};
+    QuestIndex const idx = QuestIndex::Build(in);
+    auto const enders = [&idx](std::uint32_t quest)
+    {
+        std::vector<std::uint32_t> entries;
+        for (std::uint32_t const at : idx.Find(quest)->enders)
+            entries.push_back(idx.places[at].entry);
+        return entries;
+    };
+    using Entries = std::vector<std::uint32_t>;
+    Check(enders(201) == Entries{OPEN}, "an ender that is always there leaves the gated one out");
+    Check(enders(202) == Entries{PHASED}, "a gated ender stays where it is the only one");
+    Check(enders(203) == Entries{PHASED, ENEMY}, "a gated ender stays for the side the other one is hostile to");
+    Check(enders(204) == Entries{PHASED, MASKED}, "enders gated for a side without another one stay");
+    Check(idx.Find(204)->givers.size() == 1, "givers and enders are weighed apart");
+    Check(idx.calls.size() == 1 && idx.calls.front().item == 9001, "the calls reach the index");
+}
+
 int main()
 {
     QuestGather const input = Synthetic();
@@ -1073,6 +1121,7 @@ int main()
     Givers(idx);
     Camps(idx);
     Objectives(idx);
+    Gates();
     SourcePlaces();
     Hubs(idx);
     Guards(idx);
