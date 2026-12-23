@@ -53,22 +53,19 @@ uint32 AgeMs(Aura const* aura)
     return most > 0 ? static_cast<uint32>(std::max(most - aura->GetDuration(), 0)) : std::numeric_limits<uint32>::max();
 }
 
-DispelRules::Set SetOf(SpellInfo const* spell)
+// An effect that a dispel takes and that only marks: no damage, control or slow of its own
+bool IsMark(SpellInfo const* spell)
 {
     if (spell->Dispel == DISPEL_NONE || spell->IsPositive())
-        return DispelRules::Set::Other;
-    DispelRules::Set kind = DispelRules::Set::Mark;
-    for (SpellEffectInfo const& effect : spell->Effects)
-    {
-        if (!effect.IsEffect())
-            continue;
-        if (!effect.IsAura() || DispelRules::IsControl(effect.ApplyAuraName) ||
-            DispelRules::IsHinder(effect.ApplyAuraName))
-            return DispelRules::Set::Other;
-        if (DispelRules::IsDamageOverTime(effect.ApplyAuraName))
-            kind = DispelRules::Set::DamageOverTime;
-    }
-    return kind;
+        return false;
+    return std::all_of(spell->Effects.begin(), spell->Effects.end(),
+                       [](SpellEffectInfo const& effect)
+                       {
+                           uint32 const aura = effect.ApplyAuraName;
+                           return !effect.IsEffect() ||
+                                  (effect.IsAura() && !DispelRules::IsControl(aura) && !DispelRules::IsHinder(aura) &&
+                                   !DispelRules::IsDamageOverTime(aura));
+                       });
 }
 
 // The types a cast takes off a unit, those of the spells its aura keeps casting (Abolish Disease) included
@@ -155,11 +152,8 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
 Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit)
 {
     Seen seen;
-    if (unit && unit->IsPlayer())
-    {
-        seen.set = spell->Id;
-        seen.kind = SetOf(spell);
-    }
+    if (unit && unit->IsPlayer() && IsMark(spell))
+        seen.mark = spell->Id;
     uint32 const types = DispelTypes(spell);
     Unit::VisibleAuraMap const* const visible = types && unit ? unit->GetVisibleAuras() : nullptr;
     if (!visible)
@@ -176,12 +170,12 @@ Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit)
 
 void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit)
 {
-    if (!seen.dispels && !seen.set)
+    if (!seen.dispels && !seen.mark)
         return;
     DispelRules::Removed& removed = RemovedBy(botAI);
     uint32 const nowMs = getMSTime();
-    if (seen.set)
-        removed.NoteSet(unit->GetGUID().GetRawValue(), seen.set, seen.kind, nowMs);
+    if (seen.mark)
+        removed.NoteMark(seen.mark, nowMs);
     if (!seen.dispels)
         return;
     removed.Cast(nowMs);
@@ -189,13 +183,9 @@ void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit)
         removed.Note(unit->GetGUID().GetRawValue(), seen.spells[i], nowMs);
 }
 
-bool SetWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit)
+bool MarkWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit)
 {
     SpellInfo const* const info = unit->IsPlayer() ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!info)
-        return false;
-    DispelRules::Set const kind = SetOf(info);
-    return kind != DispelRules::Set::Other &&
-           RemovedBy(botAI).SetWaits(unit->GetGUID().GetRawValue(), spellId, kind, getMSTime());
+    return info && IsMark(info) && RemovedBy(botAI).MarkWaits(spellId, getMSTime());
 }
 }  // namespace DispelFacts

@@ -28,7 +28,6 @@ constexpr std::int32_t WORTH_BOOST_PCT = 15;   // [E] and a haste or a damage bo
 constexpr std::uint32_t RETURN_MS = 10000;     // [E] an effect put back after a dispel stays for so long
 constexpr std::uint32_t PAUSE_MS = 3000;       // [E] so long after a dispel the next one is for a lost control only
 constexpr std::uint32_t MARK_WAIT_MS = 20000;  // [E] a mark on an enemy player pays for its cast in about so long
-constexpr std::uint32_t AGAIN_WAIT_MS = 8000;  // [E] damage over time the enemy had removed is not put back for so long
 // The core dispels no disease off a unit with this aura (Unit::GetDispellableAuraList)
 constexpr std::uint32_t SPELL_DISEASE_BLOCK = 50536;
 
@@ -200,14 +199,6 @@ constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
     return false;
 }
 
-// What an effect does to an enemy that a dispel can take off it
-enum class Set : std::uint8_t
-{
-    Other,  // it hinders or controls, or no dispel takes it
-    Mark,
-    DamageOverTime
-};
-
 // What the bot has dispelled of late: the effects of the type that were on the unit at each cast. Which of them the
 // cast took is not known, but one that is younger than the cast has been put back since
 struct Removed
@@ -221,9 +212,9 @@ struct Removed
 
     std::array<Entry, 16> entries{};
     std::size_t next = 0;
-    // What the bot set on enemies: marks (unit 0, on whichever enemy) and damage over time
-    std::array<Entry, 16> sets{};
-    std::size_t nextSet = 0;
+    // The marks the bot set: effects on an enemy that by themselves neither harm nor hinder it
+    std::array<Entry, 4> marks{};
+    std::size_t nextMark = 0;
     std::uint32_t lastMs = 0;
     bool any = false;
 
@@ -232,21 +223,15 @@ struct Removed
         Put(entries, next, Entry{unit, spell, nowMs});
     }
 
-    constexpr void NoteSet(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs)
-    {
-        if (kind != Set::Other)
-            Put(sets, nextSet, Entry{kind == Set::Mark ? 0 : unit, spell, nowMs});
-    }
+    constexpr void NoteMark(std::uint32_t spell, std::uint32_t nowMs) { Put(marks, nextMark, Entry{0, spell, nowMs}); }
 
-    // A mark (it neither harms nor hinders by itself) pays for its cast only while it stays. One missing so soon after
-    // the bot set it was removed, or the bot turned to another enemy and may turn again: either way the next would not
-    // stay long. Damage over time missing so soon was removed, and would be again
-    constexpr bool SetWaits(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs) const
+    // A mark pays for its cast only while it stays. One missing so soon after the bot set it was removed, or the bot
+    // turned to another enemy and may turn again: either way the next would not stay long
+    constexpr bool MarkWaits(std::uint32_t spell, std::uint32_t nowMs) const
     {
-        std::uint32_t const waitMs = kind == Set::Mark ? MARK_WAIT_MS : AGAIN_WAIT_MS;
-        for (Entry const& entry : sets)
-            if (entry.spell && entry.spell == spell && entry.unit == (kind == Set::Mark ? 0 : unit))
-                return kind != Set::Other && nowMs - entry.castMs < waitMs;
+        for (Entry const& entry : marks)
+            if (entry.spell && entry.spell == spell)
+                return nowMs - entry.castMs < MARK_WAIT_MS;
         return false;
     }
 
