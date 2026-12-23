@@ -327,7 +327,8 @@ inline FinderMove FinderMoveOf(bool group, bool ready, bool queued, bool inside,
 
 // Dungeons WD6c: the finder's roles of a party from each member's own, in group order (the leader first): at most one
 // tank, one healer and three damage dealers, as the finder's role check takes them (LFGMgr::CheckGroupRoles). A member
-// keeps its own role while that role's slot is free; the others fill the free slots in order, tank, healer, damage
+// keeps its own role while that role's slot is free; the others deal damage while a damage slot is free, so a party of
+// fewer than five names no tank or healer that is none, and only then fill the tank's and the healer's
 enum class FinderRole : uint8_t
 {
     Tank,
@@ -355,12 +356,13 @@ inline std::vector<FinderRole> FinderRoles(std::vector<FinderRole> const& own, F
     {
         if (placed[i])
             continue;
-        for (size_t role = 0; role < free.size(); ++role)
+        for (FinderRole const role : {FinderRole::Damage, FinderRole::Tank, FinderRole::Healer})
         {
-            if (!free[role])
+            uint8_t& slot = free[static_cast<size_t>(role)];
+            if (!slot)
                 continue;
-            --free[role];
-            roles[i] = static_cast<FinderRole>(role);
+            --slot;
+            roles[i] = role;
             break;
         }
     }

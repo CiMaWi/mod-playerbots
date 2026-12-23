@@ -418,8 +418,8 @@ void FinderRules()
     Check(FinderRoles({R::Damage, R::Damage, R::Damage, R::Damage, R::Healer}) ==
               std::vector<R>({R::Damage, R::Damage, R::Damage, R::Tank, R::Healer}),
           "a fourth damage dealer takes the free tank slot");
-    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Tank, R::Damage}),
-          "a smaller party fills tank, then damage");
+    Check(FinderRoles({R::Healer, R::Healer, R::Healer}) == std::vector<R>({R::Healer, R::Damage, R::Damage}),
+          "a smaller party names no tank it does not have");
     std::vector<R> const all = FinderRoles({R::Tank, R::Tank, R::Tank, R::Tank, R::Tank});
     int tanks = 0;
     int healers = 0;
@@ -451,8 +451,9 @@ void FinderRules()
     Check(PartyRoles({static_cast<uint8_t>(tank | healer), healer}, {R::Damage, R::Damage, R::Damage}) ==
               std::vector<R>({R::Damage, R::Damage, R::Damage}),
           "a choice of two gives way to another person's only one");
-    Check(PartyRoles({tank}, {R::Tank}) == std::vector<R>({R::Healer}),
-          "fewer than five: an open seat, never the taken");
+    Check(PartyRoles({tank}, {R::Tank}) == std::vector<R>({R::Damage}) &&
+              PartyRoles({healer}, {R::Healer, R::Damage}) == std::vector<R>({R::Damage, R::Damage}),
+          "fewer than five: a second tank or healer deals damage, the finder seeks the missing role");
     Check(PartyRoles({tank, tank}, {R::Tank, R::Healer}) == std::vector<R>({R::Tank, R::Healer}),
           "two persons for one seat fit no party: the bots name their own");
     for (std::vector<R> const& own :
