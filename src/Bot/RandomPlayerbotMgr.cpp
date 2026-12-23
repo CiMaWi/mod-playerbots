@@ -2606,6 +2606,7 @@ void GrantDeathKnightStart(Player* bot)
         {
             bot->SetQuestSlot(slot, 0);
             bot->RemoveActiveQuest(questId, false);
+            bot->RemoveTimedQuest(questId);
         }
 
         bot->learnQuestRewardedSpells(quest);

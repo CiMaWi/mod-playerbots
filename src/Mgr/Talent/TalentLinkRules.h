@@ -34,6 +34,12 @@ struct Talent
 // The class's three talent tabs, each sorted by row, then column (the order a link's digits run in)
 using Tabs = std::array<std::vector<Talent>, 3>;
 
+// A link typed by a person: digits of ranks and the tab separator only (the parser takes any other text as ranks)
+inline bool IsLinkText(std::string const& link)
+{
+    return !link.empty() && link.find_first_not_of("012345-") == std::string::npos;
+}
+
 inline std::vector<std::string> SplitTabs(std::string const& link)
 {
     std::vector<std::string> parts(1);
