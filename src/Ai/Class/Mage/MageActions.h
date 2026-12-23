@@ -143,9 +143,6 @@ public:
     bool Execute(Event event) override;
 };
 
-// The last mana is Ice Block's: against players, ready and not barred by Hypothermia (PvP survival VR18)
-bool KeepsManaForIceBlock(PlayerbotAI* botAI);
-
 class CastManaShieldAction : public CastBuffSpellAction
 {
 public:

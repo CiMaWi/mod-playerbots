@@ -6,7 +6,6 @@
 
 #include "MageActions.h"
 #include "LeapLanding.h"
-#include "Live.h"
 #include "NaturalTurn.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -18,15 +17,10 @@
 #include "UseItemAction.h"
 #include <cmath>
 
-bool KeepsManaForIceBlock(PlayerbotAI* botAI)
+bool CastManaShieldAction::isUseful()
 {
-    constexpr float MANA = 15.0f;
-    Player* const bot = botAI->GetBot();
-    return bot->GetPowerPct(POWER_MANA) < MANA && Live::FightsPlayers(bot) && !botAI->HasAura("hypothermia", bot) &&
-           Survival::Ready(bot, botAI->GetAiObjectContext()->GetValue<uint32>("spell id", "ice block")->Get());
+    return !Survival::KeepsManaForIceBlock(bot) && CastBuffSpellAction::isUseful();
 }
-
-bool CastManaShieldAction::isUseful() { return !KeepsManaForIceBlock(botAI) && CastBuffSpellAction::isUseful(); }
 
 bool DropManaShieldAction::Execute(Event /*event*/)
 {

@@ -13,6 +13,7 @@
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
+#include "SurvivalPick.h"
 #include "TargetValue.h"
 #include "Value.h"
 #include "ReachRule.h"
@@ -46,7 +47,7 @@ bool ImprovedScorchTalentTrigger::IsActive()
 
 bool ManaForIceBlockTrigger::IsActive()
 {
-    return KeepsManaForIceBlock(botAI) && botAI->HasAura("mana shield", bot);
+    return Survival::KeepsManaForIceBlock(bot) && botAI->HasAura("mana shield", bot);
 }
 
 bool NoManaGemTrigger::IsActive()
