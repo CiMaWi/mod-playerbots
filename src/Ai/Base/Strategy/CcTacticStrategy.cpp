@@ -53,6 +53,7 @@
 #include "Tactics.h"
 #include "Timer.h"
 #include "Tune.h"
+#include "Without.h"
 #include "WorldSession.h"
 
 namespace
@@ -2165,6 +2166,9 @@ bool CcMattersTrigger::IsActive() { return CcBreakAnswer(botAI) != CcBreaker::No
 // The old tactic's answer where it is on, else the table row's rule has decided (VR5)
 bool PvpTrinketAction::isUseful()
 {
+    // VT17: the trinket is used as an item, past the cast gate
+    if (Without::Kinds(botAI) & Without::TRINKET)
+        return false;
     if (botAI->TacticEnabledHere(TacticId::Trinket))
         return CcBreakAnswer(botAI) == CcBreaker::Trinket;
     return Live::FightsPlayers(bot) && CcTrinketReady(bot, botAI->GetTactics().GetCcState());
@@ -2390,7 +2394,10 @@ bool BurstTrigger::IsActive()
     input.FocusedBy = state.FocusedBy;
     input.EnemyTeam = DefensiveEnemyTeam(bot);
     input.OpenerDue = DefensiveOpenerDue(state.OpenerDrawn, state.CombatSinceMs, nowMs);
-    DefensiveReason const reason = SelfDefensiveReason(input, state.Params);
+    // A test's side may press at another health line (Tune.h def.hp)
+    DefensiveParams params = state.Params;
+    params.HpPct = Tune::Value(botAI, Tune::Key::DefHp, params.HpPct);
+    DefensiveReason const reason = SelfDefensiveReason(input, params);
     if (potion)
         return state.Params.PotionEnable && reason != DefensiveReason::None && input.HpPct <= state.Params.PotionHpPct;
 

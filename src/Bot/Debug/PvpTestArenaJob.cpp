@@ -14,6 +14,7 @@
 #include <unordered_map>
 
 #include "AiFactory.h"
+#include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
@@ -49,6 +50,7 @@
 #include "Timer.h"
 #include "Transport.h"
 #include "Tune.h"
+#include "Without.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -245,6 +247,16 @@ PvpTestArenaJob::PvpTestArenaJob(PvpTestArenaParams const& params, PvpTestSide s
             sideRecord.ForcedTune = Tune::Format(tune);
             if (!tune.Empty())
                 _tune[index] = std::make_shared<Tune::TuneSet const>(tune);
+        }
+
+        std::optional<std::string> const& forcedWithout = index == 0 ? _params.WithoutA : _params.WithoutB;
+        Without::Set without;
+        std::string withoutError;
+        if (forcedWithout && AiObjectContext::ParseWithout(*forcedWithout, without, withoutError))
+        {
+            sideRecord.ForcedWithout = without.Empty() ? "none" : without.text;
+            if (!without.Empty())
+                _without[index] = std::make_shared<Without::Set const>(std::move(without));
         }
 
         for (size_t member = 0; member < side.Members.size(); ++member)
@@ -691,6 +703,7 @@ void PvpTestArenaJob::CaptureRoster()
         // tear-down
         uint32 const forcedMask = _record.Sides[index].ForcedTacticMask.value_or(0);
         std::shared_ptr<Tune::TuneSet const> const& tune = _tune[index];
+        std::shared_ptr<Without::Set const> const& without = _without[index];
         for (PvpTestBotRecord& bot : _record.Sides[index].Bots)
         {
             Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
@@ -710,11 +723,12 @@ void PvpTestArenaJob::CaptureRoster()
                     _skillsApplied = true;
                 }
 
-                if (forcedMask || tune)
+                if (forcedMask || tune || without)
                 {
                     order.on = TestConstraints::TACTICS;
                     order.tactics = forcedMask;
                     order.tune = tune;
+                    order.without = without;
                 }
 
                 if (order.on || order.skill)
@@ -1169,7 +1183,7 @@ void PvpTestArenaJob::FinishTearDown(bool timedOut)
     for (size_t index = 0; index < _record.Sides.size(); ++index)
     {
         PvpTestSideRecord const& side = _record.Sides[index];
-        if (!side.ForcedTacticMask.value_or(0) && !_tune[index])
+        if (!side.ForcedTacticMask.value_or(0) && !_tune[index] && !_without[index])
             continue;
 
         for (PvpTestBotRecord const& bot : side.Bots)

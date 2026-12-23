@@ -1710,6 +1710,15 @@
             "success": "tune: \\d+ passed, 0 failed"
         },
         {
+            "file": "without-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg",
+                "src/Bot/Engine"
+            ],
+            "success": "without: \\d+ passed, 0 failed"
+        },
+        {
             "file": "step-stamp-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Value"

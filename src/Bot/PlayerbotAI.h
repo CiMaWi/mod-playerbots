@@ -58,6 +58,10 @@ namespace Tune
 {
 struct TuneSet;  // Tune.h
 }
+namespace Without
+{
+struct Set;  // Without.h
+}
 namespace CombatRecord
 {
 struct State;  // CombatRecord.h
@@ -865,6 +869,10 @@ public:
     TestConstraints::Set testConstraints{0};
     // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved
     std::shared_ptr<Tune::TuneSet const> testTune;
+    // What the row `tactics` leaves out for the bot (Without.h); null without it; not saved
+    std::shared_ptr<Without::Set const> testWithout;
+    // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
+    bool LeftOutSpell(uint32 spellId) const;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};

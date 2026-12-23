@@ -168,12 +168,13 @@ std::string SideToJson(PvpTestSideRecord const& side, std::optional<double> marg
     return Acore::StringFormat(
         "{{\"label\":{},\"side\":{},\"teamId\":{},\"faction\":{},\"comp\":[{}],\"bots\":[{}],"
         "\"teamName\":{},\"teamRatingBefore\":{},\"teamRatingAfter\":{},\"mmrBefore\":{},\"mmrAfter\":{},"
-        "\"forced\":{{\"comp\":[{}],\"skill\":{},\"tactics\":{},\"tacticMask\":{},\"tune\":{}}},{}}}",
+        "\"forced\":{{\"comp\":[{}],\"skill\":{},\"tactics\":{},\"tacticMask\":{},\"tune\":{},\"without\":{}}},{}}}",
         Quote(side.Label), Quote(std::string(1, side.Side)), side.TeamId, Quote(side.Faction), compJson, bots,
         Quote(side.TeamName), NumberOrNull(side.TeamRatingBefore), NumberOrNull(side.TeamRatingAfter),
         NumberOrNull(side.MmrBefore), NumberOrNull(side.MmrAfter), forcedComp, NumberOrNull(side.ForcedSkill),
         side.ForcedTactics ? Quote(*side.ForcedTactics) : std::string("null"), forcedTacticMask,
-        side.ForcedTune ? Quote(*side.ForcedTune) : std::string("null"), PvpTestRecordRules::MarginJson(margin));
+        side.ForcedTune ? Quote(*side.ForcedTune) : std::string("null"),
+        side.ForcedWithout ? Quote(*side.ForcedWithout) : std::string("null"), PvpTestRecordRules::MarginJson(margin));
 }
 }  // namespace
 

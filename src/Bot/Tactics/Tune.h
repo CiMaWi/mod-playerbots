@@ -31,9 +31,18 @@
 //  flee: 0 and the bot never takes the base `flee` action (FleeAction); counter fleeRuns
 //  cc.lead: how long before the team's crowd control ends a chaining bot lands the next one (the default is the
 //    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
-#define TUNE_KEYS(X)                          \
-    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f) \
-    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)
+//  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
+//    by skill, Playerbots.Tactics.Defensive.HpPctAtSkill*); counter defSelf; tactic `defensive`
+//  focus.healer: what an enemy healer is worth more as the plan's kill target, in health points (default 25; below 0
+//    the plan turns from the healer); counter planSwitch; tactic `plan`
+//  focus.hold: how long a chosen target is kept (the default is by skill, *HoldMsAtSkill*); counters holdSwitch,
+//    planSwitch; tactics `focustarget`, `plan`
+#define TUNE_KEYS(X)                                        \
+    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)               \
+    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
+    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
+    X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
+    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)
 
 namespace Tune
 {

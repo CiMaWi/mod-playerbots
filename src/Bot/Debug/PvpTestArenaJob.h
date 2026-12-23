@@ -24,6 +24,10 @@ namespace Tune
 {
 struct TuneSet;  // Tune.h
 }
+namespace Without
+{
+struct Set;  // Without.h
+}
 
 class Battleground;
 
@@ -58,6 +62,9 @@ struct PvpTestArenaParams
     // VT5b: the settings of each side (Tune.h's text, checked by the command), unset = none
     std::optional<std::string> TuneA;
     std::optional<std::string> TuneB;
+    // VT17: what each side plays without (Without.h's text, checked by the command), unset = none
+    std::optional<std::string> WithoutA;
+    std::optional<std::string> WithoutB;
     // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
@@ -146,6 +153,7 @@ private:
     bool _skillsApplied = false;
     // VT5b: the settings each side's row carries (null: none)
     std::array<std::shared_ptr<Tune::TuneSet const>, 2> _tune{};
+    std::array<std::shared_ptr<Without::Set const>, 2> _without{};
     // G0j-b: the templates' logins asked for, the copies were pinned, and those this job pinned (it unpins them)
     std::array<bool, 2> _templateLoginRequested{};
     bool _copiesApplied = false;
