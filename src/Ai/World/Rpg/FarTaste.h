@@ -237,6 +237,7 @@ constexpr std::uint32_t GNOME = RaceBit(7);
 constexpr std::uint32_t TROLL = RaceBit(8);
 constexpr std::uint32_t BLOOD_ELF = RaceBit(10);
 constexpr std::uint32_t DRAENEI = RaceBit(11);
+constexpr std::uint32_t ALLIANCE = HUMAN | DWARF | NIGHT_ELF | GNOME | DRAENEI;
 }  // namespace Races
 
 // LT1a (the user, 2026-12-10): below this level a bot is in its first zone, its race's start zone, where its quests
@@ -309,19 +310,32 @@ constexpr bool OtherStartZone(std::uint32_t zone, std::uint8_t race)
     return false;
 }
 
+// Whether the zone is the start zone of another race of the bot's own side
+constexpr bool SideStartZone(std::uint32_t zone, std::uint8_t race)
+{
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.zone == zone)
+            return OtherStartZone(zone, race) &&
+                   ((start.races & Races::ALLIANCE) != 0) == ((RaceBit(race) & Races::ALLIANCE) != 0);
+    return false;
+}
+
 // Whether a bot may take a quest given in the zone (a giver's or the bot's parent zone; Northshire Valley is Elwynn
 // Forest, Stormwind City is not). It bounds takes only: objectives and hand-ins stay where they are.
 // questing-4 QU6 (QU.5): never in another race's start zone, at any level, a class quest neither (QU5's narrowed race
 // masks refuse another home's version), except `abroad`: a class quest the race has no version of elsewhere
-// (ClassQuestJoin.h MarkAbroad). LT1a2: in its first zone a bot takes only in its race's start zone, but a class quest
-// (a class mask), whose giver may stand in a capital. A race without a start zone is not bound
-constexpr bool TakesIn(std::uint32_t zone, std::uint8_t race, std::uint32_t level, bool classQuest, bool abroad = false)
+// (ClassQuestJoin.h MarkAbroad), and `holiday` (events WHE.21, the user): a quest of a holiday that runs, from the
+// second zone on, in the start zones of the bot's own side. LT1a2: in its first zone a bot takes only in its race's
+// start zone, but a class quest (a class mask), whose giver may stand in a capital. A race without a start zone is not
+// bound
+constexpr bool TakesIn(std::uint32_t zone, std::uint8_t race, std::uint32_t level, bool classQuest, bool abroad = false,
+                       bool holiday = false)
 {
     std::uint32_t const home = StartZoneOf(race);
     if (!home || zone == home)
         return true;
     if (OtherStartZone(zone, race))
-        return abroad;
+        return abroad || (holiday && !InFirstZone(level) && SideStartZone(zone, race));
     return classQuest || !InFirstZone(level);
 }
 

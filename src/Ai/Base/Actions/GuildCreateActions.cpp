@@ -324,21 +324,7 @@ bool PetitionTurnInAction::Execute(Event /*event*/)
         return true;
     }
 
-    TravelTarget* oldTarget = context->GetValue<TravelTarget*>("travel target")->Get();
-
-    // Select a new target to travel to.
-    TravelTarget newTarget = TravelTarget(botAI);
-
-    bool foundTarget = SetNpcFlagTarget(&newTarget, {UNIT_NPC_FLAG_PETITIONER});
-
-    if (!foundTarget || !newTarget.isActive())
-        return false;
-
-    newTarget.setRadius(INTERACTION_DISTANCE);
-
-    setNewTarget(&newTarget, oldTarget);
-
-    return true;
+    return false;
 }
 
 bool PetitionTurnInAction::isUseful()
@@ -351,32 +337,14 @@ bool PetitionTurnInAction::isUseful()
     }
 
     return inCity && !bot->GetGuildId() && AI_VALUE2(uint32, "item count", chat->FormatQItem(5863)) &&
-           AI_VALUE(uint8, "petition signs") >= sWorld->getIntConfig(CONFIG_MIN_PETITION_SIGNS) &&
-           !context->GetValue<TravelTarget*>("travel target")->Get()->isTraveling();
+           AI_VALUE(uint8, "petition signs") >= sWorld->getIntConfig(CONFIG_MIN_PETITION_SIGNS);
 }
 
 bool BuyTabardAction::Execute(Event /*event*/)
 {
-    bool canBuy = botAI->DoSpecificAction("buy", Event("buy tabard", "Hitem:5976:"), true);
-    if (canBuy && AI_VALUE2(uint32, "item count", chat->FormatQItem(5976)))
-        return true;
-
-    TravelTarget* oldTarget = context->GetValue<TravelTarget*>("travel target")->Get();
-
-    // Select a new target to travel to.
-    TravelTarget newTarget = TravelTarget(botAI);
-
-    bool foundTarget = SetNpcFlagTarget(&newTarget, {UNIT_NPC_FLAG_TABARDDESIGNER}, "Tabard Vendor", {5976});
-
-    if (!foundTarget || !newTarget.isActive())
-        return false;
-
-    newTarget.setRadius(INTERACTION_DISTANCE);
-
-    setNewTarget(&newTarget, oldTarget);
-
-    return true;
-};
+    return botAI->DoSpecificAction("buy", Event("buy tabard", "Hitem:5976:"), true) &&
+           AI_VALUE2(uint32, "item count", chat->FormatQItem(5976));
+}
 
 bool BuyTabardAction::isUseful()
 {
@@ -388,6 +356,5 @@ bool BuyTabardAction::isUseful()
     }
 
     return inCity && bot->GetGuildId() && !AI_VALUE2(uint32, "item count", chat->FormatQItem(5976)) &&
-           AI_VALUE2(uint32, "free money for", uint32(NeedMoneyFor::guild)) >= 10000 &&
-           !context->GetValue<TravelTarget*>("travel target")->Get()->isTraveling();
+           AI_VALUE2(uint32, "free money for", uint32(NeedMoneyFor::guild)) >= 10000;
 }

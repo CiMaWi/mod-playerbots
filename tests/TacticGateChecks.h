@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "BotAttributes.h"
-#include "BotProfileMgr.h"
+#include "SkillRollRules.h"
 #include "TacticGate.h"
 
 // Pearson correlation of two equally long series (0 when one of them is constant)
@@ -203,7 +203,7 @@ void RunGateChecks(Check&& check, Say&& say)
 
     check(clamped, "effort below 0 wraps instead of clamping");
 
-    // Style: a function of the guid only. Over 1000 synthetic guids, traits against skill (BotProfileMgr's
+    // Style: a function of the guid only. Over 1000 synthetic guids, traits against skill (the profiles'
     // guid-seeded percentiles through the uniform distribution, and plain skills 1..99) and against each other:
     // |r| < 0.1 (about three standard errors at n = 1000)
     params = TacticGateParams();
@@ -217,8 +217,8 @@ void RunGateChecks(Check&& check, Say&& say)
     std::array<TacticSettings, TACTIC_COUNT> const tactics{};
     for (uint64 guid = FirstGuid; guid < FirstGuid + Guids; ++guid)
     {
-        seeded.push_back(BotProfileMgr::SkillFromPercentile(BotProfileMgr::LegacyPercentile(static_cast<uint32>(guid)),
-                                                            true, 50.0, 15.0, 1.0, 99.0));
+        seeded.push_back(SkillRollRules::SkillFromPercentile(
+            SkillRollRules::LegacyPercentile(static_cast<uint32>(guid)), true, 50.0, 15.0, 1.0, 99.0));
         plain.push_back(static_cast<double>(1 + guid % 99));
         for (uint32 trait = 0; trait < SKILL_STYLE_TRAIT_COUNT; ++trait)
         {

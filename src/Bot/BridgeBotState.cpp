@@ -52,6 +52,7 @@
 #include "ItemUse.h"
 #include "ItemUseKinds.h"
 #include "LootObjectStack.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -1265,15 +1266,12 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.looting = !context->GetValue<LootObject>("loot target")->Get().IsEmpty();
     facts.resting =
         bot->IsSitState() && (bot->HasAuraType(SPELL_AURA_MOD_REGEN) || bot->HasAuraType(SPELL_AURA_MOD_POWER_REGEN));
-    // Status fields only: TravelTarget::isActive() asks the destination, which evaluates calculated values.
-    if (TravelTarget* travel = context->GetValue<TravelTarget*>("travel target")->Get())
+    // The trip the bot holds and the quest its status works on; at an order's start no quest may be picked yet
+    facts.travelling = ai->GetTravel().Trip() != nullptr;
+    if (auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data))
     {
-        facts.travelling = travel->getStatus() == TRAVEL_STATUS_TRAVEL;
-        facts.working = travel->getStatus() == TRAVEL_STATUS_WORK;
-        TravelDestination* destination = travel->getDestination();
-        Quest const* quest =
-            (facts.travelling || facts.working) && destination ? destination->GetQuestTemplate() : nullptr;
-        if (quest)
+        facts.working = !facts.travelling;
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(doing->questId))
             facts.questTitle = quest->GetTitle();
     }
 

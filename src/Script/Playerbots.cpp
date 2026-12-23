@@ -1106,6 +1106,8 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
+            // Persistent bots whose creation is not finished; returns at once when there is none
+            TimeHookCall("WorldHook Creations", [] { sRandomPlayerbotMgr.UpdateCreations(); });
             // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
             {
                 StallScope const managerScope("WorldHook UpdateAI",

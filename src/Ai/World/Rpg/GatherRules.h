@@ -100,16 +100,6 @@ struct Yield
     std::uint32_t otherCopper{0};   // a listing's expected proceeds (Market::View::ProceedsOf, WA7a), 0: none
 };
 
-// Negative controls of the selftest; None in the server. PointsIndependent: every point of a pool counts its share
-// as if it were a node of its own (the rule before WPC27b); OwnPoolOnly: only the spawn's own pool shares out its
-// live nodes, not the mother pools above it (WPC27b's first rule)
-enum class Fault : std::uint8_t
-{
-    None,
-    PointsIndependent,
-    OwnPoolOnly
-};
-
 struct SkillValue
 {
     std::uint16_t skill{0};
@@ -127,7 +117,6 @@ struct Gatherer
     bool shortOfGold{false};                   // the planner's need: money below the reserve
     std::uint32_t zone{0};                     // where the circuit is planned: the observed rate's zone (WPC13b)
     GatherRate::View gatherRates;              // the observed minutes per take; empty: the static rule
-    Fault fault{Fault::None};                  // a negative control of the selftest
 
     [[nodiscard]] SkillValue const* Find(std::uint16_t skill) const
     {
@@ -1107,10 +1096,9 @@ struct Candidate
 // mother pools (a mother of one node over five spots of one node each: one node over the five, not one per spot). The
 // bot never reads which point is up: unseen points keep their pool share while the pool has live nodes left. O(n log
 // n) a level
-inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes, Fault fault)
+inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes)
 {
-    std::size_t const levels = fault == Fault::OwnPoolOnly ? 1 : POOL_DEPTH;
-    for (std::size_t level = 0; level < levels; ++level)
+    for (std::size_t level = 0; level < POOL_DEPTH; ++level)
     {
         std::vector<std::size_t> pooled;
         for (std::size_t i = 0; i < candidates.size(); ++i)
@@ -1169,8 +1157,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
     auto const nearer = [&nodes](Candidate const& a, Candidate const& b)
     { return a.yards != b.yards ? a.yards < b.yards : Key(nodes[a.at]) < Key(nodes[b.at]); };
     std::sort(candidates.begin(), candidates.end(), nearer);
-    if (bot.fault != Fault::PointsIndependent)
-        ShareOutPools(candidates, nodes, bot.fault);
+    ShareOutPools(candidates, nodes);
     if (candidates.size() > CIRCUIT_STOPS)
         candidates.resize(CIRCUIT_STOPS);
 

@@ -1875,10 +1875,9 @@ Playerbots.Natural.Trace.Format = "jsonl"
 # Bots with a game-client master follow Playerbots.Skill.ExemptRealMasterBots.
 # The medians follow the plan's estimate (about 220 ms at skill 99, about 600 ms at skill 20); sigma 0.25 is the
 # spread of a simple visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a
-# choice under load. On a running server the options change after .reload config (re-reads the file) followed by
-# .playerbots rndbot reload (re-reads the playerbots options; .reload config alone does not); changed medians and
+# choice under load. On a running server the options change after .reload config; changed medians and
 # sigmas reach a logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's
-# values (GM only), .playerbots tactics selftest reaction checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
+# values (GM only), tests/tactics-selftest (suite reaction) checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
 # and times 0-10000 ms, cone 10-360 degrees.
 # Default: Contexts "Arena,Battleground"
 Playerbots.Natural.Reaction.MedianMsAtSkill1 = 690
@@ -1940,7 +1939,7 @@ Playerbots.Natural.Reaction.Positioning.Enable = 0
 # blocks column), NaturalTiming::Time (combat) (the bot time in combat in scope, not a cost: checks per second per
 # bot = Checks (combat) / its total in seconds), NaturalTiming::UpdateAIInternal (scope), NaturalReaction::HasReacted
 # and NaturalReaction::EventStart show the cost. On a running server
-# .reload config then .playerbots rndbot reload change it.
+# .reload config changes it.
 # SkillStretch (G6d-a) 1 keeps the skill's stretch where the cadence and the reaction model both run: the cadence's
 # CheckMs is then multiplied by the bot's factor (Playerbots.Skill.ReactFactorAtSkill1 .. AtSkill99, e.g. 3.0 .. 0.5:
 # 300 ms at skill 1, 50 ms at skill 99 with CheckMs 100), as is the reaction engine's reset delay, on top of the
@@ -1966,7 +1965,7 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
 # Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
-# constraint row tactics) like the other natural layers. .playerbots tactics selftest turn checks the curve;
+# constraint row tactics) like the other natural layers. tests/tactics-selftest (suite turn) checks the curve;
 # tactics show prints a "turn:" line; harness counters tactics.turnFlicks, turnWaitMs, faceFails. With
 # Playerbots.PerfMonEnabled the rows NaturalTurn::Step (the pre-gate cost), NaturalTurn::Face, NaturalTurn::Packet
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
@@ -1988,7 +1987,7 @@ Playerbots.Natural.Facing.Mode = 1
 # The ring takes a sample at most every SampleMs (wider when RingSamples must reach back over a long lag and history);
 # the chaser sees the newest sample at least its lag old. A moving chaser faces its path, so it faces the same point.
 # OutsidePvpInSight as in Facing. With Playerbots.PerfMonEnabled the row NaturalMove::Track shows the cost; tactics
-# counters trackChases and trackLagMs (the age of what it saw, summed); GM: .playerbots tactics selftest track.
+# counters trackChases and trackLagMs (the age of what it saw, summed); tests/tactics-selftest (suite track) checks it.
 # Default: off (the exact target position).
 Playerbots.Natural.Track.Enable = 0
 # RefreshMs (13e-decide): while the bot waits for its last tracked chase move (MoveTo's destination hold), a new
@@ -2007,7 +2006,7 @@ Playerbots.Natural.Track.Enable = 0
 #                  EveryMsAtSkill60..99 ms, a leg of at most MaxLegYards, never within EdgeYards of an edge
 #   Walk.Enable    walking on short legs (at most Walk.MaxLegYards) out of combat
 # With Playerbots.PerfMonEnabled the rows NaturalPath::* show the cost; tactics counters pathOffsets, pathStrafes,
-# pathHops and pathHopsRefused; GM: .playerbots tactics selftest path. Default: off (straight paths).
+# pathHops and pathHopsRefused; tests/tactics-selftest (suite path) checks it. Default: off (straight paths).
 Playerbots.Natural.Path.Enable = 0
 Playerbots.Natural.Path.Offsets.Enable = 1
 Playerbots.Natural.Path.Curves.Enable = 0
@@ -2349,7 +2348,7 @@ Playerbots.Skill.ExemptRealMasterBots = 1
 # outside a fight. With 1 a start keeps a stored skill that lies above the first roll and at most at the potential;
 # with 0 every skill goes back to its first roll at the next start (as before), so turning growth off drops it.
 # .playerbots skill <bot> shows the first roll and the potential,
-# .playerbots skill the growth counters, .playerbots tactics selftest growth checks the curve.
+# .playerbots skill the growth counters, tests/tactics-selftest (suite growth) checks the curve.
 # GainPerMatch, RealPlayerFactor, PotentialMin and PotentialMax are config table rows, documented at
 # SkillGrowthParams (src/Bot/Tactics/SkillGrowthConfig.h).
 Playerbots.Skill.Growth.Enable = 0
@@ -2406,8 +2405,8 @@ Playerbots.Skill.StyleSpread = 0
 #     Dexterity at half; Speed, Focus, Discipline, Grit and the traits fixed. No growth yet.
 # Proposed starting values (not the defaults; G6a tunes them): Loading 0.8 for Knowledge, Wisdom and Foresight, 0.7
 # Teamwork, 0.6 Focus, Discipline and Grit, 0.5 Speed and Dexterity, 0 the traits; every Spread 1.
-# .reload config then .playerbots rndbot reload change them; a logged-in bot draws again at its next skill load or
-# at .playerbots attributes reapply [<bot>|all]. .playerbots tactics selftest attributes checks the model.
+# .reload config changes them (the Corr. keys need a restart); a logged-in bot draws again at its next skill load or
+# at .playerbots attributes reapply [<bot>|all]. tests/tactics-selftest (suite attributes) checks the model.
 # Lab copies (G0j-b, GM only, in memory, only where Playerbots.Ladder.ServerId is lab*): .playerbots attributes pin
 # <template> <bot>[,<bot>...] gives bots of the template's class, race and level its skill, attributes, talents and
 # stored PvP loadout (unpin <bot>[,...]|all, the copy's logout and the server shutdown put its own back; show [<bot>];
@@ -2574,15 +2573,11 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Playerbots.Tactics.Interrupt.SeeCancelLag = 0
 #
 # With the Interrupt tactic in the bot's mask, the strategy "tactic interrupt" adds the class kicks the
-# specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, the death
-# knight's strangulate (30 yards; mind freeze is 5, so strangulate is the long-range kick and the backup while mind
-# freeze is not ready), a priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for
-# every spec that knows the spell. An Arms warrior has no kick in Battle stance (pummel needs Berserker stance):
-# ArmsPummel 1 lets it swap into Berserker stance for a kick worth taking (the battle stance trigger swaps back), at
-# the cost of the stance change's rage and one tick. 0 (the default): an Arms warrior never interrupts. Read when the
-# bot's engine is built (login or strategy reset), not on a config reload.
-# Playerbots.Tactics.Interrupt.ArmsPummel = 0
-# (Ranges: UsePctAtSkill1 0-100, HoldPolicy, SeeCancelLag and ArmsPummel 0-1, AttentionMsAtSkill1 and
+# specs' own strategies lack, all through the decision above: the mage's counterspell on the current target, a
+# priest's silence outside Shadow and a hunter's silencing shot outside Marksmanship, for every spec that knows the
+# spell (the death knight's and warrior's specs wire their own). Read when the bot's engine is built (login or
+# strategy reset), not on a config reload.
+# (Ranges: UsePctAtSkill1 0-100, HoldPolicy and SeeCancelLag 0-1, AttentionMsAtSkill1 and
 # HoldTrendHorizonMs 0-60000; larger values are capped.)
 #
 # Focus target (G4e; the tactic in the bot's mask, scope Arena,Battleground,World). On, a bot from
@@ -4300,7 +4295,7 @@ Playerbots.Professions.Bias.Druid.Enchanting = 1
 #
 
 # Custom config to allow logfiles to be created.
-# Example: Playerbots.AllowedLogFiles = travelNodes.csv,travelPaths.csv,TravelNodeStore.h,bot_movement.csv,bot_location.csv
+# Example: Playerbots.AllowedLogFiles = player_location.csv,pathfind_attempt.csv
 Playerbots.AllowedLogFiles = ""
 
 #

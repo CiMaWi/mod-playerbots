@@ -165,9 +165,8 @@ public:
     std::string const getName() override { return "tactic trinket"; }
 };
 
-// The class interrupts the specs' own strategies lack (G5c, DT.4): mage counterspell on the current target, DK
-// strangulate (long range, beside mind freeze), priest silence and hunter silencing shot where the spec's strategy
-// does not wire them, and for an Arms warrior pummel with a stance swap (Playerbots.Tactics.Interrupt.ArmsPummel).
+// The class interrupts the specs' own strategies lack (G5c, DT.4): mage counterspell on the current target, priest
+// silence and hunter silencing shot where the spec's strategy does not wire them.
 // The triggers are TacticInterruptTrigger wrappers (act only where the Interrupt tactic is on) of the class's own
 // interrupt triggers, so they take part in G5b's decision; the nodes are chosen once here, by class and known spell.
 class TacticInterruptStrategy : public Strategy

@@ -766,6 +766,10 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // NearUnit::flees). WI21e: the wear of the bot and its mates near, by the same gate (a ready repair gadget out of
     // a fight), so a whole member places one for worn mates; the trip it spares each of them is the spend's saving
     situation.tripMinutes = usable.tripMinutes;
+    // Its readiness first: SampleSituation refreshes only the kinds already wanted, and a repair for mates is wanted
+    // only once their wear is read here
+    if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, false))
+        RefreshReady(bot, usable, KindBit(Kind::Summon));
     if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, true))
     {
         situation.selfWorn = GearWantsRepair(bot);

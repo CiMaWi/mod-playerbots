@@ -68,26 +68,6 @@ public:
     }
 };
 
-class TravelTargetValue : public ManualSetValue<TravelTarget*>
-{
-public:
-    TravelTargetValue(PlayerbotAI* botAI, std::string const name = "travel target")
-        : ManualSetValue<TravelTarget*>(botAI, new TravelTarget(botAI), name)
-    {
-    }
-
-    virtual ~TravelTargetValue() { delete value; }
-};
-
-class LastLongMoveValue : public CalculatedValue<WorldPosition>
-{
-public:
-    LastLongMoveValue(PlayerbotAI* botAI)
-        : CalculatedValue<WorldPosition>(botAI, "last long move", 30 * IN_MILLISECONDS) {}
-
-    WorldPosition Calculate() override;
-};
-
 class HomeBindValue : public CalculatedValue<WorldPosition>
 {
 public:
