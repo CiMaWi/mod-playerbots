@@ -1079,6 +1079,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 record.eventUse.talk = it->second;
                 record.eventUse.talk.friendlyTo = talkerSides(it->second.creature);
                 targets.insert(Detail::EntryKey(it->second.creature, false));
+                talkers.insert(it->second.creature);
             }
             // Questing-4 QU25: the beaten giver, sought as the event's creature (QuestExec::KillEntries)
             else if (auto const giver = beaten.find(record.id); giver != beaten.end())
