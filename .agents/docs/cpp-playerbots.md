@@ -52,7 +52,9 @@ Bot AI runs on map threads, in parallel per map. A crash there takes the whole m
 - Every lookup by GUID, target, pet, or map is null-checked before use, with an early exit.
 - An override that replaces a base `Execute()` / `IsActive()` either calls the base or keeps its
   guards and side effects.
-- Shared state touched from more than one map thread is protected or made thread-local.
+- Shared state touched from more than one map thread is protected or made thread-local. The continents run several
+  threads each: touch what is near, hand the work to the serial step, or use the owner's accessor (R9 in the wow-bots
+  hub's `.claude/docs/architecture.md`).
 
 ## Cost discipline
 
