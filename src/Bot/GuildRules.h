@@ -787,6 +787,21 @@ struct Meeting
 
 inline bool IsStanding(Meeting const& meeting, uint32_t now) { return now < meeting.end; }
 
+// What the guild's message of the day needs: `shown`, it is the last meeting's announcement
+enum class NoticeStep : uint8_t
+{
+    Keep,
+    Announce,
+    Clear
+};
+
+inline NoticeStep JudgeNotice(Meeting const& last, uint32_t now, bool shown)
+{
+    if (IsStanding(last, now))
+        return shown ? NoticeStep::Keep : NoticeStep::Announce;
+    return last.end && shown ? NoticeStep::Clear : NoticeStep::Keep;
+}
+
 inline uint32_t MeetingGap(Aim aim, uint32_t raidingGap)
 {
     return std::max<uint32_t>(raidingGap, 1) * (aim == Aim::Raiding ? 1 : OTHERS_MEETING_GAPS);

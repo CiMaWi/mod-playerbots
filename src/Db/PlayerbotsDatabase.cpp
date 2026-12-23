@@ -223,11 +223,13 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_DEL_FRIENDSHIP, "DELETE FROM playerbots_friendship WHERE bot_a = ? AND bot_b = ?",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_GUILD_BOOK_ALL,
-                     "SELECT guild_id, aim, founder, founded, target, next_event, alone_for FROM playerbots_guild_book",
+                     "SELECT guild_id, aim, founder, founded, target, alone_for, event_kind, next_event, event_end, "
+                     "event_area, event_map, event_x, event_y, event_z FROM playerbots_guild_book",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_GUILD_BOOK,
-                     "REPLACE INTO playerbots_guild_book (guild_id, aim, founder, founded, target, next_event, "
-                     "alone_for) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     "REPLACE INTO playerbots_guild_book (guild_id, aim, founder, founded, target, alone_for, "
+                     "event_kind, next_event, event_end, event_area, event_map, event_x, event_y, event_z) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GUILD_BOOK, "DELETE FROM playerbots_guild_book WHERE guild_id = ?",
                      CONNECTION_ASYNC);

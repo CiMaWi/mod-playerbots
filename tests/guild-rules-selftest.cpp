@@ -92,6 +92,7 @@ struct Rules
     std::optional<Meeting> (*planMeeting)(MeetingFacts const&) = PlanMeeting;
     std::optional<std::size_t> (*pickMeetingPlace)(uint32_t, std::vector<MeetingSpot> const&,
                                                    std::vector<MeetingPlace> const&) = PickMeetingPlace;
+    NoticeStep (*judgeNotice)(Meeting const&, uint32_t, bool) = JudgeNotice;
 };
 
 // ---- The cases of each rule
@@ -619,6 +620,17 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     shortGap.raidingGap = 60;
     std::optional<Meeting> const soon = rules.planMeeting(shortGap);
     expect(soon && soon->start < now + 121, "meeting: a short gap makes a short notice");
+
+    // Its announcement
+    Meeting const standing = {now + HOUR, now + 3 * HOUR};
+    expect(rules.judgeNotice(standing, now, false) == NoticeStep::Announce &&
+               rules.judgeNotice(standing, now, true) == NoticeStep::Keep &&
+               rules.judgeNotice({now - HOUR, now + 1}, now, false) == NoticeStep::Announce,
+           "meeting notice: written once, until the end");
+    expect(rules.judgeNotice(last, now, true) == NoticeStep::Clear, "meeting notice: gone with the meeting's end");
+    expect(rules.judgeNotice(last, now, false) == NoticeStep::Keep &&
+               rules.judgeNotice({}, now, false) == NoticeStep::Keep,
+           "meeting notice: another message stays");
 
     // Its place: inns in zones 12 and 40, capitals on both maps
     std::vector<MeetingPlace> const places = {{{0, 1519, 5000.0f, 5000.0f}, true}, {{0, 12, 900.0f, 900.0f}, false},
@@ -2090,6 +2102,13 @@ constexpr Control CONTROLS[] = {
              f.aim = Aim::Raiding;
              return PlanMeeting(f);
          };
+     },
+     false},
+    {"an old notice stays",
+     [](Rules& r)
+     {
+         r.judgeNotice = [](Meeting const& meeting, uint32_t now, bool shown)
+         { return IsStanding(meeting, now) && !shown ? NoticeStep::Announce : NoticeStep::Keep; };
      },
      false},
     {"any place will do",

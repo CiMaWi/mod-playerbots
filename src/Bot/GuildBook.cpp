@@ -30,6 +30,7 @@
 #include "GuildPackets.h"
 #include "GuildsConfig.h"
 #include "Log.h"
+#include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PetitionMgr.h"
@@ -40,6 +41,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "RandomPlayerbotFactory.h"
@@ -48,6 +50,8 @@
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "TravelMgr.h"
+#include "Util.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldSession.h"
@@ -60,11 +64,12 @@ constexpr uint32 SWEEP_EVERY_SECONDS = 5;    // between two sweeps: one place pe
 constexpr uint32 FIRST_CENSUS_SECONDS = 60;  // after the start
 constexpr uint32 CENSUS_EVERY_SECONDS = GuildRules::HOUR;
 constexpr uint32 MAX_FIXTURE_DAYS = 3650;
+constexpr size_t MOTD_LENGTH = 128;  // characters: the client's limit and the core's column
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
     "GUILDS check: wants <member, bot or guild name>, then any of entry=yes, entry=none, aim=, members=, target=, "
     "founder=, open=yes, open=no, wish=yes, wish=no, charter=none, charter=<stage>, free=yes, free=no, "
-    "rank=<leader, officer, veteran, member, initiate or none>";
+    "rank=<leader, officer, veteran, member, initiate or none>, event=yes, event=none, motd=yes, motd=none";
 constexpr char const* FOUND_USAGE = "GUILDS found: wants <bot> <guild name>";
 constexpr char const* JOIN_USAGE = "GUILDS join: wants <bot> <member>";
 constexpr char const* LEAVE_USAGE = "GUILDS leave: wants <bot>";
@@ -75,6 +80,7 @@ constexpr char const* TARGET_USAGE = "GUILDS target: wants <member or guild name
 constexpr char const* AGE_USAGE = "GUILDS age: wants <member> <days> and maybe <played hours>";
 constexpr char const* AWAY_USAGE = "GUILDS away: wants <member> <days>";
 constexpr char const* REVIEW_USAGE = "GUILDS review: wants <member>";
+constexpr char const* EVENT_USAGE = "GUILDS event: wants <member or guild name>";
 constexpr char const* CHARTER_USAGE = "GUILDS charter: wants <bot> <guild name>";
 
 Planner::SharedSlot<Guilds::GuildView> guildViewSlot;
@@ -393,6 +399,38 @@ bool HandOver(Guild& guild, uint32 heir, Player* leader)
     return true;
 }
 
+// The same text at each call: one row per name, and an absolute time. The language is the module's
+std::string NoticeOf(Guilds::GuildMeeting const& meeting)
+{
+    std::tm const start = Acore::Time::TimeBreakdown(meeting.time.start);
+    std::string text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
+        "guild_meeting_" + std::string(GuildRules::MeetingKindWord(meeting.kind)),
+        "Dungeon run on %month/%day at %time server time. Meet in %place, we go in parties of five.",
+        {{"%month", std::to_string(start.tm_mon + 1)},
+         {"%day", std::to_string(start.tm_mday)},
+         {"%time", Acore::StringFormat("{:02}:{:02}", start.tm_hour, start.tm_min)},
+         {"%place", PlayerbotAI::GetLocalizedAreaName(sAreaTableStore.LookupEntry(meeting.area))}});
+    utf8truncate(text, MOTD_LENGTH);
+    return text;
+}
+
+bool ShowsNotice(Guild const& guild, Guilds::GuildMeeting const& meeting)
+{
+    return meeting.time.end && guild.GetMOTD() == NoticeOf(meeting);
+}
+
+// Through the leader's own right to write the message; without it online the message stays as it is
+void KeepNotice(Guild& guild, Guilds::GuildMeeting const& meeting, uint32 now)
+{
+    GuildRules::NoticeStep const step = GuildRules::JudgeNotice(meeting.time, now, ShowsNotice(guild, meeting));
+    if (step == GuildRules::NoticeStep::Keep)
+        return;
+
+    if (Player* leader = ObjectAccessor::FindPlayer(guild.GetLeaderGUID()))
+        guild.HandleSetMOTD(leader->GetSession(),
+                            step == GuildRules::NoticeStep::Announce ? NoticeOf(meeting) : std::string());
+}
+
 struct CheckWants
 {
     std::string entry;
@@ -405,11 +443,15 @@ struct CheckWants
     std::string charter;
     std::string free;
     std::string rank;
+    std::string event;
+    std::string motd;
 
     bool OfBot() const { return !open.empty() || !wish.empty() || !charter.empty() || !free.empty() || !rank.empty(); }
 };
 
 bool IsYesNo(std::string_view value) { return value == "yes" || value == "no"; }
+
+bool IsYesNone(std::string_view value) { return value == "yes" || value == "none"; }
 
 bool IsStageOrNone(std::string_view value)
 {
@@ -430,7 +472,7 @@ bool ParseWant(std::string_view word, CheckWants& wants)
     std::string const value(word.substr(split + 1));
     uint32 number = 0;
     GuildRules::Aim aim = GuildRules::Aim::Questing;
-    if (key == "entry" && (value == "yes" || value == "none"))
+    if (key == "entry" && IsYesNone(value))
         wants.entry = value;
     else if (key == "aim" && GuildRules::ParseAim(value, aim))
         wants.aim = value;
@@ -450,6 +492,10 @@ bool ParseWant(std::string_view word, CheckWants& wants)
         wants.free = value;
     else if (key == "rank" && IsRankOrNone(value))
         wants.rank = value;
+    else if (key == "event" && IsYesNone(value))
+        wants.event = value;
+    else if (key == "motd" && IsYesNone(value))
+        wants.motd = value;
     else
         return false;
 
@@ -503,8 +549,16 @@ void GuildBook::Load()
             entry.founder = fields[2].Get<uint32>();
             entry.founded = fields[3].Get<uint32>();
             entry.target = fields[4].Get<uint32>();
-            entry.nextEvent = fields[5].Get<uint32>();
-            entry.alone.seconds = entry.alone.stored = fields[6].Get<uint32>();
+            entry.alone.seconds = entry.alone.stored = fields[5].Get<uint32>();
+            uint8 const kind = fields[6].Get<uint8>();
+            if (kind < GuildRules::MEETING_KIND_WORDS.size())
+                entry.meeting = {static_cast<GuildRules::MeetingKind>(kind),
+                                 {fields[7].Get<uint32>(), fields[8].Get<uint32>()},
+                                 fields[9].Get<uint32>(),
+                                 fields[10].Get<uint32>(),
+                                 fields[11].Get<float>(),
+                                 fields[12].Get<float>(),
+                                 fields[13].Get<float>()};
         } while (result->NextRow());
     }
 
@@ -628,6 +682,7 @@ void GuildBook::Update()
         _cursor = next->first;
         Judge(_cursor);
         Govern(_cursor, now);
+        Meet(_cursor, now);
         Recruit(_cursor, now);
     }
 
@@ -1523,6 +1578,75 @@ void GuildBook::Govern(uint32 id, uint32 now)
     }
 }
 
+void GuildBook::Meet(uint32 id, uint32 now)
+{
+    auto const found = _entries.find(id);
+    Guild* guild = found == _entries.end() ? nullptr : sGuildMgr->GetGuildById(id);
+    if (!guild)
+        return;
+
+    Entry const& entry = found->second;
+    if (!GuildRules::IsStanding(entry.meeting.time, now) && guild->GetMemberCount() >= GuildRules::MEETING_MEMBERS)
+        PlanNext(id, entry.meeting.time, now);
+    KeepNotice(*guild, entry.meeting, now);
+}
+
+std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last, uint32 now)
+{
+    Entry& entry = _entries.at(id);
+    Guild const& guild = *sGuildMgr->GetGuildById(id);
+    std::vector<std::pair<uint32, uint32>> active;  // guid counter and level
+    std::vector<uint32> levels;
+    for (GuildRules::MemberFacts const& member : MembersOf(entry, guild, now))
+        if (GuildRules::IsActive(member))
+        {
+            active.emplace_back(member.guid, sCharacterCache->GetCharacterLevelByGuid(PlayerGuid(member.guid)));
+            levels.push_back(active.back().second);
+        }
+
+    GuildRules::LevelBand const band = GuildRules::FullestBand(std::move(levels));
+    std::optional<GuildRules::Meeting> const time =
+        GuildRules::PlanMeeting({id, entry.aim, band.members, last, now, GuildsConfigStorage().EventGapSeconds});
+    if (!time)
+        return "too few members of one level band, or one stands";
+
+    std::shared_ptr<Planner::WhoSnapshot const> const who = Planner::Who();
+    std::vector<GuildRules::MeetingSpot> members;
+    for (auto const& [guid, level] : active)
+        if (GuildRules::IsInBand(band, level))
+            if (Planner::WhoEntry const* listed = who ? who->Find(guid) : nullptr)
+                members.push_back({listed->mapId, listed->zoneId, listed->x, listed->y});
+    if (members.empty())
+        return "none of its level band is online";
+
+    TeamId const team = static_cast<TeamId>(sCharacterCache->GetCharacterTeamByGuid(guild.GetLeaderGUID()));
+    std::vector<TravelMgr::InnInfo> const& inns = sTravelMgr.GetInns(team);
+    std::vector<WorldLocation> const capitals = sTravelMgr.CapitalSpots(team);
+    std::vector<GuildRules::MeetingPlace> places;  // the inns, then the capitals
+    places.reserve(inns.size() + capitals.size());
+    for (TravelMgr::InnInfo const& inn : inns)
+        places.push_back({{inn.loc.GetMapId(), inn.zoneId, inn.loc.GetPositionX(), inn.loc.GetPositionY()}, false});
+    for (WorldLocation const& spot : capitals)
+        places.push_back({{spot.GetMapId(), 0, spot.GetPositionX(), spot.GetPositionY()}, true});
+    std::optional<size_t> const place = GuildRules::PickMeetingPlace(id, members, places);
+    if (!place)
+        return "its side has no place";
+
+    bool const inn = *place < inns.size();
+    WorldLocation const& spot = inn ? inns[*place].loc : capitals[*place - inns.size()];
+    uint32 const area = inn ? inns[*place].areaId : sMapMgr->GetZoneId(PHASEMASK_NORMAL, spot);
+    entry.meeting = {GuildRules::MeetingKind::DungeonRun,
+                     *time,
+                     area,
+                     spot.GetMapId(),
+                     spot.GetPositionX(),
+                     spot.GetPositionY(),
+                     spot.GetPositionZ()};
+    _dirty.insert(id);
+    Emit(guild.GetLeaderGUID().GetCounter(), "event", id, band.members);
+    return {};
+}
+
 void GuildBook::Remove(uint32 bot, uint32 id)
 {
     // The core disbands and frees the guild with its last member: resolved anew
@@ -1782,8 +1906,15 @@ void GuildBook::Flush()
         stmt->SetData(2, entry.founder);
         stmt->SetData(3, entry.founded);
         stmt->SetData(4, entry.target);
-        stmt->SetData(5, entry.nextEvent);
-        stmt->SetData(6, entry.alone.seconds);
+        stmt->SetData(5, entry.alone.seconds);
+        stmt->SetData(6, static_cast<uint8>(entry.meeting.kind));
+        stmt->SetData(7, entry.meeting.time.start);
+        stmt->SetData(8, entry.meeting.time.end);
+        stmt->SetData(9, entry.meeting.area);
+        stmt->SetData(10, entry.meeting.map);
+        stmt->SetData(11, entry.meeting.x);
+        stmt->SetData(12, entry.meeting.y);
+        stmt->SetData(13, entry.meeting.z);
         entry.alone.stored = entry.alone.seconds;
         transaction->Append(stmt);
     }
@@ -1828,7 +1959,7 @@ void GuildBook::PublishView()
     auto view = std::make_shared<Guilds::GuildView>();
     if (_viewEnabled)
         for (auto const& [id, entry] : _entries)
-            view->emplace(id, Guilds::ViewRow{entry.aim, entry.target, entry.nextEvent});
+            view->emplace(id, Guilds::ViewRow{entry.aim, entry.target, entry.meeting});
     guildViewSlot.Publish(std::move(view));
 
     auto tasks = std::make_shared<Guilds::MasterTasks>();
@@ -1883,9 +2014,23 @@ std::string GuildBook::Describe(Subject const& subject) const
                                                            NameOf(subject.guild->GetLeaderGUID().GetCounter()))
                                      : std::string("no guild");
     if (Entry const* entry = subject.entry)
-        text += Acore::StringFormat(", entry yes, aim {}, founder {}, founded {}, target {}, next event {}",
-                                    GuildRules::AimWord(entry->aim), NameOf(entry->founder), entry->founded,
-                                    entry->target, entry->nextEvent);
+    {
+        text +=
+            Acore::StringFormat(", entry yes, aim {}, founder {}, founded {}, target {}",
+                                GuildRules::AimWord(entry->aim), NameOf(entry->founder), entry->founded, entry->target);
+        Guilds::GuildMeeting const& meeting = entry->meeting;
+        if (GuildRules::IsStanding(meeting.time, Now()))
+            text +=
+                Acore::StringFormat(", event {} in {} (map {}, {:.0f} {:.0f} {:.0f}) from {} to {}",
+                                    GuildRules::MeetingKindWord(meeting.kind),
+                                    PlayerbotAI::GetLocalizedAreaName(sAreaTableStore.LookupEntry(meeting.area)),
+                                    meeting.map, meeting.x, meeting.y, meeting.z, meeting.time.start, meeting.time.end);
+        else
+            text += ", event none";
+        if (subject.guild)
+            text += Acore::StringFormat(", motd {} \"{}\"", ShowsNotice(*subject.guild, meeting) ? "yes" : "none",
+                                        subject.guild->GetMOTD());
+    }
     else
         text += ", entry none";
 
@@ -1993,6 +2138,9 @@ bool GuildBook::HandleCheckCommand(ChatHandler* handler, char const* args)
     Gap(gaps, "founder", wants.founder, entry ? NameOf(entry->founder) : "none");
     Gap(gaps, "target", wants.target, entry ? std::to_string(entry->target) : "none");
     Gap(gaps, "members", wants.members, std::to_string(subject.guild ? subject.guild->GetMemberCount() : 0));
+    Gap(gaps, "event", wants.event, entry && GuildRules::IsStanding(entry->meeting.time, Now()) ? "yes" : "none");
+    Gap(gaps, "motd", wants.motd,
+        entry && subject.guild && ShowsNotice(*subject.guild, entry->meeting) ? "yes" : "none");
     if (wants.OfBot() && !subject.bot)
         Gap(gaps, "bot", "yes", "no");
     else if (wants.OfBot())
@@ -2364,6 +2512,38 @@ bool GuildBook::HandleReviewCommand(ChatHandler* handler, char const* args)
     std::string const reply = Acore::StringFormat("FIXTURE review {}: change {}{}{}; {}", bot->GetName(),
                                                   GuildRules::ChangeWord(review.change), review.why.empty() ? "" : ", ",
                                                   review.why, book.Describe(book.Find(bot->GetName())));
+    LOG_INFO("playerbots", "{}", reply);
+    handler->SendSysMessage(reply);
+    return true;
+}
+
+bool GuildBook::HandleEventCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::HandleEventCommand");
+    std::vector<std::string_view> const words = Words(args);
+    if (words.empty())
+    {
+        handler->SendErrorMessage(EVENT_USAGE);
+        return false;
+    }
+
+    std::string_view const name = Span(words.front(), words.back());
+    GuildBook& book = Instance();
+    Subject const subject = book.Find(name);
+    if (!subject.entry || !subject.guild || !GuildsConfigStorage().Enable)
+    {
+        handler->SendErrorMessage("GUILDS event {}: refused, {}", name,
+                                  subject.entry && subject.guild ? "Playerbots.Guilds.Enable is 0" : "no bot guild");
+        return false;
+    }
+
+    uint32 const now = Now();
+    std::string_view const why = book.PlanNext(subject.id, {}, now);
+    if (why.empty())
+        KeepNotice(*subject.guild, subject.entry->meeting, now);
+    book.Flush();
+    std::string const reply = Acore::StringFormat("FIXTURE event {}: {}{}; {}", name, why.empty() ? "ok" : "gap, ", why,
+                                                  book.Describe(book.Find(name)));
     LOG_INFO("playerbots", "{}", reply);
     handler->SendSysMessage(reply);
     return true;

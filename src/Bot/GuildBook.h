@@ -34,12 +34,24 @@ struct WhoSnapshot;
 
 namespace Guilds
 {
+// A guild's meeting (GuildRules, Meetings) and its place
+struct GuildMeeting
+{
+    GuildRules::MeetingKind kind = GuildRules::MeetingKind::DungeonRun;
+    GuildRules::Meeting time;  // game time; kept after its end, the next one follows it
+    uint32 area = 0;           // names the place: an inn's area or a capital's zone
+    uint32 map = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
 // What other threads may know of a bot guild
 struct ViewRow
 {
     GuildRules::Aim aim = GuildRules::Aim::Questing;
     uint32 target = 0;
-    uint32 nextEvent = 0;  // game time, 0 = none
+    GuildMeeting meeting;  // the standing one (GuildRules::IsStanding), or the last that ended
 };
 using GuildView = std::unordered_map<uint32, ViewRow>;  // by guild id
 
@@ -70,6 +82,8 @@ GuildRules::MasterTask MasterTaskOf(uint32 bot);
 // core's logout time: a stopped server takes no leader and ends no guild. A change is one call on the world thread:
 // everything the core could refuse is asked before the leave, so no bot is without a guild between its leave and its
 // join. A leader left alone for a charter's life ends its guild.
+// It also plans each guild's next meeting once the last one ended, and its leader writes the standing one into the
+// message of the day; while the leader is offline the message waits. Who comes is not decided here.
 class GuildBook
 {
 public:
@@ -88,7 +102,7 @@ public:
         uint32 founder = 0;  // guid counter, 0 once the founder is deleted
         uint32 founded = 0;  // the core's creation date: a guild id can be used again after a restart
         uint32 target = 0;
-        uint32 nextEvent = 0;                          // game time, 0 = none
+        Guilds::GuildMeeting meeting{};                // the standing one, or the last that ended
         GuildRules::RunningSpan alone{};               // with one member, 0 while it has more
         std::unordered_map<uint32, Member> members{};  // by guid counter; the table playerbots_guild_member
         std::string name;                              // memory only: names a guild that is gone
@@ -124,8 +138,8 @@ public:
     // that a person leads now are dropped, the leftover guilds are disbanded, the charters are judged by the first
     // updates
     void Load();
-    // World thread, once per world tick: judges one guild (its end, leader and ranks, and lets it look for a member
-    // when that is due), one charter and a slice of the bots' wishes to found or change, writes what changed
+    // World thread, once per world tick: judges one guild (its end, leader and ranks, its next meeting, and lets it
+    // look for a member when that is due), one charter and a slice of the bots' wishes to found or change, writes what changed
     void Update();
     // World thread, server shutdown: queues the last write behind the earlier ones
     void Shutdown();
@@ -149,7 +163,8 @@ public:
     // .playerbots guild check <member | bot | guild name> [entry=yes|none] [aim=A] [members=N] [target=N]
     // [founder=<name>] and, of a bot, [open=yes|no] [wish=yes|no] [charter=none|granted|bought|lapsed] [free=yes|no]:
     // [rank=<rank>|none]: a FIXTURE check. wish: it would be granted a place; free: its faction has one, by the last
-    // sweep's bots
+    // sweep's bots. Of a guild also [event=yes|none], a meeting stands, and [motd=yes|none], the message of the day is
+    // the stored meeting's announcement
     static bool HandleCheckCommand(ChatHandler* handler, char const* args);
     // The fixtures (GM): they change a guild through the core at once, without a charter or an invitation
     // .playerbots guild found <bot> <guild name>
@@ -174,6 +189,9 @@ public:
     static bool HandleAwayCommand(ChatHandler* handler, char const* args);
     // .playerbots guild review <member>: its guild's end, leader and ranks are judged now, then whether it changes
     static bool HandleReviewCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild event <member | guild name>: its next meeting is planned now, as if it had none yet, and
+    // announced. A FIXTURE check that one is planned
+    static bool HandleEventCommand(ChatHandler* handler, char const* args);
     // .playerbots guild charter <bot> <guild name>: it is granted a place under that name, whatever its wish
     static bool HandleCharterCommand(ChatHandler* handler, char const* args);
 
@@ -219,6 +237,10 @@ private:
     // Counts the running time since the guild's last look to its offline members and to a guild of one
     void TallyAbsence(uint32 id, Entry& entry, Guild const& guild, uint32 now);
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
+    // Plans the next meeting when none stands, and keeps its announcement
+    void Meet(uint32 id, uint32 now);
+    // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason
+    std::string_view PlanNext(uint32 id, GuildRules::Meeting const& last, uint32 now);
     // The member leaves by the core; the last one's leave ends the guild and its entry
     void Remove(uint32 bot, uint32 id);
     // An open member whose span is over weighs its friends' guilds and a raiding one, and goes to the first worth it

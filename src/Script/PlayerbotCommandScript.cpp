@@ -284,6 +284,7 @@ public:
             {"age", GuildBook::HandleAgeCommand, SEC_GAMEMASTER, Console::Yes},
             {"away", GuildBook::HandleAwayCommand, SEC_GAMEMASTER, Console::Yes},
             {"review", GuildBook::HandleReviewCommand, SEC_GAMEMASTER, Console::Yes},
+            {"event", GuildBook::HandleEventCommand, SEC_GAMEMASTER, Console::Yes},
             {"charter", GuildBook::HandleCharterCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
