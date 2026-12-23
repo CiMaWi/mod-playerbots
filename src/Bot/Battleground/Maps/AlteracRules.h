@@ -269,13 +269,14 @@ private:
     }
 
     // Enough of ours are gathered near him; once they fight they go on when some of them have fallen
-    bool GoesIn(Point const& at, float yards, int needed) const
+    template <typename Counts>
+    bool GoesIn(Point const& at, float yards, int needed, Counts const& counts) const
     {
         auto const within = [&](float radius)
         {
             return static_cast<int>(
                 std::ranges::count_if(_state.Members, [&](Member const& member)
-                                      { return member.Alive && Straight(member.At, at) <= radius; }));
+                                      { return member.Alive && counts(member) && Straight(member.At, at) <= radius; }));
         };
         int const gathered = within(yards);
         return gathered >= needed || (within(AT_BOSS) && 2 * gathered >= needed);
@@ -285,8 +286,10 @@ private:
     {
         int const needed = std::max(1, static_cast<int>(static_cast<float>(_hands) * _rules.BossShare));
         // All who have nothing better go
-        AddGroup(BOSS, GoesIn(*_field.Boss, NEAR_BOSS, needed) ? *_field.Boss : _field.Rally, _hands, needed,
-                 WORTH_BOSS);
+        AddGroup(
+            BOSS,
+            GoesIn(*_field.Boss, NEAR_BOSS, needed, [](Member const&) { return true; }) ? *_field.Boss : _field.Rally,
+            _hands, needed, WORTH_BOSS);
     }
 
     // Of their places whose time runs for us the one that turns last
@@ -306,11 +309,22 @@ private:
 
     void Attack()
     {
-        if (_field.Captain)
+        int const hands = Share(_rules.CaptainHands);
+        int const bots = static_cast<int>(
+            std::ranges::count_if(_state.Members, [](Member const& member) { return !member.Led && !member.Human; }));
+        // Persons go where they like: without enough others the group would wait for good
+        if (_field.Captain && bots >= hands)
         {
-            int const hands = Share(_rules.CaptainHands);
-            bool const goesIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, std::min(Share(_rules.CaptainLeast), hands));
-            AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, hands / 2, WORTH_CAPTAIN);
+            // The group may be no more than half of whom it wants, and nobody else comes
+            int const half = std::max(hands / 2, 1);
+            TaskKey key;
+            key.Kind = TaskKind::BossGroup;
+            key.Place = CAPTAIN;
+            // The tower beside his house has its own group
+            auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
+            bool const goesIn =
+                GoesIn(*_field.Captain, NEAR_CAPTAIN, std::min(Share(_rules.CaptainLeast), half), isOfGroup);
+            AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
         }
 
         std::vector<Node> goals = Goals();
