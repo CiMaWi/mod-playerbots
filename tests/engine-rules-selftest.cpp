@@ -610,6 +610,14 @@ void Cases()
         Next(fight, freed, 100);
         Next(attacked, freed, 200);
         Check(freed.unfightableSinceMs == 200, "gap: a fightable attacker restarts T");
+        // The ask that interrupts a stuck cast returns before step 5: with asks 1 s apart it is no gap
+        Memory stuck;
+        Facts cast = attacked;
+        cast.cast.state = CastState::Preparing;
+        for (std::uint64_t now = 0; now <= STUCK_CAST_MS; now += SEC)
+            Next(cast, stuck, now);
+        Next(attacked, stuck, STUCK_CAST_MS + SEC);
+        Check(stuck.unfightableSinceMs == 0, "gap: a stuck cast's interrupt keeps T");
     }
 
     // noretreat: the leave's row only
@@ -928,6 +936,8 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
     {
         Expect(watch, d.step == Step::StuckCast && d.act == Act::Interrupt, "I7: a stuck cast outlasted 1 s");
         watch.stuckSeen = false;
+        if (unfightable && now - watch.tSeenMs < UNFIGHTABLE_GAP_MS)
+            watch.tSeenMs = now;
         return;
     }
     Expect(watch, d.step != Step::StuckCast, "I7: a cast interrupted as stuck before its second");

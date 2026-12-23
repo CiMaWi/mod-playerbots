@@ -420,6 +420,9 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
     if (memory.stuck && nowMs - memory.stuckSinceMs >= STUCK_CAST_MS)
     {
         memory.stuck = false;
+        // This ask returns before step 5: it is no gap in T
+        if (!facts.attackers.empty() && nowMs - memory.unfightableSeenMs < UNFIGHTABLE_GAP_MS)
+            memory.unfightableSeenMs = nowMs;
         decision.step = Step::StuckCast;
         decision.act = Act::Interrupt;
         decision.row = true;
