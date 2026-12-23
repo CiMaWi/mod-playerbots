@@ -9,6 +9,8 @@
 #include "BattlefieldMgr.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "MoveSplineInit.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "ScriptedGossip.h"
@@ -117,7 +119,8 @@ bool WarTaskAction::Execute(Event /*event*/)
     if (bot->IsInCombat() && AI_VALUE(Unit*, "current target"))
         return false;
 
-    if (task->WaitsAt)
+    // A crew without its engine has one built first
+    if (task->WaitsAt && task->Key.Kind != TaskKind::Crew)
         return GoTo(*task->WaitsAt, AT_SPOT);
 
     switch (task->Key.Kind)
@@ -208,13 +211,23 @@ bool WarTaskAction::Drive(Task const* task)
     if (LeavesPlatform(*base))
         return true;
 
+    // Those that are past the muster go on
+    if (task->WaitsAt && !Wintergrasp::Detail::IsPast(At(*base), *task->WaitsAt, *task->DriveTo))
+    {
+        constexpr float stands = 25.0f;
+        GoTo(*task->WaitsAt, stands);
+        return true;
+    }
+
     GameObject const* const building = BuildingNear(*base, Defends(*bot));
     if (building && base->GetExactDist2d(building) <= shot->Yards + AT_SPOT / 2)
     {
         if (base->isMoving())
             base->StopMoving();
 
-        return Shoot(*building, shot->Spell);
+        // Friend and foe crowd before a gate
+        constexpr float lob = 1.0f;
+        return Shoot(*building, shot->Spell, lob);
     }
 
     if (building && Straight(At(*base), *task->DriveTo) <= shot->Yards)
@@ -227,7 +240,7 @@ bool WarTaskAction::Drive(Task const* task)
 bool WarTaskAction::LeavesPlatform(Unit& engine)
 {
     constexpr float raised = 2.0f;
-    constexpr float highest = 6.0f;
+    constexpr float highest = 14.0f;
     constexpr float wayOut = 25.0f;
     Map const& map = *bot->GetMap();
     float const height = engine.GetPositionZ() - Wintergrasp::FloorAt(map, At(engine));
@@ -239,8 +252,10 @@ bool WarTaskAction::LeavesPlatform(Unit& engine)
 
     Point const out = {engine.GetPositionX() + wayOut * std::cos(engine.GetOrientation()),
                        engine.GetPositionY() + wayOut * std::sin(engine.GetOrientation())};
-    engine.GetMotionMaster()->MovePoint(0, out.X, out.Y, Wintergrasp::FloorAt(map, out), FORCED_MOVEMENT_NONE, 0.0f,
-                                        0.0f, false, false);
+    // Up there every search for a way ends without one, and then nothing would move
+    Movement::MoveSplineInit roll(&engine);
+    roll.MoveTo(out.X, out.Y, Wintergrasp::FloorAt(map, out), false);
+    roll.Launch();
     return true;
 }
 
@@ -305,10 +320,14 @@ bool WarTaskAction::GoTo(Point const& at, float near)
     if (_searchFailedMs && getMSTimeDiff(_searchFailedMs, now) < pause)
         return false;
 
-    std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at);
+    std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at, bot->GetVehicle());
     Point const& to = stop ? stop->At : at;
-    bool const goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
-    bool const isLost = !goes && lastSearch.nodeLimit;
+    bool goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
+    // In the river MoveTo looks for a way along the bottom, where there is none; the stop's own height is the surface
+    if (!goes && stop && refusal == Refusal::NoHeight)
+        goes = SwimTo(*stop);
+
+    bool const isLost = !goes && (lastSearch.nodeLimit || (stop && refusal == Refusal::NoHeight));
     _searchFailedMs = isLost ? now : 0;
     if (isLost)
         _farWalk.Lose();
@@ -316,11 +335,26 @@ bool WarTaskAction::GoTo(Point const& at, float near)
     return goes;
 }
 
+bool WarTaskAction::SwimTo(Wintergrasp::Stop const& stop)
+{
+    PathGenerator path(bot);
+    path.CalculatePath(stop.At.X, stop.At.Y, stop.Z);
+    if (!(path.GetPathType() & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)))
+        return false;
+
+    return MoveCounted(bot->GetMapId(), stop.At.X, stop.At.Y, stop.Z, MeshMove::Kind::Other, path);
+}
+
 // The walls stop no bot, so it is told: the owners' portals lead in, a jump from the wall leads out, and their engines
 // have portals of their own. The others wait for a gate to break
 std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
 {
     bool const isInside = Wintergrasp::IsInside(At(mover)) || Wintergrasp::IsOnFrontWall(mover);
+    // Their engines' portals lead beside the front court, and the walking map knows a way from there through its walls
+    Position const* const slope = bot->GetVehicle() && Defends(*bot) ? Wintergrasp::SlopeBeside(At(mover)) : nullptr;
+    if (slope && IsGateWhole(mover))
+        return MoveTo(bot->GetMapId(), slope->GetPositionX(), slope->GetPositionY(), slope->GetPositionZ());
+
     if (isInside == (Wintergrasp::IsInside(at) || Wintergrasp::IsAtFrontGuns(at)))
         return {};
 

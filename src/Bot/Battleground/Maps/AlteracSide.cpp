@@ -9,6 +9,7 @@
 #include "Creature.h"
 #include "MapSide.h"
 #include "MatchWatch.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -20,6 +21,8 @@ static_assert(Alterac::NODES == BG_AV_NODES_MAX);
 constexpr std::array<Point, PVP_TEAMS_COUNT> STARTS = {Point{793.6f, -493.8f}, Point{-1381.9f, -544.9f}};
 // Before the other side's boss
 constexpr std::array<Point, PVP_TEAMS_COUNT> RALLIES = {Point{-1361.8f, -249.0f}, Point{689.2f, -20.2f}};
+// Before the way into the other side's captain's house
+constexpr std::array<Point, PVP_TEAMS_COUNT> CAPTAIN_RALLIES = {Point{-462.0f, -240.0f}, Point{-30.0f, -339.0f}};
 constexpr std::array<Point, PVP_TEAMS_COUNT> MINES = {Point{822.5f, -456.8f}, Point{-860.2f, -12.8f}};
 constexpr std::array<uint32, PVP_TEAMS_COUNT> MINE_CAPTAINS = {AV_CPLACE_MINE_N_3, AV_CPLACE_MINE_S_3};
 constexpr std::array<uint8, PVP_TEAMS_COUNT> MINE_NUMBERS = {AV_NORTH_MINE, AV_SOUTH_MINE};
@@ -47,8 +50,20 @@ public:
         {
             BG_AV_NodeInfo const& node = match.GetAVNodeInfo(number);
             bool const isAssaulted = node.State == POINT_ASSAULTED;
-            isNew |=
-                _nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, node.Timer);
+            if (!_nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, node.Timer))
+                continue;
+
+            isNew = true;
+            Note(match, number, node.State == POINT_DESTROYED);
+        }
+
+        for (uint8 team = 0; team < PVP_TEAMS_COUNT; ++team)
+        {
+            if (_captainLives[team] == match.IsCaptainAlive(TeamId(team)))
+                continue;
+
+            _captainLives[team] = !_captainLives[team];
+            Note(match, Alterac::CAPTAIN, !_captainLives[team], TeamId(team));
         }
 
         return isNew;
@@ -79,6 +94,7 @@ public:
 
         field.Boss = PointOf(bg, BOSSES[other]);
         field.Rally = RALLIES[team];
+        field.CaptainRally = CAPTAIN_RALLIES[team];
         // Its captain stands deep inside
         field.Mine = PointOf(bg, MINE_CAPTAINS[team]).value_or(MINES[team]);
         field.MineIsOurs = match.GetMineOwner(MINE_NUMBERS[team]) == team;
@@ -118,16 +134,34 @@ public:
     }
 
 private:
+    // The world log's story of the match: who has a place now, and both sides' reinforcements
+    void Note(BattlegroundAV const& match, uint32 place, bool isGone, TeamId of = TEAM_NEUTRAL) const
+    {
+        static constexpr std::array<char const*, 3> SIDES = {"alliance", "horde", "nobody"};
+        TeamId const owner = place < Alterac::NODES ? TeamId(_nodes[place].Owner()) : of;
+        TeamId const assault = place < Alterac::NODES ? TeamId(_nodes[place].Assault()) : TEAM_NEUTRAL;
+        WorldLog::ServerDecision(WorldLogFormat::DecisionKind::SidePlace, SIDES[owner],
+                                 isGone ? "gone" : SIDES[assault], 0.0f,
+                                 {{"place", static_cast<float>(place)},
+                                  {"alliance", static_cast<float>(match.GetReinforcements(TEAM_ALLIANCE))},
+                                  {"horde", static_cast<float>(match.GetReinforcements(TEAM_HORDE))}},
+                                 match.GetInstanceID());
+    }
+
     static Alterac::Rules NumbersOf(uint8 variant)
     {
         Alterac::Rules rules;
         // One place after the other, with all who are free
-        if (variant == 1)
+        if (variant >= 1)
         {
             rules.Window = 1;
             rules.MiddleHands = 2;
             rules.CaptainHands = 20;
         }
+
+        // And no farther than the next place until the last one has turned
+        if (variant == 2)
+            rules.FirmYards = 240.0f;
 
         return rules;
     }
@@ -158,6 +192,7 @@ private:
     }
 
     std::array<PlaceWatch, BG_AV_NODES_MAX> _nodes;
+    std::array<bool, PVP_TEAMS_COUNT> _captainLives = {true, true};
 };
 }  // namespace
 

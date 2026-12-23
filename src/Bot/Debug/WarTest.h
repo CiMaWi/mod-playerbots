@@ -12,6 +12,8 @@ class ChatHandler;
 namespace WarTest
 {
 bool HandleStartCommand(ChatHandler* handler, char const* args);
+// A late hour of the war at once: the first lines before the relic are broken and everyone has the highest rank
+bool HandleBreakCommand(ChatHandler* handler, char const* args);
 bool HandleStatusCommand(ChatHandler* handler, char const* args);
 bool HandleStopCommand(ChatHandler* handler, char const* args);
 }  // namespace WarTest

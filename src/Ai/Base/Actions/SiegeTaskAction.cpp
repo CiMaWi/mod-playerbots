@@ -39,12 +39,29 @@ bool SiegeTaskAction::Board(Creature* engine)
     return bot->GetVehicle() != nullptr;
 }
 
-bool SiegeTaskAction::Shoot(GameObject const& building, uint32 shot)
+bool SiegeTaskAction::Shoot(GameObject const& building, uint32 shot, std::optional<float> lob)
 {
     context->GetValue<PositionMap&>("position")
         ->Get()["bg siege"]
         .Set(building.GetPositionX(), building.GetPositionY(), building.GetPositionZ(), building.GetMapId());
-    return botAI->CanCastVehicleSpell(shot, nullptr) && botAI->CastVehicleSpell(shot, nullptr);
+    if (!botAI->CanCastVehicleSpell(shot, nullptr))
+        return false;
+
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(shot);
+    if (!lob || !(info->Targets & TARGET_FLAG_DEST_LOCATION))
+        return botAI->CastVehicleSpell(shot, nullptr);
+
+    constexpr float speed = 30.0f;
+    constexpr float spread = 2.0f;
+    Unit& engine = *bot->GetVehicleBase();
+    engine.SetFacingTo(engine.GetAngle(&building));
+    SpellCastTargets targets;
+    targets.SetSrc(engine);
+    targets.SetDst(building.GetPositionX() + frand(-spread, spread), building.GetPositionY() + frand(-spread, spread),
+                   building.GetPositionZ(), 0.0f, building.GetMapId());
+    targets.SetSpeed(speed);
+    targets.SetElevation(*lob);
+    return (new Spell(&engine, info, TRIGGERED_NONE))->prepare(&targets) == SPELL_CAST_OK;
 }
 
 bool SiegeTaskAction::Use(GameObject const& object)
