@@ -31,15 +31,15 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
-#include "BotStepRows.h"
-#include "EquipPushRecord.h"
 #include "BotRpgState.h"
+#include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
+#include "CastBreakRules.h"
 #include "CcState.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
@@ -48,21 +48,22 @@
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
-#include "CastBreakRules.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
+#include "DispelFacts.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
-#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
 #include "FocusState.h"
+#include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GhostWait.h"
@@ -98,9 +99,9 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
-#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "PartyMemberToHeal.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
@@ -4494,6 +4495,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
             : CombatRecord::Press{};
 
+    DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)
@@ -4576,6 +4578,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
+    DispelFacts::Remember(this, dispels, target);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get().Set(spellId, target->GetGUID(), time(nullptr));
 
