@@ -1337,7 +1337,8 @@ FightDanger const& GetFightDanger(PlayerbotAI* botAI)
     if (!usable)
         return none;
     std::uint32_t const nowMs = getMSTime();
-    std::uint32_t const keptMs = usable->playerFight.On() ? PLAYER_DANGER_MS : DANGER_MS;
+    std::uint32_t const keptMs =
+        usable->playerFight.On() || Live::FightsPlayers(botAI->GetBot()) ? PLAYER_DANGER_MS : DANGER_MS;
     if (usable->dangerMs && getMSTimeDiff(usable->dangerMs, nowMs) < keptMs)
         return usable->danger;
     usable->danger = FightDangerOf(SampleSituation(botAI));

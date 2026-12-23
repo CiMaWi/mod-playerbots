@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
@@ -35,14 +36,33 @@
 
 namespace Survival
 {
+// What holds the bot, as each of its freeing tools sees it: two tools may end different holds, and a short one is
+// judged by other lines, so each keeps its own hold and its own last word
 struct HeldBy
 {
-    uint32 spellId = 0;
-    int64 appliedS = 0;
-    BreakRules::Reason reason = BreakRules::Reason::Count;  // the last one written
-    // the answers the bot has, read again after ANSWERS_MS: a walk over the table's rows
-    uint32 readMs = 0;
-    Answers answers;
+    struct Seen
+    {
+        uint64 frees = 0;  // the tool: what it ends and how soon it comes back
+        uint32 cooldownMs = 0;
+        uint32 spellId = 0;
+        int64 appliedS = 0;
+        BreakRules::Reason reason = BreakRules::Reason::Count;  // the last one written
+        // the answers the bot has, read again after ANSWERS_MS: a walk over the table's rows
+        uint32 readMs = 0;
+        Answers answers;
+    };
+    std::array<Seen, 4> tools;  // no table has more Free rows a bot knows
+    uint32 next = 0;
+
+    Seen& Of(uint64 frees, uint32 cooldownMs)
+    {
+        for (Seen& seen : tools)
+            if (seen.frees == frees && seen.cooldownMs == cooldownMs)
+                return seen;
+        Seen& seen = tools[next++ % tools.size()];
+        seen = Seen{frees, cooldownMs};
+        return seen;
+    }
 };
 
 namespace
@@ -92,30 +112,85 @@ Hold LongestHold(Player* bot, uint64 frees)
     return longest;
 }
 
-bool WorksIn(uint32 spellId, AuraType hold)
+constexpr uint32 PAIN_SUPPRESSION = 33206;
+constexpr uint32 GLYPH_OF_PAIN_SUPPRESSION = 63248;
+
+// The spell makes the bot immune to the hold, which the core lifts then (Spell::CheckCasterAuras)
+bool Lifts(SpellInfo const* info, SpellInfo const* hold)
+{
+    if (!hold || !info->HasAttribute(SPELL_ATTR1_IMMUNITY_PURGES_EFFECT))
+        return false;
+    for (SpellEffectInfo const& effect : info->GetEffects())
+    {
+        if (effect.IsAura(SPELL_AURA_SCHOOL_IMMUNITY) &&
+            (static_cast<uint32>(effect.MiscValue) & hold->GetSchoolMask()) &&
+            !hold->HasAttribute(SPELL_ATTR1_IMMUNITY_TO_HOSTILE_AND_FRIENDLY_EFFECTS))
+            return true;
+        if (effect.IsAura(SPELL_AURA_MECHANIC_IMMUNITY) &&
+            (hold->GetAllEffectsMechanicMask() & (uint64{1} << static_cast<uint32>(effect.MiscValue))))
+            return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool WorksIn(Player const* bot, uint32 spellId, uint32 hold, uint32 holdSpellId)
 {
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
     if (!info)
         return false;
+    if (holdSpellId && Lifts(info, sSpellMgr->GetSpellInfo(holdSpellId)))
+        return true;
     switch (hold)
     {
         case SPELL_AURA_MOD_STUN:
-            return info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED);
+            return info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) &&
+                   (spellId != PAIN_SUPPRESSION || bot->HasAura(GLYPH_OF_PAIN_SUPPRESSION));
         case SPELL_AURA_MOD_FEAR:
             return info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING);
         case SPELL_AURA_MOD_CONFUSE:
             return info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED);
         case SPELL_AURA_MOD_SILENCE:
-        case SPELL_AURA_MOD_PACIFY_SILENCE:
             return info->PreventionType != SPELL_PREVENTION_TYPE_SILENCE;
+        case SPELL_AURA_MOD_PACIFY:
+            return info->PreventionType != SPELL_PREVENTION_TYPE_PACIFY;
+        case SPELL_AURA_MOD_PACIFY_SILENCE:
+            return info->PreventionType == SPELL_PREVENTION_TYPE_NONE;
         default:
             return true;
     }
 }
 
+bool HeldBack(Player const* bot, uint32 spellId)
+{
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return true;
+    constexpr std::array<std::pair<UnitFlags, AuraType>, 5> HOLDS = {{{UNIT_FLAG_STUNNED, SPELL_AURA_MOD_STUN},
+                                                                      {UNIT_FLAG_FLEEING, SPELL_AURA_MOD_FEAR},
+                                                                      {UNIT_FLAG_CONFUSED, SPELL_AURA_MOD_CONFUSE},
+                                                                      {UNIT_FLAG_SILENCED, SPELL_AURA_MOD_SILENCE},
+                                                                      {UNIT_FLAG_PACIFIED, SPELL_AURA_MOD_PACIFY}}};
+    for (auto const& [flag, hold] : HOLDS)
+        if (bot->HasUnitFlag(flag) && !WorksIn(bot, spellId, hold))
+            return true;
+    return info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE &&
+           bot->GetSpellHistory()->IsSchoolLocked(info->GetSchoolMask());
+}
+
+namespace
+{
+// An aura on the bot that forbids the tool on itself for now: weakened soul, forbearance, hypothermia
+bool Barred(Player const* bot, uint32 spellId)
+{
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    return info && ((info->ExcludeCasterAuraSpell && bot->HasAura(info->ExcludeCasterAuraSpell)) ||
+                    (info->ExcludeTargetAuraSpell && bot->HasAura(info->ExcludeTargetAuraSpell)));
+}
 }  // namespace
 
-Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold)
+Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
 {
     Player* const bot = botAI->GetBot();
     Answers held;
@@ -145,10 +220,10 @@ Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold)
             continue;
         }
         AnswerRules::Tool const tool = ToolOf(spellId);
-        if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare))
+        if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare) || Barred(bot, spellId))
             continue;
         held.selfAnswer = held.selfToolFree = true;
-        held.selfTool = held.selfTool || WorksIn(spellId, static_cast<AuraType>(hold));
+        held.selfTool = held.selfTool || WorksIn(bot, spellId, hold, holdSpellId);
     }
     return held;
 }
@@ -164,27 +239,42 @@ float MateLives(PlayerbotAI* botAI)
         return least;
     for (Player* const member : ReachRule::MembersInReach(bot))
         if (member && member != bot && member->IsAlive() &&
-            bot->IsWithinDistInMap(member, sPlayerbotAIConfig.HealDistance) && PartyMemberValue::CastSees(bot, member))
-            if (Live::Reading const reading = Live::Of(botAI, member); reading.known)
-                least = std::min(least, reading.liveS);
+            bot->IsWithinDistInMap(member, sPlayerbotAIConfig.HealDistance))
+            // the sight last: only for one who would change the answer
+            if (Live::Reading const reading = Live::Of(botAI, member);
+                reading.known && reading.liveS < least && PartyMemberValue::CastSees(bot, member))
+                least = reading.liveS;
     return least;
 }
 
-// A living healer of the enemy's side who can act and whom the bot knows of
-bool FreeEnemyHealer(Player* bot)
+// A living enemy who can act and may be the one the bot saw healing in this fight: by his class, for his talents are
+// not to be seen
+bool FreeEnemyHealer(Player* bot, LiveRules::PlayerFight const& fight)
 {
+    if (!fight.Healer())
+        return false;
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;
         Player* const enemy = other ? other->ToPlayer() : nullptr;
-        if (enemy && enemy->IsAlive() && PlayerbotAI::IsHeal(enemy) && !enemy->HasUnitState(UNIT_STATE_CONTROLLED))
-            return true;
+        if (!enemy || !enemy->IsAlive() || enemy->HasUnitState(UNIT_STATE_CONTROLLED))
+            continue;
+        switch (enemy->getClass())
+        {
+            case CLASS_PRIEST:
+            case CLASS_PALADIN:
+            case CLASS_SHAMAN:
+            case CLASS_DRUID:
+                return true;
+            default:
+                break;
+        }
     }
     return false;
 }
 
 // One draw per hold: how much longer or shorter than it is a bot of less skill takes it for
-float Judged(PlayerbotAI* botAI, HeldBy const& held)
+float Judged(PlayerbotAI* botAI, HeldBy::Seen const& held)
 {
     if (botAI->IsSkillExempt())
         return 1.0f;
@@ -209,17 +299,17 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
     uint32 const nowMs = getMSTime();
     if (!usable->heldBy)
         usable->heldBy = std::make_shared<HeldBy>();
-    HeldBy& held = *usable->heldBy;
+    HeldBy::Seen& held = usable->heldBy->Of(frees, cooldownMs);
     SpellInfo const* const info = hold.aura->GetSpellInfo();
     if (held.spellId != info->Id || held.appliedS != hold.aura->GetApplyTime())
     {
-        held = HeldBy{};
+        held = HeldBy::Seen{frees, cooldownMs};
         held.spellId = info->Id;
         held.appliedS = hold.aura->GetApplyTime();
     }
     if (!held.readMs || nowMs - held.readMs >= ANSWERS_MS)
     {
-        held.answers = ReadyAnswers(botAI, hold.type);
+        held.answers = ReadyAnswers(botAI, hold.type, info->Id);
         held.readMs = std::max<uint32>(nowMs, 1);
     }
 
@@ -246,7 +336,7 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
         if (!facts.movementOnly && facts.targetPct < BreakRules::KILL_PCT)
         {
             facts.targetLiveS = Live::Of(botAI, target).burstS;
-            facts.targetHealed = PlayerbotAI::IsHeal(bot) || FreeEnemyHealer(bot);
+            facts.targetHealed = PlayerbotAI::IsHeal(bot) || FreeEnemyHealer(bot, usable->playerFight);
         }
     }
     facts.fightAgeS = static_cast<float>(usable->playerFight.AgeMs(nowMs)) / 1000.0f;

@@ -39,6 +39,12 @@ uint32 PlayersOn(Player const* bot);
 // The bot knows the spell, it does not cool, and the bot can pay for it
 bool Ready(Player* bot, uint32 spellId);
 
+// A spell the bot can press inside a hold of this aura type; holdSpellId: the hold's spell, which an immunity may lift
+bool WorksIn(Player const* bot, uint32 spellId, uint32 hold, uint32 holdSpellId = 0);
+
+// A stun, a fear, a silence or a locked school keeps the bot from pressing the spell now
+bool HeldBack(Player const* bot, uint32 spellId);
+
 // The seconds the bot lives once the tool works
 float LiveAfter(PlayerbotAI* botAI, uint32 spellId, AnswerRules::Tool const& tool, float physicalShare);
 
@@ -62,7 +68,8 @@ struct Pick
 // mechanics; `cooldownMs`: until it could be used again. Writes a survive decision when the answer for a hold changes
 bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
 
-// The answers of the bot's table that are ready and fit the damage. hold: the control's aura type, 0 for none
+// The answers of the bot's table that are ready and fit the damage. hold: the control's aura type, 0 for none, and its
+// spell
 struct Answers
 {
     bool selfTool = false;      // one that works inside the hold
@@ -71,7 +78,7 @@ struct Answers
     bool mateAnswer = false;    // a heal, a protection, a control or an interrupt for a mate
     bool mateTool = false;      // a protection
 };
-Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold);
+Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId);
 
 // VR6: the mate the bot protects with this tool; nullptr: none. No value: nobody near fights a player, and the pick of
 // fights with creatures answers

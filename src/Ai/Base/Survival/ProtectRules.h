@@ -31,13 +31,13 @@ struct Mate
     bool attacksWell = true;  // he fights with weapons: a tool that stops attacks stops his work
     bool tank = false;
     bool flagCarrier = false;
-    bool claimed = false;  // another bot of the group protects him now
+    bool claimed = false;       // another bot of the group protects him now
+    bool controlReady = false;  // a control of the asker on who is on him is due now
 };
 
 struct Asker
 {
-    bool heals = false;         // the bot is a healer who can cast
-    bool controlReady = false;  // a control of the bot is due now
+    bool heals = false;  // the bot is a healer who can cast
 };
 
 enum class Verdict : std::uint8_t
@@ -78,7 +78,7 @@ constexpr Verdict Decide(Mate const& mate, AnswerRules::Tool const& tool, Asker 
         return Verdict::Claimed;
     if (tool.stops && mate.attacksWell && liveS >= CONTROL_SECONDS)
         return Verdict::Work;
-    if (asker.controlReady && liveS >= CONTROL_SECONDS)
+    if (mate.controlReady && liveS >= CONTROL_SECONDS)
         return Verdict::Attacker;
     return Verdict::Press;
 }

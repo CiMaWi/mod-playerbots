@@ -95,10 +95,12 @@ int main()
     claimed.claimed = true;
     Check(Decide(claimed, HAND, alone) == Verdict::Claimed, "two protectors: the second one keeps his tool");
 
-    Asker control;
-    control.controlReady = true;
-    Check(Decide(Dying(3.0f), HAND, control) == Verdict::Attacker, "the control on the attacker first");
-    Check(Decide(Dying(1.9f), HAND, control) == Verdict::Press, "no time for a control");
+    Mate controlled = Dying(3.0f);
+    controlled.controlReady = true;
+    Check(Decide(controlled, HAND, alone) == Verdict::Attacker, "the control on the attacker first");
+    Check(PickOf({controlled, Dying(3.5f)}, HAND) == 1, "a control on one mate's attacker holds no tool from another");
+    controlled.liveS = 1.9f;
+    Check(Decide(controlled, HAND, alone) == Verdict::Press, "no time for a control");
 
     std::vector<Mate> const two = {Dying(3.0f), Dying(2.0f)};
     Check(PickOf(two, HAND) == 1, "who dies first");

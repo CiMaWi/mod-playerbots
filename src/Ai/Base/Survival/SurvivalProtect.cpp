@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 
+#include "Action.h"
 #include "AiObjectContext.h"
 #include "BattlegroundEY.h"
 #include "BattlegroundWS.h"
@@ -28,23 +29,28 @@ namespace Survival
 {
 namespace
 {
-// A control of the bot's table is due now
-bool ControlReady(PlayerbotAI* botAI)
+// Marks the mates on whose attacker a control of the bot's table is due now
+void ReadControls(PlayerbotAI* botAI, std::span<ProtectRules::Mate> mates, std::span<Player* const> players)
 {
     SpecTableStrategy* const strategy = SpecTableStrategy::Of(botAI);
     if (!strategy)
-        return false;
+        return;
     AiObjectContext* const context = botAI->GetAiObjectContext();
     for (std::size_t i = 0; i < strategy->Table().count; ++i)
     {
-        if (strategy->Table().rows[i].kind != spec::Kind::Control)
+        spec::Row const& row = strategy->Table().rows[i];
+        if (row.kind != spec::Kind::Control)
             continue;
         std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategy->getName(), i);
         SpecRowTrigger* const due = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name));
-        if (due && due->Live())
-            return true;
+        if (!due || !due->Live())
+            continue;
+        Action* const control = context->GetAction(std::string(row.action));
+        Unit* const held = control ? control->GetTarget() : nullptr;
+        Unit* const aim = held ? Live::AimedAt(held) : nullptr;
+        for (std::size_t j = 0; aim && j < mates.size(); ++j)
+            mates[j].controlReady = mates[j].controlReady || players[j] == aim;
     }
-    return false;
 }
 
 bool CarriesFlag(Player const* player)
@@ -93,7 +99,8 @@ std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId)
 
     ProtectRules::Asker asker;
     asker.heals = PlayerbotAI::IsHeal(bot) && !bot->HasUnitFlag(UNIT_FLAG_SILENCED);
-    asker.controlReady = ControlReady(botAI);
+    ReadControls(botAI, std::span<ProtectRules::Mate>(mates.data(), count),
+                 std::span<Player* const>(players.data(), count));
     std::size_t const pick =
         ProtectRules::Pick(std::span<ProtectRules::Mate const>(mates.data(), count), ToolOf(spellId), asker,
                            [&](std::size_t i) { return botAI->CanCastSpell(spellId, players[i]); });

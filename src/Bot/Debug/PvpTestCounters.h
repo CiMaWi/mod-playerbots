@@ -249,14 +249,22 @@ struct PvpTestCcCounters
     X(SvHeld, "svHeld") \
     /* VR8: of the breaks (trinket, racials) those of a hold the watch saw */ \
     X(SvBreaks, "svBreaks") \
-    /* VR8: of them with nobody of the group under 6 s to live */ \
+    /* VR8: of them with nobody of the group under 6 s to live and no death of the target within the control */ \
     X(SvBreaksIdle, "svBreaksIdle") \
     /* VR8: deaths of a mate in reach */ \
     X(SvMateDeaths, "svMateDeaths") \
     /* VR8: of them with a protection of the bot ready while the mate lived under 4 s */ \
     X(SvMateReady, "svMateReady") \
     /* VR8: ms in combat beyond 35 yd or out of sight of the own healer */ \
-    X(SvFarMs, "svFarMs")
+    X(SvFarMs, "svFarMs") \
+    /* VR8: the seconds to live at the big presses x10, 30 s at most, summed */ \
+    X(SvBigLive, "svBigLive") \
+    /* VR8: ms seated with a drink */ \
+    X(SvSeatedMs, "svSeatedMs") \
+    /* VR8: drinks that gave 2 % of the mana or more */ \
+    X(SvDrinkPaid, "svDrinkPaid") \
+    /* VR8: mana gained while seated, in tenths of a percent, summed */ \
+    X(SvDrinkMana, "svDrinkMana")
 
 enum class TacticCounter : uint8
 {
@@ -304,6 +312,12 @@ struct PvpTestSurvivalState
     float leastS = 0.0f;  // the shortest life of the group at the last sample
     uint32 bigMs = 0;     // a big press whose next 3 s are watched
     bool bigNeeded = false;
+    uint64 breakTarget = 0;  // a break with nobody in danger: its target, until the control would have ended
+    uint32 breakUntil = 0;
+    bool seated = false;  // it drinks
+    bool drinkPaid = false;
+    uint32 mana = 0;      // at the last seated sample
+    uint32 manaGain = 0;  // of this drink
     bool dead = false;
     std::array<Mate, MATES> mates{};
 };

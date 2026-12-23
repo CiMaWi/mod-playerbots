@@ -16,6 +16,7 @@
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -98,6 +99,62 @@ Player* HealerOf(Player* bot)
     return nullptr;
 }
 
+// A break that saved nobody was for nothing, unless the target died while the control would have held
+void WatchBreak(PlayerbotAI* botAI, State& state, uint32 nowMs)
+{
+    if (!state.breakUntil)
+        return;
+    Unit const* const target =
+        state.breakTarget ? ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(state.breakTarget)) : nullptr;
+    bool const killed = target && !target->IsAlive();
+    if (!killed && static_cast<int32>(state.breakUntil - nowMs) > 0)
+        return;
+    if (!killed)
+        botAI->CountTactic(TacticCounter::SvBreaksIdle);
+    state.breakUntil = 0;
+}
+
+bool Drinks(Player* bot)
+{
+    if (!bot->IsSitState())
+        return false;
+    for (AuraType const type : {SPELL_AURA_MOD_POWER_REGEN, SPELL_AURA_PERIODIC_DUMMY, SPELL_AURA_OBS_MOD_POWER})
+        for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
+        {
+            SpellSpecificType const specific = effect->GetSpellInfo()->GetSpellSpecific();
+            if (specific == SPELL_SPECIFIC_DRINK || specific == SPELL_SPECIFIC_FOOD_AND_DRINK)
+                return true;
+        }
+    return false;
+}
+
+void WatchDrink(PlayerbotAI* botAI, State& state, uint32 passedMs)
+{
+    Player* const bot = botAI->GetBot();
+    uint32 const full = bot->GetMaxPower(POWER_MANA);
+    bool const seated = full && Drinks(bot);
+    uint32 const mana = bot->GetPower(POWER_MANA);
+    if (seated && !state.seated)
+    {
+        state.drinkPaid = false;
+        state.manaGain = 0;
+    }
+    else if (seated)
+    {
+        uint32 const gain = mana > state.mana ? mana - state.mana : 0;
+        state.manaGain += gain;
+        botAI->CountTactic(TacticCounter::SvSeatedMs, std::min<uint32>(passedMs, 1000));
+        botAI->CountTactic(TacticCounter::SvDrinkMana, static_cast<uint32>(uint64{gain} * 1000 / full));
+        if (!state.drinkPaid && state.manaGain * 50ull >= full)
+        {
+            state.drinkPaid = true;
+            botAI->CountTactic(TacticCounter::SvDrinkPaid);
+        }
+    }
+    state.seated = seated;
+    state.mana = mana;
+}
+
 void WatchMates(PlayerbotAI* botAI, State& state, Survival::Answers const& ready, bool free, uint32 nowMs)
 {
     Player* const bot = botAI->GetBot();
@@ -164,6 +221,9 @@ void SurvivalWatch::Tick(PlayerbotAI* botAI)
     state.liveS[state.count++ % State::SAMPLES] = liveS;
     state.leastS = liveS;
 
+    WatchBreak(botAI, state, nowMs);
+    WatchDrink(botAI, state, passedMs);
+
     Held const held = HeldBy(bot);
     if (held.spellId != state.heldSpell)
     {
@@ -184,7 +244,7 @@ void SurvivalWatch::Tick(PlayerbotAI* botAI)
         state.readySince = 0;
         return;
     }
-    Survival::Answers const ready = Survival::ReadyAnswers(botAI, held.type);
+    Survival::Answers const ready = Survival::ReadyAnswers(botAI, held.type, held.spellId);
     // a healer's own heals are no answer that waits: only the tools of the table
     bool const due = liveS < DUE_SECONDS && (held.spellId ? ready.selfTool : ready.selfToolFree);
     if (!due)
@@ -211,7 +271,11 @@ void SurvivalWatch::Cast(PlayerbotAI* botAI, uint32 spellId)
         {
             botAI->CountTactic(TacticCounter::SvBreaks);
             if (state.leastS >= IDLE_SECONDS)
-                botAI->CountTactic(TacticCounter::SvBreaksIdle);
+            {
+                Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+                state.breakTarget = target ? target->GetGUID().GetRawValue() : 0;
+                state.breakUntil = std::max<uint32>(getMSTime() + static_cast<uint32>(state.heldLeftS * 1000.0f), 1);
+            }
             state.heldSpell = 0;
         }
     }
@@ -222,6 +286,8 @@ void SurvivalWatch::Cast(PlayerbotAI* botAI, uint32 spellId)
     {
         botAI->CountTactic(TacticCounter::SvBig);
         botAI->CountTactic(TacticCounter::SvBigHealth, static_cast<uint32>(botAI->GetBot()->GetHealthPct()));
+        float const liveS = state.count ? state.liveS[(state.count - 1) % State::SAMPLES] : LIVE_MOST_S;
+        botAI->CountTactic(TacticCounter::SvBigLive, static_cast<uint32>(std::min(liveS, LIVE_MOST_S) * 10.0f));
         state.bigMs = std::max<uint32>(getMSTime(), 1);
         state.bigNeeded = false;
     }

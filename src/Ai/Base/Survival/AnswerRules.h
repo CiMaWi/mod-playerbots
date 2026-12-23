@@ -310,6 +310,10 @@ constexpr Step StepOf(Tool const& tool)
     return tool.big ? Step::Big : Step::Small;
 }
 
+// VR.7: both wait for a comparison that shows a gain
+constexpr bool ORDER_ON = false;  // a row gives way to an earlier step that is enough
+constexpr bool SAVE_ON = false;   // a big answer waits for the critical tier early in a match
+
 constexpr float PUSH_SECONDS = 6.0f;      // a push of the enemy lasts about this long, unless its buff shows more
 constexpr float CONTROL_SECONDS = 4.0f;   // what a hold on the attacker is worth, against one attacker
 constexpr std::uint32_t SAVE_MS = 45000;  // big answers wait for the critical tier this long in a match
