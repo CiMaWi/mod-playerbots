@@ -51,9 +51,10 @@ Table Load()
             {"dist", &v.dist},         {"floor", &v.floor},       {"claims", &v.claims},     {"chain", &v.chain},
             {"dotGuard", &v.dotGuard}, {"aoeGuard", &v.aoeGuard}, {"petOff", &v.petOff},     {"exclAll", &v.exclAll},
             {"minMs", &v.minMs},       {"keepMs", &v.keepMs},     {"own", &v.own},           {"irank", &v.irank},
-            {"ihurt", &v.ihurt},       {"idr", &v.idr},           {"ihold", &v.ihold},
-            {"patient", &v.patient},   {"irows", &v.irows},         {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},
-            {"bfree", &v.bfree}};
+            {"ihurt", &v.ihurt},       {"idr", &v.idr},           {"ihold", &v.ihold},       {"patient", &v.patient},
+            {"irows", &v.irows},       {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},     {"bfree", &v.bfree},
+            {"burst", &v.burst},       {"solid", &v.solid},       {"maxCast", &v.maxCast},   {"selfHp", &v.selfHp},
+            {"selfAny", &v.selfAny}};
         std::string word;
         while (words >> word)
         {
@@ -68,6 +69,17 @@ Table Load()
         LOG_INFO("playerbots", "LAB_CONTROL_TRIALS: variant {}: {}", index, line);
     }
     return table;
+}
+
+// The big offensive cooldowns, seen as auras
+bool Bursts(Unit* unit)
+{
+    static constexpr uint32 AURAS[] = {31884, 1719,  12292, 2825,  32182, 12042, 12472, 19574, 34471, 3045,  13750,
+                                       51690, 51713, 47241, 50334, 49016, 16166, 64701, 11129, 49028, 48505, 10060};
+    for (uint32 const id : AURAS)
+        if (unit->HasAura(id))
+            return true;
+    return false;
 }
 
 bool Attacks(Unit* enemy, Player* member)
@@ -124,6 +136,8 @@ float ControlTrial::Score(PlayerbotAI* botAI, Variant const& v, Unit* unit, bool
     score += v.dist * bot->GetDistance(unit) / 10.0f;
     if (unit->IsNonMeleeSpellCast(false))
         score += v.casting;
+    if (v.burst != 0.0f && Bursts(unit))
+        score += v.burst;
     if (Player* const enemy = unit->ToPlayer())
     {
         if (PlayerbotAI::IsHeal(enemy))
@@ -146,20 +160,43 @@ float ControlTrial::Score(PlayerbotAI* botAI, Variant const& v, Unit* unit, bool
     return score;
 }
 
+Unit* ControlTrial::Beater(PlayerbotAI* botAI, Variant const& v)
+{
+    Player* const bot = botAI->GetBot();
+    if (v.selfHp <= 0.0f || bot->GetHealthPct() > v.selfHp)
+        return nullptr;
+
+    Unit* best = nullptr;
+    float nearest = 0.0f;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || !unit->IsPlayer() || !unit->IsAlive() || !Attacks(unit, bot) ||
+            (v.selfAny <= 0.0f && !bot->IsWithinMeleeRange(unit)))
+            continue;
+
+        float const distance = bot->GetDistance(unit);
+        if (!best || distance < nearest)
+        {
+            best = unit;
+            nearest = distance;
+        }
+    }
+    return best;
+}
+
 bool ControlTrial::MateTargets(Player* bot, Unit* unit)
 {
     bool targeted = false;
-    ForEachMate(bot, [&](Player* member)
-                { targeted = targeted || (member != bot && member->GetTarget() == unit->GetGUID()); });
+    ForEachMate(
+        bot, [&](Player* member) { targeted = targeted || (member != bot && member->GetTarget() == unit->GetGUID()); });
     return targeted;
 }
 
 bool ControlTrial::RowOff(PlayerbotAI* botAI, std::string const& action)
 {
-    static std::set<std::string> const Added = {"silencing shot on enemy healer",
-                                                "spell lock on enemy healer",
-                                                "mind freeze on enemy healer",
-                                                "strangulate",
+    static std::set<std::string> const Added = {"silencing shot on enemy healer", "spell lock on enemy healer",
+                                                "mind freeze on enemy healer", "strangulate",
                                                 "strangulate on enemy healer"};
     return Added.contains(action) && Of(botAI).irows <= 0.0f;
 }

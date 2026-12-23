@@ -282,8 +282,11 @@ bool CcToolFits(Player* bot, CcBotState const& state, CcParams const& params, Un
     input.TargetInCombat = unit->IsInCombat();
     input.Rooted = unit->HasUnitState(UNIT_STATE_ROOT);
     input.TeamDotOn = dotGuard && CcTeamDotOn(unit, bot);
-    if (ControlTrial::Of(GET_PLAYERBOT_AI(bot)).bfree > 0.0f && ControlTrial::MateTargets(bot, unit))
+    ControlTrial::Variant const& trial = ControlTrial::Of(GET_PLAYERBOT_AI(bot));
+    if (trial.bfree > 0.0f && ControlTrial::MateTargets(bot, unit))
         input.TeamDotOn = true;
+    input.SolidWeight = trial.solid;
+    input.MaxCastMs = static_cast<uint32>(trial.maxCast);
     if (params.DrAware)
         input.Levels = state.Memory.Levels(unit->GetGUID().GetRawValue(), nowMs);
     return PickCc(input, state.Spells, params) != CC_NO_ROW;
@@ -315,6 +318,10 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
                                        GroupClaims::SeenControl(botAI, unit).claimed ||
                                        CcTeamCastingCcAt(bot, unit->GetGUID()));
     };
+    if (Unit* const beater = ControlTrial::Beater(botAI, trial); beater && !taken(beater) &&
+        CcToolFits(bot, state, params, beater, trial.dotGuard > 0.0f, nowMs))
+        return beater;
+
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     ObjectGuid const own = current ? current->GetGUID() : ObjectGuid::Empty;
@@ -1564,7 +1571,8 @@ bool CcReadyTrigger::IsActive()
 
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
-    if ((!view.AuraOnTarget && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot))
+    if (target != ControlTrial::Beater(botAI, trial) &&
+        ((!view.AuraOnTarget && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot)))
         return false;
 
     CcPickInput input;
@@ -1587,6 +1595,8 @@ bool CcReadyTrigger::IsActive()
         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
     if (trial.bfree > 0.0f && ControlTrial::MateTargets(bot, target))
         input.TeamDotOn = true;
+    input.SolidWeight = trial.solid;
+    input.MaxCastMs = static_cast<uint32>(trial.maxCast);
     if (params.DrAware)
         input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
 

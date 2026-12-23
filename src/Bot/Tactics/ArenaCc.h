@@ -562,6 +562,8 @@ struct CcPickInput
     // and their pets, the target too) within CC_SELF_AOE_COUNT_YARDS of the bot; filled only when such a row is ready
     CcRowMask InstantMask = 0;
     uint8 AoeEnemies = 0;
+    float SolidWeight = 1.0f;  // trial: times the length of a control that damage does not break
+    uint32 MaxCastMs = 0;      // trial: no control with a longer cast, 0 for any
 };
 
 // A player takes the rows usable on players; a creature (a pet too) the rows whose creature types include its own
@@ -618,7 +620,8 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
 
         bool const control = CcKindLosesControl(option.Kind);
         if ((input.Rooted && option.Kind == CcKind::Root) || (input.ControlOnly && !control) ||
-            (input.TeamDotOn && (option.BreaksOnDamage || spell.DamageInterrupts)))
+            (input.TeamDotOn && (option.BreaksOnDamage || spell.DamageInterrupts)) ||
+            (input.MaxCastMs && spell.CastMs > input.MaxCastMs))
             continue;
 
         uint8 level = 0;
@@ -635,7 +638,9 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
             continue;
 
         usable |= bit;
-        expected[index] = expectedMs;
+        expected[index] = option.BreaksOnDamage || spell.DamageInterrupts
+                              ? expectedMs
+                              : static_cast<uint32>(static_cast<float>(expectedMs) * input.SolidWeight);
         if ((CC_SELF_AOE_ROWS & bit) && ((input.InstantMask & bit) || input.AoeEnemies >= 2))
         {
             preferred |= bit;
