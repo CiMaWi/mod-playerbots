@@ -65,7 +65,7 @@ constexpr std::array CHOICE_RULES = {
     ChoiceRule{"fittesttakes", &MapRules::FittestTakes}, ChoiceRule{"carriertools", &MapRules::CarrierTools},
     ChoiceRule{"onelane", &MapRules::OneLane},           ChoiceRule{"quietlane", &MapRules::QuietLane},
     ChoiceRule{"waitforrest", &MapRules::WaitForRest},   ChoiceRule{"trades", &MapRules::Trades},
-    ChoiceRule{"carrierturns", &MapRules::CarrierTurns}};
+    ChoiceRule{"carrierturns", &MapRules::CarrierTurns}, ChoiceRule{"reliefs", &MapRules::Reliefs}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};
 

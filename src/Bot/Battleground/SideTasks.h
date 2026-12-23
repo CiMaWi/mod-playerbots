@@ -53,6 +53,7 @@ struct MapRules
     uint8_t EscortsKeeping = 4;    // with a lead
     uint8_t PressMinutes = 8;      // both flags out for so long: at ten a carrier begins to take more damage
     uint8_t Groups = 2;            // at most so many at a time go for places
+    bool Reliefs = true;           // whether an attacked place is helped, or its guards are on their own
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
@@ -224,6 +225,9 @@ private:
     // the capture is through, or, later but before it turns, by those who come alone. 0: let it go.
     int Relief(Point const& point, TaskKey const& relief, int enemies, float seconds) const
     {
+        if (!_rules.Reliefs)
+            return 0;
+
         int const friends = FriendsAt(point);
         std::vector<float> const help = HelpTo(point);
         int const missing = enemies + 1 - friends;
