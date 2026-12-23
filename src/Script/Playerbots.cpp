@@ -26,7 +26,6 @@
 #include "BotWatch.h"
 #include "EarnFeed.h"
 #include "BridgeNameIndex.h"
-#include "CcTacticStrategy.h"
 #include "CombatRecord.h"
 #include "Channel.h"
 #include "ChatCommandLine.h"
