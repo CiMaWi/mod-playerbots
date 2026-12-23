@@ -1100,8 +1100,9 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = false;
     if (!cast)
     {
-        // Refused only because the bot walks (PlayerbotAI::CastSpell): the layer holds it, and the next try goes out
-        if (botAI->GetBot()->isMoving() && CcCastMsNow(botAI->GetBot(), state, row))
+        // Refused before the core saw it: the bot still walks or turns to the target (PlayerbotAI::CastSpell). The next
+        // try goes out
+        if (botAI->LastPrepareResult() < 0)
             return false;
 
         state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
