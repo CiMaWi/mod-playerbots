@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "FightCoverRules.h"
 #include "FightPlaceRules.h"
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
@@ -370,17 +371,27 @@ bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
 // ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
 // past the moment a hide is planned for. FightMoveRefused leaves no hold for either
 bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);
-// Positioning §1.11, for who wants to rest: the nearest place within a walk of FightCoverRules::SEARCH_WALK_YARDS that
-// no enemy player the bot perceives sees, the 5 nearest within 60 yd, outside where it still suspects a hidden one. An
-// answer and no stance: the caller walks there itself. Ask again at each AI step until it is not Pending, some 3 calls
-// an enemy; on the bot's map thread
+// Positioning §1.11, for who wants to rest: the nearest place within HiddenWish::walk that no enemy player the bot
+// perceives sees, the 5 nearest within 60 yd, outside where it still suspects a hidden one. An answer and no stance:
+// the caller walks there itself. Ask again at each AI step with the same wish until it is not Pending (still
+// searching), some 3 calls an enemy; for a walk of 24 yd 3 for the floor and some 6 an enemy. It ends with the answer:
+// keep the place, the next call begins a new search. So does a bot that moves 4 yd meanwhile. On the bot's map thread
+struct HiddenWish
+{
+    float walk = FightCoverRules::SEARCH_WALK_YARDS;  // the longest walk, at most FightCoverRules::HIDDEN_WALK_MOST
+    bool healers = true;  // false: a place that only enemy healers see will do (ShownHealer; unknown ones count)
+    bool operator==(HiddenWish const&) const = default;
+};
 enum class Asked : std::uint8_t
 {
     Pending,
     None,
     Found
 };
-Asked HiddenPlace(PlayerbotAI* botAI, Position& place);
+Asked HiddenPlace(PlayerbotAI* botAI, Position& place, HiddenWish const& wish = {});
+// Whether a place HiddenPlace gave, or the one the bot stands on, still serves, by the same enemies and shut ground;
+// the walk does not count. At most 5 rays every FightCoverRules::CHECK_MS, the answer kept between: ask at each AI step
+FightCoverRules::Held HiddenHolds(PlayerbotAI* botAI, Position const& place, HiddenWish const& wish = {});
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);
