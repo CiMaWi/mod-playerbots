@@ -3698,8 +3698,9 @@ void TestDeadGenerated()
         }
         else if (step.reason == DeadReason::Leader)
             reason = facts.atLeader;
-        // GC6 (GR.24): with a living leader at the body the rows send no ghost to the healer
-        bool const atLeader = step.reason == DeadReason::Leader && facts.leaderAtCorpse;
+        // GC6 (GR.24): with a living leader at the body the rows send no ghost to the healer. Where a player the bot
+        // keeps away from reaches the point (WP61), it rises there by another reason than the leader
+        bool const atLeader = facts.leaderAtCorpse && (step.reason == DeadReason::Leader || facts.best.playerReaches);
         bool const deadlyRow =
             facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer;
         bool const allowed = reason && facts.reclaimHere && !facts.leaderDown &&
