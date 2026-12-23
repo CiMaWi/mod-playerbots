@@ -6,6 +6,13 @@
 
 #include "WarTest.h"
 
+#include <algorithm>
+#include <array>
+#include <random>
+#include <utility>
+#include <vector>
+
+#include "AiFactory.h"
 #include "BattlefieldMgr.h"
 #include "BattlefieldWG.h"
 #include "Chat.h"
@@ -23,7 +30,7 @@ using namespace PvpTestUtil;
 namespace
 {
 constexpr char const* USAGE =
-    "Usage: .playerbots pvptest war start <bots of each side> [defender=alliance|horde] [minutes=<n>] "
+    "Usage: .playerbots pvptest war start <bots of each side> [defender=alliance|horde] [minutes=<n>] [seed=<n>] "
     "[planA=off|<rule>:<n>,..] [planB=..] (A: the Alliance)";
 constexpr char const* TRACE = "war";
 
@@ -160,22 +167,63 @@ std::string EnginesOf(Battlefield const& war)
     return text;
 }
 
-// Random bots of the level cap that do nothing else
-std::vector<Player*> Fighters(TeamId team, size_t number)
+// Two sides of the same classes and specs, as far as there are any: a seed draws other bots, so that the result does
+// not hang on one team
+std::array<std::vector<Player*>, PVP_TEAMS_COUNT> Fighters(size_t number, uint32 seed, uint32 zone)
 {
-    std::vector<Player*> fighters;
-    std::shared_lock<std::shared_mutex> const lock(*HashMapHolder<Player>::GetLock());
-    for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+    // Random bots of the level cap that do nothing else
+    std::array<std::vector<Player*>, PVP_TEAMS_COUNT> idle;
     {
-        std::string error;
-        if (player->GetTeamId() == team && player->IsInWorld() && player->IsAlive() && !player->InBattleground() &&
-            !player->IsBeingTeleported() && CheckBot(player->GetGUID(), {}, error))
-            fighters.push_back(player);
+        std::shared_lock<std::shared_mutex> const lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+        {
+            std::string error;
+            if (player->IsInWorld() && player->IsAlive() && !player->InBattleground() && !player->IsBeingTeleported() &&
+                CheckBot(player->GetGUID(), {}, error))
+                idle[player->GetTeamId()].push_back(player);
+        }
     }
 
-    std::ranges::sort(fighters, {}, [](Player const* player) { return player->GetGUID().GetCounter(); });
-    if (fighters.size() > number)
-        fighters.resize(number);
+    std::mt19937 dice(seed);
+    auto const isThere = [&](Player const* player) { return player->GetZoneId() == zone; };
+    for (std::vector<Player*>& side : idle)
+    {
+        std::ranges::sort(side, {}, [](Player const* player) { return player->GetGUID().GetCounter(); });
+        std::ranges::shuffle(side, dice);
+        // The war invites who is in its zone in any case
+        std::ranges::stable_partition(side, isThere);
+    }
+
+    std::array<std::vector<Player*>, PVP_TEAMS_COUNT> fighters;
+    auto const take = [&](TeamId team, std::vector<Player*>::iterator which)
+    {
+        fighters[team].push_back(*which);
+        idle[team].erase(which);
+    };
+    auto const kindOf = [](Player* player)
+    { return std::pair(player->getClass(), AiFactory::GetPlayerSpecTab(player)); };
+    auto const pairUp = [&](TeamId team, bool onlyThere)
+    {
+        TeamId const other = team == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE;
+        for (Player* const player : std::vector<Player*>(idle[team]))
+        {
+            if (fighters[team].size() >= number || (onlyThere && !isThere(player)))
+                return;
+
+            auto const like = std::ranges::find(idle[other], kindOf(player), kindOf);
+            if (like == idle[other].end())
+                continue;
+
+            take(other, like);
+            take(team, std::ranges::find(idle[team], player));
+        }
+    };
+    pairUp(TEAM_ALLIANCE, true);
+    pairUp(TEAM_HORDE, true);
+    pairUp(TEAM_ALLIANCE, false);
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+        while (fighters[team].size() < number && !idle[team].empty())
+            take(team, idle[team].begin());
 
     return fighters;
 }
@@ -200,6 +248,7 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
 
     std::array<std::string, PVP_TEAMS_COUNT> plans;
     uint32 minutes = 0;
+    uint32 seed = 1;
     TeamId defender = war->GetDefenderTeam();
     for (size_t index = 1; index < tokens.size(); ++index)
     {
@@ -210,6 +259,8 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
             defender = value == "alliance" ? TEAM_ALLIANCE : TEAM_HORDE;
         else if (key == "minutes" && Acore::StringTo<uint32>(value))
             minutes = *Acore::StringTo<uint32>(value);
+        else if (key == "seed" && Acore::StringTo<uint32>(value))
+            seed = *Acore::StringTo<uint32>(value);
         else if ((key == "plana" || key == "planb") && SidePlans::IsOrder(value))
             plans[key == "plana" ? TEAM_ALLIANCE : TEAM_HORDE] = value;
         else
@@ -228,13 +279,13 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
     if (minutes)
         war->SetTimer(minutes * MINUTE * IN_MILLISECONDS);
 
+    std::array<std::vector<Player*>, PVP_TEAMS_COUNT> const fighters = Fighters(*number, seed, AREA_WINTERGRASP);
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
         if (!plans[team].empty())
             SidePlans::Order(*war, team, plans[team]);
 
-        std::vector<Player*> const fighters = Fighters(team, *number);
-        for (Player* const player : fighters)
+        for (Player* const player : fighters[team])
         {
             war->InvitePlayerToWar(player);
             war->PlayerAcceptInviteToWar(player);
@@ -242,7 +293,7 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
             NaturalTrace::Begin(player, TRACE, team == TEAM_ALLIANCE ? 'A' : 'B', "harness");
         }
 
-        handler->PSendSysMessage("PVPTEST war: {} {} bots sent, defender {}", fighters.size(), NameOf(team),
+        handler->PSendSysMessage("PVPTEST war: {} {} bots sent, defender {}", fighters[team].size(), NameOf(team),
                                  NameOf(war->GetDefenderTeam()));
     }
 
