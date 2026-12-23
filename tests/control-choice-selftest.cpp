@@ -139,22 +139,11 @@ void Kill()
           "a healer's own low health is no other's kill");
 }
 
-void Interrupted()
+void Interrupts()
 {
-    Enemy melee;
-    Check(!StopsCasts(melee, 1.0f), "an enemy without an interrupt stops no cast");
-    melee.interrupts = true;
-    Check(StopsCasts(melee, INTERRUPT_MELEE_YARDS), "one with it does in melee");
-    Check(!StopsCasts(melee, INTERRUPT_MELEE_YARDS + 1.0f), "and not from beyond");
-    melee.held = true;
-    Check(!StopsCasts(melee, 1.0f), "nor while it is held");
-    Enemy caster = Caster();
-    caster.interrupts = true;
-    Check(StopsCasts(caster, INTERRUPT_FAR_YARDS), "a caster stops one from its distance");
-    Check(!StopsCasts(caster, INTERRUPT_FAR_YARDS + 1.0f), "and not from beyond it");
-    Enemy healer = Healer();
-    healer.interrupts = true;
-    Check(StopsCasts(healer, INTERRUPT_FAR_YARDS), "so does a healer");
+    Check(InterruptYards(8) > 20.0f && InterruptYards(7) > 20.0f, "a mage and a shaman interrupt from afar");
+    Check(InterruptYards(1) < 10.0f && InterruptYards(2) < 10.0f && InterruptYards(11) < 10.0f,
+          "a warrior, a paladin and a druid only in melee");
 }
 
 // Random fights: what no weight may outvote, and that a control that lands on an open enemy is never left unused
@@ -214,7 +203,7 @@ int main()
     Uses();
     Jobs();
     Kill();
-    Interrupted();
+    Interrupts();
     Search();
     std::cout << "control-choice: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

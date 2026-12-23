@@ -301,23 +301,45 @@ CcPickInput CcInputFor(Player* bot, CcBotState const& state, CcParams const& par
     return input;
 }
 
+// The bot leaves a row alone for so long, and those that wait already until the later end
+void CcWaitRow(CcBotState& state, int8 row, uint32 waitMs)
+{
+    uint32 const untilMs = getMSTime() + waitMs;
+    if (!state.FailedMask || FocusBefore(state.FailedUntilMs, untilMs))
+        state.FailedUntilMs = untilMs;
+    state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
+}
+
 // The control target and what it may get
 struct CcTargetPick
 {
     Unit* unit = nullptr;
     ControlChoice::Use use = ControlChoice::Use::Any;
     bool onMoon = false;
-    CcRowMask rows = ~CcRowMask{0};  // the only controls to choose from
 };
 
-// The controls that the bot can cast at once
-CcRowMask CcInstantRows(Player* bot, CcBotState const& state)
+// An enemy player that is not held and may have an interrupt ready, as far as the bot knows, is near enough for it
+bool CcCastStopped(PlayerbotAI* botAI, Player* bot)
 {
-    CcRowMask instant = 0;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (unit && unit->IsPlayer() && unit->IsInMap(bot) && unit->IsAlive() &&
+            bot->GetDistance(unit) <= ControlChoice::InterruptYards(unit->getClass()) && !CcUnitControlled(unit) &&
+            EnemyPicture::Foresee(botAI, unit, {EnemyPictureRules::Interrupt, 0}).chance >=
+                EnemyPictureRules::Chance::Expected)
+            return true;
+    }
+    return false;
+}
+
+// Of the rows those without a cast time now
+CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
+{
     for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
-        if ((state.ReadyMask & CcOptionBit(row)) && !CcCastMsNow(bot, state, static_cast<int8>(row)))
-            instant |= CcOptionBit(row);
-    return instant;
+        if ((rows & CcOptionBit(row)) && CcCastMsNow(bot, state, static_cast<int8>(row)))
+            rows &= ~CcOptionBit(row);
+    return rows;
 }
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
@@ -336,7 +358,6 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     std::vector<Unit*> units;
     std::vector<ControlChoice::Enemy> enemies;
     std::size_t kept = ControlChoice::Choice::NONE;
-    bool castStopped = false;
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
@@ -356,21 +377,17 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
         enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
-        enemy.interrupts = EnemyPicture::Foresee(botAI, unit, {EnemyPictureRules::Interrupt, 0}).chance >=
-                           EnemyPictureRules::Chance::Expected;
-        castStopped = castStopped || ControlChoice::StopsCasts(enemy, bot->GetDistance(unit));
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
             kept = enemies.size();
         units.push_back(unit);
         enemies.push_back(enemy);
     }
 
-    CcRowMask const ready = castStopped ? CcInstantRows(bot, state) : state.ReadyMask;
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
         CcRowMask const rows =
-            CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, unit), use), state, unit);
+            CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit);
         if (!rows || CcImmuneAll(unit))
             return false;
 
@@ -395,7 +412,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     }
     if (choice.index == ControlChoice::Choice::NONE)
         return {};
-    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false, ready};
+    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false};
 }
 
 // The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
@@ -952,6 +969,9 @@ bool CcReadyTrigger::IsActive()
     CcRefreshTable(bot, state, nowMs);
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
+    // An interrupted cast costs more than a control that waits for its moment
+    if (ready && CcCastStopped(botAI, bot))
+        ready = CcInstantRows(bot, state, ready);
     state.ReadyMask = ready;
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
     bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
@@ -988,7 +1008,7 @@ bool CcReadyTrigger::IsActive()
     // No CC on a target immune to all (cyclone, banish, a bubble); a root on it is seen in PickCc (no root on top,
     // the loss-of-control rows still go). G4c-d F1: a chaining bot goes on through its team's own cyclone (nothing
     // else keeps the target immune) and lands just after its end.
-    ready = CcRowsFor(CcComboRowsOn(bot, state, ready & pick.rows, comboMask, target), pick.use);
+    ready = CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, target), pick.use);
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
     if (chosen && !onMoon)
@@ -1171,11 +1191,10 @@ bool TeamCcAction::isPossible()
 
     // What the bot cannot cast now must not stand in the way of its other controls
     Player* const bot = botAI->GetBot();
-    if (!bot->IsNonMeleeSpellCast(false) &&
+    if (!bot->IsNonMeleeSpellCast(false, false, true) &&
         !bot->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->GetSpellInfo(spellId)))
     {
-        state.FailedMask |= CcOptionBit(static_cast<uint8>(state.PickRow));
-        state.FailedUntilMs = getMSTime() + CC_REFUSED_WAIT_MS;
+        CcWaitRow(state, state.PickRow, CC_REFUSED_WAIT_MS);
         state.PickRow = CC_NO_ROW;
         state.PickUntilMs = 0;
     }
@@ -1206,8 +1225,7 @@ bool TeamCcAction::Execute(Event /*event*/)
         if (botAI->LastPrepareResult() < 0)
             return false;
 
-        state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
-        state.FailedUntilMs = getMSTime() + CC_FAILED_BACKOFF_MS;
+        CcWaitRow(state, row, CC_FAILED_BACKOFF_MS);
         return false;
     }
 

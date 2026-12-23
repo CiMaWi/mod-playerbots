@@ -28,7 +28,6 @@ struct Enemy
     bool teamDot = false;    // periodic damage of the bot's team is on it
     bool held = false;       // it is under a control now
     bool claimed = false;    // a mate casts a control at it or has just pressed one
-    bool interrupts = false;  // it may have an interrupt ready, as far as the bot knows
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
 };
@@ -64,15 +63,13 @@ inline constexpr Weights WEIGHTS{};
 // Another enemy at or below this health % is about to die: its healers matter most now
 constexpr std::uint8_t KILL_PCT = 60;
 
-// An enemy interrupts from here: a caster from its distance, everybody else in melee
-constexpr float INTERRUPT_FAR_YARDS = 25.0f;
-constexpr float INTERRUPT_MELEE_YARDS = 6.0f;
-
-// An enemy that far away may stop a cast of the bot now, so only an instant control is worth its try
-constexpr bool StopsCasts(Enemy const& enemy, float yards)
+// From where an enemy of the class stops a cast (Classes of SharedDefines.h): these five from afar, the others in melee
+constexpr float InterruptYards(std::uint8_t playerClass)
 {
-    return enemy.interrupts && !enemy.held &&
-           yards <= (enemy.ranged || enemy.healer ? INTERRUPT_FAR_YARDS : INTERRUPT_MELEE_YARDS);
+    constexpr std::uint8_t HUNTER = 3, PRIEST = 5, SHAMAN = 7, MAGE = 8, WARLOCK = 9;
+    bool const ranged = playerClass == HUNTER || playerClass == PRIEST || playerClass == SHAMAN || playerClass == MAGE ||
+                      playerClass == WARLOCK;
+    return ranged ? 30.0f : 6.0f;
 }
 
 constexpr Use UseOf(Enemy const& enemy)
