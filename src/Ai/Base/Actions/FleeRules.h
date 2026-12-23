@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 // The flight from attacking enemy players (FleeAttackersAction): its state and the rules that begin and end it.
 // Player-free for the selftest (tests/flee-rules-selftest.cpp)
@@ -18,7 +19,7 @@ enum class Outcome : std::uint8_t
 {
     None,
     Escaped,   // out of PvP combat, or clear of every attacker
-    Cornered,  // the nearest attacker, close behind, got no farther for the cornered time
+    Cornered,  // for the cornered time the nearest attacker, close behind, got no farther, or no way led on
     Bound      // the flight's time bound
 };
 
@@ -69,12 +70,8 @@ struct Flight
     std::uint32_t mapId = 0;
     float startX = 0.0f;
     float startY = 0.0f;
-    // The step under way, and the last look round that took no direction (FleeAttackersAction)
-    std::uint32_t stepMs = 0;
-    float stepX = 0.0f;
-    float stepY = 0.0f;
-    bool lookFailed = false;
-    bool lookHolds = false;
+    // The way out taken last, and when it was looked for (FleeEntries.h)
+    std::optional<float> way;
     std::uint32_t lookMs = 0;
     // The tools pressed at pursuers (HinderRules.h), the last one's time, and whether the start's row is written
     std::uint32_t hinders = 0;
@@ -100,10 +97,12 @@ inline void Begin(Flight& flight, float nearestYards, std::uint32_t nowMs)
 }
 
 // One turn of a flight under way. `foes`: the enemy players in PvP combat with the bot, `nearestYards` the nearest's
-// distance; `canMove`: the bot is not rooted, stunned or the like. The time without a gain counts only turns in which
-// the bot can move and the nearest attacker is close behind, and the measure starts again from where he is after that
-inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, bool canMove, std::uint32_t nowMs,
-                     Limits const& limits)
+// distance; `canMove`: the bot is not rooted, stunned or the like; `noWay`: the steering layer's last step found no
+// ground to flee over in any direction (WP63). The time without a gain counts only turns in which the bot can move and
+// the nearest attacker is close behind, and the measure starts again from where he is after that. Without a way out it
+// counts however far he is: who shoots needs not come near
+inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, bool canMove, bool noWay,
+                     std::uint32_t nowMs, Limits const& limits)
 {
     std::uint32_t const turnMs = std::min<std::uint32_t>(nowMs - flight.lastMs, TURN_MS);
     flight.lastMs = nowMs;
@@ -111,7 +110,8 @@ inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, boo
         return Outcome::Escaped;
     if (nowMs - flight.startMs >= limits.boundMs)
         return nearestYards >= limits.escapeYards ? Outcome::Escaped : Outcome::Bound;
-    if (!canMove || nearestYards >= flight.bestYards + GAIN_YARDS || nearestYards > CORNERED_YARDS)
+    bool const gains = nearestYards >= flight.bestYards + GAIN_YARDS || nearestYards > CORNERED_YARDS;
+    if (!canMove || (gains && !noWay))
     {
         flight.bestYards = std::min(nearestYards, CORNERED_YARDS);
         flight.noGainMs = 0;
@@ -152,22 +152,6 @@ inline bool EpisodeFell(bool& was, bool now)
 // At that edge the stand is over: the next PvP combat may be fled. A flight under way runs on to its outcome (its
 // Flee row); a death resets the whole flight (PlayerbotAI::DoNextAction)
 inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
-
-// Whether the ground under a step's end is asked for, when nothing to stand on lies near the bot's height there: it is
-// known (an unknown height is far below any place) and no farther up or down than the step is long, the steepest a unit
-// walks. A cliff's foot is not asked: the way down there leads round
-inline bool AsksGround(float botZ, float groundZ, float stepYards)
-{
-    return groundZ - botZ <= stepYards && botZ - groundZ <= stepYards;
-}
-
-// Whether a step's end keeps to walkable ground. On the mesh the path answers; off it (no navmesh under the bot) a
-// grounded bot takes no step whose end lies more than maxDrop below it (a lift shaft, a deck's edge); swimming and
-// flying bots have no ground to keep to
-inline bool StepKeepsGround(bool offMesh, bool grounded, float botZ, float endGroundZ, float maxDrop)
-{
-    return !offMesh || !grounded || botZ - endGroundZ <= maxDrop;
-}
 }  // namespace FleeRules
 
 #endif
