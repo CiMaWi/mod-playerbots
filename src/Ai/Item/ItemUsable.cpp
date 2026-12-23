@@ -21,6 +21,7 @@
 #include "Awareness.h"
 #include "Bag.h"
 #include "BotKind.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
 #include "BotTraitMgr.h"
 #include "CellImpl.h"
@@ -738,10 +739,14 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     // The team's haste lands on nobody who had one lately
     if (onPlayer && (spellId == BLOODLUST || spellId == HEROISM) && (bot->HasAura(SATED) || bot->HasAura(EXHAUSTION)))
         return false;
+    // A bot that overlooks the reason to keep a big spell (VS18a) spends it at once on a living target. Answered here,
+    // so the rows that wait for the spell and the team's burst note see the same use
+    bool const spends = spellId && target && target->IsAlive() && botAI->GetBotSkill().Overlooks(Overlook::Kind::Keep);
     if (onPlayer)
     {
         TargetPick::Press const press = TargetPick::PressOn(botAI, target);
-        CooldownRules::Result const result = CooldownRules::DecideForPlayer(press.passes, press.reaches);
+        CooldownRules::Result const result = spends ? CooldownRules::Result{true, CooldownRules::Reason::Player}
+                                                    : CooldownRules::DecideForPlayer(press.passes, press.reaches);
         if (spellId)
             NoteBigAgainstPlayers(bot, usable, spellId, result, target->GetHealthPct(), press.passes, press.reachS);
         if (holds)
@@ -750,8 +755,10 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     }
 
     CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
-    CooldownRules::Result const result = CooldownRules::Decide(
-        facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
+    CooldownRules::Result const result = spends ? CooldownRules::Result{true, CooldownRules::Reason::EasyPlace}
+                                                : CooldownRules::Decide(
+                                                      facts, [bot, &usable]() { return DeadlyGround(bot, usable); },
+                                                      [target]() { return Guarded(target); });
     if (spellId)
         NoteBigCooldown(bot, usable, spellId, facts, result);
     return result.use;

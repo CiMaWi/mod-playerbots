@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <string>
 
+#include "BotSkill.h"
 #include "DKActions.h"
 #include "GenericTriggers.h"
 #include "ItemUsable.h"
@@ -137,7 +138,8 @@ bool NoRuneTrigger::IsActive()
 bool NoGargoyleDueTrigger::IsActive()
 {
     uint32 const spellId = AI_VALUE2(uint32, "spell id", "summon gargoyle");
-    if (!spellId)
+    // nobody saves for a gargoyle that is overlooked (VS18a)
+    if (!spellId || botAI->GetBotSkill().Overlooks(Overlook::Kind::Cooldown))
         return true;
     uint32 const runicPower = bot->GetPower(POWER_RUNIC_POWER) / 10;
     return !RuneRules::SavesForGargoyle(bot->GetSpellHistory()->GetRemainingCooldown(spellId), runicPower) ||
@@ -147,7 +149,7 @@ bool NoGargoyleDueTrigger::IsActive()
 bool NoDecaySoonTrigger::IsActive()
 {
     uint32 const spellId = AI_VALUE2(uint32, "spell id", "death and decay");
-    if (!spellId)
+    if (!spellId || botAI->GetBotSkill().Overlooks(Overlook::Kind::Area))
         return true;
     return !hold.Holds(bot->GetSpellHistory()->GetRemainingCooldown(spellId), getMSTime(),
                        AI_VALUE(GuidVector, "attackers").size());

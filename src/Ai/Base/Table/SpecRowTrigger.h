@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "NamedObjectContext.h"
+#include "Overlook.h"
 #include "SpecTable.h"
 #include "Trigger.h"
 
@@ -62,6 +63,8 @@ private:
     void Resolve();
     // CF.203: big or not by the row's spell; still open while the spell reads unknown
     void DecideCooldown();
+    // The bot does not see the row's consideration now (VS18a): the next row goes
+    bool Overlooked() const;
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
     // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
@@ -84,6 +87,7 @@ private:
     bool resolvedOnce = false;
     SpecTableStrategy* strategy = nullptr;
     spec::Row const* row = nullptr;
+    Overlook::Kind considers = Overlook::Kind::None;  // OverlookRowRules::OfRow
 
     KindRule::Rule rule;
     // A big cooldown rule not decided yet (KC29): the row's spell read unknown when the row resolved; else nullptr

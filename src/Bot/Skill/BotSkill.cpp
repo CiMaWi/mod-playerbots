@@ -61,6 +61,8 @@ bool BotSkill::Uses(Choice const& choice, uint64 occasion) const
     return ChoiceAnswer(choice, asker, context, Full(), occasion);
 }
 
+void BotSkill::ReadForcedOverlooks() { overlooked = Overlook::Forced(botAI, PlayerbotAI::IsHeal(bot, true)); }
+
 bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight(); }
 
 uint32 BotSkill::GetCheckStaggerMs() const { return CheckStaggerMs(bot->GetGUID().GetCounter()); }

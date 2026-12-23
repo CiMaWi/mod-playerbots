@@ -21,6 +21,7 @@
 #include "AttackerRowRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
+#include "BotSkill.h"
 #include "BotTactics.h"
 #include "CastAtMeRowRules.h"
 #include "CcTargetValue.h"
@@ -42,6 +43,7 @@
 #include "Live.h"
 #include "Log.h"
 #include "MemberRowRules.h"
+#include "OverlookRowRules.h"
 #include "PartyMemberToDispel.h"
 #include "PartyMemberToHeal.h"
 #include "Pet.h"
@@ -1294,6 +1296,7 @@ void SpecRowTrigger::Resolve()
 
     strategy = found;
     row = &found->Table().rows[index];
+    considers = OverlookRowRules::OfRow(*row);
     AiObjectContext* const context = botAI->GetAiObjectContext();
 
     Action* const action = context->GetAction(std::string(row->action));
@@ -1515,9 +1518,11 @@ bool SpecRowTrigger::Resolved()
     return strategy != nullptr;
 }
 
+bool SpecRowTrigger::Overlooked() const { return botAI->GetBotSkill().Overlooks(considers); }
+
 bool SpecRowTrigger::Live()
 {
-    if (!Resolved())
+    if (!Resolved() || Overlooked())
         return false;
 
     uint32 const now = getMSTime();
@@ -1579,7 +1584,7 @@ bool SpecRowTrigger::FamilyTurn(uint32 now)
 // of n rows asks at most n - 1 members per row and stamp)
 bool SpecRowTrigger::FamilyEligible(uint32 now)
 {
-    if (!Resolved() || !renewalRule)
+    if (!Resolved() || !renewalRule || Overlooked())
         return false;
     if (eligibleKnown && eligibleAt == now)
         return eligible;

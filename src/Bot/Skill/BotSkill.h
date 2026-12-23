@@ -10,6 +10,7 @@
 #include "BotReactions.h"
 #include "BotSkillProfile.h"
 #include "Define.h"
+#include "Overlook.h"
 #include "Pace.h"
 #include "SkillChoice.h"
 
@@ -34,6 +35,11 @@ public:
     // Whether the bot takes this choice on this occasion (SkillChoice.h): the same answer each time it asks. The
     // occasion is the caller's key, such as this cast, this fight or this opening.
     bool Uses(Choice const& choice, uint64 occasion) const;
+    // Whether the bot overlooks this consideration of its spec table now (Overlook.h): one array read, asked by every
+    // row in every check. Its own map thread only
+    bool Overlooks(Overlook::Kind kind) const { return overlooked[static_cast<std::size_t>(kind)]; }
+    // Reads what a test forces the bot to overlook, after its settings changed (Tune.h)
+    void ReadForcedOverlooks();
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
     // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs)
@@ -75,6 +81,7 @@ private:
     BotReactions reactions;
     Pace::State pace;
     Pace::Hesitation hesitation;
+    Overlook::Answers overlooked{};
     uint32 attributeTemplate = 0;
 };
 

@@ -24,7 +24,8 @@ constexpr int32 HUNGER_FOR_BLOOD_RENEW_MS = 5 * IN_MILLISECONDS;
 
 bool RuptureForHungerTrigger::IsActive()
 {
-    if (!bot->HasSpell(SPELL_HUNGER_FOR_BLOOD))
+    // Nobody bleeds a target for a buff that is overlooked (VS18a)
+    if (!bot->HasSpell(SPELL_HUNGER_FOR_BLOOD) || botAI->GetBotSkill().Overlooks(Overlook::Kind::Upkeep))
         return false;
 
     Aura const* hunger = bot->GetAura(SPELL_HUNGER_FOR_BLOOD_AURA, bot->GetGUID());

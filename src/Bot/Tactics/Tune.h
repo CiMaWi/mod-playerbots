@@ -40,17 +40,32 @@
 //  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
-#define TUNE_KEYS(X)                                            \
-    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
-    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
-    X(CcChoice, "cc.choice", Tune::ON_OFF, 0.0f, 1.0f)          \
-    X(CcStun, "cc.stun", Tune::ON_OFF, 0.0f, 1.0f)              \
-    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \
-    X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
-    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \
-    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)            \
-    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)          \
-    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)
+//  overlook.*: 1 and the bot overlooks that consideration of its spec table all the time (Overlook.h, VS18a); the
+//    keys with .heal are a healer's, the others every other role's; counter: the casttrace's live and executed rows
+#define TUNE_KEYS(X)                                                            \
+    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                                   \
+    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                                   \
+    X(CcChoice, "cc.choice", Tune::ON_OFF, 0.0f, 1.0f)                          \
+    X(CcStun, "cc.stun", Tune::ON_OFF, 0.0f, 1.0f)                              \
+    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                                       \
+    X(TargetHealer, "target.healer", "points", -100.0f, 100.0f)                 \
+    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)                        \
+    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)                            \
+    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)                          \
+    X(Pace, "pace", Tune::ON_OFF, 0.0f, 1.0f)                                   \
+    X(OverlookProc, "overlook.proc", Tune::ON_OFF, 0.0f, 1.0f)                  \
+    X(OverlookRefresh, "overlook.refresh", Tune::ON_OFF, 0.0f, 1.0f)            \
+    X(OverlookRefreshHeal, "overlook.refresh.heal", Tune::ON_OFF, 0.0f, 1.0f)   \
+    X(OverlookUpkeep, "overlook.upkeep", Tune::ON_OFF, 0.0f, 1.0f)              \
+    X(OverlookUpkeepHeal, "overlook.upkeep.heal", Tune::ON_OFF, 0.0f, 1.0f)     \
+    X(OverlookCooldown, "overlook.cooldown", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(OverlookCooldownHeal, "overlook.cooldown.heal", Tune::ON_OFF, 0.0f, 1.0f) \
+    X(OverlookKeep, "overlook.keep", Tune::ON_OFF, 0.0f, 1.0f)                  \
+    X(OverlookKeepHeal, "overlook.keep.heal", Tune::ON_OFF, 0.0f, 1.0f)         \
+    X(OverlookArea, "overlook.area", Tune::ON_OFF, 0.0f, 1.0f)                  \
+    X(OverlookAreaHeal, "overlook.area.heal", Tune::ON_OFF, 0.0f, 1.0f)         \
+    X(OverlookSituation, "overlook.situation", Tune::ON_OFF, 0.0f, 1.0f)        \
+    X(OverlookSituationHeal, "overlook.situation.heal", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
 {
