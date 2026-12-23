@@ -10,6 +10,7 @@
 #include <cstdio>
 
 #include "MatchWatch.h"
+#include "WaveRules.h"
 
 using namespace BgSide;
 
@@ -61,6 +62,16 @@ void TestCaptures()
     Check(captures.See({0, 1}) && captures.Last() == RED, "red scored");
     Check(captures.See({1, 1}) && captures.Last() == BLUE, "blue scored last");
 }
+
+void TestWave()
+{
+    Check(!ReleasesNow(1s, 20s), "a wave far off: the body waits");
+    Check(!ReleasesNow(1s, 7s), "in time for the wave after the usual wait");
+    Check(ReleasesNow(1s, 6900ms), "it would miss the wave: it goes now");
+    Check(!ReleasesNow(0s, 5s), "but not in the moment of death");
+    Check(ReleasesNow(6s, 20s), "the usual wait is over");
+    Check(!ReleasesNow(5s, std::nullopt) && ReleasesNow(6s, std::nullopt), "without a clock the usual wait");
+}
 }  // namespace
 
 int main()
@@ -68,6 +79,7 @@ int main()
     TestPlace();
     TestFlag();
     TestCaptures();
+    TestWave();
     std::printf("bg-watch selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
