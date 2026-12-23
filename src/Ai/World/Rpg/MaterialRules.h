@@ -162,6 +162,8 @@ struct Bot
     // The recipe spells the bot knows (planner PN9): the core casts a known recipe below its first rank, so its rank
     // gates only the unknown ones (learning it). Null: none; the owner outlives the bot's pricing
     std::set<std::uint32_t> const* known{nullptr};
+    // WPC7b: only what the bot knows makes an item: the bill of a quest counts what it has yet to learn on its own
+    bool knownOnly{false};
     Rates rates;
     PlaceRisk anyZone;  // the risk of a zone not in zones
     std::unordered_map<std::uint32_t, PlaceRisk> zones;
@@ -511,7 +513,7 @@ private:
     // Its inputs plus its cast, over the items one cast makes; the walk to a station counts as zero here
     [[nodiscard]] Cost Made(Solver& solver, Recipes::Recipe const& recipe, std::uint32_t depth) const
     {
-        if (_bot.Skill(recipe.skill) < recipe.minRank && !_bot.Knows(recipe.spell))
+        if ((_bot.knownOnly || _bot.Skill(recipe.skill) < recipe.minRank) && !_bot.Knows(recipe.spell))
             return BlockedBy(Cause::NoSource);
         Cost cost;
         for (Recipes::ItemCount const& reagent : recipe.reagents)

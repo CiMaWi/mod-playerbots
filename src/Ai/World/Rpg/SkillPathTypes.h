@@ -82,14 +82,15 @@ struct Costs
 struct PathStep
 {
     StepKind kind{StepKind::Craft};
-    std::uint32_t id{0};    // the recipe or rank spell, the node entry, the creature level, 0 for fishing
-    std::uint32_t from{0};  // skill at the first point
-    std::uint32_t to{0};    // skill after the last point (from for a purchase)
-    double casts{0.0};      // expected casts, nodes or creatures
-    double copper{0.0};     // copper paid, less what the products fetch (a purchase: its full price)
-    double minutes{0.0};    // minutes spent
-    double value{0.0};      // the step's cost in value units
-    std::uint32_t zone{0};  // where a gathering step gathers
+    std::uint32_t id{0};     // the recipe or rank spell, the node entry, the creature level, 0 for fishing
+    std::uint32_t from{0};   // skill at the first point
+    std::uint32_t to{0};     // skill after the last point (from for a purchase)
+    double casts{0.0};       // expected casts, nodes or creatures
+    double copper{0.0};      // copper paid, less what the products fetch (a purchase: its full price)
+    double minutes{0.0};     // minutes spent
+    double value{0.0};       // the step's cost in value units
+    std::uint32_t zone{0};   // where a gathering step gathers
+    std::uint32_t quest{0};  // WPC7b: the quest that teaches a learn step, its copper and minutes the whole bill's
 };
 
 struct Stretch
@@ -119,6 +120,7 @@ struct Purchase
     std::uint32_t copper{0};
     std::uint32_t item{0};   // a recipe the path buys from a vendor (WR14b): its recipe item; 0: a trainer's, or none
     std::uint16_t skill{0};  // its profession
+    std::uint32_t quest{0};  // WPC7b: the quest that teaches it, the copper its bill's; no trainer's or shop's need
 };
 
 // A material the chosen stretch wants beyond what the bot holds for it
@@ -315,6 +317,7 @@ struct PathInputs
     std::vector<UseWant> uses;
     bool anyStretch{false};  // a test's constraint anypath (TestConstraints.h): PathBot::anyStretch
     OwnSales own{};
+    std::vector<std::uint32_t> givenUpQuests;  // WPC7b, sorted: the planner's record
 };
 }  // namespace SkillPath
 

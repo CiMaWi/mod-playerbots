@@ -44,6 +44,8 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "QuestFailRecord.h"
+#include "QuestIndex.h"
 #include "SkillPathBridge.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -266,6 +268,9 @@ std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item)
 PathData PathDataNow()
 {
     PathData data;
+    // asked first: the recipe index read after it is then the one with the drop rows and without the dungeon quests
+    if (DropRowsReady())
+        data.quests = Quests();
     if (RecipeIndexReady())
         data.recipes = CurrentRecipeIndex();
     if (IndexesReady())
@@ -409,6 +414,8 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
         inputs.consumables.push_back({want.item, 1, 0, static_cast<float>(want.worthCopper)});
     inputs.uses = UpgradeUsesOf(botAI);
     inputs.own = OwnSalesOf(botAI->GetBot());
+    inputs.givenUpQuests =
+        QuestFailRecord::GivenUpQuests(botAI->GetBot()->GetGUID().GetCounter(), ClassQuests::GIVE_UP_LIMIT);
     return inputs;
 }
 
@@ -588,6 +595,10 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
             *data.recipes, killer, [&market](std::uint32_t item) { return market.SaleOf(item, SellCopper(item)); });
     }
     uint64 const skinnablesMicros = MicrosSince(started);
+    std::function<QuestBill::Work(std::uint32_t)> questWork;
+    if (data.quests)
+        questWork = [quests = data.quests, team = snapshot.team, at = snapshot.position](std::uint32_t quest)
+        { return SkillPathBridge::QuestWorkOf(*quests, quest, team, at); };
     SkillPath::PathWorld const world{*data.recipes,
                                      [](std::uint32_t spell) { return UpkeepNeeds::MayLearn(spell); },
                                      SellCopper,
@@ -601,7 +612,9 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      ProductLevel,
                                      FishSkillOf(CurrentFishIndex()),
                                      SkillPath::ClimbWay::Shared,
-                                     TablesFor(data.recipes)};
+                                     TablesFor(data.recipes),
+                                     SkillPath::SecondWay::Subset,
+                                     std::move(questWork)};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));
@@ -779,17 +792,19 @@ bool HandlePathCommand(ChatHandler* handler, std::string name, std::string const
         for (std::size_t at = 0; at < taken.steps.size() && at < PATH_STEPS_SHOWN; ++at)
         {
             SkillPath::PathStep const& step = taken.steps[at];
-            handler->PSendSysMessage("  next: {} {} at {}->{}, {:.1f} casts, {:.0f} c, {:.1f} min{}",
+            handler->PSendSysMessage("  next: {} {} at {}->{}, {:.1f} casts, {:.0f} c, {:.1f} min{}{}",
                                      StepWord(step.kind), step.id, step.from, step.to, step.casts, step.copper,
-                                     step.minutes, step.zone ? Acore::StringFormat(", zone {}", step.zone) : "");
+                                     step.minutes, step.zone ? Acore::StringFormat(", zone {}", step.zone) : "",
+                                     step.quest ? Acore::StringFormat(", by quest {}", step.quest) : "");
         }
         if (taken.steps.size() > PATH_STEPS_SHOWN)
             handler->PSendSysMessage("  ... {} steps in all", taken.steps.size());
     }
     std::string buys;
     for (SkillPath::Purchase const& purchase : path->needs)
-        buys += Acore::StringFormat("{}{} {} ({})", buys.empty() ? "" : ", ", StepWord(purchase.kind), purchase.spell,
-                                    UpkeepNeeds::Money(purchase.copper));
+        buys += Acore::StringFormat("{}{} {} ({}{})", buys.empty() ? "" : ", ", StepWord(purchase.kind), purchase.spell,
+                                    UpkeepNeeds::Money(purchase.copper),
+                                    purchase.quest ? Acore::StringFormat(", quest {}", purchase.quest) : "");
     std::string wants;
     for (SkillPath::Want const& want : path->wants)
         wants += Acore::StringFormat("{}{} x{}", wants.empty() ? "" : ", ", want.item, want.count);

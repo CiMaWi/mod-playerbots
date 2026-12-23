@@ -39,12 +39,14 @@ namespace Planner
 struct Snapshot;
 class UpkeepIndex;
 class PlannerIndexes;
+class QuestIndex;
 
 // The published data a job's path reads: immutable values, kept alive by the job
 struct PathData
 {
     std::shared_ptr<Recipes::RecipeIndex const> recipes;
     std::shared_ptr<PlannerIndexes const> indexes;
+    std::shared_ptr<QuestIndex const> quests;  // WPC7b; null until the recipe index leaves the dungeon quests out
     GatherRate::View gatherRates;  // the observed minutes per take (WPC13b); empty before the first publication
 };
 

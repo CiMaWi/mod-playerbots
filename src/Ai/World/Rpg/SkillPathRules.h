@@ -26,6 +26,7 @@
 #include "MarketRules.h"
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
+#include "QuestBill.h"
 #include "RecipeIndex.h"
 #include "RecipeTerms.h"
 #include "SessionRules.h"
@@ -115,7 +116,13 @@ enum class Fault : std::uint8_t
     VendorCount,        // 34: any vendor that lists a recipe item sells it to the bot, for tokens too (before WPC41)
     StandingIgnored,    // 35: a recipe item's standing is not asked for (before WPC41)
     CategoryIgnored,    // 36: a wait is the spell's own, whatever recipes share its category (WPC42)
-    WaitIgnored         // 37: a recipe with a wait is cast like any other (before WPC42)
+    WaitIgnored,        // 37: a recipe with a wait is cast like any other (before WPC42)
+    QuestMisfit,        // 38: a bot learns by a quest it does not fit (WPC7b, as the five below)
+    QuestDearer,        // 39: a quest's bill counts its hand-ins with the wrong sign
+    QuestNoWay,         // 40: a hand-in without a way is free
+    QuestCircle,        // 41: quests that wait on each other make a bill
+    QuestUntaught,      // 42: a recipe nobody teaches is learned by a quest that is not there
+    QuestTwice          // 43: a quest counts again for each part of the bill that needs it
 };
 
 inline char const* FaultWord(Fault fault)
@@ -196,6 +203,18 @@ inline char const* FaultWord(Fault fault)
             return "category_ignored";
         case Fault::WaitIgnored:
             return "wait_ignored";
+        case Fault::QuestMisfit:
+            return "quest_misfit";
+        case Fault::QuestDearer:
+            return "quest_dearer";
+        case Fault::QuestNoWay:
+            return "quest_no_way";
+        case Fault::QuestCircle:
+            return "quest_circle";
+        case Fault::QuestUntaught:
+            return "quest_untaught";
+        case Fault::QuestTwice:
+            return "quest_twice";
         default:
             return "none";
     }
@@ -400,6 +419,7 @@ struct PathBot
     // far behind its reference has low recipes that bring nothing at its level, and the climb is what makes its later
     // products (WPC.21: its worth is the profession's whole later use). Every plan's since economy EC17
     std::vector<std::uint16_t> climbs;
+    QuestBill::BotQuests quests;  // WPC7b: what the bill of a quest that teaches reads of the bot
 };
 
 // A tool the recipes ask for (WR.12, PLAN 3.4): the item, the totem category it covers (0: asked for as the item), and
@@ -449,6 +469,9 @@ struct PathWorld
     // The caller guarantees they were built from `index` (SkillPathLive's TablesFor keeps them per published index)
     std::shared_ptr<Tables const> tables{};
     SecondWay second{SecondWay::Subset};  // the selftest's reference and mutant arms (LG21); Subset everywhere else
+    // WPC7b: what the quest index says of a quest for the bot's side (SkillPathBridge::QuestWorkOf); empty: no recipe
+    // is learned by a quest
+    std::function<QuestBill::Work(std::uint32_t)> questWork{};
 };
 
 // A recipe item's skill: the skill its recipe is learned at, its yellow less ITEM_RECIPE_YELLOW_GAP (LearnOf)
@@ -482,10 +505,12 @@ struct ToolGet
     std::uint32_t item{0};
     std::uint32_t maker{0};
     std::uint32_t learn{0};
-    std::uint32_t fee{0};   // the learn's price
-    double materials{0.0};  // value units: the maker's reagents
-    double time{0.0};       // its cast
-    double fees{0.0};       // the vendor's price and the learn's
+    std::uint32_t quest{0};    // the quest that teaches it (WPC7b)
+    double learnMinutes{0.0};  // of the minutes below, that quest's bill
+    std::uint32_t fee{0};      // the learn's price
+    double materials{0.0};     // value units: the maker's reagents
+    double time{0.0};          // its cast
+    double fees{0.0};          // the vendor's price and the learn's
     double copper{0.0};
     double minutes{0.0};
 
@@ -516,6 +541,8 @@ struct Option
     double minutes{0.0};
     std::uint32_t learn{0};      // the recipe to learn first
     std::uint32_t fee{0};        // its full price
+    std::uint32_t quest{0};      // the quest that teaches it (WPC7b)
+    double learnMinutes{0.0};    // that quest's bill in minutes; their share is in the fields above
     std::vector<ToolGet> tools;  // missing tools got first; their cost is in the fields above, once
     std::uint32_t points{1};     // the points the skill-up gives
     std::uint64_t wait{0};       // the wait its one cast takes (WPC42); 0: none
@@ -532,6 +559,9 @@ struct Learning
     bool step{false};  // bought or used from a recipe item (not taught with the skill)
     std::uint32_t skill{0};
     std::uint32_t fee{0};
+    double value{0.0};       // the price in value units: the fee at the bot's need factor, a quest's minutes too
+    double minutes{0.0};     // a quest's bill (WPC7b)
+    std::uint32_t quest{0};  // the quest that teaches it
 };
 
 // What the claims of the next stop take from the bags
@@ -717,7 +747,83 @@ public:
         return *learning;
     }
 
+    // A trainer, a recipe item or a quest, whichever is worth the least to the bot (WPC7b); a tie keeps the trainer's
+    // or the item's
     [[nodiscard]] Learning LearnAnew(Recipes::Recipe const& recipe) const
+    {
+        Learning learning = LearnDirect(recipe);
+        if (learning.known || (learning.ok && !learning.step) || !_world.questWork || !Learnable(recipe))
+            return learning;
+        std::vector<std::size_t> const& teaching = _world.index.QuestsTeaching(Recipes::CastSpell(recipe.spell));
+        QuestBill::Learn const terms = TermsOf(recipe, learning);
+        for (std::size_t const at : teaching)
+        {
+            Recipes::QuestSource const& quest = _world.index.Quests()[at];
+            std::uint32_t skill = 0;
+            if (!QuestBill::Biller::Teaches(quest, recipe, terms, RankOf(), skill))
+                continue;
+            QuestBill::Bill const& bill = BillOf(quest.quest, recipe.skill);
+            skill = std::max(skill, bill.skill);
+            if (!bill.Open() ||
+                (learning.ok && std::tie(learning.value, learning.skill) <= std::tie(bill.value, skill)))
+                continue;
+            learning = {true, false, true, skill, CopperUp(bill.copper), bill.value, bill.minutes, quest.quest};
+        }
+        if (_world.fault == Fault::QuestUntaught && !learning.ok && teaching.empty())
+            learning = {true, false, true, terms.base, 0, 0.0, 0.0, 1};
+        return learning;
+    }
+
+    // The bill of a quest for the bot (QuestBill.h), worked out once per weigher; line: the profession that learns by
+    // it
+    [[nodiscard]] QuestBill::Bill const& BillOf(std::uint32_t quest, std::uint16_t line) const
+    {
+        auto const [found, added] = _bills.try_emplace({quest, line});
+        if (!added)
+            return found->second;
+        if (!_billBot)
+        {
+            _billBot.emplace(MaterialBot(line, SkillValue(line)));
+            _billBot->knownOnly = true;
+            _billKnown = _known;
+            for (Recipes::Recipe const& recipe : _world.index.Recipes())
+                if (recipe.acquire && WithSkill(recipe, LearnDirect(recipe)))
+                    _billKnown.insert(Recipes::CastSpell(recipe.spell));
+            _billBot->known = &_billKnown;
+            _billPricer.emplace(_world.index, *_billBot);
+        }
+        QuestBill::Fault const fault = _world.fault == Fault::QuestMisfit   ? QuestBill::Fault::IgnoreFit
+                                       : _world.fault == Fault::QuestDearer ? QuestBill::Fault::DearSign
+                                       : _world.fault == Fault::QuestNoWay  ? QuestBill::Fault::FreeHandIn
+                                       : _world.fault == Fault::QuestCircle ? QuestBill::Fault::IgnoreCircle
+                                       : _world.fault == Fault::QuestTwice  ? QuestBill::Fault::CountTwice
+                                                                            : QuestBill::Fault::None;
+        QuestBill::World const world{_world.index,
+                                     _bot.quests,
+                                     _bot.level,
+                                     _bot.side,
+                                     _bot.cls,
+                                     _rates.factor,
+                                     _rates.minuteValue,
+                                     _rates.runSpeed,
+                                     [this](std::uint16_t skill) { return SkillValue(skill); },
+                                     RankOf(),
+                                     [this](std::uint32_t item)
+                                     {
+                                         auto const held = _held.find(item);
+                                         return held == _held.end() ? 0u : held->second;
+                                     },
+                                     _world.questWork,
+                                     [this](std::uint32_t item) { return HandInPrice(item); },
+                                     [this](Recipes::Recipe const& recipe)
+                                     { return TermsOf(recipe, LearnDirect(recipe)); },
+                                     fault};
+        found->second = QuestBill::BillOf(quest, world, line);
+        return found->second;
+    }
+
+    // How the bot learns a recipe without a quest
+    [[nodiscard]] Learning LearnDirect(Recipes::Recipe const& recipe) const
     {
         Learning learning;
         if (_known.count(recipe.spell))
@@ -725,9 +831,7 @@ public:
             learning.ok = learning.known = true;
             return learning;
         }
-        if (recipe.classMask && !(recipe.classMask & ProfessionRules::ClassBit(_bot.cls)))
-            return learning;
-        if (!MayLearn(Recipes::CastSpell(recipe.spell)))
+        if (!Learnable(recipe))
             return learning;
         std::uint32_t const base = std::max<std::uint32_t>(recipe.minRank, 1);
         if (recipe.acquire == Recipes::ACQUIRE_ON_SKILL_LEARN ||
@@ -760,6 +864,7 @@ public:
             else if (std::uint32_t const listed = AuctionRecipeCopper(source))
                 offer(itemSkill, listed);
         }
+        learning.value = learning.fee * static_cast<double>(_rates.factor);
         return learning;
     }
 
@@ -1040,7 +1145,7 @@ public:
                 (step.kind == StepKind::Tool && !(step.casts > 0.0)))
                 path.needs.push_back({step.kind, step.id, static_cast<std::uint32_t>(step.copper),
                                       step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u,
-                                      taken.skill});
+                                      taken.skill, step.quest});
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
         return path;
@@ -1941,7 +2046,7 @@ public:
                     path.queue.push_back({recipe.spell, 1, false, 0, true, MaterialsEach(cost, 1)});
                 else if (std::none_of(path.needs.begin(), path.needs.end(),
                                       [&recipe](Purchase const& need) { return need.spell == recipe.spell; }))
-                    path.needs.push_back({StepKind::Learn, recipe.spell, learning.fee, 0, skill});
+                    path.needs.push_back({StepKind::Learn, recipe.spell, learning.fee, 0, skill, learning.quest});
             }
         }
     }
@@ -2098,6 +2203,51 @@ private:
         return std::max(cost, Sell(item));
     }
 
+    // Its class and the lock let the bot learn the recipe
+    [[nodiscard]] bool Learnable(Recipes::Recipe const& recipe) const
+    {
+        return (!recipe.classMask || (recipe.classMask & ProfessionRules::ClassBit(_bot.cls))) &&
+               MayLearn(Recipes::CastSpell(recipe.spell));
+    }
+
+    // It came with the skill the bot has
+    [[nodiscard]] bool WithSkill(Recipes::Recipe const& recipe, Learning const& direct) const
+    {
+        return direct.ok && !direct.step && !direct.known && SkillValue(recipe.skill) >= std::max(direct.skill, 1u);
+    }
+
+    // WPC7b: a recipe's terms for the bill of a quest, `direct` how it is learned without one
+    [[nodiscard]] QuestBill::Learn TermsOf(Recipes::Recipe const& recipe, Learning const& direct) const
+    {
+        return {direct.known || WithSkill(recipe, direct),
+                direct.known || Learnable(recipe),
+                direct.ok,
+                direct.fee,
+                direct.skill,
+                std::max<std::uint32_t>(recipe.minRank, 1),
+                ItemRecipeSkill(recipe)};
+    }
+
+    [[nodiscard]] std::function<std::int32_t(std::uint32_t)> RankOf() const
+    {
+        return [this](std::uint32_t faction) { return Recipes::RankIn(_bot.standings, faction); };
+    }
+
+    // WPC7b: a unit of a hand-in, or of what one is made of, at its cheapest source with what the bot knows now
+    [[nodiscard]] QuestBill::Price HandInPrice(std::uint32_t item) const
+    {
+        auto const [found, added] = _handInPrices.try_emplace(item);
+        if (added)
+            if (Materials::Cost const unit = _billPricer->UnitCost(item); !unit.Blocked())
+                found->second = {true, unit.value, unit.copperPaid, unit.minutes};
+        return found->second;
+    }
+
+    static std::uint32_t CopperUp(double copper)
+    {
+        return static_cast<std::uint32_t>(std::min(std::ceil(std::max(copper, 0.0)), static_cast<double>(UINT32_MAX)));
+    }
+
     [[nodiscard]] bool MayLearn(std::uint32_t spell) const
     {
         return _world.fault == Fault::IgnoreLock || !_world.mayLearn || _world.mayLearn(spell);
@@ -2172,9 +2322,11 @@ private:
 
     // The recipe item a learn step was priced at (Learning's offers: a trainer at its fee, a sold item at its price, an
     // item only the house lists at its typical price); 0 when a trainer teaches it at that price, the bot holds the
-    // item (fee 0) or nobody sells one
+    // item (fee 0), nobody sells one or a quest teaches it (WPC7b)
     [[nodiscard]] std::uint32_t BoughtRecipeItem(std::uint16_t skill, PathStep const& step) const
     {
+        if (step.quest)
+            return 0;
         Recipes::Recipe const* recipe = RecipeOf(skill, step.id);
         std::uint32_t const fee = static_cast<std::uint32_t>(step.copper);
         if (!recipe || !fee || (Trains(*recipe) && recipe->trainerCopper <= fee))
@@ -2344,9 +2496,12 @@ private:
         if (learning.step)
         {
             get.learn = maker->spell;
+            get.quest = learning.quest;
+            get.learnMinutes = learning.minutes;
             get.fee = learning.fee;
-            get.fees = learning.fee * static_cast<double>(_rates.factor);
+            get.fees = learning.value;
             get.copper += learning.fee;
+            get.minutes += learning.minutes;
         }
         with.push_back(get);
         gets = std::move(with);
@@ -2433,14 +2588,17 @@ private:
         {
             option.learn = Recipes::CastSpell(recipe.spell);  // a scroll's recipe is learned as its spell (WPC35)
             option.fee = learning.fee;
+            option.quest = learning.quest;
+            option.learnMinutes = learning.minutes;
             // the price spread over the points the recipe serves, from where it is learned to grey: a skill-up's
             // points carry their shares; a recipe with a wait serves its one skill-up alone (WPC42)
             double const served = std::max<double>(wait                           ? points
                                                    : recipe.grey > learning.skill ? recipe.grey - learning.skill
                                                                                   : 1,
                                                    1);
-            option.share = learning.fee * static_cast<double>(_rates.factor) / served * points;
+            option.share = learning.value / served * points;
             option.copper += learning.fee / served * points;
+            option.minutes += learning.minutes / served * points;
         }
         // the tools it gets first count in full at this point; the climb has them from here on
         for (ToolGet const& tool : option.tools)
@@ -2585,7 +2743,7 @@ private:
         if (option.wait)
             acquired.waits.insert(option.wait);
         if (option.learn && learned.insert(option.learn).second)
-            AddPurchase(stretch, StepKind::Learn, option.learn, at, option.fee);
+            AddPurchase(stretch, StepKind::Learn, option.learn, at, option.fee, option.quest, option.learnMinutes);
         // a missing tool is a step of its own before the cast: bought (no casts) or made (one cast)
         double toolCopper = 0.0;
         double toolMinutes = 0.0;
@@ -2593,7 +2751,7 @@ private:
         for (ToolGet const& tool : option.tools)
         {
             if (tool.learn && learned.insert(tool.learn).second)
-                AddPurchase(stretch, StepKind::Learn, tool.learn, at, tool.fee);
+                AddPurchase(stretch, StepKind::Learn, tool.learn, at, tool.fee, tool.quest, tool.learnMinutes);
             PathStep got;
             got.kind = StepKind::Tool;
             got.id = tool.item;
@@ -2690,7 +2848,7 @@ private:
     }
 
     static void AddPurchase(Stretch& stretch, StepKind kind, std::uint32_t spell, std::uint32_t at,
-                            std::uint32_t copper)
+                            std::uint32_t copper, std::uint32_t quest = 0, double minutes = 0.0)
     {
         PathStep step;
         step.kind = kind;
@@ -2698,6 +2856,8 @@ private:
         step.from = at;
         step.to = at;
         step.copper = copper;
+        step.quest = quest;
+        step.minutes = minutes;
         stretch.steps.push_back(step);
     }
 
@@ -2721,6 +2881,12 @@ private:
     mutable std::unordered_map<std::uint32_t, double> _sold;        // Sell's answers with a market
     mutable std::vector<std::optional<Learning>> _learnings;        // LearnOf's, by the recipe's position (LG20)
     mutable std::map<std::uint16_t, Materials::Bot> _materialBots;  // MaterialBotAt's, by skill (LG20)
+    // WPC7b: the bills by quest and line, and the bot, its pricer and the prices they are worked out with
+    mutable std::map<std::pair<std::uint32_t, std::uint16_t>, QuestBill::Bill> _bills;
+    mutable std::set<std::uint32_t> _billKnown;
+    mutable std::optional<Materials::Bot> _billBot;
+    mutable std::optional<Materials::Pricer> _billPricer;
+    mutable std::unordered_map<std::uint32_t, QuestBill::Price> _handInPrices;
 };
 
 // The skill path of a bot: every stretch weighed, the one taken, its needs, wants and crafts

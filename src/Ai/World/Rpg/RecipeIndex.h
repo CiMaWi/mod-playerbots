@@ -1063,6 +1063,14 @@ public:
         FinishDrops();
     }
 
+    // The quests that teach and those before them, in place of the index's own
+    void SetQuests(std::vector<QuestSource> quests)
+    {
+        _quests = std::move(quests);
+        FinishLearning();
+        FinishStandings();
+    }
+
     // WPC7a: the quests whose work or hand-in stands in a dungeon (inDungeon(quest)), known only once the quest index
     // is built: set on a copy before it is published. Such a quest also closes the ones after it
     template <typename InDungeon>
@@ -1079,7 +1087,7 @@ public:
     [[nodiscard]] ServerRates const& Rates() const { return _rates; }
 
     [[nodiscard]] std::vector<Recipe> const& Recipes() const { return _recipes; }
-    // WPC41: the factions its recipe items ask a standing with, once each, sorted
+    // WPC41: the factions its recipe items and the quests that teach ask a standing with, once each, sorted
     [[nodiscard]] std::vector<std::uint32_t> const& StandingFactions() const { return _standingFactions; }
     // The recipe of a spell, or null (a hash lookup: a craft visit reads it at every step)
     [[nodiscard]] Recipe const* RecipeOf(std::uint32_t spell) const
@@ -1665,6 +1673,7 @@ public:
         index._specialisations = std::move(specialisations);
         index._extras = std::move(extras);
         index.FinishLearning();
+        index.FinishStandings();
         return true;
     }
 
@@ -1748,14 +1757,7 @@ private:
             if (_recipes[i].effect == Effect::Make && _recipes[i].product)
                 _madeBy[_recipes[i].product].push_back(i);
         }
-        _standingFactions.clear();
-        for (Recipe const& recipe : _recipes)
-            for (RecipeSource const& source : recipe.items)
-                if (source.standingFaction)
-                    _standingFactions.push_back(source.standingFaction);
-        std::sort(_standingFactions.begin(), _standingFactions.end());
-        _standingFactions.erase(std::unique(_standingFactions.begin(), _standingFactions.end()),
-                                _standingFactions.end());
+        FinishStandings();
         std::sort(_vendors.begin(), _vendors.end(),
                   [](VendorRow const& a, VendorRow const& b) { return a.item < b.item; });
         _vendorAt.clear();
@@ -1777,6 +1779,21 @@ private:
         }
         FinishDrops();
         FinishLearning();
+    }
+
+    void FinishStandings()
+    {
+        _standingFactions.clear();
+        for (Recipe const& recipe : _recipes)
+            for (RecipeSource const& source : recipe.items)
+                if (source.standingFaction)
+                    _standingFactions.push_back(source.standingFaction);
+        for (QuestSource const& quest : _quests)
+            if (quest.standingFaction)
+                _standingFactions.push_back(quest.standingFaction);
+        std::sort(_standingFactions.begin(), _standingFactions.end());
+        _standingFactions.erase(std::unique(_standingFactions.begin(), _standingFactions.end()),
+                                _standingFactions.end());
     }
 
     void FinishLearning()

@@ -20,6 +20,10 @@
 #include "MoneyNeedRules.h"
 #include "PlannerSnapshot.h"
 #include "ProfessionRules.h"
+#include "QuestBill.h"
+#include "QuestExecRules.h"
+#include "QuestFields.h"
+#include "QuestIndex.h"
 #include "SkillPathRules.h"
 #include "SkillPathTypes.h"
 #include "UpkeepNeedRules.h"
@@ -135,15 +139,81 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
     bot.consumables = inputs.consumables;
     bot.uses = inputs.uses;
     bot.anyStretch = inputs.anyStretch;
+    bot.quests.race = snapshot.race;
+    bot.quests.at = {true, snapshot.position.map, snapshot.position.x, snapshot.position.y};
+    bot.quests.rewarded = snapshot.rewardedQuests;
+    for (Planner::QuestSlot const& slot : snapshot.quests)
+        if (slot.quest)
+            bot.quests.active.push_back(slot.quest);
+    std::sort(bot.quests.active.begin(), bot.quests.active.end());
+    bot.quests.givenUp = inputs.givenUpQuests;
     return bot;
 }
 
-// The path's recipes and ranks for the needs; a path without a chosen stretch may still buy a research spell (EC63)
+// WPC7b: what the quest index says of a quest for a bot of the team: the executor's own estimate of its objectives and
+// hand-in in minutes, and its giver and ender nearest to `at` that serve the team. The items it asks for are apart:
+// the bill prices them as hand-ins, or at the executor's estimate where the executor gets them itself
+inline QuestBill::Work QuestWorkOf(Planner::QuestIndex const& index, std::uint32_t quest, std::uint8_t team,
+                                   Planner::Place const& at)
+{
+    QuestBill::Work work;
+    Planner::QuestRecord const* const record = index.Find(quest);
+    if (!record)
+        return work;
+    work.known = true;
+    bool const itemsOnly = Planner::QuestExec::AsksItemsOnly(*record);
+    bool const refused = Planner::RefusedFor(*record, team);
+    work.listed = Planner::Listed(*record) && !(itemsOnly && record->impossible == Planner::ITEMS_CAUSE);
+    work.refused = refused && !itemsOnly;
+    float seconds = Planner::QuestPlan::TURNIN_SECONDS;
+    for (std::uint32_t i = 0; i < Planner::QuestExec::ObjectiveCount(*record); ++i)
+    {
+        if (!Planner::QuestFields::Detail::Worked(*record, i))
+            continue;
+        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, i);
+        float const each = Planner::QuestFields::Detail::SecondsOf(objective);
+        if (objective.kind == Planner::ObjectiveKind::Item && objective.poiIndex >= Planner::POI_FIRST_ITEM &&
+            objective.poiIndex < Planner::POI_FIRST_ITEM + Planner::POI_ITEM_SLOTS)
+        {
+            if (!refused && !Planner::Listed(*record))
+                work.itemMinutes = each / QuestBill::SECONDS_PER_MINUTE;
+            continue;
+        }
+        seconds += each * static_cast<float>(Planner::QuestFields::Detail::LeftOf(objective, {}));
+    }
+    work.minutes = seconds / QuestBill::SECONDS_PER_MINUTE;
+    QuestBill::Spot const from{true, at.map, at.x, at.y};
+    auto const nearest = [&](std::vector<std::uint32_t> const& places)
+    {
+        QuestBill::Spot best;
+        double least = 0.0;
+        for (std::uint32_t const id : places)
+        {
+            Planner::QuestPlace const& place = index.places[id];
+            if (place.otherPhase || (place.hostileTo & (1u << team)))
+                continue;
+            QuestBill::Spot const spot{true, place.mapId, place.x, place.y};
+            double const way = QuestBill::WayMinutes(from, spot, Planner::QuestPlan::DEFAULT_RUN_SPEED);
+            if (!best.known || way < least)
+            {
+                best = spot;
+                least = way;
+            }
+        }
+        return best;
+    };
+    work.giver = nearest(record->givers);
+    work.ender = nearest(record->enders);
+    return work;
+}
+
+// The path's recipes and ranks for the needs; a path without a chosen stretch may still buy a research spell (EC63).
+// Not a recipe a quest teaches (WPC7b): no trainer has it at its bill's price
 inline std::vector<UpkeepNeeds::PathPurchase> PurchasesOf(SkillPath::Path const& path)
 {
     std::vector<UpkeepNeeds::PathPurchase> purchases;
     for (SkillPath::Purchase const& purchase : path.needs)
-        if (purchase.kind != SkillPath::StepKind::Tool)  // a vendor's tool is the profession's own need
+        if (purchase.kind != SkillPath::StepKind::Tool && !purchase.quest)  // a tool is the profession's own need
             purchases.push_back({purchase.spell, purchase.skill, purchase.copper,
                                  purchase.kind == SkillPath::StepKind::Rank, purchase.item});
     return purchases;

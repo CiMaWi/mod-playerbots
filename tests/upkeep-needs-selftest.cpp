@@ -21,6 +21,8 @@
 #include <random>
 
 #include "NeedGoalBridge.h"
+#include "SkillPathBridge.h"
+#include "SkillPathTypes.h"
 #include "StrengthRead.h"
 #include "upkeep-fixture.h"
 
@@ -1774,6 +1776,17 @@ void ProfessionNeeds()
               plans->due && !plans->trainer && !ProfessionErrandDue(*plans) && plans->useItems.size() == 1 &&
               plans->useItems[0] == SMITH_PLANS,
           "a recipe the path buys from a vendor is a due stock need of its recipe item at that vendor (WR14b)");
+    // WPC7b: a recipe of the path is a need at its trainer; taught by a quest, at its bill's price, it is none
+    auto const recipeNeeded = [&](std::uint32_t quest)
+    {
+        SkillPath::Path path;
+        path.weighed.emplace_back();
+        path.chosen = 0;
+        path.needs = {{SkillPath::StepKind::Learn, SMITH_RECIPE, 300, 0, SMITHING, quest}};
+        NeedList const list = ComputeNeeds(crafter, index, SkillPathBridge::WithPath(below, path));
+        return need(list, ProfessionStep::Recipe, SMITHING) != nullptr;
+    };
+    Check(recipeNeeded(0) && !recipeNeeded(2772), "WPC7b: a quest step of the path gives no need");
     auto const plansNeeded = [&](UpkeepIndex const& at, std::vector<Recipes::Standing> const& standings)
     {
         Snapshot asker = crafter;
