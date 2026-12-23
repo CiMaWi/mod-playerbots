@@ -1590,7 +1590,8 @@ struct Solve
     std::size_t steps = 0;
 };
 
-// Best for a wish with a sideCost: `asks` as its, and std::size_t Unseen(std::uint16_t cell), the places beside the
+// Best for a wish with a sideCost, or with a second sight worth a longer search (a named place's approach, asked as its
+// healer's): `asks` as its, and std::size_t Unseen(std::uint16_t cell), the places beside the
 // anchor (SidesOf) not seen from there, SIDES rays. A cell's cost is whole only when it was asked; until then it has
 // that of the nearest asked one within SIDE_YARDS, or none for what is not known. So the cheapest is asked, the order
 // made anew, and the one that is still the cheapest gets its way drawn. At most RAYS_STEP rays and GROUND_MAX ground

@@ -37,6 +37,8 @@ struct Wants
     std::uint64_t anchor = 0;  // whom a stand must see; 0: the spot Wish::anchor at spotZ
     float spotZ = 0.0f;
     std::uint64_t healer = 0;  // Wish::healer's unit
+    bool watches = false;      // Wish::healer is no unit but the point `watch`, looked for over several steps
+    FightCoverRules::Cell watch;
     bool standAgain = false;   // the held place failed: solve without waiting for the next sweep
     bool casterAgain = false;  // ... or is seen: sweep the caster anew
     bool exitHeld = false;     // the bot is on its way out already: the exit is not drawn anew from where it stands
@@ -107,6 +109,13 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
 
 // How many of the places beside the anchor (FightCoverRules::SidesOf) the bot would not see from `at`; `rays` counts on
 std::size_t Unseen(Player* bot, FightCoverRules::Cell const& at, Unit const* anchor, std::size_t& rays);
+
+// Whether the bot would see a place from `from`: from its eye to a yard over the ground there, past trees
+bool SeesSpot(Player* bot, FightCoverRules::Cell const& from, FightCoverRules::Cell const& spot);
+
+// The way to the place by the navmesh, for one beyond the search's floor: its first corners, at most WAY_CORNERS.
+// `cut`: they end short of the place, so it is asked again there. False: no whole way
+bool PathTo(Player* bot, FightCoverRules::Place& way, bool& cut);
 
 // Where the layer is sent on a way now (FightCoverRules::Aim); ground questions, no ray
 FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, float radius);

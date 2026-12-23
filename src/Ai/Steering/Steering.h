@@ -17,7 +17,9 @@
 
 #include "FightCoverRules.h"
 #include "FightPlaceRules.h"
+#include "NamedPlaceRules.h"
 #include "ObjectGuid.h"
+#include "Position.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 #include "ThreatWalkRules.h"
@@ -30,7 +32,6 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
-struct Position;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -290,6 +291,9 @@ struct Store
     // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
     // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step
     std::unique_ptr<StandStore> stand;
+    // The place an owner named (positioning VP16b, HoldPlace); nullptr: none. While there is one the layer steps
+    // without a fight too
+    std::unique_ptr<NamedPlaceRules::Hold> place;
     // The question for a hidden place under way (positioning VP17, HiddenPlace), made at the first one
     std::unique_ptr<HiddenStore> hidden;
     bool fightPathYields = false;
@@ -386,6 +390,37 @@ bool StandHolds(PlayerbotAI* botAI);
 // Positioning VP19: the bot let go of this target, which led it round something out of its healer's sight: the target
 // choice counts it as one it cannot act on, unless it is in reach
 bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
+// Positioning §1.11 (VP16b): whoever gives the bot a place as its task (a flag, a base) hands it in, and the bot stands
+// within `radius` of it with the place in sight, of such stands one that sees `watch` (the approach) before one that
+// does not, and beside an enemy it perceives one with cover close by. With or without a fight: a fight's own walks go
+// first, afterwards it goes back. Who goes, how many and how long stay the owner's.
+// - On the bot's own map thread only (its AI's step, its actions, triggers and values): no lock, nothing is posted.
+//   Code on another thread hands in nothing.
+// - The first owner wins: HoldPlace answers false while another's place is in force, and for a bot that is dead or not
+//   in the world. The same place again changes nothing, so an owner may call it at each of its steps; another one
+//   replaces its old one.
+// - LeavePlace ends it at once: the bot stops and is the AI's again. Without it the place ends with the bot's death,
+//   another map or instance, and the bot's logout: hand it in again after a death.
+// - The owner's walk to the place may end anywhere within NamedPlaceRules::BACK_YARDS. Its later walks (Raw::Order) go
+//   through and pause the place, so it orders none while PlaceHeld says Coming or There
+enum class NamedBy : std::uint8_t
+{
+    Task,   // the bot's task: a battleground's flag or base
+    Guard,  // somebody to guard (VP23)
+    Count
+};
+struct NamedPlace
+{
+    Position spot;        // on the ground
+    float radius = 0.0f;  // never farther from it than this; at least NamedPlaceRules::LEAST_YARDS
+    bool hasWatch = false;
+    Position watch;  // a point on the way in, on the ground
+};
+bool HoldPlace(PlayerbotAI* botAI, NamedBy owner, NamedPlace const& place);
+void LeavePlace(PlayerbotAI* botAI, NamedBy owner);
+// Whether the bot is at this owner's place (NamedPlaceRules::Holding): None, Away (the owner walks it nearer), Coming,
+// There. A few comparisons, no ray: for each AI step
+NamedPlaceRules::Holding PlaceHeld(PlayerbotAI* botAI, NamedBy owner);
 // ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
 // past the moment a hide is planned for. FightMoveRefused leaves no hold for either
 bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);
