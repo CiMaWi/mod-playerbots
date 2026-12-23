@@ -32,6 +32,7 @@
 #include "GroupIntentsBot.h"
 #include "Live.h"
 #include "MatchTrace.h"
+#include "MatchTraceRules.h"
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -334,7 +335,14 @@ void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Pla
     using namespace EnemyPictureRules;
     enemy.victim = window.Open() ? window.Victim == unit->GetGUID()
                                  : enemy.ownTarget && enemy.healthPct <= ControlChoice::KILL_PCT;
-    enemy.saves = enemy.victim && (EnemyPicture::KindsOf(botAI, unit).ready & (Defence | Immunity | Escape));
+    // The victim has an answer that a stun stops, or another enemy may protect the victim from outside
+    std::uint32_t const answers = Defence | Immunity | Escape;
+    auto const has = [&](Ask const& ask) { return EnemyPicture::Foresee(botAI, unit, ask).chance; };
+    if (enemy.victim)
+        enemy.saves = has({answers, 0, Whom::Itself}) >= Chance::Expected &&
+                      has({answers, 0, Whom::Itself}) > has({answers, Stun, Whom::Itself});
+    else if (window.Open() && window.Victim != unit->GetGUID())
+        enemy.saves = has({Defence | Immunity, 0, Whom::Mate}) >= Chance::Expected;
     enemy.bursts = EnemyPicture::ShownBurst(botAI, unit);
 
     if (EnemyPicture::Cast const cast = EnemyPicture::RunningCast(botAI, unit); cast.info && cast.castMs)
@@ -366,37 +374,80 @@ void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Pla
 // The time before the end of the team's control at which a bot turns to the next one
 constexpr uint32 CC_CHAIN_LOOK_MS = 3000;
 
+// Trial: why the bot has no control for the healer now, at most once in WHY_MS in the trace. The names are
+// MatchTraceRules::WHY_NAMES
+enum class CcWhy : uint8
+{
+    Gone,
+    Claimed,
+    Sight,
+    Held,      // for longer than CC_CHAIN_LOOK_MS
+    HeldElse,  // by nobody of the team
+    Immune,
+    NoneReady,
+    RowsImmune,
+    Far,
+    Hit,   // damage would break what is ready
+    Short  // diminished
+};
+
 // In an open window: whether the bot has the next control for the healer to shut out
-bool CcShutOut(PlayerbotAI* botAI, Player* bot, CcBotState const& state, CcParams const& params, CcRowMask comboMask,
+bool CcShutOut(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params, CcRowMask comboMask,
                uint32 nowMs, CcTargetPick& pick)
 {
+    constexpr uint32 WHY_MS = 1000;
     CcWindow const& window = state.Window;
     Unit* const unit = botAI->GetUnit(window.ShutOut);
-    if (!unit || !unit->IsInMap(bot) || !unit->IsAlive() || GroupClaims::SeenControl(botAI, unit).claimed ||
-        CcTeamCastingCcAt(bot, window.ShutOut) || !bot->IsWithinLOSInMap(unit))
+    auto const no = [&](CcWhy why)
+    {
+        if (unit && MatchTrace::Runs(bot) && !FocusBefore(nowMs, state.Scratch[7] + WHY_MS))
+        {
+            state.Scratch[7] = nowMs;
+            MatchTrace::OnClaim(bot, MatchTraceRules::WHYS_FROM + static_cast<uint8>(why), unit->GetGUID(), 0);
+        }
         return false;
+    };
+    if (!unit || !unit->IsInMap(bot) || !unit->IsAlive())
+        return no(CcWhy::Gone);
+    if (GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, window.ShutOut))
+        return no(CcWhy::Claimed);
+    if (!bot->IsWithinLOSInMap(unit))
+        return no(CcWhy::Sight);
 
     uint32 leftMs = 0;
     uint32 elapsedMs = 0;
     uint8 group = 0;
     bool const held = CcUnitControlled(unit);
     bool const cycloned = CcImmuneAll(unit) && CcImmuneOnlyByCyclone(unit);
-    if (((held || cycloned) && !CcTeamControlAura(unit, bot, leftMs, elapsedMs, group)) || leftMs > CC_CHAIN_LOOK_MS ||
-        (CcImmuneAll(unit) && !cycloned))
-        return false;
+    if ((held || cycloned) && !CcTeamControlAura(unit, bot, leftMs, elapsedMs, group))
+        return no(CcWhy::HeldElse);
+    if (leftMs > CC_CHAIN_LOOK_MS)
+        return no(CcWhy::Held);
+    if (CcImmuneAll(unit) && !cycloned)
+        return no(CcWhy::Immune);
 
     std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
     bool const hit = CcTeamDotOn(unit, bot) ||
                      std::any_of(mates.begin(), mates.end(),
                                  [&](Player* mate) { return mate != bot && mate->GetTarget() == window.ShutOut; });
     CcRowMask rows = state.ReadyMask & ~comboMask;
+    if (!rows)
+        return no(CcWhy::NoneReady);
     if (!cycloned)
         rows = CcRowsThatTake(rows, state, unit);
+    if (!rows)
+        return no(CcWhy::RowsImmune);
     CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
     input.ControlOnly = true;
     input.TeamDotOn = hit;
-    if (!rows || PickCc(input, state.Spells, params) == CC_NO_ROW)
-        return false;
+    if (PickCc(input, state.Spells, params) == CC_NO_ROW)
+    {
+        input.TeamDotOn = false;
+        if (PickCc(input, state.Spells, params) != CC_NO_ROW)
+            return no(CcWhy::Hit);
+        input.DistanceYards = 0.0f;
+        return no(PickCc(input, state.Spells, params) != CC_NO_ROW ? CcWhy::Far : CcWhy::Short);
+    }
 
     pick.unit = unit;
     pick.use = hit ? ControlChoice::Use::Solid : ControlChoice::Use::Any;

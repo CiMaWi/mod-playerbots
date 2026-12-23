@@ -34,7 +34,7 @@ struct Enemy
 
     // For the choice by purpose (Chris's order, VC.10)
     bool victim = false;        // the team wants to kill it now
-    bool saves = false;         // it may have a defence, an immunity or an escape ready
+    bool saves = false;         // it may have an answer ready: its own defence or escape, or one for the victim
     bool ending = false;        // a cast that matters runs and is about to end
     bool heavy = false;         // that cast is a heal on a hurt unit or a control on one of ours
     bool bursts = false;        // it shows a big damage buff
@@ -198,8 +198,8 @@ constexpr Reason ReasonFor(Enemy const& enemy, bool window, bool killOpen, Purpo
     };
     if (enemy.healer)
         offer(Purpose::Healing, weights.healing * (window ? 6.0f : killOpen ? 5.0f : 2.5f));
-    if (enemy.saves && enemy.victim)
-        offer(Purpose::Defence, weights.defence * (window ? 5.0f : 4.0f));
+    if (enemy.saves)
+        offer(Purpose::Defence, weights.defence * (!enemy.victim ? 3.5f : window ? 5.0f : 4.0f));
     if (enemy.urgency > 0.0f)
         offer(Purpose::Pressure, weights.pressure * (2.5f + 3.0f * enemy.urgency));
     if (enemy.ending)

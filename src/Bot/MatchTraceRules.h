@@ -37,6 +37,10 @@ static_assert(CLAIM_NAMES.size() == FIRST_INTENT + static_cast<std::size_t>(Grou
 
 // A control's purpose shares the claim's row, from this index on
 constexpr std::uint8_t PURPOSES_FROM = 100;
+// Trial: why no control goes at the healer to shut out
+constexpr std::uint8_t WHYS_FROM = 150;
+constexpr char const* WHY_NAMES[] = {"gone",  "claimed", "sight", "held", "heldElse", "immune",
+                                     "noneReady", "rowsImmune", "far", "hit", "short"};
 
 // A press's kind (never None) and a goal as an index of CLAIM_NAMES
 constexpr std::uint8_t ClaimIndex(GroupClaims::Kind kind) { return static_cast<std::uint8_t>(kind) - 1; }
@@ -59,6 +63,9 @@ inline std::string OccasionJson(std::uint32_t ms, std::uint64_t unit, std::strin
 inline std::string ClaimJson(std::uint32_t ms, std::uint64_t unit, std::uint8_t what, std::uint64_t target,
                              std::uint32_t spell)
 {
+    if (what >= WHYS_FROM)
+        return RowStart(ms, "whynot", unit) + ",\"why\":\"" + WHY_NAMES[(what - WHYS_FROM) % std::size(WHY_NAMES)] +
+               "\",\"tgt\":" + std::to_string(target) + "}";
     if (what >= PURPOSES_FROM)
         return RowStart(ms, "purpose", unit) + ",\"why\":\"" +
                ControlChoice::PURPOSE_NAMES[(what - PURPOSES_FROM) % std::size(ControlChoice::PURPOSE_NAMES)] +
