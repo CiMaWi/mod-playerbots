@@ -55,8 +55,8 @@ namespace ItemUse
 {
 // Danger
 constexpr float KILL_SECONDS = 12.0f;    // a bot kills a normal enemy of its level alone, from full health
-constexpr float KILLED_SECONDS = 40.0f;  // such an enemy alone takes the bot from full health to dead
-constexpr float WAITING_SHARE = 0.5f;    // WI16: an enemy of the fight not hitting the bot now, against one that is
+constexpr float KILLED_SECONDS = LiveRules::KILLED_SECONDS;  // such an enemy alone takes the bot from full health to dead
+constexpr float WAITING_SHARE = LiveRules::WAITING_SHARE;    // WI16: an enemy of the fight not hitting the bot now, against one that is
 constexpr float LEVEL_STEP = 1.08f;      // an enemy's health and damage per level above the bot (grey ones below)
 constexpr int LEVEL_SPAN = 30;           // level differences beyond this count as this
 // An enemy's health and damage against a normal one (Normal, Elite, Rare, RareElite, Boss, Player)
@@ -193,6 +193,7 @@ struct FightDanger
     float fightS{0.0f};                 // the seconds the fight lasts, shared by the group (one number for both)
     float groupDanger{0.0f};            // the group's, 0..1, at least BOSS_DANGER while a boss lives
     float groupLiveS{NO_LOSS_SECONDS};  // the seconds the group lives at its expected loss
+    float burstS{NO_LOSS_SECONDS};      // liveS without the heals under way (they count only against players, VR2)
 };
 
 namespace SpendDetail
@@ -207,6 +208,35 @@ inline float DangerOfRatio(float ratio)  // r^2 / (1 + r^2), r capped
 inline float LiveSeconds(float lives, float lossPerSecond)
 {
     return lossPerSecond > 0.0f ? std::min(lives / lossPerSecond, NO_LOSS_SECONDS) : NO_LOSS_SECONDS;
+}
+}  // namespace SpendDetail
+
+namespace SpendDetail
+{
+// PvP survival (VR1, VR2): the bot's own danger in a fight with players, by LiveRules' loss: absorbs count as damage, a
+// lull at a high health is no danger, and a heal about to land prolongs the life. A measured loss is weighed as a burst
+// too, as against creatures
+inline void OwnAgainstPlayers(Situation const& situation, float health, float attack, float waiting, float group,
+                              float fightSeconds, FightDanger& result)
+{
+    float const full = static_cast<float>(std::max<std::uint32_t>(situation.maxHealth, 1));
+    float const measured = situation.playerLoss.measured ? std::min(situation.playerLoss.perSecond / full, 1.0f) : 0.0f;
+    LiveRules::Threat threat;
+    threat.on = attack;
+    threat.waiting = waiting;
+    threat.newcomers = situation.newcomerStrength;
+    threat.group = group;
+    threat.fightAgeMs = situation.fightAgeMs;
+    threat.hit = situation.hitInFight;
+    threat.healthPct = 100.0f * health;
+    float const loss = LiveRules::LossShare(measured, threat);
+    if (!(loss > 0.0f))
+        return;
+    result.danger = DangerOfRatio(fightSeconds * loss / health);
+    if (measured > 0.0f)
+        result.danger = std::max(result.danger, DangerOfRatio(BURST_SECONDS * loss / health));
+    result.burstS = LiveRules::Seconds(health, loss);
+    result.liveS = LiveRules::SecondsHealed(health, loss, situation.heals);
 }
 }  // namespace SpendDetail
 
@@ -249,7 +279,8 @@ inline FightDanger FightDangerOf(Situation const& situation)
             continue;
 
         float const strength = SpendDetail::Strength(unit, situation.level);
-        fightSeconds += KILL_SECONDS * left * strength;
+        // a player whose healer works is not nearly dead at a low health
+        fightSeconds += KILL_SECONDS * (situation.playerFight && situation.enemyHealerSeen ? 1.0f : left) * strength;
         bool const hits = !unit.held && !unit.flees;
         if (unit.onBot && hits)
             attack += strength;
@@ -273,7 +304,10 @@ inline FightDanger FightDangerOf(Situation const& situation)
     {
         result.danger = 1.0f;
         result.liveS = 0.0f;
+        result.burstS = 0.0f;
     }
+    else if (situation.playerFight)
+        SpendDetail::OwnAgainstPlayers(situation, health, attack, waiting, group, result.fightS, result);
     else if (hasMeasured)
     {
         float const loss = std::min(measured / static_cast<float>(situation.maxHealth), 1.0f);
@@ -283,6 +317,7 @@ inline FightDanger FightDangerOf(Situation const& situation)
             float const burst = SpendDetail::DangerOfRatio(BURST_SECONDS * loss / health);
             result.danger = std::max(fight, burst);
             result.liveS = SpendDetail::LiveSeconds(health, loss);
+            result.burstS = result.liveS;
         }
     }
     else if (fightSeconds > 0.0f)
@@ -292,6 +327,7 @@ inline FightDanger FightDangerOf(Situation const& situation)
         {
             result.danger = SpendDetail::DangerOfRatio(fightSeconds * loss / health);  // fight over life seconds
             result.liveS = SpendDetail::LiveSeconds(health, loss);
+            result.burstS = result.liveS;
         }
     }
 

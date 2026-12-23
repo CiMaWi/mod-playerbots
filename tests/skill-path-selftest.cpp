@@ -38,6 +38,7 @@
 
 #include "ItemWorthRules.h"
 #include "MaterialRules.h"
+#include "PortableRandom.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
 #include "SessionRules.h"
@@ -1518,7 +1519,9 @@ void CheckDependencies()
     Check(ore && ore->used == 10 + oreWanted && ore->wanted == oreWanted && ore->copperEach > 0 && ore->dueSkill == 0,
           "13: the held ore and the ore still wanted are the path's material, due now");
     Check(!MaterialOf(plain, BAR), "13: bars the smith smelts itself and holds none of are no material");
-    Material const* controlOre = MaterialOf(Weighed(smith, WorldOf(index, world, Fault::WantsOnly)), ORE);
+    // MaterialOf points into the path: the path is held while it is read
+    Path const controlPath = Weighed(smith, WorldOf(index, world, Fault::WantsOnly));
+    Material const* controlOre = MaterialOf(controlPath, ORE);
     Check(controlOre && controlOre->used == controlOre->wanted,
           "13: the negative control (wants only) loses the held ore, as a counterexample shows");
 
@@ -2888,7 +2891,8 @@ void CheckOtherLines()
     Material const* boundedLinen = MaterialOf(bounded, LINEN);
     Check(boundedLinen && boundedLinen->used == 2 * 5 && QueuedCasts(bounded, R_BANDAGE, true) == 2 * 5,
           "WPC31: the other profession keeps two stacks of linen and casts those");
-    Material const* control = MaterialOf(Weighed(bot, WorldOf(smallIndex, small, Fault::BoundOff)), LINEN);
+    Path const boundOff = Weighed(bot, WorldOf(smallIndex, small, Fault::BoundOff));
+    Material const* control = MaterialOf(boundOff, LINEN);
     Check(control && control->used > 2 * 5, "WPC31: the negative control (bound off) keeps more than two stacks");
     // a shared material goes to the chosen stretch first: first aid's linen is taken by a chosen tailoring stretch
     std::cout << "  linen kept " << linen->used << ", with a stack of 5 " << (boundedLinen ? boundedLinen->used : 0)
@@ -3013,14 +3017,21 @@ Case RandomCase(std::mt19937& rng)
             }
             std::uint32_t const learn = static_cast<std::uint32_t>(pick(1, 120));
             std::uint32_t const yellow = learn + 10 * pick(1, 4);
-            recipe = MakeRecipe(SMITH, spell, product, reagents, yellow, yellow + 10 * pick(1, 4), 500 * pick(0, 6));
+            // drawn last argument first, as MSVC evaluates them, so that every compiler makes the same cases
+            int const price = 500 * pick(0, 6);
+            std::uint32_t const green = yellow + 10 * pick(1, 4);
+            recipe = MakeRecipe(SMITH, spell, product, reagents, yellow, green, price);
             recipe.productCount = static_cast<std::uint32_t>(pick(1, 2));
             world.sell[product] = 5 * pick(0, 12);
             int const how = pick(0, 9);
             if (how <= 2)
                 recipe.minRank = learn;
             else if (how <= 7)
-                Trainer(recipe, learn, 50 * pick(0, 6), pick(0, 30));
+            {
+                int const level = pick(0, 30);
+                int const cost = 50 * pick(0, 6);
+                Trainer(recipe, learn, cost, level);
+            }
             else
             {
                 recipe.acquire = 0;
@@ -3512,13 +3523,13 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
     if (want(10))
     {
         Case shuffled = one;
-        std::shuffle(shuffled.world.recipes.begin(), shuffled.world.recipes.end(), rng);
-        std::shuffle(shuffled.world.nodes.begin(), shuffled.world.nodes.end(), rng);
-        std::shuffle(shuffled.world.vendors.begin(), shuffled.world.vendors.end(), rng);
-        std::shuffle(shuffled.bot.held.begin(), shuffled.bot.held.end(), rng);
-        std::shuffle(shuffled.bot.knownRecipes.begin(), shuffled.bot.knownRecipes.end(), rng);
-        std::shuffle(shuffled.bot.consumables.begin(), shuffled.bot.consumables.end(), rng);
-        std::shuffle(shuffled.bot.uses.begin(), shuffled.bot.uses.end(), rng);
+        PortableRandom::Shuffle(shuffled.world.recipes.begin(), shuffled.world.recipes.end(), rng);
+        PortableRandom::Shuffle(shuffled.world.nodes.begin(), shuffled.world.nodes.end(), rng);
+        PortableRandom::Shuffle(shuffled.world.vendors.begin(), shuffled.world.vendors.end(), rng);
+        PortableRandom::Shuffle(shuffled.bot.held.begin(), shuffled.bot.held.end(), rng);
+        PortableRandom::Shuffle(shuffled.bot.knownRecipes.begin(), shuffled.bot.knownRecipes.end(), rng);
+        PortableRandom::Shuffle(shuffled.bot.consumables.begin(), shuffled.bot.consumables.end(), rng);
+        PortableRandom::Shuffle(shuffled.bot.uses.begin(), shuffled.bot.uses.end(), rng);
         std::reverse(shuffled.bot.skills.begin(), shuffled.bot.skills.end());
         RecipeIndex const shuffledIndex = shuffled.world.Index();
         PathWorld const shuffledWorld = WorldOf(shuffledIndex, shuffled.world, fault);

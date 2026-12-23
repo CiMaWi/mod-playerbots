@@ -164,6 +164,7 @@ struct Snapshot
     std::uint8_t purposeState{0};
     bool purposeAsked{false};
     std::uint32_t purposeAsker{0};
+    std::uint32_t purposeTarget{0};  // its kind's target (an objective's zone)
     Place purposePlace;
     // The own side's capital spots while the bot asks and its step is city (WS12e); empty otherwise
     std::vector<Place> cities;

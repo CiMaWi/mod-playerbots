@@ -6,6 +6,7 @@
 
 #include "NewRpgDoJoin.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -28,11 +29,14 @@
 #include "NewRpgStatusEnd.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveMemory.h"
+#include "ObjectiveTable.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "TestConstraints.h"
+#include "Timer.h"
 #include "TravelMgr.h"
 
 namespace
@@ -195,6 +199,9 @@ bool NewRpgDoJoinAction::WalkToAsk(NewRpgInfo::DoJoin& data)
     order.y = bot->GetPositionY();
     order.z = bot->GetPositionZ();
     AssemblyMgr::Instance().PushWant(bot->GetGUID().GetCounter(), order);
+    if (order.kind == AssemblyRules::Kind::Objective)
+        if (Objectives::AreaRow const* const row = Objectives::RowOfZone(order.target))
+            botAI->objectiveMemory.Of(row->area).askedMs = std::max<uint32>(getMSTime(), 1);
     data.walk.reset();
     data.want.reset();
     data.asking = Now() + ASK_GRACE_SECONDS;

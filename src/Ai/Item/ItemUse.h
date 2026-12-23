@@ -96,6 +96,7 @@ struct BuffUse
     std::uint8_t slot{BUFF_SELF};  // BUFF_SELF: the bot itself; else the equipment slot of the piece (head = 0)
     // WI22d: a socket request's gem items per socket; itemGuid is then the piece, entry the first gem
     std::array<std::uint64_t, 3> gems{};
+    bool coat{false};  // a coating for the weapon in the slot
 
     std::uint8_t glyphSlot{NO_GLYPH};  // economy EC62b: a glyph's slot
 
@@ -112,6 +113,7 @@ struct BuffState
     std::uint32_t queuedMs{0};   // when the queue was filled
     std::uint32_t mealMs{0};     // when the last buff meal began (BUFF_MEAL_MS long), 0 none
     std::uint32_t seenSerial{0};
+    bool seenMatch{false};  // it stood in a battleground or an arena, where BuffBot::slows holds
     std::uint8_t seenAhead{0};
     // economy EC62b: the held glyphs left in the bags and why, as their rows last said it
     std::vector<std::pair<std::uint32_t, GlyphRules::HeldFor>> glyphSkips;

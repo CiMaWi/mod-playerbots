@@ -8,6 +8,7 @@
 #define PLAYERBOTS_WARRIORACTIONS_H
 
 #include "AiObject.h"
+#include "EnemyPicture.h"
 #include "GenericSpellActions.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -142,9 +143,11 @@ MELEE_ACTION(CastShieldBashAction, "shield bash");
 ENEMY_HEALER_ACTION(CastShieldBashOnEnemyHealerAction, "shield bash");
 MELEE_ACTION(CastRevengeAction, "revenge");
 BUFF_ACTION(CastShieldBlockAction, "shield block");
+// At a player only when he was seen to fight at hand
 DEBUFF_ACTION_U(CastDisarmAction, "disarm",
-                GetTarget() && GetTarget()->IsPlayer() ? !PlayerbotAI::IsRanged((Player*)GetTarget())
-                                                       : CastDebuffSpellAction::isUseful());
+                GetTarget() && GetTarget()->IsPlayer()
+                    ? EnemyPicture::StyleOf(botAI, GetTarget()) == EnemyPictureRules::Style::Melee
+                    : CastDebuffSpellAction::isUseful());
 BUFF_ACTION(CastShieldWallAction, "shield wall");
 // protection 2.4.3
 BUFF_ACTION(CastSpellReflectionAction, "spell reflection");

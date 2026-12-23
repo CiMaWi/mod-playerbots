@@ -41,6 +41,7 @@
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
+#include "FightLinkRules.h"
 #include "FlightGateRules.h"
 #include "GearLevelRules.h"
 #include "RouteRules.h"
@@ -101,7 +102,7 @@ bool AllWordsDistinct()
 }
 
 template <typename Enum, typename Field>
-bool AllStored(Field Seen::* field)
+bool AllStored(Field Seen::*field)
 {
     for (int i = 0; i < static_cast<int>(Enum::Count); ++i)
     {
@@ -428,6 +429,76 @@ void Shuffle(std::vector<Item>& items, Generator& generator)
 {
     for (std::size_t i = items.size(); i > 1; --i)
         std::swap(items[i - 1], items[generator.Next() % i]);
+}
+
+// VW1: whom a unit fights. The old rule was the victim alone
+void TestFightLink()
+{
+    using FightLinkRules::FightsWhom;
+    using FightLinkRules::LinkFacts;
+    constexpr std::uint64_t FOE = 31;
+    constexpr std::uint64_t OTHER = 32;
+    // A player in combat; every case changes what it is about
+    auto const player = [](std::uint64_t victim, std::uint64_t castsAt, std::uint64_t selected, bool reference)
+    { return LinkFacts{true, true, victim, castsAt, selected, true, reference}; };
+
+    Check(FightsWhom(player(0, 0, FOE, true)) == FOE,
+          "link: a caster between two casts, in PvP combat with its target");
+    LinkFacts first = player(0, FOE, 0, false);
+    first.inCombat = false;
+    Check(FightsWhom(first) == FOE, "link: a caster in its first cast, not in combat yet and nobody selected");
+    Check(FightsWhom(player(OTHER, FOE, 0, false)) == FOE, "link: the cast goes before a stale victim");
+    Check(FightsWhom(player(OTHER, 0, FOE, true)) == FOE, "link: the selection goes before a stale victim");
+    Check(FightsWhom(player(0, FOE, OTHER, true)) == FOE, "link: the cast goes before the selection");
+    Check(FightsWhom(player(0, 0, FOE, false)) == 0, "link: a bystander who only selects");
+    // An enemy who swings or casts at a creature with the bot selected: the cast at a creature is no castsAt
+    Check(FightsWhom(player(OTHER, 0, FOE, false)) == OTHER, "link: busy with a creature, the bot selected");
+    LinkFacts calm = player(0, 0, FOE, true);
+    calm.inCombat = false;
+    Check(FightsWhom(calm) == 0, "link: out of combat a selection is none");
+    LinkFacts healer = player(OTHER, 0, FOE, true);
+    healer.selectedIsFoe = false;
+    Check(FightsWhom(healer) == OTHER, "link: a friend selected leaves the victim");
+    healer.victim = 0;
+    Check(FightsWhom(healer) == 0, "link: a healer who only heals is not linked");
+
+    // A pet and a creature go by their victim on every input
+    bool same = true;
+    for (std::uint32_t bits = 0; bits < 64; ++bits)
+    {
+        LinkFacts const facts{false,
+                              (bits & 1) != 0,
+                              (bits & 2) ? OTHER : 0,
+                              (bits & 4) ? FOE : 0,
+                              (bits & 8) ? FOE : 0,
+                              (bits & 16) != 0,
+                              (bits & 32) != 0};
+        same = same && FightsWhom(facts) == facts.victim;
+    }
+    Check(same, "link: a creature and a pet as before");
+
+    // World PvP's question keeps its meaning: the victim or the selection, whichever
+    using FightLinkRules::Threatens;
+    Check(Threatens(true, OTHER, BOT, 0), "threatens: swings at the bot while selecting another");
+    Check(Threatens(false, BOT, BOT, 0) && Threatens(false, 77, BOT, 77), "threatens: the bot or its pet selected");
+    bool meaning = true;
+    for (bool const strikes : {false, true})
+        for (std::uint64_t const selected : {std::uint64_t{0}, std::uint64_t{BOT}, std::uint64_t{77}, OTHER})
+            for (std::uint64_t const pet : {std::uint64_t{0}, std::uint64_t{77}})
+                meaning = meaning && Threatens(strikes, selected, BOT, pet) ==
+                                         (strikes || selected == BOT || (pet == 77 && selected == 77));
+    Check(meaning, "threatens: the old rule on every input");
+    Check(!Threatens(false, OTHER, BOT, 77) && !Threatens(false, 0, BOT, 0),
+          "threatens: no pet is not selected by none");
+
+    // Two casters without a victim close one fight for whoever of the two is asked, and a third beside them joins it
+    std::uint64_t const mage = FightsWhom(player(0, 0, BOT, true));
+    std::uint64_t const own = FightsWhom(player(0, 0, 21, true));
+    Picture picture = Build({Unit(21, Side::Enemy, mage), Unit(11, Side::Ally, FightsWhom(player(0, 21, 0, false))),
+                             Unit(22, Side::Enemy, FightsWhom(player(0, 0, BOT, false)))},
+                            own);
+    Check(SidesAre(picture, BOT, {11}, {21}) && SidesAre(picture, 21, {}, {11, BOT}) && InNoList(picture, 22),
+          "link: a fight of casters has both its sides");
 }
 
 // Case 2, the lists: only a fighting unit's link is a fight, and a dead unit is in no list
@@ -1765,11 +1836,13 @@ void TestPointFixed()
     SetRouteAhead(paused, nodeX, nodeY, 4, 0.0f);
     Check(paused.aheadCount == 0, "route: no yards, no route");
 
-    // Not counted: an ally, a player, a pet, the side neither, a dead creature
+    // Not counted: an ally, a player the bot does not keep away from (it has no reach), a pet, the side neither, a dead
+    // creature
     Seen ally = idle;
     ally.side = Side::Ally;
     Seen player = idle;
     player.type = UnitType::Player;
+    player.reachYards = 0.0f;
     Seen pet = idle;
     pet.type = UnitType::Pet;
     Seen neither = idle;
@@ -1994,6 +2067,7 @@ void TestPointGenerated()
                 break;
             case 2:
                 unit.type = UnitType::Player;
+                unit.reachYards = 0.0f;
                 break;
             case 3:
                 unit.type = UnitType::Pet;
@@ -7937,6 +8011,9 @@ Seen RandomNeighbour(Generator& generator, std::uint64_t guid, Seen const& targe
     unit.known = unit.estimateRadius > 0.0f ? Known::Remembered : Known::Seen;
     unit.wanderYards = generator.Next() % 3 == 0 ? generator.Range(3.0f, 25.0f) : 0.0f;
     unit.type = generator.Next() % 12 == 0 ? UnitType::Player : UnitType::Creature;
+    // One the bot does not keep away from; the others join nothing either (pvp-threat-selftest)
+    if (unit.type == UnitType::Player)
+        unit.reachYards = 0.0f;
     std::uint32_t const roll = generator.Next() % 6;
     if (roll == 1)
     {
@@ -17262,7 +17339,7 @@ void TestAt6bGenerated()
 }
 
 // AU62a (§3.10): the picture's possible targets. The reference is written apart from the rule: a picture that left an
-// enemy or a neutral out, or holds a player of either of those sides, asks the grid; otherwise every unit of side
+// enemy or a neutral out asks the grid; otherwise every unit of side
 // Enemy or Neither that is neither the bot nor a critter, in the picture's order. inSight and the unit's age are not
 // the rule's (the value checks sight; the stored picture's age is its caller's), so they are drawn and must not matter
 struct Au62aExpect
@@ -17278,12 +17355,9 @@ Au62aExpect Au62aReference(Picture const& picture)
     auto const end = begin + picture.count;
     bool const capped = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] != 0 ||
                         picture.leftOut[static_cast<std::size_t>(Side::Neither)] != 0;
-    bool const player = std::any_of(
-        begin, end, [](Seen const& unit)
-        { return unit.type == UnitType::Player && (unit.side == Side::Enemy || unit.side == Side::Neither); });
-    if (capped || player)
+    if (capped)
     {
-        expect.reason = capped ? GridReason::Cap : GridReason::Player;
+        expect.reason = GridReason::Cap;
         return expect;
     }
     for (auto it = begin; it != end; ++it)
@@ -17293,8 +17367,8 @@ Au62aExpect Au62aReference(Picture const& picture)
     return expect;
 }
 
-// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 no player reason,
-// 4 an ally player asks too, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
+// The rule with one fault each, for the mutants: 0 none, 1 no cap, 2 an ally's leftOut caps, 3 players of
+// the other sides left out, 4 an ally player kept, 5 allies kept, 6 the bot kept, 7 critters kept, 8 the order reversed
 CandidateList Au62aMutant(Picture const& picture, int mutant)
 {
     CandidateList list;
@@ -17307,17 +17381,14 @@ CandidateList Au62aMutant(Picture const& picture, int mutant)
         list.askGrid = GridReason::Cap;
         return list;
     }
-    for (std::size_t i = 0; i < picture.count && mutant != 3; ++i)
-        if (picture.units[i].type == UnitType::Player && (mutant == 4 || picture.units[i].side != Side::Ally))
-        {
-            list.askGrid = GridReason::Player;
-            return list;
-        }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
-        if ((unit.side == Side::Ally && mutant != 5) || (unit.guid == picture.self.guid && mutant != 6) ||
-            (unit.creatureType == CRITTER_TYPE && mutant != 7))
+        bool const player = unit.type == UnitType::Player;
+        if (mutant == 3 && player)
+            continue;
+        if ((unit.side == Side::Ally && mutant != 5 && !(mutant == 4 && player)) ||
+            (unit.guid == picture.self.guid && mutant != 6) || (unit.creatureType == CRITTER_TYPE && mutant != 7))
             continue;
         list.slots[list.count++] = static_cast<std::uint8_t>(i);
     }
@@ -17405,7 +17476,7 @@ void TestAu62aCandidates()
     full.leftOut[static_cast<std::size_t>(Side::Neither)] = 0;
     full.leftOut[static_cast<std::size_t>(Side::Enemy)] = 1;
     Check(Candidates(full).askGrid == GridReason::Cap, "AU62a: an enemy left out asks the grid (cap)");
-    // Players: an ally player changes nothing, a player of side Enemy or Neither asks the grid; a pet is listed
+    // Players: an ally player changes nothing, a player of side Enemy or Neither is listed (VW3), as a pet is
     Picture players;
     players.self.guid = 1;
     players.count = 3;
@@ -17416,10 +17487,10 @@ void TestAu62aCandidates()
     Check(pets.askGrid == GridReason::None && pets.count == 1 && pets.slots[0] == 1,
           "AU62a: an ally player asks no grid; an enemy pet is listed, a neutral critter is not");
     players.units[0].side = Side::Neither;
-    Check(Candidates(players).askGrid == GridReason::Player && Candidates(players).count == 0,
-          "AU62a: a neutral player asks the grid (player, AU.13), with no list");
+    Check(Candidates(players).askGrid == GridReason::None && Candidates(players).count == 2,
+          "AU62a: a neutral player is listed");
     players.units[0].side = Side::Enemy;
-    Check(Candidates(players).askGrid == GridReason::Player, "AU62a: an enemy player asks the grid (player)");
+    Check(Candidates(players).count == 2 && Candidates(players).slots[0] == 0, "AU62a: an enemy player is listed");
     // Generated: the rule equals the reference; the shapes the plan names are all met
     Generator generator;
     generator.state = SEED ^ 0x62A;
@@ -17430,6 +17501,7 @@ void TestAu62aCandidates()
     int thirtyOnes = 0;
     int fulls = 0;
     int listed = 0;
+    int playersListed = 0;
     for (int i = 0; i < 4000; ++i)
     {
         Picture const picture = Au62aDraw(generator);
@@ -17442,20 +17514,23 @@ void TestAu62aCandidates()
         thirtyOnes += picture.count == 31 ? 1 : 0;
         fulls += picture.count == PICTURE_SIZE ? 1 : 0;
         listed += list.count;
+        for (std::size_t j = 0; j < list.count; ++j)
+            playersListed += picture.units[list.slots[j]].type == UnitType::Player ? 1 : 0;
     }
     std::printf(
         "AU62a candidates: 4000 generated pictures (%d empty, %d of 31, %d full), %d answered with %d units, "
-        "%d cap, %d player; %d differ from the reference, %d out of order\n",
-        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], reasons[2], wrong, unordered);
+        "%d cap, %d players listed; %d differ from the reference, %d out of order\n",
+        empties, thirtyOnes, fulls, reasons[0], listed, reasons[1], playersListed, wrong, unordered);
     Check(!wrong && !unordered, "AU62a: generated, the list equals the reference filter, in the picture's order");
-    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 && reasons[2] > 200,
+    Check(empties > 100 && thirtyOnes > 100 && fulls > 500 && reasons[0] > 1000 && reasons[1] > 200 &&
+              playersListed > 200,
           "AU62a: generated, empty, 31 and full pictures, answers, caps and players all reached");
 }
 
 void TestAu62aMutants()
 {
     char const* const names[] = {
-        "none",        "no cap",       "an ally's leftOut caps", "no player reason", "an ally player asks",
+        "none",        "no cap",       "an ally's leftOut caps", "no players",    "an ally player kept",
         "allies kept", "the bot kept", "critters kept",          "order reversed"};
     std::array<int, 9> broken{};
     Generator generator;
@@ -17483,6 +17558,7 @@ int main(int argc, char** argv)
     TestAge();
     TestLeavesOut();
     TestReasons();
+    TestFightLink();
     TestBusyInLists();
     TestTwoFights();
     TestPlayers();

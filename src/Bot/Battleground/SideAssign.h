@@ -1,0 +1,313 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_SIDEASSIGN_H
+#define PLAYERBOTS_SIDEASSIGN_H
+
+#include "SideTypes.h"
+
+// Who takes which task. People fill what they are doing anyway; a bot keeps what it holds, and only an open slot moves
+// others, so a goal changes when something happened and not from one pass to the next.
+namespace BgSide
+{
+constexpr float KEEPS_BY = 150.0f;  // yards by which another must be better placed to take over
+constexpr float LACKS_ABILITY = 100.0f;
+constexpr float UNFIT = 400.0f;
+constexpr float NEEDED_ELSEWHERE = 50.0f;
+constexpr int NO_TASK = -1;
+
+namespace Detail
+{
+inline bool AboutPlace(TaskKind kind)
+{
+    return kind == TaskKind::Guard || kind == TaskKind::Relieve || kind == TaskKind::Take ||
+           kind == TaskKind::HoldAssault;
+}
+
+// The same work going on under another name: a taken place is held, then guarded
+inline bool Continues(TaskKey const& held, TaskKey const& next)
+{
+    if (held == next)
+        return true;
+    if (held.AboutFlag != next.AboutFlag)
+        return false;
+    if (held.AboutFlag)
+    {
+        auto const forFlag = [](TaskKind kind)
+        { return kind == TaskKind::Take || kind == TaskKind::Escort || kind == TaskKind::Carry; };
+        auto const atHome = [](TaskKind kind)
+        { return kind == TaskKind::Guard || kind == TaskKind::Relieve || kind == TaskKind::Recover; };
+        return held.FlagOf == next.FlagOf &&
+               ((forFlag(held.Kind) && forFlag(next.Kind)) || (atHome(held.Kind) && atHome(next.Kind)));
+    }
+    return held.Place == next.Place && held.Place != NO_PLACE && AboutPlace(held.Kind) && AboutPlace(next.Kind);
+}
+
+class Assigner
+{
+public:
+    Assigner(SideState const& state, std::vector<Task> const& tasks)
+        : _state(state),
+          _tasks(tasks),
+          _given(state.Members.size(), NO_TASK),
+          _fresh(state.Members.size(), false),
+          _filled(tasks.size(), 0)
+    {
+    }
+
+    std::vector<int> Run()
+    {
+        PlaceCarriers();
+        PlaceHumans();
+        KeepHolders();
+        FillOpen();
+        SwapFresh();
+        return std::move(_given);
+    }
+
+private:
+    bool IsFreeBot(size_t member) const
+    {
+        return _given[member] == NO_TASK && !_state.Members[member].Human && !_state.Members[member].Led;
+    }
+
+    void Give(size_t member, size_t task)
+    {
+        _given[member] = static_cast<int>(task);
+        ++_filled[task];
+    }
+
+    void PlaceCarriers()
+    {
+        for (size_t t = 0; t < _tasks.size(); ++t)
+        {
+            if (_tasks[t].Key.Kind != TaskKind::Carry)
+                continue;
+            for (Flag const& flag : _state.Flags)
+                for (size_t m = 0; m < _state.Members.size(); ++m)
+                    if (flag.CarriedBy == Side::Us && flag.Owner == _tasks[t].Key.FlagOf &&
+                        _state.Members[m].Id == flag.Carrier)
+                        Give(m, t);
+            _filled[t] = std::max<int>(_filled[t], _tasks[t].Wanted);  // nobody can be sent to carry
+        }
+    }
+
+    // A person counts for the task that fits what they do; nobody hands it to them
+    void PlaceHumans()
+    {
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+        {
+            Member const& member = _state.Members[m];
+            if (!member.Human || !member.Alive || _given[m] != NO_TASK)
+                continue;
+            for (size_t t = 0; t < _tasks.size(); ++t)
+            {
+                bool const there = Straight(member.At, _tasks[t].At) <= AT_PLACE;
+                bool const onTheWay = member.Heading != NO_PLACE && member.Heading == _tasks[t].Key.Place;
+                if (_filled[t] < _tasks[t].Wanted && (there || onTheWay))
+                {
+                    Give(m, t);
+                    break;
+                }
+            }
+        }
+    }
+
+    float Cost(size_t m, size_t t) const
+    {
+        Member const& member = _state.Members[m];
+        return SecondsTo(_state, member, _tasks[t].At) * member.Speed;
+    }
+
+    static float Misfit(Member const& member, Fit const& fit)
+    {
+        return (fit.Wanted && !(member.Abilities & fit.Wanted) ? LACKS_ABILITY : 0.0f) +
+               (member.Abilities & fit.Unwanted ? UNFIT : 0.0f);
+    }
+
+    // What the next hand of a task should bring: the first of its fits that no one there has
+    Fit Lacking(size_t t) const
+    {
+        std::vector<bool> used(_state.Members.size(), false);
+        for (Fit const& fit : _tasks[t].Fits)
+        {
+            bool met = false;
+            for (size_t m = 0; m < _state.Members.size() && !met; ++m)
+                if (!used[m] && _given[m] == static_cast<int>(t) && Misfit(_state.Members[m], fit) <= 0.0f)
+                    used[m] = met = true;
+            if (!met)
+                return fit;
+        }
+        return {};
+    }
+
+    void KeepHolders()
+    {
+        std::vector<std::vector<size_t>> holders(_tasks.size());
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+        {
+            if (!IsFreeBot(m) || !_state.Members[m].Holds)
+                continue;
+            int kept = NO_TASK;
+            for (size_t t = 0; t < _tasks.size(); ++t)
+            {
+                if (_tasks[t].Key.Kind == TaskKind::Carry)
+                    continue;
+                if (_tasks[t].Key == *_state.Members[m].Holds)
+                {
+                    kept = static_cast<int>(t);
+                    break;
+                }
+                if (kept == NO_TASK && Continues(*_state.Members[m].Holds, _tasks[t].Key))
+                    kept = static_cast<int>(t);
+            }
+            if (kept != NO_TASK)
+                holders[kept].push_back(m);
+        }
+
+        std::vector<size_t> open;
+        for (size_t t = 0; t < _tasks.size(); ++t)
+            if (_filled[t] + static_cast<int>(holders[t].size()) < _tasks[t].Wanted)
+                open.push_back(t);
+
+        for (size_t t = 0; t < _tasks.size(); ++t)
+        {
+            int const room = std::max(0, _tasks[t].Wanted - _filled[t]);
+            std::vector<size_t>& mine = holders[t];
+            // Too many hold it: those go who are needed nearby
+            if (static_cast<int>(mine.size()) > room)
+            {
+                std::vector<std::pair<float, size_t>> order;
+                for (size_t const m : mine)
+                {
+                    float elsewhere = open.empty() ? 0.0f : std::numeric_limits<float>::max();
+                    for (size_t const other : open)
+                        elsewhere = std::min(elsewhere, Cost(m, other));
+                    float const misfit =
+                        _tasks[t].Fits.empty() ? 0.0f : Misfit(_state.Members[m], _tasks[t].Fits.front());
+                    order.emplace_back(Cost(m, t) + misfit - elsewhere, m);
+                }
+                std::sort(order.begin(), order.end());
+                mine.clear();
+                for (int i = 0; i < room; ++i)
+                    mine.push_back(order[i].second);
+            }
+            for (size_t const m : mine)
+                Give(m, t);
+        }
+    }
+
+    // The bot of one task (NO_TASK: of those without) that costs least for another
+    int Cheapest(size_t task, int from, Fit const& fit, uint16_t asked) const
+    {
+        int best = NO_TASK;
+        float bestCost = std::numeric_limits<float>::max();
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+        {
+            Member const& member = _state.Members[m];
+            if (_given[m] != from || member.Human || member.Led)
+                continue;
+            float const cost = Cost(m, task) + Misfit(member, fit) +
+                               (!fit.Wanted && (member.Abilities & asked) ? NEEDED_ELSEWHERE : 0.0f);
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                best = static_cast<int>(m);
+            }
+        }
+        return best;
+    }
+
+    void FillOpen()
+    {
+        for (size_t t = 0; t < _tasks.size(); ++t)
+        {
+            uint16_t asked = 0;  // by the open tasks that come after this one
+            for (size_t later = t + 1; later < _tasks.size(); ++later)
+                if (_filled[later] < _tasks[later].Wanted)
+                    for (Fit const& fit : _tasks[later].Fits)
+                        asked |= fit.Wanted;
+            while (_filled[t] < _tasks[t].Wanted)
+            {
+                Fit const fit = Lacking(t);
+                int best = Cheapest(t, NO_TASK, fit, asked);
+                // Nobody is free: the least worthy task gives one up
+                for (size_t from = _tasks.size(); best == NO_TASK && from-- > t + 1;)
+                    if (_tasks[from].Worth < _tasks[t].Worth && _tasks[from].Key.Kind != TaskKind::Carry)
+                        best = Cheapest(t, static_cast<int>(from), fit, asked);
+                if (best == NO_TASK)
+                    break;
+                if (_given[best] != NO_TASK)
+                    --_filled[_given[best]];
+                Give(best, t);
+                _fresh[best] = true;
+            }
+        }
+
+        // More hands than slots (a person does something of their own): they join the last task that takes any number
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+            for (size_t t = _tasks.size(); t-- > 0 && IsFreeBot(m);)
+                if (_tasks[t].Key.Kind != TaskKind::Carry)
+                    Give(m, t);
+    }
+
+    float Fitted(size_t m, size_t t) const
+    {
+        Fit const fit = _tasks[t].Fits.empty() ? Fit() : _tasks[t].Fits.front();
+        return Cost(m, t) + Misfit(_state.Members[m], fit);
+    }
+
+    // Someone new on a task may be far away while a holder of another task stands close by: they trade, if it is
+    // clearly better for both together
+    void SwapFresh()
+    {
+        for (size_t m = 0; m < _state.Members.size(); ++m)
+        {
+            if (!_fresh[m])
+                continue;
+            size_t const mine = _given[m];
+            int best = NO_TASK;
+            float bestGain = KEEPS_BY;
+            for (size_t other = 0; other < _state.Members.size(); ++other)
+            {
+                Member const& holder = _state.Members[other];
+                if (_fresh[other] || holder.Human || holder.Led || _given[other] == NO_TASK || !holder.Alive)
+                    continue;
+                size_t const theirs = _given[other];
+                if (theirs == mine || _tasks[theirs].Key.Kind == TaskKind::Carry ||
+                    _tasks[theirs].Worth >= _tasks[mine].Worth)
+                    continue;
+                float const gain = Fitted(m, mine) + Fitted(other, theirs) - Fitted(other, mine) - Fitted(m, theirs);
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    best = static_cast<int>(other);
+                }
+            }
+            if (best == NO_TASK)
+                continue;
+            std::swap(_given[m], _given[best]);
+            _fresh[best] = true;
+        }
+    }
+
+    SideState const& _state;
+    std::vector<Task> const& _tasks;
+    std::vector<int> _given;
+    std::vector<bool> _fresh;  // took its task in this pass
+    std::vector<int> _filled;
+};
+}  // namespace Detail
+
+// For each member the index of its task, or NO_TASK. A person's index says what they are counted for, not what they
+// were told.
+inline std::vector<int> AssignTasks(SideState const& state, std::vector<Task> const& tasks)
+{
+    return Detail::Assigner(state, tasks).Run();
+}
+}  // namespace BgSide
+
+#endif
