@@ -247,7 +247,8 @@ inline std::vector<Refusal> Refusals(std::vector<Offer> const& offers, std::uint
 // index -> bool: the upgrade rule, R1) is asked in each slot's order until its first yes: an offer within its ceiling
 // and the spendable gold before any other (a dear offer hides no buyable one), then the largest surplus, then the
 // lower price; worth 0 never. A slot none of whose offers fits keeps its best one, whose line writes the skip row.
-// The picks by surplus, the largest first (then the cheaper, then the first)
+// A pick that fits fills its slots, and no later offer meeting them is taken: one visit never buys two pieces that
+// need the same slot, as in BestBuy. The picks by surplus, the largest first (then the cheaper, then the first)
 template <typename Wears>
 std::vector<std::size_t> PickPerSlot(std::vector<Offer> const& offers, std::uint64_t spendable, Wears&& wears)
 {
@@ -269,13 +270,16 @@ std::vector<std::size_t> PickPerSlot(std::vector<Offer> const& offers, std::uint
               { return fits(offers[a]) != fits(offers[b]) ? fits(offers[a]) : bySurplus(a, b); });
 
     std::vector<std::size_t> picks;
-    std::uint32_t picked = 0;  // a bit per slot with its pick
+    std::uint32_t picked = 0;  // a bit per replaced slot with its pick
+    std::uint32_t filled = 0;  // the slots the picks that fit fill
     for (std::size_t const i : order)
     {
         std::uint32_t const bit = 1u << offers[i].slot;
-        if ((picked & bit) || !wears(i))
+        if ((picked & bit) || (offers[i].slots & filled) || !wears(i))
             continue;
         picked |= bit;
+        if (fits(offers[i]))
+            filled |= offers[i].slots;
         picks.push_back(i);
     }
     std::sort(picks.begin(), picks.end(), bySurplus);

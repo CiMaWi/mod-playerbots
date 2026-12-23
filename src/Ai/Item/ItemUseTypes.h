@@ -261,7 +261,8 @@ struct Request
     ItemRef item;
     Target target;
     Caller caller{Caller::Test};
-    std::uint32_t spellId{0};  // 0: the item's first use effect; else the one meant (parity with the old packets)
+    std::uint32_t spellId{0};   // 0: the item's first use effect; else the one meant (parity with the old packets)
+    std::uint8_t glyphSlot{0};  // the talent group's slot a glyph goes into; not read for any other item
 };
 
 // Causes of a refusal, in the order Check asks (INTERFACE.md 1.4). The word is the row's refused:<word>
