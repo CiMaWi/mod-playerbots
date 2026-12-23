@@ -324,7 +324,7 @@ struct Found
     Sub move{Sub::None};
     std::int32_t moveAmount{0};
     std::int32_t buff{-1};
-    std::int32_t vigor{-1};  // more maximum health, with as much health at once
+    std::int32_t vigor{-1};  // more maximum health for a while: as much health at once, or the same share of it
     std::int32_t regen{0};
     std::int32_t drinkRegen{0};  // a periodic dummy's amount: a drink's mana per tick (its MOD_POWER_REGEN reads 0)
     bool toy{false};
@@ -786,8 +786,8 @@ inline Classified Classify(Record const& record)
         return Is(Kind::LongBuff, std::max({found.buff, found.vigor, found.protect, found.moveAmount, 0}));
     // A helpful record's harm: aimed by the use spell itself, or the only thing a proc or a tick does, it is no help
     // the classifier may claim (K3); behind a buff (a proc of a boost) the buff is what the bot uses it for
-    bool const helps = found.heal > 0 || found.power > 0 || found.protect >= 0 || found.buff >= 0 || found.vigor >= 0 || found.dispel ||
-                       found.move != Sub::None || found.summon;
+    bool const helps = found.heal > 0 || found.power > 0 || found.protect >= 0 || found.buff >= 0 || found.vigor >= 0 ||
+                       found.dispel || found.move != Sub::None || found.summon;
     if (found.harmDirect || (found.harmTriggered && !helps))
         return Not("helps_and_harms");
     if (found.heal > 0)
