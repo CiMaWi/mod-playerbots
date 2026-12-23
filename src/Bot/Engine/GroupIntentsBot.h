@@ -34,7 +34,9 @@ void WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs);
 
 // The bot spent a protection on a mate (PvP survival VR6)
 void WriteProtect(PlayerbotAI* botAI, Unit* mate);
-// Another bot of the group did, and the bot sees it
+// The bot breaks off towards a mate (VR9); nullptr: nobody in particular
+void WriteRetreat(PlayerbotAI* botAI, Unit* mate, uint32 keepMs);
+// Another bot of the group spent one on the mate, and the bot sees it
 bool ProtectedByMate(PlayerbotAI* botAI, Unit const* mate);
 
 // The goals of the mates that the bot sees now, read once for all the enemies it weighs

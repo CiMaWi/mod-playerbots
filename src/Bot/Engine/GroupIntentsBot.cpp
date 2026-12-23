@@ -67,6 +67,13 @@ void GroupIntents::WriteProtect(PlayerbotAI* botAI, Unit* mate)
         StoreOf(botAI).WriteIntent(GroupClaims::Intent::Protect, mate->GetGUID().GetRawValue(), getMSTime());
 }
 
+void GroupIntents::WriteRetreat(PlayerbotAI* botAI, Unit* mate, uint32 keepMs)
+{
+    if (botAI->GetBot()->GetGroup())
+        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Retreat, mate ? mate->GetGUID().GetRawValue() : 0, getMSTime(),
+                                   keepMs);
+}
+
 bool GroupIntents::ProtectedByMate(PlayerbotAI* botAI, Unit const* mate)
 {
     using GroupClaims::Intent;
