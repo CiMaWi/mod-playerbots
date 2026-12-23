@@ -53,6 +53,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "ProfessionQuests.h"
 #include "QueryResult.h"
 #include "QuestBenchFixture.h"
 #include "QuestDef.h"
@@ -126,6 +127,9 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::SEASONAL;
     if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
         flags |= QuestFlag::SHAREABLE;
+    for (uint32 const spell : TaughtByReward(*quest))
+        if (Recipes::SpecialisationRuleOf(spell))
+            flags |= QuestFlag::SPECIALISATION;
     return flags;
 }
 
@@ -187,27 +191,13 @@ QuestRecord RecordOf(Quest const* quest)
                                      i,
                                      {}});
     }
-    // WT36a: an item the taking gives: the start item (at least one, Player::GiveQuestSourceItem), or a reward of a
-    // quest that must be rewarded first
-    auto const given = [quest](uint32 item, uint32 count)
-    {
-        if (item == quest->GetSrcItemId() && std::max<uint32>(quest->GetSrcItemCount(), 1) >= count)
-            return true;
-        for (int32 const prev : quest->prevQuests)
-            if (Quest const* before = prev > 0 ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(prev)) : nullptr)
-                if (std::find(std::begin(before->RewardItemId), std::end(before->RewardItemId), item) !=
-                        std::end(before->RewardItemId) ||
-                    std::find(std::begin(before->RewardChoiceItemId), std::end(before->RewardChoiceItemId), item) !=
-                        std::end(before->RewardChoiceItemId))
-                    return true;
-        return false;
-    };
     for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i])
         {
             record.objectives.push_back(
                 {ObjectiveKind::Item, quest->RequiredItemId[i], quest->RequiredItemCount[i], POI_FIRST_ITEM + i, {}});
-            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]);
+            record.objectives.back().given =
+                GivenWithQuest(*quest, quest->RequiredItemId[i], quest->RequiredItemCount[i]);  // WT36a
         }
     return record;
 }
@@ -930,6 +920,32 @@ void LogPlaceCensus(QuestIndexStats const& s)
              s.itemBeforePoi, s.itemBeforeNone);
 }
 }  // namespace
+
+std::vector<std::uint32_t> TaughtByReward(Quest const& quest)
+{
+    // The reward casts the one, else the other (Player::RewardQuest)
+    int32 const spell = quest.GetRewSpellCast() > 0 ? quest.GetRewSpellCast() : quest.GetRewSpell();
+    std::vector<std::uint32_t> taught;
+    if (SpellInfo const* info = spell > 0 ? sSpellMgr->GetSpellInfo(static_cast<uint32>(spell)) : nullptr)
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell)
+                taught.push_back(effect.TriggerSpell);
+    return taught;
+}
+
+bool GivenWithQuest(Quest const& quest, std::uint32_t item, std::uint32_t count)
+{
+    if (item == quest.GetSrcItemId() && std::max<uint32>(quest.GetSrcItemCount(), 1) >= count)
+        return true;
+    for (int32 const prev : quest.prevQuests)
+        if (Quest const* before = prev > 0 ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(prev)) : nullptr)
+            if (std::find(std::begin(before->RewardItemId), std::end(before->RewardItemId), item) !=
+                    std::end(before->RewardItemId) ||
+                std::find(std::begin(before->RewardChoiceItemId), std::end(before->RewardChoiceItemId), item) !=
+                    std::end(before->RewardChoiceItemId))
+                return true;
+    return false;
+}
 
 // Questing WQ38: the list of quests known to be impossible (playerbots_quest_impossible: quest, cause word, note), read
 // at startup on the world thread as the floors are; each listed quest's record carries its cause word into the index

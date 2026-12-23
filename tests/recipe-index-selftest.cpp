@@ -14,7 +14,8 @@
 // must fail. WR20a adds the trainer rows' abilities (WR.27: a recipe behind an ability the learner lacks is not
 // taught, with a rule that ignores them as the negative control) and the drop rows: built from hand-made sources and
 // creatures (the floor, quest-only, both-sides and instance sources left out, a control without the floor), dump v6
-// round trip, and a v5 dump still read.
+// round trip, and a v5 dump still read. Profession coverage WPC7a adds the quests that teach, on the world's rows
+// (tests/fixtures/profession-quests.tsv), the specialisations and the extra items.
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -955,6 +956,262 @@ bool ReadFile(std::string const& path, std::string& text)
     return true;
 }
 
+// ---- WPC7a: quests, specialisations, extra items ----
+
+std::vector<std::string> Fields(std::string const& text, char separator)
+{
+    std::vector<std::string> fields;
+    std::size_t start = 0;
+    for (std::size_t at; (at = text.find(separator, start)) != std::string::npos; start = at + 1)
+        fields.push_back(text.substr(start, at - start));
+    fields.push_back(text.substr(start));
+    return fields;
+}
+
+std::vector<std::vector<std::uint32_t>> Triples(std::string const& text)
+{
+    std::vector<std::vector<std::uint32_t>> triples;
+    for (std::string const& part : Fields(text, ','))
+        if (!part.empty())
+        {
+            triples.emplace_back();
+            for (std::string const& number : Fields(part, ':'))
+                triples.back().push_back(static_cast<std::uint32_t>(std::stoul(number)));
+        }
+    return triples;
+}
+
+// The rows of tests/fixtures/profession-quests.tsv as the gather makes them; the sides and the reasons are the rules'
+std::vector<QuestSource> QuestRows(std::string const& text)
+{
+    std::vector<QuestSource> rows;
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line))
+    {
+        if (line.empty() || line[0] == '#')
+            continue;
+        std::vector<std::string> const f = Fields(line, '\t');
+        auto const number = [&f](std::size_t i) { return static_cast<std::uint32_t>(std::stoul(f.at(i))); };
+        QuestSource row;
+        row.quest = number(0);
+        row.out =
+            QuestOutOf({number(2), number(3) != 0, number(4) != 0, number(5) != 0, number(6) != 0, number(7) != 0});
+        row.races = number(8);
+        row.classes = number(9);
+        row.minLevel = number(10);
+        row.skill = static_cast<std::uint16_t>(number(11));
+        row.points = number(12);
+        row.standingFaction = number(13);
+        row.standing = std::stoi(f.at(14));
+        row.group = std::stoi(f.at(15));
+        for (std::string const& before : Fields(f.at(16), ','))
+            if (!before.empty())
+                row.before.push_back(std::stoi(before));
+        for (std::vector<std::uint32_t> const& ask : Triples(f.at(17)))
+            row.asks.push_back({ask.at(0), ask.at(1), ask.at(2) != 0});
+        for (std::vector<std::uint32_t> const& teach : Triples(f.at(18)))
+            row.teaches.push_back({teach.at(0), teach.at(1), teach.at(2) != 0});
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+// The sixteen specialisations as the core's stores give them: abilities a trainer row asks for (blacksmiths,
+// leatherworkers, engineers) or an extra item needs (alchemists, tailors)
+Recipes::Gather QuestGatherOf(std::vector<QuestSource> quests)
+{
+    Recipes::Gather g;
+    std::uint32_t recipe = 100000;
+    auto const add = [&g, &recipe](std::uint16_t skill, std::uint32_t spell, std::string name, bool extra)
+    {
+        g.abilities.push_back(Ability(skill, spell, 1, 1, 1, 0));
+        g.spells.push_back(Spell(spell, std::move(name), Effect::Other));
+        ++recipe;
+        g.abilities.push_back(Ability(skill, recipe, 1, 1, 1, 0));
+        g.spells.push_back(Spell(recipe, "Work", Effect::Make, recipe));
+        if (extra)
+            g.extras.push_back({recipe, spell, 14.5f, 4});
+        else
+            g.trainers.push_back({1, recipe, recipe, 1, skill, 1, 1, {spell, 0, 0}});
+    };
+    add(164, 9788, "Armorsmith", false);
+    add(164, 9787, "Weaponsmith", false);
+    add(164, 17040, "Master Hammersmith", false);
+    add(164, 17041, "Master Axesmith", false);
+    add(164, 17039, "Master Swordsmith", false);
+    add(165, 10656, "Dragonscale Leatherworking", false);
+    add(165, 10658, "Elemental Leatherworking", false);
+    add(165, 10660, "Tribal Leatherworking", false);
+    add(202, 20222, "Goblin Engineer", false);
+    add(202, 20219, "Gnomish Engineer", false);
+    add(171, 28672, "Transmutation Master", true);
+    add(171, 28677, "Elixir Master", true);
+    add(171, 28675, "Potion Master", true);
+    add(197, 26797, "Spellfire Tailoring", true);
+    add(197, 26798, "Mooncloth Tailoring", true);
+    add(197, 26801, "Shadoweave Tailoring", true);
+    g.quests = std::move(quests);
+    return g;
+}
+
+// The open quests that teach a spell to a side
+std::vector<std::uint32_t> Teaching(RecipeIndex const& index, std::uint32_t spell, std::uint8_t side)
+{
+    std::vector<std::uint32_t> quests;
+    for (std::size_t const at : index.QuestsTeaching(spell))
+        if (index.Quests()[at].sides & side)
+            quests.push_back(index.Quests()[at].quest);
+    return quests;
+}
+
+void CheckQuests(std::string const& root)
+{
+    using Ids = std::vector<std::uint32_t>;
+    std::string text;
+    Check(ReadFile(root + "/tests/fixtures/profession-quests.tsv", text), "the profession quests' fixture is readable");
+    std::vector<QuestSource> const rows = QuestRows(text);
+    Check(rows.size() > 30, "the fixture has the thirty quests");
+    RecipeIndex const index = RecipeIndex::Build(QuestGatherOf(rows));
+    std::cout << index.QuestSummary() << '\n';
+
+    // Thirteen specialisations: eleven with their quest on each side, two by a dungeon quest alone
+    struct Way
+    {
+        std::uint32_t spell;
+        Ids alliance;
+        Ids horde;
+    };
+    std::vector<Way> const ways = {
+        {9788, {5283}, {5301}},    {9787, {5284}, {5302}},    {10656, {5141}, {5145}},   {10658, {5144}, {5146}},
+        {10660, {5143}, {5148}},   {20222, {3639}, {3639}},   {20219, {3641}, {3643}},   {26797, {10832}, {10832}},
+        {26798, {10831}, {10831}}, {26801, {10833}, {10833}}, {28672, {10899}, {10899}},
+    };
+    for (Way const& way : ways)
+        Check(Teaching(index, way.spell, SIDE_ALLIANCE) == way.alliance &&
+                  Teaching(index, way.spell, SIDE_HORDE) == way.horde,
+              "specialisation " + std::to_string(way.spell) + " has its quest on each side");
+    for (auto const& [spell, quest] : {std::pair{28675u, 10897u}, std::pair{28677u, 10902u}})
+        Check(index.QuestsTeaching(spell).empty() && index.QuestOf(quest) &&
+                  index.QuestOf(quest)->out == QuestOut::Dungeon,
+              "specialisation " + std::to_string(spell) + " is left out: its quest is a dungeon's");
+    std::string const summary = index.QuestSummary();
+    for (char const* named :
+         {"Potion Master 28675 (dungeon)", "Elixir Master 28677 (dungeon)", "Master Hammersmith 17040 (no quest)",
+          "Master Axesmith 17041 (no quest)", "Master Swordsmith 17039 (no quest)"})
+        Check(summary.find(named) != std::string::npos, std::string("the summary names ") + named);
+    Check(summary.find("; 16 specialisations, 6 recipes with extra items") != std::string::npos,
+          "the summary counts the specialisations and the extra items");
+
+    // The exclusions are the game's, both ways, and only the weapon masters have a parent
+    std::map<std::uint32_t, std::set<std::uint32_t>> const excluded = {
+        {9788, {9787}},          {9787, {9788}},          {17040, {17041, 17039}}, {17041, {17040, 17039}},
+        {17039, {17040, 17041}}, {10656, {10658, 10660}}, {10658, {10656, 10660}}, {10660, {10656, 10658}},
+        {20222, {20219}},        {20219, {20222}},        {28672, {28677, 28675}}, {28677, {28672, 28675}},
+        {28675, {28672, 28677}}, {26797, {26798, 26801}}, {26798, {26797, 26801}}, {26801, {26797, 26798}}};
+    Check(index.Specialisations().size() == 16, "sixteen specialisations from the trainer rows and the extra items");
+    for (auto const& [spell, others] : excluded)
+    {
+        Specialisation const* const found = index.SpecialisationOf(spell);
+        bool const master = spell == 17039 || spell == 17040 || spell == 17041;
+        Check(found && std::set<std::uint32_t>(found->excludes.begin(), found->excludes.end()) == others &&
+                  found->parent == (master ? 9787u : 0u),
+              "specialisation " + std::to_string(spell) + " excludes its set and has its parent");
+    }
+
+    // A quest's sides are its whole chain's: 3643 allows every race, its deliveries are the Horde's. The control
+    // without the earlier quests gives it to both sides
+    QuestSource const* const gnomish = index.QuestOf(3643);
+    Check(gnomish && !gnomish->races && gnomish->sides == SIDE_HORDE && index.QuestOf(3641)->sides == SIDE_ALLIANCE,
+          "3641 is the Alliance's and 3643 the Horde's");
+    std::vector<QuestSource> loose = rows;
+    for (QuestSource& row : loose)
+        row.before.clear();
+    FinishQuests(loose);
+    Check(std::find_if(loose.begin(), loose.end(), [](QuestSource const& row) { return row.quest == 3643; })->sides ==
+              BOTH_SIDES,
+          "control: without its earlier quests 3643 is open to both sides");
+    // The armour smith's: a side's own two quests open 2760 to both, and it opens the six
+    for (std::uint32_t const quest : {2760u, 2761u, 2762u, 2763u, 2771u, 2772u, 2773u})
+        Check(index.QuestOf(quest) && index.QuestOf(quest)->sides == BOTH_SIDES,
+              "quest " + std::to_string(quest) + " is open to both sides");
+    Check(Teaching(index, 9972, SIDE_HORDE) == Ids{2773} && Teaching(index, 9945, SIDE_ALLIANCE) == Ids{2761} &&
+              index.QuestOf(2761)->teaches[0].item == 7983,
+          "a quest teaches by its reward spell or by a recipe item");
+    QuestSource const* const armour = index.QuestOf(5283);
+    Check(armour && armour->minLevel == 40 && armour->skill == 164 && armour->points == 200 &&
+              armour->asks.size() == 3 && armour->asks[0].item == 7937 && armour->asks[0].count == 4 &&
+              !armour->asks[0].given && index.QuestOf(3633)->asks[0].given,
+          "a quest's skill, level and hand-ins; a delivery's item is given");
+    Check(index.ExtraOf(100011) && index.ExtraOf(100011)->specialisation == 28672 && index.ExtraOf(100011)->most == 4 &&
+              !index.ExtraOf(9972),
+          "extra items by recipe");
+
+    // The dump keeps all of it, and one without these rows still reads
+    std::string const dump = index.Dump("m", "c");
+    RecipeIndex back;
+    std::string error;
+    Check(RecipeIndex::Parse(dump, back, error) && back.Dump("m", "c") == dump &&
+              Teaching(back, 20219, SIDE_HORDE) == Ids{3643} && back.SpecialisationOf(17040)->parent == 9787 &&
+              back.ExtraOf(100011)->chance == 14.5f,
+          "quests, specialisations and extra items survive the dump: " + error);
+
+    // The dungeon marks of the quest index, set later: the quest goes, and what only it opened has no way. Set again,
+    // nothing changes
+    RecipeIndex marked = index;
+    marked.LeaveOutDungeonQuests([](std::uint32_t quest) { return quest == 2760 || quest == 5141; });
+    Check(marked.QuestOf(5141)->out == QuestOut::DungeonObjective && Teaching(marked, 10656, SIDE_ALLIANCE).empty() &&
+              Teaching(marked, 10656, SIDE_HORDE) == Ids{5145},
+          "a quest worked in a dungeon teaches no more");
+    Check(marked.QuestOf(2773)->out == QuestOut::NoWay && marked.QuestsTeaching(9972).empty() &&
+              Teaching(marked, 9957, SIDE_HORDE) == Ids{2756},
+          "the quests behind it have no way, the ones before it stay");
+    std::string const once = marked.Dump("m", "c");
+    marked.LeaveOutDungeonQuests([](std::uint32_t) { return false; });
+    Check(marked.Dump("m", "c") == once, "the dungeon marks hold when the rows are worked again");
+
+    // The rules on hand rows: a circle, a missing earlier quest, a group that must be done whole, a daily before
+    auto const row = [](std::uint32_t quest, std::uint32_t races, std::int32_t group, std::vector<std::int32_t> before)
+    {
+        QuestSource made;
+        made.quest = quest;
+        made.races = races;
+        made.group = group;
+        made.before = std::move(before);
+        made.teaches = {{quest * 10, 0, false}};
+        return made;
+    };
+    std::vector<QuestSource> hand = {row(1, 0, 0, {2}),  row(2, 0, 0, {1}),    row(3, 0, 0, {99}),
+                                     row(4, 0, -4, {}),  row(5, 1101, -4, {}), row(6, 0, 0, {4}),
+                                     row(7, 0, 0, {-4}), row(8, 0, 0, {}),     row(9, 0, 0, {8})};
+    hand[7].out = QuestOut::Daily;
+    FinishQuests(hand);
+    Check(hand[0].out == QuestOut::NoWay && hand[1].out == QuestOut::NoWay && hand[2].out == QuestOut::NoWay,
+          "a circle and a missing earlier quest are no way");
+    Check(hand[5].sides == SIDE_ALLIANCE && hand[6].sides == BOTH_SIDES,
+          "a group that must be done whole narrows the side; one quest in the log does not");
+    Check(!hand[7].Open() && hand[8].Open() && hand[8].sides == BOTH_SIDES, "a daily quest may come before");
+    Check(QuestOutOf({0, true, false, false, false, true}) == QuestOut::Daily &&
+              QuestOutOf({0, false, true, false, false, true}) == QuestOut::Repeatable &&
+              QuestOutOf({0, false, false, true, false, true}) == QuestOut::Seasonal &&
+              QuestOutOf({62, false, false, false, false, true}) == QuestOut::Raid &&
+              QuestOutOf({0, false, false, false, true, true}) == QuestOut::Dungeon &&
+              QuestOutOf({0, false, false, false, false, false}) == QuestOut::NoStarter &&
+              QuestOutOf({1, false, false, false, false, true}) == QuestOut::None,
+          "each reason has its rule");
+
+    // A tier's locked specialisation: its quest teaches nothing, its extra items go
+    Recipes::Gather locked = QuestGatherOf(rows);
+    ContentLocks::LockSet locks;
+    locks.spells = {28672, 9788};
+    LockedLeftOut const left = LeaveOutLocked(locked, locks);
+    RecipeIndex const closed = RecipeIndex::Build(std::move(locked));
+    Check(left.quests == 3 && left.extras == 1 && closed.QuestsTeaching(28672).empty() &&
+              closed.QuestsTeaching(9788).empty() && !closed.SpecialisationOf(28672) && !closed.ExtraOf(100011) &&
+              Teaching(closed, 9787, SIDE_HORDE) == Ids{5302},
+          "locks: a locked specialisation's quests and extra items are left out");
+}
+
 // "A ladder to 300 taught in the old world": the rungs of cap 75, 150, 225 and 300 exist and a trainer teaches each
 // (the 375 and 450 rungs are Outland's and Northrend's)
 void CheckLadders(RecipeIndex const& index)
@@ -1509,7 +1766,10 @@ int main(int argc, char** argv)
     CheckClosedPlaces();
     CheckScrolls();
     if (argc > 1)
+    {
+        CheckQuests(argv[1]);
         CheckDumpedFixture(argv[1]);
+    }
     else
         Check(false, "the repo root is the first argument (tests/selftests.json passes it)");
     std::cout << passed << " passed, " << failed << " failed\n";

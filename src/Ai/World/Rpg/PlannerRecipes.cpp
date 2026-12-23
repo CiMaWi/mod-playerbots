@@ -188,6 +188,114 @@ Recipes::ServerRates ReadServerRates()
 namespace
 {
 
+// Profession coverage WPC7a: the quests that teach a profession's spell, by their reward spell or a recipe item among
+// their rewards, and the quests that must come before one of them. `starters` are the quests a bot can begin
+void GatherTeachingQuests(Recipes::Gather& gather, std::unordered_set<uint32> const& abilitySpells,
+                          std::unordered_set<uint32> const& starters)
+{
+    std::unordered_map<uint32, std::vector<uint32>> taughtBy;  // recipe item -> spells
+    for (Recipes::RecipeItemRow const& row : gather.recipeItems)
+        taughtBy[row.item].push_back(row.taught);
+
+    auto const rowOf = [&starters](Quest const& quest)
+    {
+        Recipes::QuestSource row;
+        row.quest = quest.GetQuestId();
+        row.out = Recipes::QuestOutOf({quest.GetType(), quest.IsDaily() || quest.IsWeekly() || quest.IsMonthly(),
+                                       quest.IsRepeatable(), quest.IsSeasonal(), quest.IsDFQuest(),
+                                       starters.count(quest.GetQuestId()) != 0});
+        row.races = quest.GetAllowableRaces();
+        row.classes = quest.GetRequiredClasses();
+        row.minLevel = quest.GetMinLevel();
+        row.skill = static_cast<uint16>(quest.GetRequiredSkill());
+        row.points = quest.GetRequiredSkillValue();
+        row.standingFaction = quest.GetRequiredMinRepFaction();
+        row.standing = quest.GetRequiredMinRepValue();
+        row.group = quest.GetExclusiveGroup();
+        row.before.assign(quest.prevQuests.begin(), quest.prevQuests.end());
+        for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            if (uint32 const item = quest.RequiredItemId[i])
+                row.asks.push_back(
+                    {item, quest.RequiredItemCount[i], GivenWithQuest(quest, item, quest.RequiredItemCount[i])});
+        return row;
+    };
+
+    std::map<uint32, Recipes::QuestSource> rows;
+    for (auto const& [id, quest] : sObjectMgr->GetQuestTemplates())
+    {
+        if (!quest)
+            continue;
+        std::vector<Recipes::QuestTeach> teaches;
+        std::vector<uint32> const taught = TaughtByReward(*quest);
+        for (uint32 const spell : taught)
+            if (abilitySpells.count(spell))
+                teaches.push_back({spell, 0, false});
+        auto const reward = [&teaches, &taughtBy](uint32 item, bool choice)
+        {
+            if (auto const found = taughtBy.find(item); item && found != taughtBy.end())
+                for (uint32 const spell : found->second)
+                    teaches.push_back({spell, item, choice});
+        };
+        for (uint32 const item : quest->RewardItemId)
+            reward(item, false);
+        for (uint32 const item : quest->RewardChoiceItemId)
+            reward(item, true);
+        if (teaches.empty())
+        {
+            gather.otherQuests += !taught.empty();
+            continue;
+        }
+        rows.emplace(id, rowOf(*quest)).first->second.teaches = std::move(teaches);
+    }
+
+    // The quests before them, with the rest of a group that must be done whole
+    std::vector<uint32> open;
+    for (auto const& [id, row] : rows)
+        open.push_back(id);
+    auto const add = [&rows, &open, &rowOf](uint32 id)
+    {
+        Quest const* const quest = rows.count(id) ? nullptr : sObjectMgr->GetQuestTemplate(id);
+        if (!quest)
+            return;
+        rows.emplace(id, rowOf(*quest));
+        open.push_back(id);
+    };
+    while (!open.empty())
+    {
+        std::vector<int32> const before = rows.at(open.back()).before;
+        open.pop_back();
+        for (int32 const prev : before)
+        {
+            uint32 const id = static_cast<uint32>(std::abs(prev));
+            add(id);
+            Quest const* const quest = sObjectMgr->GetQuestTemplate(id);
+            if (prev < 0 || !quest || quest->GetExclusiveGroup() >= 0)
+                continue;
+            auto const [first, last] = sObjectMgr->mExclusiveQuestGroups.equal_range(quest->GetExclusiveGroup());
+            for (auto member = first; member != last; ++member)
+                add(member->second);
+        }
+    }
+    for (auto& [id, row] : rows)
+        gather.quests.push_back(std::move(row));
+}
+
+// WPC7a: what a craft gives a specialist besides, as the core reads the table (SkillExtraItems.cpp)
+void GatherExtraItems(Recipes::Gather& gather)
+{
+    QueryResult result = WorldDatabase.Query(
+        "SELECT spellId, requiredSpecialization, additionalCreateChance, additionalMaxNum FROM "
+        "skill_extra_item_template WHERE additionalCreateChance > 0 AND additionalMaxNum > 0 ORDER BY spellId");
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        gather.extras.push_back({fields[0].Get<uint32>(), fields[1].Get<uint32>(), fields[2].Get<float>(),
+                                 static_cast<uint32>(fields[3].Get<int32>())});
+    } while (result->NextRow());
+}
+
 Recipes::Gather GatherRecipes()
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherRecipes");
@@ -375,10 +483,13 @@ Recipes::Gather GatherRecipes()
     std::map<uint32, Recipes::ProcessRow> disenchants;
     std::map<uint32, std::vector<uint32>> disenchantSales;  // the vendor sales of a disenchant group's items (WR14d)
     std::vector<Recipes::ProcessRow> sources;
+    std::unordered_set<uint32> questStarters;  // WPC7a: quests an item, a creature or an object begins
     for (ItemTemplate const* proto : *sObjectMgr->GetItemTemplateStoreFast())
     {
         if (!proto)
             continue;
+        if (proto->StartQuest)
+            questStarters.insert(proto->StartQuest);
         for (_Spell const& use : proto->Spells)
         {
             if (use.SpellId <= 0)
@@ -587,6 +698,24 @@ Recipes::Gather GatherRecipes()
             }
         }
 
+    // The quests that teach (WPC7a); their givers stand as the vendors above do
+    std::unordered_set<ObjectGuid::LowType> const objectEvents = EventObjectSpawns();
+    std::unordered_set<uint32> spawnedObjects;
+    for (auto const& [spawnId, data] : sObjectMgr->GetAllGOData())
+        if (botMaps.count(data.mapid) && !objectEvents.count(spawnId))
+            spawnedObjects.insert(data.id);
+    for (auto const& [entry, quest] : *sObjectMgr->GetCreatureQuestRelationMap())
+        if (spawned.count(entry))
+            questStarters.insert(quest);
+    for (auto const& [entry, quest] : *sObjectMgr->GetGOQuestRelationMap())
+        if (spawnedObjects.count(entry))
+            questStarters.insert(quest);
+    GatherTeachingQuests(gather, abilitySpells, questStarters);
+    GatherExtraItems(gather);
+    for (Recipes::QuestSource const& quest : gather.quests)
+        for (Recipes::QuestAsk const& ask : quest.asks)
+            items.insert(ask.item);
+
     for (uint32 const id : items)
     {
         Recipes::ItemFact fact;
@@ -744,6 +873,12 @@ void BuildDropRows()
     std::size_t const spawns = built.spawns.size();
     auto index = std::make_shared<Recipes::RecipeIndex>(*recipes);
     index->SetDrops(std::move(built.rows), std::move(built.spawns));
+    index->LeaveOutDungeonQuests(
+        [&quests](uint32 id)
+        {
+            QuestRecord const* const record = quests->Find(id);
+            return record && (record->Has(QuestFlag::DUNGEON_OBJECTIVES) || record->Has(QuestFlag::DUNGEON_ENDER));
+        });
     dropMsValue.store(RecipeMsSince(start));
     dropRowsValue.store(static_cast<uint32>(rows));
     Recipes::DropCounts const& c = built.counts;
@@ -753,6 +888,7 @@ void BuildDropRows()
              "without an open-world spawn; built in {} ms on a worker",
              rows, corpse, rows - corpse, c.items, c.creatures, c.zones, spawns, c.underFloor, c.questOnly, c.bothSides,
              c.noOpenSpawn, dropMsValue.load());
+    LOG_INFO("playerbots", "Recipe index quests: {}", index->QuestSummary());
     std::shared_ptr<Recipes::RecipeIndex const> const published = index;
     recipeBook.Publish(std::move(index));
     dropReady.store(true, std::memory_order_release);
@@ -784,8 +920,9 @@ void StartRecipeIndex()
     if (locked.Any())
         LOG_INFO("server.loading",
                  "Recipe index: tier {}: left out for locked spells {} skill line abilities, {} spells, {} trainer "
-                 "rows, {} recipe items",
-                 locks.tier, locked.abilities, locked.spells, locked.trainers, locked.recipeItems);
+                 "rows, {} recipe items, {} quests, {} extra item rows",
+                 locks.tier, locked.abilities, locked.spells, locked.trainers, locked.recipeItems, locked.quests,
+                 locked.extras);
     uint32 const gatherMs = RecipeMsSince(gatherStart);
     gatherMsValue.store(gatherMs);
     LOG_INFO("server.loading",
@@ -972,6 +1109,7 @@ bool HandleRecipeIndexCommand(ChatHandler* handler, std::vector<std::string> con
                                  kinds[2]);
         handler->PSendSysMessage("Drops: {} rows, {} creature spawns beside them", index->Drops().size(),
                                  index->DropSpawns().size());
+        handler->PSendSysMessage("Quests: {}", index->QuestSummary());
         return true;
     }
 

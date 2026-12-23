@@ -64,6 +64,8 @@ constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a 
 constexpr std::uint16_t SHAREABLE = 0x0400;
 // Dungeons WD27 (WD.33): every worked objective lies on one dungeon's map (MarkDungeonObjectives)
 constexpr std::uint16_t DUNGEON_OBJECTIVES = 0x0800;
+// Profession coverage WPC7a: its reward teaches a profession's specialisation (ProfessionQuests.h)
+constexpr std::uint16_t SPECIALISATION = 0x1000;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
