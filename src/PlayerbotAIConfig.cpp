@@ -22,6 +22,7 @@
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
+#include "BotStores.h"
 #include "Config.h"
 #include "ConfigTables.h"
 #include "FleeConfig.h"
@@ -941,6 +942,12 @@ bool PlayerbotAIConfig::Initialize()
     BotKind::LoadLivingWorld();
 
     SelfBotLevel = sConfigMgr->GetOption<int32>("Playerbots.SelfBotLevel", 1);
+
+    // Before CreateRandomBots: a new character may get a deleted one's guid and would inherit its rows
+    uint32 const sweepStart = getMSTime();
+    BotStores::SweepPlayerbotsRows(CharacterDatabase.GetConnectionInfo()->database);
+    LOG_INFO("server.loading", ">> Swept the playerbots rows of deleted characters in {} ms",
+             GetMSTimeDiffToNow(sweepStart));
 
     RandomPlayerbotFactory::LoadLocalizedNameColumns();
     RandomPlayerbotFactory::CreateRandomBots();
