@@ -92,16 +92,16 @@ void TestAttack()
     Task const* const crew = Find(tasks, TaskKind::Crew, Strand::PARK);
     Check(crew && crew->Wanted == 2 && Find(tasks, TaskKind::Crew, Strand::PARK + 1), "both parks get drivers");
     Task const* company = Find(tasks, TaskKind::Escort, 0);
-    Check(company && company->Wanted == 11, "the others go along on one lane");
+    Check(company && company->Wanted == 7 && Find(tasks, TaskKind::Guard, 1)->Wanted == 4,
+          "the others go along, and a few keep the other lane busy");
     Check(!Find(tasks, TaskKind::Take, Strand::GRAVEYARD), "no graveyard is open yet");
     Check(!Find(tasks, TaskKind::CarryBomb, 0), "with engines nobody carries bombs");
     Check(Hands(tasks) == 15, "everybody has something to do");
 
-    Strand::Rules twoLanes;
-    twoLanes.SecondLaneHands = 4;
-    tasks = Plan(state, field, twoLanes);
-    Check(Find(tasks, TaskKind::Guard, 1) && Find(tasks, TaskKind::Escort, 0)->Wanted == 7,
-          "a few keep the other lane busy when asked to");
+    Strand::Rules oneLane;
+    oneLane.SecondLaneHands = 0;
+    tasks = Plan(state, field, oneLane);
+    Check(!Find(tasks, TaskKind::Guard, 1) && Find(tasks, TaskKind::Escort, 0)->Wanted == 11, "or all go on one lane");
     tasks = Plan(state, field);
     company = Find(tasks, TaskKind::Escort, 0);
 
