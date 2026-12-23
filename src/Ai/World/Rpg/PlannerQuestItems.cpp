@@ -74,16 +74,6 @@ bool AddParts(Quest const& quest, std::vector<std::pair<uint32, uint32>> const& 
     return true;
 }
 
-// Spells whose script puts the item together, half of the time another one: a skull that is tested (q5206), meat that
-// is purified (q9361). No data names what they make
-constexpr std::pair<uint32, uint32> SCRIPT_MAKES[] = {{17271, 13155}, {29200, 23248}};
-
-bool Makes(UseSpell const& spell, uint32 item)
-{
-    return spell.creates == item || std::find(std::begin(SCRIPT_MAKES), std::end(SCRIPT_MAKES),
-                                              std::pair(spell.spellId, item)) != std::end(SCRIPT_MAKES);
-}
-
 // The item put together by the use of one of the quest's own items, whose spell takes the parts
 bool PutTogether(QuestUseGather const& uses, std::vector<UseItem const*> const& items, Quest const& quest,
                  MakeFact& fact)
@@ -92,7 +82,7 @@ bool PutTogether(QuestUseGather const& uses, std::vector<UseItem const*> const& 
     {
         auto const spell = std::find_if(uses.spells.begin(), uses.spells.end(), [item](UseSpell const& candidate)
                                         { return candidate.spellId == item->spellId; });
-        if (spell == uses.spells.end() || !Makes(*spell, fact.item) || item->itemId == fact.item ||
+        if (spell == uses.spells.end() || spell->creates != fact.item || item->itemId == fact.item ||
             spell->reagents.empty() || spell->focusId || !spell->named.empty())
             continue;
         std::vector<std::pair<uint32, uint32>> wanted = spell->reagents;

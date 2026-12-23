@@ -193,8 +193,6 @@ struct AuctionVisitData
     uint32 greenItem{0};
     std::vector<uint64> decided;          // the lines decided on this visit (AuctionRules::DecidedKey)
     std::vector<uint32> refusedAuctions;  // auctions the core refused on this visit: no line chooses them again
-    // The items of quests bought out on this visit, each with its units (NoteQuestItem)
-    std::vector<std::pair<uint32, uint32>> questBought;
     uint64 awaitKey{0};                   // the awaited line's DecidedKey: a refusal opens the line again
     uint32 awaitAuction{0};               // the awaited bid or buyout's auction id; 0 = none (awaitingEntry: its item)
     uint32 awaitPrice{0};                 // its price, copper
@@ -217,6 +215,8 @@ struct AuctionVisitData
     uint32 bought{0};        // buyouts the core took
     uint32 bids{0};          // bids the core took
     uint32 spent{0};         // copper they cost
+    // The items of quests bought out on this visit, each with its units (NoteQuestItem)
+    std::vector<std::pair<uint32, uint32>> questBought;
 };
 
 // Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandOrder::strengthGear), from its errand's start until

@@ -427,6 +427,8 @@ void GatherUses(QuestGather& input)
             std::sort(list->begin(), list->end());
             list->erase(std::unique(list->begin(), list->end()), list->end());
         }
+        if (!spell.creates)
+            spell.creates = QuestBrings::MadeByScript(spellId);
         for (std::size_t r = 0; spell.creates && r < info->Reagent.size(); ++r)
             if (info->Reagent[r] > 0 && info->ReagentCount[r] > 0)
                 spell.reagents.emplace_back(static_cast<uint32>(info->Reagent[r]), info->ReagentCount[r]);

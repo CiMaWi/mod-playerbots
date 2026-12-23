@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 // An item whose sources no spawn holds (questing-coverage, `item_after_activation`): the creature or the container that
@@ -183,6 +184,17 @@ inline bool ActOver(bool interrupted, bool gained, std::uint32_t sinceMs)
 inline std::uint32_t StayMs(BringHow how)
 {
     return how == BringHow::Near || how == BringHow::Accept ? AGAIN_MS : SETTLE_MS;
+}
+
+// The item that a spell's script puts together, half of the time another one: a skull that is tested (q5206), meat that
+// is purified (q9361). No data names what they make; 0 for any other spell
+constexpr std::uint32_t MadeByScript(std::uint32_t spell)
+{
+    constexpr std::pair<std::uint32_t, std::uint32_t> MAKES[] = {{17271, 13155}, {29200, 23248}};
+    for (auto const& [making, item] : MAKES)
+        if (making == spell)
+            return item;
+    return 0;
 }
 }  // namespace QuestBrings
 }  // namespace Planner
