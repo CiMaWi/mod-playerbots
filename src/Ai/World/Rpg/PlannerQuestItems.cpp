@@ -74,6 +74,14 @@ bool AddParts(Quest const& quest, std::vector<std::pair<uint32, uint32>> const& 
     return true;
 }
 
+// The core counts an item that its use takes up beside the parts of its spell (Spell::CheckItems)
+bool TakenUpByUse(uint32 item, uint32 spellId)
+{
+    ItemTemplate const* const info = sObjectMgr->GetItemTemplate(item);
+    return info && std::any_of(std::begin(info->Spells), std::end(info->Spells), [spellId](_Spell const& spell)
+                               { return spell.SpellId == static_cast<int32>(spellId) && spell.SpellCharges < 0; });
+}
+
 // The item put together by the use of one of the quest's own items, whose spell takes the parts
 bool PutTogether(QuestUseGather const& uses, std::vector<UseItem const*> const& items, Quest const& quest,
                  MakeFact& fact)
@@ -86,7 +94,12 @@ bool PutTogether(QuestUseGather const& uses, std::vector<UseItem const*> const& 
             spell->reagents.empty() || spell->focusId || !spell->named.empty())
             continue;
         std::vector<std::pair<uint32, uint32>> wanted = spell->reagents;
-        wanted.emplace_back(item->itemId, 1);
+        auto const self =
+            std::find_if(wanted.begin(), wanted.end(), [item](auto const& part) { return part.first == item->itemId; });
+        if (self == wanted.end())
+            wanted.emplace_back(item->itemId, 1);
+        else if (TakenUpByUse(item->itemId, item->spellId))
+            ++self->second;
         MakeFact made = fact;
         made.via = item->itemId;
         if (!AddParts(quest, wanted, made))
