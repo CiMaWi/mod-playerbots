@@ -55,6 +55,7 @@
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Vehicle.h"
+#include "WarsongRules.h"
 
 // common bg positions
 Position const WS_WAITING_POS_HORDE_1 = {944.981f, 1423.478f, 345.434f, 6.18f};
@@ -1517,6 +1518,65 @@ uint8 BGTactics::GetWsgDefenderCount(Player const* bot)
     }
 }
 
+namespace
+{
+struct WsgDescent
+{
+    std::span<Position const> Points;
+    uint32 Landing;  // of the jump that starts at the point before
+};
+
+// The way from a side's graveyard down its ledge
+WsgDescent WsgLedge(TeamId team)
+{
+    static Position const horde[] = {
+        {1038.220f, 1420.197f, 340.099f}, {1029.242f, 1387.024f, 340.866f}, {1045.764f, 1389.831f, 340.825f},
+        {1057.076f, 1393.081f, 339.505f}, {1075.233f, 1398.645f, 323.669f}, {1096.590f, 1395.070f, 317.016f},
+        {1134.380f, 1370.130f, 312.741f},
+    };
+    static Position const alliance[] = {
+        {1415.548f, 1554.538f, 343.164f}, {1407.234f, 1551.658f, 343.432f}, {1385.325f, 1544.592f, 322.047f},
+        {1370.710f, 1543.550f, 321.585f}, {1339.410f, 1533.420f, 313.336f},
+    };
+    if (team == TEAM_HORDE)
+        return {horde, 4};
+    return {alliance, 2};
+}
+}  // namespace
+
+bool BGTactics::HangsInWsgJump()
+{
+    Battleground* const bg = bot->GetBattleground();
+    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || !bot->IsAlive() || !bot->movespline->Finalized())
+        return false;
+
+    auto const spot = [](Position const& at)
+    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        auto const [points, landing] = WsgLedge(team);
+        if (BgSide::HangsBetween(spot(points[landing - 1]), spot(points[landing]), spot(bot->GetPosition())))
+            return true;
+    }
+    return false;
+}
+
+bool BGTactics::FinishWsgJump()
+{
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        auto const [points, landing] = WsgLedge(team);
+        Position const& at = points[landing];
+        constexpr float ofThisLedge = 35.0f;
+        if (bot->GetExactDist(at) > ofThisLedge)
+            continue;
+        ClearWsgRoute();
+        ClearWsgJump();
+        return JumpTo(bot->GetMapId(), at.GetPositionX(), at.GetPositionY(), at.GetPositionZ());
+    }
+    return false;
+}
+
 BGTactics::WsgJumpResult BGTactics::WsJumpDown()
 {
     Battleground* bg = bot->GetBattleground();
@@ -1538,20 +1598,7 @@ BGTactics::WsgJumpResult BGTactics::WsJumpDown()
     if (!_wsgGraveyardDeparture && !_wsgJumpNextPoint && !towardEnemyBase && !belowLedge)
         return WsgJumpResult::NotApplicable;
 
-    Position const hordeJumpPositions[] = {
-        {1038.220f, 1420.197f, 340.099f}, {1029.242f, 1387.024f, 340.866f}, {1045.764f, 1389.831f, 340.825f},
-        {1057.076f, 1393.081f, 339.505f}, {1075.233f, 1398.645f, 323.669f}, {1096.590f, 1395.070f, 317.016f},
-        {1134.380f, 1370.130f, 312.741f},
-    };
-    Position const allianceJumpPositions[] = {
-        {1415.548f, 1554.538f, 343.164f}, {1407.234f, 1551.658f, 343.432f}, {1385.325f, 1544.592f, 322.047f},
-        {1370.710f, 1543.550f, 321.585f}, {1339.410f, 1533.420f, 313.336f},
-    };
-    std::span<Position const> positions = team == TEAM_HORDE ? std::span<Position const>(hordeJumpPositions)
-                                                             : std::span<Position const>(allianceJumpPositions);
-    constexpr uint32 hordeJumpPoint = 4;
-    constexpr uint32 allianceJumpPoint = 2;
-    uint32 jumpPoint = team == TEAM_HORDE ? hordeJumpPoint : allianceJumpPoint;
+    auto const [positions, jumpPoint] = WsgLedge(team);
     constexpr float departureRadius = 4.0f;
     constexpr float graveyardRadius = 12.0f;
     if (!_wsgJumpNextPoint)
@@ -1601,26 +1648,42 @@ BGTactics::WsgJumpResult BGTactics::WsJumpDown()
     return moved ? WsgJumpResult::Moved : WsgJumpResult::Blocked;
 }
 
+// From the start platform down in two jumps: from the second place to the third, from the fourth to the last
+Position const EY_HORDE_JUMPS[] = {
+    EY_WAITING_POS_HORDE,
+    {1838.007f, 1539.856f, 1253.383f},
+    {1846.264f, 1535.062f, 1240.796f},
+    {1849.813f, 1527.303f, 1237.262f},
+    {1849.041f, 1518.884f, 1223.624f},
+};
+Position const EY_ALLIANCE_JUMPS[] = {
+    EY_WAITING_POS_ALLIANCE,           {2492.955f, 1597.769f, 1254.828f}, {2484.601f, 1598.209f, 1244.344f},
+    {2478.424f, 1609.539f, 1238.651f}, {2475.926f, 1619.658f, 1218.706f},
+};
+
+bool BGTactics::FinishEyeJump()
+{
+    if (!bot->IsAlive() || !bot->movespline->Finalized())
+        return false;
+
+    auto const spot = [](Position const& at)
+    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
+    Position const* const jumps = bot->GetTeamId() == TEAM_HORDE ? EY_HORDE_JUMPS : EY_ALLIANCE_JUMPS;
+    for (uint32 const landing : {2, 4})
+    {
+        Position const& to = jumps[landing];
+        if (BgSide::HangsBetween(spot(jumps[landing - 1]), spot(to), spot(bot->GetPosition())))
+            return JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
+    }
+    return false;
+}
+
 bool BGTactics::eyJumpDown()
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg)
         return false;
-    Position const hordeJumpPositions[] = {
-        EY_WAITING_POS_HORDE,
-        {1838.007f, 1539.856f, 1253.383f},
-        {1846.264f, 1535.062f, 1240.796f},
-        {1849.813f, 1527.303f, 1237.262f},
-        {1849.041f, 1518.884f, 1223.624f},
-    };
-    Position const allianceJumpPositions[] = {
-        EY_WAITING_POS_ALLIANCE,
-        {2492.955f, 1597.769f, 1254.828f},
-        {2484.601f, 1598.209f, 1244.344f},
-        {2478.424f, 1609.539f, 1238.651f},
-        {2475.926f, 1619.658f, 1218.706f},
-    };
-    Position const* positons = bot->GetTeamId() == TEAM_HORDE ? hordeJumpPositions : allianceJumpPositions;
+    Position const* positons = bot->GetTeamId() == TEAM_HORDE ? EY_HORDE_JUMPS : EY_ALLIANCE_JUMPS;
     {
         if (bot->GetDistance(positons[0]) < 16.0f)
         {
@@ -1809,6 +1872,10 @@ bool BGTactics::Execute(Event /*event*/)
 
     if (getName() == "check flag")
     {
+        // In combat too, where nothing else brings it down: a jump broken off leaves it in the air
+        if (bgType == BATTLEGROUND_EY && FinishEyeJump())
+            return true;
+
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;
     }
@@ -1998,7 +2065,8 @@ bool WsgObjectiveRouteAction::isUseful()
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false, false, true) &&
                   !PlayerHasFlag::Stays(botAI) &&
-                  (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
+                  (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI) ||
+                   HangsInWsgJump());
     if (!useful)
         return false;
     if (botAI->IsHeal(bot) && ShouldYieldWsgTactics(botAI))
@@ -2020,6 +2088,13 @@ bool WsgObjectiveRouteAction::Execute(Event /*event*/)
 bool BGTactics::ExecuteWsgRoute()
 {
     _wsgState._wsgRouteBlocked = false;
+    // No way starts in the air: a jump that a cast or a stop broke off is made again
+    if (HangsInWsgJump())
+    {
+        _wsgState._wsgRouteBlocked = true;
+        return FinishWsgJump();
+    }
+
     ValidateWsgRoute();
     UpdateWsgRouteLane();
     // A corridor that leads past the gathering point goes on far behind it
@@ -2902,9 +2977,14 @@ bool BGTactics::selectObjective(bool reset)
                 float sampleZ = bot->GetPositionZ();
                 if (enemyBase.GetExactDist2d(x, y) < flagRoomMarkerRadius)
                     sampleZ = enemyBase.GetPositionZ();
-                // Use known terrain/flag-room height, not the hidden EFC's Z.
-                float groundZ = bot->GetMap()->GetHeight(x, y, sampleZ);
-                if (groundZ != VMAP_INVALID_HEIGHT_VALUE)
+                // Use known terrain/flag-room height, not the hidden EFC's Z. The search goes down only, and a room's
+                // floor is not level; where the terrain has a hole it answers INVALID_HEIGHT.
+                constexpr float aboveFloor = 5.0f;
+                constexpr float aboveTerraces = 45.0f;
+                float groundZ = bot->GetMap()->GetHeight(x, y, sampleZ + aboveFloor);
+                if (groundZ <= INVALID_HEIGHT)
+                    groundZ = bot->GetMap()->GetHeight(x, y, WS_ROAM_POS.GetPositionZ() + aboveTerraces);
+                if (groundZ > INVALID_HEIGHT)
                     target.Relocate(x, y, groundZ);
                 else if (enemyFlagState == BG_WS_FLAG_STATE_ON_PLAYER)
                     target.Relocate(enemyBase);
@@ -4561,10 +4641,19 @@ void BGTactics::CheckWsgRouteProgress()
     if (_wsgStalledSamples < stalledSamplesLimit)
         return;
 
+    // Thrown or charged onto a slope no way leads from: down or over to the corridor in one leap
+    Position const to(next.x, next.y, next.z);
+    PathGenerator way(bot);
+    way.CalculatePath(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
     _wsgAvoidPath = _wsgPath;
     _wsgAvoidMs = now;
     ClearWsgRoute();
     ClearWsgLane();
+    constexpr float farthestLeap = 40.0f;
+    constexpr float highestLeap = 5.0f;
+    if ((way.GetPathType() & PATHFIND_NOPATH) && bot->GetExactDist(to) <= farthestLeap &&
+        to.GetPositionZ() <= bot->GetPositionZ() + highestLeap)
+        JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
 }
 
 bool BGTactics::MoveToWsgWaypoint()
