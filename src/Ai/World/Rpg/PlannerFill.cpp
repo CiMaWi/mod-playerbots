@@ -40,6 +40,7 @@
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "EarnFeed.h"
+#include "FailedAttemptRules.h"
 #include "FarTaste.h"
 #include "Formulas.h"
 #include "FriendMgr.h"
@@ -74,6 +75,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "PvpPlace.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
@@ -710,7 +712,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             if (!proto || proto->Class != ITEM_CLASS_CONTAINER || proto->SubClass != ITEM_SUBCLASS_CONTAINER)
                 continue;
             uint32 const price = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
-            Goals::BagSeen const seen{proto->ItemId, vendor.entry, found.distance, price, proto->ContainerSlots};
+            Goals::BagSeen const seen{proto->ItemId,         vendor.entry,
+                                      found.distance,        price,
+                                      proto->ContainerSlots, {vendor.mapId, vendor.x, vendor.y, vendor.z}};
             auto const same = std::find_if(bags.begin() + first, bags.end(),
                                            [&seen](Goals::BagSeen const& bag) { return bag.slots == seen.slots; });
             if (same == bags.end())
@@ -1131,6 +1135,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // its danger entries (groups-guilds WS16d-1), those a level-up or the block time cleared gone first
     LapseDanger(bot, goals, now);
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // World PvP WP68: the quest route's nodes there give nothing (GoalBuilder::InLeftArea for every other option)
+    WorldPvp::ShutAreaNodes(inputs.snapshot.leftAreas, inputs.situation.remembered.shut);
     // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
     inputs.situation.setAsideQuests = QuestAside::Returns(
         goals.aside, bot->GetLevel(),
@@ -1480,6 +1486,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.skills.push_back(
                 {static_cast<uint16>(skill), value, static_cast<uint16>(bot->GetPureMaxSkillValue(skill))});
     FillGatherSight(bot, snapshot);
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        snapshot.leftAreas = WorldPvp::LeftAreas(botAI);
     FillQuests(bot, snapshot);
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};

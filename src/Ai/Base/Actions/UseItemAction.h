@@ -28,6 +28,8 @@ public:
     bool Execute(Event event) override;
     bool isPossible() override;
     bool UseItemOnGameObject(Item* item, ObjectGuid go);
+    std::string const& ItemName() const { return itemName; }
+    ItemUse::Caller UsedBy() const { return caller; }
 
 protected:
     std::string itemName;

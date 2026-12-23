@@ -10,6 +10,7 @@
 #include <string>
 
 #include "Awareness.h"
+#include "CastWatch.h"
 #include "CharmInfo.h"
 #include "CombatTallyState.h"
 #include "CombatTarget.h"
@@ -30,6 +31,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "PvpPlace.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
 #include "TacticHooks.h"
@@ -385,8 +387,10 @@ bool InterruptSpellTrigger::IsActive()
     if (TacticHooks::OwnsInterrupt(botAI))
         return TacticHooks::InterruptDue(botAI, target, getName());
 
-    // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit)
-    return target && context->GetValue<Unit*>("interrupt pick", getName())->Get() == target;
+    // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit), or when a
+    // press on the target's cast that is gone still goes out
+    return target && (context->GetValue<Unit*>("interrupt pick", getName())->Get() == target ||
+                      CastWatch::LatePress(botAI, getName()) == target);
 }
 
 bool DeflectSpellTrigger::IsActive()
@@ -657,7 +661,7 @@ bool RecoveringTrigger::IsActive()
 
 bool WayDangerTrigger::IsActive() { return Awareness::WayJudgeDue(botAI); }
 
-bool LeavingTrigger::IsActive() { return Awareness::LeaveDue(botAI); }
+bool LeavingTrigger::IsActive() { return Awareness::LeaveDue(botAI) || WorldPvp::PlaceDue(botAI); }
 
 bool IsFallingTrigger::IsActive() { return bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING); }
 

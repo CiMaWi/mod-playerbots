@@ -41,6 +41,27 @@ inline bool GivesWay(Meeting const& meeting, uint8_t margin, bool before)
     return meeting.Theirs >= meeting.Ours + (before ? 1 : margin);
 }
 
+// So often it turns back on its way to one task: then it goes on, or enemies who stay on the way would keep it for ever
+constexpr int TURNS_A_TASK = 2;
+inline bool MayTurn(int turns, bool before) { return before || turns < TURNS_A_TASK; }
+
+// Where who gives way goes on a map without a muster point: to the nearest of its people out of the meeting who has
+// fewer enemies around. Nothing: there is nobody to go to
+template <class Known>
+std::optional<Point> BackTo(Point const& from, int theirs, std::vector<Point> const& people, Known const& known)
+{
+    constexpr float farthest = 250.0f;  // farther away the place it goes to is lost for certain
+    std::optional<Point> back;
+    for (Point const& at : people)
+    {
+        float const yards = Straight(at, from);
+        if (yards > MEETING_OURS && yards <= farthest && (!back || yards < Straight(*back, from)) &&
+            known(at).Number < theirs)
+            back = at;
+    }
+    return back;
+}
+
 class Muster
 {
 public:

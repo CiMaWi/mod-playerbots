@@ -7,14 +7,17 @@
 #ifndef PLAYERBOTS_PLAYERBOTAI_H
 #define PLAYERBOTS_PLAYERBOTAI_H
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stack>
 #include <unordered_set>
 
 #include "BotEventTypes.h"
+#include "BotEvents.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -126,9 +129,9 @@ struct BotLog;
 
 namespace WorldPvp
 {
-struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
+struct PlaceMemo;
 struct ThreatMemo;
 }
 
@@ -818,12 +821,18 @@ public:
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
     uint32 HoldDelayMs() const { return holdDelay; }
+    // For a rule whose next moment only it knows: the bot looks again this soon, once. Said anew in each check
+    void LookAgainIn(uint32 ms) { lookAgainMs = std::min(lookAgainMs, ms); }
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
     // The next check, of both engines, no later than the earliest due time of what the bot has seen; after the delay
     // was set
     void WakeForDue();
+    // The pace (Pace.h) runs: the bot's combat engine is on and it is not at full ability
+    bool PaceRuns() const;
+    // What is left of the bot's global cooldown or its own cast, the longer one
+    uint32 BusyMs();
     uint32 LastWokenBy() const { return lastWokenBy; }
     // The one door a fighting bot turns by (VP24), to an object, a point or a direction: true when a cast that needs
     // the goal may go now. site: the caller, for the trace line
@@ -893,7 +902,7 @@ public:
     bool LeftOutSpell(uint32 spellId) const;
     // A stealthed rogue at an enemy player: what would end its stealth waits while an opener can still land
     // (RogueOpeningRules.h)
-    bool OpenerFirst(uint32 spellId) const;
+    bool OpenerFirst(uint32 spellId);
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -918,14 +927,14 @@ public:
     Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
-    // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
-    std::unique_ptr<WorldPvp::PvpMemory> pvpMemory;
     // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
     // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
     // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
     std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The place it may give up because of one (PvpPlace.h), at the first threat or fight it left; not saved
+    std::unique_ptr<WorldPvp::PlaceMemo> pvpPlace;
     // The last search for one near the bot (WorldPvp::LookForThreats)
     std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
@@ -967,9 +976,8 @@ public:
     void AddTimedEvent(std::function<void()> callback, uint32 delayMs);
 
 private:
-    // BotTactics steps the AI's own cadence in place: nextAICheckDelay, checkStaggerMs, currentState
+    // BotTactics steps the AI's own cadence in place: nextAICheckDelay, currentState
     friend class BotTactics;
-    friend class BotSkill;  // reads checkStaggerMs
 
     // The miss switch's pre-gate half (Playerbots.Test.MissLog): a step's old guard that passes while its bit is clear
     void LogPreGateMisses() const;
@@ -984,7 +992,6 @@ private:
     bool Gates(uint32 elapsed, bool minimal, UpdateFrame& frame);       // what holds the check back
     bool CastWait(UpdateFrame& frame);                                  // the bot's own cast or channel
     void Step(uint32 elapsed, bool minimal, UpdateFrame const& frame);  // the engine, the work chain, the sleep
-    void YieldQueued(uint32 nowMs, uint32 remainingMs);
     void UpdateAIGroupMaster();
     // The counts behind CountPvpTestOwnBreak, CountPvpTestPartnerDispel and CountTactic, once the flag is set
     // (PvpTestCounters.cpp)
@@ -1042,6 +1049,7 @@ protected:
     bool wasCasting = false;
     uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
+    BotEvents::VictimPlace victimPlace;
     // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
     ObjectGuid petSeen;
     // The hold after a kill (HoldAfterKill) while it goes on, and when it began
@@ -1077,9 +1085,13 @@ protected:
     void Sleep();
     void SleepUntil(uint32 timerMs);
     uint32 NextTimerMs();
-    // The bot's last action left it busy: a wait, a cast, a global cooldown, out of combat a move
+    uint32 lookAgainMs = std::numeric_limits<uint32>::max();  // LookAgainIn, until the next sleep
+    // The bot's last action left it busy: a wait, a cast, a global cooldown with its mash gap, out of combat a move
     bool TookTime();
     bool GcdRunning(uint32* leftMs = nullptr);
+    // A check inside the mash gap (Pace.h) sleeps to the gap's end
+    bool SleepsOutGap(uint32 nowMs);
+    uint32 gcdSpell = 0;  // the last cast that began a global cooldown (BusyMs)
     void RunWorkChain(bool minimal);
     BotCheatMask cheatMask = BotCheatMask::none;
     Position jumpDestination = Position();

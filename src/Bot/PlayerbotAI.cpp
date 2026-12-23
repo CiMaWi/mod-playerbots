@@ -48,9 +48,11 @@
 #include "ChannelMgr.h"
 #include "CharacterPackets.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
+#include "CastWatch.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
@@ -71,7 +73,6 @@
 #include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
-#include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
@@ -656,16 +657,22 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The check's one context probe: the timing refresh, the live test and UpdateAIInternal's store read it
     TacticContext const probed = ProbeTacticContext(bot);
     tactics->RefreshNaturalTiming(probed);
+    TacticHooks::AsksControlAnew(*tactics);
 
     // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
-    // the busy bot and the queue-like follow-up
+    // and the busy bot
     frame.nowMs = getMSTime();
     frame.busyModel = tactics->BusyModel(pvpSkill);
-    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt, focus and defensive
+    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt and focus
     // followers, for a bot the live test admits (the meter's count of live AI checks)
     perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(frame.nowMs, frame.busyModel, probed));
 
     if (CastWait(frame))
+        return;
+
+    if (frame.stoppedForKick)
+        Pace::EndGap(botSkill->GetPace(), frame.nowMs);
+    else if (SleepsOutGap(frame.nowMs))
         return;
 
     Step(elapsed, minimal, frame);
@@ -683,7 +690,7 @@ bool PlayerbotAI::TestWork(UpdateFrame const& frame)
         if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
             ResetActionDuration();
 
-        // A test's casts and hits (playerbots testcast, testhurt)
+        // A test's casts and hits (playerbots testcast, testhurt, testkill)
         if (GetWork() & BotWork::TestCast)
             TestCaster::Update(this, bot);
 
@@ -757,14 +764,14 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     frame.late = late;
     perf.Count(LightweightPerf::WorkMaskUpdates, (early | late) != 0);
 
-    // The bot time in combat in a started match within the natural cadence's contexts (a PerfMon row only)
+    // The bot time in combat in a started match (a PerfMon row only)
     if (late & BotWork::TimingRow)
     {
         if (PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::Time (combat)"))
             row->Record(static_cast<uint64_t>(elapsed) * 1000);
     }
 
-    // Test bench VT7: a counted match's occasions and samples, on their own clocks
+    // Test bench VT7: a counted match's occasions, on their own clock
     if (pvpTestCounting)
         Occasion::Update(this);
 
@@ -885,28 +892,6 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
     return false;
 }
 
-// The next check its draw after the end of the own cast or GCD when that comes before the regular check (the
-// bot's own timer, its stagger left out), else the regular check
-void PlayerbotAI::YieldQueued(uint32 nowMs, uint32 remainingMs)
-{
-    uint32 const checkMs = GetReactDelay();
-    uint64 const guid = bot->GetGUID().GetCounter();
-    uint32 const regular = checkMs + CheckStaggerMs(guid, checkStaggerMs);
-    uint32 const draw = QueueDrawMs(botSkill->GetReactionTypes(), SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
-    uint32 const delay = QueueCheckDelayMs(remainingMs, regular, draw);
-    if (delay >= regular)
-    {
-        YieldThread(bot, checkMs);
-        return;
-    }
-
-    nextAICheckDelay = delay;
-    lastCheckDelay = delay;
-    ++tactics->reactionBusy.QueuedChecks;
-    if (PerfMonitor::IsEnabled())
-        PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::QueuedCheck"));
-}
-
 bool PlayerbotAI::CastWait(UpdateFrame& frame)
 {
     uint32 const nowMs = frame.nowMs;
@@ -988,23 +973,15 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 else
                 {
                     // Wait for spell cast: to its end (the scheduler's timer), an event looks at it before
-                    if (busyModel)
-                        YieldQueued(nowMs, ownLeft);
-                    else if (tactics->cadenceCombat)
-                        YieldThread(bot, GetReactDelay());
-                    else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
+                    if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
                         SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
                     else
                         SleepUntil(ownLeft);
 
                     // casttrace: the cast wait's row of an open fight (one relaxed load while nothing is traced)
                     if (CombatRecord::Any() && fightTally.IsOpen())
-                        CombatTrace::OffEngineCastWait(this,
-                                                       busyModel                ? "queued"
-                                                       : tactics->cadenceCombat ? "yield"
-                                                       : patient                ? "watch"
-                                                                                : "sleep",
-                                                       spellInfo->Id, spellTarget, ownLeft);
+                        CombatTrace::OffEngineCastWait(this, patient ? "watch" : "sleep", spellInfo->Id, spellTarget,
+                                                       ownLeft);
                     return true;
                 }
             }
@@ -1141,20 +1118,13 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
     if (stoppedForKick)
         tactics->NoteUnfollowedStop(nowMs);
 
-    // The GCD of the spell the bot cast last (its end noted once, when it begins): the queue's follow-up
-    if (busyModel && nextAICheckDelay == 0)
+    // The GCD of the spell the bot cast last (its end noted once, when it begins): the busy bot's rules read it
+    if (busyModel && nextAICheckDelay == 0 && static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
     {
         LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
         SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
         if (info && info->StartRecoveryCategory != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info))
-        {
-            if (static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
-                tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
-
-            YieldQueued(nowMs, tactics->reactionBusy.GcdEndMs - nowMs);
-            WakeForDue();
-            return;
-        }
+            tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
     }
 
     Sleep();
@@ -1671,6 +1641,8 @@ void PlayerbotAI::HandleTeleportAck()
         {
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
+            // The teleport drops the end of a dismount in the air, and the mount's check does not run everywhere
+            CheckMountStateAction::ClearStaleFlightFlags(bot);
         }
 
         // simulate far teleport latency (cmangos-style)
@@ -1714,6 +1686,7 @@ void PlayerbotAI::HandleTeleportAck()
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
         }
+        CheckMountStateAction::ClearStaleFlightFlags(bot);
 
         // simulate near teleport latency
         SetNextCheckDelay(urand(1000, 2000));
@@ -4353,12 +4326,15 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
                 return true;
             }
             // CF.125: the pet's press claims for its owner, read before it runs (it may stop the cast it claims)
-            GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
+            GroupClaims::Press const claimPress = CastWatch::ReadPress(this, pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
             // the action set the pet's cooldown when it cast (the check above left none)
             bool const pressed = pet->GetSpellHistory()->HasCooldown(spellId);
             if (pressed)
+            {
                 GroupClaims::Write(this, claimPress, spellId, spellInfo->CalcCastTime(pet));
+                CastWatch::Pressed(this, claimPress);
+            }
             return pressed;
         }
 
@@ -4405,9 +4381,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
-    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast
-    // (FocusSelectionAfterCast)
+    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here), and
+    // an action on the focus target, which gives the selection back after the cast, a failed one too
     bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
     bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;
@@ -4456,6 +4431,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             {
                 TacticHooks::NoteTurnWait(*tactics, target);
                 SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+                LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             }
 
             return refuse();
@@ -4604,7 +4580,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     bool const interruptVain = tallyInterrupt && !CombatRecord::CastStoppable(target);
     // CF.125: the press's claim by its effect, read before the cast (which may stop the cast it claims); a press at a
     // place (no unit target) claims nothing
-    GroupClaims::Press const claimPress = GroupClaims::ReadPress(bot, spellInfo, targets.GetUnitTarget());
+    GroupClaims::Press const claimPress = CastWatch::ReadPress(this, bot, spellInfo, targets.GetUnitTarget());
 
     if (counting)
     {
@@ -4728,6 +4704,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     forceRebuff.NoteCast(spellInfo);
     // the press started: its claim (a refused press wrote none above)
     GroupClaims::Write(this, claimPress, spellId, static_cast<uint32>(std::max(0, spell->GetCastTime())));
+    CastWatch::Pressed(this, claimPress);
     // CF.169 (1): a control damage breaks, started at the bot's victim or with the victim in its area at its own
     // centre, stops the bot's swing and shot (a player's stop-attack); the next pick decides
     if (Unit* const victim = bot->GetVictim(); victim && GroupClaims::BreaksByDamage(spellInfo))
@@ -7373,15 +7350,11 @@ uint32 PlayerbotAI::GetReactDelay()
     if (status == RPG_OUTDOOR_PVP && bot->IsInFlight())
         return BotEvents::STEP_CHECK_MS;
     // In combat the regular check is the scheduler's fallback (BotEvents.h): events and timers wake the bot before
-    // it. Not where the natural cadence sets the check, in a battleground, or for a real player's bot
-    uint32 delayMs = ComputeReactDelay();
-    if (bot->IsInCombat() && !tactics->cadenceCombat && !bot->InBattleground() && !HasGameClientMaster())
-        delayMs = std::max(delayMs, BotEvents::FALLBACK_COMBAT_MS);
-    // The natural cadence's faster check in combat in a started match, never slower than before, then the skill's
-    // stretch (with Natural.Cadence.SkillStretch also of the cadence's interval). The reaction engine's reset delay
-    // (ReactionEngine.cpp) has always scaled every bot, exempt or not
-    float const factor = IsSkillExempt() ? 1.0f : tactics->GetEffectiveSkillReactFactor();
-    return StretchedReactDelayMs(delayMs, tactics->cadenceCombat, sPlayerbotAIConfig.NaturalCadence.CheckMs, factor);
+    // it. Not in a battleground, whose objective rules look every 250 ms, or for a real player's bot
+    uint32 const delayMs = ComputeReactDelay();
+    if (bot->IsInCombat() && (!bot->InBattleground() || bot->InArena()) && !HasGameClientMaster())
+        return std::max(delayMs, BotEvents::FALLBACK_COMBAT_MS);
+    return delayMs;
 }
 
 uint32 PlayerbotAI::ComputeReactDelay()
@@ -7433,8 +7406,9 @@ uint32 PlayerbotAI::ComputeReactDelay()
     if (bot->IsInCombat() || currentState == BOT_STATE_COMBAT)
         return base * 5;
 
-    // Out of combat and outside a match, every bot checks every 1 to 3 s, resting or not
-    return base * urand(10, 30);
+    // Out of combat and outside a match, every bot checks every 1.5 to 4.5 s, resting or not: a fallback, since events,
+    // the end of a move and STEP_CHECK_MS wake it. As often as the average bot when skill still stretched it (VS12)
+    return base * urand(15, 45);
 }
 
 void PlayerbotAI::PetFollow()

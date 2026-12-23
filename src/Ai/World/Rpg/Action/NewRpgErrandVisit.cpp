@@ -650,10 +650,10 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
         // the record refuses (NQ20) is none
         stop.pos = order.trainerPlace;
         stop.trainerEntry = order.trainer;
-        if (!FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
-                                            WorldTravel::SightPoint{stop.pos.GetMapId(), stop.pos.GetPositionX(),
-                                                                    stop.pos.GetPositionY(), stop.pos.GetPositionZ()},
-                                            getMSTime())
+        if (!FailedAttempts::PickRefusedBy(botAI->GetTravel().Failures(),
+                                           WorldTravel::SightPoint{stop.pos.GetMapId(), stop.pos.GetPositionX(),
+                                                                   stop.pos.GetPositionY(), stop.pos.GetPositionZ()},
+                                           getMSTime())
                  .empty())
             return std::nullopt;
         return stop;
@@ -715,8 +715,8 @@ uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI) { return SellAction(bot
 
 bool NewRpgInternal::SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn)
 {
-    return !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
-                                           WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
+    return !FailedAttempts::PickRefusedBy(botAI->GetTravel().Failures(),
+                                          WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
                 .empty();
 }
 

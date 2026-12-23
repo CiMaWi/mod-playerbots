@@ -8,11 +8,10 @@
 
 #include <optional>
 
-#include "BotTactics.h"
+#include "BotSkill.h"
 #include "DispelFacts.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
-#include "NaturalReaction.h"
 #include "Pet.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -43,14 +42,12 @@ DispelRules::Role RoleOf(Player* player)
 
 Unit* PartyMemberToDispel::Get()
 {
-    // A cached value older than the cadence's interval is computed again, and one of an earlier update once the answer
-    // to an aura is due or a friend has a new one
+    // A value of an earlier update is computed again once the answer to an aura is due or a friend has a new one, or as
+    // often as the trigger asks
     uint32 const now = getMSTime();
     uint32 const ageMs = now - lastCheckTime;
-    bool const cadence = botAI->GetTactics().IsNaturalCadenceActive();
-    uint32 const cadenceMs = ReactionCheckIntervalMs(checkInterval, true, sPlayerbotAIConfig.NaturalCadence.CheckMs);
-    if (lastCheckTime &&
-        ((cadence && ageMs >= cadenceMs) || (ageMs >= SAME_CHECK_MS && ReactionKeys::LookAtAuras(botAI, now))))
+    if (lastCheckTime && (ageMs >= ReactionKeys::AuraIntervalMs(botAI, checkInterval) ||
+                          (ageMs >= SAME_CHECK_MS && ReactionKeys::LookAtAuras(botAI, now))))
         lastCheckTime = 0;
 
     return PartyMemberValue::Get();

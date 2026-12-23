@@ -113,7 +113,6 @@ struct ArenaTeamConfig;
 struct AuctionConfig;
 struct BankMailConfig;
 struct BotAttributeParams;
-struct CadenceParams;
 struct CcConfig;
 struct FakeConfig;
 struct FleeConfig;
@@ -449,9 +448,6 @@ public:
     BotAttributeParams& SkillAttributes;
     // Playerbots.Natural.Reaction.*: human reaction times in the skill multiplier (NaturalReaction.h)
     ReactionParams& NaturalReaction;
-    // Playerbots.Natural.Cadence.*: a faster AI check and a smaller stagger for bots in its Contexts, in combat in a
-    // started match (NaturalReaction.h)
-    CadenceParams& NaturalCadence;
     // ArenaOnly: see ArenaOnlyConfig.h
     ArenaOnlyConfig& ArenaOnly;
     // Playerbots.Tactics.<Name>.*: each tactic's skill gate values

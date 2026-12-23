@@ -47,6 +47,9 @@ bool HandleDoCommand(ChatHandler* handler, uint32 id, Acore::ChatCommands::Tail 
 
     TaggedCliHandler tagged(*handler, id);
     bool const ok = tagged.ParseCommands(std::string_view(command)) && !tagged.HasSentErrorMessage();
-    handler->SendSysMessage(Acore::StringFormat("#{} end {}", id, ok ? "ok" : "error"));
+    // Twice: on Linux a log row of another thread can tear a console row, and a reader waits for this one
+    std::string const end = Acore::StringFormat("#{} end {}", id, ok ? "ok" : "error");
+    handler->SendSysMessage(end);
+    handler->SendSysMessage(end);
     return true;
 }

@@ -693,7 +693,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     }
 }
 
-bool PlayerbotAI::OpenerFirst(uint32 spellId) const
+bool PlayerbotAI::OpenerFirst(uint32 spellId)
 {
     if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
         return false;
@@ -702,9 +702,14 @@ bool PlayerbotAI::OpenerFirst(uint32 spellId) const
     if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
         info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
         return false;
-    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
-        ->RefGet()
-        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
+    bool const inReach = bot->IsWithinMeleeRange(target);
+    bool const waits = aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+                           ->RefGet()
+                           .Waits(inReach, bot->GetPower(POWER_ENERGY), getMSTime());
+    // In reach the wait is a matter of seconds, and nothing tells the bot of its end
+    if (waits && inReach)
+        LookAgainIn(BotEvents::STEP_CHECK_MS);
+    return waits;
 }
 
 bool PlayerbotAI::LeftOutSpell(uint32 spellId) const

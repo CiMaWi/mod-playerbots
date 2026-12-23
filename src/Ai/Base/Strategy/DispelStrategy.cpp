@@ -115,7 +115,8 @@ Unit* CcDispelPick(PlayerbotAI* botAI)
 
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (!FocusBefore(nowMs, state.DispelUntilMs))
+    // 0: none picked yet; to FocusBefore it lies ahead once the server has run for 24.9 days
+    if (!state.DispelUntilMs || !FocusBefore(nowMs, state.DispelUntilMs))
         CcRefreshDispelPick(botAI, state, nowMs);
 
     if (state.DispelTarget.IsEmpty())

@@ -312,7 +312,7 @@ void RunBackToBack()
           "a bar seen again");
 
     // Picked, ended unseen, and long after it the unit breaks off a cast the bot never looked at
-    SR::Pick(again);
+    SR::Pick(again, base + 2500);
     SR::Ended(again, bot, PARAMS, base + 60000, base + 61000);
     Check(SR::LatePick(ring, base + 60000) == nullptr, "a press for a bar of long ago");
 }
@@ -468,7 +468,7 @@ void RunEndedBar()
             SR::Event& event = Look(ring, bot, Cast(base), base);
             uint32 const due = event.DueMs;
             uint32 const gone = base + 100 + static_cast<uint32>(guid);
-            SR::Pick(event);
+            SR::Pick(event, base + 10000);
             SR::Ended(event, bot, PARAMS, gone, base + 10000);
             uint32 const held = gone + event.LagMs;
             uint32 const look = SR::Later(due, gone);
@@ -500,7 +500,7 @@ void RunEndedBar()
         {
             SR::Ring ring;
             SR::Event& event = Look(ring, bot, Cast(base), base);
-            SR::Pick(event);
+            SR::Pick(event, base + length);
             uint32 const gone = base + length - early;
             SR::Ended(event, bot, PARAMS, gone, base + length);
             bool any = SR::LatePick(ring, gone) || SR::NextDue(ring, gone) != UINT32_MAX;
@@ -516,6 +516,34 @@ void RunEndedBar()
     SR::Ended(event, bot, PARAMS, base + 300, base + 2000);
     SR::Ended(event, bot, PARAMS, base + 2000, base + 2000);
     Check(event.GoneMs == base + 300 && !event.RanOut, "the second end overwrites the first");
+
+    // Broken off and begun again at once: the press on its way goes out into the new bar, the new one has its own
+    // delay, and that press is the bot's answer to both should the new bar go too
+    {
+        SR::Bot const slow = MakeBot(50);
+        SR::Ring two;
+        SR::Event& first = Look(two, slow, Cast(base), base);
+        SR::Pick(first, base + 10000);
+        uint32 const gone = first.DueMs - 20;
+        SR::Ended(first, slow, PARAMS, gone, base + 10000);
+        SR::Event& second = Look(two, slow, Cast(gone), gone);
+        SR::Pick(second, gone + 10000);
+        Check(&second != &first && second.DueMs - gone >= SOONEST && second.DueMs != first.DueMs,
+              "the second cast takes over the first one's delay");
+        Check(SR::LatePick(two, first.DueMs, CASTER) == &first && !SR::LatePick(two, first.DueMs, CASTER + 1) &&
+                  SR::Passes(two, first, first.DueMs),
+              "the press on its way as the next bar begins");
+        SR::PressAt(two, SR::Kind::Cast, CASTER);
+        SR::Ended(second, slow, PARAMS, first.DueMs + 10, gone + 10000);
+        bool any = false;
+        for (uint32 now = first.DueMs; now != first.DueMs + 5000; now += 10)
+            any = any || SR::LatePick(two, now);
+
+        Check(!any, "one press answers both bars");
+        Check(SR::CutBar(first, gone) && !SR::CutBar(first, gone + 1), "the press that cut the bar, and that bar only");
+        first.AfterBar = true;
+        Check(!SR::CutBar(first, gone), "a press after the bar cut nothing");
+    }
 
     // While the bar runs, a press out does not hold a second button
     SR::Ring running;
@@ -914,7 +942,8 @@ void RunAuras()
     }
 }
 
-// A friend's health: falling on before the answer is the same trouble, after it a new one; recovering is none
+// A friend's health: falling on is the same trouble, before the answer and after it, as long as the bot watches the
+// patient; recovering is none
 void RunFriendHealth()
 {
     auto const band = [](uint32 id, uint32 startMs) { return SR::Key{SR::Kind::FriendHealth, FRIEND, id, startMs}; };
@@ -945,9 +974,27 @@ void RunFriendHealth()
         wrong += !SR::Passes(ring, event, due);
         SR::Event& better = Look(ring, bot, band(seen + 2, due + 500), due + 500);
         wrong += &better != &event || !SR::Passes(ring, better, due + 500);
-        SR::Event& worse = Look(ring, bot, band(seen + 1, due + 900), due + 900);
-        wrong += worse.AtMs != due + 900 || worse.Answered || SR::Passes(ring, worse, due + 900);
-        wrong += worse.DueMs != due + 900 + TRANSIT + worse.DrawMs;
+        SR::Event& worse = Look(ring, bot, band(0, due + 900), due + 900);
+        wrong += &worse != &event || !SR::Passes(ring, worse, due + 900);
+        // Watched, it stays the same far past the quiet gap, through falls and recoveries
+        uint32 watched = due + 900;
+        for (uint32 look = 1; look <= 6; ++look)
+        {
+            watched += SR::QuietGapMs;
+            SR::Event& still = Look(ring, bot, band(look % 2 ? 7 : 1, watched), watched);
+            wrong += &still != &event || !SR::Passes(ring, still, watched);
+        }
+
+        // Another patient costs its own reaction meanwhile
+        SR::Event& second = Look(ring, bot, SR::Key{SR::Kind::FriendHealth, FRIEND + 1, 3, watched}, watched);
+        wrong += &second == &event || second.Answered || SR::Passes(ring, second, watched);
+        wrong += second.DueMs != watched + TRANSIT + second.DrawMs;
+
+        // Not looked at for longer than the quiet gap, it is a new trouble with its own reaction
+        uint32 const later = watched + SR::QuietGapMs + 1;
+        SR::Event& anew = Look(ring, bot, band(0, later), later);
+        wrong += anew.AtMs != later || anew.Answered || SR::Passes(ring, anew, later);
+        wrong += anew.DueMs != later + TRANSIT + anew.DrawMs;
     }
 
     Check(wrong == 0, "a friend's health: wrong " + std::to_string(wrong));
@@ -1031,6 +1078,27 @@ void RunTimer()
     }
 
     Check(SR::NextDue(ring, base) == first, "the earliest due time");
+    {
+        SR::Ring kicks;
+        SR::Event& cast = Look(kicks, bot, Cast(base), base);
+        uint32 const due = SR::Due(cast);
+        Check(!SR::KickWaits(kicks, due + 10), "a cast nobody picked: no kick waits");
+        SR::Pick(cast, due + 1000);
+        Check(!SR::KickWaits(kicks, due - 1) && SR::KickWaits(kicks, due) && SR::KickWaits(kicks, due + 900),
+              "a picked cast: the kick waits from its due time on");
+        // Nobody tells the bot of a bar that ran its time
+        Check(!SR::KickWaits(kicks, due + 1000) && !SR::KickWaits(kicks, due + 60000),
+              "a kick waits for a bar that has run out");
+        SR::Pick(cast, due + 1500);
+        Check(SR::KickWaits(kicks, due + 1400), "a bar pushed back runs longer");
+        SR::Event pressed = cast;
+        SR::Press(cast);
+        Check(!SR::KickWaits(kicks, due + 10), "the kick is out");
+        cast = pressed;
+        SR::Ended(cast, bot, PARAMS, due + 20, due + 500);
+        Check(!SR::KickWaits(kicks, due + 30), "the bar is gone");
+    }
+
     uint32 now = base;
     unsigned wakes = 0;
     for (uint32 next = SR::NextDue(ring, now); next != UINT32_MAX; next = SR::NextDue(ring, now))

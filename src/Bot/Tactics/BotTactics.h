@@ -47,18 +47,14 @@ public:
 
     // The tactic states' numbers from the bot's (new) skill: PlayerbotAI::SetPvpSkill, after BotSkill::SetSkill
     void SetSkill(uint8 skill);
-    // The busy bot and the queue-like follow-up (G0h3-b) apply: UpdateAI's cast wait and the reaction engine (CF11).
-    // A bot with a skill where the cadence runs, in combat in a match whose gates are open
-    bool BusyModel(uint8 pvpSkill) const { return cadenceCombat && pvpSkill != 0; }
+    // The busy bot (G0h3-b) applies: UpdateAI's cast wait and the reaction engine (CF11).
+    // A bot with a skill in combat in a match whose gates are open
+    bool BusyModel(uint8 pvpSkill) const { return timingCombat && pvpSkill != 0; }
     // The skill's numbers live in BotSkill; these forwards keep the old names
-    float GetEffectiveSkillReactFactor() const { return botSkill.GetEffectiveSkillReactFactor(stretchOff); }  // VS15
-    // Natural timing (Playerbots.Natural.Cadence.*), refreshed at each AI check: the bot is in the cadence's contexts
-    // (also tracked while the cadence is off and PerfMon on, for its rows), in combat in a started match there, and
-    // the cadence's faster check applies
+    // Refreshed at each AI check: the bot is in an arena or a battleground, and in combat there while its gates are
+    // open (the PerfMon rows NaturalTiming::*, the busy bot)
     bool IsInNaturalTimingScope() const { return timingScope; }
     bool IsInNaturalTimingCombat() const { return timingCombat; }
-    bool IsNaturalCadenceActive() const { return cadenceCombat; }
-    bool IsSkillStretchOff() const { return stretchOff; }
     uint32 GetCheckStaggerMs() const { return botSkill.GetCheckStaggerMs(); }  // VS15
     // At each AI check, by the bot's own update, with the check's one context probe (kept for UpdateAIInternal's
     // store of the tactic context, GetCheckProbe); O(1): the match status
@@ -68,7 +64,7 @@ public:
     ReactionState const& GetReactionState() const { return botSkill.GetReactionState(); }      // VS15
     ReactionTypeState const& GetReactionTypes() const { return botSkill.GetReactionTypes(); }  // VS15
     // What the bot saw its enemies cast and cancel in the current match (DT.12; bounded), and its own cast and GCD
-    // ends for the queue-like follow-up and the busy-bot rules (G0h3-b). The bot's own update only.
+    // ends for the busy-bot rules (G0h3-b). The bot's own update only.
     OpponentMemory& GetOpponentMemory() { return opponentMemory; }
     ReactionBusyState& GetReactionBusy() { return reactionBusy; }
     bool HasFullSkillAbility() { return botSkill.Full(); }  // VS15
@@ -114,8 +110,8 @@ public:
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
     // (BotTacticsInternal.h)
     void AfterCast(uint32 spellId, SpellInfo const* spellInfo, Spell* spell, Unit* target, CastNote const& note);
-    // The own cast's window as the bot sees it: at the end of the check that began it (outside the cadence the bot
-    // sleeps to the cast's end, so no check may see it run) and at each check while it runs
+    // The own cast's window as the bot sees it: at the end of the check that began it (the bot sleeps to the
+    // cast's end, so no check may see it run) and at each check while it runs
     void NoteOwnCast(Spell* spell, uint32 nowMs);
     // The own cast, in UpdateAI while a spell prepares: OnOwnCast stamps its window and decides the busy stop for a
     // kick (true: the bot stops it); NoteUnfollowedStop, after the engines ran for a bot OnOwnCast stopped, notes a
@@ -133,9 +129,12 @@ public:
     void SetFightEnemiesSnapshot(GuidVector const& enemies);
     uint32 GetFightEnemiesSnapshot(std::array<ObjectGuid, TACTIC_FIGHT_ENEMIES_MAX>& enemies) const;
 
+    // A counting bot's samples of its target, on their own clock: what they count is time, not the bot's checks
+    void SampleCounts(uint32 nowMs);
+
 private:
     // PlayerbotAI reads and writes the state in place where its own control flow decides (CS16e kept these):
-    // UpdateAI's timing flags, queued check (reactionBusy) and an own cast's end, and GetReactDelay (cadenceCombat)
+    // UpdateAI's timing flags, the bot's busy times (reactionBusy)
     friend class PlayerbotAI;
     friend struct TacticHooks;  // the tactic states where the base AI reads them
 
@@ -153,11 +152,10 @@ private:
     ReactionBusyState reactionBusy;
     bool timingScope = false;
     bool timingCombat = false;
-    bool cadenceCombat = false;
-    bool stretchOff = false;
+    uint32 countsMs = 0;  // SampleCounts
     FocusSampleState focusSample;
     std::unique_ptr<FocusTargetState> focusTarget;  // made at first use (GetFocusTarget); complete in BotTactics.cpp
-    std::unique_ptr<CcBotState> ccState;                // made at first use (GetCcState); complete in BotTactics.cpp
+    std::unique_ptr<CcBotState> ccState;            // made at first use (GetCcState); complete in BotTactics.cpp
     std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
     std::unique_ptr<FakeBotState> fakeState;            // the same (GetFakeState)
     std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)

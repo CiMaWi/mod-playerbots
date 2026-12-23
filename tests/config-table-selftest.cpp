@@ -518,25 +518,23 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
         visit(AvoidFamily, 10, "Avoid");
-        visit(InterruptFamily, 37, "Interrupt");
+        visit(InterruptFamily, 36, "Interrupt");
         visit(FakeFamily, 20, "Fake");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(SkillFamily, 12, "Skill");
+        visit(SkillFamily, 10, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 14, "Reaction");
+        visit(ReactionFamily, 13, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
         visit(ReactionThinkFamily, 8, "Reaction think");
         visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
-        visit(ReactionQueueFamily, 4, "Reaction queue");
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
-        visit(CadenceFamily, 4, "Cadence");
         visit(NaturalFacingFamily, 22, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalPathFamily, 25, "Natural path");
@@ -547,8 +545,8 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationRetireFamily, 4, "Population retire");
         visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
-        visit(WorldPvpFamily, 7, "World PvP");
-        visit(WorldPvpEnthusiasmFamily, 33, "World PvP enthusiasm");
+        visit(WorldPvpFamily, 4, "World PvP");
+        visit(WorldPvpEnthusiasmFamily, 39, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
         visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
@@ -604,6 +602,9 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     for (char const* key : {"Playerbots.RandomBotArenaGroupOnWorldThread", "Playerbots.RandomBotArenaTeamRatingMode",
                             "Playerbots.RandomBotArenaTeamMinRating", "Playerbots.RandomBotArenaTeamMaxRating",
                             "Playerbots.Ladder.Enable", "Playerbots.Natural.Cadence.NearRealPlayerYards",
+                            "Playerbots.Natural.Cadence.CheckMs", "Playerbots.Natural.Cadence.StaggerMs",
+                            "Playerbots.Natural.Cadence.Contexts", "Playerbots.Natural.Cadence.SkillStretch",
+                            "Playerbots.Skill.ReactFactorAtSkill1", "Playerbots.Skill.ReactFactorAtSkill99",
                             "Playerbots.Ladder.Matchmaker.Enable"})
         Check(dist.count(key) == 0, std::string("retired: ") + key + " has no dist line");
 
@@ -833,8 +834,8 @@ void TestSkillFamilies()
     FakeReader empty;
     LoadConfigFamily(SkillFamily, skill, empty, warn);
     LoadConfigFamily(SkillGateFamily, gate, empty, warn);
-    Check(!skill.ReactActive && !skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" &&
-              skill.Mean == 50.0f && skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
+    Check(!skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" && skill.Mean == 50.0f &&
+              skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
           "skill: the defaults, nothing derived on");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Mean") == 0 &&
               std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Min") == 1 &&
@@ -847,7 +848,6 @@ void TestSkillFamilies()
                      {"Playerbots.Skill.Min", "30"},
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
-                     {"Playerbots.Skill.ReactFactorAtSkill1", "2.5"},
                      {"Playerbots.Skill.NoticeMissPercentAtSkill99", "5"},
                      {"Playerbots.Skill.KnowledgeSpread", "80"},
                      {"Playerbots.Skill.CurveExponent", "0.01"}};
@@ -855,13 +855,13 @@ void TestSkillFamilies()
         LoadConfigFamily(SkillFamily, skill, reader, warn) + LoadConfigFamily(SkillGateFamily, gate, reader, warn);
     Check(warned == 3, "skill: Mean, KnowledgeSpread and CurveExponent outside their bounds warn");
     Check(skill.Distribution == "uniform" && skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
-              skill.Mean == 99.0f && skill.ReactActive && skill.NoticeActive,
-          "skill: lower-case uniform, Max raised to Min, Mean clamped, both switches derived");
+              skill.Mean == 99.0f && skill.NoticeActive,
+          "skill: lower-case uniform, Max raised to Min, Mean clamped, the notice switch derived");
     Check(gate.KnowledgeSpread == 50 && gate.CurveExponent == 0.1f, "gate: clamped as the old read");
 
     reader.values = {{"Playerbots.Skill.Distribution", "zipf"}};
     Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "normal" &&
-              !skill.DistributionUniform && !skill.ReactActive && skill.Max == 99.0f,
+              !skill.DistributionUniform && skill.Max == 99.0f,
           "skill: an unknown distribution keeps normal with a warning");
 }
 
@@ -870,14 +870,13 @@ void TestReactionFamilies()
 {
     ReactionParams reaction;
     ReactionEaseParams ease;
-    ReactionQueueParams queue;
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
 
     FakeReader empty;
     LoadConfigFamily(ReactionFamily, reaction, empty, warn);
     LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400,
+    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.DisplayMs == 30 && reaction.BehindMaxMs == 400,
           "reaction: the defaults");
     Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
@@ -889,10 +888,10 @@ void TestReactionFamilies()
     FakeReader reader;
     reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
                      {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
-                     {"Playerbots.Natural.Reaction.ServerTickMs", "-5"},
+                     {"Playerbots.Natural.Reaction.ConeDegrees", "5"},
                      {"Playerbots.Natural.Reaction.MinMs", "20000"}};
     uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
+    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ConeDegrees == 10.0f &&
               reaction.MinMs == 10000,
           "reaction: Max raised to Min, two values clamped with a warning");
 
@@ -903,36 +902,6 @@ void TestReactionFamilies()
     Check(ease.MsAt1[0] == 500 && ease.MsAt1[1] == 501 && ease.MsAt1[2] == 502 && ease.MsAt1[3] == 503 &&
               ease.MsAt99[0] == 0 && ease.MsAt99[1] == 5 && ease.MsAt99[2] == 120 && ease.FocusDexterity == 99,
           "reaction: each ease price raised to 1 ms above the one before, the dexterity clamped");
-    reader.values = {{"Playerbots.Natural.Reaction.Queue.MinMsAtSkill1", "400"},
-                     {"Playerbots.Natural.Reaction.Queue.MinMsAtSkill99", "5"}};
-    LoadConfigFamily(ReactionQueueFamily, queue, reader, warn);
-    Check(queue.MinMsAt1 == 400 && queue.MaxMsAt1 == 400 && queue.MinMsAt99 == 5 && queue.MaxMsAt99 == 80,
-          "reaction: the queue's Max raised to Min at one end only");
-
-    CadenceParams cadence;
-    FakeReader cadenceEmpty;
-    LoadConfigFamily(CadenceFamily, cadence, cadenceEmpty, warn);
-    Check(cadence.CheckMs == 100 && cadence.StaggerMs == 20 && !cadence.SkillStretch &&
-              cadence.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)) &&
-              cadenceEmpty.missingWarnings.size() == 4,
-          "cadence: the defaults, all four keys listed (a missing one warns)");
-    FakeReader cadenceReader;
-    cadenceReader.values = {{"Playerbots.Natural.Cadence.CheckMs", "5"},
-                            {"Playerbots.Natural.Cadence.StaggerMs", "500"},
-                            {"Playerbots.Natural.Cadence.Contexts", "Arena,Moon"},
-                            {"Playerbots.Natural.Cadence.SkillStretch", "1"}};
-    Check(LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 3 && cadence.CheckMs == 20 &&
-              cadence.StaggerMs == UPSTREAM_CHECK_STAGGER_MS && cadence.SkillStretch &&
-              cadence.ContextsText == "Arena,Battleground" &&
-              cadence.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "cadence: two values clamped, a bad contexts text keeps the default");
-    cadenceReader.values = {{"Playerbots.Natural.Cadence.Contexts", "World, Pve"}};
-    Check(
-        LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 0 &&
-            cadence.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
-        "cadence: the contexts parsed");
 }
 
 // CS22g: the natural facing, track, path and trace
@@ -1094,21 +1063,18 @@ void TestWorldFamilies()
     FakeReader pvpEmpty;
     LoadConfigFamily(WorldPvpFamily, pvp, pvpEmpty, warn);
     LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpEmpty, warn);
-    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
-              pvp.Enthusiasm.StartCost == 5.0f && pvp.Enthusiasm.BalanceBehind == 0.25f && pvp.FlagMargin == 0.0f &&
-              pvpEmpty.missingWarnings.size() == 5,
-          "world pvp: the defaults; Enable, Flag.Margin, the two hub-set ghost keys and RecoveryPerHour (the reload "
-          "test edits it) are listed");
+    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.Enthusiasm.Max == 100.0f && pvp.Enthusiasm.StartCost == 5.0f &&
+              pvp.Enthusiasm.BalanceBehind == 0.25f && pvp.FlagMargin == 0.0f && pvpEmpty.missingWarnings.size() == 3,
+          "world pvp: the defaults; Enable, Flag.Margin and RecoveryPerHour (the reload test edits it) are listed");
     FakeReader pvpReader;
     pvpReader.values = {{"Playerbots.WorldPvp.ScanYards", "5000"},
-                        {"Playerbots.WorldPvp.GhostRecheckSeconds", "0"},
                         {"Playerbots.WorldPvp.Enthusiasm.Max", "5000"},
                         {"Playerbots.WorldPvp.Enthusiasm.JoinBase", "80"},
                         {"Playerbots.WorldPvp.Enthusiasm.BalanceLead", "0.2"},
                         {"Playerbots.WorldPvp.Flag.Margin", "12.5"}};
     uint32_t const pvpWarnings = LoadConfigFamily(WorldPvpFamily, pvp, pvpReader, warn) +
                                  LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpReader, warn);
-    Check(pvpWarnings == 4 && pvp.ScanYards == 200 && pvp.GhostRecheckSeconds == 1 && pvp.Enthusiasm.Max == 100.0f &&
+    Check(pvpWarnings == 3 && pvp.ScanYards == 200 && pvp.Enthusiasm.Max == 100.0f &&
               pvp.Enthusiasm.JoinBase == 80.0f && pvp.Enthusiasm.BalanceLead == 0.75f && pvp.FlagMargin == 12.5f,
           "world pvp: whole numbers clamp; a float out of range keeps its default (as pvpRange did); each warns");
     WorldPvpConfig badMargin;
