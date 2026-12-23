@@ -38,16 +38,6 @@ enum class TacticId : uint8
     Natural,
     Jump,
     FocusTarget,
-    // Trials of the plan pvp/matchups, a switch per side until the test bench has its keys; not for a landing
-    MatchupScream,
-    MatchupContact,
-    MatchupWard,
-    MatchupTremor,
-    MatchupGround,
-    MatchupSnare,
-    MatchupCatch,
-    MatchupDrain,
-    MatchupTongue,
     Count
 };
 
@@ -114,15 +104,6 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"mscream", "MatchupScream", TACTIC_SCOPE_ALL, 0},
-    {"mcontact", "MatchupContact", TACTIC_SCOPE_ALL, 0},
-    {"mward", "MatchupWard", TACTIC_SCOPE_ALL, 0},
-    {"mtremor", "MatchupTremor", TACTIC_SCOPE_ALL, 0},
-    {"mground", "MatchupGround", TACTIC_SCOPE_ALL, 0},
-    {"msnare", "MatchupSnare", TACTIC_SCOPE_ALL, 0},
-    {"mcatch", "MatchupCatch", TACTIC_SCOPE_ALL, 0},
-    {"mdrain", "MatchupDrain", TACTIC_SCOPE_ALL, 0},
-    {"mtongue", "MatchupTongue", TACTIC_SCOPE_ALL, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from
