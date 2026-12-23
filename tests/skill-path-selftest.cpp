@@ -6397,6 +6397,130 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
     std::cout << "sample specialisations: " << choices << " bots take one\n";
 }
 
+// WPC7d: how many paths plan a recipe item no vendor sells the bot, by the rule before WPC41 (any vendor that lists it,
+// no standing asked) and by the index's own terms. The before side is a second index that says so
+void CheckVendorTerms(std::ostream& file, RecipeIndex const& index, World const& facts)
+{
+    constexpr float WANTED_WORTH = 100000.0f;  // copper: more than any such recipe and its materials
+    std::vector<Recipe> recipes;
+    for (Recipe const& recipe : index.Recipes())
+        if (!Recipes::IsScrollKey(recipe.spell))
+            recipes.push_back(recipe);
+    auto const built = [&index](std::vector<Recipe> from, std::vector<VendorRow> vendors)
+    {
+        RecipeIndex made = RecipeIndex::FromRecords(std::move(from), index.Rungs(), index.Processes(), index.Items(),
+                                                    std::move(vendors), index.Nodes());
+        made.SetRates(index.Rates());
+        return made;
+    };
+    RecipeIndex const real = built(recipes, index.Vendors());
+    // for the bots that want one piece: their materials on sale, or the sample world blocks the climb for lack of them
+    std::vector<VendorRow> stocked = index.Vendors();
+    for (Recipe const& recipe : recipes)
+        if (!recipe.trainers && !recipe.items.empty())
+            for (ItemCount const& reagent : recipe.reagents)
+                if (std::none_of(stocked.begin(), stocked.end(),
+                                 [&reagent](VendorRow const& row) { return row.item == reagent.item; }))
+                    stocked.push_back({reagent.item,
+                                       static_cast<std::uint32_t>(std::max(1.0, SellStandIn(index.Item(reagent.item)))),
+                                       1, 1, 0});
+    RecipeIndex const realStocked = built(recipes, stocked);
+    for (Recipe& recipe : recipes)
+        for (RecipeSource& source : recipe.items)
+        {
+            source.goldVendors = source.vendors;
+            source.standingFaction = 0;
+            source.standingRank = 0;
+        }
+    RecipeIndex const before = built(recipes, index.Vendors());
+    RecipeIndex const beforeStocked = built(std::move(recipes), stocked);
+    auto const refused = [&real](PathBot const& bot, Path const& path)
+    {
+        auto const rankOf = [&bot](std::uint32_t faction) { return Recipes::RankIn(bot.standings, faction); };
+        // a learn step of any stretch weighed, or a need: no trainer lists the recipe and no vendor sells it the bot
+        auto const unsold = [&](std::uint32_t spell)
+        {
+            for (Recipe const& recipe : real.Recipes())
+                if (recipe.spell == spell)
+                    return !recipe.trainers && !recipe.items.empty() &&
+                           std::none_of(recipe.items.begin(), recipe.items.end(), [&rankOf](RecipeSource const& source)
+                                        { return Recipes::CanBuyRecipe(source, rankOf); });
+            return false;
+        };
+        for (Purchase const& need : path.needs)
+            if (need.kind == StepKind::Learn && !need.quest && unsold(need.spell))
+                return true;
+        for (Stretch const& stretch : path.weighed)
+            for (PathStep const& step : stretch.steps)
+                if (step.kind == StepKind::Learn && !step.quest && unsold(step.id))
+                    return true;
+        return false;
+    };
+    PathWorld const oldWorld = WorldOf(before, facts);
+    PathWorld const newWorld = WorldOf(real, facts);
+    PathWorld const stockedOld = WorldOf(beforeStocked, facts);
+    PathWorld const stockedNew = WorldOf(realStocked, facts);
+    int bots = 0;
+    int old = 0;
+    int now = 0;
+    for (ProfessionRules::ProfessionInfo const& info : ProfessionRules::PROFESSIONS)
+        for (std::uint32_t skill = 50; skill <= PATH_TOP; skill += 10)
+        {
+            PathBot bot;
+            bot.level = std::max<std::uint32_t>(10, skill / 5);
+            bot.cls = ProfessionRules::WARRIOR;
+            bot.money = FLUSH_COPPER_PER_LEVEL * bot.level;
+            bot.rates = RatesOf(bot.level, Planner::Goals::NEED_FLUSH);
+            bot.skills = {{Id(info.Which), skill, std::min<std::uint32_t>(PATH_TOP, (skill / 75 + 1) * 75)}};
+            bot.zones = {12, 40, 38, 44, 10, 11, 33, 405, 45, 47, 440, 51, 361, 28, 490};
+            AllTools(real, bot);
+            Wants(real, bot);
+            Path const first = Weigher(bot, oldWorld).Weigh();
+            Path const second = Weigher(bot, newWorld).Weigh();
+            if (first.weighed.empty() && second.weighed.empty())
+                continue;
+            ++bots;
+            old += refused(bot, first);
+            now += refused(bot, second);
+        }
+    // the sample bots' own wants reach none of them, so one bot more for each such recipe: it wants what it makes
+    int wanting = 0;
+    int oldWanting = 0;
+    int nowWanting = 0;
+    for (Recipe const& recipe : real.Recipes())
+    {
+        ItemFact const* const made = recipe.product ? real.Item(recipe.product) : nullptr;
+        if (!made || recipe.trainers || recipe.items.empty() || recipe.yellow > PATH_TOP ||
+            std::any_of(recipe.items.begin(), recipe.items.end(),
+                        [](RecipeSource const& source) { return source.goldVendors && !source.standingFaction; }) ||
+            std::none_of(recipe.items.begin(), recipe.items.end(),
+                         [](RecipeSource const& source) { return source.vendors && source.buyCopper; }))
+            continue;
+        // below the skill the recipe item asks, so the recipe is a milestone ahead
+        std::uint32_t const skill = std::max<std::uint32_t>(11, ItemRecipeSkill(recipe)) - 10;
+        PathBot bot;
+        bot.level = 60;
+        bot.cls = ProfessionRules::WARRIOR;
+        bot.money = FLUSH_COPPER_PER_LEVEL * bot.level;
+        bot.rates = RatesOf(bot.level, Planner::Goals::NEED_FLUSH);
+        bot.skills = {{recipe.skill, skill, std::min<std::uint32_t>(PATH_TOP, (skill / 75 + 1) * 75)}};
+        bot.zones = {12, 40, 38, 44, 10, 11, 33, 405, 45, 47, 440, 51, 361, 28, 490};
+        AllTools(real, bot);
+        bot.uses = {{made->id, 0, WANTED_WORTH, 1, 1u << made->inventoryType}};
+        ++wanting;
+        oldWanting += refused(bot, Weigher(bot, stockedOld).Weigh());
+        nowWanting += refused(bot, Weigher(bot, stockedNew).Weigh());
+    }
+    std::ostringstream line;
+    line << "vendor terms (WPC41): of " << bots << " sample paths " << old
+         << " planned a recipe no vendor sells the bot before, " << now << " after; of " << wanting
+         << " bots that want such a recipe's piece " << oldWanting << " before, " << nowWanting << " after";
+    file << "## WPC7d\n\n" << line.str() << "\n\n";
+    std::cout << line.str() << '\n';
+    Check(oldWanting > 0, "WPC7d control: by the rule before WPC41 some path holds a recipe the index refuses");
+    Check(!now && !nowWanting, "WPC7d: no path holds a recipe item no vendor sells the bot");
+}
+
 Recipes::ServerRates Fixture(std::string const& root, std::ostream& file, Recipes::ServerRates const* rates)
 {
     std::ifstream in(root + "/tests/fixtures/recipe-index-dump.txt", std::ios::binary);
@@ -6420,6 +6544,7 @@ Recipes::ServerRates Fixture(std::string const& root, std::ostream& file, Recipe
     Decisions(file, index, facts);
     CheckSessionClimb(index, facts);
     CheckQuestChains(root, file, text, facts);
+    CheckVendorTerms(file, index, facts);
 
     World pathFacts = facts;
     pathFacts.sell.clear();

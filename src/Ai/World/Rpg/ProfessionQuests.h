@@ -217,6 +217,12 @@ inline void FinishQuests(std::vector<QuestSource>& quests)
     {
         QuestSource& quest = quests[i];
         quest.sides = 0;
+        // the core names an earlier quest twice where both ends of the link say it (3639)
+        std::vector<std::int32_t> earlier;
+        for (std::int32_t const before : quest.before)
+            if (std::find(earlier.begin(), earlier.end(), before) == earlier.end())
+                earlier.push_back(before);
+        quest.before = std::move(earlier);
         if (quest.out == QuestOut::NoWay)
             quest.out = QuestOut::None;
         at[quest.quest] = i;

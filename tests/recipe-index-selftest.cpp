@@ -1017,6 +1017,15 @@ void CheckQuests(std::string const& root)
     RecipeIndex const index = RecipeIndex::Build(QuestGatherOf(rows));
     std::cout << index.QuestSummary() << '\n';
 
+    // WPC7d: the core names an earlier quest twice where both ends of the link say it (3639 in the live dump)
+    std::vector<QuestSource> doubled = rows;
+    for (QuestSource& row : doubled)
+        row.before.insert(row.before.end(), row.before.begin(), row.before.end());
+    RecipeIndex const deduped = RecipeIndex::Build(QuestGatherOf(doubled));
+    for (QuestSource const& row : rows)
+        Check(deduped.QuestOf(row.quest) && deduped.QuestOf(row.quest)->before == index.QuestOf(row.quest)->before,
+              "quest " + std::to_string(row.quest) + " names each earlier quest once");
+
     // Thirteen specialisations: eleven with their quest on each side, two by a dungeon quest alone
     struct Way
     {
