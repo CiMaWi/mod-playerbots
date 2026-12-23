@@ -28,7 +28,7 @@
 // enemy was first seen with a defensive up and when it last saw a major one (13e-decide); a bot with enough Foresight
 // holds its burst cooldowns while a defensive that stops its damage is up and, while the enemy has such a defensive
 // believed ready (not seen used within its cooldown), until the enemy uses it (capped, never at low health). The
-// game side is DefensiveTacticStrategy.h (CcTacticStrategy.cpp); the numbers are DefensiveConfig's.
+// game side is DefensiveTacticStrategy.h/.cpp; the numbers are DefensiveConfig's.
 
 // Defensive auras a player sees on an enemy's buff bar (FocusStrategy's list) and the immunities
 constexpr std::array<uint32, 16> DEFENSIVE_AURAS = {

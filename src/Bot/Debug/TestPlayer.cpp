@@ -17,7 +17,9 @@
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "AssemblyMgr.h"
+#include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BattlegroundQueue.h"
 #include "BridgeAbilities.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -86,6 +88,13 @@ std::map<std::string, std::vector<TestPlayerWaypoint>> const Routes = {
          {0, -9741.90f, 31.89f, 38.75f},   // fields south of Goldshire
          {0, -9612.56f, 17.92f, 62.13f},   // road into Goldshire
      }},
+};
+
+// Places "walk" knows inside a battleground, which has no .tele places of its own (test bench VT16)
+std::map<std::string, TestPlayerWaypoint> const BattlegroundPlaces = {
+    {"ws-alliance-flag", {489, 1539.22f, 1481.75f, 352.46f}},
+    {"ws-horde-flag", {489, 915.96f, 1433.93f, 346.19f}},
+    {"ws-midfield", {489, 1227.45f, 1476.24f, 307.48f}},
 };
 
 bool Fail(ChatHandler* handler, std::string const& text)
@@ -853,7 +862,18 @@ bool TestPlayerMgr::Character::Walk(ChatHandler* handler, std::string const& whe
     float z = 0.0f;
     std::istringstream in(where);
     std::string label = where;
-    if (!(in >> x >> y >> z))
+    auto const place = BattlegroundPlaces.find(where);
+    if (place != BattlegroundPlaces.end())
+    {
+        if (place->second.mapId != player->GetMapId())
+            return Fail(handler, Acore::StringFormat("Place {} is on map {}, the test player on map {}", where,
+                                                     place->second.mapId, player->GetMapId()));
+
+        x = place->second.x;
+        y = place->second.y;
+        z = place->second.z;
+    }
+    else if (!(in >> x >> y >> z))
     {
         // A place: a .tele location of the map the test player stands on
         GameTele const* tele = sObjectMgr->GetGameTele(where);
@@ -1171,13 +1191,27 @@ void TestPlayerMgr::Character::AcceptInvites(Player* player, uint32 diff)
         if (queueTypeId == BATTLEGROUND_QUEUE_NONE || !player->IsInvitedForBattlegroundQueueType(queueTypeId))
             continue;
 
+        // The port names the invited instance's own type, as a client reads it from the status packet: an arena is
+        // queued as "all arenas" but filed under its map, so the queue's type finds no instance (test bench VT16)
+        GroupQueueInfo invite;
+        if (!sBattlegroundMgr->GetBattlegroundQueue(queueTypeId).GetPlayerGroupInfoData(player->GetGUID(), &invite))
+            continue;
+
+        Battleground const* bg =
+            sBattlegroundMgr->GetBattleground(invite.IsInvitedToBGInstanceGUID, BATTLEGROUND_TYPE_NONE);
+        if (!bg)
+            continue;
+
         // As a client accepting the invite (CMSG_BATTLEFIELD_PORT, action 1 = enter)
         WorldPacket packet(CMSG_BATTLEFIELD_PORT, 9);
         packet << uint8(BattlegroundMgr::BGArenaType(queueTypeId)) << uint8(0);
-        packet << uint32(BattlegroundMgr::BGTemplateId(queueTypeId)) << uint16(0x1F90) << uint8(1);
+        packet << uint32(bg->GetBgTypeID()) << uint16(0x1F90) << uint8(1);
         _session->HandleBattleFieldPortOpcode(packet);
-        LOG_INFO("playerbots", "TestPlayer: {} accepts the invite of queue type {}", _name,
-                 static_cast<uint32>(queueTypeId));
+        // The core refuses without an answer (in combat) or takes the player out of the queue (deserter), so the log
+        // says which it was
+        LOG_INFO("playerbots", "TestPlayer: {} {} the invite of queue type {} (instance {}, map {})", _name,
+                 player->InBattleground() ? "accepts" : "could not accept", static_cast<uint32>(queueTypeId),
+                 bg->GetInstanceID(), bg->GetMapId());
         return;
     }
 }
