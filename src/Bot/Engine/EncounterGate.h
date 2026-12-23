@@ -10,36 +10,17 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string_view>
 #include <vector>
 
 #include "EncounterBookRules.h"
+#include "EncounterGateTypes.h"
 
 // Which rules of an instance strategy a bot plays with (living-world pve-development WPE22): the rules of an encounter
 // that nobody cleared stay out of the engine. The table beside a strategy (Strategy::GetEncounterTable) names the
-// encounter of each rule. Game-free, so an offline selftest can feed it
+// encounter of each rule (EncounterGateTypes.h). Game-free, so an offline selftest can feed it
 namespace EncounterGate
 {
-enum class Kind : uint8_t
-{
-    Trigger,     // by TriggerNode::getName
-    Multiplier,  // by Multiplier::getName
-    Exclusion    // by the name the strategy gives to Strategy::Exclude
-};
-
-// The encounter of a rule that is never held back: ground danger, devices on the way, creatures of no encounter
-constexpr uint32_t GENERAL = 0;
-
-struct Row
-{
-    Kind What;
-    std::string_view Name;
-    uint32_t Encounter;  // a DungeonEncounter id; a rule of several encounters has a row for each
-};
-
-using Table = std::span<Row const>;
-
 // The rows of one strategy against what one bot knows
 struct Gate
 {

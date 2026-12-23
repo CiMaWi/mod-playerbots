@@ -5,6 +5,7 @@
  */
 
 #include "Strategy.h"
+#include "EncounterGate.h"
 #include "Playerbots.h"
 
 class ActionNodeFactoryInternal : public NamedObjectFactory<ActionNode>

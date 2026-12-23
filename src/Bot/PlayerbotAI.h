@@ -19,7 +19,7 @@
 #include "ChatFilter.h"
 #include "ChatHelper.h"
 #include "CreatureData.h"
-#include "EncounterGate.h"
+#include "EncounterGateTypes.h"
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"

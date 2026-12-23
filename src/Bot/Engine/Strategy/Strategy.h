@@ -10,7 +10,7 @@
 #include <string_view>
 
 #include "Action.h"
-#include "EncounterGate.h"
+#include "EncounterGateTypes.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "ObjectGuid.h"
@@ -96,7 +96,7 @@ public:
     virtual void AppendTargetExclusions([[maybe_unused]] GuidSet& exclusions,
                                         [[maybe_unused]] TargetValueExclusionType type) {}
     virtual bool HasTargetExclusions() const { return false; }
-    // An instance strategy's rules with the encounter of each (EncounterGate.h). Without a table the whole strategy
+    // An instance strategy's rules with the encounter of each (EncounterGateTypes.h). Without a table the whole strategy
     // waits until every encounter of its instance is opened.
     virtual EncounterGate::Table GetEncounterTable() const { return {}; }
     virtual std::string const getName() = 0;

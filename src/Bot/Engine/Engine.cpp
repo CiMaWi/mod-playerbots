@@ -22,6 +22,7 @@
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "CombatTrace.h"
+#include "EncounterGate.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "GenericSpellActions.h"

@@ -60,6 +60,7 @@
 #include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
 #include "EncounterBook.h"
+#include "EncounterGate.h"
 #include "EnemyPicture.h"
 #include "Engine.h"
 #include "EquipPushRecord.h"
