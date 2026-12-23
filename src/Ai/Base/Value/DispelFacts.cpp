@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "AiObjectContext.h"
+#include "ControlTrial.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -117,7 +118,7 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     DispelRules::UnitFacts unitFacts = UnitOf(bot, unit);
     DispelRules::Removed const& removed = RemovedBy(botAI);
     uint32 const nowMs = getMSTime();
-    unitFacts.pause = removed.Pauses(nowMs);
+    unitFacts.pause = removed.Pauses(nowMs) || ControlTrial::HealsFirst(botAI);
     uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;

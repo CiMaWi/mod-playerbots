@@ -54,7 +54,7 @@ Table Load()
             {"ihurt", &v.ihurt},       {"idr", &v.idr},           {"ihold", &v.ihold},       {"patient", &v.patient},
             {"irows", &v.irows},       {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},     {"bfree", &v.bfree},
             {"burst", &v.burst},       {"solid", &v.solid},       {"maxCast", &v.maxCast},   {"selfHp", &v.selfHp},
-            {"selfAny", &v.selfAny}};
+            {"dheal", &v.dheal},       {"selfAny", &v.selfAny}};
         std::string word;
         while (words >> word)
         {
@@ -183,6 +183,18 @@ Unit* ControlTrial::Beater(PlayerbotAI* botAI, Variant const& v)
         }
     }
     return best;
+}
+
+bool ControlTrial::HealsFirst(PlayerbotAI* botAI)
+{
+    float const line = Of(botAI).dheal;
+    Player* const bot = botAI->GetBot();
+    if (line <= 0.0f || !PlayerbotAI::IsHeal(bot))
+        return false;
+
+    bool low = false;
+    ForEachMate(bot, [&](Player* member) { low = low || member->GetHealthPct() <= line; });
+    return low;
 }
 
 bool ControlTrial::MateTargets(Player* bot, Unit* unit)

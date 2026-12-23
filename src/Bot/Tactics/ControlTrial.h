@@ -59,6 +59,7 @@ struct Variant
     float selfHp = 0.0f;     // the bot at or below this health %: the player that beats it is controlled first, its own
                              // target too
     float selfAny = 0.0f;    // 1: a ranged enemy that has the bot as target counts too
+    float dheal = 0.0f;     // a healer with a member at or below this health % dispels only a lost control
     float ihold = 0.0f;      // 1: nothing below the highest rank while an enemy healer stands in the tool's range
 };
 
@@ -69,6 +70,7 @@ bool KillOpen(PlayerbotAI* botAI, Variant const& variant, Unit* besides);
 bool HealerInRange(PlayerbotAI* botAI, float range);
 // The enemy player that beats the bot while it is hurt, nullptr for none
 Unit* Beater(PlayerbotAI* botAI, Variant const& variant);
+bool HealsFirst(PlayerbotAI* botAI);
 bool MateTargets(Player* bot, Unit* unit);
 // The rows added for the trial act only where it says so
 bool RowOff(PlayerbotAI* botAI, std::string const& action);
