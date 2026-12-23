@@ -1019,6 +1019,14 @@ void GadgetCases(Item const& net)
     Check(!OfferDetail::Won(hid) && OfferDetail::Hittables(hid) == 0 && OfferDetail::DamageTarget(hid) < 0 &&
               OfferDetail::ControlTarget(hid) < 0,
           "recalled: the fight is not won, nothing to hit");
+    AimItem blast;
+    blast.radius = 8.0f;
+    blast.range = 30.0f;
+    AimSpots const guessed = AimCandidates(hid, blast);
+    blast.selfCentred = true;
+    AimSpots const around = AimCandidates(hid, blast);
+    Check(guessed.count == 0 && around.count == 1 && around.spots[0].covers == 0,
+          "recalled: an area item counts no guessed place as a hit");
     Situation corner = Base();
     NearUnit faint = Enemy(1, 104.0f, 100.0f, true, 50);
     faint.healthPct = 3.0f;

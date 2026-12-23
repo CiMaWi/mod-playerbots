@@ -1138,7 +1138,8 @@ inline AimSpots AimCandidates(Situation const& situation, AimItem const& item)
         for (std::size_t i = 0; i < UnitCount(situation); ++i)
         {
             NearUnit const& unit = situation.units[i];
-            if (unit.friendly || !Alive(unit) || Distance(spot.x, spot.y, spot.z, unit.x, unit.y, unit.z) > item.radius)
+            if (unit.friendly || unit.recalled || !Alive(unit) ||
+                Distance(spot.x, spot.y, spot.z, unit.x, unit.y, unit.z) > item.radius)
                 continue;
             if (!unit.inFight || unit.controlled)
                 forbidden = true;
