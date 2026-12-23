@@ -311,7 +311,6 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     WorldObject* nearest = nullptr;
     float nearestYards = range;
     bool nearestFights = true;  // any target comes before none
-    std::size_t useful = 0;
     Planner::UseSpell const* spell = SpellOf(index.get(), *rule);
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     auto const consider = [&](WorldObject* target, UseSeen seen)
@@ -323,7 +322,6 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         float const yards = bot->GetDistance(target);
         bool const fights = Planner::QuestExec::NeedsFight(seen);
         bool const usable = Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < range;
-        useful += usable ? 1 : 0;
         if (usable && std::tie(fights, yards) < std::tie(nearestFights, nearestYards))
         {
             nearest = target;
@@ -365,7 +363,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     data.usePending = false;
     data.useStep = 0;
     data.useInFight = false;
-    data.useOthers = useful > 1;
+    data.useOthers = candidates > 1;
     data.sightPoints = 0;
     data.repointAt = 0;
     Trace(bot, "hold", "use", nearestYards, data.questId,
