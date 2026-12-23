@@ -77,11 +77,11 @@ Refusal RefusalOf(ArenaJoinResult const& result)
 }
 }  // namespace
 
-std::string ArenaJoins::Join(Player* player, uint8 arenaType, bool rated, bool asGroup, ObjectGuid battlemaster)
+std::string ArenaJoins::Join(Player* player, uint8 arenaType, bool rated, bool asGroup)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("ArenaJoins::Join");
     Refusal const refusal =
-        RefusalOf(JoinArenaQueue(player, battlemaster, ArenaTeam::GetSlotByType(arenaType), asGroup, rated));
+        RefusalOf(JoinArenaQueue(player, ObjectGuid::Empty, ArenaTeam::GetSlotByType(arenaType), asGroup, rated));
     std::string const& reason = refusal.Text;
     WorldLog::Decision(player, WorldLogFormat::DecisionKind::Arena, reason.empty() ? "join" : "refused", refusal.Word,
                        arenaType, {{"rated", rated ? 1.0f : 0.0f}});

@@ -11,12 +11,11 @@
 #include <string>
 
 #include "Define.h"
-#include "ObjectGuid.h"
 
 class Player;
 
 // The module's one way into an arena queue (the bot captains, the matchmaker, the test player): the core's
-// JoinArenaQueue, with every refusal counted by its reason. World thread
+// JoinArenaQueue, from anywhere (no battlemaster needed), with every refusal counted by its reason. World thread
 class ArenaJoins
 {
 public:
@@ -27,8 +26,7 @@ public:
     }
 
     // Queues the group the player leads, or the player alone (a skirmish). Empty on success, else the reason
-    std::string Join(Player* player, uint8 arenaType, bool rated, bool asGroup = true,
-                     ObjectGuid battlemaster = ObjectGuid::Empty);
+    std::string Join(Player* player, uint8 arenaType, bool rated, bool asGroup = true);
 
     uint64 Joined() const { return _joined; }
     uint64 Refused() const { return _refusedTotal; }

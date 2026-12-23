@@ -1158,7 +1158,6 @@ uint32 RandomPlayerbotMgr::GetScheduledBotCount()
 void RandomPlayerbotMgr::LoadBattleMastersCache()
 {
     BattleMastersCache.clear();
-    BattleMasterSpawnIds.clear();
 
     LOG_INFO("playerbots", "Loading Battlemasters Cache...");
 
@@ -1175,16 +1174,7 @@ void RandomPlayerbotMgr::LoadBattleMastersCache()
         Field* fields = result->Fetch();
         uint32 entry = fields[0].Get<uint32>();
         battleMasterEntries.emplace_back(entry, fields[1].Get<uint32>());
-        BattleMasterSpawnIds.emplace(entry, 0);
     } while (result->NextRow());
-
-    // Resolve every entry to its first spawn once; 0 marks entries with no static spawn.
-    for (auto const& [spawnId, creatureData] : sObjectMgr->GetAllCreatureData())
-    {
-        auto spawnIt = BattleMasterSpawnIds.find(creatureData.id);
-        if (spawnIt != BattleMasterSpawnIds.end() && !spawnIt->second)
-            spawnIt->second = spawnId;
-    }
 
     uint32 count = 0;
 
@@ -4537,105 +4527,6 @@ void RandomPlayerbotMgr::Remove(Player* bot)
     PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<BotLogoutOperation>(owner));
 }
 
-CreatureData const* RandomPlayerbotMgr::GetCreatureDataByEntry(uint32 entry)
-{
-    if (entry != 0)
-    {
-        for (auto const& itr : sObjectMgr->GetAllCreatureData())
-            if (itr.second.id == entry)
-                return &itr.second;
-    }
-
-    return nullptr;
-}
-
-ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundTypeId bgTypeId)
-{
-    ObjectGuid battleMasterGUID = ObjectGuid::Empty;
-
-    TeamId team = bot->GetTeamId();
-    std::vector<uint32> Bms;
-
-    // find, not operator[]: several map threads read the cache at once
-    for (TeamId const side : {team, TEAM_NEUTRAL})
-    {
-        auto const byType = BattleMastersCache.find(side);
-        if (byType == BattleMastersCache.end())
-            continue;
-
-        auto const entries = byType->second.find(bgTypeId);
-        if (entries != byType->second.end())
-            Bms.insert(Bms.end(), entries->second.begin(), entries->second.end());
-    }
-
-    if (Bms.empty())
-        return battleMasterGUID;
-
-    float dist1 = FLT_MAX;
-    std::vector<std::pair<float, CreatureData const*>> notLoaded;
-
-    auto const servesBot = [bot](Unit* Bm)
-    {
-        AreaTableEntry const* zone = sAreaTableStore.LookupEntry(Bm->GetZoneId());
-        return zone && !(zone->team == 4 && bot->GetTeamId() == TEAM_ALLIANCE) &&
-               !(zone->team == 2 && bot->GetTeamId() == TEAM_HORDE) && Bm->getDeathState() != DeathState::Dead;
-    };
-
-    for (auto i = begin(Bms); i != end(Bms); ++i)
-    {
-        CreatureData const* data = nullptr;
-        auto spawnIt = BattleMasterSpawnIds.find(*i);
-        if (spawnIt == BattleMasterSpawnIds.end())
-            data = sRandomPlayerbotMgr.GetCreatureDataByEntry(*i);
-        else if (spawnIt->second)
-            data = sObjectMgr->GetCreatureData(spawnIt->second);
-
-        // Before GetUnit, which reads the spawn's map: another map can be updating on its own thread
-        if (!data || data->mapid != bot->GetMapId())
-            continue;
-
-        Unit* Bm = PlayerbotAI::GetUnit(data);
-        if (!Bm)
-        {
-            notLoaded.emplace_back(ServerFacade::instance().GetDistance2d(bot, data->posX, data->posY), data);
-            continue;
-        }
-
-        // return first available guid on map if queue from anywhere
-        if (!BattlegroundMgr::IsArenaType(bgTypeId))
-        {
-            battleMasterGUID = Bm->GetGUID();
-            break;
-        }
-
-        if (!servesBot(Bm))
-            continue;
-
-        float dist2 = ServerFacade::instance().GetDistance2d(bot, data->posX, data->posY);
-        if (dist2 < dist1)
-        {
-            dist1 = dist2;
-            battleMasterGUID = Bm->GetGUID();
-        }
-    }
-
-    // Playerbots.ArenaOnly: the bots wait in few places, so the grids of their continent's battlemasters may all be
-    // unloaded; the bot's own map thread loads the nearest one that serves it
-    if (!battleMasterGUID && sPlayerbotAIConfig.ArenaOnly.Enable && BattlegroundMgr::IsArenaType(bgTypeId))
-    {
-        std::sort(notLoaded.begin(), notLoaded.end());
-        for (auto const& [distance, data] : notLoaded)
-        {
-            bot->GetMap()->LoadGrid(data->posX, data->posY);
-            Unit* Bm = PlayerbotAI::GetUnit(data);
-            if (Bm && servesBot(Bm))
-                return Bm->GetGUID();
-        }
-    }
-
-    return battleMasterGUID;
-}
-
 namespace
 {
 // Playerbots.ArenaOnly.SpreadContinents: three safe spots per continent and faction (the faction's cities and towns or
@@ -4757,7 +4648,6 @@ std::atomic<uint64> arenaOnlyJoinsSent{0};
 std::atomic<uint64> arenaOnlyJoinsNotReady{0};
 std::atomic<uint64> arenaOnlyInvitesAccepted{0};
 std::atomic<uint64> arenaOnlyHonorKills{0};
-std::atomic<uint64> arenaOnlyNoBattlemaster{0};
 // .playerbots arenaonly force join (console, world thread only): the captain, its partner given a battleground id of
 // no battleground, and the count of refused joins before
 ObjectGuid arenaOnlyForcedCaptain;
@@ -4793,8 +4683,6 @@ void RandomPlayerbotMgr::NoteArenaOnlyJoin(bool sent)
 }
 
 void RandomPlayerbotMgr::NoteArenaOnlyInviteAccepted() { ++arenaOnlyInvitesAccepted; }
-
-void RandomPlayerbotMgr::NoteArenaOnlyNoBattlemaster() { ++arenaOnlyNoBattlemaster; }
 
 bool RandomPlayerbotMgr::ArenaOnlyOnMatchMap(Player* bot)
 {
@@ -5090,8 +4978,7 @@ bool RandomPlayerbotMgr::HandleArenaOnlyStatusCommand(ChatHandler* handler, char
     handler->PSendSysMessage(
         "ARENAONLY: honorable kills outside an arena {} (gain taken back; one \"ARENAONLY honor kill\" log line each)",
         arenaOnlyHonorKills.load());
-    handler->PSendSysMessage("ARENAONLY: arena joins: {}; without a battlemaster on the map {}",
-                             ArenaJoins::Instance().StatusText(), arenaOnlyNoBattlemaster.load());
+    handler->PSendSysMessage("ARENAONLY: arena joins: {}", ArenaJoins::Instance().StatusText());
     return true;
 }
 

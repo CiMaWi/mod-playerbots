@@ -581,8 +581,8 @@ private:
 class ArenaJoinOperation : public PlayerbotOperation
 {
 public:
-    ArenaJoinOperation(ObjectGuid botGuid, ObjectGuid battlemaster, uint8 arenaType, bool rated, bool asGroup)
-        : m_botGuid(botGuid), m_battlemaster(battlemaster), m_arenaType(arenaType), m_rated(rated), m_asGroup(asGroup)
+    ArenaJoinOperation(ObjectGuid botGuid, uint8 arenaType, bool rated, bool asGroup)
+        : m_botGuid(botGuid), m_arenaType(arenaType), m_rated(rated), m_asGroup(asGroup)
     {
     }
 
@@ -596,7 +596,7 @@ public:
         if (TeamActivity::Instance().IsQueueBlocked(bot))
             return false;
 
-        bool const joined = ArenaJoins::Instance().Join(bot, m_arenaType, m_rated, m_asGroup, m_battlemaster).empty();
+        bool const joined = ArenaJoins::Instance().Join(bot, m_arenaType, m_rated, m_asGroup).empty();
         if (m_rated)
             RandomPlayerbotMgr::NoteArenaOnlyJoin(joined);
 
@@ -613,7 +613,6 @@ public:
 
 private:
     ObjectGuid m_botGuid;
-    ObjectGuid m_battlemaster;
     uint8 m_arenaType;
     bool m_rated;
     bool m_asGroup;

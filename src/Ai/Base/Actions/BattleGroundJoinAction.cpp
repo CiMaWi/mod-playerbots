@@ -424,16 +424,11 @@ bool BGJoinAction::JoinQueue(uint32 type)
     bool const isArena = BattlegroundMgr::BGArenaType(queueTypeId) != ARENA_TYPE_NONE;
     std::string _bgType;
 
-    // get battlemaster
-    // Unit* unit = botAI->GetUnit(AI_VALUE2(CreatureData const*, "bg master", bgTypeId));
-    Unit* unit = botAI->GetUnit(sRandomPlayerbotMgr.GetBattleMasterGUID(bot, bgTypeId));
-    if (!unit && isArena)
+    // An arena is joined from anywhere in the open world, not from inside an instance
+    Map const* const map = bot->FindMap();
+    if (isArena && (!map || map->Instanceable()))
     {
         botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
-        LOG_DEBUG("playerbots", "Bot {} could not find Battlemaster to join", bot->GetGUID().ToString().c_str());
-        if (sPlayerbotAIConfig.ArenaOnly.Enable)
-            RandomPlayerbotMgr::NoteArenaOnlyNoBattlemaster();
-
         return false;
     }
 
@@ -452,7 +447,7 @@ bool BGJoinAction::JoinQueue(uint32 type)
 
         botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
         return PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<ArenaJoinOperation>(
-            bot->GetGUID(), unit->GetGUID(), BattlegroundMgr::BGArenaType(queueTypeId), isRated, joinAsGroup));
+            bot->GetGUID(), BattlegroundMgr::BGArenaType(queueTypeId), isRated, joinAsGroup));
     }
 
     switch (bgTypeId)
