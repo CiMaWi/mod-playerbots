@@ -42,7 +42,8 @@ struct Sight
     uint32 humanMs = 0;      // a person fights it since
     uint32 humanReadMs = 0;  // and still did then
     float healed = 0.0f;
-    TargetRules::Bar bar = TargetRules::Bar::None;
+    uint32 heals = 0;    // readings of its cast bar with a heal
+    uint32 damages = 0;  // or with damage
 };
 
 // What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)

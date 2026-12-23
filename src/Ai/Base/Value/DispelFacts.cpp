@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "AiObjectContext.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -52,19 +53,23 @@ uint32 AgeMs(Aura const* aura)
     return most > 0 ? static_cast<uint32>(std::max(most - aura->GetDuration(), 0)) : std::numeric_limits<uint32>::max();
 }
 
-// An effect that a dispel takes and that only marks: no damage, control or slow of its own
+// An effect that a dispel takes and that only marks
 bool IsMark(SpellInfo const* spell)
 {
     if (spell->Dispel == DISPEL_NONE || spell->IsPositive())
         return false;
-    return std::all_of(spell->Effects.begin(), spell->Effects.end(),
-                       [](SpellEffectInfo const& effect)
-                       {
-                           uint32 const aura = effect.ApplyAuraName;
-                           return !effect.IsEffect() ||
-                                  (effect.IsAura() && !DispelRules::IsControl(aura) && !DispelRules::IsHinder(aura) &&
-                                   !DispelRules::IsDamageOverTime(aura));
-                       });
+    std::array<uint32, CombatKinds::EFFECTS> auras{};
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (spell->Effects[i].IsEffect())
+            auras[i] = spell->Effects[i].ApplyAuraName;
+    return DispelRules::IsMark(auras);
+}
+
+// Whether the unit is, or belongs to, a player the bot fights: not itself, nor a mate, whom a creature may control
+bool OfEnemyPlayer(Player* bot, Unit* unit)
+{
+    Player* const player = unit ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    return player && player != bot && !player->IsInSameRaidWith(bot) && !player->IsFriendlyTo(bot);
 }
 
 // The types a cast takes off a unit, those of the spells its aura keeps casting (Abolish Disease) included
@@ -127,7 +132,7 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
         facts.spellMechanic = info->Mechanic;
         facts.positive = application->IsPositive();
         facts.owned = aura->GetOwner() == unit;
-        facts.byPlayer = unitFacts.friendly ? aura->GetCasterGUID().IsPlayer() : unit->IsPlayer();
+        facts.byPlayer = OfEnemyPlayer(bot, unitFacts.friendly ? aura->GetCaster() : unit);
         facts.cameBack =
             facts.byPlayer && removed.CameBack(unit->GetGUID().GetRawValue(), info->Id, AgeMs(aura), nowMs);
         for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
@@ -172,8 +177,9 @@ void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit)
         return;
     DispelRules::Removed& removed = RemovedBy(botAI);
     uint32 const nowMs = getMSTime();
-    if (seen.mark)
-        removed.NoteMark(seen.mark, nowMs);
+    // Not when it missed
+    if (seen.mark && unit->HasAura(seen.mark, botAI->GetBot()->GetGUID()))
+        removed.NoteMark(unit->GetGUID().GetRawValue(), seen.mark, nowMs);
     if (!seen.dispels)
         return;
     removed.Cast(nowMs);
@@ -184,6 +190,10 @@ void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit)
 bool MarkWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit)
 {
     SpellInfo const* const info = unit->IsPlayer() ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    return info && IsMark(info) && RemovedBy(botAI).MarkWaits(spellId, getMSTime());
+    if (!info || !IsMark(info))
+        return false;
+    ObjectGuid const marked(RemovedBy(botAI).MarkWaitsFor(spellId, getMSTime()));
+    Unit* const last = marked ? ObjectAccessor::GetUnit(*botAI->GetBot(), marked) : nullptr;
+    return last && last->IsAlive();
 }
 }  // namespace DispelFacts

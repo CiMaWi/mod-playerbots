@@ -30,6 +30,12 @@ constexpr std::uint32_t PAUSE_MS = 3000;       // [E] so long after a dispel the
 constexpr std::uint32_t MARK_WAIT_MS = 20000;  // [E] a mark on an enemy player pays for its cast in about so long
 // The core dispels no disease off a unit with this aura (Unit::GetDispellableAuraList)
 constexpr std::uint32_t SPELL_DISEASE_BLOCK = 50536;
+// The core's AuraType numbers that no other rule needs
+constexpr std::uint32_t AURA_MOD_RESISTANCE = 22;
+constexpr std::uint32_t AURA_PERIODIC_MANA_LEECH = 64;
+constexpr std::uint32_t AURA_MOD_STALKED = 68;
+constexpr std::uint32_t AURA_MOD_HEALING_PCT = 118;
+constexpr std::uint32_t AURA_RANGED_POWER_ON_IT = 127;  // RANGED_ATTACK_POWER_ATTACKER_BONUS
 
 // Worst first; None: no candidate
 enum class Tier : std::uint8_t
@@ -92,6 +98,31 @@ constexpr bool IsDamageOverTime(std::uint32_t aura)
     return aura == AURA_PERIODIC_DAMAGE || aura == AURA_PERIODIC_LEECH || aura == AURA_PERIODIC_DAMAGE_PERCENT;
 }
 
+// What an enemy player's effect takes from a friend beyond that: healing, casting speed, mana
+constexpr bool IsWeakening(EffectFacts const& effect)
+{
+    return effect.aura == AURA_PERIODIC_MANA_LEECH ||
+           ((effect.aura == AURA_MOD_HEALING_PCT || effect.aura == CombatKinds::Data::AURA_HASTE_SPELLS ||
+             effect.aura == CombatKinds::Data::AURA_MOD_CASTING_SPEED_NOT_STACK) &&
+            effect.amount < 0);
+}
+
+// A mark (Hunter's Mark, Curse of the Elements): all its effects only raise the damage the enemy takes. A curse or a
+// sting that takes something from the enemy, and what keeps it from hiding for good (Faerie Fire), is none
+constexpr bool IsMark(std::array<std::uint32_t, CombatKinds::EFFECTS> const& auras)
+{
+    bool raises = false;
+    for (std::uint32_t const aura : auras)
+    {
+        bool const damage = aura == AURA_RANGED_POWER_ON_IT || aura == AURA_MOD_RESISTANCE ||
+                            aura == CombatKinds::Data::AURA_MOD_DAMAGE_PERCENT_TAKEN;
+        if (aura && !damage && aura != AURA_MOD_STALKED)
+            return false;
+        raises = raises || damage;
+    }
+    return raises;
+}
+
 // Root and silence are here, not Control: a rooted or silenced unit still acts
 constexpr bool IsHinder(std::uint32_t aura)
 {
@@ -148,7 +179,7 @@ constexpr Tier TierOf(AuraFacts const& aura, std::uint64_t maxHealth)
             tier = Worse(tier, Tier::Control);
         else if (IsDamageOverTime(effect.aura) && HeavyDamage(effect, aura.leftMs, maxHealth))
             tier = Worse(tier, Tier::Heavy);
-        else if (IsHinder(effect.aura))
+        else if (IsHinder(effect.aura) || (aura.byPlayer && IsWeakening(effect)))
             tier = Worse(tier, Tier::Hinder);
     }
     return tier;
@@ -164,7 +195,7 @@ constexpr Tier EnemyTierOf(AuraFacts const& aura)
             tier = Worse(tier, Tier::Control);
         else if (IsProtection(effect.aura))
             tier = Worse(tier, Tier::Heavy);
-        else if (IsSpeedUp(effect.aura))
+        else if (IsSpeedUp(effect.aura) || (aura.byPlayer && effect.aura == CombatKinds::Data::AURA_PERIODIC_ENERGIZE))
             tier = Worse(tier, Tier::Hinder);
     }
     return tier;
@@ -186,7 +217,8 @@ constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
     for (EffectFacts const& effect : aura.effects)
     {
         std::uint64_t const amount = effect.amount > 0 ? static_cast<std::uint64_t>(effect.amount) : 0;
-        if (effect.aura == AURA_MOD_DAMAGE_PERCENT_TAKEN && effect.amount < 0)
+        if ((effect.aura == AURA_MOD_DAMAGE_PERCENT_TAKEN && effect.amount < 0) ||
+            effect.aura == AURA_PERIODIC_ENERGIZE)
             return true;
         if ((effect.aura == AURA_PERIODIC_HEAL && amount * effect.ticksLeft * 100 >= WORTH_PCT * unit.maxHealth) ||
             (effect.aura == AURA_SCHOOL_ABSORB && amount * 100 >= WORTH_PCT * unit.maxHealth))
@@ -223,16 +255,26 @@ struct Removed
         Put(entries, next, Entry{unit, spell, nowMs});
     }
 
-    constexpr void NoteMark(std::uint32_t spell, std::uint32_t nowMs) { Put(marks, nextMark, Entry{0, spell, nowMs}); }
+    constexpr void NoteMark(std::uint64_t unit, std::uint32_t spell, std::uint32_t nowMs)
+    {
+        for (Entry& entry : marks)
+            if (entry.spell == spell)
+            {
+                entry = Entry{unit, spell, nowMs};
+                return;
+            }
+        Put(marks, nextMark, Entry{unit, spell, nowMs});
+    }
 
     // A mark pays for its cast only while it stays. One missing so soon after the bot set it was removed, or the bot
-    // turned to another enemy and may turn again: either way the next would not stay long
-    constexpr bool MarkWaits(std::uint32_t spell, std::uint32_t nowMs) const
+    // turned to another enemy and may turn again: either way the next would not stay long. The unit it was set on, 0
+    // when it may be set now; the caller lets it go when that one is dead
+    constexpr std::uint64_t MarkWaitsFor(std::uint32_t spell, std::uint32_t nowMs) const
     {
         for (Entry const& entry : marks)
-            if (entry.spell && entry.spell == spell)
-                return nowMs - entry.castMs < MARK_WAIT_MS;
-        return false;
+            if (entry.spell && entry.spell == spell && nowMs - entry.castMs < MARK_WAIT_MS)
+                return entry.unit;
+        return 0;
     }
 
     constexpr void Cast(std::uint32_t nowMs)

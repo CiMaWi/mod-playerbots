@@ -73,6 +73,10 @@ constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a 
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
+constexpr std::uint32_t BLOODLUST = 2825;
+constexpr std::uint32_t HEROISM = 32182;
+constexpr std::uint32_t EXHAUSTION = 57723;  // the lock-out after Heroism, after Bloodlust it is SATED
+constexpr std::uint32_t SATED = 57724;
 constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
 
 constexpr std::array<std::string_view, 5> ROLE_WORDS = {"tank", "healer", "melee", "ranged", "caster"};
@@ -709,6 +713,9 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     bool const onPlayer = target && target->ToPlayer();
     if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
         return false;  // nothing to press: no reading, no row
+    // The team's haste lands on nobody who had one lately
+    if (onPlayer && (spellId == BLOODLUST || spellId == HEROISM) && (bot->HasAura(SATED) || bot->HasAura(EXHAUSTION)))
+        return false;
     if (onPlayer)
     {
         TargetPick::Press const press = TargetPick::PressOn(botAI, target);

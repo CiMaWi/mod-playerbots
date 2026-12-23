@@ -162,6 +162,7 @@ bool NoWayAcross(Weights const& weights)
         far.burst = Chance(random, 0.5f);
         far.human = Chance(random, 0.5f);
         far.healer = Chance(random, 0.5f);
+        near.healer = far.healer;
         for (int current : {NONE, 0, 1})
             if (PickOf({near, far}, current, weights) != 0)
                 return false;
@@ -328,6 +329,18 @@ void Examples()
     human.human = true;
     facts.mates = 5;
     wins(human, facts, "the human's wish before many mates");
+    // Beside a soft healer: the wish goes first, but it does not lead across the field
+    std::array<Facts, 2> wished{};
+    wished[0].unit = 1;
+    wished[0].healer = true;
+    wished[0].tough = 0.8f;
+    wished[1].unit = 2;
+    wished[1].human = true;
+    wished[1].tough = 2.4f;
+    WishBeforeTaste(wished);
+    Check(Pick(wished, 0, true, LONG_HELD).index == 1, "the human's wish before the bot's own taste");
+    wished[1].reachS = REACH_TOP_S;
+    Check(Pick(wished, 0, true, LONG_HELD).index == 0, "but not across the field");
     facts = {};
     facts.moon = true;
     wins(plain, facts, "the one not marked for control");
@@ -491,12 +504,14 @@ void SmallFight()
 
 void Kinds()
 {
-    Check(!IsHealer({false, false, 9.0f, Bar::Heal}), "a class that cannot heal is no healer");
-    Check(IsHealer({true, false, HEALER_MANA, Bar::None}), "a healer's class with a caster's mana looks like one");
-    Check(!IsHealer({true, false, 1.5f, Bar::None}), "with a fighter's mana it does not");
-    Check(IsHealer({true, false, 1.5f, Bar::Heal}), "until it is seen healing");
-    Check(!IsHealer({true, false, 9.0f, Bar::Damage}), "nor one that casts damage");
-    Check(!IsHealer({true, true, 9.0f, Bar::Heal}), "nor one in a form that does not heal");
+    Check(!IsHealer({false, false, 9.0f, 5, 0}), "a class that cannot heal is no healer");
+    Check(IsHealer({true, false, HEALER_MANA, 0, 0}), "a healer's class with a caster's mana looks like one");
+    Check(!IsHealer({true, false, 1.5f, 0, 0}), "with a fighter's mana it does not");
+    Check(IsHealer({true, false, 1.5f, 1, 0}), "until it is seen healing");
+    Check(!IsHealer({true, false, 9.0f, 0, 1}), "nor one that casts damage");
+    Check(IsHealer({true, false, 9.0f, 2, 6}) && !IsHealer({true, false, 9.0f, 1, 9}),
+          "a healer casts some damage, one heal makes none");
+    Check(!IsHealer({true, true, 9.0f, 5, 0}), "nor one in a form that does not heal");
 
     Check(ToughShare(20000.0f, 20000.0f, 1.0f, 0.0f) == 1.0f, "armour does not stop spells");
     Check(ToughShare(20000.0f, 20000.0f, 1.0f, 1.0f) == 2.0f, "it stops physical damage");

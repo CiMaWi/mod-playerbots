@@ -217,10 +217,12 @@ TargetRules::Bar BarOf(Unit const* unit)
                                                                         : TargetRules::Bar::None;
 }
 
-bool LooksLikeHealer(Player const* player, TargetRules::Bar bar)
+bool LooksLikeHealer(Player const* player, Sight const& sight)
 {
     TargetRules::HealerSigns signs;
-    signs.bar = bar;
+    signs.heals = sight.heals;
+    // A priest that deals damage shows it by its form
+    signs.damages = player->getClass() == CLASS_PRIEST ? 0 : sight.damages;
     uint8 const playerClass = player->getClass();
     signs.healerClass = playerClass == CLASS_PRIEST || playerClass == CLASS_PALADIN || playerClass == CLASS_SHAMAN ||
                         playerClass == CLASS_DRUID;
@@ -399,13 +401,11 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     facts.human = HumanFights(sight, mates.HumanOn(guid), nowMs) || facts.human;
     facts.mates = mates.MatesOn(guid);
     facts.burst = mates.BurstOn(guid) && CombatRecord::BigCooldownReady(bot);
-    // Healers cast damage spells too, the others hardly a heal; a priest that deals damage shows it by its form
-    if (sight.bar != TargetRules::Bar::Heal)
-        if (TargetRules::Bar const bar = BarOf(unit);
-            bar == TargetRules::Bar::Heal || (bar == TargetRules::Bar::Damage && unit->getClass() != CLASS_PRIEST))
-            sight.bar = bar;
+    TargetRules::Bar const bar = BarOf(unit);
+    sight.heals += bar == TargetRules::Bar::Heal ? 1 : 0;
+    sight.damages += bar == TargetRules::Bar::Damage ? 1 : 0;
     Player const* const player = unit->ToPlayer();
-    facts.healer = player && LooksLikeHealer(player, sight.bar);
+    facts.healer = player && LooksLikeHealer(player, sight);
     facts.tough = TargetRules::ToughShare(static_cast<float>(unit->GetHealth()), sides.averageHealth,
                                           player ? ArmourSeen(player) : 0.0f, sides.physical);
     if (Group* const group = bot->GetGroup())
@@ -524,7 +524,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI, true);
+    GroupIntents::Seen const mates = GroupIntents::Read(botAI);
     Sides const sides = SidesOf(botAI->GetBot(), candidates.players);
     // Beside creatures only the players are weighed for whom the bot leaves these aside
     std::array<Facts, ENEMIES_MAX> weighed;
@@ -557,6 +557,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (!weighedCount || (candidates.creatures && candidates.wished))
         return;
 
+    TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
     TargetRules::Choice const choice =
         TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs);
@@ -623,13 +624,18 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
 
     // The nearest are weighed, farther ones keep their place behind them
     std::size_t const count = std::min(enemies.size(), ENEMIES_MAX);
-    std::vector<std::pair<Facts, Unit*>> weighed;
-    weighed.reserve(count);
+    std::vector<Facts> facts;
+    facts.reserve(count);
     std::span<Unit* const> const near(enemies.data(), count);
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI, true);
+    GroupIntents::Seen const mates = GroupIntents::Read(botAI);
     Sides const sides = SidesOf(bot, near);
     for (Unit* unit : near)
-        weighed.emplace_back(FactsOf(botAI, state, unit, mates, sides, near, false, nowMs), unit);
+        facts.push_back(FactsOf(botAI, state, unit, mates, sides, near, false, nowMs));
+    TargetRules::WishBeforeTaste(facts);
+    std::vector<std::pair<Facts, Unit*>> weighed;
+    weighed.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+        weighed.emplace_back(facts[i], enemies[i]);
     std::sort(weighed.begin(), weighed.end(), [](auto const& left, auto const& right)
               { return TargetRules::Before(left.first, false, right.first, false, {}); });
     for (std::size_t i = 0; i < count; ++i)

@@ -79,7 +79,7 @@ bool GroupIntents::Seen::HumanOn(ObjectGuid enemy) const
                        [enemy](Mate const& mate) { return mate.human && mate.enemy == enemy; });
 }
 
-GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI, bool bots)
+GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI)
 {
     using GroupClaims::Intent;
     Seen seen;
@@ -88,8 +88,8 @@ GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI, bool bots)
         return seen;
 
     uint32 const nowMs = getMSTime();
-    uint32 const missPercent = bots ? botAI->GetTactics().GetSkillNoticeMissPercent() : 0;
-    bool const exempt = !bots || botAI->IsSkillExempt();
+    uint32 const missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
+    bool const exempt = botAI->IsSkillExempt();
     uint64 const reader = bot->GetGUID().GetCounter();
     for (Player* member : ReachRule::MembersInReach(bot))
     {
@@ -104,7 +104,7 @@ GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI, bool bots)
             continue;
         }
 
-        PlayerbotAI* const memberAI = bots ? GET_PLAYERBOT_AI(member) : nullptr;
+        PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (!memberAI || !memberAI->groupClaims)
             continue;
         GroupClaims::Store const& store = *memberAI->groupClaims;
