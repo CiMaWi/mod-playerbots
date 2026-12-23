@@ -681,9 +681,11 @@ inline DemandAnswer Demand(DemandInput const& input)
             std::uint32_t& left = item.poison == PoisonKind::Slowing ? slowingLeft : woundingLeft;
             if (entry.count == 0 || left == 0)
                 continue;
-            bool const usable = item.canUse && CoatsWeapons(input.cls) && input.offHand.found &&
-                                DemandDetail::NeedsMet(input, item.record->needs) &&
-                                Detail::ItemFits(*item.record, input.offHand);
+            bool const fits = (input.offHand.found && Detail::ItemFits(*item.record, input.offHand)) ||
+                              (item.poison == PoisonKind::Wounding && input.mainHand.found &&
+                               Detail::ItemFits(*item.record, input.mainHand));
+            bool const usable =
+                item.canUse && CoatsWeapons(input.cls) && fits && DemandDetail::NeedsMet(input, item.record->needs);
             DemandKeep keep;
             keep.entry = entry.item.entry;
             keep.slot = DemandSlot::CoatOff;
