@@ -24,7 +24,7 @@ enum Tool : std::uint32_t
     Interrupt = 1u << 0,
     Silence = 1u << 1,
     Stun = 1u << 2,
-    Fear = 1u << 3,  // horror and seduction too: what a fear answer stops, or shares its diminishing group with
+    Fear = 1u << 3,  // what a fear ward stops, a tremor ends
     Disorient = 1u << 4,
     Root = 1u << 5,
     Snare = 1u << 6,
@@ -38,9 +38,11 @@ enum Tool : std::uint32_t
     Disarm = 1u << 14,
     StopSpell = 1u << 15,  // takes a spell away: reflection, grounding, the shell
     ManaAttack = 1u << 16,
-    Reset = 1u << 17  // clears the clocks of other tools
+    Reset = 1u << 17,   // clears the clocks of other tools
+    Horror = 1u << 18,  // no ward and no tremor
+    Charm = 1u << 19    // charm and sleep: a tremor ends them, a ward does not stop them
 };
-constexpr std::size_t TOOL_KINDS = 18;
+constexpr std::size_t TOOL_KINDS = 20;
 
 // The core's class and race ids
 enum PlayerClass : std::uint8_t
@@ -68,7 +70,9 @@ enum PlayerRace : std::uint8_t
     Tauren = 6,
     Gnome = 7,
     Troll = 8,
-    BloodElf = 10
+    BloodElf = 10,
+    AllianceRaces = 101,  // every race of the side
+    HordeRaces = 102
 };
 
 // Who has it
@@ -111,15 +115,15 @@ constexpr std::array TOOLS = {
     ToolRow{Warrior, AnyRace, 12292, 30, Has::Chosen, Burst, 120, 180},               // Death Wish
     ToolRow{Warrior, AnyRace, 46924, 60, Has::Chosen, Burst | BreakControl, 75, 90},  // Bladestorm
 
-    ToolRow{Paladin, AnyRace, 853, 8, Has::Trained, Stun | Interrupt, 30, 60},               // Hammer of Justice
-    ToolRow{Paladin, AnyRace, 20066, 30, Has::Chosen, Disorient, 60, 60},                    // Repentance
-    ToolRow{Paladin, AnyRace, 1044, 18, Has::Trained, Escape, 25, 25},                       // Hand of Freedom
-    ToolRow{Paladin, AnyRace, 1022, 10, Has::Trained, Defence, 180, 300},                    // Hand of Protection
-    ToolRow{Paladin, AnyRace, 498, 6, Has::Trained, Defence, 120, 180},                      // Divine Protection
-    ToolRow{Paladin, AnyRace, 642, 34, Has::Trained, Immunity | BreakControl, 240, 300},     // Divine Shield
-    ToolRow{Paladin, AnyRace, 31884, 70, Has::Trained, Burst, 120, 180},                     // Avenging Wrath
-    ToolRow{Paladin, AnyRace, 633, 10, Has::Trained, Defence, 660, 1200},                    // Lay on Hands
-    ToolRow{Paladin, AnyRace, 31935, 50, Has::Chosen, Silence | Interrupt | Snare, 30, 30},  // Avenger's Shield
+    ToolRow{Paladin, AnyRace, 853, 8, Has::Trained, Stun | Interrupt, 30, 60},            // Hammer of Justice
+    ToolRow{Paladin, AnyRace, 20066, 40, Has::Chosen, Disorient, 60, 60},                 // Repentance
+    ToolRow{Paladin, AnyRace, 1044, 18, Has::Trained, Escape, 25, 25},                    // Hand of Freedom
+    ToolRow{Paladin, AnyRace, 1022, 10, Has::Trained, Defence, 180, 300},                 // Hand of Protection
+    ToolRow{Paladin, AnyRace, 498, 6, Has::Trained, Defence, 120, 180},                   // Divine Protection
+    ToolRow{Paladin, AnyRace, 642, 34, Has::Trained, Immunity | BreakControl, 240, 300},  // Divine Shield
+    ToolRow{Paladin, AnyRace, 31884, 70, Has::Trained, Burst, 120, 180},                  // Avenging Wrath
+    ToolRow{Paladin, AnyRace, 633, 10, Has::Trained, Defence, 660, 1200},                 // Lay on Hands
+    ToolRow{Paladin, AnyRace, 31935, 50, Has::Chosen, Snare, 30, 30},                     // Avenger's Shield
 
     ToolRow{Hunter, AnyRace, 5116, 8, Has::Trained, Snare, 12, 12},                   // Concussive Shot
     ToolRow{Hunter, AnyRace, 2974, 12, Has::Trained, Snare, 0, 0},                    // Wing Clip
@@ -134,9 +138,17 @@ constexpr std::array TOOLS = {
     ToolRow{Hunter, AnyRace, 19577, 30, Has::Chosen, Stun, 42, 60},                   // Intimidation
     ToolRow{Hunter, AnyRace, 3045, 26, Has::Trained, Burst, 180, 300},                // Rapid Fire
     ToolRow{Hunter, AnyRace, 53271, 75, Has::Trained, Escape, 60, 60},                // Master's Call
-    ToolRow{Hunter, AnyRace, 19386, 40, Has::Chosen, Disorient, 54, 60},              // Wyvern Sting
-    ToolRow{Hunter, AnyRace, 23989, 40, Has::Chosen, Reset, 180, 180},                // Readiness
+    ToolRow{Hunter, AnyRace, 19386, 40, Has::Chosen, Charm | Disorient, 54, 60},      // Wyvern Sting
+    ToolRow{Hunter, AnyRace, 23989, 30, Has::Chosen, Reset, 180, 180},                // Readiness
     ToolRow{Hunter, AnyRace, 3034, 36, Has::Trained, ManaAttack, 15, 15},             // Viper Sting
+    ToolRow{Hunter, AnyRace, 50541, 20, Has::Chosen, Disarm, 42, 60},                 // Snatch, a pet's from here on
+    ToolRow{Hunter, AnyRace, 50245, 20, Has::Chosen, Root, 28, 40},                   // Pin
+    ToolRow{Hunter, AnyRace, 4167, 20, Has::Chosen, Root, 28, 40},                    // Web
+    ToolRow{Hunter, AnyRace, 54706, 20, Has::Chosen, Root, 28, 40},                   // Venom Web Spray
+    ToolRow{Hunter, AnyRace, 50479, 20, Has::Chosen, Interrupt, 28, 40},              // Nether Shock
+    ToolRow{Hunter, AnyRace, 26090, 20, Has::Chosen, Interrupt, 21, 30},              // Pummel
+    ToolRow{Hunter, AnyRace, 50519, 20, Has::Chosen, Stun, 42, 60},                   // Sonic Blast
+    ToolRow{Hunter, AnyRace, 50518, 20, Has::Chosen, Stun, 28, 40},                   // Ravage
 
     ToolRow{Rogue, AnyRace, 1784, 1, Has::Trained, Stealth, 4, 10},                      // Stealth
     ToolRow{Rogue, AnyRace, 1766, 12, Has::Trained, Interrupt, 10, 10},                  // Kick
@@ -144,7 +156,7 @@ constexpr std::array TOOLS = {
     ToolRow{Rogue, AnyRace, 6770, 10, Has::Trained, Disorient, 0, 0},                    // Sap
     ToolRow{Rogue, AnyRace, 1833, 26, Has::Trained, Stun, 0, 0},                         // Cheap Shot
     ToolRow{Rogue, AnyRace, 408, 30, Has::Trained, Stun, 20, 20},                        // Kidney Shot
-    ToolRow{Rogue, AnyRace, 2094, 34, Has::Trained, Fear, 120, 180},                     // Blind, of the fear group
+    ToolRow{Rogue, AnyRace, 2094, 34, Has::Trained, Disorient, 120, 180},                // Blind
     ToolRow{Rogue, AnyRace, 51722, 20, Has::Trained, Disarm, 60, 60},                    // Dismantle
     ToolRow{Rogue, AnyRace, 5277, 8, Has::Trained, Defence, 120, 180},                   // Evasion
     ToolRow{Rogue, AnyRace, 2983, 10, Has::Trained, Closer | Escape, 120, 180},          // Sprint
@@ -160,7 +172,7 @@ constexpr std::array TOOLS = {
     ToolRow{Priest, AnyRace, 15487, 30, Has::Chosen, Silence | Interrupt, 45, 45},  // Silence
     ToolRow{Priest, AnyRace, 33206, 50, Has::Chosen, Defence, 144, 180},            // Pain Suppression
     ToolRow{Priest, AnyRace, 47585, 60, Has::Chosen, Defence | Escape, 75, 120},    // Dispersion
-    ToolRow{Priest, AnyRace, 64044, 50, Has::Chosen, Fear | Disarm, 60, 120},       // Psychic Horror
+    ToolRow{Priest, AnyRace, 64044, 50, Has::Chosen, Horror | Disarm, 60, 120},     // Psychic Horror
     ToolRow{Priest, AnyRace, 47788, 60, Has::Chosen, Defence, 60, 180},             // Guardian Spirit
     ToolRow{Priest, AnyRace, 10060, 40, Has::Chosen, Burst, 96, 120},               // Power Infusion
     ToolRow{Priest, AnyRace, 6346, 20, Has::Trained, BreakControl, 120, 180},       // Fear Ward
@@ -169,26 +181,27 @@ constexpr std::array TOOLS = {
     ToolRow{DeathKnight, AnyRace, 49576, 55, Has::Trained, Closer, 25, 35},                    // Death Grip
     ToolRow{DeathKnight, AnyRace, 47528, 57, Has::Trained, Interrupt, 10, 10},                 // Mind Freeze
     ToolRow{DeathKnight, AnyRace, 47476, 59, Has::Trained, Silence | Interrupt, 100, 120},     // Strangulate
-    ToolRow{DeathKnight, AnyRace, 45524, 58, Has::Trained, Snare | Root, 0, 0},                // Chains of Ice
+    ToolRow{DeathKnight, AnyRace, 45524, 58, Has::Trained, Snare, 0, 0},                       // Chains of Ice
     ToolRow{DeathKnight, AnyRace, 48792, 62, Has::Trained, Defence | BreakControl, 120, 120},  // Icebound Fortitude
     ToolRow{DeathKnight, AnyRace, 48707, 68, Has::Trained, StopSpell, 45, 45},                 // Anti-Magic Shell
     ToolRow{DeathKnight, AnyRace, 49039, 55, Has::Chosen, BreakControl, 120, 120},             // Lichborne
     ToolRow{DeathKnight, AnyRace, 49203, 55, Has::Chosen, Disorient, 60, 60},                  // Hungering Cold
     ToolRow{DeathKnight, AnyRace, 49206, 60, Has::Chosen, Burst, 180, 180},                    // Summon Gargoyle
     ToolRow{DeathKnight, AnyRace, 49028, 60, Has::Chosen, Burst, 90, 90},                      // Dancing Rune Weapon
+    ToolRow{DeathKnight, AnyRace, 47481, 56, Has::Chosen, Stun | Interrupt, 60, 60},           // Gnaw, the ghoul's
 
-    ToolRow{Shaman, AnyRace, 57994, 16, Has::Trained, Interrupt, 5, 6},    // Wind Shear
-    ToolRow{Shaman, AnyRace, 8177, 30, Has::Trained, StopSpell, 13, 15},   // Grounding Totem
-    ToolRow{Shaman, AnyRace, 51514, 80, Has::Trained, Disorient, 45, 45},  // Hex
-    ToolRow{Shaman, AnyRace, 51490, 60, Has::Chosen, Escape, 35, 45},      // Thunderstorm
-    ToolRow{Shaman, AnyRace, 51533, 60, Has::Chosen, Burst, 180, 180},     // Feral Spirit
-    ToolRow{Shaman, AnyRace, 30823, 50, Has::Chosen, Defence, 60, 60},     // Shamanistic Rage
-    ToolRow{Shaman, AnyRace, 2825, 70, Has::Trained, Burst, 300, 300},     // Bloodlust
-    ToolRow{Shaman, AnyRace, 32182, 70, Has::Trained, Burst, 300, 300},    // Heroism
-    ToolRow{Shaman, AnyRace, 16166, 40, Has::Chosen, Burst, 150, 180},     // Elemental Mastery
-    ToolRow{Shaman, AnyRace, 8143, 18, Has::Trained, BreakControl, 0, 0},  // Tremor Totem
-    ToolRow{Shaman, AnyRace, 2484, 6, Has::Trained, Snare, 13, 15},        // Earthbind Totem
-    ToolRow{Shaman, AnyRace, 8056, 20, Has::Trained, Snare, 5, 6},         // Frost Shock
+    ToolRow{Shaman, AnyRace, 57994, 16, Has::Trained, Interrupt, 5, 6},        // Wind Shear
+    ToolRow{Shaman, AnyRace, 8177, 30, Has::Trained, StopSpell, 13, 15},       // Grounding Totem
+    ToolRow{Shaman, AnyRace, 51514, 80, Has::Trained, Disorient, 45, 45},      // Hex
+    ToolRow{Shaman, AnyRace, 51490, 60, Has::Chosen, Escape, 35, 45},          // Thunderstorm
+    ToolRow{Shaman, AnyRace, 51533, 60, Has::Chosen, Burst, 180, 180},         // Feral Spirit
+    ToolRow{Shaman, AnyRace, 30823, 50, Has::Chosen, Defence, 60, 60},         // Shamanistic Rage
+    ToolRow{Shaman, HordeRaces, 2825, 70, Has::Trained, Burst, 300, 300},      // Bloodlust
+    ToolRow{Shaman, AllianceRaces, 32182, 70, Has::Trained, Burst, 300, 300},  // Heroism
+    ToolRow{Shaman, AnyRace, 16166, 40, Has::Chosen, Burst, 150, 180},         // Elemental Mastery
+    ToolRow{Shaman, AnyRace, 8143, 18, Has::Trained, BreakControl, 0, 0},      // Tremor Totem
+    ToolRow{Shaman, AnyRace, 2484, 6, Has::Trained, Snare, 13, 15},            // Earthbind Totem
+    ToolRow{Shaman, AnyRace, 8056, 20, Has::Trained, Snare, 5, 6},             // Frost Shock
 
     ToolRow{Mage, AnyRace, 118, 8, Has::Trained, Disorient, 0, 0},                       // Polymorph
     ToolRow{Mage, AnyRace, 122, 10, Has::Trained, Root, 20, 25},                         // Frost Nova
@@ -205,18 +218,20 @@ constexpr std::array TOOLS = {
     ToolRow{Mage, AnyRace, 55342, 80, Has::Trained, Burst, 180, 180},                    // Mirror Image
     ToolRow{Mage, AnyRace, 66, 68, Has::Trained, Stealth | Escape, 126, 180},            // Invisibility
     ToolRow{Mage, AnyRace, 11113, 30, Has::Chosen, Snare, 30, 30},                       // Blast Wave
-    ToolRow{Mage, AnyRace, 31589, 40, Has::Chosen, Snare, 0, 0},                         // Slow
+    ToolRow{Mage, AnyRace, 31589, 50, Has::Chosen, Snare, 0, 0},                         // Slow
+    ToolRow{Mage, AnyRace, 33395, 50, Has::Chosen, Root, 25, 25},                        // Freeze, the elemental's
 
     ToolRow{Warlock, AnyRace, 5782, 8, Has::Trained, Fear, 0, 0},                    // Fear
     ToolRow{Warlock, AnyRace, 5484, 40, Has::Trained, Fear, 32, 40},                 // Howl of Terror
-    ToolRow{Warlock, AnyRace, 6789, 42, Has::Trained, Fear, 120, 120},               // Death Coil
+    ToolRow{Warlock, AnyRace, 6789, 42, Has::Trained, Horror, 120, 120},             // Death Coil
     ToolRow{Warlock, AnyRace, 30283, 50, Has::Chosen, Stun, 20, 20},                 // Shadowfury
     ToolRow{Warlock, AnyRace, 47241, 60, Has::Chosen, Burst, 126, 180},              // Metamorphosis
     ToolRow{Warlock, AnyRace, 48020, 80, Has::Trained, Escape, 26, 30},              // Demonic Circle: Teleport
     ToolRow{Warlock, AnyRace, 19244, 36, Has::Chosen, Interrupt | Silence, 24, 24},  // Spell Lock, the felhunter's
-    ToolRow{Warlock, AnyRace, 6358, 26, Has::Chosen, Fear, 0, 0},                    // Seduction, the succubus's
-    ToolRow{Warlock, AnyRace, 5138, 24, Has::Trained, ManaAttack, 0, 0},             // Drain Mana
-    ToolRow{Warlock, AnyRace, 18223, 30, Has::Chosen, Snare, 0, 0},                  // Curse of Exhaustion
+    ToolRow{Warlock, AnyRace, 6358, 26, Has::Chosen, Charm, 0, 0},                   // Seduction, the succubus's
+    ToolRow{Warlock, AnyRace, 30151, 50, Has::Chosen, Closer | Stun | Interrupt, 30, 30},  // Intercept, the felguard's
+    ToolRow{Warlock, AnyRace, 5138, 24, Has::Trained, ManaAttack, 0, 0},                   // Drain Mana
+    ToolRow{Warlock, AnyRace, 18223, 30, Has::Chosen, Snare, 0, 0},                        // Curse of Exhaustion
 
     ToolRow{Druid, AnyRace, 339, 8, Has::Trained, Root, 0, 0},                        // Entangling Roots
     ToolRow{Druid, AnyRace, 5211, 14, Has::Trained, Stun | Interrupt, 30, 60},        // Bash
@@ -427,10 +442,26 @@ inline Use const* UseOf(Record const* record, std::uint8_t tool)
     return nullptr;
 }
 
+constexpr bool OfRace(PlayerRace asked, std::uint8_t race)
+{
+    bool const horde = race == Orc || race == Undead || race == Tauren || race == Troll || race == BloodElf;
+    switch (asked)
+    {
+        case AnyRace:
+            return true;
+        case HordeRaces:
+            return horde;
+        case AllianceRaces:
+            return !horde;
+        default:
+            return race == asked;
+    }
+}
+
 constexpr bool Fits(ToolRow const& row, Enemy const& enemy)
 {
-    return (row.playerClass == AnyClass || row.playerClass == enemy.playerClass) &&
-           (row.race == AnyRace || row.race == enemy.race) && row.level <= enemy.level;
+    return (row.playerClass == AnyClass || row.playerClass == enemy.playerClass) && OfRace(row.race, enemy.race) &&
+           row.level <= enemy.level;
 }
 
 // Whether it is on its cooldown for sure: seen within its shortest clock

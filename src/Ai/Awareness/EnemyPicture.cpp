@@ -39,11 +39,12 @@ constexpr float SEEN_YARDS = 60.0f;
 constexpr uint32 TEACH_EVERY_MS = 1000;
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
-// On the enemy itself, for all who watch it: when a cast that only teaches a school was last noted, and the lock that
-// runs, so that an interrupt that stopped nothing is not taken for a new one
+// On the enemy itself, for all who watch it: when a cast that only teaches how it fights was last noted, and the lock
+// that runs, so that an interrupt that stopped nothing is not taken for a new one
 struct Clock : public DataMap::Base
 {
-    uint32 teachMs = 0;
+    uint32 damageMs = 0;
+    uint32 healMs = 0;
     uint8 lockedSchools = 0;
     uint32 lockMs = 0;
     uint32 lockForMs = 0;
@@ -64,10 +65,10 @@ Player* PlayerOf(Unit* enemy) { return enemy ? enemy->ToPlayer() : nullptr; }
 
 Rules::Record const* RecordOf(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
 {
-    Store const* const store = botAI->enemyPicture.get();
-    return store && store->place == PlaceOf(botAI->GetBot())
-               ? Rules::Find(store->memory, enemy->GetGUID().GetRawValue(), nowMs)
-               : nullptr;
+    std::unique_ptr<Store>& store = botAI->enemyPicture;
+    if (store && store->place != PlaceOf(botAI->GetBot()))
+        store.reset();
+    return store ? Rules::Find(store->memory, enemy->GetGUID().GetRawValue(), nowMs) : nullptr;
 }
 
 Rules::Record& Note(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
@@ -142,8 +143,7 @@ uint8 ToolOf(SpellInfo const* info) { return Rules::ToolOf(sSpellMgr->GetFirstSp
 void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
 {
     Player* const locked = PlayerOf(target);
-    if (!locked || !locked->IsInMap(caster) || !info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) ||
-        info->GetDuration() <= 0)
+    if (!locked || !locked->IsInMap(caster) || info->GetDuration() <= 0)
         return;
 
     Clock& clock = *locked->CustomData.GetDefault<Clock>(CLOCK_KEY);
@@ -216,7 +216,8 @@ Rules::Look LookOf(Player* bot, Player* enemy)
 
 bool Shown(Player* bot, Unit* enemy)
 {
-    return bot && enemy && enemy->IsInWorld() && bot->IsInMap(enemy) && bot->CanSeeOrDetect(enemy);
+    return bot && enemy && enemy->IsInWorld() && bot->IsWithinDistInMap(enemy, bot->GetVisibilityRange()) &&
+           bot->CanSeeOrDetect(enemy);
 }
 
 void OnSpellGo(Player* caster, Spell const* spell)
@@ -235,7 +236,12 @@ void OnSpellGo(Player* caster, Spell const* spell)
 
 void OnSpellCast(Spell const* spell, Unit* caster)
 {
-    if (!caster || !spell || spell->IsTriggered() || spell->IsAutoRepeat())
+    if (!caster || !spell || spell->IsAutoRepeat())
+        return;
+    // A triggered cast is no choice of its caster, but a charge's interrupt locks by one
+    SpellInfo const* const info = spell->GetSpellInfo();
+    bool const interrupts = info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+    if (spell->IsTriggered() && !interrupts)
         return;
     Player* const actor = ActorOf(caster);
     if (!actor || !actor->IsInMap(caster))
@@ -244,9 +250,11 @@ void OnSpellCast(Spell const* spell, Unit* caster)
     if (!InPvpFight(actor, target))
         return;
 
-    SpellInfo const* const info = spell->GetSpellInfo();
     uint32 const nowMs = getMSTime();
-    NoteLock(caster, target, info, nowMs);
+    if (interrupts)
+        NoteLock(caster, target, info, nowMs);
+    if (spell->IsTriggered())
+        return;
 
     uint8 const tool = ToolOf(info);
     if (Hides(tool))
@@ -266,9 +274,10 @@ void OnSpellCast(Spell const* spell, Unit* caster)
         if (!heals && !damages)
             return;
         Clock& clock = *actor->CustomData.GetDefault<Clock>(CLOCK_KEY);
-        if (getMSTimeDiff(clock.teachMs, nowMs) < TEACH_EVERY_MS)
+        uint32& lastMs = heals ? clock.healMs : clock.damageMs;
+        if (getMSTimeDiff(lastMs, nowMs) < TEACH_EVERY_MS)
             return;
-        clock.teachMs = nowMs;
+        lastMs = nowMs;
     }
 
     uint64 const receiver = (target ? target : caster)->GetGUID().GetRawValue();
@@ -349,8 +358,10 @@ bool ShownBurst(PlayerbotAI* botAI, Unit* enemy)
     if (!Shown(botAI->GetBot(), enemy))
         return false;
     for (Rules::ToolRow const& row : Rules::TOOLS)
-        if ((row.kinds & Rules::Burst) && enemy->HasAura(row.spell))
-            return true;
+        if (row.kinds & Rules::Burst)
+            for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
+                if (enemy->HasAura(rank))
+                    return true;
     return false;
 }
 }  // namespace EnemyPicture

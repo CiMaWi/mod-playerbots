@@ -79,8 +79,35 @@ std::map<std::uint32_t, SpellRow> ReadSpells(std::string const& folder)
     return spells;
 }
 
+// The level a talent's spell opens at, by its row
+std::map<std::uint32_t, std::uint32_t> ReadTalents(std::string const& folder)
+{
+    constexpr std::size_t HEADER = 20;
+    constexpr std::uint32_t FIRST_LEVEL = 10;
+    constexpr std::uint32_t LEVELS_PER_ROW = 5;
+    std::ifstream file(folder + "/Talent.dbc", std::ios::binary);
+    std::vector<char> const data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::map<std::uint32_t, std::uint32_t> levels;
+    if (data.size() < HEADER || std::memcmp(data.data(), "WDBC", 4) != 0)
+        return levels;
+    auto const word = [&data](std::size_t at)
+    {
+        std::uint32_t value = 0;
+        std::memcpy(&value, data.data() + at, sizeof(value));
+        return value;
+    };
+    for (std::size_t i = 0; i < word(4); ++i)
+    {
+        std::size_t const at = HEADER + i * word(12);
+        levels[word(at + 4 * 4)] = FIRST_LEVEL + LEVELS_PER_ROW * word(at + 2 * 4);  // its first rank, its row
+    }
+    return levels;
+}
+
 void Table(std::string const& folder)
 {
+    std::map<std::uint32_t, std::uint32_t> const talents = ReadTalents(folder);
+    Check(talents.size() > 800, "table: Talent.dbc read");
     std::map<std::uint32_t, SpellRow> const spells = ReadSpells(folder);
     Check(spells.size() > 40000, "table: Spell.dbc read");
     for (std::size_t i = 0; i < TOOLS.size(); ++i)
@@ -100,6 +127,10 @@ void Table(std::string const& folder)
               "table: " + name + " shortest");
         Check(row.has == Has::Chosen || row.race != AnyRace || spell.level == row.level,
               "table: " + name + " level, the game has " + std::to_string(spell.level));
+        auto const talent = talents.find(row.spell);
+        Check(talent == talents.end() ||
+                  (row.has == Has::Chosen && (row.playerClass == DeathKnight || talent->second == row.level)),
+              "table: " + name + " is a talent of its level");
         Check(row.kinds != 0 && row.kinds < (1u << TOOL_KINDS), "table: " + name + " kinds");
         Check(ToolOf(row.spell) == i, "table: " + name + " stands once");
     }
