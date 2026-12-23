@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "EventLog.h"
+#include "GlyphReader.h"
 #include "Item.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
@@ -152,7 +153,8 @@ std::unordered_map<uint32, LoadoutRules::SwapPlan>& Plans()
 }
 
 // ActivateSpec, then what the group needs to be whole: the trained ranks carry the group's spec mask, so they are
-// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only)
+// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only) for
+// a bot that is granted free glyphs, not for one that keeps its possessions
 void Activate(Player* bot, uint8 want)
 {
     if (bot->GetActiveSpec() == want)
@@ -166,6 +168,7 @@ void Activate(Player* bot, uint8 want)
     factory.LearnTalentSpellRanks();
     if (want == 1)
         factory.InitGlyphs(true);
+    GlyphReader::RefreshSoon(bot);
     bot->SendTalentsInfoData(false);
 }
 
@@ -188,7 +191,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
     out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
-    out.score = calc.CalculateItem(out.entry, item->GetItemRandomPropertyId(), slot);
+    out.score = calc.CalculatePiece(item, slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;
 }

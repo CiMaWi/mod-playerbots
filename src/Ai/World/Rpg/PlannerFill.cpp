@@ -58,17 +58,9 @@
 #include "LoneKeys.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
-#include "NewRpgOutdoorPvP.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
 #include "ObjectMgr.h"
-#include "ObjectiveBoard.h"
-#include "ObjectiveCatalog.h"
-#include "ObjectiveCrowd.h"
-#include "ObjectiveMemory.h"
-#include "ObjectiveQuests.h"
-#include "ObjectiveTokens.h"
-#include "ObjectiveWishRules.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
@@ -103,7 +95,6 @@
 #include "UpkeepNeedRules.h"
 #include "World.h"
 #include "WorldLog.h"
-#include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -226,8 +217,8 @@ bool FriendOrGuildMate(Player* bot, uint32 asker)
 
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
 // takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. A
-// test's bot reads only its crew's offers (TestConstraints::ReadsOffer)
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
+// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
                                        uint32 crew)
 {
@@ -278,7 +269,7 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
 // fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
-// snapshot. A bot under a test's constraints asks only under asks (TestConstraints::MayAskDungeon)
+// snapshot. An isolated test bot asks only under asks (TestConstraints::MayAskDungeon)
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Set constraints)
 {
     std::vector<Goals::DungeonCandidate> candidates;
@@ -373,21 +364,34 @@ void FillBags(Player* bot, Snapshot& snapshot)
 {
     snapshot.bagSlots = static_cast<uint16>(BagSlots(bot));
     uint32 free = 0;
-    auto const count = [&free](Item const* item)
+    auto const stack = [&snapshot](Item const* item)
+    {
+        if (item && item->GetCount() < item->GetTemplate()->GetMaxStackSize())
+            snapshot.partStacks.push_back(item->GetEntry());
+    };
+    auto const count = [&free, &stack](Item const* item)
     {
         if (!item)
             ++free;
+        stack(item);
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         count(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
     for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
     {
         Bag const* bag = bot->GetBagByPos(bagSlot);
-        if (!bag || bag->GetTemplate()->Class != ITEM_CLASS_CONTAINER ||
-            bag->GetTemplate()->SubClass != ITEM_SUBCLASS_CONTAINER)
+        if (!bag)
             continue;
+        bool const general = bag->GetTemplate()->Class == ITEM_CLASS_CONTAINER &&
+                             bag->GetTemplate()->SubClass == ITEM_SUBCLASS_CONTAINER;
         for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-            count(bag->GetItemByPos(static_cast<uint8>(slot)));
+        {
+            Item const* item = bag->GetItemByPos(static_cast<uint8>(slot));
+            if (general)
+                count(item);
+            else
+                stack(item);
+        }
     }
     snapshot.bagFree = static_cast<uint16>(free);
     snapshot.unarmed = !bot->GetWeaponForAttack(BASE_ATTACK);
@@ -1003,66 +1007,6 @@ std::vector<uint32> SeenZones(Player* bot)
     return seen;
 }
 
-// Outdoor-pvp-objectives WOP14: the outdoor PvP areas of the bot's map with what the bot knows of them; none while
-// world PvP is off, and none for a bot that raises no flag. Another map is no pastime's trip (a quest's way there is
-// the quest route's). O(areas), and O(group) once
-std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* bot)
-{
-    std::vector<Goals::ObjectiveCandidate> candidates;
-    if (!sPlayerbotAIConfig.WorldPvp.Enable || !botAI->IsPersistentBot())
-        return candidates;
-    uint8 const side = bot->GetTeamId() == TEAM_HORDE ? Objectives::SIDE_HORDE : Objectives::SIDE_ALLIANCE;
-    uint32 const now = getMSTime();
-    auto const minutesAgo = [now](uint32 since) -> std::optional<float>
-    {
-        if (!since)
-            return std::nullopt;
-        return static_cast<float>(getMSTimeDiff(since, now)) / (MINUTE * IN_MILLISECONDS);
-    };
-    bool const grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
-    auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&botAI->rpgInfo.data);
-    for (Objectives::AreaRow const& row : Objectives::AREAS)
-    {
-        if (row.map != bot->GetMapId())
-            continue;
-        Goals::ObjectiveCandidate candidate;
-        candidate.area = row.area;
-        candidate.place = {row.map, row.depots[side].x, row.depots[side].y, row.depots[side].z};
-        float nearest = std::numeric_limits<float>::max();
-        for (Objectives::Point const& point : row.points)
-            if (float const yards = bot->GetExactDist2d(point.x, point.y); yards < nearest)
-            {
-                nearest = yards;
-                candidate.place = {row.map, point.FootX(), point.FootY(), point.FootZ()};
-            }
-        candidate.walkMinutes = std::numeric_limits<float>::quiet_NaN();
-        candidate.crowding = Objectives::Crowding(row, side, visit && visit->area == row.area);
-        Objectives::WishFacts& facts = candidate.facts;
-        facts.usable = ObjectiveCatalog::Usable(row.area);
-        facts.open = ContentLocks::Open(row.map, row.zone);
-        facts.fit = bot->IsAlive() && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
-        facts.grouped = grouped;
-        facts.known = ObjectiveBoard::See(botAI, row.area);
-        Objectives::AreaMemory const& memory = botAI->objectiveMemory.Of(row.area);
-        facts.knownMinutesAgo = static_cast<uint32>(minutesAgo(memory.seenMs).value_or(0.0f));
-        facts.leftMinutesAgo = minutesAgo(memory.leftMs);
-        facts.failedMinutesAgo = minutesAgo(memory.failedMs);
-        facts.askedMinutesAgo = minutesAgo(memory.askedMs);
-        facts.side = side;
-        ObjectiveQuests::Errand const errand =
-            ObjectiveQuests::Of(botAI, row, Objectives::Fresh(facts) ? facts.known : std::nullopt);
-        facts.questWorth = errand.worth;
-        if (facts.usable && bot->GetLevel() >= row.minLevel)
-            facts.currencyMinutes = ObjectiveTokens::MinutesOf(botAI, row, errand.quests);
-        if (Objectives::NeedsParty(row, facts))
-            candidate.place = {row.map, row.camps[side].x, row.camps[side].y, row.camps[side].z};
-        if (errand.giver)  // a quest not taken yet: the visit's first way
-            candidate.place = {errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z};
-        candidates.push_back(std::move(candidate));
-    }
-    return candidates;
-}
-
 namespace
 {
 // `questing`: the bot's snapshot is a questing group's member's (Situation::servicePlaces is filled, WS18g)
@@ -1076,7 +1020,9 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     // job adds the trainer's spells
     situation.questsHeld = !TestConstraints::QuestChoicesAllowed(botAI->testConstraints);  // a test's noquest
     situation.fightsHeld = !TestConstraints::StartsFights(botAI->testConstraints);         // a test's nofight
-    situation.questingOnly = sPlayerbotAIConfig.Lone.TestQuestingOnly;  // the questing test's setting (WQ37)
+    // The questing test's setting (WQ37) or a test's questonly
+    situation.questingOnly =
+        TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);
     situation.governed = botAI->KeepsPossessions();
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take

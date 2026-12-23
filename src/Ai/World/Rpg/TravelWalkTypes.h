@@ -46,7 +46,6 @@ struct LinkWalk
     bool orderedOnce{false};
     std::uint8_t strikes{0};
     std::uint16_t moves{0};
-    std::uint16_t hops{0};
 
     bool Active() const { return mode != Mode::None; }
     bool On(std::uint32_t a, std::uint32_t b) const { return Active() && from == a && to == b; }

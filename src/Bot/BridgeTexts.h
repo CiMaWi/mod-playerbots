@@ -703,11 +703,6 @@ inline constexpr char const* USE_ITEM_ITEM = "An item you wear or carry, by name
 inline constexpr char const* USE_ITEM_TARGET =
     "Whom or what it is used on, by name; your own name for yourself or when it needs no target.";
 
-// The catalogue's sentence of the act attack_own_target.
-inline constexpr char const* ATTACK_OWN_TARGET_SENTENCE = "Attack the enemy you have targeted.";
-
-// The catalogue's sentence of the target parameter of attack.
-inline constexpr char const* ATTACK_TARGET = "The enemy you have targeted, by name.";
 }  // namespace Acts
 
 // ---------------------------------------------------------------------------------------------
@@ -849,6 +844,12 @@ inline constexpr char const* NEEDS_NONE_SET_ASIDE = "none of it is set aside";
 // Follows the gold set aside for a need with a price; what going without costs follows.
 inline constexpr char const* NEEDS_GOING_WITHOUT = "; going without means ";
 
+// A need the auction house is to fill: NEEDS_MARKET_LEAD, the item, NEEDS_MARKET_PAY, the most it pays,
+// NEEDS_MARKET_EACH when it looks for more than one; how much of it is set aside follows.
+inline constexpr char const* NEEDS_MARKET_LEAD = "I am looking for ";
+inline constexpr char const* NEEDS_MARKET_PAY = " at the auction house and would pay at most ";
+inline constexpr char const* NEEDS_MARKET_EACH = " for each";
+
 // What the bot saves for when no need and no riding rank names it.
 inline constexpr char const* NEEDS_WHAT_IS_COMING = "what is coming";
 
@@ -971,6 +972,10 @@ inline constexpr char const* QUEST_IMPOSSIBLE = "That is a quest you cannot fini
 inline constexpr char const* QUEST_OUTRANKED = "You have other quests that come first.";
 inline constexpr char const* QUEST_ABROAD = "The quests of this land are for its own young folk, not for you.";
 
+// What the model is told when the reason is only_talk (LC29a): the one who asked is another bot, and the act is more
+// than speech.
+inline constexpr char const* ONLY_TALK = "With them you only talk; you do nothing else at their word.";
+
 // ---------------------------------------------------------------------------------------------
 // Told by the chat module (mod-ollama-chat), not by the registry
 // ---------------------------------------------------------------------------------------------
@@ -1038,6 +1043,19 @@ inline constexpr char const* SENTENCES[] = {"You just put on an item that is bet
 inline constexpr char const* DETAIL_LEADS[] = {
     "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", ""};
 }  // namespace Starters
+
+// ---------------------------------------------------------------------------------------------
+// 7b. Places: where a line was said, when it was not said to the bot face to face (LC27; read by the chat module)
+// ---------------------------------------------------------------------------------------------
+namespace Places
+{
+// One observation of a turn that answers a player's line in guild chat or a channel; the bridge itself words such a
+// line as said to the bot.
+inline constexpr char const* GUILD = "It was said in guild chat.";
+inline constexpr char const* GENERAL = "It was said in the General channel.";
+inline constexpr char const* TRADE = "It was said in the Trade channel.";
+inline constexpr char const* LOCAL_DEFENSE = "It was said in the LocalDefense channel.";
+}  // namespace Places
 
 // ---------------------------------------------------------------------------------------------
 // 8. Codes on the wire
@@ -1176,6 +1194,18 @@ inline constexpr char const* BAGS_BANK_FREE = "bank_free";
 // The route topic's failure word for a place the bot does not know.
 inline constexpr char const* ROUTE_UNKNOWN_PLACE = "unknown_place";
 
+// The route topic's sentence when the legs are those of the trip the bot is on.
+inline constexpr char const* ROUTE_WAY_TAKING = "This is the way you are taking now.";
+
+// The route topic's sentence when the bot is not on its way there.
+inline constexpr char const* ROUTE_WAY_WOULD = "This is the way you would take; you are not on your way there.";
+
+// The quests topic's reasons for a quest the bot gave up (the bridge's words, link.mjs QUEST_REASONS).
+inline constexpr char const* QUEST_NO_TIME = "no_time";
+inline constexpr char const* QUEST_NOTHING_FOUND = "nothing_found";
+inline constexpr char const* QUEST_NO_ENDER = "no_ender";
+inline constexpr char const* QUEST_TOO_HARD = "too_hard";
+
 // The needs topic's row word for a bot the upkeep rules do not govern.
 inline constexpr char const* NEEDS_ROW_PROVIDED = "provided";
 
@@ -1202,6 +1232,7 @@ inline constexpr char const* ROW_CURRENT = "current";
 inline constexpr char const* ROW_TOTAL = "total";
 inline constexpr char const* ROW_LEG = "leg";
 inline constexpr char const* ROW_FAILED = "failed";
+inline constexpr char const* ROW_WAY = "way";
 inline constexpr char const* ROW_TAKE = "take";
 inline constexpr char const* ROW_TASK = "task";
 inline constexpr char const* ROW_TURN_IN = "turn_in";

@@ -110,6 +110,9 @@ void GenericDruidNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trig
 {
     NonCombatStrategy::InitTriggers(triggers);
 
+    triggers.push_back(
+        new TriggerNode("cat gates open soon", {NextAction("prowl", 41.0f), NextAction("cat form", 40.0f)}));
+    triggers.push_back(new TriggerNode("gates open soon", {NextAction("nature's grasp", 39.0f)}));
     triggers.push_back(new TriggerNode("mark of the wild", { NextAction("mark of the wild", 14.0f) }));
     triggers.push_back(new TriggerNode("party member cure poison", { NextAction("abolish poison on party", 20.0f) }));
     triggers.push_back(new TriggerNode("party member dead", { NextAction("revive", ACTION_CRITICAL_HEAL + 10) }));

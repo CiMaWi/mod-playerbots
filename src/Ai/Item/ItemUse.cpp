@@ -22,6 +22,8 @@
 #include "EventLog.h"
 #include "FoodActions.h"
 #include "GameObject.h"
+#include "GlyphReader.h"
+#include "GlyphRules.h"
 #include "Item.h"
 #include "ItemPackets.h"
 #include "ItemUsableRules.h"
@@ -32,6 +34,7 @@
 #include "ItemUseRules.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -257,15 +260,39 @@ TargetView ViewOfItem(Item* target)
     return view;
 }
 
+// Economy EC62b: the GlyphProperties id a use puts into a slot, 0 when the spell applies none
+std::uint32_t GlyphOf(SpellInfo const* spellInfo)
+{
+    for (SpellEffectInfo const& effect : spellInfo->Effects)
+        if (effect.Effect == SPELL_EFFECT_APPLY_GLYPH)
+            return static_cast<std::uint32_t>(effect.MiscValue);
+    return 0;
+}
+
+// A glyph's slot, which the engine reads only after it took the item (GlyphRules::Takes)
+Cause GlyphCheck(Player* bot, std::uint32_t glyph, std::uint8_t slot)
+{
+    GlyphPropertiesEntry const* properties = sGlyphPropertiesStore.LookupEntry(glyph);
+    GlyphSlotEntry const* type =
+        slot < MAX_GLYPH_SLOT_INDEX ? sGlyphSlotStore.LookupEntry(bot->GetGlyphSlot(slot)) : nullptr;
+    if (!properties || !type)
+        return Cause::BadTarget;
+    return GlyphRules::Takes(slot, type->TypeFlags != 0, properties->TypeFlags != 0, bot->GetLevel())
+               ? Cause::None
+               : Cause::BadTarget;
+}
+
 // The engine's own CheckCast with the cast item and the target, as PlayerbotAI::CanCastSpell sets it up, without its
 // leniency (range and sight refuse here). The spell's scripts are loaded first, as prepare does, so their own checks
 // refuse here too (a rod's tame check refuses a hunter with a pet); a spell without one costs a lookup. A script
 // check may send its caster a failure packet, as it does on every refused cast.
-std::uint32_t EngineCheck(Player* bot, Found const& found, Target const& target)
+std::uint32_t EngineCheck(Player* bot, Found const& found, Request const& request)
 {
+    Target const& target = request.target;
     Unit* oldSelection = bot->GetSelectedUnit();
     Spell* spell = new Spell(bot, found.spellInfo, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
     spell->m_CastItem = found.item;
+    spell->m_glyphIndex = request.glyphSlot;
     if (found.unit)
         spell->m_targets.SetUnitTarget(found.unit);
     if (found.trade)
@@ -370,7 +397,11 @@ Cause Evaluate(Player* bot, Request const& request, Found& found, std::uint32_t*
     if (cause != Cause::None)
         return cause;
 
-    std::uint32_t const result = EngineCheck(bot, found, request.target);
+    if (std::uint32_t const glyph = GlyphOf(found.spellInfo))
+        if (Cause const slotCause = GlyphCheck(bot, glyph, request.glyphSlot); slotCause != Cause::None)
+            return slotCause;
+
+    std::uint32_t const result = EngineCheck(bot, found, request);
     Cause const mapped = CauseOfEngine(result);
     if (mapped == Cause::Engine && engine)
         *engine = result;
@@ -386,9 +417,11 @@ static_assert(PACKET_TARGET_NONE == TARGET_FLAG_NONE && PACKET_TARGET_UNIT == TA
 // The one builder of CMSG_USE_ITEM (its bytes: ItemUsePacket.h, which the parity selftest checks against the old
 // builders): a spot is the destination with no transport, then x, y, z; a unit only for a record that names one
 WorldPacket BuildPacket(Item const* item, std::uint32_t spellId, Record const& record, Found const& found,
-                        Target const& target)
+                        Request const& request)
 {
+    Target const& target = request.target;
     PacketFields fields;
+    fields.glyphSlot = request.glyphSlot;
     fields.bag = item->GetBagSlot();
     fields.slot = item->GetSlot();
     fields.spellId = spellId;
@@ -522,6 +555,15 @@ void Finish(PlayerbotAI* botAI, Player* bot, BotItems& items, UseResult const& e
     pendingUses.fetch_sub(1, std::memory_order_relaxed);
     botAI->EndWork(BotWork::ItemTimed);
     WriteRow(bot, items.pending.caller, word, items.pending.itemEntry, items.pending.spellId, items.kind);
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(items.pending.itemEntry);
+    if (proto && proto->Class == ITEM_CLASS_GLYPH)
+    {
+        // economy EC62b: the glyph is in: what the bot lacks is read again; cut short: the buff tick picks it again
+        if (end.outcome == Outcome::Used)
+            GlyphReader::RefreshSoon(bot);
+        else
+            items.buffs.signature = 0;
+    }
 }
 
 // The pending use the spell belongs to (the same spell from the same item), null while none is
@@ -650,7 +692,7 @@ UseResult Use(Player* bot, Request const& request)
 
     ObjectGuid const itemGuid = found.item->GetGUID();
     Signs const before = SignsOf(bot, found, itemGuid);
-    WorldPacket packet = BuildPacket(found.item, spellId, record, found, request.target);
+    WorldPacket packet = BuildPacket(found.item, spellId, record, found, request);
     // WI26: the handler's own failure answer, kept for the refused:handler line below
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     if (botAI && !botAI->botItems)

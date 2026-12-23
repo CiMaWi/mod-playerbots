@@ -19,10 +19,8 @@
 #include "CastCustomSpellAction.h"
 #include "ChangeStrategyAction.h"
 #include "ChangeTalentsAction.h"
-#include "CheckValuesAction.h"
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
-#include "ChooseTravelTargetAction.h"
 #include "ControlStrategy.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
@@ -33,7 +31,6 @@
 #include "EmoteAction.h"
 #include "FishingAction.h"
 #include "FleeAttackersAction.h"
-#include "FocusStrategy.h"
 #include "FollowActions.h"
 #include "FoodActions.h"
 #include "GenericSpellActions.h"
@@ -46,13 +43,13 @@
 #include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
+#include "KeepAtHandAction.h"
 #include "KiteTacticStrategy.h"
 #include "LeaveGroupAction.h"
 #include "LootAction.h"
 #include "LootRollAction.h"
 #include "LosTacticStrategy.h"
 #include "MoveToRpgTargetAction.h"
-#include "MoveToTravelTargetAction.h"
 #include "MovementActions.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
@@ -78,8 +75,8 @@
 #include "ShareQuestAction.h"
 #include "StayActions.h"
 #include "StrandActions.h"
+#include "StrikeTotemAction.h"
 #include "SuggestWhatToDoAction.h"
-#include "TravelAction.h"
 #include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "UseItemAction.h"
@@ -102,9 +99,6 @@ public:
         creators["crpg"] = &ActionContext::crpg;
         creators["choose rpg target"] = &ActionContext::choose_rpg_target;
         creators["move to rpg target"] = &ActionContext::move_to_rpg_target;
-        creators["travel"] = &ActionContext::travel;
-        creators["choose travel target"] = &ActionContext::choose_travel_target;
-        creators["move to travel target"] = &ActionContext::move_to_travel_target;
         creators["move out of collision"] = &ActionContext::move_out_of_collision;
         creators["move random"] = &ActionContext::move_random;
         creators["attack"] = &ActionContext::melee;
@@ -145,7 +139,6 @@ public:
         creators["leave danger"] = &ActionContext::leave_danger;
         creators["tank assist"] = &ActionContext::tank_assist;
         creators["dps assist"] = &ActionContext::dps_assist;
-        creators["arena plan"] = &ActionContext::arena_plan;
         creators["team cc"] = &ActionContext::team_cc;
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
@@ -158,6 +151,7 @@ public:
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
+        creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
         creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;
@@ -175,6 +169,7 @@ public:
         creators["stay"] = &ActionContext::stay;
         creators["sit"] = &ActionContext::sit;
         creators["aggressive target"] = &ActionContext::aggressive_target;
+        creators["strike totem"] = &ActionContext::strike_totem;
         creators["attack anything"] = &ActionContext::attack_anything;
         creators["attack least hp target"] = &ActionContext::attack_least_hp_target;
         creators["attack enemy player"] = &ActionContext::attack_enemy_player;
@@ -199,7 +194,6 @@ public:
         creators["random bot update"] = &ActionContext::random_bot_update;
         creators["delay"] = &ActionContext::delay;
         creators["greet"] = &ActionContext::greet;
-        creators["check values"] = &ActionContext::check_values;
         creators["ra"] = &ActionContext::ra;
         creators["give food"] = &ActionContext::give_food;
         creators["give water"] = &ActionContext::give_water;
@@ -321,6 +315,7 @@ public:
         creators["new rpg wander npc"] = &ActionContext::new_rpg_wander_npc;
         creators["new rpg do quest"] = &ActionContext::new_rpg_do_quest;
         creators["new rpg attack quest target"] = &ActionContext::new_rpg_attack_quest_target;
+        creators["kill on the way"] = &ActionContext::kill_on_the_way;
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
         creators["new rpg outdoor pvp"] = &ActionContext::new_rpg_outdoor_pvp;
         creators["new rpg do gather"] = &ActionContext::new_rpg_do_gather;
@@ -344,12 +339,8 @@ private:
     static Action* crpg(PlayerbotAI* botAI) { return new CRpgAction(botAI); }
     static Action* choose_rpg_target(PlayerbotAI* botAI) { return new ChooseRpgTargetAction(botAI); }
     static Action* move_to_rpg_target(PlayerbotAI* botAI) { return new MoveToRpgTargetAction(botAI); }
-    static Action* travel(PlayerbotAI* botAI) { return new TravelAction(botAI); }
-    static Action* choose_travel_target(PlayerbotAI* botAI) { return new ChooseTravelTargetAction(botAI); }
-    static Action* move_to_travel_target(PlayerbotAI* botAI) { return new MoveToTravelTargetAction(botAI); }
     static Action* move_out_of_collision(PlayerbotAI* botAI) { return new MoveOutOfCollisionAction(botAI); }
     static Action* move_random(PlayerbotAI* botAI) { return new MoveRandomAction(botAI); }
-    static Action* check_values(PlayerbotAI* botAI) { return new CheckValuesAction(botAI); }
     static Action* greet(PlayerbotAI* botAI) { return new GreetAction(botAI); }
     static Action* drop_target(PlayerbotAI* botAI) { return new DropTargetAction(botAI); }
     static Action* attack_duel_opponent(PlayerbotAI* botAI) { return new AttackDuelOpponentAction(botAI); }
@@ -389,6 +380,7 @@ private:
     static Action* suggest_trade(PlayerbotAI* botAI) { return new SuggestTradeAction(botAI); }
     static Action* suggest_dungeon(PlayerbotAI* botAI) { return new SuggestDungeonAction(botAI); }
     static Action* aggressive_target(PlayerbotAI* botAI) { return new AggressiveTargetAction(botAI); }
+    static Action* strike_totem(PlayerbotAI* botAI) { return new StrikeTotemAction(botAI); }
     static Action* attack_anything(PlayerbotAI* botAI) { return new AttackAnythingAction(botAI); }
     static Action* attack_least_hp_target(PlayerbotAI* botAI) { return new AttackLeastHpTargetAction(botAI); }
     static Action* attack_enemy_player(PlayerbotAI* botAI) { return new AttackEnemyPlayerAction(botAI); }
@@ -404,7 +396,6 @@ private:
     static Action* loot(PlayerbotAI* botAI) { return new LootAction(botAI); }
     static Action* release_loot(PlayerbotAI* botAI) { return new ReleaseLootAction(botAI); }
     static Action* dps_assist(PlayerbotAI* botAI) { return new DpsAssistAction(botAI); }
-    static Action* arena_plan(PlayerbotAI* botAI) { return new ArenaPlanAction(botAI); }
     static Action* team_cc(PlayerbotAI* botAI) { return new TeamCcAction(botAI); }
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
@@ -571,6 +562,7 @@ private:
     static Action* new_rpg_wander_npc(PlayerbotAI* botAI) { return new NewRpgWanderNpcAction(botAI); }
     static Action* new_rpg_do_quest(PlayerbotAI* botAI) { return new NewRpgDoQuestAction(botAI); }
     static Action* new_rpg_attack_quest_target(PlayerbotAI* botAI) { return new NewRpgAttackQuestTargetAction(botAI); }
+    static Action* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayAction(botAI); }
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }
     static Action* new_rpg_outdoor_pvp(PlayerbotAI* botAI) { return new NewRpgOutdoorPvpAction(botAI); }
     static Action* new_rpg_do_gather(PlayerbotAI* botAI) { return new NewRpgDoGatherAction(botAI); }

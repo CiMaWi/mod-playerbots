@@ -18,6 +18,7 @@
 #include "SkillStrategy.h"
 #include "SpellInfo.h"
 #include "SurvivalWatch.h"
+#include "TeamRead.h"
 #include "TrinketStrategy.h"
 
 static_assert(PVPTEST_NOTICE_CATEGORY_COUNT == SkillNoticeCounters::Categories,
@@ -230,4 +231,10 @@ void PlayerbotAI::EndExecutedCount(uint8 category, ObjectGuid previousTarget)
 
     // A traced arena keeps the action (M10; one test while no trace runs)
     MatchTrace::OnAction(bot, category, target);
+}
+
+void PvpTestTick(PlayerbotAI* botAI)
+{
+    SurvivalWatch::Tick(botAI);
+    TeamRead::Tick(botAI);
 }

@@ -20,8 +20,6 @@
 //     branch, an operand of '*'); the scanner has its own cases. Returns that are computed (a call, a member) cannot
 //     be checked lexically; their count is printed as information (see the per-site notes at the end).
 // Computed returns, per site (R4's note; the value is 0 or 1 at every one):
-//  - FocusStrategy.cpp TacticHoldMultiplier::GetValue returns Answer(...), which ends in `return 0.0f` (the hold
-//    refuses) or `return 1.0f`; nothing else leaves it.
 //  - PullStrategy.cpp delegates to PassiveMultiplier::GetValue, whose returns are 1.0f (an allowed action) and 0.
 //  - The raid multipliers' GetValue (Gruul, Hyjal, Mag, SSC, TK, ZA, ZG) is `in encounter ? GetValueInEncounter(a) :
 //    1.0f`; the encounter overrides are scanned too (the scan covers GetValue*), and each returns a literal 0 or 1 or

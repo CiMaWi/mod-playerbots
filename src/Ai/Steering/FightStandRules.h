@@ -44,6 +44,8 @@
 // - `Moved` allows the walk the place was chosen with and a cell: the walk is counted from the bot's cell, not from its
 //   feet; for a place held also what the bot may have moved since the search, for a way round leads away at first. A
 //   named place knows no `Moved`: the fight's reach leads away from it, and it brings the bot back.
+// - A bot that keeps off enemies (Facts::keepsOff) takes a place without an exit too, and is well where it stands only
+//   out of their range. After each walk it rests in proportion to it (OFF_WALK_SHARE): enemies move more than it can.
 namespace FightStandRules
 {
 using FightCoverRules::Place;
@@ -96,6 +98,11 @@ constexpr float FARTHEST_YARDS = 28.0f;
 constexpr float FAR_HEAL_YARDS = 20.0f;      // from here on the walk needs everybody over PATIENT_LINE_PCT (HealLine)
 constexpr std::uint32_t FAR_REST_MS = 8000;  // no other long walk for so long after one that came to nothing
 constexpr std::uint8_t BARE_LOOKS = 2;       // so many looks in a row at a seen exit end the walk to its place
+// Keeping off enemies (§1.19): without a far key a place may lie so far; the reach it is chosen within spares more, for
+// it lies on the patient's far side; and no more than this share of the time goes into the walks
+constexpr float OFF_WALK_YARDS = 20.0f;
+constexpr float OFF_SPARE_YARDS = 5.0f;
+constexpr float OFF_WALK_SHARE = 0.15f;
 constexpr std::size_t CASTS_KEPT = 8;
 constexpr std::size_t LEFT_KEPT = 4;
 // Circle (§1.18)
@@ -167,7 +174,12 @@ enum class Mutant : std::uint8_t
     CirclesStruck,     // CIRCLE: strikes end nothing
     CirclesForever,    // CIRCLE: nor does CIRCLE_MAX_MS
     CirclesAgain,      // CIRCLE: a circle begins at once after another
-    CirclesOn          // CIRCLE: ... and goes on though its chaser went after another
+    CirclesOn,         // CIRCLE: ... and goes on though its chaser went after another
+    OffForAll,         // OFF: the healers' key makes the ranged bots keep off too
+    OffNeedsCover,     // OFF: a place without an exit is none
+    OffRunsOn,         // OFF: a walk follows the one before at once
+    OffRestsNear,      // OFF: the bot is well where it stands whoever is near
+    OffFromTarget      // OFF: a ranged bot keeps off its own target too
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -213,6 +225,7 @@ enum class Why : std::uint8_t
     Better,   // a better place
     Failed,   // the old one failed
     Named,    // an owner named it
+    Apart,    // farther from the enemies: the distance alone was worth the walk
     Circler,  // the melee limit
     // Behind
     Cast,     // from a long cast
@@ -300,7 +313,9 @@ struct Facts
     std::uint32_t ownLeftMs = 0;
     bool mayBreakOwn = false;  // the caller says that the own cast is worth less
     // The keys (§1.13)
-    float budget = 0.0f;  // the exit budget of its role; 0: no Near
+    float budget = 0.0f;      // the exit budget of its role; 0: no Near; EXIT_FAR_YARDS: cover counts for nothing
+    bool keepsOff = false;    // its key is on and the search was given an enemy to keep off (Wish::threats)
+    bool hereServes = false;  // ... and it sees its anchor from where it stands, within the bounds of a new place
     float gain = NEAR_GAIN_YARDS;
     float walk = FightCoverRules::STAND_WALK_YARDS;  // how far a stand may lie (WalkOf)
     bool mayHide = false;
@@ -382,6 +397,7 @@ struct State
     bool wasCarried = false;      // Behind: the bot was carried since the place was taken
     std::uint32_t restUntilMs = 0;
     std::uint32_t farRestMs = 0;  // no long walk until then; 0: none is kept from it
+    std::uint32_t offRestMs = 0;  // no walk of a bot that keeps off until then; 0: none is kept from it
     std::uint8_t bareLooks = 0;
     std::array<Looked, CASTS_KEPT> casts{};
     std::array<Left, LEFT_KEPT> left{};
@@ -589,7 +605,9 @@ struct Foe
     float yards = 0.0f;
     FightPlaceRules::Style style = FightPlaceRules::Style::Melee;
     bool afterBot = false;  // it has the bot selected
+    Point at{};
 };
+constexpr std::size_t FOES_MAX = 16;
 
 // The enemy whose sight Near wants to be able to leave: of the casters and shooters one after the bot before the
 // others, then the nearest; the held one stays but for a new one that is after the bot when it is not, or is much
@@ -616,6 +634,23 @@ inline std::uint64_t MainEnemy(std::span<Foe const> foes, std::uint64_t held)
     if (kept && (kept->afterBot || !best->afterBot) && best->yards > kept->yards - MAIN_NEARER_YARDS)
         return held;
     return best->id;
+}
+
+// The enemies the bot keeps off (§1.19): all but its own target, which it must reach. A melee one that is after it
+// comes along to every place, so no walk gets away from it: that is the back step's case. Returns how many
+inline std::size_t ThreatsOf(std::span<Foe const> foes, std::uint64_t target,
+                             std::span<FightCoverRules::Threat> threats)
+{
+    std::size_t count = 0;
+    for (Foe const& foe : foes)
+    {
+        bool const melee = foe.style == FightPlaceRules::Style::Melee;
+        if (!foe.id || (foe.id == target && !Wrong(Mutant::OffFromTarget)) || (melee && foe.afterBot) ||
+            count == threats.size())
+            continue;
+        threats[count++] = {foe.at, melee};
+    }
+    return count;
 }
 
 struct Mate
@@ -646,7 +681,9 @@ struct Keys
     bool far28 = false;
     bool wide = false;  // with one of the first two: a place that sees where its anchor may go is worth more
     bool circle = false;
-    bool circleAll = false;  // the same, and also under the chaser's strikes
+    bool circleAll = false;      // the same, and also under the chaser's strikes
+    bool keepOff = false;        // healers keep out of the range of the enemies' spells ...
+    bool keepOffRanged = false;  // ... and ranged damage dealers
 };
 
 // Whether a role goes round an obstacle
@@ -673,14 +710,25 @@ inline bool LimitsHere(FightPlaceRules::Role role, Keys keys)
            (keys.noChase || (keys.healer && Wrong(Mutant::LimitsUnasked)));
 }
 
-// The exit budget of a role; 0: it takes no place
+// Whether a role keeps off enemy players
+inline bool KeepsOffHere(FightPlaceRules::Role role, Keys keys)
+{
+    return role == FightPlaceRules::Role::Healer   ? keys.keepOff
+           : role == FightPlaceRules::Role::Ranged ? keys.keepOffRanged || (keys.keepOff && Wrong(Mutant::OffForAll))
+                                                   : false;
+}
+
+// Whether a budget asks for cover at all
+inline bool AsksCover(float budget) { return budget > 0.0f && budget < FightCoverRules::EXIT_FAR_YARDS; }
+
+// The exit budget of a role; 0: it takes no place. One that only keeps off enemies has one no exit goes beyond
 inline float BudgetOf(FightPlaceRules::Role role, Keys keys)
 {
     bool const on = role == FightPlaceRules::Role::Healer ? keys.nearHeal
                     : role == FightPlaceRules::Role::Ranged
                         ? keys.nearRanged || (keys.nearHeal && Wrong(Mutant::OneBudget))
                         : false;
-    return on ? NEAR_BUDGET_YARDS : 0.0f;
+    return on ? NEAR_BUDGET_YARDS : KeepsOffHere(role, keys) ? FightCoverRules::EXIT_FAR_YARDS : 0.0f;
 }
 
 // How far a role's stand may lie
@@ -688,10 +736,11 @@ inline float WalkOf(FightPlaceRules::Role role, Keys keys)
 {
     if (BudgetOf(role, keys) <= 0.0f)
         return FightCoverRules::STAND_WALK_YARDS;
-    return keys.far28   ? FARTHEST_YARDS
-           : keys.far20 ? FARTHER_YARDS
-           : keys.far14 ? FAR_YARDS
-                        : FightCoverRules::STAND_WALK_YARDS;
+    return keys.far28                 ? FARTHEST_YARDS
+           : keys.far20               ? FARTHER_YARDS
+           : keys.far14               ? FAR_YARDS
+           : KeepsOffHere(role, keys) ? OFF_WALK_YARDS
+                                      : FightCoverRules::STAND_WALK_YARDS;
 }
 
 // A long walk costs a healer the heals with a cast time for as long as it takes. So it waits for a moment in which the
@@ -725,7 +774,7 @@ inline float HealerCostOf(FightPlaceRules::Role role, Keys keys)
 // What a place costs more for each side of its anchor that it does not see; 0: nothing
 inline float SideCostOf(FightPlaceRules::Role role, Keys keys)
 {
-    return keys.wide && BudgetOf(role, keys) > 0.0f ? SIDE_COST_YARDS : 0.0f;
+    return keys.wide && AsksCover(BudgetOf(role, keys)) ? SIDE_COST_YARDS : 0.0f;
 }
 
 // How far from its anchor the bot serves it: within the reach, and farther than the least range of a hunter's shots
@@ -736,9 +785,9 @@ struct Range
 };
 
 // The bounds a new place is chosen within; the held one may use up what they spare
-inline void Bound(Range range, FightCoverRules::Wish& wish)
+inline void Bound(Range range, FightCoverRules::Wish& wish, float spare = REACH_SPARE_YARDS)
 {
-    wish.most = range.reach - REACH_SPARE_YARDS;
+    wish.most = range.reach - spare;
     wish.least = range.least > 0.0f && !Wrong(Mutant::ForgetsLeast) ? range.least + LEAST_SPARE_YARDS : 0.0f;
 }
 
@@ -872,8 +921,8 @@ inline bool Circles(Circler& watch, std::uint64_t target, bool inSight, float ya
 inline char const* WordOf(Why why)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(Why::Count)> WORDS{
-        "none",   "noenemy", "off",   "noanchor", "noshooter", "nocover", "rest",   "here",
-        "better", "failed",  "named", "circler",  "cast",      "control", "chaser", "reach"};
+        "none",   "noenemy", "off", "noanchor", "noshooter", "nocover", "rest",   "here", "better",
+        "failed", "named",   "off", "circler",  "cast",      "control", "chaser", "reach"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
@@ -1144,6 +1193,8 @@ struct Stepper
             s.restUntilMs = 0;
         if (s.farRestMs && SteeringRules::Ended(s.farRestMs, f.nowMs))
             s.farRestMs = 0;
+        if (s.offRestMs && SteeringRules::Ended(s.offRestMs, f.nowMs))
+            s.offRestMs = 0;
         if (s.circleRestMs && SteeringRules::Ended(s.circleRestMs, f.nowMs))
             s.circleRestMs = 0;
         for (Left& left : s.left)
@@ -1327,9 +1378,9 @@ struct Stepper
     // named place knows no patient
     bool Quiet(float walk = 0.0f) const
     {
-        bool const far = FarKey() && FightCoverRules::Far(walk) && !Wrong(Mutant::LeavesPatient);
+        bool const farWalk = FarKey() && FightCoverRules::Far(walk) && !Wrong(Mutant::LeavesPatient);
         bool const heals =
-            f.healsFirst || (f.needed && Wrong(Mutant::NearShy)) || (far && f.lowestPct < HealLine(walk));
+            f.healsFirst || (f.needed && Wrong(Mutant::NearShy)) || (farWalk && f.lowestPct < HealLine(walk));
         return f.walksElse || f.backSteps || (heals && !named);
     }
 
@@ -1343,6 +1394,8 @@ struct Stepper
     // A long walk to a place begins: not while a heal goes first, nor soon after one that came to nothing
     bool MayGo(Place const& place) const
     {
+        if (f.keepsOff && !named && s.offRestMs && !Wrong(Mutant::OffRunsOn))
+            return false;
         return !FarKey() || !FightCoverRules::Far(place.walk) ||
                ((!s.farRestMs || Wrong(Mutant::WalksAgain)) && !Quiet(place.walk));
     }
@@ -1354,7 +1407,32 @@ struct Stepper
         if (f.best.cost <= from.cost - (Wrong(Mutant::NoHold) ? 0.0f : f.gain))
             return true;
         return FarKey() && !Wrong(Mutant::GainOverCover) && from.exitYards >= FightCoverRules::EXIT_FAR_YARDS &&
-               f.best.exitYards <= f.budget && f.best.cost < from.cost;
+               AsksCover(f.budget) && f.best.exitYards <= f.budget && f.best.cost < from.cost;
+    }
+
+    // Whether a place is one: with an exit, or for a bot that keeps off enemies any
+    bool Serves(FightCoverRules::Stand const& stand) const
+    {
+        return named || stand.exitYards < FightCoverRules::EXIT_FAR_YARDS ||
+               (f.keepsOff && !Wrong(Mutant::OffNeedsCover));
+    }
+
+    // Where the bot stands no exit in the budget is needed out of the enemies' range
+    bool WellHere() const
+    {
+        return named || (AsksCover(f.budget) && f.here.exitYards <= f.budget) ||
+               (f.keepsOff && f.hereServes && (f.here.off < f.gain || Wrong(Mutant::OffRestsNear)));
+    }
+
+    // The best place instead of `from`
+    void Goes(FightCoverRules::Stand const& from, Why why)
+    {
+        if (!named && why != Why::Failed && f.keepsOff && f.best.off <= from.off - f.gain)
+            why = Why::Apart;
+        Take(Stance::Near, named ? Why::Named : why, f.best.place);
+        if (f.keepsOff && !named)
+            s.offRestMs = Stamp(
+                f.nowMs + static_cast<std::uint32_t>(static_cast<float>(WalkMs(f.best.place.walk)) / OFF_WALK_SHARE));
     }
 
     // At the end of a long way the place is one like any other: its hold begins, and its walk is done
@@ -1578,14 +1656,14 @@ struct Stepper
                 s.sees = f.anchorId;
                 s.hidesFrom = f.mainEnemy;
                 bool const loose = Wrong(Mutant::NoHold);
-                bool const better = !Quiet() && f.searched && f.heldAsked && (named || f.mainEnemy) &&
+                bool const better = !Quiet() && f.searched && f.heldAsked && (named || f.mainEnemy || f.keepsOff) &&
                                     (loose || f.nowMs - s.placedMs >= PLACE_HOLD_MS) && Free(f.best) &&
-                                    (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS) && Gains(f.held) &&
-                                    MayGo(f.best.place) && Yards(f.best.place.at, s.place.at) > SAME_PLACE_YARDS;
+                                    Serves(f.best) && Gains(f.held) && MayGo(f.best.place) &&
+                                    Yards(f.best.place.at, s.place.at) > SAME_PLACE_YARDS;
                 if (better)
                 {
                     Ends(End::Better);
-                    Take(Stance::Near, named ? Why::Named : Why::Better, f.best.place);
+                    Goes(f.held, Why::Better);
                 }
                 GiveNear();
                 return;
@@ -1599,12 +1677,12 @@ struct Stepper
             return Open(Why::NoAnchor);
         if (Quiet() && !Wrong(Mutant::NearPulls))
             return Open(Why::Rest);
-        if (!f.mainEnemy && !named)
+        if (!f.mainEnemy && !f.keepsOff && !named)
             return Open(Wrong(Mutant::BlamesCover) ? Why::NoCover : Why::NoShooter);
         if (!f.searched)
             return Open(Why::NoCover);
-        bool const here = Free(f.here) && (named || f.here.exitYards <= f.budget);
-        bool const covers = Free(f.best) && (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS);
+        bool const here = Free(f.here) && WellHere();
+        bool const covers = Free(f.best) && Serves(f.best);
         bool const best = covers && MayGo(f.best.place);
         // Where it stands unless a gain waits elsewhere: else the hold's end would move it a second time. A named place
         // that gives no cover is held all the same
@@ -1612,7 +1690,7 @@ struct Stepper
         if (here && !(best && gains))
             Take(Stance::Near, named ? Why::Named : Why::Here, f.here.place);
         else if (best && (gains || named))
-            Take(Stance::Near, named ? Why::Named : failed ? Why::Failed : Why::Better, f.best.place);
+            Goes(f.here, failed ? Why::Failed : Why::Better);
         else
         {
             // One beyond the walk that allows now is not asked for (WalkNow), only seen in the sweep
@@ -1680,7 +1758,7 @@ struct Tally
 inline void Count(Tally& tally, State const& was, Facts const& f, Result const& r, bool anchorSeen, std::uint32_t ms)
 {
     tally.ms[static_cast<std::size_t>(was.stance)] += ms;
-    if (f.searched && f.budget > 0.0f && f.here.exitYards <= f.budget)
+    if (f.searched && AsksCover(f.budget) && f.here.exitYards <= f.budget)
         tally.exitMs += ms;
     if (was.stance == Stance::Behind)
         tally.hidMs = Stamp(f.nowMs);

@@ -2134,6 +2134,7 @@ void TestFreeRows()
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
         {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
         {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"master's call", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)},
         {"reshift cat form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"reshift bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
@@ -2274,8 +2275,8 @@ void TestShedRedirectRows()
                                 action == "fade" || action == "vanish" || action == "soulshatter";
             bool const isRedirect =
                 action == "misdirection on main tank" || action == "tricks of the trade on main tank";
-            // Feign Death's Defensive rows are TestHunterFeign's
-            if (isShed && !(action == "feign death" && row.kind == spec::Kind::Defensive))
+            // Feign Death's Defensive rows are TestHunterFeign's; Vanish has one for a second opening on a player
+            if (isShed && !((action == "feign death" || action == "vanish") && row.kind == spec::Kind::Defensive))
             {
                 ++shed[action];
                 if (row.kind != spec::Kind::Shed || !row.instead.empty() ||
@@ -2523,7 +2524,8 @@ void TestRogueSap()
             bool kick = false;
             for (uint8_t t = 0; t < row.whenCount; ++t)
                 kick = kick || (row.when[t].atom == spec::Atom::Trigger &&
-                                (row.when[t].name == "kick" || row.when[t].name == "kick on enemy healer"));
+                                (row.when[t].name == "kick" || row.when[t].name == "kick on enemy healer" ||
+                                 row.when[t].name == "opening stun"));
             if (!kick)
                 return row.action == "sap" && row.whenCount == 0;
         }
@@ -2532,6 +2534,25 @@ void TestRogueSap()
     Check(sapFirst(rogue::AssassinationTable.View()) && sapFirst(rogue::CombatTable.View()) &&
               sapFirst(rogue::SubtletyTable.View()),
           "sap: the first opener of the assassin, combat and subtlety tables");
+    // class matchups VM11: on a player the stun takes the points before Slice and Dice, and a cat stuns before it bites
+    auto const before =
+        [](spec::TableView const& view, std::string_view first, std::string_view trigger, std::string_view second)
+    {
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (row.action == second)
+                return false;
+            if (row.action == first && row.whenCount == 1 && row.when[0].name == trigger)
+                return true;
+        }
+        return false;
+    };
+    for (spec::TableView const& view :
+         {rogue::AssassinationTable.View(), rogue::CombatTable.View(), rogue::SubtletyTable.View()})
+        Check(before(view, "kidney shot", "finishing stun", "slice and dice"),
+              std::string("player points: the stun before Slice and Dice, ") + std::string(view.name));
+    Check(before(druid::CatTable.View(), "pounce", "opening stun", "ravage"), "a cat's stunning opener comes first");
     static constexpr auto sapBelow =
         spec::Rows(spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("sap"), spec::Opener("ambush"));
     Check(!sapFirst(spec::TableView{"mutant", spec::Role::Melee, 0, sapBelow.rows.data(), sapBelow.rows.size()}),
@@ -3937,7 +3958,8 @@ void TestHunterShots()
 }
 
 // KC15d-1 (KC.81): Intimidation is a Threat Cooldown that waits for its trigger and an attacker; Readiness a Reset
-// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows are the only Instead rows
+// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows and Master's Call on a member
+// are the only Instead rows
 bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
 {
     size_t intimidations = 0, readiness = 0, instead = 0;
@@ -3945,7 +3967,8 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
     {
         if (!row.instead.empty())
         {
-            if (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control)
+            bool const call = row.action == "master's call on party" && row.instead == row.action;
+            if (!call && (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control))
                 return false;
             ++instead;
         }
@@ -3965,7 +3988,7 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
             ++readiness;
         }
     }
-    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 2;
+    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 3;
 }
 
 // KC15e-1 (KC.82): Survival holds the second enemy with Wyvern Sting, above Freezing Trap; the other specs have no row
@@ -4007,7 +4030,7 @@ void TestHunterOwn()
         bool const beastMastery = name == "bm";
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterOwnHolds(rows, beastMastery),
-              name + ": Intimidation and Readiness by their terms, two Instead rows");
+              name + ": Intimidation and Readiness by their terms, three Instead rows");
         if (!beastMastery)
             continue;
         std::vector<spec::Row> mutant = rows;

@@ -370,14 +370,15 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update, and a use the
     // core would refuse never stops a walk
-    bool const mustStop = bot->isMoving() && !Steering::Refuses(botAI);
+    bool const mayStop = bot->isMoving() && !Steering::Refuses(botAI);
     uint32 engine = 0;
     ItemUse::Cause const cause = ItemUse::Check(bot, request, &engine);
     // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
-    // mount, so a mounted bot's answer stands
-    bool const walkOnly =
-        mustStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
-    if (cause != ItemUse::Cause::None && !walkOnly)
+    // mount, so a mounted bot's answer stands. An item without a cast (a mana gem) is used on the walk: a bot that has
+    // to keep moving in a fight never stood still long enough for it
+    bool const mustStop =
+        mayStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
+    if (cause != ItemUse::Cause::None && !mustStop)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;

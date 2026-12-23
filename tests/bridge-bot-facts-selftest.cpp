@@ -74,6 +74,11 @@ int main()
     Check(Phrase(0, 0) == FALLBACK_PHRASE && Phrase(10, 1) == FALLBACK_PHRASE && Phrase(3, 3) == FALLBACK_PHRASE,
           "an unknown class or tree falls back, never empty");
 
+    // LC20f: class words
+    Check(ClassWord(1) == "Warrior" && ClassWord(6) == "Death Knight" && ClassWord(9) == "Warlock" &&
+              ClassWord(11) == "Druid" && ClassWord(10).empty() && ClassWord(12).empty(),
+          "class words by class id, none for no class");
+
     // rank bands
     Check(RankWord(0) == "apprentice" && RankWord(74) == "apprentice", "0-74 apprentice");
     Check(RankWord(75) == "journeyman" && RankWord(149) == "journeyman", "75-149 journeyman");
@@ -113,7 +118,7 @@ int main()
     uint32_t lastId = 0;
     RecordRules::VisitAt elwynn;
     elwynn.Zone = 12;
-    elwynn.Continent = true;
+    elwynn.Continent = 0;
     book.Enter(elwynn, now - 3600, lastId);
     RecordRules::VisitAt deadmines;
     deadmines.Map = 36;

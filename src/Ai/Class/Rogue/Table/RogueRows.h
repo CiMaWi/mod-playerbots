@@ -20,10 +20,11 @@ using spec::HealthTier;
 using spec::Subject;
 
 // Survive (KC.202): Evasion at low health, Cloak of Shadows at critical health; on threat Feint (10 s), then Vanish
-// (3 min), each due only with an able tank
+// (3 min), each due only with an able tank. Vanish also for a second opening on a player (PvP class matchups VM11)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("cloak of shadows", HealthTier::Critical),
-               spec::Defensive("dismantle", HealthTier::Medium), spec::Shed("feint"), spec::Shed("vanish"));
+               spec::Defensive("dismantle", HealthTier::Medium), spec::Shed("feint"), spec::Shed("vanish"),
+               spec::Defensive("vanish", HealthTier::Medium).When(spec::Trigger("second opening")));
 
 // The rotation band's head (KC.202): Kidney Shot, the stun that saves health, on the base's relieve pick; kept for a
 // caster's cast while it is also the Interrupt row's spell (CF.318)
@@ -39,9 +40,11 @@ inline constexpr auto InterruptRows = spec::Rows(spec::Interrupt("kick"), spec::
 // Move, at its head: Stealth on the approach to a target out of melee
 inline constexpr auto FormRows = spec::Rows(spec::Form("stealth").When(spec::Trigger("enemy out of melee")));
 
-// Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a cast to interrupt
+// Move: the stealth set's Sprint at an enemy flag carrier, Cheap Shot on a player it still stuns (VM11) and on a cast
+// to interrupt
 inline constexpr auto StealthMoveRows =
     spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close).Instead("enemy flagcarrier near"),
+               spec::Opener("cheap shot").When(spec::Trigger("opening stun")),
                spec::Opener("cheap shot").When(spec::Trigger("kick")),
                spec::Opener("cheap shot").When(spec::Trigger("kick on enemy healer")));
 
@@ -53,6 +56,11 @@ inline constexpr auto PositionalOpenerRows =
     spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
                spec::Opener("garrote").When(spec::Trigger("behind target")),
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
+
+// The points on a player (PvP class matchups VM11): the stun it still holds first, and Slice and Dice only from few
+inline constexpr auto SliceRows =
+    spec::Rows(spec::Spender("kidney shot").When(spec::Trigger("finishing stun")),
+               spec::Renewal("slice and dice", Subject::Self).When(spec::Trigger("points for slice and dice")));
 
 // Tricks of the Trade on the main tank: a Redirect row (CF.255)
 inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));

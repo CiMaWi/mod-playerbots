@@ -320,7 +320,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         AddBoost(facade, engine);
     }
 
-    engine->addStrategy("formation", false);
+    engine->addStrategiesNoInit("formation", "distance", nullptr);
 
     switch (player->getClass())
     {
@@ -631,7 +631,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     }
 
     // As in the combat engine: a healer beside its friends' fight, or a bot in combat with no target, runs this one
-    nonCombatEngine->addStrategy("skill", false);
+    nonCombatEngine->addStrategiesNoInit("skill", "distance", nullptr);
 
     if (!player->InBattleground())
     {
@@ -678,7 +678,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
                 nonCombatEngine->addStrategy("new rpg", false);
             else if (sPlayerbotAIConfig.AutoDoQuests)
             {
-                // nonCombatEngine->addStrategy("travel");
                 nonCombatEngine->addStrategy("rpg", false);
             }
             else
@@ -705,7 +704,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
 
                         // if (sPlayerbotAIConfig.AutoDoQuests)
                         // {
-                        //     // nonCombatEngine->addStrategy("travel");
                         //     nonCombatEngine->addStrategy("rpg");
                         // }
                         // else
@@ -733,7 +731,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         nonCombatEngine->addStrategiesNoInit("nc", "chat", "default", "force rebuff", "buff", "food", "use buffs",
                                              "mount", "pvp", "dps assist", "attack tagged", "emote", nullptr);
         nonCombatEngine->removeStrategy("custom::say", false);
-        nonCombatEngine->removeStrategy("travel", false);
         nonCombatEngine->removeStrategy("rpg", false);
         nonCombatEngine->removeStrategy("grind", false);
 

@@ -5,7 +5,8 @@
  */
 
 // Whether the bot can cast a spell now (CanCastSpell): the cast gate (CF.77, CastPayRules.h), the pet's cast (CF.90)
-// and the test cast's refusal as a combat_reject reason. Split from PlayerbotAI.cpp by concern (CS16's ceiling)
+// and the test cast's refusal as a combat_reject reason; at the end what CastSpell asks before it casts. Split from
+// PlayerbotAI.cpp by concern (CS16's ceiling)
 #include <algorithm>
 #include <optional>
 
@@ -18,6 +19,7 @@
 #include "CastPayRules.h"
 #include "CcState.h"
 #include "CharmInfo.h"
+#include "CombatRecord.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "Log.h"
@@ -29,6 +31,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "ReactionEngine.h"
+#include "RogueOpeningRules.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -37,6 +40,7 @@
 #include "TacticHooks.h"
 #include "Timer.h"
 #include "Value.h"
+#include "Without.h"
 
 // The cast check's failure as a combat_reject reason (combat-foundation MEASURES §2.3)
 static CombatTally::CastRefusal CastRefusalOf(SpellCastResult result)
@@ -316,7 +320,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     }
 
     // VT17: a test's side plays without this kind of spell; the engine then takes the action's alternatives
-    if (LeftOutSpell(spellid))
+    if (LeftOutSpell(spellid) || OpenerFirst(spellid))
     {
         castRefusal = CombatTally::CastRefusal::Impossible;
         return false;
@@ -629,7 +633,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
 {
-    if (!spellid || LeftOutSpell(spellid))
+    if (!spellid || LeftOutSpell(spellid) || OpenerFirst(spellid))
         return false;
 
     Pet* pet = bot->GetPet();
@@ -687,4 +691,31 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
         default:
             return false;
     }
+}
+
+bool PlayerbotAI::OpenerFirst(uint32 spellId) const
+{
+    if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
+        return false;
+    Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
+        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
+        return false;
+    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+        ->RefGet()
+        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
+}
+
+bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
+{
+    uint32 const kinds = Without::Kinds(this);
+    if (!kinds)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    uint32 const spellKinds =
+        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
+    return (spellKinds & kinds) != 0;
 }

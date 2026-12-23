@@ -6,7 +6,7 @@
 
 // Selftest of the tool a fleeing bot presses at its pursuer (src/Ai/World/Pvp/HinderRules.h, open-world fights VW16):
 // which hold helps against whom, the reach, a tool that is not ready, how a pursuer hurts and when a
-// flight asks.
+// flight asks; what brings a fighter at hand to one who keeps away (VW14).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Pvp tests/hinder-rules-selftest.cpp
 
@@ -83,6 +83,30 @@ void Moments()
     Check(!Asks(9000, 1, 8000, 10.5f), "no second one at a distance");
     Check(!Asks(20000, PRESSES, 9000, 3.0f), "three in a flight");
 }
+
+// The first closer that fits, as KeepAtHandAction goes through them; `spent`: a bit per one that is not ready
+std::string_view Closes(std::uint8_t playerClass, float yards, bool slowed, bool rested, std::uint32_t spent = 0)
+{
+    for (std::size_t index = 0; index < CLOSERS.size(); ++index)
+        if (!(spent & 1u << index) && Fits(CLOSERS[index], playerClass, yards, slowed, rested))
+            return CLOSERS[index].spell;
+    return "none";
+}
+
+void Closers()
+{
+    Check(Closes(6, 20.0f, false, true) == "death grip", "a death knight pulls who is away");
+    Check(Closes(6, 20.0f, true, false) == "death grip", "slowed or not, and whatever was pressed last");
+    Check(Closes(6, 20.0f, false, true, 1u << 1) == "chains of ice", "or slows him when it cannot");
+    Check(Closes(6, 3.0f, false, true) == "chains of ice", "no pull at hand");
+    Check(Closes(6, 3.0f, true, true) == "none", "no slow on one who is slowed");
+    Check(Closes(6, 3.0f, false, false) == "none", "a while between two slows");
+    Check(Closes(4, 7.9f, false, true) == "none" && Closes(4, 8.0f, false, true) == "shadowstep",
+          "a jump only from out of reach");
+    Check(Closes(7, 3.0f, false, true) == "frost shock" && Closes(7, 26.0f, false, true) == "none",
+          "a shaman's slow within its reach");
+    Check(Closes(8, 3.0f, false, true) == "none", "a class without a row has none");
+}
 }  // namespace
 
 int main()
@@ -90,6 +114,7 @@ int main()
     Tools();
     Pursuers();
     Moments();
+    Closers();
     std::printf("hinder-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

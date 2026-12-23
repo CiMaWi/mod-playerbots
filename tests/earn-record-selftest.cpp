@@ -119,6 +119,19 @@ void AuctionMail()
                        !Earn::SaleMail(false, "2589:0:2:120:5");
     Check(kinds, "mail: only an auction mail answered successful is a sale (outbid, cancelled, expired, plain: none)");
 
+    // Economy EC36b: 5 of item 2589 sold for a bid of 1000, cut 50, deposit 12: the mail holds 962
+    auto const sold = Earn::SoldOf("2589:0:2:120:5", "              2a:1000:1200:12:50:0:0", 962);
+    Check(sold && sold->item == 2589 && sold->units == 5 && sold->copper == 950,
+          "mail: a sale names its item, its units and its money without the deposit");
+    auto const bare = Earn::SoldOf("2589:0:2:120:5", "", 962);
+    auto const small = Earn::SoldOf("2589:0:2:120:5", "a:1:1:900:0:0:0", 90);
+    Check(bare && bare->copper == 962 && small && !small->copper,
+          "mail: a body without a deposit takes none off; a deposit above the money leaves none");
+    Check(!Earn::SoldOf("2589:0:0:120:5", "a:1:1:1:0:0:0", 9) && !Earn::SoldOf("2589:0:2:120", "a:1:1:1:0:0:0", 9) &&
+              !Earn::SoldOf("2589:0:2:120:0", "", 9) && !Earn::SoldOf("0:0:2:120:4", "", 9) &&
+              !Earn::SoldOf("2589:0:2:120:99999999999", "", 9) && !Earn::SoldOf("a bid returned", "", 9),
+          "mail: another answer, or a subject without item or units, names no sale");
+
     SlotMeasure measure;
     WorldTravel::NoteSale(measure, 4321);
     bool const bid = Feed(measure, false, "mail", 1000, START_MS) == 0;  // the returned bid, taken first

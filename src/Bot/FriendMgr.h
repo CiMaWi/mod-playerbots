@@ -22,7 +22,8 @@ class Group;
 // beside AcquaintanceMgr, which keeps real players' acquaintances with bots (never a bot pair). World thread only: all
 // rows are loaded with one query at startup; changed pairs are written and erased pairs deleted in one asynchronous
 // transaction every FlushSeconds. What feeds it: time in the same group (one pass over the groups at the acquaintance
-// sampler's cadence, the cost per group and its bot pairs) and a purpose finished together (`done`, GroupPurposeMgr).
+// sampler's cadence, the cost per group and its bot pairs) and a purpose finished together (`done`, GroupPurposeMgr);
+// and once per pair, who knew whom before they joined (Befriend).
 // The stored state changes hands only in Load, Flush, an erase and the console's set. WS11b: a copy for other threads,
 // Friends::View(), is published at Load, at a flush when the book changed since the last publish (also an erase
 // alone) and at the console's set; between flushes it lags the book by up to FlushSeconds.
@@ -47,6 +48,9 @@ public:
     // World thread. A purpose of the group ended `done`: every pair of its random bots (offline members too) gets the
     // goal's points. Called before the group is released
     void AddGoal(uint32 groupId);
+    // World thread. Two bots of a circle that is no rivalry (Population's draw): friends from before they set out, at
+    // twice the friend score, met now. From then on the pair fades and counts to the cap as any other
+    void Befriend(uint32 a, uint32 b);
 
     // Readers, world thread only. The bot's pairs that have not faded out, (partner, effective score), strongest first
     std::vector<std::pair<uint32, uint32>> FriendsOf(uint32 bot) const;

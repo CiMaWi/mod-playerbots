@@ -146,7 +146,7 @@ public:
         for (Flag const& flag : _state.Flags)
             AddFlag(flag);
         KeepMiddle();
-        AddRest();
+        AddSpare();
         Fill();
         for (Task& task : _tasks)
         {
@@ -476,7 +476,7 @@ private:
     }
 
     // What nobody else needs goes in one or two groups to the nearest goals, or waits as a reserve
-    void AddRest()
+    void AddSpare()
     {
         int const free = Free();
         if (!free)

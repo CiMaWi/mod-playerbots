@@ -2513,6 +2513,11 @@ void GrindRules()
     all.insert(all.end(), {grind, bridgeGrind, moneySpot});
     std::size_t const breaks = GrindBreaks(GrindRuns, all);
     std::size_t const before = GrindBreaks(GrindRunsBefore, all);
+    // Economy EC9b: the named pick's gate opens only with every term, and opens nothing for "attack anything"
+    int named = 0;
+    for (int bits = 0; bits < 16; ++bits)
+        named += WayPickAllowed((bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0) != (bits == 7);
+    Check(named == 0, "grind gate: the kill on the way needs a led bot, the open world, no nofight and no sickness");
     std::printf("  grind ticks: %zu breaks now, %zu with the three old multipliers\n", breaks, before);
     Check(breaks == 0 && before > 0,
           "grind pick (WQ.45): a planner-led open-world bot picks a mob only under a chosen grind, not under "
