@@ -96,6 +96,7 @@ struct BuffUse
     std::uint8_t slot{BUFF_SELF};  // BUFF_SELF: the bot itself; else the equipment slot of the piece (head = 0)
     // WI22d: a socket request's gem items per socket; itemGuid is then the piece, entry the first gem
     std::array<std::uint64_t, 3> gems{};
+    bool coat{false};  // a coating for the weapon in the slot
 
     std::uint8_t glyphSlot{NO_GLYPH};  // economy EC62b: a glyph's slot
 
@@ -112,6 +113,7 @@ struct BuffState
     std::uint32_t queuedMs{0};   // when the queue was filled
     std::uint32_t mealMs{0};     // when the last buff meal began (BUFF_MEAL_MS long), 0 none
     std::uint32_t seenSerial{0};
+    bool seenMatch{false};  // it stood in a battleground or an arena, where BuffBot::slows holds
     std::uint8_t seenAhead{0};
     // economy EC62b: the held glyphs left in the bags and why, as their rows last said it
     std::vector<std::pair<std::uint32_t, GlyphRules::HeldFor>> glyphSkips;
@@ -181,8 +183,8 @@ struct UsableItem
 std::vector<UsableItem> ListUsable(Player* bot);
 
 bool Pending(Player* bot);
-// The bot's last use, by its row, was interrupted
-bool LastInterrupted(Player* bot);
+// The bot's last use (of the item, 0: any), by its row, was interrupted
+bool LastInterrupted(Player* bot, std::uint32_t entry = 0);
 // The bot's map thread, from its AI update while BotWork::ItemTimed is set: ends a pending use with its row when
 // the engine cast it, cancelled it, ended it or the bound passed
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs);

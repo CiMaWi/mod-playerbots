@@ -5,6 +5,10 @@
  */
 
 #include "SuggestWhatToDoAction.h"
+
+#include <functional>
+#include <mutex>
+
 #include "AiFactory.h"
 #include "BroadcastHelper.h"
 #include "Channel.h"
@@ -15,8 +19,6 @@
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "Timer.h"
-#include <functional>
-#include <mutex>
 
 enum eTalkType
 {

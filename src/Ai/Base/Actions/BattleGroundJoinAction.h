@@ -27,9 +27,12 @@ public:
     bool canJoinBg(BattlegroundQueueTypeId queueTypeId, BattlegroundBracketId bracketId);
     virtual bool shouldJoinBg(BattlegroundQueueTypeId queueTypeId, BattlegroundBracketId bracketId);
     bool Execute(Event event) override;
-    virtual bool gatherArenaTeam(ArenaType type);
+    // World thread (ArenaTeamJoinOperation, map-chunks-2 MD13): the captain's rated join, decided and sent there, since
+    // it reads what its team members do, near or far
+    bool JoinRatedArena(BattlegroundQueueTypeId queueTypeId);
 
 protected:
+    bool gatherArenaTeam(ArenaType type);
     bool JoinQueue(uint32 type);
     std::vector<uint32> bgList;
     std::vector<uint32> ratedList;
@@ -39,8 +42,6 @@ class FreeBGJoinAction : public BGJoinAction
 {
 public:
     FreeBGJoinAction(PlayerbotAI* botAI, std::string const name = "free bg join") : BGJoinAction(botAI, name) {}
-
-    bool shouldJoinBg(BattlegroundQueueTypeId queueTypeId, BattlegroundBracketId bracketId) override;
 };
 
 class BGLeaveAction : public Action

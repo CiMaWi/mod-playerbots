@@ -5,14 +5,15 @@
  */
 
 #include "MailAction.h"
+
+#include <mutex>
+
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Mail.h"
 #include "MailPackets.h"
 #include "Playerbots.h"
 #include "Timer.h"
-
-#include <mutex>
 
 std::map<std::string, MailProcessor*> MailAction::processors;
 

@@ -7,15 +7,13 @@
 #include "CastCustomSpellAction.h"
 
 #include "ChatHelper.h"
-#include "CraftVisit.h"
 #include "Event.h"
-#include "GuildBankStore.h"
-#include "ItemUsageValue.h"
 #include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "WorldLog.h"
 
 size_t FindLastSeparator(std::string const text, std::string const sep)
@@ -176,6 +174,7 @@ bool CastCustomSpellAction::Execute(Event event)
         return false;
     }
 
+    Steering::NoteOrder(botAI, getName());
     bool result = spell ? botAI->CastSpell(spell, target, itemTarget) : botAI->CastSpell(text, target, itemTarget);
     if (result)
     {
@@ -322,56 +321,4 @@ bool CastRandomSpellAction::castSpell(uint32 spellId, WorldObject* wo)
         return botAI->CastSpell(spellId, (Unit*)(wo));
     else
         return botAI->CastSpell(spellId, wo->GetPositionX(), wo->GetPositionY(), wo->GetPositionZ());
-}
-
-bool DisEnchantRandomItemAction::Execute(Event /*event*/)
-{
-    std::vector<Item*> items =
-        AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(ITEM_USAGE_DISENCHANT));
-    std::reverse(items.begin(), items.end());
-
-    for (auto& item : items)
-    {
-        // Don't touch rare+ items if with real player/guild
-        if ((botAI->HasGameClientMaster() || botAI->IsInRealGuild()) &&
-            item->GetTemplate()->Quality > ITEM_QUALITY_UNCOMMON)
-            return false;
-
-        // The usage is a cached answer: it may be older than the last cast, which took the last free one
-        if (!GuildBankStore::FreeInBags(bot, item->GetEntry()))
-            continue;
-
-        if (CastCustomSpellAction::Execute(
-                Event("disenchant random item", "13262 " + chat->FormatQItem(item->GetEntry()))))
-        {
-            BankMail::NoteDisenchant(botAI, bot, item->GetEntry(), 1);
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool DisEnchantRandomItemAction::isUseful()
-{
-    return botAI->HasSkill(SKILL_ENCHANTING) && !bot->IsInCombat() &&
-           AI_VALUE2(uint32, "item count", "usage " + std::to_string(ITEM_USAGE_DISENCHANT)) > 0;
-}
-
-bool EnchantRandomItemAction::isUseful() { return botAI->HasSkill(SKILL_ENCHANTING) && !bot->IsInCombat(); }
-
-bool EnchantRandomItemAction::AcceptSpell(SpellInfo const* spellInfo)
-{
-    return spellInfo->Effects[EFFECT_0].Effect == SPELL_EFFECT_ENCHANT_ITEM && spellInfo->ReagentCount[EFFECT_0] > 0;
-}
-
-uint32 EnchantRandomItemAction::GetSpellPriority(SpellInfo const* spellInfo)
-{
-    if (spellInfo->Effects[EFFECT_0].Effect == SPELL_EFFECT_ENCHANT_ITEM)
-    {
-        if (AI_VALUE2(Item*, "item for spell", spellInfo->Id) && ItemUsageValue::SpellGivesSkillUp(spellInfo->Id, bot))
-            return 10;
-    }
-
-    return 1;
 }

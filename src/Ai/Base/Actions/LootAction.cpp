@@ -13,6 +13,7 @@
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "CheckMountStateAction.h"
+#include "CompanyRules.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "FoodActions.h"
@@ -36,6 +37,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "RoomCandidates.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
@@ -272,13 +274,31 @@ bool CanTakeKey(Player* player, uint32 itemId)
     return proto && (!proto->MaxCount || !player->HasItemCount(itemId, proto->MaxCount, true));
 }
 
+// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
+bool HasPersonMember(Group* group)
+{
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        if (IsPersonPlayer(ref->GetSource()))
+            return true;
+    }
+
+    return false;
+}
+// GC7: whether this bot leaves dungeon keys to a person (CompanyRules::LeavesKeyToPerson)
+bool LeavesKeys(PlayerbotAI* botAI, Group* group)
+{
+    return CompanyRules::LeavesKeyToPerson(botAI->GetMaster() == botAI->GetBot(), HasOtherGameClientMaster(botAI),
+                                           HasPersonMember(group));
+}
+
 // A dungeon key that a player with a game client in the bot's group can still take.
 bool IsKeyForHuman(uint32 itemId, PlayerbotAI* botAI)
 {
     Player* bot = botAI->GetBot();
     Group* group = bot->GetGroup();
-    if (!group || !bot->GetMap()->IsNonRaidDungeon() || !HasOtherGameClientMaster(botAI) ||
-        !GetLockKeyItems().contains(itemId))
+    if (!group || !bot->GetMap()->IsNonRaidDungeon() || !GetLockKeyItems().contains(itemId) ||
+        !LeavesKeys(botAI, group))
         return false;
 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
@@ -305,21 +325,6 @@ bool LootAction::Execute(Event /*event*/)
     context->GetValue<LootObject>("loot target")->Set(lootObject);
     return true;
 }
-
-namespace
-{
-// A member a person plays (a client's player or a self bot), so a free-for-all group's loot is theirs
-bool HasPersonMember(Group* group)
-{
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        if (IsPersonPlayer(ref->GetSource()))
-            return true;
-    }
-
-    return false;
-}
-}  // namespace
 
 bool LootAction::isUseful()
 {
@@ -930,12 +935,9 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
 
     Player* holder = ObjectAccessor::FindPlayer(creature->loot.roundRobinPlayer);
     PlayerbotAI* botAI = holder ? GET_PLAYERBOT_AI(holder) : nullptr;
-    if (!botAI || !HasOtherGameClientMaster(botAI))
-        return;
-
     // Under master loot a white key stays behind the round-robin claim too.
-    Group* group = holder->GetGroup();
-    if (!group || group->GetLootMethod() == FREE_FOR_ALL)
+    Group* group = botAI ? holder->GetGroup() : nullptr;
+    if (!group || !LeavesKeys(botAI, group) || group->GetLootMethod() == FREE_FOR_ALL)
         return;
 
     bool const roundRobin = group->GetLootMethod() == ROUND_ROBIN;
@@ -956,14 +958,14 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
 
     Player* newLooter = nullptr;
     Player* master = botAI->GetMaster();
-    if (master->GetGroup() == group && master->IsAtLootRewardDistance(creature) && CanTakeKey(master, keyId))
+    if (master && master->GetGroup() == group && master->IsAtLootRewardDistance(creature) && CanTakeKey(master, keyId))
         newLooter = master;
 
     for (GroupReference* ref = group->GetFirstMember(); ref && !newLooter; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && member->IsAtLootRewardDistance(creature) &&
-            CanTakeKey(member, keyId))
+        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && ReachRule::InReach(holder, member) &&
+            member->IsAtLootRewardDistance(creature) && CanTakeKey(member, keyId))
             newLooter = member;
     }
 

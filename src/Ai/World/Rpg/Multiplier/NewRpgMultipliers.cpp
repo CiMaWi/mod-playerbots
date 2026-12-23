@@ -44,6 +44,8 @@ float NewRpgGrindMultiplier::GetValue(Action* action)
         case RPG_WANDER_NPC:
         case RPG_DO_QUEST:
             break;
+        case RPG_OUTDOOR_PVP:
+            return 0.0f;  // it holds a place and fights what attacks it: a pick would lead it away
         default:
             return 1.0f;  // this status's action never visits a giver
     }

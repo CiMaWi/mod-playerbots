@@ -2503,7 +2503,7 @@ void GrindRules()
     for (Goals::GoalKind const kind :
          {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::SickWait,
           Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish,
-          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::GuildMeet})
+          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::Objective, Goals::GoalKind::GuildMeet})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);
@@ -3251,6 +3251,7 @@ void KindEnds()
         {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
         {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
+        {GoalKind::Objective, STATUS_OUTDOOR_PVP, false, true},   // the visit's stay (Objectives::Judge)
         {GoalKind::GuildMeet, STATUS_DO_JOIN, false, true},       // the end of the wait (guilds WGU3b)
     }};
     std::string wrong;
@@ -3340,7 +3341,8 @@ void JoinEndsTrip()
                 {
                     Goals::Ranked const& ranked = led ? leads : behind;
                     StatusYield const yield = YieldAtPlan({status, Goals::OfferJoinLeads(ranked), aboard, inHand});
-                    bool const trip = status == STATUS_TRAVEL || status == STATUS_ERRANDS;
+                    bool const trip =
+                        status == STATUS_TRAVEL || status == STATUS_ERRANDS || status == STATUS_OUTDOOR_PVP;
                     StatusYield expected = StatusYield::Keeps;
                     if (before(status))
                         expected = StatusYield::Breaks;
@@ -3355,8 +3357,8 @@ void JoinEndsTrip()
                                  ":" + std::to_string(static_cast<int>(yield)) + word + " ";
                 }
     Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
-          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip and an errand's "
-          "walk break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
+          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip, an errand's "
+          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
           "(mutant: a trip never breaks)");
     if (!wrong.empty())
         std::printf("  yield wrong: %s\n", wrong.c_str());
@@ -4688,10 +4690,10 @@ int main()
                                      STATUS_DO_QUEST, STATUS_DO_GATHER, STATUS_TRAVEL, STATUS_ERRANDS})
             never = never && !has(narrow, status) && !FallbackStatus(status);
         Check(never, "the fallback never flies, takes outdoor PvP, a grind or camp walk, a quest or a gather");
-        Check(full.size() == 9 && has(full, STATUS_TRAVEL_FLIGHT) && has(full, STATUS_OUTDOOR_PVP) &&
+        Check(full.size() == 8 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
                   has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && has(full, STATUS_DO_QUEST) &&
                   has(full, STATUS_DO_GATHER) && has(full, STATUS_REST),
-              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's full list");
+              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor PvP");
         bool same = true;
         for (std::uint32_t status = 0; status < STATUS_COUNT; ++status)
             same = same && FallbackStatus(status) == has(narrow, status);
@@ -4807,14 +4809,14 @@ int main()
         bool movingList = !moving.empty();
         for (std::uint32_t const status : moving)
             movingList = movingList && status != STATUS_REST && FallbackStatus(status);
-        Check(movingList && moving.size() == 2 && IdleList(false, true).size() == 9,
+        Check(movingList && moving.size() == 2 && IdleList(false, true).size() == 8,
               "past the bound the fallback list leaves out rest, keeps wander random and npc (each ends at the "
               "fallback's length); the weighted list is unchanged");
         // The questing test's setting (questing WQ37): a planner bot's fallback is a rest, past the bound too; the
         // weighted pick (a bot whose planner a test holds, or that keeps no possessions) is unchanged
         std::vector<std::uint32_t> const restOnly = {STATUS_REST};
         Check(IdleList(true, false, true) == restOnly && IdleList(true, true, true) == restOnly &&
-                  IdleList(false, true, true).size() == 9 && IdleList(false, false, true).size() == 9,
+                  IdleList(false, true, true).size() == 8 && IdleList(false, false, true).size() == 8,
               "questing only: the fallback list is rest alone, also past the bound; the weighted list is unchanged");
         // A live group purpose (groups and guilds WS12d): the bot waits for its party, rest alone in either list
         Check(IdleList(true, false, false, true) == restOnly && IdleList(true, true, false, true) == restOnly &&
@@ -5396,6 +5398,9 @@ int main()
         }
         Check(answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::NoSuchQuest,
               "a quest not in the log is no_such_quest (mutant: no no_such_quest)");
+        Check(answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::GoalHeld &&
+                  answer(BridgeOrder::GoTo, [](BridgeFacts& f) { f.companyAim = true; }) == BridgeAnswer::Done,
+              "a quest order for the company's own aim is goal_held, another order is not (mutant: no goal_held)");
         Check(answer(BridgeOrder::GoTo, [](BridgeFacts& f) { f.questInLog = false; }) == BridgeAnswer::Done &&
                   answer(BridgeOrder::Quest, [](BridgeFacts& f) { f.placeKnown = false; }) == BridgeAnswer::Done,
               "each order checks only its own facts");

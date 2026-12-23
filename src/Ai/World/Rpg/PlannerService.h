@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "Define.h"
 #include "PlannerPoolTypes.h"
 #include "QuestOrderTypes.h"
 #include "QuestStatEvents.h"
@@ -30,6 +31,8 @@ class Player;
 struct CreatureTemplate;
 struct ItemTemplate;
 class PlayerbotAI;
+class Quest;
+struct QuestStatusData;
 class SpellInfo;
 
 namespace UpkeepNeeds
@@ -305,6 +308,13 @@ void NodeTargetsGraphFailed();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
 // held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
+// Whether the slot of the quest in the bot's log still needs progress: a kill, object or item count, the event
+// (POI_NONE), or a fetch (POI_FIRST_FETCH: the bot holds no such item and a use waits for it, QuestFetchRules.h)
+bool LogSlotOpen(Player const* bot, Quest const* quest, QuestStatusData const& progress, std::int32_t slot);
+// The slot's fetches: 1 where there is nothing to fetch (QuestSlot::items)
+void FillFetches(Player const* bot, QuestStatusData const& progress, QuestSlot& slot);
+// A mark of the open needs' quests' fetches: another one says that an item came or went, 0 without a fetch
+std::uint32_t FetchMark(Player* bot, std::vector<QuestOrderOpen> const& open);
 
 // The upkeep index (upkeep plan WU2, PlannerUpkeep.cpp; records and rules in UpkeepIndex.h)
 // World thread, once after StartQuestIndex: gathers the trainers, the vendor stock and the class reagents, builds the

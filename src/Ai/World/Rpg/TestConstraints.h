@@ -236,7 +236,7 @@ constexpr Row ROWS[] = {
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
     {"flyabort", Kind::Other, FLYABORT, "fly follower: as flyfail with no replan left, the trip ends once down"},
-    {"nodestroy", Kind::Other, NODESTROY, "smart destroy: no bag item destroyed for bag space or for loot"},
+    {"nodestroy", Kind::Other, NODESTROY, "loot and hand-in: no bag item destroyed to make room"},
     {"notaxi", Kind::Other, NOTAXI, "route request: no taxi known, the route and the bot take no taxi"},
     {"nomount", Kind::Other, NOMOUNT, "check mount state: the bot mounts on its own no more"},
     {"flee", Kind::Other, FLEE, "retreat trigger: in PvP combat it flees from the enemy players attacking it"},
@@ -345,7 +345,8 @@ constexpr Row ROWS[] = {
      "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
      "apply"},
     {"tactics", Kind::Other, TACTICS,
-     "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines; off: empty mask"},
+     "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines, and its settings "
+     "(tune=<key>:<value>+..), and what it plays without (without=<action>+kind:<kind>); off: all of it gone"},
     {"shortbound", Kind::Other, SHORTBOUND,
      "no-option bound (PlannerService): 2 unstarted answers, a fallback asks every 5 s and lasts 10 s; nothing to "
      "apply"},
@@ -502,8 +503,8 @@ inline bool HasRealMaster(Set set) { return (set & REALMASTER) != 0; }
 // onsight, read by world PvP's place of a bot (FightEnthusiasm.cpp PlaceOf, the engaged rows; nothing to apply or
 // undo): PvpTest's fighters keep today's attack on sight and their engaged rows carry the pvptest tag
 inline bool OnSight(Set set) { return (set & ONSIGHT) != 0; }
-// nodestroy, read by the smart destroy action (DestroyItemAction.cpp; nothing to apply or undo): a held bot keeps
-// the full bags a test gives it, neither the bag-space destroy nor the destroy for a loot frees a slot
+// nodestroy, read by the loot action and the hand-in (LootAction.cpp, NewRpgHelpers.cpp; nothing to apply or undo):
+// a held bot keeps the full bags a test gives it, nothing is destroyed to free a slot
 inline bool DestroysForSpace(Set set) { return !(set & NODESTROY); }
 // notaxi, read by the trip's route request (NewRpgRoute.cpp; nothing to apply or undo): the search knows no flight
 // master, so the route and the bot take no taxi (also after the bot learns a flight node on the way)
@@ -725,8 +726,14 @@ bool NeedsNewRpg(Order const& order)
 template <typename Order>
 void Merge(Order& pending, Order&& incoming)
 {
-    if (incoming.on & TACTICS)  // the later set wins (CF.335)
+    if (incoming.on & TACTICS)  // the later set and its settings win (CF.335)
+    {
         pending.tactics = incoming.tactics;
+        pending.tune = std::move(incoming.tune);
+        pending.without = std::move(incoming.without);
+    }
+    if (incoming.skill)
+        pending.skill = incoming.skill;
     pending.on = Next(pending.on, incoming.on, incoming.off);
     pending.off = Next(pending.off, incoming.off, incoming.on);
     if (HasTrip(incoming))

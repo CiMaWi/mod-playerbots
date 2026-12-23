@@ -11,6 +11,7 @@
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "RogueFinishingActions.h"
 
 namespace
@@ -22,6 +23,9 @@ constexpr uint32 BG_EY_NETHERSTORM_FLAG_SPELL = 34976;
 
 bool CastStealthAction::isUseful()
 {
+    // In an arena the enemies are always near enough to come upon (VM11)
+    if (bot->InArena())
+        return true;
     Unit* target = AI_VALUE(Unit*, "current target");
     if (target && bot->GetDistance(target) >= sPlayerbotAIConfig.SpellDistance)
         return false;
@@ -37,6 +41,8 @@ bool CastStealthAction::isPossible()
 
 bool UnstealthAction::Execute(Event /*event*/)
 {
+    if (bot->InArena())
+        return false;
     // Nothing to end: no turn taken from the bot's work (questing WQ55)
     if (!botAI->HasAura("stealth", bot))
         return false;
@@ -110,9 +116,8 @@ Unit* TricksDpsTargetValue::Calculate()
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() ||
-            member->GetMapId() != bot->GetMapId() || !PlayerbotAI::IsDps(member) || bot->GetDistance(member) >= 20.0f ||
-            !bot->IsWithinLOSInMap(member))
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member) ||
+            !PlayerbotAI::IsDps(member) || bot->GetDistance(member) >= 20.0f || !bot->IsWithinLOSInMap(member))
             continue;
         return member;
     }

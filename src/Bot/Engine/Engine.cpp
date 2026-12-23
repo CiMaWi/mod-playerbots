@@ -39,6 +39,7 @@
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
+#include "Without.h"
 #include "WorldLogBotState.h"
 
 // A spec table's bands sit on the engine's constants (SpecTable.h cannot include Strategy.h)
@@ -187,8 +188,6 @@ Engine::~Engine(void)
 
 void Engine::Reset()
 {
-    strategyTypeMask = 0;
-
     ActionNode* action = nullptr;
 
     while ((action = queue.Pop()) != nullptr)
@@ -227,11 +226,12 @@ void Engine::Init()
     Reset();
     ++buildCount;
 
+    uint32 typeMask = 0;
     hasTargetExclusions = false;
     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
     {
         Strategy* strategy = i->second;
-        strategyTypeMask |= strategy->GetType();
+        typeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
         strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
@@ -241,6 +241,7 @@ void Engine::Init()
             actionNodeFactories.creators[iter.first] = iter.second;
         }
     }
+    strategyTypeMask.store(typeMask, std::memory_order_relaxed);
 
     if (testMode)
     {
@@ -464,6 +465,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             if (rejects)
                 rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
                              "fight permission", 0.0f);
+        }
+        else if (Without::LeavesAction(botAI, *actionNode))
+        {
+            // VT17: a test's side plays without this action; its alternatives stand in as for an impossible one, so
+            // only where the action was useful
+            LogAction("A:%s - LEFT OUT", action->getName().c_str());
+            if (action->isUseful())
+                MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
         }
         else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
                  ClearRefusal(botAI, castRead) && action->isUseful())
@@ -882,13 +891,14 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
 
 void Engine::addStrategy(std::string const name, bool init)
 {
-    removeStrategy(name, init);
+    // One Init at the end: one per removed sibling would show other threads the bot without a role (HasStrategyType)
+    removeStrategy(name, false);
 
     if (Strategy* strategy = aiObjectContext->GetStrategy(name))
     {
         std::set<std::string> siblings = aiObjectContext->GetSiblingStrategy(name);
         for (std::set<std::string>::iterator i = siblings.begin(); i != siblings.end(); i++)
-            removeStrategy(*i, init);
+            removeStrategy(*i, false);
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
@@ -954,11 +964,12 @@ bool Engine::removeStrategy(std::string const name, bool init)
     return true;
 }
 
-void Engine::removeAllStrategies()
+void Engine::removeAllStrategies(bool init)
 {
     strategies.clear();
     defaultsKept = false;
-    Init();
+    if (init)
+        Init();
 }
 
 void Engine::toggleStrategy(std::string const name)

@@ -344,6 +344,7 @@ struct HearthState
     bool flightForm = false;
     bool moving = false;
     bool cooldown = false;
+    bool carrying = false;  // an objective's load, lost at a teleport (NewRpgOutdoorPvpAction::Carries)
 };
 
 constexpr char const* HearthRefusalWord(HearthState const& state)
@@ -364,6 +365,8 @@ constexpr char const* HearthRefusalWord(HearthState const& state)
         return "flight_form";
     if (state.moving)
         return "moving";
+    if (state.carrying)
+        return "carrying";
     if (state.cooldown)
         return "cooldown";
     return "cast_failed";  // the core's cast check refused (the row's value is its SpellCastResult)

@@ -10,12 +10,12 @@
 
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
-#include "BotTactics.h"
 #include "FocusState.h"
 #include "GroupClaimsBot.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "TacticHooks.h"
 #include "Timer.h"
 
 Unit* InterruptPickValue::Calculate()
@@ -28,14 +28,14 @@ Unit* InterruptPickValue::Calculate()
 Unit* EnemyHealerTargetValue::Calculate()
 {
     // CF.129: a bot that knows the Interrupt tactic here takes the tactic's own choice (G5b), as before CF.125
-    if (botAI->TacticEnabledHere(TacticId::Interrupt) && botAI->GetTactics().TacticActive(TacticId::Interrupt))
+    if (TacticHooks::OwnsInterruptTarget(botAI))
         return BestInterruptTarget(qualifier);
 
     Unit* const pick = botAI->GetAiObjectContext()->GetValue<Unit*>("interrupt pick", qualifier)->Get();
     if (!pick || pick == botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get())
         return nullptr;
 
-    if (botAI->TacticEnabledHere(TacticId::Interrupt) && !botAI->GetTactics().DecideInterrupt(pick))
+    if (!TacticHooks::AllowsInterrupt(botAI, pick))
         return nullptr;
 
     return pick;
@@ -57,7 +57,7 @@ Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
         uint32 bestScore = 0;
         float const range = botAI->GetRange("spell");
         // G4e: a cast on the bot's focus target scores FocusTargetKickBonus over the others of its kind
-        FocusTargetState const& focus = botAI->GetTactics().GetFocusState().Target;
+        FocusTargetState const& focus = TacticHooks::FocusPick(botAI);
         uint32 const focusBonus = sPlayerbotAIConfig.TacticFocus.FocusTargetKickBonus;
         for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
         {
@@ -88,15 +88,15 @@ Unit* EnemyHealerTargetValue::BestInterruptTarget(std::string const& spell)
     if (!unit || unit == target || !GroupClaims::StopsUnclaimed(botAI, toolId, unit))
         return nullptr;
 
-    return botAI->GetTactics().DecideInterrupt(unit) ? unit : nullptr;
+    return TacticHooks::DecidesToKick(botAI, unit) ? unit : nullptr;
 }
 
 Unit* FocusTargetValue::Calculate()
 {
-    FocusTargetState const& focus = botAI->GetTactics().GetFocusState().Target;
-    if (!focus.Pick.Guid)
+    uint64 const guid = TacticHooks::FocusPickGuid(botAI->GetTactics());
+    if (!guid)
         return nullptr;
 
-    Unit* const unit = botAI->GetUnit(ObjectGuid(focus.Pick.Guid));
+    Unit* const unit = botAI->GetUnit(ObjectGuid(guid));
     return unit && unit->IsInWorld() && unit->IsAlive() ? unit : nullptr;
 }

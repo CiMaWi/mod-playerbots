@@ -40,7 +40,7 @@ constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COU
     {false, false, false, false, false, false, false, false, false},  // do quest
     {false, false, false, false, false, false, false, false, false},  // travel flight
     {false, false, false, false, false, false, false, false, false},  // rest
-    {false, false, false, false, false, false, false, false, false},  // outdoor PvP
+    {true, true, true, true, true, true, true, true, true},           // outdoor PvP (WOP13b)
     {false, false, false, false, false, false, false, false, false},  // do gather
     {true, true, true, true, true, true, true, true, true},           // travel: every end (PA101)
     {true, true, true, true, true, true, true, true, true},           // errands
@@ -55,6 +55,10 @@ char const* const EXPECTED_WORDS[StatusEnd::OUTCOME_COUNT] = {
 
 constexpr bool EXPECTED_DURATION_NORMAL[StatusEnd::STATUS_COUNT] = {false, false, false, true,  true,  false, false,
                                                                     true,  true,  false, false, false, false, false};
+
+// World PvP WP59: a bot sets out on every status but idle and a rest
+constexpr bool EXPECTED_SETS_OUT[StatusEnd::STATUS_COUNT] = {false, true, true, true, true, true, true,
+                                                             false, true, true, true, true, true, true};
 
 struct Counts
 {
@@ -108,7 +112,11 @@ int main()
         bool const normal = StatusEnd::DurationIsNormalEnd(status);
         std::snprintf(detail, sizeof(detail), "%s: %s", STATUS_NAMES[status], normal ? "normal end" : "not done");
         counts.Check(normal == EXPECTED_DURATION_NORMAL[status], "timeout", detail);
+        bool const setsOut = StatusEnd::SetsOut(status);
+        std::snprintf(detail, sizeof(detail), "%s: %s", STATUS_NAMES[status], setsOut ? "sets out" : "stays");
+        counts.Check(setsOut == EXPECTED_SETS_OUT[status], "sets out", detail);
     }
+    counts.Check(!StatusEnd::SetsOut(StatusEnd::STATUS_COUNT), "sets out", "no status past the last");
 
     for (int farTeleport = 0; farTeleport < 2; ++farTeleport)
     {
@@ -229,6 +237,18 @@ int main()
                 ++falseCells;
     std::snprintf(detail, sizeof(detail), "%d false cells", falseCells);
     counts.Check(falseCells == 0, "clean-up table: every end", detail);
+
+    // Outdoor-pvp-objectives WOP14: a visit's clean-up gives up its wish for the PvP flag, so no end goes without it
+    bool everyEnd = true;
+    for (std::uint32_t end = 0; end < StatusEnd::OUTCOME_COUNT; ++end)
+        everyEnd = everyEnd && StatusEnd::CleansUp(StatusEnd::STATUS_OUTDOOR_PVP, static_cast<Outcome>(end));
+    bool everyReset = true;
+    for (bool const far : {false, true})
+        for (bool const trip : {false, true})
+            everyReset = everyReset && StatusEnd::ResetCleansUp(StatusEnd::STATUS_OUTDOOR_PVP,
+                                                                StatusEnd::ResetOf(far, trip)) != (far && trip);
+    counts.Check(everyEnd && everyReset, "outdoor PvP: every end gives up the flag's wish",
+                 "every outcome and every reset that does not keep the status");
 
     // WT64c: the errand status's deadline clock leaves out the time its trips ran, ended and held
     counts.Check(StatusEnd::NoTripMs(1200000, 0, 0) == 1200000, "errand clock: no trip, the status's age", "");

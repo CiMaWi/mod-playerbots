@@ -29,6 +29,7 @@
 #include "ItemUseKinds.h"
 #include "ItemWorthRules.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PerfMonitor.h"
 #include "PlannerIndexViews.h"
 #include "PlannerRecipes.h"
@@ -528,6 +529,10 @@ std::uint32_t KeptUnitsOf(PlayerbotAI* botAI, std::uint32_t entry)
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     if (!proto || !bot)
         return 0;
+
+    // Tokens the bot saves up for a piece (outdoor-pvp-objectives WOP26b)
+    if (ObjectiveTokens::Saves(botAI, entry))
+        return bot->GetItemCount(entry, false);
 
     WorldTravel::KeptStockFacts facts;
     facts.Hearthstone = entry == StartingHistory::ITEM_HEARTHSTONE;

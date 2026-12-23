@@ -9,6 +9,7 @@
 #include <cmath>
 
 #include "HeldTrip.h"
+#include "ObjectiveTable.h"
 
 bool NewRpgInfo::CanChangeTo(NewRpgStatus)
 {
@@ -119,10 +120,14 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
         else if constexpr (std::is_same_v<T, OutdoorPvP>)
         {
             out << "OUTDOOR_PVP";
-            if (!arg.capturePointSpawnId)
-                out << "\nNo capture point assigned.";
-            else
-                out << "\ncapturePointSpawnId: " << arg.capturePointSpawnId;
+            if (arg.area < Objectives::Area::Count)
+            {
+                Objectives::AreaRow const& row = Objectives::RowOf(arg.area);
+                out << "\narea: " << row.word;
+                if (arg.point < row.points.size())
+                    out << "\npoint: " << row.points[arg.point].word << (arg.inside ? " (inside)" : " (on the way)");
+            }
+            out << "\ntaken: " << uint32(arg.taken) << ", deaths: " << uint32(arg.deaths);
         }
         else if constexpr (std::is_same_v<T, DoGather>)
         {

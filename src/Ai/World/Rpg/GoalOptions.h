@@ -86,7 +86,8 @@ struct Option : Goal
     bool peaceful{false};
     bool safeStops{false};
     // Questing-4 QU37 (Top 4): the bot's profession or interest names the option's kind (a gathering profession its
-    // gathers, the fishing skill or the Fishing interest its fishing trips): it leads the kinds without quest work
+    // gathers, the fishing skill or the Fishing interest its fishing trips, its liking for a fight an objective): it
+    // leads the kinds without quest work
     bool ownInterest{false};
     // The sickness rest while another option passed the sick gate (AddSickRest, NR.4): the plan's fallback, last
     bool fallback{false};

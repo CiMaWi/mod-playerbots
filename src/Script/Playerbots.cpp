@@ -5,11 +5,16 @@
  */
 
 #include "Playerbots.h"
+
+#include <mysqld_error.h>
+
 #include "AcquaintanceMgr.h"
+#include "ArenaOnlyConfig.h"
 #include "ArenaTeamFormation.h"
 #include "AssemblyMgr.h"
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
+#include "Awareness.h"
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
@@ -25,17 +30,15 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
-#include "EarnFeed.h"
 #include "BridgeNameIndex.h"
-#include "CcTacticStrategy.h"
-#include "CombatRecord.h"
+#include "BuiltInConfig.h"
 #include "Channel.h"
 #include "ChatCommandLine.h"
 #include "CheckMountStateAction.h"
+#include "CombatRecord.h"
 #include "Config.h"
-#include "BuiltInConfig.h"
+#include "CornerSearchTally.h"
 #include "DBUpdater.h"
-#include "Awareness.h"
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
@@ -43,16 +46,11 @@
 #include "DungeonOffer.h"
 #include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
+#include "EarnFeed.h"
+#include "EnemyPicture.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
-#include "GuildBankStore.h"
-#include "GuildBook.h"
-#include "PlayerbotsDatabase.h"
-#include "RouteCheck.h"
-#include "PlayerbotsRequiredTables.h"
-#include <mysqld_error.h>
-#include "ArenaOnlyConfig.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GatherPassBy.h"
@@ -60,7 +58,10 @@
 #include "GlyphReader.h"
 #include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankStore.h"
+#include "GuildBook.h"
 #include "GuildTaskMgr.h"
+#include "HiddenMemory.h"
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
@@ -73,41 +74,48 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "ObjectiveBoard.h"
+#include "ObjectiveCatalog.h"
+#include "ObjectiveTokens.h"
 #include "PathGenerator.h"
-#include "CornerSearchTally.h"
-#include "TestOrders.h"
 #include "PerfMonitor.h"
 #include "PlaceFeed.h"
+#include "PlannerFishing.h"
+#include "PlannerRecipes.h"
+#include "PlannerService.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
 #include "PlayerbotSpellRepository.h"
-#include "PlannerFishing.h"
-#include "PlannerRecipes.h"
-#include "PlannerService.h"
 #include "PlayerbotWorldThreadProcessor.h"
+#include "PlayerbotsDatabase.h"
+#include "PlayerbotsRequiredTables.h"
 #include "PvpGearMgr.h"
+#include "PvpKeep.h"
 #include "PvpTest.h"
+#include "PvpTestUtil.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupBoard.h"
-#include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
+#include "RouteCheck.h"
+#include "RouteService.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
+#include "SidePlan.h"
 #include "SessionScript.h"
 #include "Stage.h"
-#include "Steering.h"
 #include "StallLog.h"
+#include "Steering.h"
 #include "StepTrace.h"
-#include "WorldLogBotState.h"
-#include "WorldLogWriter.h"
+#include "TestOrders.h"
 #include "TestPlayer.h"
-#include "WorldThread.h"
-#include "RouteService.h"
 #include "TravelGraph.h"
 #include "UnreachedSpawns.h"
+#include "WorldLogBotState.h"
+#include "WorldLogWriter.h"
 #include "WorldScript.h"
+#include "WorldThread.h"
 #include "WorldTravelConfig.h"
 #include "cmath"
 
@@ -422,16 +430,43 @@ class PlayerbotsPlayerScript : public PlayerScript
 {
 public:
     PlayerbotsPlayerScript()
-        : PlayerScript(
-              "PlayerbotsPlayerScript",
-              {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOAD_FROM_DB, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_AFTER_UPDATE,
-               PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
-               PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
-               PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
-               PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
-               PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED})
+        : PlayerScript("PlayerbotsPlayerScript", {PLAYERHOOK_ON_LOGIN,
+                                                  PLAYERHOOK_ON_LOAD_FROM_DB,
+                                                  PLAYERHOOK_ON_BEFORE_LOGOUT,
+                                                  PLAYERHOOK_ON_AFTER_UPDATE,
+                                                  PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
+                                                  PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+                                                  PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
+                                                  PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
+                                                  PLAYERHOOK_ON_GIVE_EXP,
+                                                  PLAYERHOOK_ON_BEFORE_TELEPORT,
+                                                  PLAYERHOOK_ON_MONEY_CHANGED,
+                                                  PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
+                                                  PLAYERHOOK_ON_SPELL_CAST,
+                                                  PLAYERHOOK_ON_SET_SKILL,
+                                                  PLAYERHOOK_ON_MAP_CHANGED,
+                                                  PLAYERHOOK_ON_PVP_KILL,
+                                                  PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE,
+                                                  PLAYERHOOK_ON_PLAYER_JUST_DIED})
     {
+    }
+
+    // The dying player's map thread, once a death: a questing group's member is away (map chunks 2 MD4a)
+    void OnPlayerJustDied(Player* player) override
+    {
+        QuestGroupBoard::Instance().NoteDeath(player->GetGUID().GetRawValue());
+    }
+
+    // The match's map thread: the killer's side knows of the death
+    void OnPlayerPVPKill(Player* killer, Player* killed) override { SidePlans::NoteKill(killer, killed); }
+
+    void OnPlayerKilledByCreature(Creature* killer, Player* killed) override
+    {
+        SidePlans::NoteKill(killer->GetCharmerOrOwnerPlayerOrPlayerItself(), killed);
     }
 
     // The player's thread, every skill line set: a bot's profession learned or lost (WR2's ProfessionHeld row)
@@ -450,6 +485,9 @@ public:
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
         Steering::NoteCastDone(player, spell);
+        EnemyPicture::OnSpellGo(player, spell);
+        // A cast that hides, before it takes effect: the bots that see it keep the place
+        HiddenMemory::NoteCast(player, spell);
     }
 
     void OnPlayerVictimRewardAfter(Player* player, Player* victim, uint32& /*killerTitle*/, int32& /*victimRank*/,
@@ -841,6 +879,41 @@ public:
     }
 };
 
+static_assert(CompanyRules::OPCODE_PUSH_QUEST_TO_PARTY == CMSG_PUSHQUESTTOPARTY);
+static_assert(CompanyRules::OPCODE_RAID_READY_CHECK == MSG_RAID_READY_CHECK);
+static_assert(CompanyRules::OPCODE_RAID_READY_CHECK_FINISHED == MSG_RAID_READY_CHECK_FINISHED);
+
+// GC7 (GR.25): the game's own buttons of a person also reach the random bots of their group (CompanyRules'
+// opcode list, asked before anything else). A person without a PlayerbotMgr (the test player) feeds them too; a bot the
+// mgr already feeds (an account alt, a bot whose master is this person) is not fed twice. World thread: all three
+// packets are handled there
+static void FeedCompanyBots(Player* person, WorldPacket const& packet, bool incoming)
+{
+    if (!CompanyRules::ReachesCompany(packet.GetOpcode()) || !IsPersonPlayer(person))
+        return;
+
+    Group* group = person->GetGroup();
+    if (!group)
+        return;
+
+    bool const hasMgr = GET_PLAYERBOT_MGR(person) != nullptr;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || member == person || GroupPurposeMgr::WhoIs(member) != CompanyRules::Who::RandomBot)
+            continue;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);
+        if (!botAI || (hasMgr && botAI->GetMaster() == person))
+            continue;
+
+        if (incoming)
+            botAI->HandleMasterIncomingPacket(packet);
+        else
+            botAI->HandleMasterOutgoingPacket(packet);
+    }
+}
+
 class PlayerbotsServerScript : public ServerScript
 {
 public:
@@ -877,13 +950,20 @@ public:
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
             playerbotMgr->HandleMasterOutgoingPacket(packet);
+
+        if (!botAI)
+            FeedCompanyBots(player, packet, false);
     }
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
         if (Player* player = session->GetPlayer())
+        {
             if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
                 playerbotMgr->HandleMasterIncomingPacket(packet);
+
+            FeedCompanyBots(player, packet, true);
+        }
 
         return true;
     }
@@ -1014,6 +1094,7 @@ public:
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
         PlaceFeed::Load();                    // The greedy bots' memory of places (economy EC36b): the same
+        WorldPvp::LoadKept();                 // The bots' enthusiasm and killers (WP60): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)
@@ -1030,6 +1111,9 @@ public:
             Planner::StartUpkeepIndex();        // and for the upkeep index
             // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
             DungeonCatalog::Load();
+            // The outdoor PvP objectives' table against the loaded world (outdoor-pvp-objectives WOP10)
+            ObjectiveCatalog::Load();
+            ObjectiveTokens::Load();
             // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
             DungeonOffer::Register();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
@@ -1097,6 +1181,13 @@ public:
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
             TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
+            // The outdoor PvP areas as a player there sees them, once a second; the table's ways once at the start
+            TimeHookCall("WorldHook Objectives",
+                         [diff]
+                         {
+                             ObjectiveBoard::Update(diff);
+                             ObjectiveCatalog::TryResolve();
+                         });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
@@ -1200,8 +1291,29 @@ public:
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
     }
 
+    // World thread, after all maps
+    void OnBattlegroundUpdate(Battleground* bg, uint32 /*diff*/) override { SidePlans::Update(bg); }
+
+    void OnBattlegroundDestroy(Battleground* bg) override { SidePlans::Remove(bg->GetInstanceID()); }
+
+    // Map thread (the harness's timeout: world thread), after the core revived the dead and before it refills the
+    // living: the end state of a counting bot (test bench VT6)
+    void OnBattlegroundEndReward(Battleground* bg, Player* player, TeamId /*winnerTeam*/) override
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+        if (!botAI)
+            return;
+
+        auto const score = bg->GetPlayerScores()->find(player->GetGUID().GetCounter());
+        if (score != bg->GetPlayerScores()->end())
+            botAI->AddPvpTestMissedDeath(score->second->GetDeaths());
+
+        botAI->ReadPvpTestEndState();
+    }
+
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
+        SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
         FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record

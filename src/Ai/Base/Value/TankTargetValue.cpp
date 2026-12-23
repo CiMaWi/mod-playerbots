@@ -8,6 +8,7 @@
 #include "AiObjectContext.h"
 #include "AttackersValue.h"
 #include "Group.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "Strategy.h"
@@ -107,7 +108,12 @@ public:
 
 Unit* TankTargetValue::Calculate()
 {
-    GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);
+    // Among enemy players a tank chooses as every bot does: threat means nothing to them (PvP targets VG3)
+    GuidSet exclusions;
+    if (TargetPick::Answer const pick = TargetPick::Pick(botAI, &exclusions); pick.players)
+        return pick.unit;
+
+    exclusions.merge(GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget));
     std::string const rti = botAI->GetAiObjectContext()->GetValue<std::string>("rti")->Get();
     Unit* rtiTarget = RtiTargetValue::Calculate();
     if (rtiTarget && exclusions.find(rtiTarget->GetGUID()) == exclusions.end())

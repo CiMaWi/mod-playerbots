@@ -68,7 +68,7 @@ inline double FirstLotEach(AuctionIndex::Record const& itemRecord, std::uint32_t
     in.vendorPayout = static_cast<std::uint64_t>(sellPrice) * in.count;
     in.itemRecord = itemRecord;
     in.fees = fees;
-    AuctionRules::AsMade(in, materialsEach, true, bot, item, config.Imperfect);
+    AuctionRules::AsMade(in, materialsEach, true, bot, item);
     std::uint64_t const floor = AuctionRules::Ask(in, config).floor;
     if (floor == AuctionRules::NEVER_LISTS || floor > AuctionRules::BeliefAsk(in, config))
         return 0.0;

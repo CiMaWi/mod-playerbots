@@ -392,7 +392,7 @@ public:
         auto const config = AuctionRules::AtClock(sPlayerbotAIConfig.Auction, _fees);
         AuctionMemory::ItemMemory const memory = AuctionMemory::Of(bot->GetGUID().GetCounter(), first.entry);
         std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
-        uint32 const steps = AuctionRules::StepsOf(memory, now, AuctionSeller::DrawIdOf(bot), config.Imperfect).all;
+        uint32 const steps = AuctionRules::StepsOf(memory, now, AuctionSeller::DrawIdOf(bot)).all;
         bool const pressed = _botAI->GetAiObjectContext()->GetValue<bool>("should sell")->Get();
         return RidesToAuction(true, steps, pressed);
     }

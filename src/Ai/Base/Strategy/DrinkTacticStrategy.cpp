@@ -20,6 +20,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "Upkeep.h"
@@ -45,7 +46,7 @@ DrinkParams const& BotDrinkParams(PlayerbotAI* botAI, Player* bot, DrinkBotState
 
     DrinkGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Effort = botAI->GetTactics().GetSkillEffort();
     state.Params = ComputeDrinkParams(sPlayerbotAIConfig.TacticDrink, in);
@@ -108,7 +109,7 @@ void ReadPartners(Player* bot, bool arena, bool& alive, uint32& minHpPct)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
 
         if (!arena && bot->GetDistance(member) > DRINK_PARTNER_YARDS)

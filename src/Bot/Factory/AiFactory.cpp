@@ -5,6 +5,7 @@
  */
 
 #include "AiFactory.h"
+
 #include "ArenaOnlyConfig.h"
 #include "BattlegroundMgr.h"
 #include "DKAiObjectContext.h"
@@ -319,7 +320,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         AddBoost(facade, engine);
     }
 
-    engine->addStrategy("formation", false);
+    engine->addStrategiesNoInit("formation", "distance", nullptr);
 
     switch (player->getClass())
     {
@@ -541,7 +542,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     if (sPlayerbotAIConfig.ArenaOnly.Enable && !RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) &&
         sRandomPlayerbotMgr.IsRandomBot(player))
     {
-        engine->removeAllStrategies();
+        engine->removeAllStrategies(false);
         engine->addStrategiesNoInit("default", "chat", nullptr);
     }
 }
@@ -625,6 +626,9 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             nonCombatEngine->addStrategy("dps assist", false);
             break;
     }
+
+    // As in the combat engine: a healer beside its friends' fight, or a bot in combat with no target, runs this one
+    nonCombatEngine->addStrategiesNoInit("skill", "distance", nullptr);
 
     if (!player->InBattleground())
     {
@@ -770,7 +774,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) ? ArenaOnlyState::InBattleground : ArenaOnlyState::Waiting;
         if (arenaOnly == ArenaOnlyState::Waiting)
         {
-            nonCombatEngine->removeAllStrategies();
+            nonCombatEngine->removeAllStrategies(false);
             nonCombatEngine->addStrategiesNoInit("default", "chat", "bg", nullptr);
         }
     }
@@ -801,7 +805,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
     if (sPlayerbotAIConfig.ArenaOnly.Enable && !RandomPlayerbotMgr::ArenaOnlyOnMatchMap(player) &&
         sRandomPlayerbotMgr.IsRandomBot(player))
     {
-        deadEngine->removeAllStrategies();
+        deadEngine->removeAllStrategies(false);
         deadEngine->addStrategiesNoInit("default", "chat", nullptr);
     }
 }

@@ -1,0 +1,493 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+#include "SidePlan.h"
+
+#include <mutex>
+
+#include "Battleground.h"
+#include "GameGraveyard.h"
+#include "ObjectAccessor.h"
+#include "PerfMonitor.h"
+#include "Player.h"
+#include "Playerbots.h"
+#include "SideGroups.h"
+#include "Timer.h"
+#include "World.h"
+#include "WorldLog.h"
+
+namespace
+{
+constexpr std::string_view NO_PLAN = "off";
+using namespace BgSide;
+
+constexpr uint32 PASS_MS = 5 * IN_MILLISECONDS;
+constexpr uint32 SEE_MS = IN_MILLISECONDS;
+constexpr uint32 ABILITIES_MS = MINUTE * IN_MILLISECONDS;  // talents may still change before the doors open
+constexpr uint16 RIDES = 75;                               // the riding skill
+constexpr uint16 RIDES_FAST = 150;
+constexpr float RIDE_SPEED = RUN_SPEED * 1.6f;
+constexpr float FAST_RIDE_SPEED = RUN_SPEED * 2.0f;
+
+constexpr std::array<std::string_view, static_cast<size_t>(TaskKind::Count)> TASK_WORDS = {
+    "guard",   "relieve", "take", "hold",   "carry",      "escort",     "recover",
+    "reserve", "crew",    "gun",  "engine", "carry_bomb", "boss_group",
+};
+
+std::string_view WordOf(TaskKind kind) { return TASK_WORDS[static_cast<size_t>(kind)]; }
+
+std::string_view WordOf(Side side) { return side == Side::Us ? "alliance" : side == Side::Them ? "horde" : "nobody"; }
+
+std::string_view WordOf(FlagState state)
+{
+    switch (state)
+    {
+        case FlagState::Home:
+            return "home";
+        case FlagState::Carried:
+            return "carried";
+        case FlagState::Dropped:
+            return "dropped";
+        default:
+            return "away";
+    }
+}
+
+float PlaceNumber(TaskKey const& key) { return key.Place == NO_PLACE ? -1.0f : static_cast<float>(key.Place); }
+
+// By class; the role adds the rest
+uint16 ClassAbilities(uint8 playerClass)
+{
+    switch (playerClass)
+    {
+        case CLASS_WARRIOR:
+            return ABILITY_STURDY | ABILITY_INTERRUPTS | ABILITY_SLOWS;
+        case CLASS_PALADIN:
+            return ABILITY_STURDY | ABILITY_FREES;
+        case CLASS_HUNTER:
+            return ABILITY_CONTROLS | ABILITY_SLOWS;
+        case CLASS_ROGUE:
+            return ABILITY_QUICK | ABILITY_STEALTH | ABILITY_CONTROLS | ABILITY_INTERRUPTS | ABILITY_SLOWS;
+        case CLASS_PRIEST:
+            return ABILITY_FREES;
+        case CLASS_DEATH_KNIGHT:
+            return ABILITY_STURDY | ABILITY_INTERRUPTS | ABILITY_SLOWS;
+        case CLASS_SHAMAN:
+            return ABILITY_QUICK | ABILITY_INTERRUPTS | ABILITY_SLOWS;
+        case CLASS_MAGE:
+            return ABILITY_CONTROLS | ABILITY_INTERRUPTS | ABILITY_SLOWS;
+        case CLASS_WARLOCK:
+            return ABILITY_CONTROLS | ABILITY_SLOWS;
+        case CLASS_DRUID:
+            return ABILITY_QUICK | ABILITY_STEALTH | ABILITY_CONTROLS;
+        default:
+            return 0;
+    }
+}
+
+uint16 AbilitiesOf(Player* player)
+{
+    uint16 abilities = ClassAbilities(player->getClass());
+    if (PlayerbotAI::IsHeal(player, true))
+        abilities |= ABILITY_HEALER;
+    else if (PlayerbotAI::IsTank(player, true))
+        abilities |= ABILITY_STURDY;
+    else
+        abilities |= ABILITY_BURST;
+    if (PlayerbotAI::IsRanged(player, true))
+        abilities |= ABILITY_RANGED;
+    return abilities;
+}
+
+float SpeedOf(Player const* player)
+{
+    uint16 const riding = player->GetSkillValue(SKILL_RIDING);
+    return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
+}
+
+bool FollowsItsPlayer(Player* player)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
+    Player* const master = botAI ? botAI->GetMaster() : nullptr;
+    return master && master != player && IsPersonPlayer(master) &&
+           master->GetBattlegroundId() == player->GetBattlegroundId();
+}
+
+MemberId IdOf(Player const* player) { return player->GetGUID().GetCounter(); }
+
+Member MemberOf(Battleground& bg, Player* player, uint32 nowMs)
+{
+    Member member;
+    member.Id = IdOf(player);
+    member.At = {player->GetPositionX(), player->GetPositionY()};
+    member.Alive = player->IsAlive();
+    member.Human = IsPersonPlayer(player);
+    member.Led = FollowsItsPlayer(player);
+    member.Speed = SpeedOf(player);
+    if (member.Alive)
+        return member;
+
+    if (GraveyardStruct const* graveyard = bg.GetClosestGraveyard(player))
+        member.At = {graveyard->x, graveyard->y};
+    uint32 const waited = std::min<uint32>(bg.GetLastResurrectTime(), RESURRECTION_INTERVAL);
+    member.StandsUpAtMs = nowMs + RESURRECTION_INTERVAL - waited;
+    return member;
+}
+}  // namespace
+
+SidePlan::SidePlan(uint32 match, std::unique_ptr<MapSide> map) : _match(match), _map(std::move(map)) {}
+
+void SidePlan::Update(Battleground& bg)
+{
+    uint32 const nowMs = getMSTime();
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "battleground side pass")
+                                                    : nullptr);
+    bool const watched = _map->Watch(bg, nowMs);
+    bool const moved = TakeMembers(bg, nowMs);
+    NoteArrivals(bg, nowMs);
+    if (watched)
+    {
+        SideState state = StateOf(bg, TEAM_ALLIANCE, nowMs);
+        _map->Read(bg, TEAM_ALLIANCE, state);
+        NotePlaces(state);
+    }
+    if (!watched && !moved && static_cast<int32>(nowMs - _nextPassMs) < 0)
+        return;
+
+    _nextPassMs = nowMs + PASS_MS;
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+        if (!_sides[team].Off)
+            Pass(bg, team, nowMs);
+}
+
+bool SidePlan::Order(TeamId team, std::string const& order)
+{
+    _sides[team].Off = order == NO_PLAN;
+    return _sides[team].Off || _map->SetRules(team, order);
+}
+
+bool SidePlan::TakeMembers(Battleground const& bg, uint32 nowMs)
+{
+    bool changed = false;
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        OneSide& side = _sides[team];
+        changed |= std::erase_if(side.Holders,
+                                 [&](auto const& entry)
+                                 {
+                                     auto const it =
+                                         bg.GetPlayers().find(ObjectGuid::Create<HighGuid::Player>(entry.first));
+                                     bool const gone = it == bg.GetPlayers().end() || it->second->GetBgTeamId() != team;
+                                     if (gone)
+                                         side.Sightings.Leave(entry.first);
+                                     return gone;
+                                 }) > 0;
+    }
+    for (auto const& [guid, player] : bg.GetPlayers())
+    {
+        OneSide& side = _sides[player->GetBgTeamId()];
+        MemberId const id = IdOf(player);
+        auto const [it, isNew] = side.Holders.try_emplace(id);
+        if (isNew)
+            side.Sightings.Join(id, TellDelay(id));
+        changed |= isNew || it->second.Alive != player->IsAlive();
+        it->second.Alive = player->IsAlive();
+        if (isNew || nowMs - it->second.AbilitiesMs >= ABILITIES_MS)
+        {
+            it->second.Abilities = AbilitiesOf(player);
+            it->second.AbilitiesMs = nowMs;
+        }
+    }
+    return changed;
+}
+
+SideState SidePlan::StateOf(Battleground& bg, TeamId team, uint32 nowMs) const
+{
+    SideState state;
+    state.NowMs = nowMs;
+    state.Enemies = _sides[team].Sightings.Known(nowMs);
+    state.EnemiesClose = _sides[team].Sightings.Known(nowMs, CLOSE);
+    for (auto const& [guid, player] : bg.GetPlayers())
+    {
+        if (player->GetBgTeamId() != team)
+            continue;
+        Member member = MemberOf(bg, player, nowMs);
+        if (auto const it = _sides[team].Holders.find(member.Id); it != _sides[team].Holders.end())
+        {
+            member.Abilities = it->second.Abilities;
+            if (it->second.Task)
+                member.Holds = it->second.Task->Key;
+        }
+        state.Members.push_back(std::move(member));
+    }
+    return state;
+}
+
+void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
+{
+    OneSide& side = _sides[team];
+    SideState state = StateOf(bg, team, nowMs);
+    Aim const aim = _map->Read(bg, team, state);
+    // Nobody rides with the flag
+    for (Flag const& flag : state.Flags)
+        for (Member& member : state.Members)
+            if (flag.CarriedBy == Side::Us && flag.Carrier == member.Id)
+                member.Speed = RUN_SPEED;
+
+    MapRules const rules = _map->Decide(team, aim, state);
+    side.Tasks = ListTasks(state, rules, aim);
+    std::vector<int> const given = AssignTasks(state, side.Tasks);
+    for (size_t i = 0; i < state.Members.size(); ++i)
+        Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],
+             nowMs);
+    if (rules.WaitForRest)
+        CloseUp(side, state);
+    if (!rules.Muster || !rules.MusterAt)
+        return;
+    Gather(side, state, rules);
+}
+
+void SidePlan::CloseUp(OneSide& side, SideState const& state) const
+{
+    // Out of the reach of those who stand at the place, and not on the whole way there
+    constexpr float nearest = 65.0f;
+    constexpr float farthest = 130.0f;
+    std::unordered_map<PlaceId, std::vector<float>> arrivals;
+    for (Member const& member : state.Members)
+        if (std::optional<Task> const& task = side.Holders[member.Id].Task;
+            task && task->Together && task->Key.Place != NO_PLACE)
+            arrivals[task->Key.Place].push_back(SecondsTo(state, member, task->At));
+    for (Member const& member : state.Members)
+    {
+        Holder& holder = side.Holders[member.Id];
+        if (!holder.Task || !holder.Task->Together || holder.Task->Key.Place == NO_PLACE || !member.Alive)
+        {
+            holder.ClosesUpAt = NO_PLACE;
+            continue;
+        }
+        Task& task = *holder.Task;
+        float const yards = Straight(member.At, task.At);
+        if (yards < nearest || yards > farthest)
+        {
+            holder.ClosesUpAt = NO_PLACE;
+            continue;
+        }
+        if (holder.ClosesUpAt != task.Key.Place)
+        {
+            holder.ClosesUpAt = task.Key.Place;
+            holder.ClosesUpSinceMs = state.NowMs;
+            holder.WaitsAt.reset();
+        }
+        std::optional<float> const turnsIn =
+            task.EndsAtMs > state.NowMs ? std::optional((task.EndsAtMs - state.NowMs) / SECOND_MS) : std::nullopt;
+        if (WaitsForGroup(SecondsTo(state, member, task.At), arrivals[task.Key.Place],
+                          (state.NowMs - holder.ClosesUpSinceMs) / SECOND_MS, turnsIn))
+        {
+            if (!holder.WaitsAt)
+                holder.WaitsAt = member.At;
+            task.WaitsAt = holder.WaitsAt;
+        }
+    }
+}
+
+// Who goes for their flag and who hunts its carrier take the same way: one group, stronger than two
+void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rules) const
+{
+    constexpr float acrossTheMiddle = 150.0f;
+    // One that lies on the ground does not wait
+    bool const oursIsCarried = std::any_of(state.Flags.begin(), state.Flags.end(), [](Flag const& flag)
+                                           { return flag.Owner == Side::Us && flag.State == FlagState::Carried; });
+    bool const huntersGather = oursIsCarried && (rules.MusterHunt == 1 || (rules.MusterHunt && rules.BothOut));
+    auto const gathers = [&](Task const& task)
+    {
+        if (!task.Together)
+            return false;
+        return task.Key.Kind == TaskKind::Take ||
+               (huntersGather && task.Key.Kind == TaskKind::Recover && task.Key.FlagOf == Side::Us &&
+                Straight(task.At, state.Home) > Straight(*rules.MusterAt, state.Home) + acrossTheMiddle);
+    };
+    std::vector<Muster::Goer> goers;
+    for (Member const& member : state.Members)
+        if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
+            goers.push_back({member.Id, member.At, member.Alive, task->At});
+    for (MemberId const id :
+         side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
+        side.Holders[id].Task->WaitsAt = rules.MusterAt;
+}
+
+void SidePlan::Give(Member const& member, Holder& holder, Task const* task, uint32 nowMs)
+{
+    using namespace WorldLogFormat;
+    bool const same = task ? holder.Task && holder.Task->Key == task->Key : !holder.Task;
+    if (!same)
+    {
+        float const held = holder.Task ? getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS : 0.0f;
+        std::string_view const before = holder.Task ? WordOf(holder.Task->Key.Kind) : "none";
+        TaskKey const key = task ? task->Key : TaskKey();
+        WorldLog::Decision(member.Id, DecisionKind::SideTask, task ? WordOf(key.Kind) : "none", before, held,
+                           {{"place", PlaceNumber(key)},
+                            {"wanted", task ? static_cast<float>(task->Wanted) : 0.0f},
+                            {"yards", task ? Straight(member.At, task->At) : 0.0f}},
+                           _match);
+        holder.SinceMs = nowMs;
+        holder.There = false;
+    }
+    if (task)
+        holder.Task = *task;
+    else
+        holder.Task.reset();
+}
+
+void SidePlan::NoteArrivals(Battleground const& bg, uint32 nowMs)
+{
+    using namespace WorldLogFormat;
+    for (auto const& [guid, player] : bg.GetPlayers())
+    {
+        Holder& holder = _sides[player->GetBgTeamId()].Holders[IdOf(player)];
+        Point const at = {player->GetPositionX(), player->GetPositionY()};
+        if (!holder.Task || holder.There || !holder.Alive || Straight(at, holder.Task->At) > AT_PLACE)
+            continue;
+        holder.There = true;
+        WorldLog::Decision(IdOf(player), DecisionKind::SideTask, "there", WordOf(holder.Task->Key.Kind),
+                           getMSTimeDiff(holder.SinceMs, nowMs) / SECOND_MS, {{"place", PlaceNumber(holder.Task->Key)}},
+                           _match);
+    }
+}
+
+// As the alliance's side reads them
+void SidePlan::NotePlaces(SideState const& state) const
+{
+    using WorldLogFormat::DecisionKind;
+    auto const membersAt = [&](Point const& point)
+    {
+        return static_cast<float>(std::count_if(state.Members.begin(), state.Members.end(), [&](Member const& member)
+                                                { return member.Alive && Straight(member.At, point) <= AT_PLACE; }));
+    };
+    for (Place const& place : state.Places)
+        WorldLog::ServerDecision(DecisionKind::SidePlace, WordOf(place.Owner), WordOf(place.Assault),
+                                 membersAt(place.At), {{"place", static_cast<float>(place.Id)}}, _match);
+    for (Flag const& flag : state.Flags)
+        WorldLog::ServerDecision(DecisionKind::SidePlace, WordOf(flag.Owner), WordOf(flag.State), membersAt(flag.At),
+                                 {{"flag", 1.0f}}, _match);
+}
+
+void SidePlan::See(Player* member, GuidVector const& enemies)
+{
+    OneSide& side = _sides[member->GetBgTeamId()];
+    auto const it = side.Holders.find(IdOf(member));
+    uint32 const nowMs = getMSTime();
+    if (it == side.Holders.end() || nowMs - it->second.SeenMs < SEE_MS)
+        return;
+    it->second.SeenMs = nowMs;
+
+    // Who heals does not show: nobody reads an enemy's talents
+    std::vector<SeenEnemy> seen;
+    seen.reserve(enemies.size());
+    for (ObjectGuid const& guid : enemies)
+        if (Player const* const enemy = ObjectAccessor::GetPlayer(*member, guid); enemy && enemy->IsAlive())
+            seen.push_back({guid.GetRawValue(), {enemy->GetPositionX(), enemy->GetPositionY()}});
+    side.Sightings.See(it->first, seen, nowMs);
+}
+
+void SidePlan::Fell(Player const* killer, Player const* killed)
+{
+    _sides[killer->GetBgTeamId()].Sightings.Fell(IdOf(killer), killed->GetGUID().GetRawValue(), getMSTime());
+}
+
+std::optional<Task> SidePlan::TaskOf(Player const* member) const
+{
+    OneSide const& side = _sides[member->GetBgTeamId()];
+    auto const it = side.Holders.find(IdOf(member));
+    return it == side.Holders.end() ? std::nullopt : it->second.Task;
+}
+
+namespace
+{
+std::mutex plansMutex;
+std::unordered_map<uint32, std::shared_ptr<SidePlan>> plans;
+
+std::shared_ptr<SidePlan> Find(uint32 match)
+{
+    std::lock_guard<std::mutex> const lock(plansMutex);
+    auto const it = plans.find(match);
+    return it == plans.end() ? nullptr : it->second;
+}
+}  // namespace
+
+namespace
+{
+// The match's plan, made when it has none yet; null on a map without one
+std::shared_ptr<SidePlan> Make(Battleground const& bg)
+{
+    uint32 const match = bg.GetInstanceID();
+    if (std::shared_ptr<SidePlan> const plan = Find(match))
+        return plan;
+    std::unique_ptr<MapSide> map = MapSide::For(bg);
+    if (!map)
+        return nullptr;
+    std::shared_ptr<SidePlan> plan = std::make_shared<SidePlan>(match, std::move(map));
+    std::lock_guard<std::mutex> const lock(plansMutex);
+    plans[match] = plan;
+    return plan;
+}
+}  // namespace
+
+bool SidePlans::IsOrder(std::string const& order)
+{
+    BgSide::MapRules rules;
+    return order == NO_PLAN || MapSide::SetRules(rules, order);
+}
+
+bool SidePlans::Order(Battleground* bg, TeamId team, std::string const& order)
+{
+    std::shared_ptr<SidePlan> const plan = Make(*bg);
+    return plan && plan->Order(team, order);
+}
+
+void SidePlans::Update(Battleground* bg)
+{
+    uint32 const match = bg->GetInstanceID();
+    std::shared_ptr<SidePlan> plan = Find(match);
+    bool const running = bg->GetStatus() == STATUS_WAIT_JOIN || bg->GetStatus() == STATUS_IN_PROGRESS;
+    if (plan && (plan->Ended() || !running))
+    {
+        Remove(match);
+        return;
+    }
+    if (!running || !bg->FindBgMap())
+        return;
+    plan = Make(*bg);
+    if (plan)
+        plan->Update(*bg);
+}
+
+void SidePlans::End(uint32 match)
+{
+    if (std::shared_ptr<SidePlan> const plan = Find(match))
+        plan->End();
+}
+
+void SidePlans::Remove(uint32 match)
+{
+    std::lock_guard<std::mutex> const lock(plansMutex);
+    auto const it = plans.find(match);
+    if (it == plans.end())
+        return;
+    it->second->End();  // for the bots that keep it
+    plans.erase(it);
+}
+
+std::shared_ptr<SidePlan> SidePlans::Of(Player const* player)
+{
+    return player->InBattleground() ? Find(player->GetBattlegroundId()) : nullptr;
+}
+
+void SidePlans::NoteKill(Player const* killer, Player const* killed)
+{
+    if (!killer || !killed || killer->GetBgTeamId() == killed->GetBgTeamId())
+        return;
+    if (std::shared_ptr<SidePlan> const plan = Of(killer))
+        plan->Fell(killer, killed);
+}

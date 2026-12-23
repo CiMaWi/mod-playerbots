@@ -47,6 +47,7 @@
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -431,7 +432,8 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
             *gate = word;
         return false;
     };
-    if (!asker || !candidate || asker == candidate || asker->GetMap() != candidate->GetMap())
+    // Both sides' states are read below: the candidate only within the asker's reach
+    if (!asker || !candidate || asker == candidate || !ReachRule::InReach(asker, candidate))
         return refuse("free");
     Group* askerGroup = nullptr;
     Group* candidateGroup = nullptr;
@@ -624,7 +626,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
 
 void QuestGroupBoard::Apply(FormAnswer const& answer)
 {
-    auto const count = [this](uint32 State::* counter)
+    auto const count = [this](uint32 State::*counter)
     {
         std::lock_guard<std::mutex> lock(_state->formMutex);
         ++((*_state).*counter);

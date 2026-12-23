@@ -456,7 +456,8 @@ struct World
 void RandomDrops(std::mt19937& rng, World& world)
 {
     auto pick = [&](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    auto range = [&](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto range = [&](std::uint32_t low, std::uint32_t high)
+    { return static_cast<std::uint32_t>(low + rng() % (high - low + 1)); };
     auto real = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
     for (std::uint32_t entry = 1; entry <= DROP_KINDS; ++entry)
     {
@@ -498,7 +499,8 @@ void RandomDrops(std::mt19937& rng, World& world)
 World RandomWorld(std::mt19937& rng)
 {
     auto pick = [&](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    auto range = [&](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto range = [&](std::uint32_t low, std::uint32_t high)
+    { return static_cast<std::uint32_t>(low + rng() % (high - low + 1)); };
     auto real = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
     World world;
     std::uint32_t entry = 1;

@@ -26,6 +26,7 @@
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
+#include "CompanyRules.h"
 #include "CompanyWishes.h"
 #include "DisableMgr.h"
 #include "DungeonAsk.h"
@@ -81,6 +82,7 @@
 #include "TravelPlaces.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
+#include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -93,10 +95,13 @@ constexpr double NANOS_PER_MICRO = 1000.0;
 static_assert(TAXI_WORDS == TaxiMaskSize, "the snapshot's taxi mask has PlayerTaxi's layout");
 static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest objective");
 static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
+static_assert(QUEST_FETCHES == QUEST_SOURCE_ITEM_IDS_COUNT, "and one per ItemDrop item");
 static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Questing),
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
 static_assert(Goals::PURPOSE_KIND_COMPANY == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Company),
               "the goal model's company kind is GroupPurposeRules' (groups-2 GR12a)");
+static_assert(Goals::PURPOSE_KIND_OBJECTIVE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Objective),
+              "GoalModel.h names the objective purpose kind by its number");
 static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
                   Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
               "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
@@ -721,7 +726,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;
-    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot) : 0};
+    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot, goals.run.kind) : 0};
     if (step == StallStep::Begin)
     {
         state.stallNet.mark = mark;
@@ -959,7 +964,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
-            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
         std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
@@ -988,7 +993,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 SituationChanged(botAI);
             }
             if (goals.run.running)
-                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
             NoteStalled(bot, goals);
             goals.slot.End(now);
         }
@@ -1106,6 +1111,14 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     facts.openWorld = !bot->GetMap()->Instanceable();
     QuestStatus const status = quest ? bot->GetQuestStatus(quest) : QUEST_STATUS_NONE;
     facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    if (Group* group = quest ? bot->GetGroup() : nullptr)
+    {
+        // The book itself: a group_aim of the same command has just set the aim
+        GroupPurposeRules::Purpose const* company =
+            GroupPurposeMgr::Instance().ByGroupNow(group->GetGUID().GetCounter());
+        facts.companyAim = company && company->kind == GroupPurposeRules::Kind::Company &&
+                           CompanyRules::HoldsQuestOrder(company->target, quest, status == QUEST_STATUS_INCOMPLETE);
+    }
     facts.canGrind = !bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
     facts.canGather = botAI->HasSkill(SKILL_HERBALISM) || botAI->HasSkill(SKILL_MINING);
     // One search on this thread, as the route topic runs it

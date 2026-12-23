@@ -436,7 +436,7 @@ BenchFixture::Fixture Generate(Gen& gen, TravelGraph const& graph)
     gather.quests[2].prevAny = {-3, 1001};
     gather.quests[3].refused = {1, 0};
     gather.quests[4].worldState = true;
-    gather.quests[5].objectives[0].talk = {TalkHow::Select, 2871, 2, 1, 77};
+    gather.quests[5].objectives[0].talk = {TalkHow::Select, 2871, 2, 1, 77, {{2870, 1}}};
     gather.pois.push_back({FIRST_QUEST, 0, MAP, {{-9500.0f, 0.0f}, {-9400.0f, 50.0f}}, {GROUND_Z, NO_FLOOR}, 7});
     gather.triggers.push_back({FIRST_QUEST + 6, 88, MAP, -9300.0f, 10.0f, GROUND_Z, 15.0f});
     UseSpell spell;
@@ -505,7 +505,8 @@ void Roundtrip(BenchFixture::Fixture const& fixture)
     Check(!BenchFixture::Read(other, cut, error), "a fixture of another format is refused");
     Check(read.gather.pois.size() == 1 && read.gather.pois[0].floors.size() == 2 &&
               std::isnan(read.gather.pois[0].floors[1]) && read.gather.quests[1].impossible == "other" &&
-              read.gather.quests[5].objectives[0].talk.creature == 77,
+              read.gather.quests[5].objectives[0].talk.creature == 77 &&
+              read.gather.quests[5].objectives[0].talk.way == fixture.gather.quests[5].objectives[0].talk.way,
           "the fixture keeps a NaN floor, a string and a nested member");
     std::vector<AreaPoint> const& areas = read.gather.quests[6].objectives[0].areas;
     Check(areas.size() == 1 && areas[0].trigger == 88 &&

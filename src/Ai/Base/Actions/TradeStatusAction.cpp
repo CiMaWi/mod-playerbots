@@ -22,6 +22,18 @@
 #include "Steering.h"
 #include "TradeAction.h"
 
+namespace
+{
+// GC7: a refusal is whispered to the person trading, who need not be the master; a bot trader is told nothing new
+void TellRefusal(PlayerbotAI* botAI, Player* trader, std::string const& text)
+{
+    if (IsPersonPlayer(trader))
+        botAI->GetBot()->Whisper(text, LANG_UNIVERSAL, trader);
+    else
+        botAI->TellMaster(text);
+}
+}  // namespace
+
 bool TradeStatusAction::Execute(Event event)
 {
     if (IsSelfBot(bot))
@@ -285,10 +297,10 @@ bool TradeStatusAction::CheckTrade()
                      GuildBankStore::FreeInBags(bot, item->GetEntry()) < offeredOf(item->GetEntry())))
         {
             std::ostringstream out;
-            botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                "trade_item_not_for_sale",
-                "%item - This is not for sale",
-                {{"%item", chat->FormatItem(item->GetTemplate())}}));
+            TellRefusal(botAI, trader,
+                        PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                            "trade_item_not_for_sale", "%item - This is not for sale",
+                            {{"%item", chat->FormatItem(item->GetTemplate())}}));
             botAI->PlaySound(TEXT_EMOTE_NO);
             return false;
         }
@@ -302,10 +314,10 @@ bool TradeStatusAction::CheckTrade()
             if ((botMoney && !item->GetTemplate()->BuyPrice) || usage == ITEM_USAGE_NONE)
             {
                 std::ostringstream out;
-                botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "trade_item_not_needed",
-                    "%item - I don't need this",
-                    {{"%item", chat->FormatItem(item->GetTemplate())}}));
+                TellRefusal(botAI, trader,
+                            PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                                "trade_item_not_needed", "%item - I don't need this",
+                                {{"%item", chat->FormatItem(item->GetTemplate())}}));
                 botAI->PlaySound(TEXT_EMOTE_NO);
                 return false;
             }
@@ -317,8 +329,9 @@ bool TradeStatusAction::CheckTrade()
 
     if (!botItemsMoney && !playerItemsMoney)
     {
-        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "trade_no_items_error", "There are no items to trade", {}));
+        TellRefusal(botAI, trader,
+                    PlayerbotTextMgr::instance().GetBotTextOrDefault("trade_no_items_error",
+                                                                     "There are no items to trade", {}));
         return false;
     }
 
@@ -332,8 +345,9 @@ bool TradeStatusAction::CheckTrade()
         {
             if (moneyDelta < 0)
             {
-                botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-                    "trade_discount_buy_only", "You can use discount to buy items only", {}));
+                TellRefusal(botAI, trader,
+                            PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                                "trade_discount_buy_only", "You can use discount to buy items only", {}));
                 botAI->PlaySound(TEXT_EMOTE_NO);
                 return false;
             }
@@ -371,10 +385,9 @@ bool TradeStatusAction::CheckTrade()
     }
 
     std::ostringstream out;
-    botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-        "trade_want_money_for_this",
-        "I want %money for this",
-        {{"%money", chat->formatMoney(-(delta + discount))}}));
+    TellRefusal(botAI, trader,
+                PlayerbotTextMgr::instance().GetBotTextOrDefault("trade_want_money_for_this", "I want %money for this",
+                                                                 {{"%money", chat->formatMoney(-(delta + discount))}}));
     botAI->PlaySound(TEXT_EMOTE_NO);
     return false;
 }

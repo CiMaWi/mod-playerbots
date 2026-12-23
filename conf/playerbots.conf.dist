@@ -1456,8 +1456,12 @@ Playerbots.Watch.OnLogin = 0
 #   .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=...] [pool=<pool>]
 #   .playerbots pvptest plan status
 #   .playerbots pvptest plan stop
-#   .playerbots pvptest duel <botA> <botB>
-#   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...>
+#   .playerbots pvptest duel <botA> <botB> [<fight options>]
+#   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [<fight options>]
+#     fight options: [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] [gap=<yards>] [swap=0|1] [seed=<n>]
+#                    [situation=<name>] [stateA=<state>] [stateB2=<state>] [open=a|b|both] [end=<rule>]
+#                    [skillA=<n>] [tacticsA=<edit>] [tuneA=<key>:<value>+..] [withoutA=<action>+kind:<kind>]
+#                    (and their B forms: what a side plays with for this fight only, as for "arena")
 # "arena" forces one 2v2 arena match between two random-bot sides, each a 2v2 arena team name (quoted if it has
 # spaces) or two bot names. All four bots must be at the maximum level. Offline bots are logged in, taken out of
 # their groups and BG queues, put into one group per side and invited straight into a new arena (no queue wait).
@@ -1497,7 +1501,15 @@ Playerbots.Watch.OnLogin = 0
 # several bots per side; the two sides must be of opposite factions (same-faction bots are not hostile; use a duel),
 # the bots are PvP-flagged, pointed at each other and re-pointed when a target dies; it ends when one side has no
 # living bot. Unrated; nothing touches arena teams or ratings. When the fight is over (or the timeout below passes)
-# the bots are revived, restored, taken out of combat and teleported back to where they were. One fight at a time.
+# the bots are revived, restored, taken out of combat and teleported back to where they were. Up to 40 fights run at
+# once, beside arena matches and a plan; two fights on one map need 200 yards between their places (at=). gap= is the
+# distance between the two sides (4 to 80, a duel to 8; default 8), swap=1 lets the sides change places, and a side
+# given as alliance:<n> or horde:<n> is drawn from the free bots of the level by seed=.
+# A fight may start from a set state. stateA= is for the whole side, stateB2= for the second bot of side B:
+# hp:<%>+mana:<%>+cd:<spell name, spell id or "trinket">+mob:<entry>/<health %>; mob puts a creature on the bot (not in
+# a duel). Quote a token with spaces. open=a sends only side A at the other side; side B follows its own rules.
+# end= adds rules to a side's death: gone:<s>[:a|b] (a living bot no enemy sees for that long) and time:<s>, joined by
+# '+'. Both end as a draw. situation=<name> gives the record the kind situation and that name.
 # Each fight appends one JSON line like an arena match, with kind duel or brawl, arenaType 0, rated false, map = the
 # zone name, faction = the real faction of the side, entered = the bot took part; damage and healing are counted
 # for the hits and heals between the bots of the fight only.
@@ -1725,6 +1737,10 @@ Playerbots.QuestGroup.PlanSeconds = 600
 Playerbots.Company.GraceSeconds = 60
 Playerbots.Company.HoldSeconds = 600
 
+# A dead random bot in a person's group waits to be raised (groups-3 GR.24): once RaiseSeconds have passed since its
+# death and since the group's last fight ended, it releases and runs back. Bounds 5-3600.
+Playerbots.Company.RaiseSeconds = 120
+
 # A random bot invited by a person (groups-2 GR.10) knows the person from this acquaintance score on (about 20 per
 # group join, 5 per minute grouped, 10 per talk): below it the bot declines "stranger" unless the company pays on its
 # own; above it, how well it knows the person raises what joining is worth. Bounds 1-1000000.
@@ -1768,16 +1784,21 @@ Playerbots.Ladder.ServerId = ""
 # One "MATCHLOG:" line per record in the log; .playerbots matchlog status shows the counts and the writer queue.
 # The hooks run on the arena maps' threads and cost one capture per match.
 
-# Match traces: one arena match in N (chosen by the FNV-1a hash of its match id)
-# keeps a trace, written at its end as one JSON line to <LogsDir>/pvptest/traces-<YYYYMMDD>.jsonl with the match id of
-# its record: units (guid, name, side A/B, class) and events with the time in ms since the gates opened: casts of the
-# participants (cast_start for spells with a cast time, cast_finish, cancel; triggered spells and auto-repeat shots
-# are left out), CC auras applied and removed (cc_on, cc_off: stun, root, fear, silence, sleep, polymorph, disorient,
-# horror, incapacitate, charm, freeze, banish, shackle, turn, sap, disarm), deaths, the executed actions of the skill
-# categories (action) and the positions and health every second (pos), then an end row with the winner side. Pets
-# and totems are not traced (a pet's CC and kills name its owner). With 0 the hooks return after one test.
+# Match traces: a harness match started with trace=1 (.playerbots pvptest arena ... trace=1, or plan start ...
+# trace=1), and one arena match in N of all (chosen by the FNV-1a hash of its match id), keeps a trace, written at its
+# end as one JSON line to <LogsDir>/pvptest/traces-<YYYYMMDD>.jsonl with the match id of its record: units (guid, name,
+# side A/B, class) and events with the time in ms since the gates opened: casts of the participants (cast_start for
+# spells with a cast time, cast_finish, cancel; triggered spells and auto-repeat shots are left out), who stopped a
+# cast (interrupt: by, the stopped spell, with = the stopping spell; a cancel row without one: no player's spell did),
+# CC auras applied and removed (cc_on, cc_off: stun, root, fear, silence, sleep, polymorph, disorient, horror,
+# incapacitate, charm, freeze, banish, shackle, turn, sap, disarm), deaths, the executed actions of the skill
+# categories (action), the occasions of the bots that count (occasion: kind, as in the record), a bot's new claims and
+# goals as its group sees them (claim: what = interrupt, control, dispel, taunt with the press's spell, or target,
+# burst, protect, retreat; tgt, 0 = no player) and the positions and health every second (pos), then an end row with
+# the winner side. Pets and totems are not traced (a pet's CC, stops and kills name its owner). While no match is
+# traced the hooks return after one test. With 0 only the matches started with trace=1 keep a trace.
 # .playerbots matchlog status shows the traces line; .playerbots matchlog traceselftest checks the format.
-# Default: 0 (off)
+# Default: 0
 Playerbots.MatchLog.TraceEvery = 0
 
 # The caps of one trace: events (16-1000000) and the estimated bytes of its line (4096-67108864). A trace that reaches
@@ -1847,26 +1868,25 @@ Playerbots.Natural.Trace.MaxRowsPerUnit = 200000
 # .reload config switches new traces only. An unknown value is logged and jsonl is used. Default: jsonl
 Playerbots.Natural.Trace.Format = "jsonl"
 
-# Natural reaction times and attention. The skill multiplier of the notice
-# categories (interrupts, defensive cooldowns, dispels, crowd control, crowd-control breaks, target switches; see
-# Playerbots.Skill.Notice*) waits a human reaction time instead of the uniform notice delay, counted from the event's
-# start (the first time the bot considers the action after a quiet gap): log-normal with the median and log-space
-# sigma lerped from skill 1 to skill 99 (along Playerbots.Skill.CurveExponent), at least MinMs, drawn once per event
-# from a hash (no roll per tick). An event whose hostile target stands outside the bot's view cone (ConeDegrees wide)
-# adds BehindPenaltyMin..MaxMs, and an event of another category than the one the bot last noticed (within
-# FocusTimeoutMs) adds SwitchCostMin..MaxMs (one focus at a time). Playerbots.Skill.NoticeMissPercent* still misses
-# whole events (for NoticeWindowMs). Contexts: where it applies (Arena, Battleground, World = open-world PvP, Pve, All);
-# elsewhere the uniform notice delay stays. The default leaves out World: in G0h2-b's lab run the model's arm cost
-# measurably more per tick (mostly the faster checks it comes with), so open-world PvP keeps the cheap uniform delay.
-# Bots with a game-client master follow Playerbots.Skill.ExemptRealMasterBots.
-# The medians follow the plan's estimate (about 220 ms at skill 99, about 600 ms at skill 20); sigma 0.25 is the
+# Natural reaction times and attention. In every fight a bot with a skill answers what it sees (an enemy cast to
+# interrupt, a debuff to dispel, a crowd control to break, its own or a friend's danger, a better target) only after a
+# human reaction time. Each thing seen is one event with one due time: log-normal with the median and log-space sigma
+# lerped from skill 1 to skill 99 (along Playerbots.Skill.CurveExponent), at least MinMs, drawn once from a hash of the
+# bot and the event. It counts from what a player in the bot's seat sees: the start of the cast bar, of the aura or of
+# the ground effect, else from the bot's first look, as it does for a start more than 3 s old. The answer goes at the
+# bot's first AI check at or after the due time.
+# An event whose hostile target stands outside the bot's view cone (ConeDegrees wide) adds BehindPenaltyMin..MaxMs, and
+# an event of another category than the one the bot last answered (within FocusTimeoutMs) adds SwitchCostMin..MaxMs
+# (one focus at a time). With its Playerbots.Skill.NoticeMissPercent* chance a bot overlooks an event at first and
+# answers it a second, longer reaction later. Bots with a game-client master follow
+# Playerbots.Skill.ExemptRealMasterBots.
+# The medians follow the plan's estimate (about 220 ms at skill 99, about 850 ms at skill 20); sigma 0.25 is the
 # spread of a simple visual reaction (about 6 % of the draws at skill 99 are raised to the minimum), 0.45 that of a
 # choice under load. On a running server the options change after .reload config; changed medians and
 # sigmas reach a logged-in bot at its next skill load. .playerbots tactics show <bot> lists the bot's
 # values (GM only), tests/tactics-selftest (suite reaction) checks the maths. Medians 50-10000 ms, sigmas 0-2, penalties
 # and times 0-10000 ms, cone 10-360 degrees.
-# Default: Contexts "Arena,Battleground"
-Playerbots.Natural.Reaction.MedianMsAtSkill1 = 690
+Playerbots.Natural.Reaction.MedianMsAtSkill1 = 1000
 Playerbots.Natural.Reaction.MedianMsAtSkill99 = 220
 Playerbots.Natural.Reaction.SigmaAtSkill1 = 0.45
 Playerbots.Natural.Reaction.SigmaAtSkill99 = 0.25
@@ -1877,56 +1897,41 @@ Playerbots.Natural.Reaction.SwitchCostMinMs = 100
 Playerbots.Natural.Reaction.SwitchCostMaxMs = 300
 Playerbots.Natural.Reaction.ConeDegrees = 200
 Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
-Playerbots.Natural.Reaction.Contexts = "Arena,Battleground"
 
-# End to end: the reaction counts from the event's server time instead of the
-# bot's first look at it, taken from what a player in its seat sees: an enemy cast from its cast bar (a channel from its
-# base duration, so a hasted channel looks a little older), a debuff to dispel and a crowd control to break from the
-# aura's duration and time left (the newest such aura: a wrong pick is late, never early). Defensive cooldowns, crowd
-# control and target switches have no visible start and count from the first look, and so does a start more than 3 s
-# old. The target is the reaction plus PingMs (the modelled round trip: half to see the event, half for the answer to
-# reach the server), DisplayMs (the client's frame and display) and ServerTickMs (the server's ticks; -1 = half the
-# bot's last map update). The bot passes at its first AI check at or after the target minus its own check latency
-# (learnt from how far its passes miss their targets; at a steady interval its mean overshoot), so its action lands on
-# the target on average; a bot that first looks after that (busy, or a cast seen late) acts at once. No check is woken
-# for it. It acts only where Playerbots.Natural.Cadence's faster check runs (its Contexts, in combat in
-# a started match), and the latency is capped at Cadence.CheckMs: at upstream's slower interval the latency would eat
-# most of the draw, so elsewhere the reaction counts from the first look. The engine's pass stands for the
-# server's action (the bot's spell is handled in the same update). The playerbots.reaction trace lines add stamp (ms
-# from the server time to the first look), src (0 first look, 1 cast bar, 2 aura, 3 a cast bar or aura older than
-# 3 s: first look), target, e2e (server time to the pass; -1 missed), lat (the latency mean) and at (the pass's server
-# ms). Ping and display 0-10000 ms, ServerTickMs -1 to 1000.
+# On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach the
+# server), DisplayMs the client's frame and display. ServerTickMs is read only where a bot stops its own cast for an
+# interrupt (Reeval.Enable below): the server's ticks, -1 = half the bot's last map update. The playerbots.reaction
+# trace lines show each event's key, start, due time and pass. Ping and display 0-10000 ms, ServerTickMs -1 to 1000.
 # Default: PingMs 60, DisplayMs 30, ServerTickMs -1
 Playerbots.Natural.Reaction.PingMs = 60
 Playerbots.Natural.Reaction.DisplayMs = 30
 Playerbots.Natural.Reaction.ServerTickMs = -1
 
 # Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Queue, Reeval, Memory) are tuning
-# values without a line here; they are documented at ReactionParams (src/Bot/Tactics/NaturalReactionConfig.h) and
+# values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
 # `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
 # (1-99: below it an action on the focus target costs a new target's price) and Reeval.Enable (an opt-in stand-in until
 # G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
 Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
 Playerbots.Natural.Reaction.Reeval.Enable = 0
-# Positioning: regain los, break los and pillar step (G2e, G2f) as reactions, stamped by the first query; a reaction only
-# like Movement (no notice counter, no D4 delay). Default: 0 (they go at once)
+# Positioning: regain los, break los and pillar step (G2e, G2f) as reactions, dated from the first look; a reaction only
+# like Movement (no notice counter). Default: 0 (they go at once)
 Playerbots.Natural.Reaction.Positioning.Enable = 0
 
 # Natural cadence: bots in Contexts check their AI at least every CheckMs (20-1000) in combat in a started match
 # (battleground and arena gates open; open-world PvP fights when World is listed) instead of upstream's combat
 # interval (2.5 x Playerbots.ReactDelay in battlegrounds and arenas with Playerbots.FastReactInBG), and upstream's
 # per-bot stagger of 0-200 ms (guid % 201) becomes guid % (StaggerMs + 1) there (0-200). Out of combat, and for every
-# bot outside Contexts, the interval and the stagger stay. Where this and Playerbots.Natural.Reaction both run (both
-# contexts), the skill's stretch of the check interval (Playerbots.Skill.React*) is off (factor 1) and the reaction
-# model carries the skill; elsewhere the stretch stays as the cheap fallback. No check is woken for a reaction that
-# comes due. While it runs, the cure and dispel triggers and the party dispel value look at least every CheckMs
-# (else once a second). Contexts as in Playerbots.Natural.Reaction.Contexts. With
+# bot outside Contexts, the interval and the stagger stay. In Contexts the skill's stretch of the check interval
+# (Playerbots.Skill.React*) is off (factor 1): the reaction (Playerbots.Natural.Reaction.*) carries the skill;
+# elsewhere the stretch stays. While the cadence runs, the cure and dispel triggers and the party dispel value look at
+# least every CheckMs (else once a second). Contexts: Arena, Battleground, World = open-world PvP, Pve, All. With
 # Playerbots.PerfMonEnabled the rows NaturalTiming::Checks (scope) and NaturalTiming::Checks (combat) (counts in the
 # blocks column), NaturalTiming::Time (combat) (the bot time in combat in scope, not a cost: checks per second per
 # bot = Checks (combat) / its total in seconds), NaturalTiming::UpdateAIInternal (scope), NaturalReaction::HasReacted
 # and NaturalReaction::EventStart show the cost. On a running server
 # .reload config changes it.
-# SkillStretch (G6d-a) 1 keeps the skill's stretch where the cadence and the reaction model both run: the cadence's
+# SkillStretch (G6d-a) 1 keeps the skill's stretch in Contexts: the cadence's
 # CheckMs is then multiplied by the bot's factor (Playerbots.Skill.ReactFactorAtSkill1 .. AtSkill99, e.g. 3.0 .. 0.5:
 # 300 ms at skill 1, 50 ms at skill 99 with CheckMs 100), as is the reaction engine's reset delay, on top of the
 # reaction model; 0 leaves the factor 1 there.
@@ -2065,19 +2070,41 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 # starting history once, and the professions stay as they are. Every persistent bot pays its own way; only bots that
 # keep no possessions (not persistent, or led by a master at a game client) still get the handouts. No option.
 
+# The PvP flag of persistent bots. With Enable = 1 such a bot uses its flag as a player does with /pvp: it raises the
+# flag while it has a reason (its own choice, the flag of a person in its group, a person's chat order `flag pvp on`, an
+# outdoor PvP objective), and lowers it when it has none and has seen no enemy player for 10 seconds. The server's five
+# minutes then run. Its own choice: it raises the flag when it sets out on something, not on a rest, while its
+# enthusiasm (below) is above its fight line and no enemy player is in view, and takes it back when its enthusiasm falls
+# below that line, when it leaves a fight and when a player kills it. In a person's group it does as that person does.
+# Only a bot that wants to fight begins one, on any realm type. With 0 no bot raises its flag, the realm type sets it at
+# login as for other random bots, and no fight needs a choice. `.playerbots fight flag <bot>` shows a bot's flag.
+# (Range: 0-1.) Default: 1
+Playerbots.WorldPvp.Enable = 1
+
+# How far, in points of enthusiasm, a persistent bot must be above its fight line before it raises its flag: higher
+# means fewer flagged bots. A bot's fight line is the higher of JoinBase - JoinAggression x aggression and its flee
+# threshold plus what an even fight drains in 20 s (Enthusiasm's thresholds, below); a bot whose line is the scale's
+# top never raises its flag. (Range: 0-1000.) Default: 0
+Playerbots.WorldPvp.Flag.Margin = 0
+
 # World PvP of persistent bots in the open world (battlegrounds, arenas, dungeons, other bots and PvpTest's fighters
 # keep today's attack on sight). Such a bot attacks another player only in PvP combat it is in or when it enters a
 # fight by its enthusiasm (Enthusiasm's thresholds, below) on an enemy player within ScanYards; within GraveyardYards
-# of a graveyard or spirit healer its join threshold rises by Enthusiasm.JoinGraveyard. (Ranges: ScanYards 1-200;
-# GraveyardYards 0-2000.) Defaults: 40, 80
+# of a graveyard or spirit healer its join threshold rises by Enthusiasm.JoinGraveyard. It begins a fight only with its
+# flag up by its own choice (above), on an enemy whose flag is up, and only if its enthusiasm was high enough before an
+# enemy player came in view: waiting beside an enemy starts no fight. It joins a fight of its faction or its group with
+# its flag down too. In a person's group it begins none. (Ranges: ScanYards 1-200; GraveyardYards 0-2000.)
+# Defaults: 40, 80
 
 # The flight from enemy players (FleeAttackersAction). A bot that flees runs from the enemy players in PvP combat with
-# it. Its flight ends as escaped when it is out of PvP combat or Flee.EscapeYards from every one of them; as cornered
-# when its nearest attacker got no farther from it for Flee.CorneredSeconds (the best distance so far, in steps of
-# 1 yd: a bot that cannot shake a pursuer turns and fights; the time it cannot move, rooted or stunned, does not
-# count, and the measure starts again when it can move); or by its bound after Flee.BoundSeconds. After cornered or
-# the bound it stands and fights and does not flee again in that PvP combat. A persistent bot in the open world flees
-# when it left its fight by its enthusiasm and an enemy player attacks it (Enthusiasm's thresholds, below).
+# it (a pet counts as its owner, where the owner is). A flight begins within Flee.EscapeYards of the nearest one. It
+# ends as escaped when the bot is out of PvP combat or half as far again as Flee.EscapeYards from every one of them;
+# as cornered when the nearest, within 10 yd, got no farther from it for Flee.CorneredSeconds (the best distance so
+# far, in steps of 1 yd: a bot that cannot shake a pursuer turns and fights; the time it cannot move, rooted or
+# stunned, does not count, and the measure starts again when it can move); or by its bound after Flee.BoundSeconds.
+# After cornered or the bound it stands and fights and does not flee again in that PvP combat. A persistent bot in the
+# open world flees when it left its fight by its enthusiasm and an enemy player attacks it (Enthusiasm's thresholds,
+# below).
 # (Ranges: EscapeYards 1-2000; CorneredSeconds 1-600; BoundSeconds 1-600.) Defaults: 40, 6, 30
 
 # No camping (persistent bots in the open world). The ghost of a bot whose corpse has an enemy player (alive, of the
@@ -2093,23 +2120,18 @@ Playerbots.WorldPvp.GhostSpiritHealerSeconds = 300
 # login. While the bot is not engaged (in PvP combat with an enemy player) it rises by
 # RecoveryPerHour points per hour of play; while engaged it falls by DepletionPerMinute points per minute times the
 # local balance's factor. A PvP death costs DeathEdit points at confidence 0, DeathEditConfident for the most
-# confident bot and DeathEditUnconfident for the least (linear between); a kill of an enemy player gives KillEdit; a
+# confident bot and DeathEditUnconfident for the least (linear between); a
 # group member's PvP death within GroupDeathYards yd costs GroupDeathShare (a fraction) of the bot's own death edit.
 # The numbers are starting values that lab nights tune. (Ranges: Max 1-1000; RecoveryPerHour 0-1000;
 # DepletionPerMinute 0.1-1000; the edits 0-1000; GroupDeathYards 0-2000; GroupDeathShare 0-1.)
-# Defaults: 100, 15, 20, 50, 25, 75, 10, 60, 0.3
+# Defaults: 100, 15, 20, 50, 25, 75, 60, 0.3
 Playerbots.WorldPvp.Enthusiasm.RecoveryPerHour = 15
 
 # Starting costs enthusiasm: a pick that begins a fight (a start, not a join) while the bot is not engaged costs
 # StartCost points at once, and the bot starts only while its value less the cost is still at or above its entering
 # floor (its flee threshold plus what an even fight drains in 20 s), so it does not start and leave at once. Joining a
-# fight and being attacked cost nothing. Recovery of 15 points an hour keeps up about one start per hour at most.
-# StartCostShare is the percent of bots that pay it: a slice of all bots chosen by guid, so that the world log names
-# them as a cohort: a bot is in the share when (((guid * 2654435761) & 0xFFFFFFFF) >> 16) % 100 < StartCostShare. A
-# bot in the share gets no KillEdit; one outside it pays nothing and keeps its KillEdit. (Ranges: StartCost 0-1000;
-# StartCostShare 0-100.)
-# Defaults: 15, 100
-Playerbots.WorldPvp.Enthusiasm.StartCostShare = 100
+# fight and being attacked cost nothing. Recovery of 15 points an hour keeps up three starts an hour at most, about
+# one where each fight also drains its share. (Range: StartCost 0-1000.) Default: 5
 
 # Enthusiasm's thresholds, in points. A bot attacks an enemy player when its enthusiasm is above its join threshold
 # for that target: JoinBase - JoinAggression x aggression (-1..+1; at the scale's top the bot never starts a fight);
@@ -2117,18 +2139,18 @@ Playerbots.WorldPvp.Enthusiasm.StartCostShare = 100
 # at AggressionJoinFactor of its size (a factor, 0-1: the most peaceable bot still joins); + JoinGreen for a green
 # target; - JoinFactionAttacked when the target attacks a player of the bot's faction, and up to
 # JoinFactionHelpfulness more for the bot most zealous for its faction (none for the least); - JoinGroupAttacked
-# when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer;
-# from - JoinBalanceMax when the bot's side clearly leads to + JoinBalanceMax when it is clearly behind. It also
-# needs its enthusiasm above its flee threshold (below) by what an even fight drains in 20 s (DepletionPerMinute / 3:
-# 6.67), so a bot that left does not enter again within seconds where its join threshold lies lower. An engaged
-# bot (in PvP combat, or holding an enemy player as its target) leaves the fight when its enthusiasm falls below its
-# flee threshold: FleeBase + FleeCaution x caution (below 0 it never flees), FleeGroupHold lower while a living
-# member of its group within GroupHoldYards yd is in PvP combat (the hold fades as members flee or die). Leaving, it
-# drops its target and calls its pet off; it flees (Flee.*, above) when an enemy player attacks it, else it resumes
-# what it was doing; it and its pet leave alone every enemy player that does not attack it until its PvP combat
-# ends. A bot with a real master never leaves.
+# when it attacks a member of the bot's group; + JoinGraveyard within GraveyardYards of a graveyard or spirit healer; -
+# JoinObjective at an outdoor PvP objective it wants to hold; from - JoinBalanceMax when the bot's side clearly leads
+# to + JoinBalanceMax when it is clearly behind. It also needs its enthusiasm above its flee threshold (below) by what
+# an even fight drains in 20 s (DepletionPerMinute / 3: 6.67), so a bot that left does not enter again within seconds
+# where its join threshold lies lower. An engaged bot (in PvP combat, or holding an enemy player as its target) leaves
+# the fight when its enthusiasm falls below its flee threshold: FleeBase + FleeCaution x caution (below 0 it never
+# flees), FleeGroupHold lower while a living member of its group within GroupHoldYards yd is in PvP combat (the hold
+# fades as members flee or die). Leaving, it drops its target and calls its pet off; it flees (Flee.*, above) when an
+# enemy player attacks it, else it resumes what it was doing; it and its pet leave alone every enemy player that does
+# not attack it until its PvP combat ends. A bot with a real master never leaves.
 # (Ranges: all points 0-1000; AggressionJoinFactor 0-1; GroupHoldYards 0-2000.) Defaults: 60, 40, 0.25, 20, 30, 15,
-# 50, 40, 30, 15, 20, 15, 40
+# 50, 40, 20, 30, 15, 20, 15, 40
 
 # Enthusiasm's local balance: the living players of each faction within BalanceYards yd of the bot, the bot
 # included, each weighted by its level colour to the bot (Weight.*) times its health share; the balance is the bot's
@@ -2290,19 +2312,14 @@ Playerbots.Skill.ReactFactorAtSkill99 = 1.0
 # are in a battleground, an arena, a duel or PvP combat; the skill then only shows in PvP.
 Playerbots.Skill.FullAbilityInPvE = 0
 
-# Skill knob 2, noticing. Interrupts, defensive cooldowns, dispels, crowd control,
-# crowd-control breaks (Every Man for Himself, Will of the Forsaken, Escape Artist) and target switches wait until the
-# bot has noticed them. Time runs in windows of NoticeWindowMs plus the bot's delay. In each window and category the bot
-# notices after a delay of 0 to its NoticeDelayMs, or misses the whole window with its NoticeMissPercent chance; both
-# come from a hash of the bot and the window, not a roll per action. Delay and miss chance fall linearly from AtSkill1
-# (skill 1) to AtSkill99 (skill 99). A target switch is only delayed when the bot already has a live target. Bots with
-# a game-client master are not affected while Playerbots.Skill.ExemptRealMasterBots is 1. Miss chance 0-95, delays
-# 0-10000 ms, window 100-60000 ms.
-# Default 0 everywhere = no change.
+# Skill knob 2, noticing. NoticeMissPercent: the chance that a bot overlooks an event at first (see
+# Playerbots.Natural.Reaction.*); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
+# how long a tactic's decision to be used or not lasts (the skill gate).
+# Bots with a game-client master are not affected while Playerbots.Skill.ExemptRealMasterBots is 1. Miss chance 0-95,
+# window 100-60000 ms.
+# Default 0 = nothing overlooked.
 Playerbots.Skill.NoticeMissPercentAtSkill1 = 0
 Playerbots.Skill.NoticeMissPercentAtSkill99 = 0
-Playerbots.Skill.NoticeDelayMsAtSkill1 = 0
-Playerbots.Skill.NoticeDelayMsAtSkill99 = 0
 Playerbots.Skill.NoticeWindowMs = 1500
 
 # Skill distribution. Every bot keeps a fixed percentile (from its guid, stored in playerbots_bot_profile.percentile);
@@ -2336,7 +2353,7 @@ Playerbots.Skill.ExemptRealMasterBots = 1
 # .playerbots skill <bot> shows the first roll and the potential,
 # .playerbots skill the growth counters, tests/tactics-selftest (suite growth) checks the curve.
 # GainPerMatch, RealPlayerFactor, PotentialMin and PotentialMax are config table rows, documented at
-# SkillGrowthParams (src/Bot/Tactics/SkillGrowthConfig.h).
+# SkillGrowthParams (src/Bot/Skill/SkillGrowthConfig.h).
 Playerbots.Skill.Growth.Enable = 0
 
 # Skill curve. Every lerp from AtSkill1 to AtSkill99 (the reaction factor, the notice miss chance and delay, the
@@ -2371,7 +2388,7 @@ Playerbots.Skill.StyleSpread = 0
 # Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
 #   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction), the
-#     reaction factor (ReactFactorAtSkill*) and the notice delay (NoticeDelayMsAtSkill*); Focus the notice miss
+#     reaction factor (ReactFactorAtSkill*); Focus the notice miss
 #     chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's jitter stays
 #     on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies only while
 #     Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
@@ -2399,7 +2416,7 @@ Playerbots.Skill.StyleSpread = 0
 # logout <bot> logs a random bot out); pvptest arena copyA=<template> / copyB=<template> does it for a match, and the
 # match records carry copyOf (the template's guid). A crash while pinned leaves the template's talents on the copy.
 # Loading.<Name> and Spread.<Name> are config table rows, documented at BotAttributeParams
-# (src/Bot/Tactics/BotAttributeTypes.h); ".playerbots config Playerbots.Skill.Attributes." prints them.
+# (src/Bot/Skill/BotAttributeTypes.h); ".playerbots config Playerbots.Skill.Attributes." prints them.
 Playerbots.Skill.Attributes.Corr.Wisdom-Teamwork = 0.3
 Playerbots.Skill.Attributes.Corr.Wisdom-Patience = 0.3
 Playerbots.Skill.Attributes.Corr.Speed-Dexterity = 0.3
@@ -2702,7 +2719,6 @@ Playerbots.CollectDetailedQuestStats = 0
 # DoQuest       (Default: 60  Select quest from the quest log and head to the location to attempt completion​)
 # TravelFlight  (Default: 15  Go to the nearest flightmaster and fly to a level-appropriate area)
 # Rest          (Default: 5   Take a break for a while and do nothing)
-# OutdoorPvp    (Default: 10  Participate in outdoor PvP capture points if already in an outdoor PvP zone)
 # DoGather      (Default: 15  Roam the current zone harvesting herb/ore nodes; requires Herbalism or Mining)
 Playerbots.RpgStatusProbWeight.WanderRandom = 15
 Playerbots.RpgStatusProbWeight.WanderNpc = 20
@@ -2711,7 +2727,6 @@ Playerbots.RpgStatusProbWeight.GoCamp = 10
 Playerbots.RpgStatusProbWeight.DoQuest = 60
 Playerbots.RpgStatusProbWeight.TravelFlight = 15
 Playerbots.RpgStatusProbWeight.Rest = 5
-Playerbots.RpgStatusProbWeight.OutdoorPvp = 10
 Playerbots.RpgStatusProbWeight.DoGather = 15
 
 # Bots' minimum and maximum level when teleporting in and out of a zone, according to the new RPG strategy

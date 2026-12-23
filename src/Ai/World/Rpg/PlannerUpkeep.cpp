@@ -56,6 +56,7 @@
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerBotState.h"
@@ -1203,6 +1204,10 @@ void FillPvpWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI)
         rates.pvpWants.push_back({choice.entry, choice.cost.gold, choice.cost.honor, choice.cost.arenaPoints, marks,
                                   choice.vendor, choice.slot, choice.gain});
     }
+    // Outdoor PvP WOP26b: a piece its tokens pay, a trip of the same kind (ObjectiveTokens::BuyAt buys it)
+    if (std::optional<Objectives::TokenWant> const want = ObjectiveTokens::ToBuy(botAI))
+        rates.pvpWants.push_back({want->item, want->copper, want->price.honor, 0, want->price.parts[0].count,
+                                  want->vendor, 0, want->worthMinutes});
 }
 
 void FillStockWants(UpkeepNeeds::NeedRates& rates, PlayerbotAI* botAI, bool fresh)

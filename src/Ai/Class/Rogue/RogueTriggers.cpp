@@ -6,8 +6,12 @@
 
 #include "RogueTriggers.h"
 
+#include <algorithm>
+
+#include "Battleground.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
+#include "RogueOpeningRules.h"
 #include "ServerFacade.h"
 #include "SpellAuras.h"
 
@@ -54,4 +58,26 @@ bool UnstealthTrigger::IsActive()
     return botAI->GetMaster() &&
            ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "group leader"), 10.0f) &&
            AI_VALUE2(bool, "moving", "group leader");
+}
+
+bool OpeningStunTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && target->IsPlayer() && target->GetDiminishing(DIMINISHING_OPENING_STUN) < DIMINISHING_LEVEL_3;
+}
+
+bool SecondOpeningTrigger::IsActive()
+{
+    if (!rogue::OpensAgain(bot->GetHealthPct(), true))
+        return false;
+    return std::ranges::any_of(bot->getAttackers(), [](Unit const* attacker) { return attacker->IsPlayer(); });
+}
+
+bool GatesOpenSoonTrigger::IsActive()
+{
+    if (!bot->InArena() || bot->HasStealthAura())
+        return false;
+    Battleground const* const arena = bot->GetBattleground();
+    return arena && arena->GetStatus() == STATUS_WAIT_JOIN &&
+           arena->GetStartDelayTime() < rogue::STEALTH_BEFORE_GATES_MS;
 }

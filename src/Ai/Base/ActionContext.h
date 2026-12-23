@@ -15,15 +15,16 @@
 #include "BattleGroundTactics.h"
 #include "BotStateActions.h"
 #include "BuyAction.h"
+#include "CarrierToolAction.h"
 #include "CastCustomSpellAction.h"
-#include "CcTacticStrategy.h"
 #include "ChangeStrategyAction.h"
 #include "ChangeTalentsAction.h"
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
+#include "ControlStrategy.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
-#include "DestroyItemAction.h"
+#include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
@@ -38,8 +39,10 @@
 #include "GroupProvisions.h"
 #include "GuildAcceptAction.h"
 #include "GuildManagementActions.h"
+#include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
+#include "KeepAtHandAction.h"
 #include "KiteTacticStrategy.h"
 #include "LeaveGroupAction.h"
 #include "LootAction.h"
@@ -52,6 +55,7 @@
 #include "NewRpgDoGather.h"
 #include "NewRpgDoJoin.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgVisitAction.h"
 #include "OutfitAction.h"
 #include "PetsAction.h"
@@ -71,6 +75,7 @@
 #include "ShareQuestAction.h"
 #include "StayActions.h"
 #include "SuggestWhatToDoAction.h"
+#include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "UseItemAction.h"
 #include "VehicleActions.h"
@@ -144,6 +149,8 @@ public:
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
+        creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
+        creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
         creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;
         creators["attack rti target"] = &ActionContext::attack_rti_target;
@@ -216,9 +223,6 @@ public:
         creators["free bg join"] = &ActionContext::free_bg_join;
         creators["use random recipe"] = &ActionContext::use_random_recipe;
         creators["use start quest item"] = &ActionContext::use_start_quest_item;
-        creators["smart destroy item"] = &ActionContext::smart_destroy_item;
-        creators["disenchant random item"] = &ActionContext::disenchant_random_item;
-        creators["enchant random item"] = &ActionContext::enchant_random_item;
         creators["reset instances"] = &ActionContext::reset_instances;
         creators["clean quest log"] = &ActionContext::clean_quest_log;
         creators["move near water"] = &ActionContext::move_near_water;
@@ -241,6 +245,7 @@ public:
         creators["bg wsg corridor"] = &ActionContext::bg_wsg_corridor;
         creators["bg wsg direct"] = &ActionContext::bg_wsg_direct;
         creators["attack wsg support"] = &ActionContext::attack_wsg_support;
+        creators["carrier tool"] = &ActionContext::carrier_tool;
         creators["wsg regroup"] = &ActionContext::wsg_regroup;
         creators["bg attack fc"] = &ActionContext::bg_attack_fc;
         creators["bg protect fc"] = &ActionContext::bg_protect_fc;
@@ -294,6 +299,7 @@ public:
         creators["new rpg wander random"] = &ActionContext::new_rpg_wander_random;
         creators["new rpg wander npc"] = &ActionContext::new_rpg_wander_npc;
         creators["new rpg do quest"] = &ActionContext::new_rpg_do_quest;
+        creators["guard quest scene"] = &ActionContext::guard_quest_scene;
         creators["new rpg attack quest target"] = &ActionContext::new_rpg_attack_quest_target;
         creators["kill on the way"] = &ActionContext::kill_on_the_way;
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
@@ -453,9 +459,6 @@ private:
 
     static Action* use_random_recipe(PlayerbotAI* botAI) { return new UseRandomRecipe(botAI); }
     static Action* use_start_quest_item(PlayerbotAI* botAI) { return new UseStartQuestItem(botAI); }
-    static Action* smart_destroy_item(PlayerbotAI* botAI) { return new SmartDestroyItemAction(botAI); }
-    static Action* disenchant_random_item(PlayerbotAI* botAI) { return new DisEnchantRandomItemAction(botAI); }
-    static Action* enchant_random_item(PlayerbotAI* botAI) { return new EnchantRandomItemAction(botAI); }
     static Action* reset_instances(PlayerbotAI* botAI) { return new ResetInstancesAction(botAI); }
     static Action* clean_quest_log(PlayerbotAI* botAI) { return new CleanQuestLogAction(botAI); }
     static Action* move_near_water(PlayerbotAI* botAI) { return new MoveNearWaterAction(botAI); }
@@ -480,6 +483,7 @@ private:
     static Action* bg_wsg_corridor(PlayerbotAI* botAI) { return new WsgObjectiveCorridorAction(botAI); }
     static Action* bg_wsg_direct(PlayerbotAI* botAI) { return new WsgObjectiveDirectAction(botAI); }
     static Action* attack_wsg_support(PlayerbotAI* botAI) { return new WsgSupportAttackAction(botAI); }
+    static Action* carrier_tool(PlayerbotAI* botAI) { return new CarrierToolAction(botAI); }
     static Action* wsg_regroup(PlayerbotAI* botAI) { return new WsgRegroupAction(botAI); }
     static Action* attack_enemy_fc(PlayerbotAI* botAI) { return new AttackEnemyFlagCarrierAction(botAI); }
     static Action* bg_use_buff(PlayerbotAI* botAI) { return new BGTactics(botAI, "use buff"); }
@@ -531,6 +535,7 @@ private:
     static Action* new_rpg_wander_random(PlayerbotAI* botAI) { return new NewRpgWanderRandomAction(botAI); }
     static Action* new_rpg_wander_npc(PlayerbotAI* botAI) { return new NewRpgWanderNpcAction(botAI); }
     static Action* new_rpg_do_quest(PlayerbotAI* botAI) { return new NewRpgDoQuestAction(botAI); }
+    static Action* guard_quest_scene(PlayerbotAI* botAI) { return new GuardQuestSceneAction(botAI); }
     static Action* new_rpg_attack_quest_target(PlayerbotAI* botAI) { return new NewRpgAttackQuestTargetAction(botAI); }
     static Action* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayAction(botAI); }
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }
