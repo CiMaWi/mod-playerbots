@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <optional>
 #include <set>
 #include <span>
 #include <unordered_map>
@@ -1375,12 +1376,60 @@ bool SpecRowTrigger::Resolved()
     return strategy != nullptr;
 }
 
+namespace
+{
+// Trials of the plan pvp/matchups, never for a landing: a row that asks the enemy picture plays only for a bot whose
+// tactic mask holds its rule's key
+bool MatchupTrialOff(PlayerbotAI* botAI, spec::Row const& row)
+{
+    using enum spec::Atom;
+    for (uint8 t = 0; t < row.whenCount; ++t)
+    {
+        std::optional<TacticId> key;
+        switch (row.when[t].atom)
+        {
+            case FearableOnMe:
+                key = row.kind == spec::Kind::Defensive ? TacticId::MatchupScream : TacticId::MatchupContact;
+                break;
+            case EnemyReady:
+                key = row.action == "fear ward" ? TacticId::MatchupWard : TacticId::MatchupTremor;
+                break;
+            case TargetToSnare:
+            case NoEnemyReady:
+            case TargetStyle:
+                key = TacticId::MatchupSnare;
+                break;
+            case TargetToCatch:
+                key = TacticId::MatchupCatch;
+                break;
+            case TargetToDrain:
+                key = TacticId::MatchupDrain;
+                break;
+            case TargetCasts:
+                key = TacticId::MatchupTongue;
+                break;
+            case spec::Atom::Trigger:
+                if (row.when[t].name == "cast to ground")
+                    key = TacticId::MatchupGround;
+                break;
+            default:
+                break;
+        }
+        if (key)
+            return !botAI->TacticEnabledHere(*key);
+    }
+    return false;
+}
+}  // namespace
+
 bool SpecRowTrigger::Live()
 {
     if (!Resolved())
         return false;
 
     uint32 const now = getMSTime();
+    if (MatchupTrialOff(botAI, *row))
+        return false;
     return spec::IsLive(
         *row, strategy->StandingAt(index, now), [this, now]() { return RuleHolds(now); },
         [this, now](spec::Term const& term) { return TermHolds(term, now); });
@@ -1441,7 +1490,7 @@ bool SpecRowTrigger::FamilyEligible(uint32 now)
     RenewalTrigger* const renewal = static_cast<RenewalTrigger*>(renewalRule);
     ExclusiveRowRules::Member member;
     member.standing = strategy->StandingAt(index, now) == spec::Standing::Known;
-    member.termsHold = member.standing;
+    member.termsHold = member.standing && !MatchupTrialOff(botAI, *row);
     for (uint8 t = 0; member.termsHold && t < row->whenCount; ++t)
         member.termsHold = TermHolds(row->when[t], now);
     Unit* const on = member.termsHold ? renewal->On() : nullptr;
