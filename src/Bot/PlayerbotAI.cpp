@@ -3650,6 +3650,36 @@ Player* PlayerbotAI::GetPlayer(ObjectGuid guid)
     return unit ? unit->ToPlayer() : nullptr;
 }
 
+uint32 GetCreatureIdForCreatureTemplateId(uint32 creatureTemplateId)
+{
+    // Map-thread safe: resolve from memory, never the world DB.
+    for (auto const& [spawnId, creatureData] : sObjectMgr->GetAllCreatureData())
+    {
+        if (creatureData.id == creatureTemplateId)
+            return spawnId;
+    }
+
+    return 0;
+}
+
+Unit* PlayerbotAI::GetUnit(CreatureData const* creatureData)
+{
+    if (!creatureData)
+        return nullptr;
+
+    Map* map = sMapMgr->FindMap(creatureData->mapid, 0);
+    if (!map)
+        return nullptr;
+
+    uint32 spawnId = creatureData->spawnId;
+    if (!spawnId)  // workaround for CreatureData with missing spawnId (this just uses first matching creatureId in DB,
+                   // but thats ok this method is only used for battlemasters and theres only 1 of each type)
+        spawnId = GetCreatureIdForCreatureTemplateId(creatureData->id);
+    std::vector<Creature*> creatures;
+    map->GetCreaturesBySpawnId(spawnId, creatures);
+    return creatures.empty() ? nullptr : creatures.front();
+}
+
 Creature* PlayerbotAI::GetCreature(ObjectGuid guid)
 {
     if (!guid)

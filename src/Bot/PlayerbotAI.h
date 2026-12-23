@@ -549,6 +549,7 @@ public:
     Creature* GetCreature(ObjectGuid guid);
     Unit* GetUnit(ObjectGuid guid);
     Player* GetPlayer(ObjectGuid guid);
+    static Unit* GetUnit(CreatureData const* creatureData);
     GameObject* GetGameObject(ObjectGuid guid);
     // static GameObject* GetGameObject(GameObjectData const* gameObjectData);
     WorldObject* GetWorldObject(ObjectGuid guid);
