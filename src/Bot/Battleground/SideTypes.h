@@ -125,6 +125,7 @@ struct TaskKey
     PlaceId Place = NO_PLACE;
     Side FlagOf = Side::Nobody;
     bool AboutFlag = false;
+    MemberId OrderedBy = NO_MEMBER;  // who asked for it, when it is about them or about no place of the plan
 
     bool operator==(TaskKey const&) const = default;
 };

@@ -254,6 +254,7 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
 
     MapRules const rules = _map->Decide(team, aim, state);
     side.Tasks = ListTasks(state, rules, aim);
+    side.Orders.Write(state, side.Tasks);
     std::vector<int> const given = AssignTasks(state, side.Tasks);
     for (size_t i = 0; i < state.Members.size(); ++i)
         Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],

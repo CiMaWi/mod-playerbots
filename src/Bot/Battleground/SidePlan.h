@@ -20,6 +20,7 @@
 #include "SideAssign.h"
 #include "SideCalls.h"
 #include "SideMuster.h"
+#include "SideOrders.h"
 #include "SightingBoard.h"
 
 class Battleground;
@@ -75,6 +76,7 @@ private:
         std::vector<BgSide::Task> Tasks;
         BgSide::Muster Muster;
         BgSide::CallBook Calls;
+        BgSide::OrderBook Orders;
         bool Off = false;
     };
 

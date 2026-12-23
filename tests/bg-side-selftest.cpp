@@ -25,6 +25,7 @@
 #include "SideCalls.h"
 #include "SideGroups.h"
 #include "SideMuster.h"
+#include "SideOrders.h"
 #include "SideTasks.h"
 #include "SightingBoard.h"
 
@@ -1006,6 +1007,65 @@ void TestPersonWatch()
     Check(!person.WorksAt(AT[BS]), "the dead do nothing");
 }
 
+// ---------------------------------------------------------------- orders of a person
+
+void TestOrders()
+{
+    Board board;
+    board.Own({FA, ST}).Put(8, AT[FA]).Put(4, AT[LM]).Put(2, BASE);
+    Member& person = board.State.Members[12];
+    Member& leader = board.State.Members[13];
+    person.Human = leader.Human = true;
+    OrderBook book;
+    // How many work at a place after an order: the plan's own tasks and the orders above them
+    auto const at = [&](PlaceId place, MemberId by = NO_MEMBER)
+    {
+        std::vector<Task> tasks = ListTasks(board.State, board.Rules, board.Goal);
+        book.Write(board.State, tasks);
+        std::vector<int> const given = AssignTasks(board.State, tasks);
+        int count = 0;
+        for (size_t i = 0; i < given.size(); ++i)
+        {
+            if (given[i] != NO_TASK && tasks[given[i]].Key.Place == place && tasks[given[i]].Key.OrderedBy == by)
+                ++count;
+        }
+
+        return count;
+    };
+    auto const order = [&](Member const& from, OrderKind kind, PlaceId place, int number, bool leads = false)
+    {
+        Point const spot = place == NO_PLACE ? from.At : AT[place];
+        return book.Give({from.Id, kind, leads, place, spot, number}, board.State.NowMs);
+    };
+    Check(!order(person, OrderKind::Free, NO_PLACE, 0), "nothing to take back");
+    order(person, OrderKind::Guard, ST, 5);
+    Check(at(ST) == 5, "five to the stables");
+    order(person, OrderKind::Guard, ST, 3);
+    Check(at(ST) == 3, "the newer order replaces the older one");
+    order(person, OrderKind::Guard, ST, 12);
+    Check(at(ST) == 6, "half of the bots at most");
+    order(leader, OrderKind::WithMe, NO_PLACE, 9, true);
+    Check(at(NO_PLACE, leader.Id) == 5, "the leader first, and five at most come along");
+    Check(order(leader, OrderKind::Free, NO_PLACE, 0) && at(NO_PLACE, leader.Id) == 0, "and are let go");
+    board.State.NowMs += 181 * SECOND;
+    Check(at(ST) < 6, "an order ends after three minutes");
+    order(person, OrderKind::Take, GM, 4);
+    Check(at(GM) >= 4, "four take the mine");
+    board.Own({GM});
+    int const guards = at(GM);
+    order(person, OrderKind::Free, NO_PLACE, 0);
+    Check(guards == at(GM), "taken, it is over");
+    order(person, OrderKind::Help, FA, 4);
+    board.State.NowMs += 31 * SECOND;
+    std::vector<Task> tasks;
+    book.Write(board.State, tasks);
+    Check(tasks.empty(), "no help where nobody attacks");
+    order(person, OrderKind::Guard, ST, 2);
+    board.State.Members.erase(board.State.Members.begin() + 12);
+    book.Write(board.State, tasks);
+    Check(tasks.empty(), "who left asks for nothing");
+}
+
 int main()
 {
     TestBoard();
@@ -1023,6 +1083,7 @@ int main()
     TestMuster();
     TestCalls();
     TestPersonWatch();
+    TestOrders();
     std::printf("bg-side selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
