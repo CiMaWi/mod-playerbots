@@ -199,7 +199,7 @@ bool PlaceHold::MayFollow(PlayerbotAI* botAI, Unit const* enemy)
     return FlagRules::MayFollow(enemy->GetExactDist2d(hold.X, hold.Y));
 }
 
-bool PlaceHold::RidesPast(PlayerbotAI* botAI, Unit const* enemy)
+bool PlaceHold::RidesPast(PlayerbotAI* botAI, Unit const* enemy, bool isJoining)
 {
     constexpr float atThePlace = 60.0f;
     Player* const bot = botAI->GetBot();
@@ -207,7 +207,7 @@ bool PlaceHold::RidesPast(PlayerbotAI* botAI, Unit const* enemy)
         return false;
     std::optional<BgSide::Task> const task =
         botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
-    return task && task->RideOn && bot->GetExactDist2d(task->At.X, task->At.Y) > atThePlace &&
+    return task && task->RideOn > (isJoining ? 1 : 0) && bot->GetExactDist2d(task->At.X, task->At.Y) > atThePlace &&
            enemy->GetExactDist2d(task->At.X, task->At.Y) > atThePlace;
 }
 

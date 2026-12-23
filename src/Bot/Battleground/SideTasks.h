@@ -46,7 +46,7 @@ struct MapRules
     uint8_t PressMinutes = 8;      // both flags out for so long: at ten a carrier begins to take more damage
     uint8_t Groups = 2;            // at most so many at a time go for places
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
-    bool RideOn = false;           // Task::RideOn of the tasks at a place
+    uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
@@ -122,7 +122,7 @@ public:
         AddRest();
         Fill();
         for (Task& task : _tasks)
-            task.RideOn = _rules.RideOn && task.Key.Place != NO_PLACE;
+            task.RideOn = task.Key.Place != NO_PLACE ? _rules.RideOn : 0;
         return std::move(_tasks);
     }
 
