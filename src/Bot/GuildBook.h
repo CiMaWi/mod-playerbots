@@ -116,8 +116,9 @@ public:
         return instance;
     }
 
-    // World thread, startup, after the core's guilds: three synchronous queries; entries of guilds that are gone or
-    // that a person leads now are dropped, the charters are judged by the first updates
+    // World thread, startup, after the core's guilds: a few synchronous queries; entries of guilds that are gone or
+    // that a person leads now are dropped, the leftover guilds are disbanded, the charters are judged by the first
+    // updates
     void Load();
     // World thread, once per world tick: judges one guild (its end, leader and ranks, and lets it look for a member
     // when that is due), one charter and a slice of the bots' wishes to found or change, writes what changed

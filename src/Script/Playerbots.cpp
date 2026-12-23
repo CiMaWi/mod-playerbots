@@ -980,7 +980,7 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
-        GuildBook::Instance().Load();  // The bots' guilds and charters: two queries, after the core's guilds
+        GuildBook::Instance().Load();  // The bots' guilds and charters: a few queries, after the core's guilds
         BotStores::RegisterForget("guild book", [](uint32 guid) { GuildBook::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
