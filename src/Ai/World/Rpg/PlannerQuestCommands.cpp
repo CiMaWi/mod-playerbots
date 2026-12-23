@@ -941,11 +941,13 @@ void MarkRewarded(Player* bot, uint32 quest)
 
 // A Death Knight given The Light of Dawn (for Death Gate) has left its start zone: the chain's last quests go with it,
 // else it stays in the battle's phase in Ebon Hold and sees neither the flight master nor the trainers there. Also for
-// a bot given that quest before this rule
-void CloseDeathKnightStart(Player* bot)
+// a bot given that quest before this rule. In the start zone only a creation does it: there a new character is made at
+// its level and placed in the world after, while a bot that plays the chain goes on with it
+void CloseDeathKnightStart(Player* bot, ClassQuests::When when)
 {
     bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
-    if (bot->getClass() != CLASS_DEATH_KNIGHT || bot->GetMapId() == DeathKnightStartRules::EbonHoldMap ||
+    if (bot->getClass() != CLASS_DEATH_KNIGHT ||
+        (when != ClassQuests::When::Creation && bot->GetMapId() == DeathKnightStartRules::EbonHoldMap) ||
         !bot->IsQuestRewarded(DeathKnightStartRules::LightOfDawnQuest) ||
         bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(alliance)))
         return;
@@ -1026,7 +1028,7 @@ void Run(Player* bot, ClassQuests::When when)
     auto const route = [](uint32) { return ClassQuests::Route::Unknown; };
     Complete(bot, ClassQuests::DueQuests(quests->classRows, facts, when, teaches, route), quests->classRows, facts,
              when);
-    CloseDeathKnightStart(bot);
+    CloseDeathKnightStart(bot, when);
 }
 }  // namespace
 
