@@ -90,6 +90,9 @@ private:
     bool _returner = false;
     bool _committedAttack = false;
     bool _assignmentValid = false;
+    uint8 _taskKind = 0;
+    float _taskX = 0.0f;  // of a goal that stands still, else 0
+    float _taskY = 0.0f;
     uint32 _lastMarkerSampleMs = 0;
     ObjectGuid _markerGuid;
     float _markerX = 0.0f;

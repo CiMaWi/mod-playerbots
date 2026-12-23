@@ -54,6 +54,7 @@ constexpr float WORTH_TAKE = 40.0f;
 constexpr float WORTH_RESERVE = 10.0f;
 constexpr uint32_t RESERVE_MS = 30000;
 constexpr uint8_t HOLD_LEAST = 2;
+constexpr int LEAST_TO_GUARD = 3;
 constexpr int MOST_HEADS = 5;  // more enemies than this turn a place no faster
 
 inline std::vector<Fit> FitsFor(TaskKey const& key)
@@ -168,7 +169,9 @@ private:
         return static_cast<int>(_hands) - elsewhere * QuietGuards();
     }
 
-    int QuietGuards() const { return _small ? 1 : _rules.QuietGuards; }
+    // One or two alone win nothing by standing guard
+    int Quiet(int full) const { return _hands < LEAST_TO_GUARD ? 0 : _small ? 1 : full; }
+    int QuietGuards() const { return Quiet(_rules.QuietGuards); }
 
     Task& Add(TaskKind kind, Point const& at, int wanted, int least, float worth, TaskEnd end)
     {
@@ -226,7 +229,7 @@ private:
             bool const canMatch =
                 enemies + 1 <= Spare(place.At) && InTime(HelpTo(place.At), enemies + 1 - friends, turnsIn);
             Task& task = Add(TaskKind::HoldAssault, place.At, canMatch ? std::max(workers, enemies + 1) : workers,
-                             QuietGuards(), WORTH_HOLD * place.Worth, TaskEnd::Turned);
+                             std::max(QuietGuards(), 1), WORTH_HOLD * place.Worth, TaskEnd::Turned);
             task.Key.Place = place.Id;
             task.EndsAtMs = place.TurnsAtMs;
             return;
@@ -248,7 +251,7 @@ private:
             return;
         }
 
-        int const quiet = _held == 1 && !_small ? _rules.OnlyPlaceGuards : QuietGuards();
+        int const quiet = _held == 1 ? Quiet(_rules.OnlyPlaceGuards) : QuietGuards();
         int const wanted = enemies ? Relief(place.At, relief, enemies, HoldsOut(enemies - friends)) : 0;
         if (wanted > quiet)
         {
@@ -257,6 +260,8 @@ private:
             task.Key.Place = place.Id;
             return;
         }
+        if (!quiet)
+            return;
         // Quiet, held as it is, or let go: the guards stay, delay and call
         Task& task = Add(TaskKind::Guard, place.At, quiet, 1, WORTH_GUARD * place.Worth, TaskEnd::PlaceLost);
         task.Key.Place = place.Id;
@@ -302,16 +307,18 @@ private:
                                      TaskEnd::FlagTaken);
                     MarkFlag(task, flag);
                     task.Together = true;
-                    task.Spare = _rules.TakeSpare;
+                    task.Spare = _aim.Kind == AimKind::MustScore ? 0 : _rules.TakeSpare;
                     return;
                 }
                 int const enemies = _state.Enemies(flag.At).Number;
-                int const quiet = _aim.Kind == AimKind::MustScore || _small ? 1
-                                  : _aim.Kind == AimKind::KeepLead          ? _rules.LeadHomeGuards
-                                                                            : _rules.HomeGuards;
+                int const quiet = Quiet(_aim.Kind == AimKind::MustScore  ? 1
+                                        : _aim.Kind == AimKind::KeepLead ? _rules.LeadHomeGuards
+                                                                         : _rules.HomeGuards);
                 TaskKey const relief = {TaskKind::Relieve, NO_PLACE, Side::Us, true};
                 int const wanted = enemies ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
                 bool const relieve = wanted > quiet;
+                if (!relieve && !quiet)
+                    return;
                 MarkFlag(Add(relieve ? TaskKind::Relieve : TaskKind::Guard, flag.At, relieve ? wanted : quiet,
                              relieve ? enemies : 1, relieve ? WORTH_RELIEVE : WORTH_GUARD,
                              relieve ? TaskEnd::Relieved : TaskEnd::FlagTaken),
@@ -383,7 +390,10 @@ private:
                                                    return flag.Owner == Side::Us && (flag.State == FlagState::Carried ||
                                                                                      flag.State == FlagState::Dropped);
                                                });
-            if (_rules.Trades && oursIsOut && GiveRest(TaskKind::Take, free))
+            bool const theirsIsHome =
+                std::any_of(_state.Flags.begin(), _state.Flags.end(),
+                            [](Flag const& flag) { return flag.Owner == Side::Them && flag.State == FlagState::Home; });
+            if (_rules.Trades && oursIsOut && theirsIsHome && GiveRest(TaskKind::Take, free))
                 return;
             for (Task& task : _tasks)
                 if (task.Together && task.Key.Kind == TaskKind::Recover)

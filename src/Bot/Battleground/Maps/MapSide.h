@@ -33,8 +33,9 @@ public:
         return _rules[team];
     }
 
-    // For a test match: another number for one side; false when there is no rule of this name
-    bool SetRule(TeamId team, std::string_view name, float value);
+    // For a test match: rule:number pairs with commas between them; false when one names no rule or no fit number
+    static bool SetRules(BgSide::MapRules& rules, std::string_view order);
+    bool SetRules(TeamId team, std::string_view order) { return SetRules(_rules[team], order); }
 
     // Null for a map that has not moved onto the side plan, and for arenas
     static std::unique_ptr<MapSide> For(Battleground const& bg);

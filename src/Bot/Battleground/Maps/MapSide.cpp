@@ -6,7 +6,11 @@
 
 #include "MapSide.h"
 
+#include <limits>
+
 #include "Battleground.h"
+#include "StringConvert.h"
+#include "Tokenize.h"
 
 namespace
 {
@@ -24,6 +28,12 @@ struct NumberRule
     float MapRules::*Field;
 };
 
+struct ChoiceRule
+{
+    std::string_view Name;
+    bool MapRules::*Field;
+};
+
 constexpr std::array HEADS_RULES = {
     HeadsRule{"quietguards", &MapRules::QuietGuards}, HeadsRule{"onlyplaceguards", &MapRules::OnlyPlaceGuards},
     HeadsRule{"groupleast", &MapRules::GroupLeast},   HeadsRule{"unseenforce", &MapRules::UnseenForce},
@@ -31,30 +41,46 @@ constexpr std::array HEADS_RULES = {
     HeadsRule{"hunters", &MapRules::Hunters},         HeadsRule{"fallenhands", &MapRules::FallenHands},
     HeadsRule{"runners", &MapRules::Runners},         HeadsRule{"escorts", &MapRules::Escorts},
     HeadsRule{"takespare", &MapRules::TakeSpare},     HeadsRule{"placesforflag", &MapRules::PlacesForFlag}};
+constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEscorts},
+                                     ChoiceRule{"trades", &MapRules::Trades}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};
-}  // namespace
 
-bool MapSide::SetRule(TeamId team, std::string_view name, float value)
+bool SetRule(MapRules& rules, std::string_view name, uint32 value)
 {
     for (HeadsRule const& rule : HEADS_RULES)
         if (rule.Name == name)
         {
-            _rules[team].*rule.Field = static_cast<uint8_t>(value);
-            return true;
+            rules.*rule.Field = static_cast<uint8_t>(value);
+            return value <= std::numeric_limits<uint8_t>::max();
         }
-    if (name == "restescorts" || name == "trades")
-    {
-        (name == "trades" ? _rules[team].Trades : _rules[team].RestEscorts) = value != 0.0f;
-        return true;
-    }
+    for (ChoiceRule const& rule : CHOICE_RULES)
+        if (rule.Name == name)
+        {
+            rules.*rule.Field = value != 0;
+            return value <= 1;
+        }
     for (NumberRule const& rule : NUMBER_RULES)
         if (rule.Name == name)
         {
-            _rules[team].*rule.Field = value;
+            rules.*rule.Field = static_cast<float>(value);
             return true;
         }
     return false;
+}
+}  // namespace
+
+bool MapSide::SetRules(BgSide::MapRules& rules, std::string_view order)
+{
+    for (std::string_view const token : Acore::Tokenize(order, ',', false))
+    {
+        size_t const colon = token.find(':');
+        Optional<uint32> const value =
+            colon == std::string_view::npos ? std::nullopt : Acore::StringTo<uint32>(token.substr(colon + 1));
+        if (!value || !SetRule(rules, token.substr(0, colon), *value))
+            return false;
+    }
+    return true;
 }
 
 std::unique_ptr<MapSide> MapSide::For(Battleground const& bg)

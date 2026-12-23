@@ -133,13 +133,15 @@ WsgTeamAssignment WsgTeamAssignmentValue::FromTask(BgSide::Task const& task) con
         return assignment;
     for (auto const& [guid, player] : bot->GetBattleground()->GetPlayers())
     {
-        if (player->GetBgTeamId() != bot->GetBgTeamId() || !player->IsAlive() || guid == bot->GetGUID())
+        if (player->GetBgTeamId() != bot->GetBgTeamId() || guid == bot->GetGUID())
             continue;
         assignment.Role += guid < bot->GetGUID();
+        if (!player->IsAlive())
+            continue;
         std::optional<BgSide::Task> const other = plan->TaskOf(player);
         if (!other)
             continue;
-        assignment.Defenders += other->Key.Kind == Guard;
+        assignment.Defenders += other->Key.Kind == Guard || other->Key.Kind == Relieve;
         assignment.Escorts += other->Key.Kind == Escort;
         assignment.EscortIndex += assignment.Escort && other->Key.Kind == Escort && guid < bot->GetGUID();
     }

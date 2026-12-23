@@ -91,6 +91,9 @@ void Update(Battleground* bg);
 void End(uint32 match);     // any thread
 void Remove(uint32 match);  // world thread
 
+// Whether Order would take it
+bool IsOrder(std::string const& order);
+
 // World thread: how the sides of a test match play, before its first pass (SidePlan::Order). False: a bad order.
 bool Order(Battleground* bg, TeamId team, std::string const& order);
 

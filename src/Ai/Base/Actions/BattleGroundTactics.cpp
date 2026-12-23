@@ -1951,6 +1951,7 @@ bool WsgObjectiveRefreshAction::Execute(Event /*event*/) { return RefreshWsgObje
 
 bool BGTactics::RefreshWsgObjective()
 {
+    context->GetValue<std::optional<BgSide::Task>>("side task")->Reset();
     context->GetValue<WsgTeamAssignment>("wsg team assignment")->Reset();
     bool refreshed = selectObjective(true);
     ClearObsoleteWsgFollow();
@@ -2570,7 +2571,9 @@ bool BGTactics::selectObjective(bool reset)
             bool carryingEnemyFlag = warsong->GetFlagPickerGUID(enemyTeam) == bot->GetGUID();
             WsgTeamAssignment assignment = context->GetValue<WsgTeamAssignment>("wsg team assignment")->Get();
             std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-            std::optional<Position> const taskGoal = task ? WsgTaskGoal(*task) : std::nullopt;
+            // Who has just taken a flag has its new task only with the next pass
+            bool const holdsTask = task && (!carryingEnemyFlag || task->Key.Kind == BgSide::TaskKind::Carry);
+            std::optional<Position> const taskGoal = holdsTask ? WsgTaskGoal(*task) : std::nullopt;
             uint32 role = assignment.Valid ? assignment.Role : context->GetValue<uint32>("bg role")->Get();
             uint8 defendersCount = assignment.Valid ? assignment.Defenders : GetWsgDefenderCount(bot);
             constexpr uint32 fallbackEscortRoles = 2;
@@ -3608,8 +3611,9 @@ bool BGTactics::moveToObjective(bool ignoreDist)
 
     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
     // The side has another task for this bot than the one it is under way for
-    if (std::optional<Position> const goal = bgType == BATTLEGROUND_AB && pos.isSet() ? ArathiTaskGoal() : std::nullopt;
-        goal && goal->GetExactDist2d(pos.x, pos.y) > BgSide::AT_PLACE)
+    std::optional<BgSide::Task> const task =
+        bgType == BATTLEGROUND_AB && pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
+    if (task && BgSide::Straight(task->At, {pos.x, pos.y}) > BgSide::AT_PLACE)
     {
         resetObjective();
         pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
@@ -4527,20 +4531,6 @@ bool BGTactics::startNewPathFree(std::vector<BattleBotPath*> const& vPaths)
     return moveToObjectiveWp(currentPath, currentPoint, reverse);
 }
 
-/**
- * @brief Handles flag/base capturing gameplay in battlegrounds
- *
- * This function manages the logic for capturing flags and bases in various battlegrounds.
- * It handles:
- * - Enemy detection and combat near objectives
- * - Coordination with friendly players who are capturing
- * - Different capture mechanics for each battleground type
- * - Proper positioning and movement
- *
- * @param vPaths Vector of possible paths the bot can take
- * @param vFlagIds Vector of flag/base GameObjects that can be captured
- * @return true if handling a flag/base action, false otherwise
- */
 bool BGTactics::FightsForFlagFirst(GameObject const* flag)
 {
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
@@ -4560,6 +4550,20 @@ bool BGTactics::FightsForFlagFirst(GameObject const* flag)
     return enemies && around(AI_VALUE(GuidVector, "nearest friendly players")) + 1 < enemies + task->Spare - 1;
 }
 
+/**
+ * @brief Handles flag/base capturing gameplay in battlegrounds
+ *
+ * This function manages the logic for capturing flags and bases in various battlegrounds.
+ * It handles:
+ * - Enemy detection and combat near objectives
+ * - Coordination with friendly players who are capturing
+ * - Different capture mechanics for each battleground type
+ * - Proper positioning and movement
+ *
+ * @param vPaths Vector of possible paths the bot can take
+ * @param vFlagIds Vector of flag/base GameObjects that can be captured
+ * @return true if handling a flag/base action, false otherwise
+ */
 bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds)
 {
     // Basic sanity checks
@@ -5107,9 +5111,8 @@ bool BGTactics::protectFC()
         {
             // Continuous target-relative motion tracks the moving carrier without
             // repeated point stops; stable offsets avoid a randomized follow pile.
-            constexpr float firstEscortAngle = 2.1f;
-            constexpr float secondEscortAngle = 4.2f;
-            float angle = assignment.EscortIndex == 0 ? firstEscortAngle : secondEscortAngle;
+            constexpr std::array escortAngles = {2.1f, 4.2f, 3.15f, 1.05f, 5.25f, 0.0f};
+            float const angle = escortAngles[assignment.EscortIndex % escortAngles.size()];
             bool moved = Follow(teamFC, escortSpacing, angle);
             if (moved && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
                 context->GetValue<ObjectGuid>("wsg follow carrier")->Set(teamFC->GetGUID());

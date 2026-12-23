@@ -21,6 +21,7 @@
 
 namespace
 {
+constexpr std::string_view NO_PLAN = "off";
 using namespace BgSide;
 
 constexpr uint32 PASS_MS = 5 * IN_MILLISECONDS;
@@ -164,18 +165,8 @@ void SidePlan::Update(Battleground& bg)
 
 bool SidePlan::Order(TeamId team, std::string const& order)
 {
-    _sides[team].Off = order == "off";
-    if (_sides[team].Off)
-        return true;
-    for (std::string_view const token : Acore::Tokenize(order, ',', false))
-    {
-        size_t const colon = token.find(':');
-        Optional<uint32> const value =
-            colon == std::string_view::npos ? std::nullopt : Acore::StringTo<uint32>(token.substr(colon + 1));
-        if (!value || !_map->SetRule(team, token.substr(0, colon), static_cast<float>(*value)))
-            return false;
-    }
-    return true;
+    _sides[team].Off = order == NO_PLAN;
+    return _sides[team].Off || _map->SetRules(team, order);
 }
 
 bool SidePlan::TakeMembers(Battleground const& bg, uint32 nowMs)
@@ -370,6 +361,12 @@ std::shared_ptr<SidePlan> Make(Battleground const& bg)
     return plan;
 }
 }  // namespace
+
+bool SidePlans::IsOrder(std::string const& order)
+{
+    BgSide::MapRules rules;
+    return order == NO_PLAN || MapSide::SetRules(rules, order);
+}
 
 bool SidePlans::Order(Battleground* bg, TeamId team, std::string const& order)
 {

@@ -385,6 +385,8 @@ void TestFlags()
         CheckState(board, "Recover ours 7, Take flag 3", "they carry: the middle and the home guards hunt together");
         board.Rules.Trades = true;
         CheckState(board, "Recover ours 4, Take flag 6", "by the other rule four hunt and the rest goes for theirs");
+        board.Rules.Hunters = 2;
+        CheckState(board, "Recover ours 2, Take flag 8", "or two, by its number");
     }
     {
         Board board(false);
@@ -399,6 +401,8 @@ void TestFlags()
         board.Put(10, MIDDLE);
         board.State.Flags[0] = {Side::Us, FlagState::Dropped, MIDDLE, Side::Nobody, NO_MEMBER, NOW + 10 * SECOND};
         CheckState(board, "Recover ours 2, Take flag 3, Reserve 5", "ours lies there: two stand on it");
+        board.Rules.FallenHands = 4;
+        CheckState(board, "Recover ours 4, Take flag 3, Reserve 3", "or four, by its number");
     }
     {
         Board board(false);
@@ -416,6 +420,20 @@ void TestFlags()
         board.Put(10, OUR_FLAG);
         board.Goal = {AimKind::MustScore, 0};
         CheckState(board, "Guard ours 1, Take flag 9", "it must score: all but one go");
+    }
+    for (int const hands : {1, 2})
+    {
+        Board board(false);
+        board.Put(hands, OUR_FLAG);
+        CheckState(board, hands == 1 ? "Take flag 1" : "Take flag 2", "one or two go for the flag");
+        board.Foe(1, OUR_FLAG);
+        CheckState(board, hands == 1 ? "Take flag 1" : "Relieve ours 1, Take flag 1",
+                   "with an enemy at ours one of two stays");
+    }
+    {
+        Board board(false);
+        board.Put(3, OUR_FLAG);
+        CheckState(board, "Guard ours 1, Take flag 2", "of three one stays at home");
     }
     {
         Board board(false);

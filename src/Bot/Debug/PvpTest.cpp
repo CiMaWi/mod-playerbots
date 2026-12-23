@@ -2099,7 +2099,12 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
                 return CommandFail(handler, Acore::StringFormat("Bad option '{}': {}", token, tacticsError));
         }
         else if ((key == "plana" || key == "planb") && !value.empty())
+        {
+            // Before any bot is moved: a match that is made and then refused would stay
+            if (!SidePlans::IsOrder(ToLower(value)))
+                return CommandFail(handler, Acore::StringFormat("Bad option '{}': off or known rule:number", token));
             (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
+        }
         else if (key == "trace" && (value == "0" || value == "1"))
         {
             if (value == "1" && !sPlayerbotAIConfig.NaturalTraceConfig.Enable)

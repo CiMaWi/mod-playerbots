@@ -15,6 +15,7 @@
 #include "Playerbots.h"
 #include "PvpValues.h"
 #include "ServerFacade.h"
+#include "SideTypes.h"
 #include "Timer.h"
 
 bool WsgSupportThreat::IsActive()
@@ -321,6 +322,13 @@ bool WsgFlagStateChanged::IsActive()
         _defender != assignment.Defender || _attacker != assignment.Attacker || _returner != assignment.Returner ||
         _committedAttack != assignment.CommittedAttack || _assignmentValid != assignment.Valid;
 
+    // The old assignment says neither where a carrier goes nor who is in reserve
+    std::optional<BgSide::Task> const task = context->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    BgSide::TaskKind const kind = task ? task->Key.Kind : BgSide::TaskKind::Reserve;
+    BgSide::Point const goal =
+        task && (kind == BgSide::TaskKind::Carry || kind == BgSide::TaskKind::Reserve) ? task->At : BgSide::Point();
+    changed |= _taskKind != static_cast<uint8>(kind) || BgSide::Straight(goal, {_taskX, _taskY}) > BgSide::AT_PLACE;
+
     // The same X/Y marker is sent to players requesting BG positions. Sample only for
     // assigned returners, and avoid interrupting their route for every small movement.
     if (!_initialized || _instanceId != bg->GetInstanceID())
@@ -388,6 +396,12 @@ bool WsgFlagStateChanged::IsActive()
     _returner = assignment.Returner;
     _committedAttack = assignment.CommittedAttack;
     _assignmentValid = assignment.Valid;
+    if (changed)
+    {
+        _taskKind = static_cast<uint8>(kind);
+        _taskX = goal.X;
+        _taskY = goal.Y;
+    }
     return changed || markerChanged;
 }
 
