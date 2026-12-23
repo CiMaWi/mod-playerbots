@@ -1902,7 +1902,8 @@ bool TestPlayerMgr::Character::BattlegroundQueue(ChatHandler* handler, uint32 ty
     WorldPacket packet(CMSG_BATTLEMASTER_JOIN, 8 + 4 + 4 + 1);
     packet << player->GetGUID() << type << uint32(0) << uint8(0);
     _session->HandleBattlemasterJoinOpcode(packet);
-    if (!player->InBattlegroundQueue())
+    if (!player->InBattlegroundQueueForBattlegroundQueueType(
+            BattlegroundMgr::BGQueueTypeId(static_cast<BattlegroundTypeId>(type), 0)))
         return Fail(handler, "The queue refused the test player");
 
     handler->PSendSysMessage("Test player {} queued for battleground {}", _name, type);

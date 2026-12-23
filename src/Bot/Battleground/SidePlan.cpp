@@ -553,7 +553,7 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
         bool const forFlag = holder.Task && holder.Task->Key.AboutFlag &&
                              (holder.Task->Key.Kind == TaskKind::Take || holder.Task->Key.Kind == TaskKind::Recover);
         bool const forPlace = holder.Task && holder.Task->Key.Place != NO_PLACE &&
-                              holder.Task->Key.OrderedBy == NO_MEMBER &&
+                              holder.Task->Key.OrderedBy == NO_MEMBER && holder.Task->Key.Kind != TaskKind::Crew &&
                               Straight(member.At, holder.Task->At) > MEETING_THEIRS;
         bool const isGoer = side.ShunsOnTheWay ? forPlace : forFlag;
         if (!isGoer || !member.Alive || member.Human || member.Led)
@@ -571,7 +571,8 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
         bool const before = holder.GivesWaySinceMs != 0;
         bool const stands = before && !member.Fights && nowMs - holder.GivesWaySinceMs < VERDICT_MS;
         std::optional<Point> back = side.TurnsBackTo;
-        bool const turns = stands || GivesWay(meeting, side.Shuns, before);
+        bool const mayTurn = before || !side.ShunsOnTheWay || holder.GaveWay < TURNS_A_TASK;
+        bool const turns = stands || (mayTurn && GivesWay(meeting, side.Shuns, before));
         if (turns && side.ShunsOnTheWay)
             back = BackTo(member.At, std::max(meeting.Theirs, 1), people, known);
         if (turns && back)
@@ -579,6 +580,7 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
             if (!before)
             {
                 holder.GivesWaySinceMs = nowMs;
+                ++holder.GaveWay;
                 WorldLog::Decision(member.Id, WorldLogFormat::DecisionKind::SideTurn, "gives_way",
                                    WordOf(holder.Task->Key.Kind), static_cast<float>(meeting.Theirs),
                                    {{"ours", static_cast<float>(meeting.Ours)}}, _match);
@@ -613,6 +615,7 @@ void SidePlan::Give(Member const& member, Holder& holder, Task const* task, uint
                            _match);
         holder.SinceMs = nowMs;
         holder.There = false;
+        holder.GaveWay = 0;
     }
     if (task)
         holder.Task = *task;

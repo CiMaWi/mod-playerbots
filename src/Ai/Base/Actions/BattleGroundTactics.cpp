@@ -1566,7 +1566,7 @@ bool BGTactics::FinishWsgJump()
     {
         auto const [points, landing] = WsgLedge(team);
         Position const& at = points[landing];
-        constexpr float ofThisLedge = 30.0f;
+        constexpr float ofThisLedge = 35.0f;
         if (bot->GetExactDist(at) > ofThisLedge)
             continue;
         ClearWsgRoute();
@@ -1667,6 +1667,16 @@ bool BGTactics::eyJumpDown()
         {2475.926f, 1619.658f, 1218.706f},
     };
     Position const* positons = bot->GetTeamId() == TEAM_HORDE ? hordeJumpPositions : allianceJumpPositions;
+    // A jump broken off leaves it in the air: down the rest of the way
+    auto const spot = [](Position const& at)
+    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
+    for (uint32 const landing : {2, 4})
+    {
+        Position const& to = positons[landing];
+        if (bot->movespline->Finalized() &&
+            BgSide::HangsBetween(spot(positons[landing - 1]), spot(to), spot(bot->GetPosition())))
+            return JumpTo(bg->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
+    }
     {
         if (bot->GetDistance(positons[0]) < 16.0f)
         {
@@ -4628,7 +4638,10 @@ void BGTactics::CheckWsgRouteProgress()
     _wsgAvoidMs = now;
     ClearWsgRoute();
     ClearWsgLane();
-    if (way.GetPathType() & PATHFIND_NOPATH)
+    constexpr float farthestLeap = 40.0f;
+    constexpr float highestLeap = 5.0f;
+    if ((way.GetPathType() & PATHFIND_NOPATH) && bot->GetExactDist(to) <= farthestLeap &&
+        to.GetPositionZ() <= bot->GetPositionZ() + highestLeap)
         JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
 }
 
