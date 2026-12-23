@@ -13,6 +13,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "Playerbots.h"
+#include "SideGroups.h"
 #include "Timer.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -241,12 +242,52 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
     for (size_t i = 0; i < state.Members.size(); ++i)
         Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],
              nowMs);
+    if (rules.WaitForRest)
+        CloseUp(side, state);
     if (!rules.Muster || !rules.MusterAt)
         return;
     Gather(side, state, rules, TaskKind::Take);
     // While their flag is at its stand their carrier scores as soon as it is home: nobody waits then
     if (rules.MusterHunt && rules.BothOut)
         Gather(side, state, rules, TaskKind::Recover);
+}
+
+void SidePlan::CloseUp(OneSide& side, SideState const& state) const
+{
+    // Out of the reach of those who stand at the place, and not on the whole way there
+    constexpr float nearest = 65.0f;
+    constexpr float farthest = 130.0f;
+    std::unordered_map<PlaceId, std::vector<float>> arrivals;
+    for (Member const& member : state.Members)
+        if (std::optional<Task> const& task = side.Holders[member.Id].Task;
+            task && task->Together && task->Key.Place != NO_PLACE)
+            arrivals[task->Key.Place].push_back(SecondsTo(state, member, task->At));
+    for (Member const& member : state.Members)
+    {
+        Holder& holder = side.Holders[member.Id];
+        if (!holder.Task || !holder.Task->Together || holder.Task->Key.Place == NO_PLACE || !member.Alive)
+        {
+            holder.WaitsAt.reset();
+            continue;
+        }
+        Task& task = *holder.Task;
+        float const yards = Straight(member.At, task.At);
+        if (yards < nearest || yards > farthest)
+        {
+            holder.WaitsAt.reset();
+            continue;
+        }
+        if (!holder.WaitsAt)
+        {
+            holder.WaitsAt = member.At;
+            holder.WaitsSinceMs = state.NowMs;
+        }
+        std::optional<float> const turnsIn =
+            task.EndsAtMs > state.NowMs ? std::optional((task.EndsAtMs - state.NowMs) / SECOND_MS) : std::nullopt;
+        if (WaitsForGroup(SecondsTo(state, member, task.At), arrivals[task.Key.Place],
+                          (state.NowMs - holder.WaitsSinceMs) / SECOND_MS, turnsIn))
+            task.WaitsAt = holder.WaitsAt;
+    }
 }
 
 void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rules, TaskKind kind) const

@@ -59,6 +59,9 @@ private:
         uint16 Abilities = 0;
         uint32 AbilitiesMs = 0;
         std::optional<BgSide::Task> Task;
+        // Where and since when it waits for the rest of its group before a place
+        std::optional<BgSide::Point> WaitsAt;
+        uint32 WaitsSinceMs = 0;
     };
 
     struct OneSide
@@ -79,6 +82,7 @@ private:
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
     void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules,
                 BgSide::TaskKind kind) const;
+    void CloseUp(OneSide& side, BgSide::SideState const& state) const;
     void NoteArrivals(Battleground const& bg, uint32 nowMs);
     void NotePlaces(BgSide::SideState const& state) const;
 

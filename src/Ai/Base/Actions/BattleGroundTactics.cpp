@@ -2183,6 +2183,8 @@ std::optional<Position> BGTactics::ArathiTaskGoal()
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (!task)
         return std::nullopt;
+    if (task->WaitsAt)
+        return Position(task->WaitsAt->X, task->WaitsAt->Y, bot->GetPositionZ());
     if (task->Key.Place < BG_AB_DYNAMIC_NODES_COUNT)
     {
         float const* const place = BG_AB_NodePositions[task->Key.Place];
@@ -3637,7 +3639,7 @@ bool BGTactics::moveToObjective(bool ignoreDist)
     // The side has another task for this bot than the one it is under way for
     std::optional<BgSide::Task> const task =
         bgType == BATTLEGROUND_AB && pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
-    if (task && BgSide::Straight(task->At, {pos.x, pos.y}) > BgSide::AT_PLACE)
+    if (task && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)
     {
         resetObjective();
         pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
