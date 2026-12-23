@@ -107,7 +107,7 @@ private:
             for (size_t t = 0; t < _tasks.size(); ++t)
             {
                 // Who asks for company is not the company
-                if (_tasks[t].Key.OrderedBy == member.Id)
+                if (_tasks[t].Key.OrderedBy == member.Id && _tasks[t].Key.Kind == TaskKind::Escort)
                     continue;
 
                 bool const there = !member.Passing && Straight(member.At, _tasks[t].At) <= AT_PLACE;

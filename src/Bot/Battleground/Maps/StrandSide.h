@@ -37,6 +37,13 @@ inline bool IsBroken(Battleground& bg, int gate)
     return !object || object->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED;
 }
 
+// Its driver gets out, and nobody takes it any more
+inline bool Burns(Unit const& engine)
+{
+    constexpr float health = 10.0f;
+    return engine.GetHealthPct() < health;
+}
+
 // The ground's height at a spot of the plan: there is a wall or a roof above some, so the search starts at the height
 // of what stands nearest
 inline float FloorAt(Map const& map, Point const& at)

@@ -35,7 +35,17 @@ Strand::Gate GateOf(Battleground& bg, int number)
     gate.Before = from(enginesStand);
     gate.Behind = from(-defendersWait);
     if (number < static_cast<int>(Strand::GUNS.size()))
-        gate.Guns = Strand::CreatureAt(Strand::GUNS[number][0]);
+    {
+        for (uint32 const gun : Strand::GUNS[number])
+        {
+            Creature const* const cannon = bg.GetBgMap()->GetCreature(bg.BgCreatures[gun]);
+            if (!cannon || !cannon->IsAlive())
+                continue;
+
+            gate.Guns = Strand::CreatureAt(gun);
+            ++gate.GunsLeft;
+        }
+    }
 
     if (Strand::IsBroken(bg, number))
         gate.State = Strand::GateState::Broken;
@@ -115,7 +125,7 @@ private:
         constexpr float stillThere = 60.0f;
         bool const isDriven = engine->GetVehicleKit()->IsVehicleInUse();
         if (isOurs)
-            park.Waiting += !isDriven && Straight(at, park.At) < stillThere;
+            park.Waiting += !isDriven && !Strand::Burns(*engine) && Straight(at, park.At) < stillThere;
         else if (isDriven)
             theirs.push_back(at);
     }

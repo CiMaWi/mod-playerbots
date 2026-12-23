@@ -34,7 +34,7 @@ Strand::Field Round(bool attack)
     std::array<Point, Strand::GATES> const at = {
         {{1000, 100}, {1000, -100}, {800, 100}, {800, -100}, {600, 0}, {400, 0}}};
     for (int i = 0; i < Strand::GATES; ++i)
-        field.Gates[i] = {at[i], {at[i].X + 40, at[i].Y}, {at[i].X - 40, at[i].Y}, at[i]};
+        field.Gates[i] = {at[i], {at[i].X + 40, at[i].Y}, {at[i].X - 40, at[i].Y}, at[i], 2};
 
     field.Graveyards = {{{{900, 150}}, {{900, -150}}, {{700, 0}}}};
     field.Parks = {{{{1200, 100}}, {{1200, -100}}, {{950, 200}}, {{950, -200}}}};
@@ -126,6 +126,10 @@ void TestDefence()
     Check(first && second && first->Wanted + second->Wanted == 11 && first->Wanted - second->Wanted == 1,
           "the same at both gates while nothing shows");
     Check(Find(tasks, TaskKind::Gunner, 0) && Find(tasks, TaskKind::Gunner, 1), "guns at both");
+    field.Gates[0].GunsLeft = 0;
+    field.Gates[1].GunsLeft = 1;
+    tasks = Strand::Tasks(state, field);
+    Check(!Find(tasks, TaskKind::Gunner, 0) && Find(tasks, TaskKind::Gunner, 1)->Wanted == 1, "nobody for a dead gun");
 
     field.TheirEngines = {{1060, -110}, {1050, -90}};
     tasks = Strand::Tasks(state, field);

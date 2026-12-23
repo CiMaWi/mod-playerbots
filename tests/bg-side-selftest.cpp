@@ -1057,6 +1057,10 @@ void TestOrders()
     Check(order(leader, OrderKind::Free, NO_PLACE, 0) && at(NO_PLACE, leader.Id) == 0, "and are let go");
     board.State.NowMs += 181 * SECOND;
     Check(at(ST) < 6, "an order ends after three minutes");
+    person.At = AT[FA];
+    order(person, OrderKind::Guard, FA, 1);
+    Check(at(FA, person.Id) == 2, "the person and one bot, also where the plan wants more");
+    order(person, OrderKind::Free, NO_PLACE, 0);
     order(person, OrderKind::Take, GM, 4);
     Check(at(GM) >= 4, "four take the mine");
     board.Own({GM});

@@ -34,6 +34,7 @@ struct Gate
     Point Before;               // where engines and their company stand
     Point Behind;               // where its defenders wait
     std::optional<Point> Guns;  // on its wall
+    int GunsLeft = 0;
     GateState State = GateState::Whole;
 };
 
@@ -246,8 +247,8 @@ private:
                     nearest = &engine;
             }
 
-            if (gate.Guns)
-                Add(TaskKind::Gunner, gates[i], *gate.Guns, _rules.Gunners, WORTH_GUNS);
+            if (gate.Guns && gate.GunsLeft)
+                Add(TaskKind::Gunner, gates[i], *gate.Guns, std::min(_rules.Gunners, gate.GunsLeft), WORTH_GUNS);
 
             if (nearest)
                 Add(TaskKind::HuntEngine, gates[i], *nearest, std::max(_hands / 3, 2), WORTH_HUNT);
