@@ -4206,6 +4206,7 @@ struct UseFixtures
     std::shared_ptr<Recipes::RecipeIndex> index{std::make_shared<Recipes::RecipeIndex>()};
     std::vector<MarketStates::UseGood> uses;
     std::vector<Goods> goods;
+    MarketStates::GlyphMarket glyphs;  // EC62a
 };
 
 UseFixtures LoadUseFixtures(std::string const& repo)
@@ -4237,6 +4238,19 @@ UseFixtures LoadUseFixtures(std::string const& repo)
                 rows.insert(reagent.item);
     for (std::uint32_t const item : rows)
         fixtures.goods.push_back(GoodsRow(templates, table, item));
+    fixtures.glyphs.data = GlyphFixtures::Load(repo);
+    std::set<std::uint32_t> glyphRows;
+    for (GlyphFixtures::Spec const& spec : {MarketStates::GLYPH_MAIN, MarketStates::GLYPH_PVP})
+        for (std::uint32_t const item : fixtures.glyphs.data.lists.at(spec))
+            glyphRows.insert(item);
+    for (Recipes::Recipe const& recipe : fixtures.index->Recipes())
+        if (recipe.skill == MarketStates::INSCRIPTION && fixtures.glyphs.data.items.count(recipe.product) &&
+            glyphRows.count(recipe.product))
+            for (Recipes::ItemCount const& reagent : recipe.reagents)
+                glyphRows.insert(reagent.item);
+    for (std::uint32_t const item : glyphRows)
+        if (!rows.count(item))
+            fixtures.glyphs.goods.push_back(GoodsRow(templates, table, item));
     std::istringstream dump(ReadFile(repo + "/tests/fixtures/item-use-dump.txt"));
     std::string line;
     while (std::getline(dump, line))
@@ -4303,6 +4317,62 @@ void CheckCraftedUseRun(Result const& off, Result const& on, std::string const& 
     Check(!on.outOfOrder && !on.useOverWorth, what + ", rule on: funded in order, none above its worth");
 }
 
+// EC62a: the glyphs of a crafted-use market, and the slots of its buyers. A purchase is a lot, which may hold more
+// units than the one wanted
+struct GlyphRead
+{
+    std::uint32_t kinds{0};  // glyphs of the buyers' lists
+    std::uint32_t asked{0};
+    std::uint32_t made{0};
+    std::uint32_t soldKinds{0};
+    std::uint64_t sold{0};
+    std::uint64_t low{0};  // lots to the buyers of the low band
+    std::uint64_t high{0};
+    std::uint64_t slots{0};
+};
+
+GlyphRead ReadGlyphs(UseFixtures const& fixtures, Result const& run)
+{
+    using namespace MarketStates;
+    GlyphRead read;
+    for (Goods const& goods : fixtures.glyphs.goods)
+    {
+        if (!fixtures.glyphs.data.items.count(goods.item))
+            continue;
+        std::uint64_t const sold = SoldOf(run, goods.item).first;
+        ++read.kinds;
+        read.asked += AskedOf(run, goods.item);
+        read.made += CraftedOf(run, goods.item) > 0;
+        read.soldKinds += sold > 0;
+        read.sold += sold;
+        if (auto const tally = run.items.find(goods.item); tally != run.items.end())
+        {
+            read.low += tally->second.bandSales[LOW_BUYER_BAND];
+            read.high += tally->second.bandSales[HIGH_BUYER_BAND];
+        }
+    }
+    // A slot is a unit: three at level 39, six in each of two groups at 80
+    for (std::uint32_t const slots : {3u, 2u * static_cast<std::uint32_t>(GlyphRules::SLOT_COUNT)})
+        read.slots += std::uint64_t(slots) * USE_BUYERS_EACH;
+    return read;
+}
+
+void CheckGlyphRun(UseFixtures const& fixtures, Result const& off, Result const& on, std::string const& what)
+{
+    GlyphRead const before = ReadGlyphs(fixtures, off);
+    GlyphRead const after = ReadGlyphs(fixtures, on);
+    Check(!before.asked && !before.made && !before.sold, what + ", rule off: nobody asks for, makes or buys a glyph");
+    Check(after.asked == after.kinds && after.made == after.kinds && after.soldKinds == after.kinds,
+          what + ", rule on: every glyph of the lists is asked for, made and sold (" + std::to_string(after.asked) +
+              ", " + std::to_string(after.made) + " and " + std::to_string(after.soldKinds) + " of " +
+              std::to_string(after.kinds) + ")");
+    Check(after.low + after.high <= after.slots,
+          what + ", rule on: no more lots of glyphs bought than there are slots (" +
+              std::to_string(after.low + after.high) + " of " + std::to_string(after.slots) + ")");
+    Check(after.low > 0 && after.high > 0, what + ", rule on: buyers of both level bands buy glyphs (" +
+                                               std::to_string(after.low) + " and " + std::to_string(after.high) + ")");
+}
+
 void CheckFundingOrder(std::string const& repo)
 {
     using namespace MarketStates;
@@ -4346,14 +4416,23 @@ void CheckCraftedUse(std::string const& repo)
 {
     using namespace MarketStates;
     UseFixtures const fixtures = LoadUseFixtures(repo);
-    auto const run = [&fixtures](bool crafted, bool cheap)
+    auto const run = [&fixtures](bool crafted, bool cheap, bool forgets = false)
     {
-        return Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, 1, crafted, cheap)).Run();
+        return Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, 1, crafted, cheap,
+                                    {&fixtures.glyphs, forgets}))
+            .Run();
     };
     Result const on = run(true, false);
-    CheckCraftedUseRun(run(false, false), on, "crafted use");
+    Result const off = run(false, false);
+    CheckCraftedUseRun(off, on, "crafted use");
+    CheckGlyphRun(fixtures, off, on, "crafted use");
     Check(Digest(on) == Digest(run(true, false)), "crafted use: the same seed gives the same run");
-    std::uint64_t const cheap = SoldOf(run(true, true), DEAR_FLASK).first;
+    Result const control = run(true, true, true);
+    GlyphRead const forgets = ReadGlyphs(fixtures, control);
+    Check(forgets.low + forgets.high > forgets.slots,
+          "crafted use: control, buyers who forget their glyphs buy more lots than they have slots (" +
+              std::to_string(forgets.low + forgets.high) + " of " + std::to_string(forgets.slots) + ")");
+    std::uint64_t const cheap = SoldOf(control, DEAR_FLASK).first;
     Check(cheap > 0,
           "crafted use: control, the same flasks under their use are bought (" + std::to_string(cheap) + ")");
     CheckFundingOrder(repo);
@@ -4367,10 +4446,12 @@ void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
     {
         std::uint64_t made{0};
         std::uint64_t sold{0};
+        std::uint64_t lots{0};  // of a glyph
         std::vector<double> price;
         std::vector<double> open;
     };
     std::array<std::map<std::uint32_t, Sum>, 2> arms;
+    std::map<std::uint32_t, Sum> glyphs;
     std::uint64_t looted = 0;
     std::uint64_t otherAsks = 0;
     for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
@@ -4378,8 +4459,9 @@ void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
         std::array<Result, 2> runs;
         for (std::size_t arm = 0; arm < 2; ++arm)
         {
-            runs[arm] =
-                Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, seed, arm == 1)).Run();
+            runs[arm] = Sim(CraftedUseMarket(fixtures.uses, fixtures.goods, fixtures.index, LIVE_RATE, seed, arm == 1,
+                                             false, {&fixtures.glyphs, false}))
+                            .Run();
             for (std::uint32_t const item : USE_ITEMS)
             {
                 Sum& sum = arms[arm][item];
@@ -4393,9 +4475,25 @@ void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
         }
         looted += runs[1].unitsCome;
         for (auto const& [item, tally] : runs[1].items)
-            otherAsks +=
-                std::find(USE_ITEMS.begin(), USE_ITEMS.end(), item) == USE_ITEMS.end() ? tally.asked.size() : 0;
+            otherAsks += std::find(USE_ITEMS.begin(), USE_ITEMS.end(), item) == USE_ITEMS.end() &&
+                                 !fixtures.glyphs.data.items.count(item)
+                             ? tally.asked.size()
+                             : 0;
         CheckCraftedUseRun(runs[0], runs[1], "crafted use print, seed " + std::to_string(seed));
+        CheckGlyphRun(fixtures, runs[0], runs[1], "crafted use print, seed " + std::to_string(seed));
+        for (Goods const& goods : fixtures.glyphs.goods)
+            if (fixtures.glyphs.data.items.count(goods.item))
+            {
+                Sum& sum = glyphs[goods.item];
+                auto const [units, copper] = SoldOf(runs[1], goods.item);
+                sum.made += CraftedOf(runs[1], goods.item);
+                sum.sold += units;
+                if (auto const tally = runs[1].items.find(goods.item); tally != runs[1].items.end())
+                    sum.lots += tally->second.bandSales[LOW_BUYER_BAND] + tally->second.bandSales[HIGH_BUYER_BAND];
+                if (units)
+                    sum.price.push_back(static_cast<double>(copper) / static_cast<double>(units));
+                sum.open.push_back(AskPathOf(runs[1], goods.item).end);
+            }
     }
     static std::map<std::uint32_t, std::string> const names = {
         {LOW_BATTLE_ELIXIR, "Elixir of Minor Accuracy (level 15)"},
@@ -4412,6 +4510,9 @@ void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
         << " warrior tanks of level " << int(HIGH_BUYER_LEVEL) << ", with gold; they use items at demand's rates.\n"
         << "- " << SALE_CRAFTERS << " alchemists who know the six recipes, each with herbs for " << USE_CASTS
         << " casts of each.\n"
+        << "- " << USE_BUYERS_EACH
+        << " arms warriors of each level who want glyphs, the high ones for a PvP group too, and " << SALE_CRAFTERS
+        << " scribes with ink and parchment (EC62a).\n"
         << "- " << SELLERS << " sellers loot both potions, " << looted / seedCount << " units a run; one has "
         << FLASK_LOTS << " flasks at " << DEAR_FLASK_COPPER << " copper.\n"
         << "- " << RUN_HOURS << " model hours, live clock and deposit, " << VISITS_PER_HOUR
@@ -4430,6 +4531,17 @@ void CraftedUseReport(std::string const& repo, std::uint32_t seedCount)
         std::cout << "| " << names.at(item) << " | " << row->reference << " | " << off.made << " / " << on.made << " | "
                   << off.sold << " / " << on.sold << " | " << CopperOrDash(MedianOf(on.price)) << " | "
                   << CopperOrDash(MedianOf(on.open)) << " |\n";
+    }
+    std::cout << "\n| glyph (rule on) | reference | made | units sold | lots sold | price a unit | units asked for at "
+                 "the end, median "
+                 "|\n|---|---|---|---|---|---|---|\n";
+    for (auto const& [item, sum] : glyphs)
+    {
+        auto const row = std::find_if(fixtures.glyphs.goods.begin(), fixtures.glyphs.goods.end(),
+                                      [item = item](Goods const& goods) { return goods.item == item; });
+        std::cout << "| " << fixtures.glyphs.data.items.at(item).name << " | " << row->reference << " | " << sum.made
+                  << " | " << sum.sold << " | " << sum.lots << " | " << CopperOrDash(MedianOf(sum.price)) << " | "
+                  << CopperOrDash(MedianOf(sum.open)) << " |\n";
     }
     std::cout << "\nThe buyers also asked for crafted items nobody here makes: " << otherAsks / seedCount
               << " buyer and item pairs a run.\n";

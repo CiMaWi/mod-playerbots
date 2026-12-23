@@ -21,9 +21,9 @@
 
 // The use items a recipe makes (economy EC59a, EC.26): read once per recipe index and reference table, for what a
 // crafter makes itself (ItemDemand.cpp AddMade) and for what a bot may want from a market (ItemMarketRules.h). The bags
-// and gear a recipe makes are a list of their own (Pieces), for the asks of a visit (CraftedAsks.h). The
-// server's tier needs no test of its own here: the index is built without the recipes the tier locks (RecipeIndex.h
-// LeaveOutLocked). Pure and std only
+// and gear a recipe makes are a list of their own (Pieces), for the asks of a visit (CraftedAsks.h), and so are the
+// glyphs (Glyphs), for a bot's talent groups (GlyphRules.h). The server's tier needs no test of its own here: the index
+// is built without the recipes the tier locks (RecipeIndex.h LeaveOutLocked). Pure and std only
 namespace CraftedUses
 {
 // The professions that make use items; the rows come in this order
@@ -196,6 +196,43 @@ inline std::vector<Piece> Pieces(Recipes::RecipeIndex const& index, AuctionRules
         std::unique(pieces.begin(), pieces.end(), [](Piece const& a, Piece const& b) { return a.item == b.item; }),
         pieces.end());
     return pieces;
+}
+
+constexpr std::uint32_t CLASS_GLYPH = 16;  // ITEM_CLASS_GLYPH
+
+// A glyph a player can make and trade
+struct GlyphMade
+{
+    std::uint32_t item{0};
+    std::uint32_t spell{0};
+    std::uint32_t requiredLevel{0};
+    std::uint32_t copper{0};  // the reference value
+};
+
+// Every glyph a recipe makes, each once (by its lowest recipe spell), by item. No use item: Goods has none of them.
+// None without the reference table
+inline std::vector<GlyphMade> Glyphs(Recipes::RecipeIndex const& index, AuctionRules::Table const* reference)
+{
+    std::vector<GlyphMade> glyphs;
+    if (!reference)
+        return glyphs;
+    for (Recipes::Recipe const& recipe : index.Recipes())
+    {
+        AuctionRules::ItemInput const* item = recipe.product ? reference->Input(recipe.product) : nullptr;
+        if (!item || item->classId != CLASS_GLYPH || recipe.effect != Recipes::Effect::Make)
+            continue;
+        AuctionRules::ItemReference const* value = reference->Find(recipe.product);
+        if (value && value->copper)
+            glyphs.push_back({recipe.product, recipe.spell, item->requiredLevel,
+                              static_cast<std::uint32_t>(
+                                  std::min<std::uint64_t>(value->copper, std::numeric_limits<std::uint32_t>::max()))});
+    }
+    std::sort(glyphs.begin(), glyphs.end(), [](GlyphMade const& a, GlyphMade const& b)
+              { return std::tie(a.item, a.spell) < std::tie(b.item, b.spell); });
+    glyphs.erase(std::unique(glyphs.begin(), glyphs.end(),
+                             [](GlyphMade const& a, GlyphMade const& b) { return a.item == b.item; }),
+                 glyphs.end());
+    return glyphs;
 }
 }  // namespace CraftedUses
 

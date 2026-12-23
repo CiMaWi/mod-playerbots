@@ -30,7 +30,9 @@
                 "{repo}/tests/fixtures/auction-market-night.txt",
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
                 "{repo}/tests/fixtures/auction-reference-inputs.txt",
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/conf/playerbots.conf.dist"
             ],
             "success": "auction-market: \\d+ passed, 0 failed"
         },
@@ -619,6 +621,29 @@
                 "{repo}/tests/fixtures/gather-rate-night.tsv"
             ],
             "success": "GATHER rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "glyph-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/conf/playerbots.conf.dist",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+            ],
+            "success": "glyph-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "equip-pass-selftest.cpp",

@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -20,6 +21,8 @@
 
 #include "AuctionMarketSim.h"
 #include "AuctionMarketStates.h"
+#include "GlyphFixtures.h"
+#include "GlyphRules.h"
 #include "ItemDemandRules.h"
 #include "ItemMarketRules.h"
 #include "UseItemFixtures.h"
@@ -159,6 +162,96 @@ private:
     bool _crafted{true};
 };
 
+// ---- the glyphs (EC62a, EC.27) ----
+struct GlyphBuyer
+{
+    GlyphFixtures::Spec main;
+    std::optional<GlyphFixtures::Spec> pvp;
+    std::uint8_t level{1};
+};
+
+struct GlyphMarket
+{
+    GlyphFixtures::Data data;
+    std::vector<MarketSim::Goods> goods;  // the glyphs the buyers' lists name and their reagents
+};
+
+// The buyers of the kinds from firstKind on want glyphs by the server's rule (GlyphRules.h Wants), the others what
+// `others` says. A bought glyph is kept: in a slot or for one. `forgets`, the control: a buyer does not see what it has
+class GlyphUseSource : public MarketSim::UseSource
+{
+public:
+    GlyphUseSource(std::shared_ptr<MarketSim::UseSource const> others, std::uint32_t firstKind,
+                   GlyphMarket const& glyphs, std::vector<GlyphBuyer> const& buyers, bool wants, bool forgets)
+        : _others(std::move(others)), _firstKind(firstKind), _wants(wants), _forgets(forgets)
+    {
+        for (GlyphBuyer const& buyer : buyers)
+        {
+            Kind kind;
+            kind.bot = {buyer.level, 1u << (buyer.main.first - 1)};
+            kind.slots = glyphs.data.slots;
+            for (std::optional<GlyphFixtures::Spec> const& spec : {std::optional(buyer.main), buyer.pvp})
+                if (spec)
+                {
+                    kind.lists.push_back(glyphs.data.ListOf(*spec));
+                    kind.spells.push_back(glyphs.data.SpellsOf(*spec, buyer.level));
+                }
+            _kinds.push_back(std::move(kind));
+        }
+        for (MarketSim::Goods const& row : glyphs.goods)
+            _goods.emplace(row.item, row);
+    }
+
+    std::vector<MarketSim::UseWant> Wants(std::uint32_t kindAt, AuctionIndex::Snapshot const& snapshot,
+                                          std::function<std::uint32_t(std::uint32_t)> const& held,
+                                          AuctionRules::CopperWeight weight) const override
+    {
+        if (kindAt < _firstKind)
+            return _others->Wants(kindAt, snapshot, held, weight);
+        std::vector<MarketSim::UseWant> wants;
+        if (!_wants)
+            return wants;
+        Kind const& kind = _kinds.at(kindAt - _firstKind);
+        std::vector<GlyphRules::Group> groups;
+        for (std::size_t at = 0; at < kind.lists.size(); ++at)
+            groups.push_back({kind.lists[at], kind.slots, kind.spells[at]});
+        for (GlyphRules::Want const& want : GlyphRules::Wants(
+                 groups, kind.bot, Planner::Goals::BandEarnCopperPerMinute(kind.bot.level),
+                 WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(kind.bot.level)].BagHorizonHours,
+                 [&](std::uint32_t item) { return _forgets ? 0u : held(item); },
+                 [this](std::uint32_t item) { return _goods.at(item).reference; }))
+            wants.push_back({GlyphRules::LineOf(want, _goods.at(want.item).sellPrice, weight), true});
+        return wants;
+    }
+
+    std::vector<MarketSim::UseRate> const& Rates(std::uint32_t kind) const override
+    {
+        return kind < _firstKind ? _others->Rates(kind) : _none;
+    }
+
+    bool Late(std::uint32_t kind, std::uint32_t item) const override
+    {
+        return kind >= _firstKind || _others->Late(kind, item);
+    }
+
+private:
+    struct Kind
+    {
+        GlyphRules::Bot bot;
+        GlyphRules::Slots slots{};
+        std::vector<std::vector<GlyphRules::Glyph>> lists;
+        std::vector<std::vector<GlyphRules::SpellMask>> spells;
+    };
+
+    std::shared_ptr<MarketSim::UseSource const> _others;
+    std::uint32_t _firstKind{0};
+    std::vector<Kind> _kinds;
+    std::map<std::uint32_t, MarketSim::Goods> _goods;
+    std::vector<MarketSim::UseRate> _none;
+    bool _wants{true};
+    bool _forgets{false};
+};
+
 // ---- the preset crafted-use ----
 // Two alchemists with herbs know three elixirs, a flask and two potions; warriors of two level bands want what
 // saves them more than it costs; the sellers loot both potions in plenty; a seller's flasks stand at a price above
@@ -184,10 +277,23 @@ constexpr std::uint32_t LOOTED_LOT = 5;
 constexpr std::uint32_t FLASK_LOTS = 10;            // [E]
 constexpr std::uint32_t DEAR_FLASK_COPPER = 24000;  // [E] four times what it saves a level 80
 constexpr std::uint32_t CHEAP_FLASK_COPPER = 3000;  // [E] the control's: half of it
+// EC62a: arms warriors of both levels want glyphs, the high ones for a PvP group too; two scribes with ink and
+// parchment know every glyph of both lists
+constexpr std::uint16_t INSCRIPTION = 773;
+constexpr std::uint32_t INKING_TOOLS = 121;  // the totem category of the Virtuoso Inking Set
+constexpr GlyphFixtures::Spec GLYPH_MAIN{1, 0};
+constexpr GlyphFixtures::Spec GLYPH_PVP{1, 3};
+
+struct GlyphPart  // of a crafted-use market
+{
+    GlyphMarket const* market{nullptr};  // none: no scribes and no glyph buyers
+    bool forgets{false};
+};
 
 inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std::vector<MarketSim::Goods> const& goods,
                                           std::shared_ptr<Recipes::RecipeIndex const> index, double clockRate,
-                                          std::uint32_t seed, bool crafted, bool cheapFlask = false)
+                                          std::uint32_t seed, bool crafted, bool cheapFlask = false,
+                                          GlyphPart glyphs = {})
 {
     MarketSim::Market market;
     market.seed = seed;
@@ -236,10 +342,44 @@ inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std:
         }
     for (std::uint32_t at = 0; at < SALE_CRAFTERS; ++at)
         market.bots.push_back(maker);
+    std::unordered_map<std::uint32_t, std::uint32_t> stacks;
+    if (glyphs.market)
+    {
+        std::vector<GlyphBuyer> const buyers = {{GLYPH_MAIN, std::nullopt, LOW_BUYER_LEVEL},
+                                                {GLYPH_MAIN, GLYPH_PVP, HIGH_BUYER_LEVEL}};
+        constexpr std::uint32_t FIRST_KIND = 2;
+        for (std::uint32_t kind = 0; kind < buyers.size(); ++kind)
+            for (std::uint32_t buyer = 0; buyer < USE_BUYERS_EACH; ++buyer)
+            {
+                MarketSim::BotSetup bot =
+                    BotOf(MarketSim::BuyerType::Plain, kind ? HIGH_BUYER_BAND : LOW_BUYER_BAND, FLUSH_MONEY, RESERVE);
+                bot.useKind = FIRST_KIND + kind;
+                market.bots.push_back(bot);
+            }
+        market.uses =
+            std::make_shared<GlyphUseSource>(market.uses, FIRST_KIND, *glyphs.market, buyers, crafted, glyphs.forgets);
+        market.goods.insert(market.goods.end(), glyphs.market->goods.begin(), glyphs.market->goods.end());
+        alchemist.skills.push_back({INSCRIPTION, 450, 450});
+        alchemist.categoriesHeld.push_back(INKING_TOOLS);
+        MarketSim::BotSetup scribe = BotOf(MarketSim::BuyerType::Plain, RESALE_BAND, FLUSH_MONEY, RESERVE);
+        for (Recipes::Recipe const& recipe : index->Recipes())
+            for (GlyphFixtures::Spec const& spec : {GLYPH_MAIN, GLYPH_PVP})
+            {
+                std::vector<std::uint32_t> const& list = glyphs.market->data.lists.at(spec);
+                if (recipe.skill != INSCRIPTION || stacks.count(recipe.product) ||
+                    std::find(list.begin(), list.end(), recipe.product) == list.end())
+                    continue;
+                alchemist.knownRecipes.push_back(recipe.spell);
+                stacks[recipe.product] = glyphs.market->data.items.at(recipe.product).stack;
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                    scribe.reagents[reagent.item] += reagent.count * USE_CASTS;
+            }
+        for (std::uint32_t at = 0; at < SALE_CRAFTERS; ++at)
+            market.bots.push_back(scribe);
+    }
     std::unordered_map<std::uint32_t, std::uint32_t> sell;
     for (MarketSim::Goods const& row : market.goods)
         sell[row.item] = row.sellPrice;
-    std::unordered_map<std::uint32_t, std::uint32_t> stacks;
     for (std::uint32_t const item : USE_ITEMS)
         stacks[item] = USE_STACK;
     market.crafts = std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config,
