@@ -3672,7 +3672,9 @@ std::size_t OutFacts(PlayerbotAI* botAI, Player* bot, Store& store, std::span<Fi
 
     std::uint64_t const id = target->GetGUID().GetRawValue();
     Unit const* const patient = f.anchorId ? ObjectAccessor::GetUnit(*bot, ObjectGuid(f.anchorId)) : nullptr;
-    bool const sees = SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), target, false);
+    bool const byCast = ActsByCast(bot, target);
+    bool const sees =
+        SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), target, byCast);
     std::size_t asked = 1;
     bool known = sees;
     if (!sees && patient)
@@ -3705,7 +3707,7 @@ std::size_t OutFacts(PlayerbotAI* botAI, Player* bot, Store& store, std::span<Fi
         if (!f.out.fails)
         {
             ++asked;
-            f.out.fails = !SeesFromPoint(bot, held.at.x, held.at.y, held.z, target, false);
+            f.out.fails = !SeesFromPoint(bot, held.at.x, held.at.y, held.z, target, byCast);
         }
         if (!f.out.fails)
             return asked;
