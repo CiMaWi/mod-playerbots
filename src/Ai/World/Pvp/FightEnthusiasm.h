@@ -82,7 +82,7 @@ struct ChoiceFacts
 {
     // Playerbots.WorldPvp.Enable, and the bot starts by the rules (StartsByRules)
     bool on = false;
-    // The bot's flag is up by its own choice (FlagReason::Willing)
+    // The bot's flag is up by its own choice (ChoseToFight)
     bool willing = false;
     // The bot entered on this player (its pick): the start's cost may take the choice back before the first hit
     bool entered = false;
@@ -406,6 +406,16 @@ inline void NewTraits(BotEnthusiasm& bot, float aggression, float caution, float
     bot.line = FightLine(aggression, bot.flee, values);
     bot.contextKnown = true;
     bot.contextMs = nowMs;
+}
+
+// The bot came to, left or gave up an objective it wants to hold: its lowest threshold follows at once
+inline void SetObjective(BotEnthusiasm& bot, bool atObjective, EnthusiasmValues const& values)
+{
+    if (bot.atObjective == atObjective)
+        return;
+    bot.atObjective = atObjective;
+    if (bot.contextKnown)
+        bot.lowestJoin = LowestJoinThreshold(bot.aggression, bot.helpfulness, values, atObjective);
 }
 
 inline bool ContextDue(BotEnthusiasm const& bot, uint32_t nowMs)

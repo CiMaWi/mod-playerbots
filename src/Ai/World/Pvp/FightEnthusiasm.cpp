@@ -532,7 +532,7 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
                                     master ? master->GetGUID().GetRawValue() : 0);
     ban.starts = !FightOngoing(entering.facts);
     ban.company = company;
-    ban.unwilling = choice && !HasReason(Reasons(botAI), FlagReason::Willing);
+    ban.unwilling = choice && !ChoseToFight(Reasons(botAI), state.atObjective);
     entering.ban = Banned(ban);
     if (entering.ban == BanReason::None)
         Judge(entering, state, nowMs, choice, values);
@@ -703,7 +703,7 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     choice.on = Enabled() && StartsByRules(botAI);
     if (choice.on)
     {
-        choice.willing = HasReason(Reasons(botAI), FlagReason::Willing);
+        choice.willing = ChoseToFight(Reasons(botAI), botAI->enthusiasm && botAI->enthusiasm->atObjective);
         choice.entered = IsEnteredTarget(botAI, side);
         Player const* victim = AttackedBy(unit);
         if (!victim && side != unit && side->FindMap() == map)
@@ -812,6 +812,14 @@ void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
         FleeRules::EpisodeEnd(botAI->GetAiObjectContext()->GetValue<FleeRules::Flight&>("flee flight")->Get());
 }
 
+void NoteObjective(PlayerbotAI* botAI, bool atObjective)
+{
+    if (!Enabled() || (!atObjective && !botAI->enthusiasm))
+        return;
+    EnthusiasmValues const& values = EnthusiasmConfigValues();
+    SetObjective(Of(botAI, getMSTime(), values), atObjective, values);
+}
+
 void NoteSetOut(PlayerbotAI* botAI, bool setsOut, bool afterDanger)
 {
     Player* const bot = botAI->GetBot();
@@ -904,8 +912,8 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     Player* const bot = botAI->GetBot();
     // One that is as far away as a flight goes and does not shoot attacks nobody: the bot would walk back to it and
     // flee again
-    bool const close = bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) ||
-                       ShootsAt(unit, bot);
+    bool const close =
+        bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) || ShootsAt(unit, bot);
     return LeftAloneBy(*state, close && (Threatens(unit, bot) || (side != unit && Threatens(side, bot))));
 }
 

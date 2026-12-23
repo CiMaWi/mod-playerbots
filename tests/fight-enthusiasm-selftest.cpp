@@ -313,6 +313,9 @@ void TestTerms()
     Check(JoinTerms(holding, v) == TERM_OBJECTIVE && Near(JoinThreshold(holding, v), 40.0f) &&
               Near(holder.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v, true)),
           "terms: at an objective it wants to hold");
+    SetObjective(holder, false, v);
+    Check(!holder.atObjective && Near(holder.lowestJoin, LowestJoinThreshold(0.0f, 0.0f, v)),
+          "terms: the objective left, its lowest threshold follows at once");
     BotEnthusiasm peaceable = At(100.0, 0);
     NewTraits(peaceable, -1.0f, 0.0f, -1.0f, 0.0f, 0, v);
     Check(JoinTerms(FactsFor(peaceable, Colour::Green, false, false), v) == 0 &&
