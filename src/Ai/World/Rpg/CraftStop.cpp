@@ -19,6 +19,7 @@
 #include "EnchantPieces.h"
 #include "ErrandRules.h"
 #include "GoalInterface.h"
+#include "GuildBankStore.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
 #include "ObjectMgr.h"
@@ -277,9 +278,12 @@ std::optional<CraftOrder> DisenchantOrder(PlayerbotAI* botAI)
     for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items",
                                 "usage " + std::to_string(static_cast<uint32>(ITEM_USAGE_DISENCHANT))))
     {
+        // Not what came from the guild bank (guilds WGU2b): of its entry only the units beyond the marked ones
+        uint32 const free = GuildBankStore::FreeInBags(bot, item->GetEntry());
         uint32 casts = 0;
-        if (uint32 const entry = ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts))
-            return CraftOrder{DISENCHANT_SPELL, entry, 0, std::clamp<uint32>(casts, 1, STOP_PROCESS_CASTS)};
+        if (uint32 const entry = free ? ProcessableItem(bot, DISENCHANT_SPELL, item->GetEntry(), casts) : 0)
+            return CraftOrder{DISENCHANT_SPELL, entry, 0,
+                              std::clamp<uint32>(std::min(casts, free), 1, STOP_PROCESS_CASTS)};
     }
     return std::nullopt;
 }
