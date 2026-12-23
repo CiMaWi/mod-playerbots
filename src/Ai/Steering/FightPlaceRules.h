@@ -780,6 +780,11 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
         return all || (yards <= most && Length(Sub(Add(bot, Scale(away, f.speed * walk)), then)) <= reach &&
                        (!home || StaysNearHome(enemy, away, follows * walk + back)));
     };
+    // A hard fight takes all a step can open, whether or not it covers the next cast: the yards are a runner's head
+    // start and room for instants (one against one with players, 2026-12-23: 37 % won against 30 %; no farther than the
+    // next cast needs: 34 %)
+    if (hard && fits(most))
+        return most;
     if (shortens)
     {
         if (fits(full))
