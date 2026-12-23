@@ -177,6 +177,9 @@ private:
                 rules.CaptainHands = 20;
                 rules.CaptainGuards = 10;
                 break;
+            case 6:  // with few reinforcements left a tower of ours gets no more hands than before
+                rules.LastAll = false;
+                break;
             default:
                 break;
         }

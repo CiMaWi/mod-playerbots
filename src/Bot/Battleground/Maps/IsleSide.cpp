@@ -159,6 +159,8 @@ private:
             rules.SecondHands = 6;
             rules.SecondFoes = 1.0f;
         }
+        else if (variant == 3)
+            rules.PlaceOnTheWay = false;
 
         return rules;
     }
