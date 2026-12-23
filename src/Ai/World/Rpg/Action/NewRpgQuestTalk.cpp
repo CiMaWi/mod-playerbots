@@ -289,10 +289,12 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
             if (data.actedAt && !work.act.foes.empty() && GetMSTimeDiffToNow(data.lastScan) >= QUEST_FOES_LOOK_MS)
             {
                 data.lastScan = getMSTime();
-                if (SeekTarget(data, sPlayerbotAIConfig.SightDistance))
+                bool const sought = SeekTarget(data, sPlayerbotAIConfig.SightDistance);
+                // The look may have ended the status, and data with it
+                if (auto* const still = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); sought && still)
                 {
-                    data.actedAt = 0;
-                    data.selected = false;
+                    still->actedAt = 0;
+                    still->selected = false;
                 }
             }
             return true;

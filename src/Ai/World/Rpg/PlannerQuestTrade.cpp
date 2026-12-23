@@ -34,20 +34,28 @@ namespace Planner
 {
 namespace
 {
-std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestRecord const& record)
+// `whole`: what all the traded items the quest asks for cost, the held ones too (QuestTrade::WantsOf)
+std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestRecord const& record,
+                                      double* whole = nullptr)
 {
     std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
     std::vector<QuestTrade::Lack> lacks;
     for (QuestObjective const& objective : record.objectives)
     {
         ItemTemplate const* const item = objective.trade ? sObjectMgr->GetItemTemplate(objective.target) : nullptr;
-        uint32 const held =
-            item ? bot->GetItemCount(item->ItemId) + BankMail::UnitsOf(botAI->bankMail.mail.units, item->ItemId) : 0;
-        if (!item || held >= objective.count)
+        if (!item)
             continue;
         AuctionIndex::ItemEntry const* const entry = market ? market->Find(item->ItemId) : nullptr;
-        lacks.push_back({item->ItemId, objective.count - held, entry ? entry->typical.unitPrice : 0u,
-                         static_cast<uint32>(item->SellPrice)});
+        QuestTrade::Lack lack{item->ItemId, objective.count, entry ? entry->typical.unitPrice : 0u,
+                              static_cast<uint32>(item->SellPrice)};
+        if (whole)
+            *whole += QuestTrade::WeightOf(lack) * lack.units;
+        uint32 const held =
+            bot->GetItemCount(item->ItemId) + BankMail::UnitsOf(botAI->bankMail.mail.units, item->ItemId);
+        if (held >= objective.count)
+            continue;
+        lack.units -= held;
+        lacks.push_back(lack);
     }
     return lacks;
 }
@@ -121,8 +129,9 @@ std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
         Quest const* const quest = record ? sObjectMgr->GetQuestTemplate(id) : nullptr;
         if (!quest || !QuestTrade::HasTrade(*record))
             continue;
-        for (QuestTrade::Want const& want :
-             QuestTrade::WantsOf(LacksOf(bot, botAI, *record), BudgetOf(bot, botAI, *quest)))
+        double whole = 0.0;
+        std::vector<QuestTrade::Lack> const lacks = LacksOf(bot, botAI, *record, &whole);
+        for (QuestTrade::Want const& want : QuestTrade::WantsOf(lacks, BudgetOf(bot, botAI, *quest), whole))
         {
             // Two quests that want one item: their units together, at the higher worth
             auto const known = std::find_if(wants.begin(), wants.end(),

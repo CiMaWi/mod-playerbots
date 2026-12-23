@@ -417,11 +417,13 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         if (bot->IsMounted())
             bot->Dismount();
         bool const opens = bring.how == BringHow::Make && bring.opens;
-        Item* const key = opens && item->IsLocked() ? bot->GetItemByEntry(bring.key) : nullptr;
+        // The core calls every item locked that no spell unlocked, one without a lock too
+        bool const locked = opens && item->GetTemplate()->LockID && item->IsLocked();
+        Item* const key = locked ? bot->GetItemByEntry(bring.key) : nullptr;
         ItemUse::UseResult result;
         if (opens && !key)
         {
-            if (item->IsLocked())
+            if (locked)
                 return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
             OpenContainer(botAI, bot, item);
             result.outcome = ItemUse::Outcome::Used;

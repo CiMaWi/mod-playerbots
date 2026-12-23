@@ -56,6 +56,7 @@ struct RpgMemos
     uint32 callLookAt{0};
     uint32 calledAt{0};
     uint32 calledQuest{0};
+    bool callRefused{false};    // the last call was refused for good: no one is on the way
     ObjectGuid calledAtObject;  // the object clicked, until the bot picked an option of its talk
     // END QUEST GIVER
 

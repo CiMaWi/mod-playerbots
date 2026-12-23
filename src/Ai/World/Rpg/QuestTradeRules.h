@@ -74,14 +74,21 @@ inline double CostOf(std::vector<Lack> const& lacks)
     return cost;
 }
 
-// The budget spread over the units by their prices, so all of them together cost at most the budget
-inline std::vector<Want> WantsOf(std::vector<Lack> const& lacks, std::uint64_t budget)
+// The budget spread over the units by their prices, so all of them together cost at most the budget. `whole`: what all
+// the quest asks for costs at those prices, the units already held or bought included; the gold spent on them is gone,
+// so a dear rest gets no more than its own price or its part of the whole budget. 0: nothing is held yet
+inline std::vector<Want> WantsOf(std::vector<Lack> const& lacks, std::uint64_t budget, double whole = 0.0)
 {
     std::vector<Want> wants;
     double const cost = CostOf(lacks);
+    if (cost <= 0.0)
+        return wants;
+    double share = static_cast<double>(budget) / cost;
+    if (whole > cost)
+        share = std::min(share, std::max(static_cast<double>(budget) / whole, 1.0));
     for (Lack const& lack : lacks)
         if (lack.units)
-            if (auto const each = static_cast<std::uint64_t>(static_cast<double>(budget) * WeightOf(lack) / cost))
+            if (auto const each = static_cast<std::uint64_t>(WeightOf(lack) * share))
                 wants.push_back({lack.item, lack.units, each});
     return wants;
 }

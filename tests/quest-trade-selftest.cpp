@@ -188,6 +188,9 @@ void Prices()
     Check(guessed.size() == 2 && guessed[0].worthEach == 800 && guessed[1].worthEach == 2,
           "without a price the vendor's payout guides it, and a worthless item still has a worth");
     Check(WantsOf(lacks, 0).empty() && WantsOf({}, 100).empty(), "nothing to pay with or to buy: no want");
+    Check(WantsOf({{1, 1, 100, 0}}, 1000, 1000)[0].worthEach == 100,
+          "the last unit gets its part, not the whole budget");
+    Check(WantsOf({{1, 2, 100, 0}}, 300, 1000)[0].worthEach == 100, "a rest that fits the budget gets its price");
     std::uint64_t total = 0;
     for (Want const& want : WantsOf({{1, 7, 13, 0}, {2, 3, 0, 9}, {3, 20, 1, 0}}, 999))
         total += want.worthEach * want.units;

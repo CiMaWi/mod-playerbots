@@ -215,8 +215,6 @@ struct AuctionVisitData
     uint32 bought{0};        // buyouts the core took
     uint32 bids{0};          // bids the core took
     uint32 spent{0};         // copper they cost
-    // The items of quests bought out on this visit, each with its units (NoteQuestItem)
-    std::vector<std::pair<uint32, uint32>> questBought;
 };
 
 // Strength SG7 (PLAN 3.4): the buy trip the planner ordered (ErrandOrder::strengthGear), from its errand's start until

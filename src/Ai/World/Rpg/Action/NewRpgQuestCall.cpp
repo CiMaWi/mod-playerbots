@@ -28,6 +28,7 @@
 #include "QuestDef.h"
 #include "QuestIndex.h"
 #include "QuestPlaceGate.h"
+#include "QuestUseExecRules.h"
 #include "RpgMemos.h"
 #include "Steering.h"
 #include "TestConstraints.h"
@@ -106,7 +107,7 @@ bool PickOption(Player* bot, ObjectGuid const& object)
 bool NewRpgBaseAction::AwaitsCalled(uint32 questId) const
 {
     RpgMemos const& memo = botAI->rpgMemos;
-    return memo.calledAt && (!questId || memo.calledQuest == questId) &&
+    return memo.calledAt && !memo.callRefused && (!questId || memo.calledQuest == questId) &&
            GetMSTimeDiffToNow(memo.calledAt) < CALL_AGAIN_MS;
 }
 
@@ -138,6 +139,7 @@ bool NewRpgBaseAction::CallQuestPerson()
     {
         memo.calledAt = getMSTime();
         memo.calledQuest = questId;
+        memo.callRefused = false;
         memo.calledAtObject.Clear();
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "call", how, 0.0f,
                            {{"entry", static_cast<float>(via)}, {"ender", ender ? 1.0f : 0.0f}}, questId);
@@ -167,6 +169,7 @@ bool NewRpgBaseAction::CallQuestPerson()
             // Asked again as after a call, but with no wait for a person
             memo.calledAt = getMSTime() - CALL_WAIT_MS;
             memo.calledQuest = call.quest;
+            memo.callRefused = Planner::QuestExec::RefusalOf(result.cause) == Planner::QuestExec::Refusal::GiveUp;
             continue;
         }
         note(call.quest, "item", call.item, call.ender);
@@ -219,6 +222,7 @@ bool NewRpgBaseAction::CallQuestPerson()
         {
             memo.calledAt = getMSTime() - CALL_WAIT_MS;
             memo.calledQuest = spot.quest;
+            memo.callRefused = used == ObjectUse::State::Locked;
             continue;
         }
         note(spot.quest, "object", spot.object, spot.ender);
