@@ -113,7 +113,10 @@ public:
     std::vector<Task> Run()
     {
         if (!_hands)
+        {
+            _gathering.WentIn = false;
             return {};
+        }
 
         if (_rules.RecallsAsOne)
             WinBackAsOne();
