@@ -4799,7 +4799,7 @@ void RandomPlayerbotMgr::NoteArenaGroupReady(Player* captain, Player* busyMember
             }
         }
 
-        // the member may stand on another map: only plain fields are read
+        // the world thread (BGJoinAction::JoinRatedArena): the member may stand on another map
         if (!first || !sPlayerbotAIConfig.ArenaOnly.Enable || arenaPartnerBusyLogged.fetch_add(1) >= 200)
             return;
 
