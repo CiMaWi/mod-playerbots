@@ -17,6 +17,7 @@
 #include "Awareness.h"
 #include "BankCommands.h"
 #include "BattleGroundTactics.h"
+#include "BotCircleMgr.h"
 #include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
@@ -34,6 +35,7 @@
 #include "DungeonRunMgr.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
+#include "FightListValue.h"
 #include "Fixture.h"
 #include "FriendMgr.h"
 #include "GearSweep.h"
@@ -50,13 +52,17 @@
 #include "Metric.h"
 #include "MoveSplineInit.h"
 #include "NaturalTrace.h"
+#include "ObjectiveBoard.h"
 #include "PerfMonitor.h"
+#include "PictureCommand.h"
 #include "PlannerCommands.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotMgr.h"
 #include "Population.h"
+#include "PvpFlag.h"
 #include "PvpGearMgr.h"
+#include "PvpThreat.h"
 #include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
 #include "Scene.h"
@@ -65,6 +71,7 @@
 #include "Stage.h"
 #include "StepTrace.h"
 #include "Tactics.h"
+#include "TestCaster.h"
 #include "TestPlayer.h"
 #include "ThreadCheck.h"
 #include "WorldLog.h"
@@ -102,6 +109,8 @@ public:
             {"status", TestPlayerMgr::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"whisper", TestPlayerMgr::HandleWhisperCommand, SEC_GAMEMASTER, Console::Yes},
             {"party", TestPlayerMgr::HandlePartyCommand, SEC_GAMEMASTER, Console::Yes},
+            {"guild", TestPlayerMgr::HandleGuildChatCommand, SEC_GAMEMASTER, Console::Yes},
+            {"channel", TestPlayerMgr::HandleChannelCommand, SEC_GAMEMASTER, Console::Yes},
             {"group", TestPlayerMgr::HandleGroupCommand, SEC_GAMEMASTER, Console::Yes},
             {"invite", TestPlayerMgr::HandleInviteCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", TestPlayerMgr::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
@@ -206,9 +215,15 @@ public:
             {"status", WorldLog::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
-        // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value
+        // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value. list (VW5): who is in a
+        // bot's fight, with the names of players around it, so it is for game masters. flag (WP58): the bot's PvP flag
+        // and why; it also raises the flag for a test, and the bot's own choice (WP59). threats (WP66): which enemy
+        // players around the bot it keeps away from
         static ChatCommandTable playerbotsFightCommandTable = {
             {"enthusiasm", HandleFightEnthusiasmCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
+            {"flag", HandleFightFlagCommand, SEC_GAMEMASTER, Console::Yes},
+            {"threats", HandleFightThreatsCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -314,6 +329,8 @@ public:
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
             {"past", BotPastMgr::HandlePastCommand, SEC_GAMEMASTER, Console::Yes},
+            // Shows are read-only; set and clear check for a game master themselves
+            {"circle", BotCircleMgr::HandleCircleCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
@@ -340,12 +357,19 @@ public:
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
             // Awareness-4 AU41: a player put into a recorded scene's moment (it changes the player: a cheat)
             {"stage", Stage::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            // Tests: a bot or a creature casts on order, a bot is hurt (they change the world: cheats)
+            {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
+            {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
+            // Class matchups VM4: what a bot saw of an enemy player (read only)
+            {"picture", PictureCommand::HandleCommand, SEC_PLAYER, Console::Yes},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
             {"dungeon", playerbotsDungeonCommandTable},
             {"qgroup", playerbotsQuestGroupCommandTable},
+            // Outdoor PvP objectives WOP11: the areas as a player there sees them (read only)
+            {"objectives", ObjectiveBoard::HandleCommand, SEC_PLAYER, Console::Yes},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
@@ -416,13 +440,35 @@ public:
         return true;
     }
 
-    // `playerbots fight enthusiasm <bot> [set <0..100>]`: the bot's enthusiasm, its thresholds and the cached terms;
-    // `set` writes the value (a cheat). The world thread runs commands between map updates, so the bot's AI is read
-    // and written here directly
+    // `playerbots fight enthusiasm <bot> [set|rise <0..100>]`: the bot's enthusiasm, its thresholds and the cached
+    // terms; `set` and `rise` write the value (a cheat). The world thread runs commands between map updates, so the
+    // bot's AI is read and written here directly
     static bool HandleFightEnthusiasmCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && WorldPvp::HandleEnthusiasmCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight list <bot> [expect=..]` (VW5): who is in the bot's fight and why (FightListValue.h)
+    static bool HandleFightListCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && FightListValue::HandleCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight flag <bot> [test|willing on|off]` (WP58): the bot's PvP flag, its reasons and timer (PvpFlag.h)
+    static bool HandleFightFlagCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && WorldPvp::HandleFlagCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight threats <bot> [expect=..]` (WP66): the enemy players the bot sees and what each is to it
+    // (PvpThreat.h)
+    static bool HandleFightThreatsCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && WorldPvp::HandleThreatsCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots combat mark <bot> <word> <id> <amount>`: a test's mark (combat-foundation CFM3b, MEASURES §1 and §4),

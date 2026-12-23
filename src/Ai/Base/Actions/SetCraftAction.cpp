@@ -5,14 +5,15 @@
  */
 
 #include "SetCraftAction.h"
+
+#include <array>
+#include <mutex>
+
 #include "ChatHelper.h"
 #include "CraftValue.h"
 #include "Event.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-
-#include <array>
-#include <mutex>
 
 static constexpr std::array<uint32, 10> CRAFTING_SKILLS = {
     SKILL_ALCHEMY,

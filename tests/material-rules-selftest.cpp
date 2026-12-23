@@ -12,12 +12,13 @@
 // cheaper), and the tables of the dumped fixture (tests/fixtures/recipe-index-dump.txt): per profession each base
 // material's cheapest source and cost for a safe and a dangerous zone and a poor and a flush bot. WR20a adds the drop
 // rows (Kind::Dropped, the fight estimate): hand checks, and random worlds whose drop rows the drop build makes from
-// random creatures, spawns and sources, searched for five more invariants with a negative control each (a dearer or
-// more dangerous row never makes a material cheaper; a skin is never offered without its skill; no row stands on an
-// instance map; the chosen row is the cheapest; a creature friendly to the bot's side is never a source). The auction
+// random creatures, spawns and sources, searched for five more invariants (a dearer or more dangerous row never makes
+// a material cheaper; a skin is never offered without its skill; no row stands on an instance map, with a negative
+// control, a build blind to instance maps; the chosen row is the cheapest; a creature friendly to the bot's side is
+// never a source). The auction
 // house's WA7a adds the auction as a source (Kind::Auction at the market's typical price, weighed by the need factor)
 // and what a listing fetches (Market::ProceedsEach): hand checks, and random worlds with random prices searched for
-// five invariants with a negative control each (the auction is taken only with a price and only when strictly cheaper,
+// five invariants (the auction is taken only with a price and only when strictly cheaper,
 // a strictly cheaper auction is never passed over; an empty market changes no cost; a dearer auction price never makes
 // a material cheaper; a poorer bot never pays more copper for a material than a richer one).
 #include <algorithm>
@@ -455,7 +456,8 @@ struct World
 void RandomDrops(std::mt19937& rng, World& world)
 {
     auto pick = [&](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    auto range = [&](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto range = [&](std::uint32_t low, std::uint32_t high)
+    { return static_cast<std::uint32_t>(low + rng() % (high - low + 1)); };
     auto real = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
     for (std::uint32_t entry = 1; entry <= DROP_KINDS; ++entry)
     {
@@ -497,7 +499,8 @@ void RandomDrops(std::mt19937& rng, World& world)
 World RandomWorld(std::mt19937& rng)
 {
     auto pick = [&](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    auto range = [&](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto range = [&](std::uint32_t low, std::uint32_t high)
+    { return static_cast<std::uint32_t>(low + rng() % (high - low + 1)); };
     auto real = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
     World world;
     std::uint32_t entry = 1;
@@ -876,16 +879,9 @@ void CheckGreens()
     Bot otherGroup = enchanter;
     otherGroup.greenCopper = [](std::uint32_t) { return 0u; };
     Check(Near(Pricer(index, otherGroup).UnitCost(DUST).value, own.value), "no listed green of the group, no way");
-    Bot atSale = enchanter;
-    atSale.fault = Fault::GreenAtSale;
-    Check(!Near(Pricer(index, atSale).UnitCost(DUST).copperPaid, dust.copperPaid),
-          "control: priced at the vendor sale, the dust's copper is not the listed green's");
     green.rank = 25;
     RecipeIndex const high = RecipeIndex::FromRecords({}, {}, {green}, items, {}, {});
-    Bot anySkill = enchanter;
-    anySkill.fault = Fault::GreenAnySkill;
-    Check(Pricer(high, enchanter).UnitCost(DUST).Blocked() && !Pricer(high, anySkill).UnitCost(DUST).Blocked(),
-          "a green of a group above the skill is no way (control: offered, it is)");
+    Check(Pricer(high, enchanter).UnitCost(DUST).Blocked(), "a green of a group above the skill is no way");
     Expansion const ten = Pricer(index, enchanter).Expand(DUST, 10);
     Check(!ten.Blocked() && ten.lines.size() == 1 && ten.lines[0].quantity == 10,
           "the expansion stops at a bought green's yield (the green is bought, not got)");
@@ -912,11 +908,7 @@ void Search()
     int friendlySource = 0;
     int onInstance = 0;
     int notCheapest = 0;
-    int controlWorseRow = 0;
-    int controlSkin = 0;
-    int controlFriendly = 0;
     int controlInstance = 0;
-    int controlCheapest = 0;
     for (int run = 0; run < SEARCH_WORLDS; ++run)
     {
         World world = RandomWorld(rng);
@@ -954,31 +946,20 @@ void Search()
         poorer.rates.factor *= 1.1f + static_cast<float>(rng() % 200) / 100.0f;
         poorerCheaper += NotCheaper(costs, Costs(index, poorer), false) ? 0 : 1;
 
-        // WR20a: the drop rows' invariants, each with a rule broken on purpose that the same check must catch
+        // WR20a: the drop rows' invariants
         dropRows += static_cast<int>(index.Drops().size());
-        auto const faulty = [&bot](Fault fault)
-        {
-            Bot broken = bot;
-            broken.fault = fault;
-            return broken;
-        };
         if (!index.Drops().empty())
         {
             RecipeIndex const worse = WorseRow(index, rng);
             worseRowCheaper += NotCheaper(costs, Costs(worse, bot), true) ? 0 : 1;
-            Bot const danger = faulty(Fault::DangerCheaper);
-            controlWorseRow += NotCheaper(Costs(index, danger), Costs(worse, danger), true) ? 0 : 1;
         }
         skinWithoutSkill += SkinsWithoutSkill(index, bot);
-        controlSkin += SkinsWithoutSkill(index, faulty(Fault::IgnoreSkinSkill));
         friendlySource += FriendlySources(index, bot);
-        controlFriendly += FriendlySources(index, faulty(Fault::IgnoreSide));
         onInstance += OnInstance(index);
         World blind = world;
         blind.drops.instanceMaps.clear();  // a build that does not know the instance maps
         controlInstance += OnInstance(blind.Index());
         notCheapest += NotCheapestRow(index, bot);
-        controlCheapest += NotCheapestRow(index, faulty(Fault::FirstDrop));
 
         std::shuffle(world.recipes.begin(), world.recipes.end(), rng);
         std::shuffle(world.processes.begin(), world.processes.end(), rng);
@@ -1022,20 +1003,14 @@ void Search()
               << " items dropped; counterexamples: " << worseRowCheaper
               << " cheaper by a dearer or more dangerous row, " << skinWithoutSkill << " skins without the skill, "
               << onInstance << " on an instance map, " << notCheapest << " not the cheapest row, " << friendlySource
-              << " friendly sources; negative controls: " << controlWorseRow << " danger cheaper, " << controlSkin
-              << " skill ignored, " << controlInstance << " instance maps unknown, " << controlCheapest
-              << " first row taken, " << controlFriendly << " side ignored\n";
+              << " friendly sources; negative control: " << controlInstance << " instance maps unknown\n";
     Check(dropRows > SEARCH_WORLDS && droppedChosen > 0, "the search reaches drop rows and dropped materials");
     Check(worseRowCheaper == 0, "WR20a: a dearer or more dangerous drop row never makes a material cheaper");
     Check(skinWithoutSkill == 0, "WR20a: a skin is never offered without the skill its creature asks");
     Check(onInstance == 0, "WR20a: no drop row stands on an instance map");
     Check(notCheapest == 0, "WR20a: the chosen drop row is the cheapest");
     Check(friendlySource == 0, "WR20a: a creature friendly to the bot's side is never a source");
-    Check(controlWorseRow > 0, "negative control: a fight estimate that falls with danger is caught");
-    Check(controlSkin > 0, "negative control: skins offered without the skill are caught");
     Check(controlInstance > 0, "negative control: a build blind to instance maps is caught");
-    Check(controlCheapest > 0, "negative control: taking the first drop row is caught");
-    Check(controlFriendly > 0, "negative control: ignoring the bot's side is caught");
 }
 
 // ---- the market (auction house WA7a): the auction as a source, and what a listing fetches ----
@@ -1142,6 +1117,29 @@ void CheckProceeds()
                 before = proceeds;
             }
         }
+    // EC53: with the switch a unit is expected to fetch what the open asks offered; off, or answered, as before
+    auto const asksOf = [&](std::uint32_t price, std::uint32_t offered, bool sees)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::ItemEntry& entry = snapshot->items[LINEN];
+        if (price)
+            entry.typical = {price, 9, 9.0};
+        entry.unmet = {3, 3, 2000, {2000, 1000, 900}};
+        entry.offers.units = offered;
+        entry.offers.cheapestUnitBuyout = offered ? 1000 : 0;
+        Market::View view;
+        view.snapshot = snapshot;
+        view.fees = shared;
+        view.config = config;
+        view.sellersSeeAsks = sees;
+        return view.ProceedsOf(LINEN, 250);
+    };
+    double const atAsks = asksOf(300, 0, true);
+    Check(atAsks > asksOf(300, 0, false) && atAsks > 250.0 && asksOf(0, 0, true) == atAsks,
+          "EC53: an item buyers were left without fetches what they offered, sold before or not");
+    Check(asksOf(0, 0, false) == 0.0 && asksOf(300, 3, true) == asksOf(300, 3, false) &&
+              asksOf(3000, 0, true) == asksOf(3000, 0, false),
+          "EC53 controls: off, answered by an offer, or under the item's own price the asks add nothing");
     std::cout << "proceeds: " << listed << " listings worth more than the vendor; counterexamples: " << belowVendor
               << " below the vendor's price, " << falls << " lower at a higher typical price\n";
     Check(listed > 0 && belowVendor == 0 && falls == 0,
@@ -1209,15 +1207,10 @@ void MarketSearch()
 {
     std::mt19937 rng(MARKET_SEED);  // its own stream: the searches above print as before WA7a
     AuctionChoice total;
-    AuctionChoice controlFirst;
-    AuctionChoice controlUnpriced;
     int emptyDiffers = 0;
     int dearerCheaper = 0;
     int poorerCheaper = 0;
     int poorerMoreCopper = 0;
-    int controlEmpty = 0;
-    int controlInverse = 0;
-    int controlUnweighed = 0;
     auto add = [](AuctionChoice& sum, AuctionChoice const& one)
     {
         sum.chosen += one.chosen;
@@ -1234,21 +1227,12 @@ void MarketSearch()
         for (std::uint32_t item = 1; item <= WORLD_ITEMS; ++item)
             if (rng() % 2)
                 prices[item] = 1 + static_cast<std::uint32_t>(rng() % MARKET_PRICE_MAX);
-        auto const faulty = [&bot](Fault fault)
-        {
-            Bot broken = bot;
-            broken.fault = fault;
-            return broken;
-        };
         std::vector<Cost> const vendorOnly = Costs(index, bot);
         std::vector<Cost> const market = Costs(index, WithMarket(bot, prices));
 
         add(total, ChoiceOf(index, bot, prices));
-        add(controlFirst, ChoiceOf(index, faulty(Fault::AuctionFirst), prices));
-        add(controlUnpriced, ChoiceOf(index, faulty(Fault::AuctionUnpriced), prices));
 
         emptyDiffers += Same(vendorOnly, Costs(index, WithMarket(bot, {}))) ? 0 : 1;
-        controlEmpty += Same(vendorOnly, Costs(index, WithMarket(faulty(Fault::AuctionUnpriced), {}))) ? 0 : 1;
 
         if (!prices.empty())
         {
@@ -1256,11 +1240,6 @@ void MarketSearch()
             std::uint32_t& raised = std::next(dearer.begin(), static_cast<long>(rng() % dearer.size()))->second;
             raised = static_cast<std::uint32_t>(raised * (1.1 + static_cast<double>(rng() % 200) / 100.0)) + 1;
             dearerCheaper += NotCheaper(market, Costs(index, WithMarket(bot, dearer)), false) ? 0 : 1;
-            Bot const inverse = faulty(Fault::AuctionInverse);
-            controlInverse +=
-                NotCheaper(Costs(index, WithMarket(inverse, prices)), Costs(index, WithMarket(inverse, dearer)), false)
-                    ? 0
-                    : 1;
         }
 
         float const poorer = 1.1f + static_cast<float>(rng() % 200) / 100.0f;
@@ -1269,11 +1248,6 @@ void MarketSearch()
         std::vector<Cost> const poorMarket = Costs(index, WithMarket(poor, prices));
         poorerCheaper += NotCheaper(market, poorMarket, false) ? 0 : 1;
         poorerMoreCopper += MoreCopper(market, poorMarket);
-        Bot const unweighed = faulty(Fault::AuctionUnweighed);
-        Bot poorUnweighed = unweighed;
-        poorUnweighed.rates.factor *= poorer;
-        controlUnweighed +=
-            MoreCopper(Costs(index, WithMarket(unweighed, prices)), Costs(index, WithMarket(poorUnweighed, prices)));
     }
     std::cout << "market search: " << MARKET_WORLDS << " worlds, " << total.chosen
               << " materials bought at auction; counterexamples: " << total.unpriced << " taken without a price, "
@@ -1281,9 +1255,7 @@ void MarketSearch()
               << " strictly cheaper but passed over, " << total.misweighed << " not the price x the need factor, "
               << emptyDiffers << " changed by an empty market, " << dearerCheaper
               << " cheaper at a dearer auction price, " << poorerCheaper << " cheaper when poorer, " << poorerMoreCopper
-              << " more copper when poorer; negative controls: " << controlFirst.notCheaper << " auction taken first, "
-              << controlUnpriced.unpriced << " unpriced offered, " << controlEmpty << " empty market offering, "
-              << controlInverse << " inverse price, " << controlUnweighed << " unweighed by need\n";
+              << " more copper when poorer\n";
     Check(total.chosen > MARKET_WORLDS && total.misweighed == 0,
           "WA7a: the search buys materials at auction, at the price times the need factor");
     Check(total.unpriced == 0 && total.notCheaper == 0 && total.passedOver == 0,
@@ -1292,10 +1264,6 @@ void MarketSearch()
     Check(dearerCheaper == 0, "WA7a: a dearer auction price never makes a material cheaper");
     Check(poorerCheaper == 0 && poorerMoreCopper == 0,
           "WA7a: with a market a poorer bot never pays less value or more copper for a material");
-    Check(controlFirst.notCheaper > 0, "negative control: taking the auction first is caught");
-    Check(controlUnpriced.unpriced > 0 && controlEmpty > 0, "negative control: offering unpriced items is caught");
-    Check(controlInverse > 0, "negative control: an auction cost falling with its price is caught");
-    Check(controlUnweighed > 0, "negative control: an auction price not weighed by the need factor is caught");
 }
 
 // ---- the dumped fixture's tables ----

@@ -5,7 +5,8 @@
  */
 
 // Whether the bot can cast a spell now (CanCastSpell): the cast gate (CF.77, CastPayRules.h), the pet's cast (CF.90)
-// and the test cast's refusal as a combat_reject reason. Split from PlayerbotAI.cpp by concern (CS16's ceiling)
+// and the test cast's refusal as a combat_reject reason; at the end what CastSpell asks before it casts. Split from
+// PlayerbotAI.cpp by concern (CS16's ceiling)
 #include <algorithm>
 #include <optional>
 
@@ -18,6 +19,7 @@
 #include "CastPayRules.h"
 #include "CcState.h"
 #include "CharmInfo.h"
+#include "CombatRecord.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "Log.h"
@@ -29,13 +31,16 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "ReactionEngine.h"
+#include "RogueOpeningRules.h"
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
+#include "TacticHooks.h"
 #include "Timer.h"
 #include "Value.h"
+#include "Without.h"
 
 // The cast check's failure as a combat_reject reason (combat-foundation MEASURES §2.3)
 static CombatTally::CastRefusal CastRefusalOf(SpellCastResult result)
@@ -314,6 +319,13 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
+    // VT17: a test's side plays without this kind of spell; the engine then takes the action's alternatives
+    if (LeftOutSpell(spellid) || OpenerFirst(spellid))
+    {
+        castRefusal = CombatTally::CastRefusal::Impossible;
+        return false;
+    }
+
     // Stun, confusion and fear are judged by Spell::CheckCasterAuras in the test cast below (the spell's own flags, an
     // immunity it grants); no flag allows a cast while jumping or charging
     if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL & ~UNIT_STATE_CONTROLLED))
@@ -333,6 +345,20 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     {
         castRefusal = CombatTally::CastRefusal::Target;
         return false;
+    }
+
+    // No spell aimed at the spirit form helps it, neither the priest's own nor a mate's. Areas reach others, and the
+    // priest's own casts that aim at no unit (Divine Hymn, Lightwell) stay
+    if (target->HasSpiritOfRedemptionAura())
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellid);
+        bool const aimsAtNone =
+            info && target == bot && !info->NeedsExplicitUnitTarget() && !info->HasEffect(SPELL_EFFECT_HEAL);
+        if (!info || (!info->IsAffectingArea() && !aimsAtNone))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
     }
 
     // A spell the pet has is the pet's cast (CF.90): one the bot presses on the pet bar is asked as the core's pet
@@ -434,13 +460,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         // Exception for Deep Freeze (44572) - allow cast for damage on immune targets (e.g., bosses)
         // G4c-d: and the team cc chain onto the team's own cyclone, timed to land after its end (CcLandsInImmunity),
         // unless an immunity besides the cyclone's blocks it (the state is read only here, never made)
-        if (target->IsImmunedToSpell(spellInfo))
+        // KC29: a friend is asked again with the caster named, since a shield like Divine Shield stops no friend's heal
+        if (target->IsImmunedToSpell(spellInfo) &&
+            (!bot->IsFriendlyTo(target) || target->IsImmunedToSpell(spellInfo, bot)))
         {
-            bool const chainThroughCyclone = tactics->ccState && tactics->ccState->ChainImmuneEndMs &&
-                                             tactics->ccState->PickRow != CC_NO_ROW &&
-                                             tactics->ccState->PickTarget == target->GetGUID() &&
-                                             tactics->ccState->KnownSpell[tactics->ccState->PickRow] == spellid &&
-                                             !CcImmuneBesidesCyclone(target, spellInfo);
+            bool const chainThroughCyclone = TacticHooks::CastsThroughImmunity(*tactics, target, spellInfo, spellid);
             // Deep Freeze; Shattering Throw (64382), which removes the immunity
             if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone)
             {
@@ -609,7 +633,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
 {
-    if (!spellid)
+    if (!spellid || LeftOutSpell(spellid) || OpenerFirst(spellid))
         return false;
 
     Pet* pet = bot->GetPet();
@@ -667,4 +691,31 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
         default:
             return false;
     }
+}
+
+bool PlayerbotAI::OpenerFirst(uint32 spellId) const
+{
+    if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
+        return false;
+    Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
+        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
+        return false;
+    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+        ->RefGet()
+        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
+}
+
+bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
+{
+    uint32 const kinds = Without::Kinds(this);
+    if (!kinds)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    uint32 const spellKinds =
+        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
+    return (spellKinds & kinds) != 0;
 }

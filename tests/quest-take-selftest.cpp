@@ -500,6 +500,20 @@ void Worths(std::uint32_t seed)
           "ceiling of 5 yellow quests whatever the quest's colour, its money nothing; a yellow quest 1: " +
               std::to_string(orangeTop) + " and " + std::to_string(yellowPlain));
 
+    // Events WHE3b: a scaling quest (level -1) without XP counts nothing, and one when a running holiday's pays an item
+    QuestRecord elder;
+    elder.id = 3;
+    elder.level = -1;
+    elder.minLevel = 1;
+    QuestRecord paying = elder;
+    paying.id = 4;
+    paying.holidayPays = true;
+    QuestIndex const holiday = IndexOf({yellow, elder, paying});
+    Check(worthOf(holiday, *holiday.Find(3), 10, 5, none) == 0.0f &&
+              worthOf(holiday, *holiday.Find(4), 10, 0, none) == yellowPlain &&
+              worthOf(holiday, *holiday.Find(4), 60, 0, none) == yellowPlain,
+          "WHE3b: a quest without XP counts one yellow quest at any level when its running holiday pays an item");
+
     std::mt19937 rng(seed ^ 26u);
     auto const pick = [&rng](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
     auto const tolerance = [](float value) { return 1e-4f * std::max(1.0f, std::fabs(value)); };
@@ -767,12 +781,47 @@ void QuestCounts()
                 worth(2), worth(3), worth(4), worth(5), item);
 }
 
+// Outdoor-pvp-objectives WOP15: what a visit for an objective's quests lets through, and what still holds for them
+void ObjectiveQuests()
+{
+    std::vector<std::uint32_t> const objectives{QUEST};
+    auto const ask = [&objectives](QuestRecord const& quest, Lists const& lists, bool visit)
+    {
+        Take::Facts facts = View(BotOf(HUMAN, 20), lists);
+        if (visit)
+            facts.objectiveQuests = objectives;
+        return Answer(Take::May(quest, facts));
+    };
+    QuestRecord once = Plain(QUEST);
+    once.flags = QuestFlag::PVP;
+    once.refused = {true, true};
+    Check(ask(once, {}, false) == "unsupported", "objective: without a visit the executor's refusal holds");
+    Check(ask(once, {}, true) == "yes", "objective: on a visit neither the kind nor the executor's refusal holds");
+    Check(ask(once, Done({QUEST}), true) == "done", "objective: a one-time quest is done once");
+    Check(ask(once, InLog({QUEST}), true) == "in_log", "objective: one in the log is not taken again");
+    Check(ask(once, GaveUp({QUEST}), true) == "given_up", "objective: a given-up one stays so");
+    QuestRecord daily = once;
+    daily.flags = QuestFlag::PVP | QuestFlag::DAILY;
+    Check(ask(daily, Done({QUEST}), false) == "done", "objective: without a visit a rewarded daily is done");
+    Check(ask(daily, Done({QUEST}), true) == "yes", "objective: a daily done on another day is taken again");
+    Lists today = Done({QUEST});
+    today.takeable = {};
+    Check(ask(daily, today, true) == "game", "objective: the day's one already done is the game's refusal");
+    QuestRecord high = daily;
+    high.level = 25;
+    Check(ask(high, {}, true) == "red", "objective: the colour holds");
+    QuestRecord other = daily;
+    other.id = TARGET;
+    Check(ask(other, {}, true) == "repeatable", "objective: a quest outside the list keeps every rule");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
     if (argc > 1)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     Table();
+    ObjectiveQuests();
     GameAnswer();
     Colours();
     GeneratedCases(seed);

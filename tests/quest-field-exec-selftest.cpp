@@ -14,7 +14,7 @@
 // WQ20: on the way (Detour, OnOrder): before the arrival a field order with an allowance and a way (WayOrder) take
 // what lies within the allowance on the way, generated walks from 150 to 600 yards off; cases shaped as way-kill,
 // way-far and way-trip.
-// WQ33: the bound on a need whose targets give the bot no stand point (StandRefused, RefuseNeed, CarryRefusals):
+// WQ33: the bound on a need whose targets give the bot no stand point (StandRefused, CloseNeed, CarryRefusals):
 // a model of the look and the hold over hand-built fields, against the rules and against mutants that remove them.
 // WQ38: the stall sum and its rows (QuestFailRows.h): hand cases on the rule's edges and generated timelines checked
 // against the harness's own count; the abandon's done share and the two rows' amounts.
@@ -419,8 +419,12 @@ World Generate(Gen& gen)
         spawns[at].guid = static_cast<std::uint32_t>(at + 1);
     std::vector<std::tuple<std::uint32_t, float, float>> nodes = {{NODE_A, w.x, w.y}};
     for (std::uint32_t n = 1; n <= OTHER_NODES; ++n)
-        nodes.emplace_back(NODE_A + n, w.x + gen.Real(-NODE_SPREAD, NODE_SPREAD),
-                           w.y + gen.Real(-NODE_SPREAD, NODE_SPREAD));
+    {
+        // y before x: the order MSVC evaluates two draws in one call, so that every compiler makes the same orders
+        float const y = w.y + gen.Real(-NODE_SPREAD, NODE_SPREAD);
+        float const x = w.x + gen.Real(-NODE_SPREAD, NODE_SPREAD);
+        nodes.emplace_back(NODE_A + n, x, y);
+    }
     for (FieldSpawn const& spawn : spawns)
     {
         if (spawn.mapId != MAP_A)
@@ -3200,7 +3204,8 @@ struct StandTarget
 struct StandBound
 {
     std::function<bool(std::span<QuestOrderOpen>, std::size_t)> refuse =
-        [](std::span<QuestOrderOpen> open, std::size_t need) { return X::RefuseNeed(open, need); };
+        [](std::span<QuestOrderOpen> open, std::size_t need)
+    { return need < open.size() && X::StandRefused(open[need].refusals) && X::CloseNeed(open, need); };
     std::function<void(std::span<QuestOrderOpen const>, std::span<QuestOrderOpen>)> carry =
         [](std::span<QuestOrderOpen const> before, std::span<QuestOrderOpen> after)
     { X::CarryRefusals(before, after); };
@@ -4536,6 +4541,55 @@ void ExploreTriggers()
               Name(tried.end) + " at " + std::to_string(tried.seconds) + " s)");
 }
 
+// A need that cannot be done (a use without its item) closes alone: the order goes on with its other needs, its quest
+// is given up once, and only with every need closed does the order end, dry
+void ClosedNeeds()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Field;
+    run.order.end = QuestOrderEnd::Done;
+    run.order.mapId = MAP_A;
+    run.order.x = 50.0f;
+    run.order.y = 50.0f;
+    run.order.cell = FieldCellKeyAt(MAP_A, run.order.x, run.order.y);
+    run.order.minutes = 10.0f;
+    run.order.expected = {{70, 0, 2}, {71, 0, 1}, {71, 1, 1}};
+    run.open = {{70, 0, 2}, {71, 0, 1}, {71, 1, 1}};
+    run.startedAt = X::Stamp(1000);
+    run.arrivedAt = X::Stamp(1000);
+    std::uint32_t const found = 1000 + X::LOOK_MS / 2;
+    run.lastFound = X::Stamp(found);
+    X::PickAsk ask;
+    ask.x = run.order.x;
+    ask.y = run.order.y;
+    // The use target (need 1) beside the bot, a kill (need 0) farther off, quest 71's other need farthest
+    std::vector<X::Candidate> const seen = {{1, FieldKind::Object, 0, MAP_A, 51.0f, 50.0f},
+                                            {0, FieldKind::Creature, 0, MAP_A, 60.0f, 50.0f},
+                                            {2, FieldKind::Object, 0, MAP_A, 70.0f, 50.0f}};
+    auto const pick = [&run, &seen, &ask] { return X::Pick(seen, run.open, run.order, NO_NODES, ask); };
+    Check(pick() == std::size_t{0}, "closed: with every need open the look takes the use beside the bot");
+    Check(X::CloseNeed(run.open, 1), "closed: the first closed need of a quest gives the quest up");
+    Check(pick() == std::size_t{1} && !X::End(run, found + X::LOOK_MS / 2, false),
+          "closed: the order goes on with the kill beside the closed use");
+    Check(!X::CloseNeed(run.open, 2), "closed: the quest's second closed need writes no second failure row");
+    Check(pick() == std::size_t{1} && !X::CloseNeed(run.open, run.open.size()),
+          "closed: a need that is none closes none");
+    Check(X::CloseNeed(run.open, 0) && !pick(), "closed: with every need closed the look takes nothing");
+    Check(X::End(run, found + X::LOOK_MS, false) == QuestOrderEnd::Dry,
+          "closed: and the order ends dry the look time after its last find");
+
+    ChainUse use;
+    use.Engaged(71, 0, 500);
+    Check(!use.Of(71, 0), "chain: an engagement before any use starts no wait");
+    use = {71, 0, 1000};
+    use.Engaged(70, 0, 2000);
+    use.Engaged(71, 1, 2000);
+    Check(use.Of(71, 0) && use.at == 1000 && !use.Of(70, 0) && !use.Of(71, 1),
+          "chain: another need's work neither has the wait nor prolongs it");
+    use.Engaged(71, 0, 3000);
+    Check(use.at == 3000, "chain: the work on what the use brought forth prolongs it");
+}
+
 // Planner PN48 (PN.56): the follower of a held trip yields its tick to the order's executor while the do-quest status
 // holds the trip with an order and the bot is on foot on a walk leg: for a due look (the trip's clocks go on) and for
 // a held target (the trip aside) its engage reaches without the trip; else, and on a flight, a vessel's leg, another
@@ -5441,6 +5495,7 @@ int main(int argc, char** argv)
     SpotTrips();
     SpotNext(seed);
     ExploreTriggers();
+    ClosedNeeds();
     HelpOrders();
     TripYields();
     TripOfTarget();

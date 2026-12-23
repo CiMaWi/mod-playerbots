@@ -60,6 +60,27 @@ by racing existing actions, and nothing at or above the pull sequence.
   trigger fires and every rotation spell is on cooldown executes nothing, and a bot that has
   not yet started auto-attack or wanding contributes nothing until a trigger fires.
 
+## Words of the spec tables about an enemy player
+
+A row of a spec table (`src/Bot/Engine/Table/SpecTable.h`) holds up to four terms. The terms below read what the bot has
+seen of its enemies (`src/Ai/Awareness/EnemyPicture.h`): class, race, level, shown casts and auras. Talents, glyphs and
+cooldowns that were not seen are never read. All of them are false for a creature, except `TargetIsCreature`.
+
+| Term | Holds when |
+|---|---|
+| `TargetIsPlayer`, `TargetIsCreature` | the target is a player (a player's pet is a creature here), or not |
+| `TargetStyle(styles)` | it fights as one of the `StyleBit`s; `Unknown` is a value of its own |
+| `TargetReady(tools)`, `EnemyReady(tools)` | the target, or any enemy player near, may have such a tool ready |
+| `TargetSpent(tools)` | the target was seen using it and it cannot be back yet; not the opposite of ready |
+| `NoEnemyReady(tools)` | enemy players are near and none may have it ready |
+| `TargetToSnare`, `TargetToCatch` | a slow helps against one who comes, or one who goes, and none stands on it |
+| `TargetToDrain`, `TargetCasts` | a healer worth its mana, one who lives by its casts |
+| `TargetSheds` | it can shed the control by a form |
+| `FearableOnMe(styles)` | an enemy player of these styles is on the bot in reach, open to a fear as far as seen |
+
+`Tool` and `Style` are in `src/Bot/Engine/Table/EnemyKinds.h`. Other code asks `EnemyPicture` itself; it answers from
+kept values, so a trigger may ask on every tick.
+
 ## Wiring checklist
 
 Unregistered names compile but never run. Before finishing any strategy, action, or trigger
@@ -75,10 +96,8 @@ change, confirm:
   `src/Bot/BridgeIntentEffect.h` and one row in `src/Bot/BridgeAbilities.cpp` (name, sentence, parameters, group
   rule, check, refusals, effect, lasting part, completion, state phrase). `Execute` does not change; the row's effect
   calls the playerbots action or planner goal; `IntentCount` (`src/Bot/BridgeAbilities.h`) counts the new value.
-  mod-ollama-chat's frozen 22 `BridgeIntentPairs` verbs need nothing more: its stepped wire takes any later act
-  (`cast`, `use_item`) from the catalogue, and a refusal must be one of the 18 `Refusal` values
-  (`OrderRefusal` is a closed switch), so a new cause collapses onto them (`src/Bot/BridgeItemRule.h` for
-  `use_item`, whose exact cause stays in the ItemUse row).
+  mod-ollama-chat needs no edit: its stepped wire takes any act from the catalogue and a refusal reads in this table's
+  word and sentence (`src/Bot/BridgeItemRule.h` words `use_item`'s, whose exact cause stays in the ItemUse row).
   A parameter's kind, the `Order` field that carries it (one parameter
   per field) and a unit's filter (whom its name may mean) are described in the header comment of
   `src/Bot/BridgeAbilities.h`; `RunRow` looks a name up (`src/Bot/BridgeNames.h`) after the common and group rules. A row with a new kind and no
@@ -86,8 +105,8 @@ change, confirm:
   `BotStateTopic` value (append only) in `src/Bot/BridgeBotState.h`, one row in `TopicTable`
   (`src/Bot/BridgeAbilities.h`: name, sentence, argument (at most one name of any kind), limit, `Lines` for a topic
   answering in-world sentences, as every new one does), its reader in `Readers` (`src/Bot/BridgeBotState.cpp`), the
-  last value `TopicTableInOrder()` checks, the selftest's `wireTopics` list and mod-ollama-chat's `StateTopic`
-  asserts. A topic past `Known` is answered in lines and needs no mod-ollama-chat edit (`StateTopicCount` stays 14):
+  last value `TopicTableInOrder()` checks and the selftest's `wireTopics` list. mod-ollama-chat needs no edit: a topic
+  from `Needs` on is answered in lines:
   `needs` (WU23, the fifteenth) words the upkeep rules' `NeedList`, which `Planner::BotNeedsNow` computes on the world
   thread for it and for `playerbots planner needs`; its formatter `src/Bot/BridgeNeedsTopic.h` is included only by
   `BridgeBotState.cpp` and the selftest, never by a central header. `Catalogue()` returns both tables as plain values

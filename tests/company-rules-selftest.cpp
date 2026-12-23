@@ -81,7 +81,7 @@ uint32_t FirstOf(Roster const& roster)
 void KindRules()
 {
     Check(static_cast<uint8_t>(Kind::Company) == 4 && KindWord(Kind::Company) == "company" &&
-              ParseKind("company") == Kind::Company && ValidKind(4) && !ValidKind(5),
+              ParseKind("company") == Kind::Company && ValidKind(4) && ValidKind(5) && !ValidKind(6),
           "the kind company is 4, word company");
     Check(static_cast<uint8_t>(EndReason::PersonLeft) == 8 && EndWord(EndReason::PersonLeft) == "person_left" &&
               static_cast<uint8_t>(EndReason::Replaced) == 9 && EndWord(EndReason::Replaced) == "replaced",

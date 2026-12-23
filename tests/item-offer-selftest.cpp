@@ -612,8 +612,8 @@ void CheckOffer(Situation const& s, std::vector<Item> const& items, Counters& c)
     // WI21e: nor with no member to repair (the bot broken, or a worn mate near)
     if (o.need == Need::Repair && (s.vendorNear || s.inFight || RepairMembers(s) == 0))
         ++c.g4;
-    // O9 (WI16): no consumed heal in an arena (the PvP tactics' potion gate)
-    if (s.inArena && e.consumed && e.kind == Kind::Heal)
+    // O9 (WI16): no potion or bandage in an arena (the PvP tactics' potion gate); a healthstone may be (VR4)
+    if (s.inArena && e.consumed && e.kind == Kind::Heal && (e.potion || e.channeled))
         ++c.o9;
     // O10 (WI16): a channel only while nothing hits the bot, no held foe stands in melee reach and it stands; a
     // channelled heal not while bandaged
@@ -1003,6 +1003,30 @@ void GadgetCases(Item const& net)
     Check(o.any && o.need == Need::Decoy && o.target.kind == TargetKind::Spot && o.target.x == far.x &&
               o.target.y == far.y,
           "decoy: the enemies beyond its range: at the bot's own spot");
+
+    // a remembered enemy (positioning VP11): the fight is not won, and no item aims at its guessed place
+    Situation hid = far;
+    NearUnit guess = Enemy(9, 104.0f, 100.0f, false, 60, Rank::Player);
+    guess.recalled = true;
+    Add(hid, guess);
+    o = Run(hid, items);
+    Check(o.any && o.need == Need::Decoy && o.target.kind == TargetKind::Spot && o.target.x == hid.x &&
+              o.target.y == hid.y,
+          "recalled: no decoy at a guessed place");
+    hid = bad;
+    for (std::size_t i = 0; i < hid.unitCount; ++i)
+        hid.units[i].recalled = true;
+    Check(!OfferDetail::Won(hid) && OfferDetail::Hittables(hid) == 0 && OfferDetail::DamageTarget(hid) < 0 &&
+              OfferDetail::ControlTarget(hid) < 0,
+          "recalled: the fight is not won, nothing to hit");
+    AimItem blast;
+    blast.radius = 8.0f;
+    blast.range = 30.0f;
+    AimSpots const guessed = AimCandidates(hid, blast);
+    blast.selfCentred = true;
+    AimSpots const around = AimCandidates(hid, blast);
+    Check(guessed.count == 0 && around.count == 1 && around.spots[0].covers == 0,
+          "recalled: an area item counts no guessed place as a hit");
     Situation corner = Base();
     NearUnit faint = Enemy(1, 104.0f, 100.0f, true, 50);
     faint.healthPct = 3.0f;
@@ -1586,8 +1610,9 @@ void HandCases()
             arena.usesMana = true;
             arena.manaPct = 10.0f;
             o = Run(arena, items);
-            Check(!o.any || o.need != Need::Heal, "arena: no consumed heal (the tactics' potion gate)");
+            Check(o.any && o.need == Need::Heal && o.usable == 1, "arena: the healthstone is offered, no potion (VR4)");
             std::vector<Item> withMana = {*greater, *stoneReal, *lesserMana};
+            withMana[1].entry.ready = false;  // the stone's cooldown
             o = Run(arena, withMana);
             Check(o.any && o.need == Need::Mana && o.usable == 2, "arena: the mana potion stays the offer's");
         }

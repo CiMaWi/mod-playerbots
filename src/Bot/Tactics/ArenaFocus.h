@@ -21,7 +21,7 @@
 // (RemarkDecision) and when a bot without marks takes its partner's target (FollowPartnerDecision). Pure functions of
 // plain values (ms timestamps, health percents, flags) that a human in the seat could see: no bots, no config
 // singleton, no allocation, at most FOCUS_MAX_ENEMIES enemies. Their rolls hash the caller's seed (a guid) per window,
-// so the same input gives the same answer. .playerbots tactics selftest focus drives them with synthetic cases.
+// so the same input gives the same answer. tests/tactics-selftest (suite focus) drives them with synthetic cases.
 
 constexpr uint8 FOCUS_MAX_ENEMIES = 3;
 constexpr uint8 FOCUS_MAX_TEAM = 5;
@@ -95,6 +95,7 @@ struct TeamParams
     uint32 LosLostMs = 0;
     bool CcCapable = false;
     bool PhysicalTeam = false;
+    int32 HealerWeight = FocusWeight::Healer;  // a test may set it (Tune.h focus.healer)
 
     bool operator==(TeamParams const&) const = default;
 };
@@ -320,10 +321,10 @@ inline bool FocusKillCandidate(EnemyInfo const& enemy)
     return FocusAlive(enemy) && !enemy.ImmuneAll && !enemy.CcBreakable;
 }
 
-inline int32 FocusKillScore(EnemyInfo const& enemy, bool physicalTeam)
+inline int32 FocusKillScore(EnemyInfo const& enemy, bool physicalTeam, int32 healerWeight = FocusWeight::Healer)
 {
     int32 score = FOCUS_FULL_HEALTH - std::min<int32>(enemy.HpPct, FOCUS_FULL_HEALTH);
-    score += enemy.Healer ? FocusWeight::Healer : 0;
+    score += enemy.Healer ? healerWeight : 0;
     score += FocusWeight::PerInRange * enemy.InRangeCount + FocusWeight::PerLos * enemy.LosCount;
     score += enemy.TrinketUsed ? FocusWeight::TrinketUsed : 0;
     score += enemy.DefensiveUp ? FocusWeight::DefensiveUp : 0;
@@ -413,7 +414,7 @@ inline PlanState Decide(EnemyInfo const* enemies, uint8 count, PlanState const& 
     uint8 const size = std::min(count, FOCUS_MAX_ENEMIES);
     FocusScores scores{};
     for (uint8 index = 0; index < size; ++index)
-        scores[index] = FocusKillScore(enemies[index], params.PhysicalTeam);
+        scores[index] = FocusKillScore(enemies[index], params.PhysicalTeam, params.HealerWeight);
 
     PlanState next = prev;
     auto const switchTo = [&](int8 kill, PlanReason reason)

@@ -17,23 +17,25 @@
 #include "AttackersValue.h"
 #include "AvailableLootValue.h"
 #include "BudgetValues.h"
-#include "CcTacticStrategy.h"
 #include "CcTargetValue.h"
 #include "ChatValue.h"
 #include "CollisionValue.h"
 #include "CraftValue.h"
 #include "CurrentCcTargetValue.h"
 #include "CurrentTargetValue.h"
+#include "DispelStrategy.h"
+#include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
 #include "DrinkTacticStrategy.h"
-#include "EquipPushRecord.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
 #include "EngageTargetValue.h"
+#include "EquipPushRecord.h"
 #include "EstimatedLifetimeValue.h"
 #include "FightEnemiesValue.h"
+#include "FightListValue.h"
 #include "FishValues.h"
 #include "FleeAttackersAction.h"
 #include "Formations.h"
@@ -82,6 +84,7 @@
 #include "PartyMemberWithoutItemValue.h"
 #include "PetTargetValue.h"
 #include "PositionValue.h"
+#include "PlaceHoldValue.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PossibleTargetsValue.h"
 #include "PvpValues.h"
@@ -224,6 +227,7 @@ public:
         creators["missing buff reagent notice"] = &ValueContext::missing_buff_reagent_notice;
         creators["spell cast useful"] = &ValueContext::spell_cast_useful;
         creators["last spell cast"] = &ValueContext::last_spell_cast;
+        creators["dispelled of late"] = &ValueContext::dispelled_of_late;
         creators["last spell cast time"] = &ValueContext::last_spell_cast_time;
         creators["chat"] = &ValueContext::chat;
         creators["has totem"] = &ValueContext::has_totem;
@@ -242,6 +246,7 @@ public:
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
         creators["fight enemies"] = &ValueContext::fight_enemies;
+        creators["fight list"] = &ValueContext::fight_list;
         creators["invalid target"] = &ValueContext::invalid_target;
         creators["combat"] = &ValueContext::combat;
         creators["lfg proposal"] = &ValueContext::lfg_proposal;
@@ -276,7 +281,6 @@ public:
         creators["rpg target"] = &ValueContext::rpg_target;
         creators["ignore rpg target"] = &ValueContext::ignore_rpg_target;
         creators["next rpg action"] = &ValueContext::next_rpg_action;
-        creators["travel target"] = &ValueContext::travel_target;
         creators["talk target"] = &ValueContext::talk_target;
         creators["pull target"] = &ValueContext::pull_target;
         creators["pull strategy target"] = &ValueContext::pull_strategy_target;
@@ -297,12 +301,14 @@ public:
         creators["wsg support target"] = &ValueContext::wsg_support_target;
         creators["wsg follow carrier"] = &ValueContext::wsg_follow_carrier;
         creators["wsg route"] = &ValueContext::wsg_route;
+        creators["place hold"] = &ValueContext::place_hold;
+        creators["carrier turns"] = &ValueContext::carrier_turns;
+        creators["side task"] = &ValueContext::side_task;
         creators["bg master"] = &ValueContext::bg_master;
         creators["enemy flag carrier"] = &ValueContext::enemy_fc;
         creators["team flag carrier"] = &ValueContext::team_fc;
 
         creators["home bind"] = &ValueContext::home_bind;
-        creators["last long move"] = &ValueContext::last_long_move;
 
         creators["free quest log slots"] = &ValueContext::free_quest_log_slots;
         creators["dialog status"] = &ValueContext::dialog_status;
@@ -405,6 +411,7 @@ private:
     static UntypedValue* balance(PlayerbotAI* botAI) { return new BalancePercentValue(botAI); }
     static UntypedValue* attackers(PlayerbotAI* botAI) { return new AttackersValue(botAI); }
     static UntypedValue* fight_enemies(PlayerbotAI* botAI) { return new FightEnemiesValue(botAI); }
+    static UntypedValue* fight_list(PlayerbotAI* botAI) { return new FightListValue(botAI); }
 
     static UntypedValue* position(PlayerbotAI* botAI) { return new PositionValue(botAI); }
     static UntypedValue* pos(PlayerbotAI* botAI) { return new SinglePositionValue(botAI); }
@@ -415,6 +422,7 @@ private:
     static UntypedValue* aoe_heal(PlayerbotAI* botAI) { return new AoeHealValue(botAI); }
 
     static UntypedValue* chat(PlayerbotAI* botAI) { return new ChatValue(botAI); }
+    static UntypedValue* dispelled_of_late(PlayerbotAI* botAI) { return new DispelledValue(botAI); }
     static UntypedValue* last_spell_cast(PlayerbotAI* botAI) { return new LastSpellCastValue(botAI); }
     static UntypedValue* last_spell_cast_time(PlayerbotAI* botAI) { return new LastSpellCastTimeValue(botAI); }
     static UntypedValue* spell_cast_useful(PlayerbotAI* botAI) { return new SpellCastUsefulValue(botAI); }
@@ -562,7 +570,6 @@ private:
     static UntypedValue* ignore_rpg_target(PlayerbotAI* botAI) { return new IgnoreRpgTargetValue(botAI); }
     static UntypedValue* talk_target(PlayerbotAI* botAI) { return new TalkTargetValue(botAI); }
     static UntypedValue* next_rpg_action(PlayerbotAI* botAI) { return new NextRpgActionValue(botAI); }
-    static UntypedValue* travel_target(PlayerbotAI* botAI) { return new TravelTargetValue(botAI); }
     static UntypedValue* pull_target(PlayerbotAI* botAI) { return new PullTargetValue(botAI); }
     static UntypedValue* pull_strategy_target(PlayerbotAI* botAI) { return new PullStrategyTargetValue(botAI); }
     static UntypedValue* focus_heal_targets(PlayerbotAI* botAI) { return new FocusHealTargetValue(botAI); }
@@ -570,6 +577,9 @@ private:
     static UntypedValue* bg_master(PlayerbotAI* botAI) { return new BgMasterValue(botAI); }
     static UntypedValue* bg_role(PlayerbotAI* botAI) { return new BgRoleValue(botAI); }
     static UntypedValue* wsg_route(PlayerbotAI* botAI) { return new WsgRouteStateValue(botAI); }
+    static UntypedValue* place_hold(PlayerbotAI* botAI) { return new PlaceHoldValue(botAI); }
+    static UntypedValue* carrier_turns(PlayerbotAI* botAI);  // CarrierTurnValue.cpp
+    static UntypedValue* side_task(PlayerbotAI* botAI);  // SideTaskValue.cpp
     static UntypedValue* wsg_team_assignment(PlayerbotAI* botAI) { return new WsgTeamAssignmentValue(botAI); }
     static UntypedValue* wsg_support_target(PlayerbotAI* botAI) { return new WsgSupportTargetValue(botAI); }
     static UntypedValue* wsg_follow_carrier(PlayerbotAI* botAI)
@@ -582,7 +592,6 @@ private:
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }
     static UntypedValue* enemy_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, false, true); }
 
-    static UntypedValue* last_long_move(PlayerbotAI* botAI) { return new LastLongMoveValue(botAI); }
     static UntypedValue* home_bind(PlayerbotAI* botAI) { return new HomeBindValue(botAI); }
 
     static UntypedValue* free_quest_log_slots(PlayerbotAI* botAI) { return new FreeQuestLogSlotValue(botAI); }

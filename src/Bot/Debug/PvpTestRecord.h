@@ -20,6 +20,10 @@
 
 #include "Common.h"
 #include "PvpTestCounters.h"
+#include "PvpTestFightRules.h"
+#include "PvpTestRecordRules.h"
+
+class Player;
 
 // One bot of a recorded match: roster facts taken when the arena starts, scores taken from the battleground
 struct PvpTestBotRecord
@@ -56,7 +60,18 @@ struct PvpTestBotRecord
     int32 MmrChange = 0;
     // G0j-b (additive): the template's guid when the bot played as a lab copy (LabCopyMgr), 0 = none, written as null
     uint32 CopyOf = 0;
+    // VT6 (additive): health and mana at the end of the fight, and each death with its time since the fight started
+    PvpTestRecordRules::EndState End;
+    std::vector<PvpTestRecordRules::Death> DeathTimes;
+    // VT7 (additive): the chances a tactic had, by kind (Occasion.h)
+    std::array<PvpTestRecordRules::OccasionFact, Occasion::COUNT> Occasions{};
 };
+
+// The end facts a counting bot kept (deaths, occasions, and the arena's read at its end) into its record; elapsedMs is
+// the length of the fight now
+void PvpTestTakeEndFacts(PvpTestBotRecord& bot, PvpTestCounterBlock const& counters, uint32 elapsedMs);
+// The end state as the player has it now, for a bot the arena's end did not read (open world, stopped match)
+void PvpTestReadEndState(PvpTestBotRecord& bot, Player const* player);
 
 struct PvpTestSideRecord
 {
@@ -79,6 +94,11 @@ struct PvpTestSideRecord
     // gave (the tactics' names)
     std::optional<std::string> ForcedTactics;
     std::optional<uint32> ForcedTacticMask;
+    // VT5b (additive): the settings forced for the side (tuneA= / tuneB=, Tune.h's text in the order of its keys;
+    // written as null when none)
+    std::optional<std::string> ForcedTune;
+    // VT17 (additive): what the side played without (withoutA= / withoutB=, Without.h's text), unset = not given
+    std::optional<std::string> ForcedWithout;
     std::vector<PvpTestBotRecord> Bots;
 };
 
@@ -86,7 +106,7 @@ struct PvpTestSideRecord
 // asked otherwise; the ratings are null for them. Since M9 every arena match on every server writes a record.
 struct PvpTestMatchRecord
 {
-    // arena, duel or brawl
+    // arena, duel, brawl or situation (VT14: a duel or brawl with a name; Fight says which)
     std::string Kind = "arena";
     std::string Id;
     std::string PlanId;
@@ -103,6 +123,10 @@ struct PvpTestMatchRecord
     std::string FailedStage;
     uint32 FightMs = 0;
     uint32 TotalMs = 0;
+    // battlegrounds VB11a (additive): the score of side A and side B, in a battleground only
+    std::optional<std::array<uint32, 2>> Score;
+    // VT15b (additive): what a match put into a set state showed right after (BgStart::Describe), empty without one
+    std::string Start;
     // M9 (additive): the server (Playerbots.Ladder.ServerId, "main" when empty), the match id <server>-<ts>-<n>, the
     // origin (organic, harness or player), whether a real player took part, whether the ratings are known
     std::string Server;
@@ -110,6 +134,10 @@ struct PvpTestMatchRecord
     std::string Source = "harness";
     bool Real = false;
     bool RatingsKnown = false;
+    // VT6 (additive): the mean world tick of the fight in milliseconds (0 = unknown, written as null)
+    uint32 TickMs = 0;
+    // VT13 (additive): the place, start and end of an open-world fight; null for an arena match
+    std::optional<PvpTestFightRules::FightFacts> Fight;
     std::array<PvpTestSideRecord, 2> Sides;
 };
 
@@ -146,6 +174,10 @@ public:
     uint64 Failed() const { return _failed.load(); }
 
     static std::string ToJson(PvpTestMatchRecord const& record);
+    // VT6: whether the game clock runs faster than real time (the core's FastForward, read once as the core does)
+    static bool IsFastForward();
+    // VT6 (additive "margin" of a side): PvpTestRecordRules::Margin of side index 0 or 1
+    static std::optional<double> Margin(PvpTestMatchRecord const& record, size_t index);
     // M17c (additive "ratingDelta", "mmrDelta", "skillDelta"): the sides' absolute differences before the match in
     // team rating, matchmaker rating and mean bot skill; -1 (null) when a side has none
     static int32 RatingDelta(PvpTestMatchRecord const& record);

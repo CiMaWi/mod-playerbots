@@ -9,10 +9,12 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "BotKind.h"
 #include "Chat.h"
@@ -26,6 +28,7 @@
 #include "MapMgr.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
 #include "Opcodes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
@@ -49,6 +52,8 @@
 #include "TravelGraph.h"
 #include "TravelLegRules.h"
 #include "TravelPlaces.h"
+#include "Tune.h"
+#include "Without.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -84,7 +89,7 @@ public:
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
             {"relog", HandleRouteRelogCommand, SEC_GAMEMASTER, Console::Yes},
             {"probe", HandleRouteProbeCommand, SEC_GAMEMASTER, Console::Yes},
-            {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
+            {"newborn", HandleRouteNewbornCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
             {"crew", HandleRouteCrewCommand, SEC_GAMEMASTER, Console::Yes},
@@ -336,18 +341,23 @@ public:
     // A test's constraint change (TestConstraints, functional tests): posted like a travel order, so the bot's map
     // thread applies it ahead of the AI's delays and writes a Constraint row
     static void PostConstraints(PlayerbotAI* botAI, TestConstraints::Set on, TestConstraints::Set off,
-                                uint32 tactics = 0)
+                                uint32 tactics = 0, std::shared_ptr<Tune::TuneSet const> tune = nullptr,
+                                std::shared_ptr<Without::Set const> without = nullptr)
     {
         TravelOrder order;
         order.on = on;
         order.off = off;
         order.tactics = tactics;
+        order.tune = std::move(tune);
+        order.without = std::move(without);
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
     }
 
     // `playerbots route constraint <bot> <name>[,<name>..] on|off`: sets or clears any row of `route constraints`; the
-    // row tactics carries its set when turned on: `tactics=<name>+<name>` (CF.335)
+    // row tactics carries its set when turned on: `tactics=<name>+<name>` (CF.335), and settings for the bot:
+    // `tune=<key>:<value>+..` (Tune.h), and what it plays without: `without=<action>+kind:<kind>` (Without.h). Each
+    // `on` of the row replaces all three
     static bool HandleRouteConstraintCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -374,6 +384,46 @@ public:
             }
             list.replace(at, length, "tactics");
         }
+        std::shared_ptr<Tune::TuneSet const> tune;
+        bool tuneGiven = false;
+        constexpr std::string_view TUNE_KEY = "tune=";
+        if (size_t const at = list.find(TUNE_KEY); at != std::string::npos)
+        {
+            size_t const end = list.find_first_of(", ", at);
+            size_t const length = (end == std::string::npos ? list.size() : end) - at;
+            Tune::TuneSet values;
+            std::string error;
+            if (!Tune::Parse(std::string_view(list).substr(at + TUNE_KEY.size(), length - TUNE_KEY.size()), values,
+                             error))
+            {
+                handler->SendErrorMessage("ROUTE constraint: {}", error);
+                return false;
+            }
+            if (!values.Empty())
+                tune = std::make_shared<Tune::TuneSet const>(values);
+            tuneGiven = true;
+            list.erase(at, length);
+        }
+        std::shared_ptr<Without::Set const> without;
+        bool withoutGiven = false;
+        constexpr std::string_view WITHOUT_KEY = "without=";
+        if (size_t const at = list.find(WITHOUT_KEY); at != std::string::npos)
+        {
+            size_t const end = list.find_first_of(", ", at);
+            size_t const length = (end == std::string::npos ? list.size() : end) - at;
+            Without::Set values;
+            std::string error;
+            if (!AiObjectContext::ParseWithout(
+                    std::string_view(list).substr(at + WITHOUT_KEY.size(), length - WITHOUT_KEY.size()), values, error))
+            {
+                handler->SendErrorMessage("ROUTE constraint: {}", error);
+                return false;
+            }
+            if (!values.Empty())
+                without = std::make_shared<Without::Set const>(std::move(values));
+            withoutGiven = true;
+            list.erase(at, length);
+        }
         TestConstraints::Parsed const parsed = TestConstraints::Parse(list);
         if ((!on && state != "off") || (!parsed.set && parsed.bad.empty()))
         {
@@ -386,15 +436,30 @@ public:
             handler->SendErrorMessage("ROUTE constraint: unknown '{}' ({})", parsed.bad, TestConstraints::Names());
             return false;
         }
-        if (on && (parsed.set & TestConstraints::TACTICS) && !tacticSet)
+        if (tuneGiven && (!on || !(parsed.set & TestConstraints::TACTICS)))
         {
-            handler->SendErrorMessage("ROUTE constraint: tactics needs its set: tactics=<name>+<name> ({})",
-                                      TacticNameList());
+            handler->SendErrorMessage("ROUTE constraint: tune= goes with the row tactics and on");
             return false;
         }
-        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set, on ? tacticSet : 0);
-        handler->PSendSysMessage("ROUTE constraint: {} {} {} ordered", target.GetName(),
-                                 TestConstraints::Format(parsed.set), std::string(state));
+        if (withoutGiven && (!on || !(parsed.set & TestConstraints::TACTICS)))
+        {
+            handler->SendErrorMessage("ROUTE constraint: without= goes with the row tactics and on");
+            return false;
+        }
+        if (on && (parsed.set & TestConstraints::TACTICS) && !tacticSet && !tune && !without)
+        {
+            handler->SendErrorMessage(
+                "ROUTE constraint: tactics needs its set: tactics=<name>+<name> ({}), or "
+                "settings: tune=<key>:<value>, or without=<action>+kind:<kind>",
+                TacticNameList());
+            return false;
+        }
+        std::string const settings = (tune ? " tune " + Tune::Format(*tune) : std::string()) +
+                                     (without ? " without " + without->text : std::string());
+        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set, on ? tacticSet : 0, std::move(tune),
+                        std::move(without));
+        handler->PSendSysMessage("ROUTE constraint: {} {}{} {} ordered", target.GetName(),
+                                 TestConstraints::Format(parsed.set), settings, std::string(state));
         return true;
     }
 
@@ -708,22 +773,21 @@ public:
         return true;
     }
 
-    // `playerbots route clearevent <bot> <event>` (a test's fixture, upkeep WU35): deletes a random bot's manager
-    // event, e.g. its randomize event, so its timer has run out
-    static bool HandleRouteClearEventCommand(ChatHandler* handler, PlayerIdentifier target, std::string event)
+    // `playerbots route newborn <bot>` (a test's fixture): the persistent bot is marked as_player and not created, as
+    // the level-1 stream saves its characters, and goes on the manager's list as at its login
+    static bool HandleRouteNewbornCommand(ChatHandler* handler, PlayerIdentifier target)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         Player* bot = botAI->GetBot();
-        if (sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()) != bot)
+        if (sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()) != bot || !botAI->IsPersistentBot())
         {
-            handler->SendErrorMessage("ROUTE clearevent: {} is not a random bot", bot->GetName());
+            handler->SendErrorMessage("ROUTE newborn: {} is not a persistent bot", bot->GetName());
             return false;
         }
-        PLAYERBOT_CHECK_WORLD_THREAD("HandleRouteClearEventCommand");
-        sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), event, 0);
-        handler->PSendSysMessage("ROUTE clearevent: {} {} cleared", bot->GetName(), event);
+        sRandomPlayerbotMgr.MarkNewborn(bot);
+        handler->PSendSysMessage("ROUTE newborn: {} waits for its creation", bot->GetName());
         return true;
     }
 

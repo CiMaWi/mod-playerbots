@@ -18,7 +18,7 @@
 
 // The skill gate of the tactics: a bot uses a tactic when it knows it (a threshold with per-bot jitter) and uses it in
 // the current window (a chance per window); the tactic's numbers are lerped over skill; effort and three style traits
-// shape the rest. Pure functions: no bots, no config singleton, so .playerbots tactics selftest gate drives them with
+// shape the rest. Pure functions: no bots, no config singleton, so tests/tactics-selftest (suite gate) drives them with
 // synthetic guids, skills and times. PlayerbotAI::SetPvpSkill caches a TacticGateState per bot; the tactics ask
 // BotTactics::TacticActive. Skill 0 (the skill system off) is full ability: every tactic known and used, effort 100,
 // style neutral. Hidden like the skill: only GM commands and measurement records show these values.
@@ -82,27 +82,62 @@ inline int32 SkillGateJitter(uint64 hash, uint32 spread)
     return static_cast<int32>(hash % (2 * static_cast<uint64>(spread) + 1)) - static_cast<int32>(spread);
 }
 
-// The skill from which a bot knows a tactic: the configured threshold moved per bot and tactic, so knowledge is patchy.
-// A threshold of 0 means every bot knows it (no jitter); the result stays in 1-100 otherwise (100 = no bot).
-inline uint8 TacticKnownFrom(uint8 knownFromSkill, uint32 spread, uint64 guid, TacticId id)
+// The skill from which a bot knows a choice: the threshold moved per bot and key, so knowledge is patchy. A threshold
+// of 0 means every bot knows it (no jitter); the result stays in 1-100 otherwise (100 = no bot).
+inline uint8 SkillKnownFrom(uint8 knownFromSkill, uint32 spread, uint64 guid, uint64 key)
 {
     if (knownFromSkill == 0)
         return 0;
 
-    uint64 const hash = SplitMix64(((guid << 8) | static_cast<uint64>(id)) ^ TacticGateSalt::Knowledge);
+    uint64 const hash = SplitMix64(((guid << 8) ^ key) ^ TacticGateSalt::Knowledge);
     return static_cast<uint8>(std::clamp<int32>(knownFromSkill + SkillGateJitter(hash, spread), 1, 100));
 }
 
-// The chance (percent) that a bot that knows the tactic uses it in a window, lerped over skill
-inline uint8 TacticUseChance(TacticSettings const& settings, uint8 skill, float exponent)
+inline uint8 TacticKnownFrom(uint8 knownFromSkill, uint32 spread, uint64 guid, TacticId id)
+{
+    return SkillKnownFrom(knownFromSkill, spread, guid, static_cast<uint64>(id));
+}
+
+// The chance (percent) that a bot that knows a choice takes it on an occasion, lerped over skill (skill 0: always)
+inline uint8 SkillUseChance(uint8 atSkill1, uint8 atSkill99, uint8 skill, float exponent)
 {
     if (skill == 0)
         return SKILL_GATE_FULL;
 
-    return static_cast<uint8>(std::min<uint32>(
-        SKILL_GATE_FULL,
-        SkillLerpRounded(settings.UseChanceAtSkill1, settings.UseChanceAtSkill99, SkillPosition(skill), exponent)));
+    return static_cast<uint8>(
+        std::min<uint32>(SKILL_GATE_FULL, SkillLerpRounded(atSkill1, atSkill99, SkillPosition(skill), exponent)));
 }
+
+inline uint8 TacticUseChance(TacticSettings const& settings, uint8 skill, float exponent)
+{
+    return SkillUseChance(settings.UseChanceAtSkill1, settings.UseChanceAtSkill99, skill, exponent);
+}
+
+// One answer per bot, choice key and occasion (a hash, not a roll)
+inline bool SkillUsedOn(uint64 guid, uint64 key, uint32 chancePercent, uint64 occasion)
+{
+    if (chancePercent >= SKILL_GATE_FULL)
+        return true;
+
+    if (chancePercent == 0)
+        return false;
+
+    uint64 const hash = SplitMix64((guid << 32) ^ key ^ occasion ^ TacticGateSalt::Use);
+    return hash % 100 < chancePercent;
+}
+
+// The one permission rule of a choice inside its scope: full ability takes it; otherwise the bot knows it and takes it
+// on this occasion. Choices (SkillChoice.h) and the tactic gate both ask here.
+inline bool SkillAnswer(bool fullAbility, bool known, uint32 chancePercent, uint64 guid, uint64 key, uint64 occasion)
+{
+    if (fullAbility)
+        return true;
+
+    return known && SkillUsedOn(guid, key, chancePercent, occasion);
+}
+
+// A tactic's key of the use hash
+constexpr uint64 TacticUseKey(TacticId id) { return static_cast<uint64>(id) << 56; }
 
 // D4's windows: windowMs long, each bot's windows start at its own phase so that bots do not change in step
 inline uint64 TacticUseWindow(uint64 guid, uint32 windowMs, uint32 nowMs)
@@ -114,15 +149,7 @@ inline uint64 TacticUseWindow(uint64 guid, uint32 windowMs, uint32 nowMs)
 // One answer per bot, tactic and window (a hash, not a roll per update)
 inline bool TacticUsedInWindow(uint64 guid, TacticId id, uint32 chancePercent, uint32 windowMs, uint32 nowMs)
 {
-    if (chancePercent >= SKILL_GATE_FULL)
-        return true;
-
-    if (chancePercent == 0)
-        return false;
-
-    uint64 const window = TacticUseWindow(guid, windowMs, nowMs);
-    uint64 const hash = SplitMix64((guid << 32) ^ (static_cast<uint64>(id) << 56) ^ window ^ TacticGateSalt::Use);
-    return hash % 100 < chancePercent;
+    return SkillUsedOn(guid, TacticUseKey(id), chancePercent, TacticUseWindow(guid, windowMs, nowMs));
 }
 
 // How hard the bot tries, 0-100: lerped over skill (or grit), moved per bot by -EffortSpread..+EffortSpread unless
@@ -196,13 +223,8 @@ inline TacticGateState ComputeTacticGate(TacticGateParams const& params,
 inline bool TacticGatePasses(TacticGateState const& state, TacticId id, bool fullAbility, uint64 guid, uint32 windowMs,
                              uint32 nowMs)
 {
-    if (fullAbility)
-        return true;
-
-    if (!(state.KnownMask & TacticBit(id)))
-        return false;
-
-    return TacticUsedInWindow(guid, id, state.UseChance[static_cast<uint32>(id)], windowMs, nowMs);
+    return SkillAnswer(fullAbility, (state.KnownMask & TacticBit(id)) != 0, state.UseChance[static_cast<uint32>(id)],
+                       guid, TacticUseKey(id), TacticUseWindow(guid, windowMs, nowMs));
 }
 
 // Playerbots.Skill.ExemptRealMasterBots: a bot with a game-client master plays at full ability only while the option

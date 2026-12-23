@@ -23,6 +23,13 @@
 // ease while its own target stays; below the threshold the same action is priced as a new target (G0h3), as before.
 // The game side is ArenaFocusTarget.cpp's FollowFocusTarget; the state is FocusState.h's FocusTargetState.
 
+class PlayerbotAI;
+class Unit;
+
+// G4e: an enemy the bot has seen heal (a heal bar now, or a heal among its last casts in the opponent memory; DT.12).
+// In ArenaFocusTarget.cpp; the hidden place asks it too
+bool SeenHealing(PlayerbotAI* botAI, Unit* unit);
+
 enum class FocusSource : uint8
 {
     None = 0,
@@ -126,7 +133,7 @@ inline FocusAct ClassifyFocusAct(uint64 target, uint64 own, uint64 focus)
 
 // PlayerbotAI::CastSpell selects the cast's target and restores the selection after the cast: the earlier one, or for
 // a focus action none (the partner reads the bot's target, DT.12); else the cast's target stays selected, as before.
-// A focus action restores it this way also when the cast fails (a failed cast returns early)
+// A refused cast gives back the earlier selection, also none
 inline uint64 FocusSelectionAfterCast(uint64 before, uint64 castTarget, bool focusAct)
 {
     if (before != 0)
@@ -208,7 +215,7 @@ struct FocusTargetPick
 
 namespace ArenaFocusTargetTest
 {
-// `tactics selftest focus`'s G4e cases (pure; Tactics.cpp's RunFocusSelftest calls them, an offline harness too)
+// The G4e cases of tests/tactics-selftest's suite focus (pure)
 template <typename Check>
 void RunFocusTargetSelftest(Check&& check)
 {

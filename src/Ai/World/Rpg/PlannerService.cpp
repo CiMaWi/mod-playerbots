@@ -81,6 +81,7 @@
 #include "TravelPlaces.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
+#include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -97,6 +98,8 @@ static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPur
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
 static_assert(Goals::PURPOSE_KIND_COMPANY == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Company),
               "the goal model's company kind is GroupPurposeRules' (groups-2 GR12a)");
+static_assert(Goals::PURPOSE_KIND_OBJECTIVE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Objective),
+              "GoalModel.h names the objective purpose kind by its number");
 static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
                   Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
               "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
@@ -706,7 +709,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;
-    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot) : 0};
+    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot, goals.run.kind) : 0};
     if (step == StallStep::Begin)
     {
         state.stallNet.mark = mark;
@@ -938,7 +941,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
-            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
         std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
@@ -967,7 +970,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 SituationChanged(botAI);
             }
             if (goals.run.running)
-                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
             NoteStalled(bot, goals);
             goals.slot.End(now);
         }
@@ -1049,11 +1052,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 
-std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)
+std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI)
 {
+    bool const questingOnly =
+        TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);
     std::vector<NewRpgStatus> statuses;
-    for (uint32 const status :
-         GoalApply::IdleList(step.fallback, step.moving, sPlayerbotAIConfig.Lone.TestQuestingOnly, step.purpose))
+    for (uint32 const status : GoalApply::IdleList(step.fallback, step.moving, questingOnly, step.purpose))
         statuses.push_back(static_cast<NewRpgStatus>(status));
     return statuses;
 }
@@ -1094,17 +1098,8 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     }
     facts.canGrind = !bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
     facts.canGather = botAI->HasSkill(SKILL_HERBALISM) || botAI->HasSkill(SKILL_MINING);
-    // One search on this thread, as the route topic runs it; its PerfMonitor row is "bridge route order"
-    facts.route = [bot, &at]
-    {
-        RowTimer const timer("bridge route order");
-        TravelRoute::Request const request(TravelRoute::FillSnapshot(bot, 0), *at);
-        std::shared_ptr<TravelRoute::StuckEdges const> const stuck = TravelRoute::StuckBook::Instance().Current();
-        // Without flight maps a flyer's fly legs are priced, not flown: no flight search on a map thread (contract C3)
-        TravelRoute::Params params = TravelRoute::ConfiguredParams();
-        params.flightMaps = nullptr;
-        return TravelRoute::Search(TravelGraph::Instance(), request, *stuck, params).ok;
-    };
+    // One search on this thread, as the route topic runs it
+    facts.route = [bot, &at] { return TravelRoute::SearchNow(bot, *at, "bridge route order").ok; };
     BridgeAnswer const answer = GoalApply::BridgeCheck(order, facts);
     if (answer != BridgeAnswer::Done)
         return answer;

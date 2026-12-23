@@ -78,11 +78,14 @@ protected:
     // under way) or Failed (a typed end, read here: its Stuck row is written and the status has ended with the cause
     // word's outcome). O(1) but one path query when the place or the bot's move changed. The route follower's legs
     // have their own judged walk (NewRpgTravelAction::MoveFarTo), which no status can call
-    ::GoTo::Answer GoTo(WorldPosition const& place, float reach);
+    ::GoTo::Answer GoTo(WorldPosition const& place, float reach, bool endsStatus = true);
     // GoTo for an executor, one line per site: nothing when the bot is there, else what Execute returns this tick
     // (false: the held trip's follower did nothing this tick, so the lower actions run as under travel's own status).
     // answer, when given: GoTo's own, for a caller that ends its work on a failed walk
-    std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr);
+    std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr,
+                             bool endsStatus = true);
+    // The word of the last way that Failed (a literal), for a caller whose status goes on; null: none, or no word
+    char const* LostWayWord() const { return goTo ? goTo->lost : nullptr; }
     // go_grind's and go_camp's reach: inside the 10 yd at which the status update takes them as arrived
     static constexpr float PLACE_REACH_YARDS = 8.0f;
     // The mover gives dest up: the Stuck row (ClassifyGiveUp) and, off the mesh, the recovery; quiet (OffMesh, no row
@@ -119,6 +122,8 @@ protected:
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                         WorldObject* center = nullptr);
     static constexpr int ROAM_SAMPLES = 8;
+    // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
+    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
     bool ForceToWait(uint32 duration, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
 
     /* QUEST RELATED CHECK */
@@ -236,6 +241,7 @@ private:
         bool ordered{false};  // a local order is under way
         bool local{false};    // a local piece was ordered and its end is not seen yet (walkflush)
         bool spent{false};    // Away's answer for the last tick
+        char const* lost{nullptr};  // the word of the last Failed (a literal), kept over its reset
         ObjectGuid object;    // an approach's object, the place its region was searched at and the search's end
         WorldPosition anchor;
         WorldPosition point;
@@ -277,8 +283,6 @@ private:
     // The local piece's typed end at a place in the record of failed attempts
     void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
-    // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
-    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
 
 protected:
     /* FOR QUEST GIVER */

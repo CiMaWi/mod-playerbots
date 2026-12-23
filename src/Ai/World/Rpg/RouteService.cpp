@@ -6,12 +6,15 @@
 
 #include "RouteService.h"
 
+#include <chrono>
+
 #include "BattlefieldMgr.h"
 #include "BotTraitMgr.h"
 #include "CheckMountStateAction.h"
 #include "DBCStructure.h"
 #include "FlightMap.h"
 #include "Log.h"
+#include "NewRpgOutdoorPvP.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -64,6 +67,13 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     snapshot.team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
     snapshot.level = bot->GetLevel();
     snapshot.money = bot->GetMoney();
+    // A flight, a teleport and a mount each cost an objective's load (outdoor-pvp-objectives WOP17): its carrier walks
+    if (NewRpgOutdoorPvpAction::Carries(bot))
+    {
+        snapshot.runSpeed = bot->GetSpeed(MOVE_RUN);
+        snapshot.swimSpeed = bot->GetSpeed(MOVE_SWIM);
+        return snapshot;
+    }
     for (uint32 node = 1; node <= TAXI_MASK_SIZE * 32; ++node)
         if (bot->m_taxi.IsTaximaskNodeKnown(node))
             snapshot.LearnTaxiNode(node);
@@ -141,6 +151,20 @@ Params ConfiguredParams()
     // Null until the flight maps are built: no fly legs meanwhile
     params.flightMaps = Planner::FlightMapsReady() ? Planner::FlightMaps() : nullptr;
     return params;
+}
+
+Result SearchNow(Player const* bot, Point const& goal, char const* perfRow)
+{
+    auto const started = std::chrono::steady_clock::now();
+    Request const request(FillSnapshot(bot, 0), goal);
+    std::shared_ptr<StuckEdges const> const stuck = StuckBook::Instance().Current();
+    Params params = ConfiguredParams();
+    params.flightMaps = nullptr;
+    Result result = Search(TravelGraph::Instance(), request, *stuck, params);
+    auto const us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started);
+    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, perfRow))
+        row->Record(static_cast<uint64>(std::max<long long>(us.count(), 0)));
+    return result;
 }
 
 void StartRouteService()

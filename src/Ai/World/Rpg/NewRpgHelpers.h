@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "ObjectGuid.h"
@@ -52,14 +53,17 @@ void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
 
 // Questing WQ34 (WQ.46): a bot the quest log's one accept and one drop cover (QuestLogRules.h): on an order, or a
 // planner bot (Planner::Owns). Any other bot (it keeps no possessions, or a test holds its planner) keeps upstream's
-// accept and drop (WQ.39). O(1)
+// accept and drop (WQ.39), except on a visit for an objective's quests (ObjectiveQuests::OfVisit). O(1)
 bool KeepsLogRule(PlayerbotAI* botAI);
 // A holiday's quest (the game's seasonal relation of a game event) whose event is not running. The active events
 // change mostly on the world thread (World::Update), but SmartScript actions and Sun's Reach's states start and stop
 // some from map threads, so this read can meet such a change, as every map-thread caller of IsActiveEvent can (the
-// game's own quest checks among them); a holiday ends or starts days apart, so a stale answer costs one early or late
-// drop at most. O(log events)
+// game's own quest checks among them); a holiday starts and ends at a server start, so a stale answer costs one early
+// or late drop at most. O(log events)
 bool HolidayEnded(Quest const* quest);
+// A holiday's quest whose holiday the event calendar runs now: it does so until the next server start (a command
+// aside), so what the quest index says of it holds for the session. O(log events)
+bool HolidayRuns(Quest const* quest);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that
@@ -90,7 +94,11 @@ void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 class LogAccept
 {
 public:
-    explicit LogAccept(Player* bot) : _bot(bot) {}
+    // `objectiveQuests`: as Take::Facts'; empty: those of the outdoor PvP visit the bot is on (WOP15)
+    explicit LogAccept(Player* bot, std::span<std::uint32_t const> objectiveQuests = {})
+        : _bot(bot), _objectiveQuests(objectiveQuests)
+    {
+    }
     LogAccept(LogAccept const&) = delete;
     LogAccept& operator=(LogAccept const&) = delete;
 
@@ -104,6 +112,7 @@ private:
     std::int32_t _grayLevel{0};
     std::uint32_t _yellowTakes{0};
     std::vector<std::uint32_t> _givenUp;
+    std::span<std::uint32_t const> _objectiveQuests;
     std::shared_ptr<Planner::QuestIndex const> _index;  // null while it builds
 };
 

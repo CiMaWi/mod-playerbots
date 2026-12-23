@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <mutex>
 #include <set>
 #include <unordered_set>
@@ -123,6 +124,7 @@ class ChatHandler;
 
 namespace LifecycleRules
 {
+enum class CreationStep : uint8_t;
 enum class Origin : uint8_t;
 }
 
@@ -152,8 +154,10 @@ public:
     void RandomizeFirst(Player* bot);
     // The marks of a new character by its origin (LifecycleRules::MarksMadeAtLevel, MarksAsPlayer), set at its save:
     // a resize's bot gets a full first randomize at its level, a stream bot or replacement starts as a player's
-    // character (ProcessPersistentBot)
+    // character (UpdateCreations)
     void MarkOrigin(uint32 bot, LifecycleRules::Origin origin);
+    // World thread, a test's fixture: an online persistent bot is to be created as the level-1 stream's
+    void MarkNewborn(Player* bot);
     void RandomizeMin(Player* bot);
     void IncreaseLevel(Player* bot);
     void ScheduleTeleport(uint32 bot, uint32 time = 0);
@@ -189,6 +193,8 @@ public:
     void RandomTeleportForRpg(Player* bot);
     uint32 GetMaxAllowedBotCount();
     bool ProcessBot(Player* player);
+    // World thread, every world update: the creations still to be finished, a few bots at a time
+    void UpdateCreations();
     void Revive(Player* player);
     // No randomize, refresh or teleport for a busy bot (WorldTravel::IsBusy); bot's map thread or the world thread
     bool IsBusy(Player* bot);
@@ -226,6 +232,7 @@ public:
     static void NoteArenaOnlyInviteAccepted();
     // Playerbots.ArenaOnly.Enable, the bot's own thread: a random bot has its match strategies only while it stands on
     // its battleground's own map; with a battleground id but elsewhere (accepted, not ported) it still waits
+    // (and in a forced open-world fight of PvpTest)
     static bool ArenaOnlyOnMatchMap(Player* bot);
     // Playerbots.ArenaOnly.Enable, map thread (Player::RewardHonor, out-of-arena honorable kill of a random bot): logs
     // the bot's state, counts it and takes the gain back (honor 0, the two kill counts lowered again)
@@ -348,11 +355,16 @@ private:
     // World thread: the rotation's, the trim's and the "add" expiry's logout; writes the world log's Logout row
     // (source: "rotation", "trim" or "expiry")
     void LogoutRandomBot(ObjectGuid guid, char const* source);
+    // World thread: the bot is no longer one of the online random bots: its "add" event and currentBots entry go, a
+    // login in flight is abandoned, an online bot logs out. source: the Logout event's word, null for no event
+    void TakeOutBot(uint32 bot, char const* source);
     bool ProcessBot(uint32 bot);
-    // ProcessBot's short path for a persistent bot (LifecycleRules.h): its creation when due
-    bool ProcessPersistentBot(Player* bot);
+    // The creation of a persistent bot (LifecycleRules.h), world thread: its login puts it on the list, UpdateCreations
+    // looks at it until the step is done or the bot is gone. AdvanceCreation returns whether it leaves the list
+    LifecycleRules::CreationStep CreationStepOf(Player* bot);
+    void ListForCreation(Player* bot);
+    bool AdvanceCreation(Player* bot, bool& factoryRan);
     void ScheduleRandomize(uint32 bot, uint32 time);
-    void RandomTeleport(Player* bot);
     void RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth = false);
     // RandomTeleportForLevel's destination roll; placing tags it "mgr_place"
     void TeleportForLevel(Player* bot, bool placing);
@@ -374,6 +386,7 @@ private:
     std::mutex _eventCacheLock;
     std::atomic<uint32> _offThreadEventLoads{0};  // lazy event loads that ran off the world thread
     std::unordered_set<uint32> currentBots;
+    std::deque<uint32> _creationsPending;  // world thread
     uint32 playersLevel;
     // Written on the world thread, read from map threads.
     std::set<std::pair<uint32, uint32>> _playerZones;

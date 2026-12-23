@@ -217,8 +217,8 @@ bool FriendOrGuildMate(Player* bot, uint32 asker)
 
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
 // takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. A
-// test's bot reads only its crew's offers (TestConstraints::ReadsOffer)
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
+// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
                                        uint32 crew)
 {
@@ -269,7 +269,7 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
 // fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
-// snapshot. A bot under a test's constraints asks only under asks (TestConstraints::MayAskDungeon)
+// snapshot. An isolated test bot asks only under asks (TestConstraints::MayAskDungeon)
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Set constraints)
 {
     std::vector<Goals::DungeonCandidate> candidates;
@@ -364,21 +364,34 @@ void FillBags(Player* bot, Snapshot& snapshot)
 {
     snapshot.bagSlots = static_cast<uint16>(BagSlots(bot));
     uint32 free = 0;
-    auto const count = [&free](Item const* item)
+    auto const stack = [&snapshot](Item const* item)
+    {
+        if (item && item->GetCount() < item->GetTemplate()->GetMaxStackSize())
+            snapshot.partStacks.push_back(item->GetEntry());
+    };
+    auto const count = [&free, &stack](Item const* item)
     {
         if (!item)
             ++free;
+        stack(item);
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         count(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
     for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
     {
         Bag const* bag = bot->GetBagByPos(bagSlot);
-        if (!bag || bag->GetTemplate()->Class != ITEM_CLASS_CONTAINER ||
-            bag->GetTemplate()->SubClass != ITEM_SUBCLASS_CONTAINER)
+        if (!bag)
             continue;
+        bool const general = bag->GetTemplate()->Class == ITEM_CLASS_CONTAINER &&
+                             bag->GetTemplate()->SubClass == ITEM_SUBCLASS_CONTAINER;
         for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-            count(bag->GetItemByPos(static_cast<uint8>(slot)));
+        {
+            Item const* item = bag->GetItemByPos(static_cast<uint8>(slot));
+            if (general)
+                count(item);
+            else
+                stack(item);
+        }
     }
     snapshot.bagFree = static_cast<uint16>(free);
     snapshot.unarmed = !bot->GetWeaponForAttack(BASE_ATTACK);
@@ -1007,17 +1020,26 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     // job adds the trainer's spells
     situation.questsHeld = !TestConstraints::QuestChoicesAllowed(botAI->testConstraints);  // a test's noquest
     situation.fightsHeld = !TestConstraints::StartsFights(botAI->testConstraints);         // a test's nofight
-    situation.questingOnly = sPlayerbotAIConfig.Lone.TestQuestingOnly;  // the questing test's setting (WQ37)
+    // The questing test's setting (WQ37) or a test's questonly
+    situation.questingOnly =
+        TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);
     situation.governed = botAI->KeepsPossessions();
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take
     situation.offers =
         OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
     situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
+    {
+        PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "planner objectives");
+        situation.objectives = ObjectivesOf(botAI, bot);
+        if (pmo)
+            pmo->finish();
+    }
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     situation.noZoneDraw = TestConstraints::ZoneDrawHeld(botAI->testConstraints);
+    situation.noFar = TestConstraints::FarHeld(botAI->testConstraints);
     situation.nearSpent = TestConstraints::NearSpent(botAI->testConstraints);
     if (!situation.offers.empty() || !situation.dungeons.empty())
         situation.specRoles = SpecRoles(bot);
@@ -1054,8 +1076,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
-            {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };
@@ -1504,6 +1525,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                                     : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
+        snapshot.purposeTarget = purpose->target;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
         std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
         DungeonCatalog::Team const team =

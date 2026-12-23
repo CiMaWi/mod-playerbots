@@ -241,6 +241,7 @@ GoTo::Answer NewRpgBaseAction::FailGoTo(GoToWalk& walk, bool endsStatus, char co
 {
     walk = GoToWalk{};
     walk.spent = true;
+    walk.lost = word;
     // A visit's walk under the idle status has no status to end: the refusal (step 2) answers its next ticks
     if (endsStatus && botAI->rpgInfo.GetStatus() != RPG_IDLE)
         RpgStatus::End(botAI, word ? ::GoTo::OutcomeOf(word) : fallback, {.word = word});
@@ -259,11 +260,11 @@ void NewRpgBaseAction::FreshWalk(GoToWalk& walk)
     walk.statusStart = info.startT;
 }
 
-GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach)
+GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach, bool endsStatus)
 {
     if (!goTo)
         goTo = std::make_unique<GoToWalk>();
-    return JudgedWalk(*goTo, place, place, reach, true, true);
+    return JudgedWalk(*goTo, place, place, reach, true, endsStatus);
 }
 
 GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool endsStatus, bool quiet,
@@ -789,8 +790,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
         // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
         TravelWalk::ProbePoint const pointEnd = answer.points.empty() ? from : answer.points.back();
-        bool const pointCarried = ::GoTo::Carried(answer.type, MeshMove::LastStep(answer.points),
-                                                  yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
+        bool const pointCarried = ::GoTo::Carried(answer.type, yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
         if (::GoTo::AsksPlaceRegion(trips, pointCarried, answer.why) &&
             NewRpgInternal::NavTileLoaded(
                 bot, {place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}))
@@ -812,7 +812,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
-        bool carried = ::GoTo::Carried(answer.type, lastStep, endYards, reach);
+        bool carried = ::GoTo::Carried(answer.type, endYards, reach);
         order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point
@@ -981,9 +981,10 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::TaxiWalk(WorldPosition const& to, 
     return Away(to, reach).value_or(true) ? TaxiStart::Moving : TaxiStart::Stalled;
 }
 
-std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer)
+std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer,
+                                           bool endsStatus)
 {
-    ::GoTo::Answer const walked = GoTo(place, reach);
+    ::GoTo::Answer const walked = GoTo(place, reach, endsStatus);
     if (answer)
         *answer = walked;
     if (walked == ::GoTo::Answer::There)

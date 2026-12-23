@@ -28,11 +28,14 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "QuestGroupEvents.h"
 #include "QuestGroupKey.h"
 #include "QuestGroupRules.h"
 
@@ -187,7 +190,7 @@ void Table()
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");
     for (GoalKind const kind : {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather,
-                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join})
+                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join, GoalKind::Objective})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
     // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
@@ -224,7 +227,7 @@ void Table()
 
     // The clear: a bot's refusals go, the others' stay; a group's guid clears the group's pairs
     constexpr std::uint64_t GROUP = 0x1F10000000000007ull;
-    for (std::uint64_t const other : {2ull, 3ull, GROUP})
+    for (std::uint64_t const other : {std::uint64_t{2}, std::uint64_t{3}, GROUP})
     {
         Check(memory.TakeAsk(1, other, 400, tuning, false), "asked before the clear");
         memory.Refused(1, other, 401);
@@ -1776,6 +1779,287 @@ void ApartTable()
           "apart: the generator reached leaves, stops moved away, trips kept and joins refused");
 }
 
+// CN16c: the board's rows of a member's take, by its old counters (Published's copies, the member's asked and held)
+// and by the list of events. One random event list goes to both, in the board's order
+struct OldRows
+{
+    std::uint32_t wait{0};
+    std::uint32_t waitNode{0};
+    bool moved{false};
+    std::uint32_t stopOverNode{0};
+    std::uint8_t stopOverCode{0};
+};
+
+struct OldCounters
+{
+    struct Copies
+    {
+        std::uint32_t waits{0};
+        std::uint32_t moves{0};
+        std::uint32_t lastWaitNode{0};
+        std::uint32_t lastWaitCount{0};
+        std::uint32_t stopEnds{0};
+        std::uint32_t lastEndNode{0};
+        std::uint8_t lastEndCode{0};
+    };
+    struct Member
+    {
+        Copies asked;
+        bool askedAway{false};
+        std::uint32_t heldWaits{0};
+        std::uint32_t heldMoves{0};
+        std::uint32_t heldEnds{0};
+    };
+
+    Copies now;  // the entry's own counts
+    std::map<std::uint64_t, Member> members;
+
+    void StopOver(std::uint32_t node, StopEnd why, std::vector<std::uint64_t> const& away)
+    {
+        ++now.stopEnds;
+        now.lastEndNode = node;
+        now.lastEndCode = static_cast<std::uint8_t>(why);
+        for (std::uint64_t const guid : away)
+        {
+            Member& mate = members[guid];
+            mate.heldEnds = now.stopEnds;
+            if (why == StopEnd::Waited)
+            {
+                mate.heldWaits = now.waits;
+                mate.heldMoves = now.moves + 1;
+            }
+        }
+    }
+    void Wait(std::uint32_t node, std::uint32_t count, std::vector<std::uint64_t> const& away)
+    {
+        ++now.waits;
+        now.lastWaitNode = node;
+        now.lastWaitCount = count;
+        for (std::uint64_t const guid : away)
+            members[guid].heldWaits = now.waits;
+    }
+    void Move() { ++now.moves; }
+    void Came(std::uint64_t guid) { members[guid].heldEnds = now.stopEnds; }
+
+    OldRows Take(std::uint64_t guid)
+    {
+        OldRows took;
+        Member& state = members[guid];
+        if (state.asked.waits > state.heldWaits)
+        {
+            if (!state.askedAway)
+            {
+                took.wait = std::max<std::uint32_t>(state.asked.lastWaitCount, 1);
+                took.waitNode = state.asked.lastWaitNode;
+            }
+            state.heldWaits = state.asked.waits;
+        }
+        if (state.asked.moves > state.heldMoves)
+        {
+            took.moved = !state.askedAway;
+            state.heldMoves = state.asked.moves;
+        }
+        if (state.asked.stopEnds > state.heldEnds)
+        {
+            if (!state.askedAway)
+            {
+                took.stopOverNode = state.asked.lastEndNode;
+                took.stopOverCode = state.asked.lastEndCode;
+            }
+            state.heldEnds = state.asked.stopEnds;
+        }
+        return took;
+    }
+};
+
+void EventTable()
+{
+    using Stops = std::vector<std::pair<std::uint32_t, StopEnd>>;
+    GroupEvents events;
+    events.StopOver(11, StopEnd::Done, {});
+    events.StopOver(12, StopEnd::Failed, {2});
+    Check(events.Rows(1, 0, 2).stopsOver == Stops{{11, StopEnd::Done}, {12, StopEnd::Failed}},
+          "events: two stops over between two takes give two rows, the older first");
+    Check(events.Rows(1, 0, 1).stopsOver == Stops{{11, StopEnd::Done}},
+          "events: a take writes what was published as its job asked, a later end at the next take");
+    Check(events.Rows(1, 1, 2).stopsOver == Stops{{12, StopEnd::Failed}}, "events: and that one once");
+    Check(events.Rows(2, 0, 2).stopsOver == Stops{{11, StopEnd::Done}}, "events: a member away at an end writes none");
+    events.Came(3);
+    Check(events.Rows(3, 0, 2).stopsOver.empty(), "events: a stop over before a member came is not its row");
+
+    events.Wait(13, 1, {2});
+    events.StopOver(13, StopEnd::Waited, {2});
+    events.Move();
+    EventRows const present = events.Rows(1, 2, events.Last());
+    EventRows const away = events.Rows(2, 2, events.Last());
+    Check(present.wait == 1 && present.waitNode == 13 && present.moved && present.stopsOver.size() == 1,
+          "events: a present member writes the wait, its stop over and the move");
+    Check(!away.wait && !away.moved && away.stopsOver.empty(), "events: the member waited for writes none of them");
+    events.Move();
+    Check(events.Rows(2, 5, events.Last()).moved, "events: only the move after that wait");
+
+    for (int i = 0; i < 1000; ++i)
+        events.StopOver(100 + i, StopEnd::Done, {});
+    EventRows const late = events.Rows(1, 0, events.Last());
+    Check(events.Size() == GroupEvents::KEPT && late.wait == 1 && late.moved &&
+              late.stopsOver.back() == std::pair{1099u, StopEnd::Done},
+          "events: the list keeps its size, and the newest of each kind");
+}
+
+void EventSearch()
+{
+    std::mt19937 random(SEED);
+    auto const pick = [&random](int from, int to) { return std::uniform_int_distribution<int>(from, to)(random); };
+    std::string first;
+    int same = 0;
+    int lost = 0;
+    int waits = 0;
+    int moves = 0;
+    int stale = 0;
+    int joins = 0;
+    for (int run = 0; run < SEARCHES && first.empty(); ++run)
+    {
+        // A member as both sides see it: the event numbers its job asked with and it wrote up to
+        struct Mate
+        {
+            bool in{false};
+            bool wrote{false};
+            bool away{false};
+            bool asked{false};
+            bool askedAway{false};
+            std::uint32_t askedTo{0};
+            std::uint32_t held{0};
+        };
+        // The ends as they happened, with who was there for them, kept apart from both sides
+        struct End
+        {
+            std::uint32_t sequence{0};
+            std::uint32_t node{0};
+            StopEnd why{StopEnd::None};
+            std::vector<std::uint64_t> there;
+        };
+        std::map<std::uint64_t, Mate> mates;
+        std::vector<End> ends;
+        OldCounters old;
+        GroupEvents events;
+        OldCounters::Copies published;
+        std::uint32_t publishedTo = 0;
+        std::uint32_t publishedAway = 0;
+        bool plan = false;
+        for (std::uint64_t guid = 1; guid <= 4; ++guid)
+            mates[guid].in = guid <= 2;
+        std::string said;
+        for (int step = 0; step < 40 && first.empty(); ++step)
+        {
+            std::vector<std::uint64_t> away;
+            std::vector<std::uint64_t> there;
+            for (auto const& [guid, mate] : mates)
+                if (mate.in && mate.away)
+                    away.push_back(guid);
+                else if (mate.in && mate.wrote)
+                    there.push_back(guid);
+            std::uint64_t const guid = pick(1, 4);
+            Mate& mate = mates[guid];
+            int const what = pick(0, 11);
+            std::uint32_t const node = pick(1, 900);
+            said += " " + std::to_string(what) + ":" + std::to_string(guid);
+            if (what <= 2)
+            {
+                StopEnd const why = static_cast<StopEnd>(pick(1, 4));
+                old.StopOver(node, why, away);
+                events.StopOver(node, why, away);
+                ends.push_back({events.Last(), node, why, there});
+            }
+            else if (what == 3)
+            {
+                std::uint32_t const count = pick(1, 3);
+                old.Wait(node, count, away);
+                events.Wait(node, count, away);
+            }
+            else if (what == 4)
+            {
+                old.Move();
+                events.Move();
+            }
+            else if (what == 5)
+                mate.away = mate.in && !mate.away;
+            else if (what == 6)
+            {
+                // Joins or leaves: the plan goes; the group keeps its counts and its list, the others their cursors
+                plan = false;
+                if (mate.in)
+                {
+                    old.members.erase(guid);
+                    events.Gone(guid);
+                    for (End& end : ends)
+                        std::erase(end.there, guid);
+                    mate = {};
+                }
+                else
+                    mate.in = true;
+            }
+            else if (what <= 8)
+            {
+                plan = true;
+                published = old.now;
+                publishedTo = events.Last();
+                publishedAway = 0;
+                for (auto const& [one, other] : mates)
+                    publishedAway |= other.away ? 1u << one : 0;
+            }
+            else if (what <= 10 && mate.in)
+            {
+                // Its goals job asks: the first write, then the published plan's counts
+                if (!mate.wrote)
+                {
+                    old.Came(guid);
+                    events.Came(guid);
+                    joins += events.Last() ? 1 : 0;
+                    mate.wrote = true;
+                }
+                mate.asked = plan;
+                if (!plan)
+                    continue;
+                mate.askedAway = (publishedAway >> guid) & 1;
+                mate.askedTo = publishedTo;
+                old.members[guid].asked = published;
+                old.members[guid].askedAway = mate.askedAway;
+            }
+            else if (what == 11 && mate.asked)
+            {
+                OldRows const was = old.Take(guid);
+                EventRows const rows = mate.askedAway ? EventRows{} : events.Rows(guid, mate.held, mate.askedTo);
+                std::vector<std::pair<std::uint32_t, StopEnd>> seen;
+                for (End const& end : ends)
+                    if (!mate.askedAway && end.sequence > mate.held && end.sequence <= mate.askedTo &&
+                        std::find(end.there.begin(), end.there.end(), guid) != end.there.end())
+                        seen.emplace_back(end.node, end.why);
+                mate.held = std::max(mate.held, mate.askedTo);
+                mate.asked = false;
+
+                bool ok = rows.wait == was.wait && rows.waitNode == was.waitNode && rows.moved == was.moved;
+                ok = ok && rows.stopsOver == seen;
+                // The old row is the newest of the new ones; what it had no row for is what it lost
+                if (was.stopOverCode)
+                    ok = ok && !rows.stopsOver.empty() &&
+                         rows.stopsOver.back() == std::pair{was.stopOverNode, static_cast<StopEnd>(was.stopOverCode)};
+                same += was.stopOverCode ? 1 : 0;
+                lost += static_cast<int>(rows.stopsOver.size()) - (was.stopOverCode ? 1 : 0);
+                waits += was.wait ? 1 : 0;
+                moves += was.moved ? 1 : 0;
+                stale += mate.held < events.Last() ? 1 : 0;
+                if (!ok)
+                    first = "run " + std::to_string(run) + ":" + said;
+            }
+        }
+    }
+    Check(first.empty(),
+          "events (invariant): each take writes the old counters' rows, and each stop over it lost: " + first);
+    Check(same > 1000 && lost > 1000 && waits > 1000 && moves > 1000 && stale > 1000 && joins > 1000,
+          "events: the generator reached rows of each kind, rows the counters lost, late takes and joins");
+    std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
+}
+
 int main()
 {
     Table();
@@ -1795,6 +2079,8 @@ int main()
     PlanBoundTable();
     KillLeaveWait();
     ApartTable();
+    EventTable();
+    EventSearch();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

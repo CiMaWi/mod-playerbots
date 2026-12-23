@@ -18,6 +18,7 @@
 #include "MoveToLootRules.h"
 #include "PlayerbotAIConfig.h"
 #include "SearchBound.h"
+#include "SteeringRaw.h"
 
 class PathGenerator;
 class Player;
@@ -45,6 +46,10 @@ public:
     // action's multipliers about the row while it stays on, and its pass goes on to casts and attacks
     bool Granted() const { return granted; }
     Steering::FightRow GrantedRow() const { return grantedRow; }
+    // What this action's walks are to a stance (positioning INTERFACE.md §1.8): an order ends it. A walk of the AI's
+    // own for the fight says Own; one nobody thought of gets through as an order, and the stance's `end order` row
+    // names it
+    virtual Steering::Raw WalkKind() const { return Steering::Raw::Order; }
 
 protected:
     // FP2: in a fight, switches the row on (anchor 0 keeps the reach's) instead of a move; false outside a fight and
@@ -83,11 +88,11 @@ protected:
     // PB15a: MoveTo that hands back the path it searched for the order (left empty where it searched none)
     bool MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path);
     // MoveTo of a point the caller's own path found (exact_waypoint, no search of its own), the move counted on that
-    // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; counted: its class is counted elsewhere)
+    // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; lastStep is for the trace line of a miss)
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType, float lastStep,
-                     bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, PathGenerator const& path,
-                     bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveTo(WorldObject* target, float distance = 0.0f,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     // tries: the failed MoveTo calls (each a path search) before it gives up; points out of sight cost none
@@ -172,6 +177,7 @@ public:
     {
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };
@@ -196,6 +202,7 @@ public:
     {
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool isUseful() override;
     bool Execute(Event event) override;
 
@@ -231,6 +238,7 @@ public:
         this->maxAngle = maxAngle;
     }
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     std::string const GetTargetName() override { return "current target"; };
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -283,6 +291,7 @@ class MoveOutOfEnemyContactAction : public MovementAction
 public:
     MoveOutOfEnemyContactAction(PlayerbotAI* botAI) : MovementAction(botAI, "move out of enemy contact") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };
@@ -310,6 +319,7 @@ class MoveOutOfCollisionAction : public MovementAction
 public:
     MoveOutOfCollisionAction(PlayerbotAI* botAI) : MovementAction(botAI, "move out of collision") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };
@@ -319,6 +329,7 @@ class MoveRandomAction : public MovementAction
 public:
     MoveRandomAction(PlayerbotAI* botAI) : MovementAction(botAI, "move random") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };

@@ -16,6 +16,7 @@
 #include "CompanyRules.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "FoodActions.h"
 #include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "Group.h"
@@ -35,8 +36,8 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
-#include "QuestItemUse.h"
 #include "RandomPlayerbotMgr.h"
+#include "RoomCandidates.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
@@ -65,8 +66,6 @@ uint32 LootRoom::WorthOf(PlayerbotAI* botAI, Market::View const& market, ItemTem
 
 namespace
 {
-// ItemLimitCategory.dbc's "Mana Gem": the mage's six conjured mana gems (and the unused 36799), nothing else
-constexpr uint32 MANA_GEM_LIMIT_CATEGORY = 4;
 // From the autostore requests to the bot's next check (questing WQ55)
 constexpr uint32 LOOT_TAKE_MS = 300;
 
@@ -90,48 +89,8 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
         return WorldTravel::NO_VICTIM;
 
     Player* bot = botAI->GetBot();
-    // Gear kept for a later level counts at its later worth, from what the bags hold now
-    BankMail::RefreshCarriedKeeps(botAI);
-    CollectItemsVisitor visitor;
-    // The bags' items in InventoryAction::IterateItemsInBags' order
-    for (uint32 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            visitor.Visit(item);
-    for (uint32 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; ++i)
-        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            visitor.Visit(item);
-    for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
-        if (Bag* bag = bot->GetBagByPos(i))
-            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
-                if (Item* item = bag->GetItemByPos(j))
-                    visitor.Visit(item);
-
-    Market::View const market = Planner::MarketView();
-    std::vector<WorldTravel::SpaceCandidate> candidates;
-    candidates.reserve(visitor.items.size());
-    // The kept stock (planner PN49): a stack the kept units not yet met reach into stays whole
-    ItemUse::KeptStacks keptStock(botAI);
-    for (Item* item : visitor.items)
-    {
-        WorldTravel::SpaceCandidate candidate;
-        // A conjured food, water, healthstone or mana gem the bot can use is kept: worth nothing at a vendor, it
-        // would be the first victim, and its caster conjures it again as soon as a slot is free (NR6); an unusable
-        // one may go. Mana gems carry no conjured flag; their limit category (ItemLimitCategory.dbc 4) holds them all
-        ItemTemplate const* proto = item->GetTemplate();
-        bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == MANA_GEM_LIMIT_CATEGORY;
-        bool const inKeptStock = keptStock.Take(item);
-        // A quest item the bot owns stays, whatever branch of "item usage" answers first (WF.3)
-        static_assert(WorldTravel::KEY_ITEM_CLASS == ITEM_CLASS_KEY);
-        candidate.Protected = inKeptStock || !WorldTravel::InGeneralSlot(bot, item) ||
-                              (conjured && bot->CanUseItem(proto) == EQUIP_ERR_OK) || OwnsQuestItem(bot, *proto) ||
-                              WorldTravel::KeptFromRoom(proto->Class);
-        if (!candidate.Protected)
-            candidate.Worth = LootRoom::WorthOf(botAI, market, proto, item->GetCount(), item->IsSoulBound());
-
-        candidates.push_back(candidate);
-    }
-
-    int32 const victim = WorldTravel::LowestWorthVictim(candidates);
+    WorldTravel::RoomCandidates carried = WorldTravel::CarriedCandidates(botAI);
+    int32 const victim = WorldTravel::LowestWorthVictim(carried.stacks);
     if (victim == WorldTravel::NO_VICTIM)
         return victim;
 
@@ -149,9 +108,9 @@ int32 FindVictim(PlayerbotAI* botAI, AiObjectContext* context, std::vector<Item*
                                        WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
                                        walkMinutes, config.ErrandNextStopMinutes));
     }
-    input.VictimWorth = candidates[victim].Worth;
+    input.VictimWorth = carried.stacks[victim].Worth;
     input.MarginPercent = sPlayerbotAIConfig.WorldTravel.DestroyMarginPercent;
-    items = std::move(visitor.items);
+    items = std::move(carried.items);
     return victim;
 }
 
@@ -418,6 +377,13 @@ enum ProfessionSpells
 
 bool OpenLootAction::Execute(Event /*event*/) { return TryOpen(false) != LootInteraction::Attempt::Failed; }
 
+// The loot of an emptied corpse is a cast (its skin), which a seated bot does not start (economy EC57)
+static bool LootsByCast(PlayerbotAI* botAI, ObjectGuid target)
+{
+    Creature const* const corpse = botAI->GetCreature(target);
+    return corpse && !corpse->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);
+}
+
 struct OpenLootAction::InteractionAdapter
 {
     OpenLootAction& Action;
@@ -460,6 +426,15 @@ struct OpenLootAction::InteractionAdapter
             return true;
         }
 
+        // PlayerbotAI::CastSpell stands a seated bot and fails that call, which would count as a failed attempt
+        if (Bot.IsSitState() && LootsByCast(Action.botAI, Target.guid))
+        {
+            Bot.SetStandState(UNIT_STAND_STATE_STAND);
+            Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
+            Stack.Trace("prepare", "stand_up");
+            return true;
+        }
+
         // A moment between two loots (PY6): the held transaction consumes the ticks, no window opens yet
         if (uint32 const left = Stack.StandLeft(getMSTime()))
         {
@@ -499,7 +474,13 @@ LootInteraction::Attempt OpenLootAction::TryOpen(bool encounter)
         bot->GetVehicle() || LootInTheAir(bot))
         return LootInteraction::Attempt::Failed;
 
-    InteractionAdapter adapter{*this, *bot, *availableLoot, AI_VALUE(LootObject, "loot target"), encounter};
+    // A meal-seated bot starts no cast that can wait (PT8): the skin waits for the meal's end and is no failed attempt,
+    // which would put the hide off (economy EC57)
+    LootObject const target = AI_VALUE(LootObject, "loot target");
+    if (RestToFullAction::CastKeepsMeal(bot) && LootsByCast(botAI, target.guid))
+        return LootInteraction::Attempt::Failed;
+
+    InteractionAdapter adapter{*this, *bot, *availableLoot, target, encounter};
     return LootInteraction::Execute(adapter);
 }
 
@@ -534,7 +515,13 @@ bool OpenLootAction::RequestLoot(LootObject& lootObject)
             default:
                 if (!botAI->HasSkill(SKILL_SKINNING) || !GatherPassBy::Skins(botAI, lootObject.guid) ||
                     !botAI->CastSpell(SKINNING, creature))
+                {
+                    // EC57: why the loot of an emptied corpse was dropped as dry (the core's cast result, -1: no cast)
+                    LOG_DEBUG("playerbots", "{} skins no {}: cast result {}, stand state {}, corpse emptied {}",
+                              bot->GetName(), creature->GetEntry(), botAI->LastPrepareResult(), bot->getStandState(),
+                              creature->loot.isLooted());
                     return false;
+                }
                 NewRpgDoGatherAction::NoteHarvestCast(botAI, lootObject.guid);  // a creature stop's skin (WR20c)
                 GatherPassBy::NoteTake(botAI, lootObject.guid, true);           // a hide that paid (WR13c)
                 return true;

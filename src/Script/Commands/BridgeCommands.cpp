@@ -258,8 +258,9 @@ public:
     // LC9: the bot's lasting facts as the conversation bridge reads them (lab tests; the wire carries them from LC10):
     // "FACT <bot> phrase <text>", "FACT <bot> craft <name> <rank word>", "FACT <bot> makes <craft>: <item>, ...",
     // "FACT <bot> servant <name>", "FACT <bot> standing <faction> <word>", "FACT <bot> guild <name|none>", "FACT <bot>
-    // relatives none", "FACT <bot> before <n> <text>" (LC20a, in order from 1), "FACT <bot> visit
-    // <zone|dungeon|continent> <seconds ago> <name>[ (<land>)]". Console only, like `bridge state`.
+    // circle none" or "FACT <bot> circle <kind> shared <n> with <name>[, <name>]|none" (LC20f), "FACT <bot> before <n>
+    // <text>" (LC20a, in order from 1), "FACT <bot> visit <zone|dungeon|continent> <seconds ago> <name>[ (<land>)]".
+    // Console only, like `bridge state`.
     static bool HandleBridgeFactsCommand(ChatHandler* handler, PlayerIdentifier target)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -291,7 +292,16 @@ public:
         for (auto const& [faction, word] : facts.standing)
             handler->PSendSysMessage("FACT {} standing {} {}", name, faction, word);
         handler->PSendSysMessage("FACT {} guild {}", name, facts.guild.empty() ? "none" : facts.guild);
-        handler->PSendSysMessage("FACT {} relatives {}", name, facts.relatives.empty() ? "none" : "some");
+        if (!facts.circle)
+            handler->PSendSysMessage("FACT {} circle none", name);
+        else
+        {
+            std::string others;
+            for (PlayerbotBridge::BotCircleMember const& member : facts.circle->members)
+                others += (others.empty() ? "" : ", ") + member.name;
+            handler->PSendSysMessage("FACT {} circle {} shared {} with {}", name, facts.circle->kind,
+                                     facts.circle->shared, others.empty() ? "none" : others);
+        }
         for (std::size_t index = 0; index < facts.before.size(); ++index)
             handler->PSendSysMessage("FACT {} before {} {}", name, index + 1, facts.before[index]);
         for (PlayerbotBridge::BotVisit const& visit : facts.visits)

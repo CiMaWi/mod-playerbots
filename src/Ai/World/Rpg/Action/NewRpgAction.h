@@ -7,7 +7,9 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <cstddef>
 #include <ctime>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -88,7 +90,6 @@ protected:
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
     const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -169,6 +170,10 @@ protected:
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
     // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
     void StandRefusal(NewRpgInfo::DoQuest& data);
+    // The need in work cannot be done (its use, its stand points, its trigger): on an order the need closes with the
+    // word and the order goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false; a lone quest
+    // has no other need, so its status ends. True when the status ended, and data with it
+    bool CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
     void LeavePlace(NewRpgInfo::DoQuest& data);
     // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
@@ -216,10 +221,9 @@ protected:
     void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
-    // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
-    // gave nothing (CloseNeed)
+    // PickTrigger; look: the look is due, so a need is picked anew); one whose trigger gave nothing closes
+    // (CloseWorked)
     bool WorkTrigger(NewRpgInfo::DoQuest& data, bool look);
-    void CloseTrigger(NewRpgInfo::DoQuest& data);
     // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: one of its place, or on
     // the way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held.
     // nodes: Planner::Nodes(), taken once per check or look (questing-2 QS25a)
@@ -270,6 +274,18 @@ public:
     static inline bool (*refusesOwnFight)(PlayerbotAI* botAI) = nullptr;
 };
 
+// The kill on the way the bot holds (economy EC9b; GatherPassBy::NextWayStep): the walk into reach and sight, the
+// attack, the wait for its loot. Below the loot actions and their looks, above the grind pick and the status actions
+class KillOnTheWayAction : public MovementAction
+{
+public:
+    KillOnTheWayAction(PlayerbotAI* botAI) : MovementAction(botAI, "kill on the way") {}
+    bool Execute(Event event) override;
+
+private:
+    ObjectGuid _halted;  // the creature the bot left its way for
+};
+
 // Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near
 // the bot, each stop only when its errands are worth its detour; starts the trip when it has a stop
 class NewRpgStartErrandsAction : public NewRpgBaseAction
@@ -305,6 +321,12 @@ public:
     NewRpgTravelAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg travel") {}
     bool Execute(Event event) override;
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
+    // World PvP WP67a, for the steering layer's walk past a player (the bot's map thread). WayOn: the held trip's way
+    // on past its order, whose own end is (endX, endY): the stored points left of its link, the waypoint in hand and
+    // those after it on this map, as many as `points` takes; 0 when the order is not its walk leg's. AtTransport: its
+    // transport leg is past the approach, so it waits at the dock, rides or steps off
+    static std::size_t WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points);
+    static bool AtTransport(PlayerbotAI* botAI);
 
 private:
     // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).

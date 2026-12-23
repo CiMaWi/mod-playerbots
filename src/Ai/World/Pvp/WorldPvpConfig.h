@@ -21,24 +21,21 @@ struct WorldPvpEnthusiasmConfig
     // Points per hour of play while not engaged, per minute while engaged (times the local balance's factor)
     float RecoveryPerHour = 15.0f;
     float DepletionPerMinute = 20.0f;
-    // A PvP death costs DeathEdit at confidence 0, DeathEditConfident at +1, DeathEditUnconfident at -1; a kill of an
-    // enemy player gives KillEdit; a group member's PvP death within GroupDeathYards costs GroupDeathShare of the
-    // bot's own death edit
+    // A PvP death costs DeathEdit at confidence 0, DeathEditConfident at +1, DeathEditUnconfident at -1; a group
+    // member's PvP death within GroupDeathYards costs GroupDeathShare of the bot's own death edit
     float DeathEdit = 50.0f;
     float DeathEditConfident = 25.0f;
     float DeathEditUnconfident = 75.0f;
-    float KillEdit = 10.0f;
     uint32_t GroupDeathYards = 60;
     float GroupDeathShare = 0.3f;
     // Starting costs enthusiasm (WP34): a pick that begins a fight (not a join) while the bot is not engaged costs
-    // StartCost at once, for the bots in the start-cost share: StartCostShare percent (0..100) of all bots, a slice
-    // chosen by the guid mix of ShareSlot.h. A bot in the share gets no KillEdit
-    float StartCost = 15.0f;
-    uint32_t StartCostShare = 100;
+    // StartCost at once
+    float StartCost = 5.0f;
     // Join threshold: JoinBase - JoinAggression x aggression; +JoinGreen for a green target; -JoinFactionAttacked and
     // up to -JoinFactionHelpfulness more by the bot's zeal for its faction (LC.47: the helpfulness trait is gone, the
     // option keeps its name) when the target attacks a player of the bot's faction;
     // -JoinGroupAttacked when it attacks a group member; +JoinGraveyard within GraveyardYards of a graveyard;
+    // -JoinObjective at an outdoor PvP objective the bot wants to hold;
     // -JoinBalanceMax..+JoinBalanceMax by the local balance. When the target already attacks a player of the bot's
     // faction or a group member, the Aggression term counts at AggressionJoinFactor of its size (0..1)
     float JoinBase = 60.0f;
@@ -49,6 +46,7 @@ struct WorldPvpEnthusiasmConfig
     float JoinFactionHelpfulness = 15.0f;
     float JoinGroupAttacked = 50.0f;
     float JoinGraveyard = 40.0f;
+    float JoinObjective = 20.0f;
     float JoinBalanceMax = 30.0f;
     // Flee threshold: FleeBase + FleeCaution x caution, FleeGroupHold lower while a living group member within
     // GroupHoldYards is engaged
@@ -73,6 +71,13 @@ struct WorldPvpEnthusiasmConfig
 
 struct WorldPvpConfig
 {
+    // Off: no reason raises a persistent bot's PvP flag, the realm type sets it as before (WP58, PvpFlag.h), and a
+    // fight needs no choice of the bot (WP59)
+    bool Enable = true;
+    // A bot raises its flag when its enthusiasm is this many points above its fight line (FightLine, WP59): the one
+    // dial of how many bots are flagged
+    float FlagMargin = 0.0f;
+
     // An enemy player within ScanYards is one the bot may enter a fight on; within GraveyardYards of a graveyard the
     // join threshold's graveyard term applies
     uint32_t ScanYards = 40;

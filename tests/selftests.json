@@ -17,10 +17,15 @@
         {
             "file": "auction-market-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
+                "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
                 "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
             ],
             "args": [
                 "{repo}"
@@ -28,7 +33,10 @@
             "needs": [
                 "{repo}/tests/fixtures/auction-market-night.txt",
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
-                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+                "{repo}/tests/fixtures/auction-reference-inputs.txt",
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/conf/playerbots.conf.dist"
             ],
             "success": "auction-market: \\d+ passed, 0 failed"
         },
@@ -82,6 +90,50 @@
                 "src/Bot"
             ],
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "bg-flag-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-flag selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-match-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-match selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-side-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-side selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-warsong-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-warsong selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-watch-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-watch selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "bot-events-selftest.cpp",
@@ -160,7 +212,9 @@
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "counterexamples: 0\\b[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -168,7 +222,9 @@
             "file": "bridge-own-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -176,7 +232,9 @@
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -231,10 +289,22 @@
             "success": "attack-door selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-skill-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "bot-skill selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "cast-break-selftest.cpp",
             "includes": [
                 "src/Bot",
                 "src/Bot/Engine",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
                 "{core}/src/common"
@@ -325,6 +395,40 @@
             "success": "loadout-fill: \\d+ passed, 0 failed"
         },
         {
+            "file": "skill-choice-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-choice selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "skill-reaction-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-reaction selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "skill-pace-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-pace selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
@@ -357,6 +461,14 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "class-reagents-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "config-table-selftest.cpp",
             "includes": [
                 "src/Bot",
@@ -364,6 +476,7 @@
                 "src/Ai/World/Pvp",
                 "src/Ai/World/Rpg",
                 "src/Bot/Debug",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "{core}/src/common"
             ],
@@ -397,9 +510,9 @@
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
                 "src/Bot/Tactics/NaturalPathConfig.cpp",
-                "src/Bot/Tactics/NaturalReactionConfig.cpp",
+                "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
-                "src/Bot/Tactics/SkillConfig.cpp",
+                "src/Bot/Skill/SkillConfig.cpp",
                 "src/Bot/Tactics/TacticScope.cpp",
                 "src/Bot/Tactics/TacticsConfig.cpp"
             ],
@@ -471,13 +584,16 @@
         {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
-                "src/Ai/World/Pvp"
+                "src/Ai/World/Pvp",
+                "src/Ai/World/Rpg",
+                "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
         },
         {
             "file": "rate-shift-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -516,6 +632,7 @@
         {
             "file": "fight-danger-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -532,11 +649,32 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "fight-list-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "buy-price-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "hinder-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "hinder-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "opened-on-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "opened-on-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "flee-rules-selftest.cpp",
@@ -601,6 +739,34 @@
             "success": "reach-rule: \\d+ passed, 0 failed"
         },
         {
+            "file": "pvp-memory-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-flag-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "pvp-flag: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-threat-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp",
+                "src/Ai/Awareness",
+                "src/Ai/Steering",
+                "src/Ai/Base/Table",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Bot/Engine/Table",
+                "src/Mgr/Travel"
+            ],
+            "success": "pvp-threat: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ghost-wait-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
@@ -632,6 +798,30 @@
                 "{repo}/tests/fixtures/gather-rate-night.tsv"
             ],
             "success": "GATHER rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "glyph-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival",
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/conf/playerbots.conf.dist",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+            ],
+            "success": "glyph-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "equip-pass-selftest.cpp",
@@ -725,6 +915,7 @@
         {
             "file": "control-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Bot/Engine",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
@@ -737,6 +928,7 @@
         {
             "file": "heal-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Bot/Engine",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
@@ -753,6 +945,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "cooldown-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "target-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "defensive-rules-selftest.cpp",
@@ -776,6 +975,13 @@
                 "src/Bot/Engine"
             ],
             "success": "dispel-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "expected-damage-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "expected-damage: \\d+ passed, 0 failed"
         },
         {
             "file": "assembly-rules-selftest.cpp",
@@ -833,6 +1039,7 @@
         {
             "file": "item-demand-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -843,13 +1050,16 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "\\d+ passed, 0 failed"
         },
         {
             "file": "item-buff-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -867,6 +1077,7 @@
         {
             "file": "item-offer-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -884,6 +1095,7 @@
         {
             "file": "group-item-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -901,6 +1113,7 @@
         {
             "file": "item-usable-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -918,6 +1131,7 @@
         {
             "file": "item-spend-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -1070,6 +1284,7 @@
         {
             "file": "recipe-index-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -1241,6 +1456,51 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "bg-start-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "bg-start selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-fight-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-fight: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "match-trace-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "match-trace: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-record-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-record: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-situation-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-situation: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-test-roster-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-test-roster: \\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-exec-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
@@ -1390,6 +1650,48 @@
             "success": "stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "objective-run-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-run: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-state-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-state: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-table-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-table: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-token-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-token: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-town-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-town: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-wish-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-wish: \\d+ passed, 0 failed"
+        },
+        {
             "file": "perf-monitor-selftest.cpp",
             "includes": [
                 "tests/stubs/perf-monitor",
@@ -1478,6 +1780,16 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "threat-walk-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "threat-walk: \\d+ passed, 0 failed"
+        },
+        {
             "file": "steering-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
@@ -1488,6 +1800,16 @@
             "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-cover-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "fight-cover: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-place-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
@@ -1496,6 +1818,26 @@
                 "/O2"
             ],
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "fight-stand-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-stand: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "fight-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*fight-circle: \\d+ passed, 0 failed"
         },
         {
             "file": "fight-shift-selftest.cpp",
@@ -1509,6 +1851,19 @@
             "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
         },
         {
+            "file": "hidden-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "hidden-blind: 1000 pairs[\\s\\S]*hidden-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "strength-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -1519,12 +1874,17 @@
             "file": "tactics-selftest.cpp",
             "includes": [
                 "src/Bot",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
-                "{core}/src/common"
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
             ],
             "flags": [
-                "/O2"
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },
@@ -1550,6 +1910,23 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "tune-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg"
+            ],
+            "success": "tune: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "without-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg",
+                "src/Bot/Engine"
+            ],
+            "success": "without: \\d+ passed, 0 failed"
         },
         {
             "file": "step-stamp-selftest.cpp",
@@ -1611,9 +1988,20 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "spec-warrior-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-warrior: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spec-table-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Table",
+                "src/Ai/Awareness",
                 "src/Ai/Base/Table",
                 "tests/stubs/table",
                 "src/Ai/Base/Value",
@@ -1718,7 +2106,6 @@
             "file": "upkeep-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
-                "src/Ai/World",
                 "src/Ai/World/Rpg",
                 "src/Bot"
             ],
@@ -1888,6 +2275,24 @@
             "success": "spec-cast-at-me: \\d+ passed, 0 failed"
         },
         {
+            "file": "spec-death-knight-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table"
+            ],
+            "success": "spec-death-knight: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-finish-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Trigger"
+            ],
+            "success": "rogue-finish: \\d+ passed, 0 failed"
+        },
+        {
             "file": "warlock-tap-selftest.cpp",
             "includes": [
                 "src/Ai/Class/Warlock"
@@ -1909,11 +2314,107 @@
             "success": "warlock-pet-rule: \\d+ passed, 0 failed"
         },
         {
+            "file": "answer-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "args": [
+                "{repo}/tests/fixtures/survival-tools.txt"
+            ],
+            "success": "answer-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "break-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "break-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "protect-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "protect-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "drink-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "drink-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "shelter-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "shelter-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "regroup-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "regroup-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "live-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "live-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "stage-file-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"
             ],
             "success": "stage-file: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-picture-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "spec-picture: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-picture-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "args": [
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/Spell.dbc"
+            ],
+            "success": "enemy-picture: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-foresight-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "enemy-foresight: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "enemy-habit-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "enemy-habit: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-opening-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Rogue"
+            ],
+            "success": "rogue-opening: \\d+ passed, 0 failed"
         }
     ]
 }

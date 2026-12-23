@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "ClassReagentTypes.h"
+#include "PlaceMemoryState.h"
 #include "ProfessionRules.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
@@ -162,6 +164,7 @@ struct Snapshot
     std::uint8_t purposeState{0};
     bool purposeAsked{false};
     std::uint32_t purposeAsker{0};
+    std::uint32_t purposeTarget{0};  // its kind's target (an objective's zone)
     Place purposePlace;
     // The own side's capital spots while the bot asks and its step is city (WS12e); empty otherwise
     std::vector<Place> cities;
@@ -194,6 +197,8 @@ struct Snapshot
     // The reagent items of the class spells the bot knows and pays reagents for, sorted
     // (ItemUsageValue::ClassSpellReagents)
     std::vector<std::uint32_t> knownReagents;
+    // Those of them the bot buys, each with the units of its dearest cast, sorted by item (ClassReagents.h)
+    std::vector<ClassReagents::Purchase> boughtReagents;
     // The riding skill the bot's best known mount of each kind needs; a riding rank is complete with a mount of its
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
@@ -223,6 +228,9 @@ struct Snapshot
     std::vector<std::uint32_t> toolsHeld;
     // The skill path's held materials (WR11): bags and bank, by item; the upkeep stock keeps only its own kinds
     std::vector<MaterialHeld> materials;
+    // The items a held stack takes another of, the bags of their own kind included: what a lap may still take without
+    // a free general slot (economy EC56)
+    std::vector<std::uint32_t> partStacks;
 
     // The professions the needs read (WR4a, FillUpkeep): the bot's person, the rank ladder of each of its professions
     // (the rungs a trainer teaches, by skill then cap); the tools' vendors are the upkeep index's Tool offers (WR5b)
@@ -240,6 +248,8 @@ struct Snapshot
     std::vector<WorldTravel::SightPoint> gatherRefused;
     // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
     bool gatherStalled{false};
+    // A greedy bot's memory of the places that paid (economy EC36b, GatherLive.cpp OfferPlaces)
+    GatherPlaces::View places;
 
     // The route search's own view of the bot as a trip asks it (planning WN1a, PlannerRouteCost.h): filled on the map
     // thread with the rest, transports on and the test constraints applied; its points and taxi mask are its own copy
@@ -264,7 +274,10 @@ struct Snapshot
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *
                    sizeof(std::uint32_t) +
+               boughtReagents.capacity() * sizeof(ClassReagents::Purchase) +
                gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
+               places.memory.places.capacity() * sizeof(GatherPlaces::Place) +
+               places.memory.waiting.capacity() * sizeof(GatherPlaces::Waiting) +
                ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *

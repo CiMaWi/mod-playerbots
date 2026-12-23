@@ -86,7 +86,7 @@ struct LosParams
 };
 
 // What the numbers read of a bot (PlayerbotAI: the skill, three attributes, the effort; full ability = skill 0 or
-// BotTactics::HasFullSkillAbility)
+// BotSkill::Full)
 struct LosGateInputs
 {
     uint8 Skill = 0;
@@ -434,7 +434,7 @@ inline LosDue LosRegainDue(LosBotState const& state, bool atPoint, bool moving, 
     return LosRelocGuard(state.Relocs, nowMs, params) == LosGuard::Ok ? LosDue::Search : LosDue::Guarded;
 }
 
-// The selftest (tactics selftest los; the offline harness runs the same checks)
+// The selftest (tests/tactics-selftest, suite los)
 template <typename Check>
 void RunLosChecks(Check&& check)
 {
