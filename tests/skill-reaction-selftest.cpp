@@ -540,6 +540,9 @@ void RunEndedBar()
             any = any || SR::LatePick(two, now);
 
         Check(!any, "one press answers both bars");
+        Check(SR::CutBar(first, gone) && !SR::CutBar(first, gone + 1), "the press that cut the bar, and that bar only");
+        first.AfterBar = true;
+        Check(!SR::CutBar(first, gone), "a press after the bar cut nothing");
     }
 
     // While the bar runs, a press out does not hold a second button

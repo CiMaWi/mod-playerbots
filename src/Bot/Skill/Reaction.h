@@ -119,6 +119,7 @@ struct Event
     bool Added = false;     // the additions are in
     bool Answered = false;  // it has passed
     bool Pressed = false;   // the answer is out
+    bool AfterBar = false;  // that answer was tried on a bar already gone: it cut nothing
     bool Picked = false;    // the bot chose it as the cast to stop
     bool Skipped = false;   // no answer will do
     bool Stopped = false;   // the bot stopped its own cast for the answer
@@ -498,6 +499,12 @@ inline void PressAt(Ring& ring, Kind kind, uint64 unit)
     for (Event& event : ring.Events)
         if (event.Used && event.What.Type == kind && event.What.Unit == unit)
             Press(event);
+}
+
+// The bot's own press cut this bar, the one that went at goneMs
+inline bool CutBar(Event const& event, uint32 goneMs)
+{
+    return event.Pressed && !event.AfterBar && event.BarGone && event.GoneMs == goneMs;
 }
 
 // The bot chose this cast to stop: if its bar goes, LatePick still knows it and its unit

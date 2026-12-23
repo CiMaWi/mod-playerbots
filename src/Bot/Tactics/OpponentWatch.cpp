@@ -154,8 +154,8 @@ bool SeesInterrupted(PlayerbotAI* botAI, Unit const* unit, OpponentMemorySlot co
 
     uint64 const guid = unit->GetGUID().GetRawValue();
     for (SkillReaction::Event const& event : botAI->GetBotSkill().Reactions().GetRing().Events)
-        if (event.Pressed && event.What.Unit == guid && event.What.Identity == slot.CastId &&
-            event.What.Id == slot.SpellId)
+        if (event.What.Type == SkillReaction::Kind::Cast && event.What.Unit == guid &&
+            event.What.Identity == slot.CastId && SkillReaction::CutBar(event, slot.BrokenMs))
             return true;
 
     return GroupClaims::SeenKey(botAI, GroupClaims::CastKey(guid, slot.SpellId, slot.CastId));

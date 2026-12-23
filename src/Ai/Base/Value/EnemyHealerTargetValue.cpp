@@ -34,8 +34,7 @@ Unit* EnemyHealerTargetValue::Calculate()
 
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
-    if (Unit* const late = CastWatch::LatePress(botAI, context->GetValue<uint32>("spell id", qualifier)->Get());
-        late && late != target)
+    if (Unit* const late = CastWatch::LatePress(botAI, qualifier); late && late != target)
         return late;
 
     Unit* const pick = context->GetValue<Unit*>("interrupt pick", qualifier)->Get();

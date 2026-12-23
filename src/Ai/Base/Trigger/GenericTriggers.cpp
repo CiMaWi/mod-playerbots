@@ -398,7 +398,7 @@ bool InterruptSpellTrigger::IsActive()
     // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit), or when a
     // press on the target's cast that is gone still goes out
     return target && (context->GetValue<Unit*>("interrupt pick", getName())->Get() == target ||
-                      CastWatch::LatePress(botAI, context->GetValue<uint32>("spell id", getName())->Get()) == target);
+                      CastWatch::LatePress(botAI, getName()) == target);
 }
 
 bool DeflectSpellTrigger::IsActive()

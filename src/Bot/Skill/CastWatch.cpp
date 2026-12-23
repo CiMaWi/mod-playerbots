@@ -8,6 +8,7 @@
 
 #include <algorithm>
 
+#include "AiObjectContext.h"
 #include "BotEvents.h"
 #include "BotSkill.h"
 #include "BotTactics.h"
@@ -43,19 +44,20 @@ bool InMatch(Unit const* unit)
     return map && map->IsBattlegroundOrArena();
 }
 
-// The bots of the caster's match that fight against it. The map's own list: it changes on this thread only
+// The bots of the caster's match, with inReach only the living ones within WATCH_YARDS (the cheapest test first: a
+// battle has up to 80 players). The map's own list: it changes on this thread only
 template <typename Visit>
-void ForHostileBots(Unit const* caster, Visit&& visit)
+void ForMatchBots(Unit const* caster, bool inReach, Visit&& visit)
 {
     Map::PlayerList const& players = caster->FindMap()->GetPlayers();
     for (Map::PlayerList::const_iterator it = players.begin(); it != players.end(); ++it)
     {
         Player* const player = it->GetSource();
-        if (!player || player == caster)
+        if (!player || player == caster ||
+            (inReach && (!player->IsAlive() || !player->IsWithinDist(caster, WATCH_YARDS))))
             continue;
 
-        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
-        if (botAI && player->IsHostileTo(caster))
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
             visit(botAI, player);
     }
 }
@@ -111,27 +113,26 @@ void Began(Spell const* spell, Unit const* caster)
     PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "CastWatch::Began"));
     uint32 const nowMs = getMSTime();
     bool const channel = spell->GetSpellInfo()->IsChanneled();
-    ForHostileBots(caster,
-                   [&](PlayerbotAI* botAI, Player* bot)
-                   {
-                       if (!bot->IsAlive() || !bot->IsWithinDist(caster, WATCH_YARDS) || !bot->CanSeeOrDetect(caster) ||
-                           !bot->IsWithinLOSInMap(caster))
-                           return;
+    ForMatchBots(caster, true,
+                 [&](PlayerbotAI* botAI, Player* bot)
+                 {
+                     if (!bot->IsHostileTo(caster) || !bot->CanSeeOrDetect(caster) || !bot->IsWithinLOSInMap(caster))
+                         return;
 
-                       if (PerfMonitor::IsEnabled())
-                           PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "CastWatch::BotReached"));
+                     if (PerfMonitor::IsEnabled())
+                         PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "CastWatch::BotReached"));
 
-                       botAI->Notify(BotEvents::EnemyCast);
-                       BotTactics& tactics = botAI->GetTactics();
-                       OpponentMemory& memory = tactics.GetOpponentMemory();
-                       if (channel || memory.MatchId == 0 || memory.MatchId != bot->GetBattlegroundId() ||
-                           !tactics.BusyModel(botAI->GetPvpSkill()))
-                           return;
+                     botAI->Notify(BotEvents::EnemyCast);
+                     BotTactics& tactics = botAI->GetTactics();
+                     OpponentMemory& memory = tactics.GetOpponentMemory();
+                     if (channel || memory.MatchId == 0 || memory.MatchId != bot->GetBattlegroundId() ||
+                         !tactics.BusyModel(botAI->GetPvpSkill()))
+                         return;
 
-                       memory.NoteCast(caster->GetGUID().GetCounter(), spell->GetSpellInfo()->Id,
-                                       nowMs + static_cast<uint32>(spell->GetCastTime()), nowMs,
-                                       sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs, IdentityOf(spell));
-                   });
+                     memory.NoteCast(caster->GetGUID().GetCounter(), spell->GetSpellInfo()->Id,
+                                     nowMs + static_cast<uint32>(spell->GetCastTime()), nowMs,
+                                     sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs, IdentityOf(spell));
+                 });
 }
 
 void Gone(Spell* spell, Unit const* caster)
@@ -162,13 +163,14 @@ void Gone(Spell* spell, Unit const* caster)
     if (InMatch(caster))
     {
         PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "CastWatch::Gone"));
-        ForHostileBots(caster,
-                       [&](PlayerbotAI* botAI, Player* /*bot*/)
-                       {
-                           end(botAI);
-                           botAI->GetTactics().GetOpponentMemory().NoteBroken(caster->GetGUID().GetCounter(), identity,
-                                                                              nowMs);
-                       });
+        // Who has not seen this very cast has nothing of it to end
+        ForMatchBots(caster, false,
+                     [&](PlayerbotAI* botAI, Player* /*bot*/)
+                     {
+                         end(botAI);
+                         botAI->GetTactics().GetOpponentMemory().NoteBroken(caster->GetGUID().GetCounter(), identity,
+                                                                            nowMs);
+                     });
         return;
     }
 
@@ -179,13 +181,17 @@ void Gone(Spell* spell, Unit const* caster)
                 end(botAI);
 }
 
-Unit* LatePress(PlayerbotAI* botAI, uint32 toolId)
+Unit* LatePress(PlayerbotAI* botAI, std::string const& toolName)
 {
+    uint32 toolId = 0;
     uint32 const nowMs = getMSTime();
     for (SkillReaction::Event const& event : botAI->GetBotSkill().Reactions().GetRing().Events)
     {
         if (!IsLate(event, nowMs))
             continue;
+
+        if (!toolId)
+            toolId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", toolName)->Get();
 
         Player* const bot = botAI->GetBot();
         SpellInfo const* const tool = toolId ? sSpellMgr->GetSpellInfo(toolId) : nullptr;
@@ -210,9 +216,12 @@ GroupClaims::Press ReadPress(PlayerbotAI* botAI, Unit const* source, SpellInfo c
         return press;
 
     uint32 const nowMs = getMSTime();
-    for (SkillReaction::Event const& event : botAI->GetBotSkill().Reactions().GetRing().Events)
-        if (event.What.Unit == press.unit && IsLate(event, nowMs))
-            press.cast = CastOf(event, target);
+    if (SkillReaction::Event* const late = botAI->GetBotSkill().Reactions().LatePick(nowMs, press.unit);
+        late && IsLate(*late, nowMs))
+    {
+        late->AfterBar = true;
+        press.cast = CastOf(*late, target);
+    }
 
     return press;
 }

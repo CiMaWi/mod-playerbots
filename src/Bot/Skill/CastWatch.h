@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_CASTWATCH_H
 #define PLAYERBOTS_CASTWATCH_H
 
+#include <string>
+
 #include "Define.h"
 #include "GroupClaims.h"
 
@@ -28,7 +30,7 @@ void Gone(Spell* spell, Unit const* caster);
 
 // The unit whose cast is gone and whose stop by this ready tool still goes out now, unless the bot sees that
 // another bot of its group has stopped it; nullptr for none. The bot's own check
-Unit* LatePress(PlayerbotAI* botAI, uint32 toolId);
+Unit* LatePress(PlayerbotAI* botAI, std::string const& toolName);
 
 // GroupClaims::ReadPress, and for a late press the cast it was meant for: the press claims that cast
 GroupClaims::Press ReadPress(PlayerbotAI* botAI, Unit const* source, SpellInfo const* tool, Unit* target);
