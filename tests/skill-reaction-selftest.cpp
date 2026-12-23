@@ -957,6 +957,11 @@ void RunFriendHealth()
             wrong += &still != &event || !SR::Passes(ring, still, watched);
         }
 
+        // Another patient costs its own reaction meanwhile
+        SR::Event& second = Look(ring, bot, SR::Key{SR::Kind::FriendHealth, FRIEND + 1, 3, watched}, watched);
+        wrong += &second == &event || second.Answered || SR::Passes(ring, second, watched);
+        wrong += second.DueMs != watched + TRANSIT + second.DrawMs;
+
         // Not looked at for longer than the quiet gap, it is a new trouble with its own reaction
         uint32 const later = watched + SR::QuietGapMs + 1;
         SR::Event& anew = Look(ring, bot, band(0, later), later);
