@@ -153,6 +153,14 @@ inline bool EpisodeFell(bool& was, bool now)
 // Flee row); a death resets the whole flight (PlayerbotAI::DoNextAction)
 inline void EpisodeEnd(Flight& flight) { flight.stood = false; }
 
+// Whether the ground under a step's end is asked for, when nothing to stand on lies near the bot's height there: it is
+// known (an unknown height is far below any place) and no farther up or down than the step is long, the steepest a unit
+// walks. A cliff's foot is not asked: the way down there leads round
+inline bool AsksGround(float botZ, float groundZ, float stepYards)
+{
+    return groundZ - botZ <= stepYards && botZ - groundZ <= stepYards;
+}
+
 // Whether a step's end keeps to walkable ground. On the mesh the path answers; off it (no navmesh under the bot) a
 // grounded bot takes no step whose end lies more than maxDrop below it (a lift shaft, a deck's edge); swimming and
 // flying bots have no ground to keep to

@@ -104,6 +104,9 @@ protected:
     bool Follow(Unit* target, float distance, float angle);
     bool ChaseTo(WorldObject* obj, float distance = 0.0f);
     bool ReachCombatTo(Unit* target, float distance = 0.0f);
+    // One path search, the one ReachCombatTo makes and with its test: whether the approach to the target finds a way.
+    // True also where the bot itself stands off the floor (NoWay::HasWay)
+    bool FindsFightWay(Unit* target);
     float MoveDelay(float distance, bool backwards = false);
     void WaitForReach(float distance);
     void SetNextMovementDelay(float delayMillis);

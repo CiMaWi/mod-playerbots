@@ -271,6 +271,10 @@ void TestStepGround()
     Check(StepKeepsGround(true, true, 149.4f, 152.0f, drop), "step: off the mesh uphill is taken");
     Check(StepKeepsGround(true, false, 10.0f, -40.0f, drop), "step: swimming over deep water is taken");
     Check(StepKeepsGround(true, false, 149.4f, 105.8f, drop), "step: flying over a drop is taken");
+    Check(AsksGround(18.6f, 6.9f, 20.0f), "step: the ground down a hillside is asked for");
+    Check(AsksGround(18.6f, 36.0f, 20.0f), "step: and up it");
+    Check(!AsksGround(149.4f, 105.8f, 20.0f), "step: a cliff's foot is not");
+    Check(!AsksGround(149.4f, -200000.0f, 20.0f), "step: nor an unknown ground");
 }
 }  // namespace
 

@@ -38,6 +38,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "NoWayRules.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -80,6 +81,9 @@ void AskBoundedPath(PathGenerator& path, BotTravel& travel, ObjectGuid target, A
     if (told)
         toldTarget = target;
 }
+
+// The answers an approach walks
+constexpr int FIGHT_WAY = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
 
 // SearchForBestPath's second and third searches (its probes above and below the point), by caller
 void CountSearchProbe(Acore::CornerPath::Caller caller)
@@ -900,8 +904,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     PathGenerator path(bot);
     AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
-    int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
-    if (!(type & typeOk))
+    if (!(type & FIGHT_WAY))
     {
         refusal = Refusal::Mesh;
         refusalDetail = type;
@@ -983,6 +986,15 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     }
 
     return moved;
+}
+
+bool MovementAction::FindsFightWay(Unit* target)
+{
+    PathGenerator path(bot);
+    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach,
+                   target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+    PathType const type = path.GetPathType();
+    return NoWay::HasWay((type & FIGHT_WAY) != 0, (type & PATHFIND_FARFROMPOLY_START) != 0);
 }
 
 float MovementAction::GetFollowAngle()

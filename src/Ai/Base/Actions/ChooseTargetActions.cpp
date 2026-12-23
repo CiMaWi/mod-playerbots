@@ -59,7 +59,7 @@ bool AttackEnemyPlayerAction::NoteStart(Unit* target)
     // attack
     Player* const enemy = target->ToPlayer();
     return !enemy || bot->IsInCombatWith(enemy) || !WorldPvp::StartsByRules(botAI) ||
-           WorldPvp::NoteEntering(botAI, enemy);
+           WorldPvp::NoteEntering(botAI, enemy, [this, enemy]() { return FindsFightWay(enemy); });
 }
 
 bool AttackEnemyFlagCarrierAction::isUseful()
