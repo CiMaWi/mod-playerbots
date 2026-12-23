@@ -1722,9 +1722,6 @@ bool GuildBook::AskParty(uint32 id, GuildRules::MeetingParty const& party) const
             Emit(bot, "party", id, party.dungeon);
             return true;
         }
-        // The cap refuses each of them alike
-        if (DungeonAsk::AtCap())
-            return false;
     }
     return false;
 }
