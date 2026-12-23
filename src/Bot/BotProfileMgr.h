@@ -122,6 +122,6 @@ private:
 };
 
 // The bot's hidden skill (BotProfileMgr); false when it has none
-bool BotSkill(uint32 guid, float& skill);
+bool LookupBotSkill(uint32 guid, float& skill);
 
 #endif

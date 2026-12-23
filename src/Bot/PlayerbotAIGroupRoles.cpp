@@ -16,6 +16,8 @@
 
 namespace
 {
+constexpr uint32 SPELL_DK_FROST_PRESENCE = 48263;
+
 // Whether the role of a group member may be read for a question about `player`: the member is within the reach of
 // `player`, and of the bot that asks. The bot may ask about another member (the victim of a creature), and in a
 // chunk task a member near that one but far from the bot is another thread's. A role comes from the strategies of a

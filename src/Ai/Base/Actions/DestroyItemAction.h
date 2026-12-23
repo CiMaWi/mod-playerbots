@@ -27,16 +27,4 @@ protected:
     bool DestroyOne(Item* item);
 };
 
-class SmartDestroyItemAction : public DestroyItemAction
-{
-public:
-    SmartDestroyItemAction(PlayerbotAI* botAI) : DestroyItemAction(botAI, "smart destroy") {}
-
-    bool Execute(Event event) override;
-    bool isUseful() override;
-
-private:
-    bool DestroyUntilBagSpace(std::vector<uint32> const& itemIds);
-};
-
 #endif

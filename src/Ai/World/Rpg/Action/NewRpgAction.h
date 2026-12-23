@@ -7,7 +7,9 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <cstddef>
 #include <ctime>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -88,7 +90,6 @@ protected:
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
     const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -141,7 +142,8 @@ protected:
         Talk,
         Object,
         Use,
-        Beat
+        Beat,
+        Bring
     };
     // The engagement the held target's work takes (EngageHeld's dispatch)
     HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
@@ -198,6 +200,18 @@ protected:
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
     bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
+    // The sources an act brings out (QuestExec::Work::Bring, NewRpgQuestBring.cpp): the look for one that came, else
+    // for the act's target; the engagement of a target that is not killed; the act at a place (a trigger, an item),
+    // and the same for the open needs of an arrived order
+    bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
+    bool EngageBring(NewRpgInfo::DoQuest& data);
+    bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
+    bool WorkBring(NewRpgInfo::DoQuest& data);
+    // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
+    bool LootsBrought(NewRpgInfo::DoQuest const& data);
+    // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),
+    // or the creature that stands in the way of the use
+    bool FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
@@ -231,6 +245,9 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+    // The use of a quest item that takes a weak target only, in the fight that brought the target down (as
+    // HoldTameChannel's recast). True while the bot uses it and waits for the credit instead of fighting. O(1)
+    static bool UseInFight(PlayerbotAI* botAI);
     // Planner-5 PY23: the engine's spell hook (AllSpellScript, the caster's map thread): the opening spell the bot cast
     // at its held quest object went off, so the hold after the use starts
     static void NoteOpened(Spell const* spell, Unit* caster);
@@ -273,6 +290,18 @@ public:
     static inline bool (*refusesOwnFight)(PlayerbotAI* botAI) = nullptr;
 };
 
+// The kill on the way the bot holds (economy EC9b; GatherPassBy::NextWayStep): the walk into reach and sight, the
+// attack, the wait for its loot. Below the loot actions and their looks, above the grind pick and the status actions
+class KillOnTheWayAction : public MovementAction
+{
+public:
+    KillOnTheWayAction(PlayerbotAI* botAI) : MovementAction(botAI, "kill on the way") {}
+    bool Execute(Event event) override;
+
+private:
+    ObjectGuid _halted;  // the creature the bot left its way for
+};
+
 // Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near
 // the bot, each stop only when its errands are worth its detour; starts the trip when it has a stop
 class NewRpgStartErrandsAction : public NewRpgBaseAction
@@ -308,6 +337,12 @@ public:
     NewRpgTravelAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg travel") {}
     bool Execute(Event event) override;
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
+    // World PvP WP67a, for the steering layer's walk past a player (the bot's map thread). WayOn: the held trip's way
+    // on past its order, whose own end is (endX, endY): the stored points left of its link, the waypoint in hand and
+    // those after it on this map, as many as `points` takes; 0 when the order is not its walk leg's. AtTransport: its
+    // transport leg is past the approach, so it waits at the dock, rides or steps off
+    static std::size_t WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points);
+    static bool AtTransport(PlayerbotAI* botAI);
 
 private:
     // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).

@@ -25,6 +25,8 @@
 #include "ErrandRules.h"
 #include "GoalTypes.h"
 #include "MoneyNeedRules.h"
+#include "ObjectiveTable.h"
+#include "ObjectiveWishRules.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
 #include "SessionRules.h"
@@ -184,6 +186,22 @@ struct SessionGoal
     std::uint32_t zone{0};
 };
 
+// What a plan's fill had for the gather session under way (economy EC57, the trace of a session replaced): an option of
+// the fill, its line's own circuit (OfferSessionGoal), or why neither
+enum class SessionOffer : std::uint8_t
+{
+    None,  // no gather session under way as the plan was asked
+    Held,
+    Offered,
+    NoPlace,  // the session's first stop not found again, or on another map
+    NoStop,   // no usable stop of the line left worth its walk
+    Stalled,  // the zone's gathering ended for danger
+    Bags,     // no room for a take
+    Count
+};
+constexpr std::array<std::string_view, static_cast<std::size_t>(SessionOffer::Count)> SESSION_OFFER_WORDS{
+    "asked_before", "held", "offered", "no_place", "no_stop", "stalled", "bags"};
+
 // Whether a plan's option (its kind and target; for a gather its line and zone, Option::gatherLine and gatherZone)
 // goes on with the session under way
 inline bool SessionHolds(SessionGoal const& goal, GoalKind kind, std::uint32_t target, std::uint16_t line,
@@ -247,6 +265,18 @@ struct DungeonCandidate
     std::vector<DungeonWish::DungeonQuest> quests;
 };
 
+// An outdoor PvP area on the bot's map (outdoor-pvp-objectives WOP14), listed on the map thread while world PvP is on.
+// AddObjectives adds the bot's own facts (its side, level and traits) to the wish's; the job measures the way
+// (FillObjectiveWays)
+struct ObjectiveCandidate
+{
+    Objectives::Area area{Objectives::Area::EasternPlaguelands};
+    Place place;              // its nearest point, or its depot for the bot's side
+    float walkMinutes{0.0f};  // NaN until the job fills it; negative: no way
+    Objectives::WishFacts facts;
+    std::uint32_t crowding{0};  // own-side bots at it or on their way beyond the company its places welcome
+};
+
 struct Situation
 {
     RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
@@ -276,6 +306,7 @@ struct Situation
     bool trainingWanted{false};
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
+    std::vector<ObjectiveCandidate> objectives;
     std::vector<GatherNode> waters;      // fishing trips (professions WR16b, Fish::TripOption): id the water's area
     std::uint32_t gatherRefusedItem{0};  // a wanted material only creatures the bot may not fight give (WR20c)
     float gatherRefusedLevels{0.0f};     // the least levels those creatures are above the bot
@@ -337,7 +368,7 @@ struct Situation
     std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
-    std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
+    std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest
     std::vector<std::pair<std::uint32_t, std::uint32_t>> classCrumbs;  // PlanGoals: (quest, its breadcrumb in the log)
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
     RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route
@@ -362,6 +393,7 @@ struct Situation
     SessionRules::SessionInput session;
     // The session under way (GoalApply::SessionRun): its goal stays the session option in every plan until it ends
     std::optional<SessionGoal> sessionGoal;
+    SessionOffer sessionOffer{SessionOffer::None};  // what the fill had for it (EC57)
     // Strength SG8 (PLAN 3.6): the circuit an earning Choose named walks (Strength::EarnCircuit), kept apart from the
     // profession's gather option in nodes; none when no earning was chosen or no circuit fetches copper
     std::optional<GatherNode> earn;

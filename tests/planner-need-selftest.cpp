@@ -492,15 +492,13 @@ std::string SecondDiff(SkillPathBridge::Computed const& a, SkillPathBridge::Comp
 
 // market: the typical prices the path sees (WA7a); empty: only vendors buy and sell
 SkillPathBridge::Computed PathOf(Snapshot const& bot, UpkeepIndex const& index, PathSample const& sample,
-                                 Recipes::RecipeIndex const& recipes, bool sells = true, Market::View market = {},
-                                 SkillPath::Fault fault = SkillPath::Fault::None)
+                                 Recipes::RecipeIndex const& recipes, bool sells = true, Market::View market = {})
 {
     SkillPath::PathWorld world{recipes,
                                [](std::uint32_t spell) { return MayLearn(spell); },
                                [&recipes](std::uint32_t item) { return StandInSell(recipes, item); },
                                {},
                                {},
-                               fault,
                                SkillPathBridge::ToolSourcesOf(ToolPrice),
                                std::move(market),
                                {}};
@@ -809,19 +807,14 @@ void SecondChoices(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes
               << " (short of gold), no market: " << SecondText(held.path.second) << "\n";
     Check(held.path.second.craft && !held.path.second.gatherer && !held.path.second.take,
           std::string(enchanter.name) + ", short of gold, no market: no second gatherer, the craft waits");
-    // a market that buys no gatherer's yields (cloth only, WA7a): the craft still waits; the control weighs a gatherer
-    // for any market view and must take one
+    // a market that buys no gatherer's yields (cloth only, WA7a): the craft still waits
     Market::View const cloth =
         MarketOf(recipes, [](std::uint32_t item) { return item == LINEN_CLOTH || item == WOOL_CLOTH; });
     SkillPath::SecondChoice const clothOnly = PathOf(poorEnchanter, index, enchanter, recipes, true, cloth).path.second;
-    SkillPath::SecondChoice const anyMarket =
-        PathOf(poorEnchanter, index, enchanter, recipes, true, cloth, SkillPath::Fault::AnyMarket).path.second;
     std::cout << "  " << enchanter.name << ", " << Money(poor)
-              << " (short of gold), a market for cloth only: " << SecondText(clothOnly)
-              << "\n    control any_market: " << SecondText(anyMarket) << "\n";
+              << " (short of gold), a market for cloth only: " << SecondText(clothOnly) << "\n";
     Check(clothOnly.craft && !clothOnly.gatherer && !clothOnly.take,
           std::string(enchanter.name) + ", a market for no gatherer's yields: no second gatherer, the craft waits");
-    Check(anyMarket.gatherer != 0, "control any_market: a gatherer weighed where the market buys none of its yields");
     // a market that buys the gatherers' yields above the vendors (WR23, WA7a): the gatherer weighed with its proceeds
     Market::View const gathered = MarketOf(recipes, GatheredBy(recipes));
     SkillPathBridge::Computed const tookGatherer = PathOf(poorEnchanter, index, enchanter, recipes, true, gathered);
@@ -928,32 +921,25 @@ void ReviewProbes(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
     stretch.steps.push_back(casts);
     bracers.weighed.push_back(stretch);
     bracers.chosen = 0;
-    for (SkillPath::Fault const fault : {SkillPath::Fault::NoExpand, SkillPath::Fault::None})
-    {
-        SkillPath::PathWorld const world{
-            recipes, [](std::uint32_t spell) { return MayLearn(spell); }, nullptr, {}, {}, fault, {}, {}, {}};
-        SkillPath::Weigher const weigher(smith, world);
-        SkillPath::Claims const claims = weigher.Claim(bracers);
-        std::vector<SkillPath::Want> const wants = weigher.Wants(bracers, claims);
-        std::ostringstream shown;
-        for (SkillPath::Want const& want : wants)
-            shown << " want " << want.item << " x" << want.count;
-        for (SkillPath::Craft const& craft : claims.queue)
-            shown << " craft " << craft.spell << " x" << craft.casts << (craft.forSkill ? " (skill)" : "");
-        bool const fixed = fault == SkillPath::Fault::None;
-        std::cout << "  a smith with 40 copper ore, 38 bracers casts chosen"
-                  << (fixed ? "" : " (wants unexpanded, as the review found)") << ":" << shown.str() << "\n";
-        if (!fixed)
-            continue;
-        bool const wantsBar = std::any_of(wants.begin(), wants.end(),
-                                          [](SkillPath::Want const& want) { return want.item == COPPER_BAR; });
-        bool const wantsOre = std::any_of(wants.begin(), wants.end(), [](SkillPath::Want const& want)
-                                          { return want.item == COPPER_ORE && want.count == 36; });
-        Check(!wantsBar && wantsOre, "the smith wants 36 more ore, not the 76 bars it smelts");
-        Check(claims.queue.size() == 2 && claims.queue[0].spell == SMELT_COPPER && claims.queue[0].casts == 40 &&
-                  claims.queue[0].forSkill && claims.queue[1].spell == COPPER_BRACERS && claims.queue[1].casts == 20,
-              "its queue smelts the 40 ore first, then the 20 bracers casts the bars allow");
-    }
+    SkillPath::PathWorld const world{
+        recipes, [](std::uint32_t spell) { return MayLearn(spell); }, nullptr, {}, {}, {}, {}, {}};
+    SkillPath::Weigher const weigher(smith, world);
+    SkillPath::Claims const claims = weigher.Claim(bracers);
+    std::vector<SkillPath::Want> const wants = weigher.Wants(bracers, claims);
+    std::ostringstream shown;
+    for (SkillPath::Want const& want : wants)
+        shown << " want " << want.item << " x" << want.count;
+    for (SkillPath::Craft const& craft : claims.queue)
+        shown << " craft " << craft.spell << " x" << craft.casts << (craft.forSkill ? " (skill)" : "");
+    std::cout << "  a smith with 40 copper ore, 38 bracers casts chosen:" << shown.str() << "\n";
+    bool const wantsBar =
+        std::any_of(wants.begin(), wants.end(), [](SkillPath::Want const& want) { return want.item == COPPER_BAR; });
+    bool const wantsOre = std::any_of(wants.begin(), wants.end(), [](SkillPath::Want const& want)
+                                      { return want.item == COPPER_ORE && want.count == 36; });
+    Check(!wantsBar && wantsOre, "the smith wants 36 more ore, not the 76 bars it smelts");
+    Check(claims.queue.size() == 2 && claims.queue[0].spell == SMELT_COPPER && claims.queue[0].casts == 40 &&
+              claims.queue[0].forSkill && claims.queue[1].spell == COPPER_BRACERS && claims.queue[1].casts == 20,
+          "its queue smelts the 40 ore first, then the 20 bracers casts the bars allow");
 
     // a flush level-20 miner with engineering unlearned, with and without a hammer in its bags
     PathSample const hammer{"level-20 warrior, mining 90, engineering unlearned, a hammer",
@@ -1075,7 +1061,7 @@ std::size_t SaleCrafts(SkillPath::Path const& path)
 
 // WA7a (PLAN 3.7): sample bots' paths and second choices without and with a market, and the empty-market equality: a
 // view with an empty snapshot and one whose entries carry no sale give the vendor-only path and needs byte for byte
-// (Serial). Control: weighing a second gatherer for any view (Fault::AnyMarket) must break it
+// (Serial)
 void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
 {
     std::cout << "Scenario: paths and second choices without and with a market (WA7a)\n";
@@ -1113,7 +1099,6 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
     cheap.snapshot = cheapSnapshot;
     std::size_t compared = 0;
     std::size_t differ = 0;
-    std::size_t controlDiffer = 0;
     std::size_t unsoldDiffer = 0;
     std::size_t changed = 0;
     // The path's buy lines (WA7b, WPC15): exactly the wanted materials, each at most what getting it otherwise costs
@@ -1178,9 +1163,6 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
             plainLines += linesOf(plain.path);
             plainAuctionLines += auctionLines - auctionBefore;
             plainSales += SaleCrafts(plain.path);
-            std::string const control =
-                Serial(PathOf(bot, index, sample, recipes, true, unsold, SkillPath::Fault::AnyMarket));
-            controlDiffer += serial != control ? 1 : 0;
             if (money != PATH_MONEY[0] && money != PATH_MONEY[4])
                 continue;
             SkillPathBridge::Computed const sold = PathOf(bot, index, sample, recipes, true, gathered);
@@ -1203,11 +1185,9 @@ void MarketPaths(UpkeepIndex const& index, Recipes::RecipeIndex const& recipes)
                       << SaleWords(all.path) << "; a sixth of the price " << SaleWords(bargain.path) << "\n";
         }
     std::cout << "  empty-market equality: " << compared << " bots compared, " << differ
-              << " differ; a market that sold nothing (first lots): " << unsoldDiffer
-              << " differ; control any_market: " << controlDiffer << " differ; " << changed
+              << " differ; a market that sold nothing (first lots): " << unsoldDiffer << " differ; " << changed
               << " printed bots change with a market\n";
     Check(compared > 0 && differ == 0, "an empty market gives every sample the vendor-only path and needs");
-    Check(controlDiffer > 0, "control any_market: a market without prices changes a decision");
     std::cout << "  path buy lines (WA7b, WPC15): " << plainLines << " without a market (" << plainAuctionLines
               << " the auction's), " << marketLines << " with one (" << marketAuctionLines << " the auction's); "
               << "violations " << lineViolations << "; control auction-cost ceilings: " << controlCaught << '\n';
@@ -1345,8 +1325,8 @@ void CraftReferencesLive(Recipes::RecipeIndex const& recipes, std::string const&
         auto const found = levels.find(item);
         return found != levels.end() ? found->second : 0;
     };
-    SkillPath::PathWorld const world{recipes, {}, {}, {}, {}, SkillPath::Fault::None, {}, {}, {}, {}, productLevel, {}};
-    SkillPath::PathWorld const blind{recipes, {}, {}, {}, {}, SkillPath::Fault::None, {}, {}, {}, {}, {}, {}};
+    SkillPath::PathWorld const world{recipes, {}, {}, {}, {}, {}, {}, {}, {}, productLevel, {}};
+    SkillPath::PathWorld const blind{recipes, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     auto const stateOf =
         [](SkillPath::PathWorld const& paths, std::uint16_t skill, std::uint32_t level, std::uint32_t value)
     {

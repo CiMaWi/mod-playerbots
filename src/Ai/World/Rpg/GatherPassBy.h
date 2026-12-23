@@ -9,15 +9,19 @@
 
 #include <cstdint>
 
+#include "Define.h"
 #include "ObjectGuid.h"
 
+class Creature;
 class LootObject;
+class Player;
 class PlayerbotAI;
 
 namespace Gather
 {
 struct PushOut;
-}
+enum class WayStep : std::uint8_t;
+}  // namespace Gather
 
 // Passing by (professions plan WR13c, DECISIONS WR.14): the gather rules (GatherRules.h JudgeNode, JudgeHide) in front
 // of the loot stack, for a persistent bot whose newest plan brought gather rates (in every status, a trip's too);
@@ -37,6 +41,10 @@ bool Settle(PlayerbotAI* botAI, ObjectGuid guid, LootObject const* known = nullp
 // OpenLootAction::RequestLoot, at a harvest or a skin cast: the take row of a target the gate let through
 void NoteTake(PlayerbotAI* botAI, ObjectGuid guid, bool skin);
 
+// LootObjectStack, as a loot window closed: an emptied corpse whose hide was let through is a loot target again at
+// once, before the bot turns to its next fight (economy EC57)
+void OfferHide(PlayerbotAI* botAI, ObjectGuid corpse);
+
 // StoreLootAction: true when the bot takes every item of the corpse, so that it can be skinned (the hide pays); a
 // hide that does not pay is a pass
 bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse);
@@ -51,6 +59,37 @@ void NoteStatusEnd(PlayerbotAI* botAI, std::uint32_t oldStatus);
 // player master: room for its single take (economy EC5, DECISIONS EC.11, Gather::TakeRoom), no bag fill limit. A bot
 // that keeps no possessions keeps the bag fill limit its loot is stored by (StoreLootAction)
 bool HasRoom(PlayerbotAI* botAI, ObjectGuid guid);
+// Whether a held stack takes the main yield of a gather status's stop (its spawn key); false for a creature stop
+// (economy EC56)
+bool StacksStop(Player* bot, uint32 stop);
+
+// Kills on the way (economy EC9b, WayKillRules.h), on the bot's map thread
+// AddAllLootAction's look, at most every WAY_LOOK_MS: the best creature in sight that gives a material the skill path
+// lacks (Gather::KillOnTheWay) becomes the bot's one named pick. No creature search while the path lacks nothing here
+void LookForKill(PlayerbotAI* botAI);
+
+// The bot holds a pick (the trigger). O(1)
+bool HoldsKill(PlayerbotAI* botAI);
+
+// The pick's next step and its creature; writes the pick's end row and clears it at an end
+Gather::WayStep NextWayStep(PlayerbotAI* botAI, Creature*& creature);
+
+// A walk or an attack of the pick failed
+void NoteWayRefusal(PlayerbotAI* botAI);
+
+// "new rpg attack quest target" on the pick; WayTarget names it to the attack while the call runs (else empty)
+bool AttackWayTarget(PlayerbotAI* botAI);
+ObjectGuid WayTarget(PlayerbotAI* botAI);
+
+// BotEvents' OnDamage: the bot itself damaged the unit; at the pick its pet is free again. O(1)
+void NoteWayHit(PlayerbotAI* botAI, ObjectGuid victim);
+
+// Every update of the bot, in combat too: the pet is held passive while Gather::HoldsPet says so, and gets its own
+// react state back when it no longer does. Two pointer reads without a pick
+void KeepWayPet(PlayerbotAI* botAI);
+
+// The pet's own react state back at once, before a save that ends the bot's AI (a logout)
+void FreeWayPet(PlayerbotAI* botAI);
 }  // namespace GatherPassBy
 
 // LootAction.cpp: what the bot's full bags may push out for a take (DestroyForLoot's rule without its destroy, EC5)

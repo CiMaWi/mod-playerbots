@@ -246,7 +246,7 @@ uint64 LogNow(Player* bot)
     quests.reserve(bot->GetQuestLogSize());
     FillSlots(bot, quests);
     std::vector<uint16> items;
-    items.reserve(quests.size() * QUEST_ITEMS);
+    items.reserve(quests.size() * (QUEST_ITEMS + QUEST_FETCHES));
     for (QuestSlot const& slot : quests)
         items.insert(items.end(), slot.items.begin(), slot.items.end());
     return GoalApply::LogSignature(quests, bot->GetLevel(), items);
@@ -449,6 +449,20 @@ void LogSessionEnd(PlayerbotAI* botAI, GoalApply::SessionRun const& run, GoalApp
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"minutes", static_cast<float>(SessionMinutes(run))});
     alternatives.Add({"lag", static_cast<float>(SessionRules::Lag(run.reference, run.startValue))});
+    // Economy EC57: a replaced gather session: what the plan that replaced it had for it, 1 when its option was ranked
+    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    if (end == GoalApply::SessionEnd::Replaced && goals && goals->plan && run.goal.kind == Goals::GoalKind::Gather)
+    {
+        std::vector<Goals::Option> const& ranked = goals->plan->ranked.options;
+        bool const holds = std::any_of(ranked.begin(), ranked.end(),
+                                       [&run](Goals::Option const& option)
+                                       {
+                                           return Goals::SessionHolds(run.goal, option.kind, option.target,
+                                                                      option.gatherLine, option.gatherZone);
+                                       });
+        alternatives.Add(
+            {Goals::SESSION_OFFER_WORDS[static_cast<std::size_t>(goals->plan->sessionOffer)], holds ? 1.0f : 0.0f});
+    }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession, SESSION_WORD, GoalApply::SessionEndWord(end),
                        value > run.startValue ? static_cast<float>(value - run.startValue) : 0.0f, alternatives,
                        run.skill);

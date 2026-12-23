@@ -298,6 +298,17 @@ void Table()
     Check(may(HIGH), "accept: a quest the game lets it take is taken however high its level");
     Check(is(refusal(DAILY), "repeats") && is(refusal(REPEATABLE), "repeats"),
           "accept: no daily, weekly or repeatable quest (WQ.46 item 5)");
+    {
+        // Outdoor-pvp-objectives WOP15
+        Ids const objectives{DAILY};
+        QuestLog::Facts facts = FactsOf(bot);
+        facts.objectiveQuests = objectives;
+        auto const onVisit = [&](std::uint32_t id, bool gameAllows)
+        { return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(*index.Find(id), gameAllows, false), facts)); };
+        Check(is(onVisit(DAILY, true), "none"), "accept: a visit's daily is taken");
+        Check(is(onVisit(DAILY, false), "game"), "accept: but not twice a day");
+        Check(is(onVisit(REPEATABLE, true), "repeats"), "accept: a visit lets no other repeatable quest through");
+    }
     Check(!may(LISTED) && is(refusal(LISTED), "listed"), "accept: a quest listed as impossible is refused (QU.11)");
     Check(QuestLog::Abandon(HeldOf(listed, false), GrayLevel(20)) == Drop::Keep,
           "abandon: a held listed quest stays until it is grey");

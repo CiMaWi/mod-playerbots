@@ -136,17 +136,14 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
     return bot;
 }
 
-// The path's recipes and ranks for the needs, with the chosen stretch's skill
+// The path's recipes and ranks for the needs; a path without a chosen stretch may still buy a research spell (EC63)
 inline std::vector<UpkeepNeeds::PathPurchase> PurchasesOf(SkillPath::Path const& path)
 {
     std::vector<UpkeepNeeds::PathPurchase> purchases;
-    if (path.chosen < 0 || static_cast<std::size_t>(path.chosen) >= path.weighed.size())
-        return purchases;
-    std::uint16_t const skill = path.weighed[static_cast<std::size_t>(path.chosen)].skill;
     for (SkillPath::Purchase const& purchase : path.needs)
         if (purchase.kind != SkillPath::StepKind::Tool)  // a vendor's tool is the profession's own need
-            purchases.push_back(
-                {purchase.spell, skill, purchase.copper, purchase.kind == SkillPath::StepKind::Rank, purchase.item});
+            purchases.push_back({purchase.spell, purchase.skill, purchase.copper,
+                                 purchase.kind == SkillPath::StepKind::Rank, purchase.item});
     return purchases;
 }
 
@@ -239,8 +236,6 @@ inline bool MarketPays(SkillPath::PathWorld const& world, ProfessionRules::Skill
 {
     if (world.market.Empty())
         return false;
-    if (world.fault == SkillPath::Fault::AnyMarket)
-        return true;
     auto const pays = [&world](std::uint32_t item)
     {
         double const vendor = world.sellCopper ? world.sellCopper(item) : 0.0;

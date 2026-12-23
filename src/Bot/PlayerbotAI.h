@@ -43,6 +43,7 @@
 
 class Action;
 class AiObjectContext;
+class BotSkill;
 class BotTactics;
 class BotTravel;
 class Creature;
@@ -53,6 +54,14 @@ enum class TurnSnapSite : uint8;  // NaturalTurn.h
 // PvpTestCounters.h
 enum class TacticCounter : uint8;
 struct PvpTestCounterBlock;
+namespace Tune
+{
+struct TuneSet;  // Tune.h
+}
+namespace Without
+{
+struct Set;  // Without.h
+}
 namespace CombatRecord
 {
 struct State;  // CombatRecord.h
@@ -79,6 +88,10 @@ struct RpgMemos;    // RpgMemos.h
 namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
+}
+namespace Objectives
+{
+struct Memory;  // ObjectiveMemory.h
 }
 namespace EngineRules
 {
@@ -114,6 +127,8 @@ namespace WorldPvp
 {
 struct PvpMemory;
 struct BotEnthusiasm;
+struct FlagState;
+struct ThreatMemo;
 }
 
 namespace ItemUse
@@ -127,7 +142,26 @@ namespace Awareness
 struct Store;
 }
 
+namespace TargetPick
+{
+struct State;
+}
+
+namespace HiddenMemory
+{
+struct Store;  // closed: only HiddenMemory.cpp knows it
+struct Free
+{
+    void operator()(Store* store) const;
+};
+}  // namespace HiddenMemory
+
 namespace Steering
+{
+struct Store;
+}
+
+namespace EnemyPicture
 {
 struct Store;
 }
@@ -427,6 +461,9 @@ enum : uint32
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
+    Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
+    TestCast = 1u << 15,    // a test's casts and hits wait or run (TestCaster::Update)
+    Last = TestCast,        // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -697,7 +734,10 @@ public:
     void SetPvpSkill(uint8 skill, uint8 firstRoll = 0);
     // The first roll SetPvpSkill was given (the skill when it had none), 0 before the first call
     uint8 GetPvpSkillFirstRoll() const { return pvpSkillFirstRoll; }
-    // The bot's tactics (BotTactics.h): its skill profile, natural timing, opponent memory and tactic states
+    // The bot's hidden skill and what it derives (BotSkill.h)
+    BotSkill& GetBotSkill() { return *botSkill; }
+    BotSkill const& GetBotSkill() const { return *botSkill; }
+    // The bot's tactics (BotTactics.h): natural timing, opponent memory and tactic states
     BotTactics& GetTactics() { return *tactics; }
     BotTactics const& GetTactics() const { return *tactics; }
     // The bot's travel block (BotTravel.h): passenger check, aboard placement, loot interaction, travel trace
@@ -720,7 +760,15 @@ public:
     // costs one flag test. The block stays until logout; a bot that never counted reads an empty one.
     void SetPvpTestCounting(bool on);
     bool IsPvpTestCounting() const { return pvpTestCounting; }
+    // VT6, while counting only: a death of the bot (spiritForm: it goes into Spirit of Redemption), and its health and
+    // mana at the arena's end
+    void AddPvpTestDeath(bool spiritForm = false);
+    // A death the core has counted (`deaths`, the score's) and no death hook has told yet is noted now
+    void AddPvpTestMissedDeath(uint32 deaths);
+    void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
+    // The block to write into while the match counts, else null (Occasion)
+    PvpTestCounterBlock* GetPvpTestCountingBlock() { return pvpTestCounting ? pvpTestCounters.get() : nullptr; }
     void CountPvpTestReceivedCc(uint32 drGroup);
     void CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune);
     void CountPvpTestOwnBreak()
@@ -774,6 +822,9 @@ public:
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
+    // The next check, of both engines, no later than the earliest due time of what the bot has seen; after the delay
+    // was set
+    void WakeForDue();
     uint32 LastWokenBy() const { return lastWokenBy; }
     // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
     // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
@@ -836,6 +887,15 @@ public:
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     TestConstraints::Set testConstraints{0};
+    // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved
+    std::shared_ptr<Tune::TuneSet const> testTune;
+    // What the row `tactics` leaves out for the bot (Without.h); null without it; not saved
+    std::shared_ptr<Without::Set const> testWithout;
+    // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
+    bool LeftOutSpell(uint32 spellId) const;
+    // A stealthed rogue at an enemy player: what would end its stealth waits while an opener can still land
+    // (RogueOpeningRules.h)
+    bool OpenerFirst(uint32 spellId) const;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -853,6 +913,8 @@ public:
     // The RPG actions' memos (RpgMemos.h): the inn checks, the move-far progress, the ghost's and the quest
     // giver's; a reset starts them fresh
     RpgMemos& rpgMemos;
+    // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
+    Objectives::Memory& objectiveMemory;
     // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
     // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
     Pursuit::Clocks& pursuitClocks;
@@ -860,22 +922,38 @@ public:
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
     std::unique_ptr<WorldPvp::PvpMemory> pvpMemory;
-    // World PvP's enthusiasm (FightEnthusiasm.h), lazily; not saved
+    // World PvP's enthusiasm and the bot's killers (FightEnthusiasm.h), lazily; saved by PvpKeep.h
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
+    // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
+    std::unique_ptr<WorldPvp::FlagState> pvpFlag;
+    // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
+    std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The last search for one near the bot (WorldPvp::LookForThreats)
+    std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};
+    // When the bot last held off an attacker at hand (open-world fights VW13), 0: never. Not in the enthusiasm: a bot
+    // that is not persistent has none
+    uint32 heldOffMs{0};
     // The item use path's timed use until its row (ItemUse.h), lazily; not saved
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved
     std::unique_ptr<ItemUse::BotUsable> botUsable;
+    // Which enemy player the bot fights and since when (PlayerTargetPick.h), lazily in its first such fight; not saved
+    std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
+    // The memory of hidden enemies (HiddenMemory.h), while an enemy that can hide is near; not saved
+    std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
     // press; a reader never makes it; not saved
     std::unique_ptr<GroupClaims::Store> groupClaims;
+    // What the bot saw of its enemies (EnemyPicture.h), made at the first note or question in a fight with
+    // players; not saved
+    std::unique_ptr<EnemyPicture::Store> enemyPicture;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);
@@ -891,6 +969,7 @@ public:
 private:
     // BotTactics steps the AI's own cadence in place: nextAICheckDelay, checkStaggerMs, currentState
     friend class BotTactics;
+    friend class BotSkill;  // reads checkStaggerMs
 
     // The miss switch's pre-gate half (Playerbots.Test.MissLog): a step's old guard that passes while its bit is clear
     void LogPreGateMisses() const;
@@ -961,6 +1040,7 @@ protected:
     std::atomic<uint32> events{0};
     bool wasMoving = false;
     bool wasCasting = false;
+    uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
     // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
     ObjectGuid petSeen;
@@ -1017,6 +1097,7 @@ protected:
     std::atomic<uint32> tacticMask{0};
     std::atomic<uint8> tacticContext{static_cast<uint8>(TacticContext::Pve)};
     // Made by the constructors, never null (CS5 design 4.1)
+    std::unique_ptr<BotSkill> botSkill;  // before tactics, which holds a reference
     std::unique_ptr<BotTactics> tactics;
     std::unique_ptr<BotTravel> botTravel;
     // The work mask (CS5 design 6.2; BotWork's bits)

@@ -94,6 +94,9 @@ struct BotStateFacts
 // False (facts reset) off the world thread, or for a guid that is not an online bot in the world.
 bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotStateFacts& facts);
 
+// Groups-3 GC4: the raw guid of the one the bot follows (CompanyRules::Followed); 0 for nobody. World thread.
+uint64_t FollowedBy(Player* bot);
+
 // J5f-b: the topics a conversation partner can ask about, read on demand (one bridge query, same thread rule). The
 // order is the wire index: append only.
 enum class BotStateTopic : uint8_t

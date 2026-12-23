@@ -40,8 +40,9 @@ public:
     // The harness: its records carry the server and a match id too
     static void Stamp(PvpTestMatchRecord& record);
     // The harness owns the match in this arena instance (call when the arena is created): at its end MatchLog keeps
-    // the extra fields for the harness job instead of writing a record of its own
-    static void Claim(uint32 instanceId, std::string const& matchId);
+    // the extra fields for the harness job instead of writing a record of its own. trace: the match keeps its trace,
+    // whatever Playerbots.MatchLog.TraceEvery chooses
+    static void Claim(uint32 instanceId, std::string const& matchId, bool trace = false);
     // The harness, when it builds its record: copies the ratings, honor and so on in; false when nothing was kept
     static bool Merge(uint32 instanceId, PvpTestMatchRecord& record);
 

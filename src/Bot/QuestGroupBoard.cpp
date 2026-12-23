@@ -879,6 +879,13 @@ bool QuestGroupBoard::FollowReach(uint32 group, float yards)
     return true;
 }
 
+bool QuestGroupBoard::HasFollowReach(uint32 group) const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const found = _state->groups.find(group);
+    return found != _state->groups.end() && found->second.followReach > 0.0f;
+}
+
 QuestGroupBoard::Review QuestGroupBoard::CompanyReview(uint64 member)
 {
     Review review;

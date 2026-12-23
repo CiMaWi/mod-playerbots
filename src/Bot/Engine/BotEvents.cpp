@@ -7,21 +7,30 @@
 #include "BotEvents.h"
 
 #include "Awareness.h"
+#include "BotSkill.h"
 #include "Creature.h"
+#include "EnemyPicture.h"
 #include "FoodActions.h"
+#include "GameTime.h"
+#include "GatherPassBy.h"
 #include "Group.h"
-#include "ItemUsable.h"
 #include "ItemUse.h"
+#include "Live.h"
 #include "LoadoutSwap.h"
+#include "Log.h"
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SurvivalWatch.h"
 #include "ThreatManager.h"
+#include "Timer.h"
 #include "Unit.h"
 
 // The server's hooks that note events on bots (BotEvents.h). Each runs on the map thread of the unit it is about and
@@ -66,12 +75,43 @@ void NotifyThreatened(Unit const* creature, uint32 events)
             botAI->Notify(events);
 }
 
+// Another unit's aura came onto a player: the bots of its group near it that can remove it. Bots of its own map only,
+// so what they have cast before is read on their own thread
+void NotifyDispellers(Player const* player, Aura const* aura)
+{
+    Group const* const group = player->GetGroup();
+    uint32 const type = aura->GetSpellInfo()->Dispel;
+    if (!group || type == DISPEL_NONE || type >= 32)
+        return;
+
+    // The hook runs at every refresh too, as at the ticks of a spell that puts its aura on again
+    if (GameTime::GetGameTime().count() - aura->GetApplyTime() > 1)
+        return;
+
+    AuraApplication const* const application = aura->GetApplicationOfTarget(player->GetGUID());
+    if (!application || application->IsPositive())
+        return;
+
+    for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (!member || member == player || !ReachRule::InReach(player, member) || !member->IsInMap(player))
+            continue;
+
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(member);
+        if (botAI && (botAI->GetBotSkill().Reactions().Dispels() & (1u << type)) &&
+            member->IsWithinDist(player, sPlayerbotAIConfig.SpellDistance * 2))
+            botAI->Notify(BotEvents::AllyAura);
+    }
+}
+
 class BotEventsUnitScript : public UnitScript
 {
 public:
     BotEventsUnitScript()
         : UnitScript("BotEventsUnitScript", true,
-                     {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH})
+                     {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE, UNITHOOK_ON_UNIT_DEATH,
+                      UNITHOOK_ON_DAMAGE_TAKEN})
     {
     }
 
@@ -88,14 +128,29 @@ public:
 
         Player const* const player = victim->ToPlayer();
         if (!player)
+        {
+            // Economy EC9b: the bot's own hit on its kill on the way
+            if (PlayerbotAI* const botAI = BotOf(attacker))
+                GatherPassBy::NoteWayHit(botAI, victim->GetGUID());
             return;
+        }
+        bool const crosses = BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth());
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
         {
             botAI->Notify(BotEvents::Damage);
-            ItemUse::NoteDamageTaken(botAI, damage);  // CF.267: the time to live's measured loss
+            if (crosses)
+                botAI->GetBotSkill().Reactions().NoteFall(getMSTime());
         }
-        if (player->GetGroup() && BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth()))
+        if (player->GetGroup() && crosses)
             NotifyGroup(player, BotEvents::AllyHurt);
+    }
+
+    // The hit as it was dealt, an absorbed one too: the time to live's measured loss (CF.267, VR2)
+    void OnDamageTaken(Unit* /*attacker*/, Unit* victim, uint32 damage, uint32 absorbed, SpellSchoolMask schoolMask,
+                       DamageEffectType /*damageType*/) override
+    {
+        if (Player* const player = victim ? victim->ToPlayer() : nullptr)
+            Live::NoteDamage(player, damage, absorbed, (schoolMask & SPELL_SCHOOL_MASK_NORMAL) != 0);
     }
 
     void OnAuraApply(Unit* unit, Aura* aura) override
@@ -104,6 +159,11 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(unit))
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
+        if (aura->GetCasterGUID() != unit->GetGUID())
+        {
+            NotifyDispellers(unit->ToPlayer(), aura);
+            EnemyPicture::OnStun(unit->ToPlayer(), aura);
+        }
     }
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
@@ -135,8 +195,13 @@ public:
 
         if (Player const* const player = unit->ToPlayer())
         {
+            EnemyPicture::OnDeath(unit->ToPlayer());
             if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
+            {
                 botAI->Notify(BotEvents::Died);
+                if (botAI->IsPvpTestCounting())
+                    SurvivalWatch::Died(botAI);
+            }
             NotifyGroup(player, BotEvents::AllyHurt);
         }
 
@@ -165,6 +230,12 @@ public:
         if (!spell || !caster || spell->IsTriggered())
             return;
 
+        // What the answers of the reaction trace led to (SkillStrategy.cpp), on the same clock
+        if (caster->IsPlayer())
+            LOG_TRACE("playerbots.reaction", "press bot {} spell {} unit {} cast {} now {}",
+                      caster->GetGUID().GetCounter(), spell->GetSpellInfo()->Id,
+                      spell->m_targets.GetUnitTargetGUID().GetRawValue(), spell->GetCastTime(), getMSTime());
+
         if (caster->IsCreature() && caster->IsInCombat() && !caster->GetCharmerOrOwnerPlayerOrPlayerItself())
         {
             NotifyThreatened(caster, BotEvents::EnemyCast);
@@ -178,12 +249,14 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use and awareness hear every cast and cancel, a quest object's use its opening spell (planner-5 PY23)
+    // Item use, awareness and the enemy picture hear every cast, item use every cancel, a quest object's use its opening
+    // spell (planner-5 PY23)
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
         NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
+        EnemyPicture::OnSpellCast(spell, caster);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override

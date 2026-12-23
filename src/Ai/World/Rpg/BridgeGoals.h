@@ -35,7 +35,7 @@ enum class BridgeAnswer : std::uint8_t
 {
     Done,          // the goal is the bot's (source bridge) and its executor runs; a pause or a resume took effect
     NotPlanner,    // the planner does not run the bot: a real master, or not persistent
-    GoalHeld,      // kept for the refusal words (BridgeAbilities); no slot holder answers it now
+    GoalHeld,      // a quest order for the open aim of the bot's company: its person leads there (groups-3 GC4)
     UnknownPlace,  // neither a known place's name nor x,y,z,map
     NoRoute,       // no route from the bot to the place, or the travel graph is not ready
     NoSuchQuest,   // the quest is not in the bot's log, or it failed

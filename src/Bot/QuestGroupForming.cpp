@@ -626,7 +626,7 @@ bool QuestGroupBoard::Ask(Player* asker, Player* candidate, Trigger trigger, Pla
 
 void QuestGroupBoard::Apply(FormAnswer const& answer)
 {
-    auto const count = [this](uint32 State::* counter)
+    auto const count = [this](uint32 State::*counter)
     {
         std::lock_guard<std::mutex> lock(_state->formMutex);
         ++((*_state).*counter);

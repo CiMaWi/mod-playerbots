@@ -16,8 +16,8 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "CcTacticStrategy.h"
 #include "CombatTarget.h"
+#include "ControlStrategy.h"
 #include "FocusState.h"
 #include "Group.h"
 #include "NaturalReaction.h"
@@ -32,6 +32,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
+#include "Tune.h"
 
 namespace
 {
@@ -307,7 +308,8 @@ float TacticHoldMultiplier::GetValue(Action* action)
     if (!skull.IsEmpty() && candidateGuid == skull)
         return Answer(candidateGuid, FOCUS_VERDICT_MARK, true, nowMs);
 
-    HoldParams const& params = state.Params.Hold;
+    HoldParams params = state.Params.Hold;
+    params.HoldMs = Tune::Value(botAI, Tune::Key::FocusHold, params.HoldMs);
     HoldInput input;
     input.HasTarget = true;
     input.TargetAlive = true;
@@ -596,6 +598,8 @@ bool ArenaPlanAction::Execute(Event /*event*/)
         // The planner's own numbers with what its team can do, once per match (the gates are open: all are in); the
         // moon mode as configured now (a .reload config applies from the next match)
         match.Team = state.Params.Team;
+        match.Team.HoldMs = Tune::Value(botAI, Tune::Key::FocusHold, match.Team.HoldMs);
+        match.Team.HealerWeight = Tune::Value(botAI, Tune::Key::FocusHealer, match.Team.HealerWeight);
         uint8 physical = 0;
         bool classCanControl = match.Team.CcCapable;
         for (uint8 index = 0; index < memberCount; ++index)
@@ -769,8 +773,10 @@ bool ArenaPlanAction::Execute(Event /*event*/)
     bool const physicalTeam = match.Team.PhysicalTeam;
     int32 margin = 0;
     if (prev.Kill != FOCUS_NONE && next.Kill != FOCUS_NONE)
-        margin = FocusKillScore(enemies[next.Kill], physicalTeam) -
-                 (FocusKillCandidate(enemies[prev.Kill]) ? FocusKillScore(enemies[prev.Kill], physicalTeam) : 0);
+        margin = FocusKillScore(enemies[next.Kill], physicalTeam, match.Team.HealerWeight) -
+                 (FocusKillCandidate(enemies[prev.Kill])
+                      ? FocusKillScore(enemies[prev.Kill], physicalTeam, match.Team.HealerWeight)
+                      : 0);
 
     RemarkInput input;
     input.Event = event;

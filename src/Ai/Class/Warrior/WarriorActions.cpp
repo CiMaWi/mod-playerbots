@@ -10,6 +10,7 @@
 #include <iterator>
 
 #include "AiFactory.h"
+#include "EnemyPicture.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "SpellInfo.h"
@@ -125,13 +126,10 @@ bool CastRetaliationAction::isUseful()
                 ++meleeAttackers;
             }
         }
-        else if (attacker->IsPlayer())
+        else if (attacker->IsPlayer() &&
+                 EnemyPicture::StyleOf(botAI, attacker) == EnemyPictureRules::Style::Melee)  // as far as seen
         {
-            Player* playerAttacker = attacker->ToPlayer();
-            if (playerAttacker && PlayerbotAI::IsMelee(playerAttacker))  // Reuse existing Player melee check
-            {
-                ++meleeAttackers;
-            }
+            ++meleeAttackers;
         }
 
         // Early exit if we already have enough melee attackers

@@ -159,6 +159,14 @@ struct RecipeItemRow  // an item whose use teaches a spell
     std::uint32_t buyCopper{0};
 };
 
+// Economy EC63: a recipe a research spell can teach (skill_discovery_template), from the caster's skill on
+struct DiscoveryRow
+{
+    std::uint32_t research{0};
+    std::uint32_t taught{0};
+    std::uint32_t reqSkill{0};
+};
+
 struct ProcessRow
 {
     ProcessKind kind{ProcessKind::Disenchant};
@@ -455,6 +463,7 @@ struct Gather
     std::vector<SpellRow> spells;
     std::vector<TrainerRow> trainers;
     std::vector<RecipeItemRow> recipeItems;
+    std::vector<DiscoveryRow> discoveries;
     std::vector<ProcessRow> processes;
     std::vector<ItemFact> items;
     std::vector<VendorRow> vendors;
@@ -632,6 +641,12 @@ struct RecipeSource
     std::uint32_t buyCopper{0};
 };
 
+struct Discovery
+{
+    std::uint32_t spell{0};
+    std::uint32_t skill{0};  // the caster's skill it is found from
+};
+
 struct Recipe
 {
     std::uint16_t skill{0};
@@ -668,6 +683,9 @@ struct Recipe
     std::uint32_t vellumLevel{0};
     // A derived scroll row (IsScrollKey(spell)): the vellum it takes, also one of its reagents; never dumped
     std::uint32_t vellum{0};
+    // Economy EC63, a research spell (a recipe without a product): the recipes one cast finds one of, each unknown one
+    // the skill allows as likely; never dumped
+    std::vector<Discovery> discovers;
 
     [[nodiscard]] std::uint32_t Green() const { return (yellow + grey) / 2; }
 };
@@ -851,6 +869,11 @@ public:
         for (RecipeItemRow const& row : gather.recipeItems)
             items[row.taught].push_back({row.item, row.vendors, row.buyCopper});
 
+        // A recipe the index leaves out (a locked one) stays in its pool: the core's cast can find it
+        std::unordered_map<std::uint32_t, std::vector<Discovery>> pools;
+        for (DiscoveryRow const& row : gather.discoveries)
+            pools[row.research].push_back({row.taught, row.reqSkill});
+
         for (AbilityRow const& ability : gather.abilities)
         {
             auto const found = spells.find(ability.spell);
@@ -888,6 +911,8 @@ public:
             }
             if (auto const source = items.find(recipe.spell); source != items.end())
                 recipe.items = source->second;
+            if (auto const pool = pools.find(recipe.spell); pool != pools.end() && !recipe.product)
+                recipe.discovers = pool->second;
             index._recipes.push_back(std::move(recipe));
         }
 
@@ -1413,8 +1438,13 @@ private:
         _derived = scrolls.size();
         for (Recipe& scroll : scrolls)
             _recipes.push_back(std::move(scroll));
+        // a spell can have a row for each group of classes: the greater class mask first, so that "the first of a
+        // spell" below is the same row with every standard library (std::sort leaves equal keys in any order)
         std::sort(_recipes.begin(), _recipes.end(), [](Recipe const& a, Recipe const& b)
-                  { return std::tie(a.skill, a.minRank, a.spell) < std::tie(b.skill, b.minRank, b.spell); });
+                  {
+                      return std::tie(a.skill, a.minRank, a.spell, b.classMask) <
+                             std::tie(b.skill, b.minRank, b.spell, a.classMask);
+                  });
         std::sort(_rungs.begin(), _rungs.end(), [](Rung const& a, Rung const& b)
                   { return std::tie(a.skill, a.cap, a.spell) < std::tie(b.skill, b.cap, b.spell); });
         std::sort(_processes.begin(), _processes.end(), [](Process const& a, Process const& b)

@@ -15,6 +15,8 @@
 // as markdown for the user. Exit code 1 on a failed check.
 // WA2b (AuctionPricing.h): the economy reference's auction cases as fixed values, planted asks and purchases, a
 // seeded search over markets and bots for ten invariants with their controls, and the printed decisions.
+// Economy EC55a (CraftedUses.h Pieces, CraftedAsks.h): the bags and gear of the dumped recipes, and with
+// `<exe> <repo> --asks <worn.tsv> <items.tsv>` what a pool of bots would ask for, as markdown (PrintAsks).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,12 +24,14 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -41,10 +45,12 @@
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
 #include "AuctionSeller.h"
+#include "CraftedAsks.h"
 #include "GearWorthRules.h"
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "StrengthRules.h"
 #include "TraitRules.h"
 
 using namespace AuctionRules;
@@ -517,7 +523,8 @@ struct World
 World RandomWorld(std::mt19937& rng)
 {
     auto pick = [&](int percent) { return static_cast<int>(rng() % 100) < percent; };
-    auto range = [&](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto range = [&](std::uint32_t low, std::uint32_t high)
+    { return static_cast<std::uint32_t>(low + rng() % (high - low + 1)); };
     auto real = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
     World world;
     std::uint32_t entry = 1;
@@ -2340,6 +2347,19 @@ void CheckBuyListHand()
     Check(mixed.size() == 3 && mixed[0].owner == LineOwner::Use && mixed[1].owner == LineOwner::Bag &&
               mixed[2].owner == LineOwner::Path,
           "a path line sorts after the use and bag lines");
+    auto const owned = [](LineOwner owner, std::uint32_t item) { return LineOf(owner, item, 1, 100.0, -1.0, 1.0f, 0); };
+    std::vector<BuyLine> const paid = BuyList(
+        {owned(LineOwner::Buff, 1), owned(LineOwner::Glyph, 2), owned(LineOwner::Gear, 3), owned(LineOwner::Use, 4)});
+    Check(paid.size() == 4 && paid[0].item == 4 && paid[1].item == 3 && paid[2].item == 2 && paid[3].item == 1,
+          "a glyph is paid after the gear and before the buffs");
+    Check(VisitPass(LineOwner::Use) == 0 && VisitPass(LineOwner::Path) == 0 && VisitPass(LineOwner::Glyph) == 1 &&
+              VisitPass(LineOwner::Buff) == 2,
+          "a visit decides the glyph lines after its first pass and before the buffs");
+    BuyChoice unbought;
+    unbought.kind = BuyKind::Skip;
+    unbought.reason = AuctionWords::Reason::NoOffer;
+    Check(IsUnmetAsk(unbought, LineOwner::Glyph, false) && OwnerWord(LineOwner::Glyph) == "glyph",
+          "a glyph line without an offer is an unmet ask");
 
     BuyLine const use = lines.empty() ? BuyLine{} : lines[0];
     Check(TypicalCopper(use, 60) == 240 && WantedWorth(use, 60, 1000) == 160 && WantedWorth(use, 60, 130) == 80,
@@ -3051,13 +3071,13 @@ constexpr std::int64_t MADE_UP_NOW = 1796840915;
 std::uint32_t MadeUpStockOf(ItemReference const& row, ItemInput const& item)
 {
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput in = Lot(FIRST_LOT_UNITS, item.sellPrice, clock);
     in.reference = row.copper;
     std::uint32_t stock = 0;
     for (std::uint64_t bot = 1; bot <= MADE_UP_BOTS; ++bot)
     {
-        in.beliefFactor = SellerDraw(bot, SpreadGreed(bot, MADE_UP_BOTS), MADE_UP_NOW, item.id, in, live);
+        in.beliefFactor = SellerDraw(bot, SpreadGreed(bot, MADE_UP_BOTS), MADE_UP_NOW, item.id, in);
         stock += StockWorth(in, live) > in.vendorPayout ? 1 : 0;
     }
     return stock;
@@ -3066,7 +3086,7 @@ std::uint32_t MadeUpStockOf(ItemReference const& row, ItemInput const& item)
 FirstLot FirstLotOf(ItemReference const& row, ItemInput const& item)
 {
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput in = Lot(FIRST_LOT_UNITS, item.sellPrice, clock);
     in.reference = row.copper;
     FirstLot lot;
@@ -3456,9 +3476,9 @@ void CheckMemory()
           "memory: two expiries are two steps, their listings gone");
     Check(memory.Of(78).expiredSteps == 0, "memory: an item never expired has no step");
     memory.Listed(3, 77, 200000, 200000 + 48 * 3600);
-    memory.Sold(3, 77);
+    memory.Sold(3, 77, AuctionConfig{}.RelistLimit);
     Check(memory.Of(77).expiredSteps == 0 && memory.Empty(), "memory: a sale clears the item; nothing is left");
-    memory.Sold(9, 78);
+    memory.Sold(9, 78, AuctionConfig{}.RelistLimit);
     Check(memory.Empty(), "memory: a sale of an unknown listing leaves nothing");
     memory.Held(79);
     Check(memory.Of(79).expiredSteps == 1, "memory: a held stack counts a step");
@@ -3479,7 +3499,7 @@ void CheckMemory()
     own.Listed(12, 81, 1000, 1000 + 24 * 3600);
     own.Listed(13, 82, 1000, 1000 + 24 * 3600);
     bool const listedBoth = standing(81) && standing(82) && !standing(83);
-    own.Sold(11, 81);
+    own.Sold(11, 81, AuctionConfig{}.RelistLimit);
     bool const oneLeft = standing(81);
     own.Expired(12, 81);
     own.Drop(13);
@@ -3487,7 +3507,7 @@ void CheckMemory()
           "memory: a listing stands by its item until its sale, expiry or removal; control: another item's not");
     own.Made(81, 120, true);
     own.Listed(14, 81, 3000, 3000 + 24 * 3600);
-    own.Sold(14, 81);
+    own.Sold(14, 81, AuctionConfig{}.RelistLimit);
     AuctionMemory::MadeLot const kept = own.MadeOf(81);
     own.Made(81, 90, false);
     AuctionMemory::MadeLot const newer = own.MadeOf(81);
@@ -3781,10 +3801,11 @@ void CheckQueueRule()
     AskResult const spent = Ask(linen, config);
     linen.typical.unitPrice = 20;
     linen.expiredSteps = 0;
-    Check(relisted.kind == AskResult::Kind::List && relisted.reason == Reason::Expired && relisted.ask == 360 &&
-              relisted.startBid == 360,
-          "relist: after an expiry the belief a step lower (360), under the queue's 380 (" +
-              std::to_string(relisted.ask) + ")");
+    // The estimate's step on a good the house seldom saw sell is above the configured one (AH14b); the lot lies under
+    // its floor there, so what is asserted is the ask alone
+    Check(relisted.ask == 331 && relisted.ask < joined.ask,
+          "relist: after an expiry the belief a step lower, under the queue's 380 (" + std::to_string(relisted.ask) +
+              ")");
     Check(spent.kind == AskResult::Kind::Hold && spent.reason == Reason::Expired,
           "relist: control: past the relist limit held for the vendor, its stepped belief over the floor (caught)");
 
@@ -3879,56 +3900,40 @@ void CheckQueueRule()
     OfferInput patient = Offer(50, 1, 1000, 1, 0, 30 * 3600);
     patient.line.startBid = 100;
     BuyInput const buyer = Wallet(600, 5000);
-    AuctionConfig byWorth = config;
-    byWorth.BidByWorth = true;
-    BuyChoice const pathBid = Consider(patient, RuleBuyer(buyer, LineOwner::Path, FACTION_FEES, byWorth));
+    auto const byWorth = [&](LineOwner owner)
+    { return BidderBuyer(buyer, BidderKind::Worth, owner, FACTION_FEES, config); };
+    BuyChoice const pathBid = Consider(patient, byWorth(LineOwner::Path));
     Check(pathBid.kind == BuyKind::Bid && pathBid.price == 570,
           "bid by worth: a path's material waits 30 h and bids its worth less 5 % (570)");
     Check(Consider(patient, buyer).kind == BuyKind::Skip &&
-              Consider(patient, RuleBuyer(buyer, LineOwner::Bag, FACTION_FEES, byWorth)).kind == BuyKind::Skip,
+              Consider(patient, byWorth(LineOwner::Bag)).kind == BuyKind::Skip,
           "bid by worth: control: today's buyer and a bag's need do not wait 30 h (caught)");
     patient.line.endTime = 3600;
-    Check(Consider(patient, buyer).price == 100 &&
-              Consider(patient, RuleBuyer(buyer, LineOwner::Bag, FACTION_FEES, byWorth)).price == 570,
+    Check(Consider(patient, buyer).price == 100 && Consider(patient, byWorth(LineOwner::Bag)).price == 570,
           "bid by worth: within two hours today bids the least raise (100), by worth 570");
     BuyLine wanted;
     wanted.item = 2589;
     wanted.units = 8;
     AuctionIndex::CurrentOffers led = ShelfOf({StandingLot(60, 5, 100)});
     led.cheapest[0].bidder = 9;
-    Check(LineAfterBids(wanted, led, 9, byWorth).units == 3,
-          "on its way: with bids by worth the five units of a led lot are on their way");
-    Check(LineAfterBids(wanted, led, 9, config).units == 8 && LineAfterBids(wanted, led, 8, byWorth).units == 8,
-          "on its way: control: today's buyer, and another bidder's lot, count none (caught)");
+    Check(LineAfterBids(wanted, led, 9).units == 3, "on its way: the five units of a led lot are on their way");
+    Check(LineAfterBids(wanted, led, 8).units == 8, "on its way: control: another bidder's lot counts none (caught)");
 
     // The draw
-    Check(BeliefFactor(0, 1, 2, 1.0, DrawSide::Seller) == 1.0 && DrawUnit(1, 2) == DrawUnit(1, 2) &&
-              DrawUnit(1, 2) != DrawUnit(1, 3),
-          "draw: off at size 0; the same for one decision, new for the next");
+    Check(DrawUnit(1, 2) == DrawUnit(1, 2) && DrawUnit(1, 2) != DrawUnit(1, 3),
+          "draw: the same for one decision, new for the next");
     int const decisions = 2000;
-    int greedyHigher = 0;
-    int traitHigher = 0;
     double sum = 0.0;
     double lowest = 1.0;
     double highest = -1.0;
     for (int decision = 0; decision < decisions; ++decision)
     {
-        double const greedy = BeliefFactor(20, 1, decision, 1.0, DrawSide::Buyer);
-        double const generous = BeliefFactor(20, 2, decision, -1.0, DrawSide::Buyer);
-        greedyHigher += greedy > generous ? 1 : 0;
-        double const traitGreedy = 1.0 + 0.2 * (0.25 * DrawUnit(1, decision) - 0.75);
-        double const traitGenerous = 1.0 + 0.2 * (0.25 * DrawUnit(2, decision) + 0.75);
-        traitHigher += traitGreedy > traitGenerous ? 1 : 0;
         double const unit = DrawUnit(7, decision);
         sum += unit;
         lowest = std::min(lowest, unit);
         highest = std::max(highest, unit);
     }
-    Check(greedyHigher > 0 && greedyHigher < decisions / 2 && lowest >= -1.0 && highest < 1.0 &&
-              std::abs(sum / decisions) < 0.05,
-          "draw: a greedy buyer's worth lies under a generous one's mostly, not always (" +
-              std::to_string(greedyHigher) + " of " + std::to_string(decisions) + ")");
-    Check(traitHigher == 0, "draw: control: greed as the larger part would shut the greedy buyer out (caught)");
+    Check(lowest >= -1.0 && highest < 1.0 && std::abs(sum / decisions) < 0.05, "draw: even over [-1, 1)");
 
     // The resale buyer's ceiling
     Check(Near(ResaleCeiling(FACTION_FEES, 400, 20, 13, 24, 0.1).worthValue, 12.0) &&
@@ -4027,9 +4032,7 @@ void CheckMadeUp()
     constexpr double STEP_BASE = 100000.0;
     std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
-    AuctionConfig off = live;
-    off.Imperfect.Estimate = false;
+    AuctionConfig const live = AtClock({}, clock);
     AskInput in = Lot(UNITS, SELL_PRICE, clock);
     in.reference = REFERENCE;
     std::uint64_t const floorAtOne = Ask(in, live).floor;
@@ -4047,12 +4050,11 @@ void CheckMadeUp()
     std::uint64_t madeUpDiffers = 0;
     std::uint64_t asTypical = 0;
     std::uint64_t asMade = 0;
-    std::uint64_t asOff = 0;
     for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
     {
         double const greed = SpreadGreed(bot, BOTS);
         AskInput drawn = in;
-        drawn.beliefFactor = SellerDraw(bot, greed, start, ITEM, in, live);
+        drawn.beliefFactor = SellerDraw(bot, greed, start, ITEM, in);
         double const ratio = static_cast<double>(BeliefAsk(drawn, live)) / lotAtReference;
         ratios.push_back(ratio);
         outside += ratio < MADE_UP_LEAST - copper || ratio > MADE_UP_MOST ? 1 : 0;
@@ -4076,19 +4078,15 @@ void CheckMadeUp()
             ++changedInHour;
         renewed += MadeUpFactor(bot, ITEM, start + ESTIMATE_PERIOD_SECONDS, visit, greed) != first ? 1 : 0;
 
-        // Controls: a typical price or a cost to make keeps the estimate's draw, the estimate off BeliefFactor's
-        double const belief = BeliefDraw(bot, greed, start, ITEM, in.itemRecord, DrawSide::Seller, live);
+        // Controls: a typical price or a cost to make keeps the estimate's draw
+        double const belief = BeliefDraw(bot, greed, start, ITEM, in.itemRecord, DrawSide::Seller);
         madeUpDiffers += drawn.beliefFactor != belief ? 1 : 0;
         AskInput priced = in;
         priced.typical.unitPrice = REFERENCE;
-        asTypical += SellerDraw(bot, greed, start, ITEM, priced, live) == belief ? 1 : 0;
+        asTypical += SellerDraw(bot, greed, start, ITEM, priced) == belief ? 1 : 0;
         AskInput made = in;
         made.costToMake = REFERENCE;
-        asMade += SellerDraw(bot, greed, start, ITEM, made, live) == belief ? 1 : 0;
-        asOff += SellerDraw(bot, greed, start, ITEM, in, off) ==
-                         BeliefFactor(off.DrawPercent, bot, visit, greed, DrawSide::Seller)
-                     ? 1
-                     : 0;
+        asMade += SellerDraw(bot, greed, start, ITEM, made) == belief ? 1 : 0;
     }
     std::sort(ratios.begin(), ratios.end());
     double const median = ratios[ratios.size() / 2];
@@ -4104,9 +4102,9 @@ void CheckMadeUp()
     Check(stayed + changedInHour == BOTS && changedInHour < BOTS / 20 && renewed == BOTS,
           "made-up price: a bot's factor stays within its period and is new in the next (" +
               std::to_string(changedInHour) + " periods change within an hour)");
-    Check(madeUpDiffers == BOTS && asTypical == BOTS && asMade == BOTS && asOff == BOTS,
-          "made-up price: control: a typical price, a cost to make and the estimate off keep the belief draw; the "
-          "unpriced lot's factor differs for every bot (caught)");
+    Check(madeUpDiffers == BOTS && asTypical == BOTS && asMade == BOTS,
+          "made-up price: control: a typical price and a cost to make keep the belief draw; the unpriced lot's factor "
+          "differs for every bot (caught)");
 
     // The step down after an unsold listing, by the item's sales on record
     auto stepped = [&](double sales, std::uint32_t expiries, AuctionConfig const& config)
@@ -4133,22 +4131,18 @@ void CheckMadeUp()
               std::to_string(many) + " of the ask at 0, 4, 1,000 sales, rising with the sales");
     AuctionConfig wide = live;
     wide.RelistStepPercent = 50;
-    double const plain = stepped(0.0, 1, off);
     double const configured = stepped(0.0, 1, wide);
-    Check(std::abs(plain - 0.90) < 1e-3 && std::abs(configured - 0.50) < 1e-3,
-          "unproven step: control: the estimate off steps by the plain step (" + std::to_string(plain) +
-              "), a configured 50 % stays (" + std::to_string(configured) + ")");
+    Check(std::abs(configured - 0.50) < 1e-3,
+          "unproven step: a configured 50 % stays (" + std::to_string(configured) + ")");
     double const fromFour = 4.0 * stepped(0.0, 3, live);
-    double const plainFromFour = 4.0 * stepped(0.0, 3, off);
-    Check(fromFour < 1.0 && plainFromFour > 1.0,
-          "unproven step: three steps from 4 times a price end at " + std::to_string(fromFour) +
-              " of it; control: the plain step stays above (" + std::to_string(plainFromFour) + ", caught)");
+    Check(fromFour < 1.0,
+          "unproven step: three steps from 4 times a price end at " + std::to_string(fromFour) + " of it");
     std::cout << "made-up price (AH14b): " << BOTS << " bots' asks / reference value: median " << median << ", least "
               << ratios.front() << ", most " << ratios.back() << "; " << listed << " listed, " << underFloor
               << " under the floor, " << scaledMoved << " a scaled floor would move; " << changedInHour
               << " periods change within an hour. One expiry leaves " << never << ", " << few << ", " << many
-              << " at 0, 4, 1,000 sales (estimate off " << plain << ", configured 50 % " << configured
-              << "); three from 4 times end at " << fromFour << " (plain " << plainFromFour << ")\n";
+              << " at 0, 4, 1,000 sales (configured 50 % " << configured << "); three from 4 times end at " << fromFour
+              << "\n";
 }
 
 // The two memories (AH26, AH.32): the expected price blends the long and the short memory by the bot's weight
@@ -4221,7 +4215,7 @@ double ShareOfBots(Chosen const& chosen)
 
 std::string Percent(double share) { return std::to_string(std::lround(share * 100.0)) + " %"; }
 
-// Each chance by its direction, each with a control: the switch off lists as the rule does
+// Each chance by its direction
 void CheckSellerChances()
 {
     auto const under = [](double stock, bool sells, SellerTraits const& traits)
@@ -4284,27 +4278,16 @@ void CheckSellerChances()
         return ShareOfBots([&](std::uint64_t bot)
                            { return SellerAsk(in, SellerOf(bot, traits), chances).ask == price; });
     };
-    AuctionConfig undercut = config;
-    undercut.Imperfect.Undercut = true;
-    double const cut = asking(undercut, linen, 180);
-    double const joined = asking(undercut, linen, 380);
-    double const waited = asking(undercut, linen, 400);
+    double const cut = asking(config, linen, 180);
+    double const joined = asking(config, linen, 380);
+    double const waited = asking(config, linen, 400);
     AskInput slower = linen;
     slower.itemRecord = ItemAtRate(5.0 / 24.0, config);
-    double const cutSlower = asking(undercut, slower, 180);
+    double const cutSlower = asking(config, slower, 180);
     Check(cut > 0.0 && joined > 0.0 && waited > 0.0 && Near(cut + joined + waited, 1.0) && cutSlower > cut,
           "undercut: under the lowest (180), the tendency (380) or the belief (400): " + Percent(cut) + ", " +
               Percent(joined) + ", " + Percent(waited) + "; fewer lots selling in time, more under it (" +
               Percent(cutSlower) + ")");
-    AuctionConfig other = config;
-    other.Imperfect.Estimate = true;
-    other.Imperfect.Memories = true;
-    Check(ShareOfBots([&](std::uint64_t bot) { return Equal(SellerAsk(linen, SellerOf(bot, {}), config), rule); }) ==
-                  1.0 &&
-              ShareOfBots([&](std::uint64_t bot)
-                          { return Equal(SellerAsk(linen, SellerOf(bot, {}), other), Ask(linen, other)); }) == 1.0,
-          "undercut: control: the seller's switches off, every bot asks the rule's ask (caught)");
-
     // Habits: one piece believed at 2000; six at 1234 and one at 1500, the tendency 1499
     AskInput piece = Lot(1, 50);
     piece.typical.unitPrice = 2000;
@@ -4315,8 +4298,6 @@ void CheckSellerChances()
         pieces.push_back(StandingLot(id, 1, id <= 6 ? 1234 : 1500));
     AuctionIndex::CurrentOffers const piecesShelf = ShelfOf(pieces);
     piece.shelf = &piecesShelf;
-    AuctionConfig habits = config;
-    habits.Imperfect.Habits = true;
     std::uint64_t copper = 0;
     std::uint64_t percent = 0;
     std::uint64_t rounded = 0;
@@ -4324,9 +4305,16 @@ void CheckSellerChances()
     for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
     {
         Seller seller = SellerOf(bot, {});
-        std::uint64_t const ask = SellerAsk(piece, seller, habits).ask;
+        AskResult const first = SellerAsk(piece, seller, config);
         seller.listing += 1;
-        bool const kept = SellerAsk(piece, seller, habits).ask == ask;
+        AskResult const second = SellerAsk(piece, seller, config);
+        // A bot also waits above, goes under or does not read the shelf: the habits show where it joins
+        // (the tendency is the 24 h listing's: a shorter one clears fewer of the lots ahead)
+        if (first.way != AuctionWords::Reason::Join || second.way != AuctionWords::Reason::Join || first.hours != 24 ||
+            second.hours != 24)
+            continue;
+        std::uint64_t const ask = first.ask;
+        bool const kept = second.ask == ask;
         bool const rounds = RoundSums(bot);
         bool const byCopper = DepthPercent(bot) == 0.0;
         copper += !rounds && byCopper ? 1 : 0;
@@ -4340,27 +4328,28 @@ void CheckSellerChances()
           "at every listing (" +
               std::to_string(copper) + ", " + std::to_string(percent) + ", " + std::to_string(rounded) + " bots, " +
               std::to_string(astray) + " astray)");
-    Check(
-        ShareOfBots([&](std::uint64_t bot) { return SellerAsk(piece, SellerOf(bot, {}), config).ask == 1499; }) == 1.0,
-        "habits: control: off, every bot a copper under (caught)");
 
     // Not reading the shelf: the belief (400) over the tendency, more often the less thorough; on an empty shelf the
     // belief under the rule's step above it (440)
-    AuctionConfig readers = config;
-    readers.Imperfect.NonReaders = true;
-    double const sloppy = asking(readers, linen, 400, {0.0, -0.8});
-    double const plain = asking(readers, linen, 400);
-    double const thorough = asking(readers, linen, 400, {0.0, 0.8});
-    double const fullest = asking(readers, linen, 400, {0.0, 1.0});
     AuctionIndex::CurrentOffers const empty;
     AskInput bare = linen;
     bare.shelf = &empty;
-    Check(sloppy > plain && plain > thorough && thorough > 0.0 && fullest == 0.0 &&
-              Near(asking(readers, linen, 380) + plain, 1.0) && asking(readers, bare, 400) == plain &&
-              Near(asking(readers, bare, 440) + plain, 1.0),
+    auto const unread = [&](AskInput const& in, SellerTraits const& traits = {})
+    {
+        return ShareOfBots(
+            [&](std::uint64_t bot)
+            {
+                AskResult const result = SellerAsk(in, SellerOf(bot, traits), config);
+                return result.way == AuctionWords::Reason::Unread && result.ask == 400;
+            });
+    };
+    double const sloppy = unread(linen, {0.0, -0.8});
+    double const plain = unread(linen);
+    double const thorough = unread(linen, {0.0, 0.8});
+    double const fullest = unread(linen, {0.0, 1.0});
+    Check(sloppy > plain && plain > thorough && thorough > 0.0 && fullest == 0.0 && unread(bare) == plain,
           "non-readers: a minority asks its belief, the less thorough the more (" + Percent(sloppy) + ", " +
               Percent(plain) + ", " + Percent(thorough) + ", none of the most thorough), on an empty shelf too");
-    Check(asking(config, linen, 400) == 0.0, "non-readers: control: off, nobody asks over the tendency (caught)");
 
     // Speculation: six lots at 20 that sell in time, the price seen rising from 100 to 120: above the lowest by the
     // rise
@@ -4370,8 +4359,6 @@ void CheckSellerChances()
         six.push_back(StandingLot(id, 20, 400));
     AuctionIndex::CurrentOffers const sixShelf = ShelfOf(six);
     rising.shelf = &sixShelf;
-    AuctionConfig speculation = config;
-    speculation.Imperfect.Speculation = true;
     auto const speculating = [&](AskInput const& in, double sense, std::uint32_t shortPrice)
     {
         return ShareOfBots(
@@ -4380,7 +4367,7 @@ void CheckSellerChances()
                 Seller seller = SellerOf(bot, {0.0, sense});
                 seller.longPrice = 100;
                 seller.shortPrice = shortPrice;
-                return SellerAsk(in, seller, speculation).ask > Ask(in, config).ask;
+                return SellerAsk(in, seller, config).ask > Ask(in, config).ask;
             });
     };
     double const shrewd = speculating(rising, 0.8, 120);
@@ -4389,7 +4376,7 @@ void CheckSellerChances()
     Seller shown = SellerOf(1, {0.0, 1.0});
     shown.longPrice = 100;
     shown.shortPrice = 120;
-    std::uint64_t const raised = SellerAsk(rising, shown, speculation).ask;
+    std::uint64_t const raised = SellerAsk(rising, shown, config).ask;
     Check(Ask(rising, config).ask == 400 && shrewd > canny && canny > 0.0 && neutral == 0.0 && raised == 480,
           "speculation: the more money sense, the more list a rising good above the lowest, by the rise (" +
               std::to_string(raised) + "; " + Percent(shrewd) + ", " + Percent(canny) + ", none at neutral)");
@@ -4400,21 +4387,17 @@ void CheckSellerChances()
           "speculation: control: no rise, a rise under the notice or a slow good, none (caught)");
 
     // Away from the auctioneer the seller's ask is the rule's, so Stock and Visit read one rule
-    AuctionConfig every = config;
-    every.Imperfect.Undercut = every.Imperfect.Habits = every.Imperfect.NonReaders = every.Imperfect.Speculation = true;
-    every.Imperfect.Reserve = every.Imperfect.Margin = every.Imperfect.Length = true;
     AskInput away = linen;
     away.shelf = nullptr;
-    Check(ShareOfBots([&](std::uint64_t bot)
-                      { return Equal(SellerAsk(away, SellerOf(bot, {-1.0, -1.0, 4.0f}), every), Ask(away, every)); }) ==
-              1.0,
-          "seller: away from the auctioneer every switch asks the rule's ask");
+    Check(ShareOfBots(
+              [&](std::uint64_t bot)
+              { return Equal(SellerAsk(away, SellerOf(bot, {-1.0, -1.0, 4.0f}), config), Ask(away, config)); }) == 1.0,
+          "seller: away from the auctioneer the seller's ask is the rule's");
 }
 
 // ---- AH27b: the seller's terms as chances (the reserve, the margin, the length) ----
 // What one lot's terms come to over SELLERS bots: the start bids and buyouts seen, the start bids' mean depth from the
-// belief (at most the buyout) down to the floor, and the bots astray: a length, floor or listing not the rule's where
-// only the start bid and an empty shelf's buyout may move, or a start bid outside the floor and the belief
+// belief (at most the buyout) down to the floor, and the bots astray: a start bid outside the floor and the belief
 struct TermsSeen
 {
     bool lists{false};
@@ -4429,17 +4412,15 @@ struct TermsSeen
 
 TermsSeen SeeTerms(AskInput const& in, AuctionConfig const& terms, SellerTraits const& traits = {})
 {
-    AuctionConfig rule = terms;
-    rule.Imperfect = {};
-    AskResult const base = Ask(in, rule);
-    QueueView const view = ViewQueue(in, rule);
-    std::uint64_t const lowest = base.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(base.floor, 1);
+    AskResult const base = Ask(in, terms);
+    QueueView const view = ViewQueue(in, terms);
     TermsSeen seen;
     seen.lists = base.kind == AskResult::Kind::List;
-    seen.sales = ExpectedSales(view, in, rule, base.hours);
+    seen.sales = ExpectedSales(view, in, terms, base.hours);
     for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
     {
         AskResult const result = SellerAsk(in, SellerOf(bot, traits), terms);
+        std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
         std::uint64_t const top = std::max(std::min(view.belief, result.ask), lowest);
         seen.lowStart = std::min(seen.lowStart, result.startBid);
         seen.highStart = std::max(seen.highStart, result.startBid);
@@ -4447,8 +4428,7 @@ TermsSeen SeeTerms(AskInput const& in, AuctionConfig const& terms, SellerTraits 
         seen.highAsk = std::max(seen.highAsk, result.ask);
         if (top > lowest)
             seen.depth += static_cast<double>(top - std::min(result.startBid, top)) / static_cast<double>(top - lowest);
-        bool const kept = result.kind == base.kind && result.hours == base.hours && result.floor == base.floor;
-        seen.astray += kept && result.startBid >= lowest && result.startBid <= top ? 0 : 1;
+        seen.astray += result.startBid >= lowest && result.startBid <= top ? 0 : 1;
     }
     seen.depth /= static_cast<double>(SELLERS);
     return seen;
@@ -4461,7 +4441,7 @@ void Shown(bool ok, std::string const& what)
     Check(ok, what);
 }
 
-// Each term by its direction, each with a control: the switch off, the rule's terms
+// Each term by its direction, with every chance on
 void CheckSellerTerms()
 {
     // Linen as in CheckSellerChances: believed at 400 for 20, the tendency 380 behind six lots that sell in time
@@ -4493,54 +4473,34 @@ void CheckSellerTerms()
               std::to_string(slow.ask) + " for " + std::to_string(slow.hours) + " h");
 
     // The reserve: between the floor and the expected price, deeper the faster the item sells
-    AuctionConfig reserve = config;
-    reserve.Imperfect.Reserve = true;
-    TermsSeen const fast = SeeTerms(linen, reserve);
-    TermsSeen const middling = SeeTerms(fewer, reserve);
-    TermsSeen const slowly = SeeTerms(rare, reserve);
-    TermsSeen const scarce = SeeTerms(bare, reserve);
+    TermsSeen const fast = SeeTerms(linen, config);
+    TermsSeen const middling = SeeTerms(fewer, config);
+    TermsSeen const slowly = SeeTerms(rare, config);
+    TermsSeen const scarce = SeeTerms(bare, config);
     Shown(fast.lists && middling.lists && slowly.lists && fast.astray + middling.astray + slowly.astray == 0 &&
               fast.sales > middling.sales && middling.sales > slowly.sales && fast.depth > middling.depth &&
-              middling.depth > slowly.depth && fast.lowAsk == 380 && fast.highAsk == 380,
+              middling.depth > slowly.depth,
           "reserve: start bids between the floor and the expected price, the faster the item sells the deeper: " +
               Percent(fast.depth) + ", " + Percent(middling.depth) + ", " + Percent(slowly.depth) +
               " of the way down at " + Fixed(fast.sales, 1) + ", " + Fixed(middling.sales, 1) + " and " +
-              Fixed(slowly.sales, 1) + " lots sold while the listing runs; the price, floor and length the rule's");
-    Shown(scarce.astray == 0 && scarce.lowStart < 400 && scarce.highStart == 400 && scarce.lowAsk == 440 &&
-              scarce.highAsk == 440,
+              Fixed(slowly.sales, 1) + " lots sold while the listing runs");
+    Shown(scarce.astray == 0 && scarce.lowStart < 400 && scarce.highStart == 400,
           "reserve: on an empty shelf the start bid under the expected price (" + std::to_string(scarce.lowStart) +
-              " to 400), the buyout the rule's (440)");
-    TermsSeen const ruled = SeeTerms(linen, config);
-    TermsSeen const ruledTop = SeeTerms(bare, config);
-    Shown(ruled.lowStart == 380 && ruled.highStart == 380 && ruledTop.lowStart == 400 && ruledTop.highStart == 400,
-          "reserve: control: off, the start bid at the buyout in the queue and at the expected price on an empty "
-          "shelf (caught)");
-
-    // The margin: on an empty shelf the buyout a drawn margin over the start bid, in the queue the start bid a drawn
-    // margin under the buyout
-    AuctionConfig margin = config;
-    margin.Imperfect.Margin = true;
-    TermsSeen const over = SeeTerms(bare, margin);
-    TermsSeen const under = SeeTerms(linen, margin);
-    Shown(over.astray == 0 && over.lowStart == 400 && over.highStart == 400 && over.lowAsk >= 400 &&
-              over.lowAsk < 440 && over.highAsk > 440 && over.highAsk < 480,
-          "margin: on an empty shelf the start bid the expected price (400), the buyout a drawn margin over it (" +
-              std::to_string(over.lowAsk) + " to " + std::to_string(over.highAsk) + ", the rule's step 440 within)");
-    Shown(under.astray == 0 && under.lowAsk == 380 && under.highAsk == 380 && under.lowStart < 340 &&
-              under.highStart == 380,
-          "margin: in the queue the buyout the price chosen (380), the start bid a drawn margin under it (" +
-              std::to_string(under.lowStart) + " to 380)");
-    Shown(ruledTop.lowAsk == 440 && ruledTop.highAsk == 440 && ruled.lowStart == 380,
-          "margin: control: off, the rule's step (440) and the start bid at the buyout (caught)");
+              " to " + std::to_string(scarce.highStart) + ")");
+    Shown(scarce.lowAsk >= 400 && scarce.lowAsk < 440 && scarce.highAsk > 440 && scarce.highAsk <= 480,
+          "margin: on an empty shelf the buyout a drawn margin over the expected price (" +
+              std::to_string(scarce.lowAsk) + " to " + std::to_string(scarce.highAsk) +
+              ", the rule's step 440 within)");
 
     // The length: around the state's, a step shorter by impatience and a need of gold, a step longer by patience and a
     // full purse
-    AuctionConfig length = config;
-    length.Imperfect.Length = true;
+    // The length is drawn whether or not the price drawn lists at it, so the habit is read off the draw itself
     auto const lasting = [&](AskInput const& in, std::uint32_t hours, SellerTraits const& traits)
     {
+        QueueView const view = ViewQueue(in, config);
+        bool const sells = SellsAtBelief(in, config, view);
         return ShareOfBots([&](std::uint64_t bot)
-                           { return SellerAsk(in, SellerOf(bot, traits), length).hours == hours; });
+                           { return DrawnHours(SellerOf(bot, traits), view.hours, sells) == hours; });
     };
     double const hastyShort = lasting(linen, 12, {-0.8});
     double const plainShort = lasting(linen, 12, {0.0});
@@ -4600,20 +4560,20 @@ void CheckSellerTerms()
           "length: never two steps from the state's: from 12 h " + Percent(longer) +
               " of patient bots list for 24 h, none for 48; from 48 h " + Percent(shorter) +
               " of impatient ones for 24 h, none for 12; cheap rare linen " + Percent(lasting(rare, 24, {-1.0})) +
-              " for 24 h, where a day's listing lies under its floor");
+              " for 24 h");
     std::uint64_t astray = 0;
     for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
         for (AskInput const* in : {&linen, &bare, &rare, &dear})
         {
-            AskResult const result = SellerAsk(*in, SellerOf(bot, {-1.0 + 2.0 * (bot % 5) / 4.0}), length);
-            AskResult const at = QueueTerms(*in, length, ViewQueue(*in, length), result.ask, result.hours);
-            astray += result.kind == AskResult::Kind::List && Equal(result, at) ? 0 : 1;
+            AskResult const result = SellerAsk(*in, SellerOf(bot, {-1.0 + 2.0 * (bot % 5) / 4.0}), config);
+            AskResult const at = QueueTerms(*in, config, ViewQueue(*in, config), result.ask, result.hours);
+            // The start bid is the reserve drawn over these terms
+            bool const same = result.kind == at.kind && result.floor == at.floor && result.deposit == at.deposit &&
+                              result.hours == at.hours && result.p == at.p;
+            astray += result.kind == AskResult::Kind::List && same ? 0 : 1;
         }
     Shown(astray == 0, "length: every drawn length lists, its chance, floor and deposit at that length (" +
                            std::to_string(astray) + " astray)");
-    Shown(ShareOfBots([&](std::uint64_t bot)
-                      { return SellerAsk(linen, SellerOf(bot, {-1.0, 0.0, 4.0f}), config).hours == 24; }) == 1.0,
-          "length: control: off, every impatient, broke bot lists for the state's 24 h (caught)");
 }
 
 // AH.36: a drawn price is never raised to its floor. Planted (AH30b's trace): a gear piece behind five lots that do not
@@ -4623,8 +4583,6 @@ void CheckSellerTerms()
 void CheckDrawnNotRaised()
 {
     AuctionConfig config;
-    config.Imperfect.Undercut = true;
-    config.Imperfect.NonReaders = true;
     AskInput piece = Lot(1, 1500);
     piece.typical.unitPrice = 6000;
     piece.typical.sample = 5;
@@ -4652,7 +4610,9 @@ void CheckDrawnNotRaised()
         if (terms.floor != NEVER_LISTS)
             raisedLists +=
                 QueueTerms(piece, config, view, terms.floor, view.hours).kind == AskResult::Kind::List ? 1 : 0;
-        astray += Equal(SellerAsk(piece, seller, config), rule) ? 0 : 1;
+        AskResult const result = SellerAsk(piece, seller, config);
+        // A held lot has no start bid to compare; a listed one carries the drawn reserve
+        astray += result.kind == rule.kind && result.ask == rule.ask && result.floor == rule.floor ? 0 : 1;
     }
     std::cout << "drawn not raised: " << above << " of " << SELLERS << " bots draw above the five lots; the rule "
               << (rule.kind == AskResult::Kind::List ? "lists at " + std::to_string(rule.ask) : std::string("holds"))
@@ -4668,7 +4628,7 @@ void CheckDrawnNotRaised()
               " to " + std::to_string(view.belief) + ") and a price raised to it lists (caught)");
 }
 
-// The floor search: random lots, shelves, bots and switches; no drawn price is raised: every listed ask is the drawn
+// The floor search: random lots, shelves and bots; no drawn price is raised: every listed ask is the drawn
 // price (at the drawn or the state's length) or the rule's ask, and none lies under its floor
 void SearchSellerFloor()
 {
@@ -4691,14 +4651,6 @@ void SearchSellerFloor()
         for (int trial = 0; trial < 3000; ++trial)
         {
             AuctionConfig config;
-            config.Imperfect.Undercut = dice.Pick(80);
-            config.Imperfect.Habits = dice.Pick(80);
-            config.Imperfect.NonReaders = dice.Pick(80);
-            config.Imperfect.Speculation = dice.Pick(80);
-            config.Imperfect.Reserve = dice.Pick(60);
-            config.Imperfect.Margin = dice.Pick(60);
-            config.Imperfect.Length = dice.Pick(60);
-            config.Imperfect.Undercut = config.Imperfect.Undercut || !SellerChances(config.Imperfect);
             AskInput in = Lot(dice.Range(1, 20), dice.Range(1, 400), RandomFees(dice));
             std::uint32_t const typical = dice.Range(1, 3000);
             if (dice.Pick(90))
@@ -4735,8 +4687,7 @@ void SearchSellerFloor()
             QueueView view = ViewQueue(in, config);
             QueueView const stateView = view;
             std::uint32_t const stateHours = view.hours;
-            if (config.Imperfect.Length)
-                view.hours = DrawnHours(seller, stateHours, SellsAtBelief(in, config, view));
+            view.hours = DrawnHours(seller, stateHours, SellsAtBelief(in, config, view));
             AskResult const drawn = QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
             AskResult const drawnAtState =
                 QueueTerms(in, config, stateView, DrawnAsk(in, seller, config, stateView), stateHours);
@@ -4754,7 +4705,7 @@ void SearchSellerFloor()
             underFloor += result.floor == NEVER_LISTS || result.ask < result.floor ? 1 : 0;
             badStart +=
                 result.startBid < std::max<std::uint64_t>(result.floor, 1) || result.startBid > result.ask ? 1 : 0;
-            reserved += config.Imperfect.Reserve && result.startBid < std::min(view.belief, result.ask) ? 1 : 0;
+            reserved += result.startBid < std::min(view.belief, result.ask) ? 1 : 0;
             lengthened += result.hours != stateHours ? 1 : 0;
             bool const asDrawn = (result.hours == view.hours && result.ask == drawn.ask) ||
                                  (result.hours == stateHours && result.ask == drawnAtState.ask);
@@ -4810,9 +4761,6 @@ void CheckWayBack()
 // is 0, and once the steps are forgotten both list
 void CheckUnsoldSteps()
 {
-    AuctionImperfection on;
-    on.WayBack = true;
-    on.Unsold = true;
     constexpr std::uint32_t ITEM = 11982;
     constexpr std::int64_t START = 1000000;
     std::uint64_t remembered = 0;
@@ -4824,18 +4772,18 @@ void CheckUnsoldSteps()
         AuctionMemory::SellerMemory memory;
         for (std::int64_t step = 0; step < 3; ++step)
         {
-            BeforeStep(memory, ITEM, START + step * 3600, bot, on);
+            BeforeStep(memory, ITEM, START + step * 3600, bot);
             memory.Held(ITEM);
         }
         memory.ListedSame(ITEM);
         std::int64_t const last = START + 2 * 3600;
         AuctionMemory::ItemMemory const item = memory.Of(ITEM);
-        remembered += StepsOf(item, last + ForgetSeconds(bot) - 1, bot, on).all == 3 &&
-                              StepsOf(item, last + FORGET_SECONDS_LEAST - 1, bot, on).all == 3
+        remembered += StepsOf(item, last + ForgetSeconds(bot) - 1, bot).all == 3 &&
+                              StepsOf(item, last + FORGET_SECONDS_LEAST - 1, bot).all == 3
                           ? 1
                           : 0;
-        forgotten += StepsOf(item, last + ForgetSeconds(bot), bot, on).all == 0 ? 1 : 0;
-        BeforeStep(memory, ITEM, last + ForgetSeconds(bot), bot, on);
+        forgotten += StepsOf(item, last + ForgetSeconds(bot), bot).all == 0 ? 1 : 0;
+        BeforeStep(memory, ITEM, last + ForgetSeconds(bot), bot);
         memory.Held(ITEM);
         AuctionMemory::ItemMemory const again = memory.Of(ITEM);
         restarted +=
@@ -4848,24 +4796,20 @@ void CheckUnsoldSteps()
     AuctionMemory::SellerMemory memory;
     for (int step = 0; step < 2; ++step)
     {
-        BeforeStep(memory, ITEM, START, 7, on);
+        BeforeStep(memory, ITEM, START, 7);
         memory.Expired(static_cast<std::uint32_t>(step + 1), ITEM);
     }
     memory.ListedSame(ITEM);
-    UnsoldSteps const same = StepsOf(memory.Of(ITEM), START, 7, on);
-    AuctionImperfection plain = on;
-    plain.Unsold = false;
-    UnsoldSteps const off = StepsOf(memory.Of(ITEM), START, 7, plain);
-    Check(same.all == 2 && same.priced == 1 && off.all == 2 && off.priced == 2,
-          "unsold steps: after a \"same\" the price reads 1 of 2 steps, the limit all; control: the reaction off, 2 "
-          "and 2");
-    memory.Sold(9, ITEM);
+    UnsoldSteps const same = StepsOf(memory.Of(ITEM), START, 7);
+    Check(same.all == 2 && same.priced == 1,
+          "unsold steps: after a \"same\" the price reads 1 of 2 steps, the limit all");
+    memory.Sold(9, ITEM, AuctionConfig{}.RelistLimit);
     Check(memory.Of(ITEM).kept == 0 && memory.Of(ITEM).lastStepAt == 0 && memory.Of(ITEM).expiredSteps == 0,
           "unsold steps: a sale forgets the steps, the time and the steps listed the same");
 
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput lot = Lot(1, 100, clock);
     lot.typical.unitPrice = 2000;
     lot.typical.sample = 3;
@@ -4879,17 +4823,17 @@ void CheckUnsoldSteps()
         AuctionMemory::SellerMemory steps;
         for (std::uint32_t step = 0; step <= live.RelistLimit; ++step)
         {
-            BeforeStep(steps, ITEM, START, bot, live.Imperfect);
+            BeforeStep(steps, ITEM, START, bot);
             steps.Held(ITEM);
         }
         auto const judged = [&](std::int64_t now, bool& visitLists, bool& awayKeeps)
         {
-            UnsoldSteps const counted = StepsOf(steps.Of(ITEM), now, bot, live.Imperfect);
+            UnsoldSteps const counted = StepsOf(steps.Of(ITEM), now, bot);
             AskInput atVisit = lot;
             atVisit.shelf = &empty;
             atVisit.expiredSteps = counted.priced;
-            visitLists =
-                WithinRelistLimit(SellerAsk(atVisit, seller, live), counted.all, live).kind == AskResult::Kind::List;
+            visitLists = WithinRelistLimit(SellerAsk(atVisit, seller, live), atVisit, counted.all, live).kind ==
+                         AskResult::Kind::List;
             AskInput away = lot;
             away.expiredSteps = counted.priced;
             awayKeeps = StockWorthWithin(away, seller, counted.all, live) > lot.vendorPayout;
@@ -4921,7 +4865,7 @@ void CheckDisenchantFloor()
     constexpr std::uint64_t BOTS = MADE_UP_BOTS;
     std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
     Fees const clock = ServerClockFees();
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     AskInput green = Lot(1, SELL_PRICE, clock);
     green.typical.unitPrice = OWN_PRICE;
     green.typical.sample = 3;
@@ -4946,7 +4890,7 @@ void CheckDisenchantFloor()
     for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
     {
         Seller const seller = SellerOf(bot, {static_cast<double>(bot % 21) / 10.0 - 1.0, 0.0});
-        double const factor = SellerDraw(bot, SpreadGreed(bot, BOTS), start, ITEM, green, live);
+        double const factor = SellerDraw(bot, SpreadGreed(bot, BOTS), start, ITEM, green);
         auto const at =
             [&](AskInput const& base, AuctionIndex::CurrentOffers const* shelf, std::uint32_t priced, std::uint32_t all)
         {
@@ -4954,7 +4898,7 @@ void CheckDisenchantFloor()
             lot.beliefFactor = factor;
             lot.shelf = shelf;
             lot.expiredSteps = priced;
-            AskResult const result = WithinRelistLimit(SellerAsk(lot, seller, live), all, live);
+            AskResult const result = WithinRelistLimit(SellerAsk(lot, seller, live), lot, all, live);
             bool const lists = result.kind == AskResult::Kind::List;
             under += lists && base.disenchantWorth && result.ask < base.disenchantWorth ? 1 : 0;
             return result;
@@ -5011,17 +4955,14 @@ void CheckDisenchantFloor()
     AskInput unpriced = Lot(1, SELL_PRICE, clock);
     AskInput made = unpriced;
     made.costToMake = OWN_PRICE;
-    AuctionConfig off = live;
-    off.Imperfect.Estimate = false;
     std::uint64_t madeUpWrong = 0;
     for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
     {
         double const greed = SpreadGreed(bot, BOTS);
         double const madeUp = MadeUpFactor(bot, ITEM, start, ChoiceKey(start, ITEM, DrawSide::Seller), greed);
-        std::array<std::pair<AskInput const*, AuctionConfig const*>, 4> const cases{
-            {{&unpriced, &live}, {&green, &live}, {&made, &live}, {&unpriced, &off}}};
-        for (auto const& [lot, config] : cases)
-            madeUpWrong += MadeUpPrice(*lot, *config) != (SellerDraw(bot, greed, start, ITEM, *lot, *config) == madeUp);
+        std::array<AskInput const*, 3> const cases{&unpriced, &green, &made};
+        for (AskInput const* lot : cases)
+            madeUpWrong += MadeUpPrice(*lot) != (SellerDraw(bot, greed, start, ITEM, *lot) == madeUp);
     }
     auto const step = [&](double sales, AuctionConfig const& config)
     {
@@ -5029,12 +4970,11 @@ void CheckDisenchantFloor()
         lot.itemRecord.sales = sales;
         return UnsoldStep(lot, config);
     };
-    Check(madeUpWrong == 0 && MadeUpPrice(unpriced, live) && !MadeUpPrice(green, live) && !MadeUpPrice(made, live) &&
-              !MadeUpPrice(unpriced, off) && std::abs(step(0.0, live) - 0.40) < 1e-9 &&
-              std::abs(step(4.0, live) - 0.25) < 1e-9 &&
-              std::abs(step(12.0, live) - (0.10 + 0.30 * 4.0 / 16.0)) < 1e-9 && std::abs(step(0.0, off) - 0.10) < 1e-9,
+    Check(madeUpWrong == 0 && MadeUpPrice(unpriced) && !MadeUpPrice(green) && !MadeUpPrice(made) &&
+              std::abs(step(0.0, live) - 0.40) < 1e-9 && std::abs(step(4.0, live) - 0.25) < 1e-9 &&
+              std::abs(step(12.0, live) - (0.10 + 0.30 * 4.0 / 16.0)) < 1e-9,
           "rows: madeup where the seller draws the made-up factor (" + std::to_string(madeUpWrong) +
-              " wrong); one unsold step 0.40 at no sales, 0.25 at 4, the configured 0.10 with the estimate off");
+              " wrong); one unsold step 0.40 at no sales, 0.25 at 4");
     std::cout << "disenchant floor (AH14c): " << firstListed << " of " << BOTS << " list at the worth, "
               << crowdedListed << " behind cheaper lots, " << under << " under it; after an unsold step " << givenUp
               << " give up, listed the same " << sameListed << " again; control " << plainUnder << " under the worth\n";
@@ -5083,8 +5023,9 @@ void CheckSellerStock()
     AuctionConfig const config;
     AskResult listing;
     listing.kind = AskResult::Kind::List;
-    StockShown(WithinRelistLimit(listing, config.RelistLimit + 1, config).kind == AskResult::Kind::Hold &&
-                   WithinRelistLimit(listing, config.RelistLimit, config).kind == AskResult::Kind::List &&
+    AskInput const plain;
+    StockShown(WithinRelistLimit(listing, plain, config.RelistLimit + 1, config).kind == AskResult::Kind::Hold &&
+                   WithinRelistLimit(listing, plain, config.RelistLimit, config).kind == AskResult::Kind::List &&
                    PricedSteps(3, 1) == 2 && PricedSteps(1, 3) == 0,
                "unsold: the price reads the steps not listed the same after, the relist limit all of them");
 
@@ -5249,12 +5190,6 @@ AuctionConfig SeamConfig()
 {
     AuctionConfig config;
     config.ChanceEvenHours = 4;
-    config.Imperfect.Undercut = true;
-    config.Imperfect.Habits = true;
-    config.Imperfect.NonReaders = true;
-    config.Imperfect.Reserve = true;
-    config.Imperfect.Margin = true;
-    config.Imperfect.Length = true;
     return config;
 }
 
@@ -5275,7 +5210,7 @@ AskInput SeamLot()
 
 // The seam (AH.37): away, a lot is stock where the seller's own terms at its belief list it, the length it draws
 // first; every bot that keeps the seam lot lists it at the visit's empty shelf. Controls: the state's length alone
-// (StockWorth) sends it to a vendor; with the seller's chances or the length off the judgement is StockWorth's
+// (StockWorth) sends it to a vendor
 void CheckStockSeam()
 {
     AuctionConfig const config = SeamConfig();
@@ -5316,56 +5251,6 @@ void CheckStockSeam()
     RuleShown(alone <= lot.vendorPayout, "seam: control: the state's length alone sends it to a vendor (worth " +
                                              std::to_string(alone) + ", vendor " + std::to_string(lot.vendorPayout) +
                                              ")");
-
-    std::uint64_t compared = 0;
-    std::uint64_t differ = 0;
-    std::uint64_t lengthened = 0;
-    for (std::uint32_t const seed : SEEDS)
-    {
-        std::mt19937 rng(seed + 37);
-        Dice dice{rng};
-        for (int trial = 0; trial < 3000; ++trial)
-        {
-            AuctionConfig search;
-            bool const chances = dice.Pick(50);
-            search.Imperfect.Undercut = chances && dice.Pick(80);
-            search.Imperfect.Reserve = chances && dice.Pick(60);
-            search.Imperfect.Margin = chances && dice.Pick(60);
-            AskInput in = Lot(dice.Range(1, 20), dice.Range(1, 400), RandomFees(dice));
-            std::uint32_t const typical = dice.Range(1, 3000);
-            if (dice.Pick(80))
-            {
-                in.typical.unitPrice = typical;
-                in.typical.sample = dice.Range(1, 20);
-            }
-            else
-                in.reference = typical;
-            if (dice.Pick(20))
-            {
-                in.costToMake = dice.Range(1, 3000);
-                in.madeForSale = dice.Pick(50);
-                in.keepWorth = in.madeForSale ? MadeKeepWorth(in.costToMake / 2, in.count) : 0;
-            }
-            in.itemRecord = ItemAtRate(dice.Real(0.005, 2.0), search);
-            in.expiredSteps = dice.Range(0, search.RelistLimit + 1);
-            in.beliefFactor = dice.Real(0.5, 1.5);
-            Seller seller;
-            seller.bot = rng();
-            seller.listing = rng();
-            seller.patience = dice.Real(-1.0, 1.0);
-            seller.weight = {1.0f, static_cast<float>(dice.Real(0.05, 5.0))};
-            ++compared;
-            differ += StockWorthWithin(in, seller, 0, search) != StockWorth(in, search) ? 1 : 0;
-            AuctionConfig on = search;
-            on.Imperfect.Undercut = true;
-            on.Imperfect.Length = true;
-            lengthened += StockWorthWithin(in, seller, 0, on) != StockWorth(in, on) ? 1 : 0;
-        }
-    }
-    RuleShown(compared > 0 && !differ && lengthened > 0,
-              "seam: with the seller's chances or the length off the judgement is StockWorth's in " +
-                  std::to_string(compared - differ) + " of " + std::to_string(compared) +
-                  " random lots; control: with both on " + std::to_string(lengthened) + " differ");
 }
 
 // AH11d's probe for the live case (c) and (a): a ring as the fixture makes its market (one unit, its vendor price,
@@ -5377,7 +5262,7 @@ void ProbeUnsoldStock()
 {
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     constexpr std::uint32_t ITEM = 11982;  // Viridian Band, uncommon, no template stats, sells to a vendor for 1062
     constexpr std::uint32_t SELL_PRICE = 1062;
     constexpr std::int64_t NOW = 1796840915;
@@ -5411,9 +5296,9 @@ void ProbeUnsoldStock()
                     AuctionRules::SellerFacts const seller = facts(bot);
                     AskInput in = Lot(1, SELL_PRICE, clock);
                     in.reference = price;
-                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
+                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence);
                     in.itemRecord = evidence.item;
-                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in, live);
+                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in);
                     bool const state = StockWorth(in, live) > in.vendorPayout;
                     bool const drawn = StockWorthWithin(in, AuctionRules::SellerOf(seller, evidence, ITEM, NOW), 0,
                                                         live) > in.vendorPayout;
@@ -5461,7 +5346,7 @@ void ProbeLinenStock()
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
     clock.rates.deposit = 1.0f / 6.0f;
-    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig const live = AtClock({}, clock);
     constexpr std::uint32_t ITEM = 2589;  // Linen Cloth
     constexpr std::uint32_t SELL_PRICE = 13;
     constexpr std::int64_t NOW = 1796840915;
@@ -5521,9 +5406,9 @@ void ProbeLinenStock()
                 {
                     AskInput in = Lot(units, SELL_PRICE, clock);
                     in.houseId = HOUSE;
-                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
+                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence);
                     in.itemRecord = evidence.item;
-                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in, live);
+                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in);
                     return in;
                 };
                 AskInput const stack = lotOf(20);
@@ -5619,13 +5504,11 @@ void CheckMadeLot()
                   std::to_string(stock) + "); control: not made for sale it holds");
 
     constexpr std::uint64_t MATERIALS = 400;
-    AuctionImperfection markUp;
-    markUp.MarkUp = true;
     AskInput skill = Lot(1, 10);
     skill.itemRecord = ItemAtRate(1.0, config);
     AskInput sale = skill;
-    AsMade(skill, MATERIALS, false, 11, 3004, markUp);
-    AsMade(sale, MATERIALS, true, 11, 3004, markUp);
+    AsMade(skill, MATERIALS, false, 11, 3004);
+    AsMade(sale, MATERIALS, true, 11, 3004);
     RuleShown(skill.costToMake == MATERIALS && !skill.madeForSale && !skill.keepWorth &&
                   sale.costToMake == MarkedUpCost(MATERIALS, 11, 3004) && sale.madeForSale &&
                   sale.keepWorth == MadeKeepWorth(MATERIALS, 1),
@@ -5667,7 +5550,7 @@ void CheckMadeLot()
     std::uint32_t blindUnderAsks = 0;
     std::uint32_t asksLots = 0;
     for (std::uint64_t const paid : {50ull, 137ull, 390ull, 811ull, 2000ull})
-        for (std::uint64_t const asked : {0ull, paid / 2, paid, 3 * paid, 1500ull})
+        for (std::uint64_t const asked : {std::uint64_t{0}, paid / 2, paid, 3 * paid, std::uint64_t{1500}})
             for (std::uint64_t bot = 1; bot <= 8; ++bot)
                 for (std::uint32_t const count : {1u, 5u})
                     for (double const factor : {0.7, 1.0, 1.3})
@@ -5678,11 +5561,11 @@ void CheckMadeLot()
                             base.expiredSteps = steps;
                             base.beliefFactor = factor;
                             AskInput made = base;
-                            AsMade(made, paid, true, bot, 3005, markUp, asked);
+                            AsMade(made, paid, true, bot, 3005, asked);
                             AskInput valued = base;
-                            AsMade(valued, std::max<std::uint64_t>(paid / 3, 1), true, bot, 3005, markUp, asked);
+                            AsMade(valued, std::max<std::uint64_t>(paid / 3, 1), true, bot, 3005, asked);
                             AskInput blind = base;
-                            AsMade(blind, paid, true, bot, 3005, markUp);
+                            AsMade(blind, paid, true, bot, 3005);
                             std::uint64_t const paidLot = paid * count;
                             AskResult const ask = Ask(made, config);
                             ++lots;
@@ -5706,16 +5589,161 @@ void CheckMadeLot()
               "under it " +
                   std::to_string(valuedUnderPaid) + " times; a first ask reading no asks lies under their limit " +
                   std::to_string(blindUnderAsks) + " times (caught)");
+    // EC52: a lot made for sale has one listing past the limit, at its paid materials, then none; away it is stock at
+    // the same step. Controls: a looted lot and one made for skill get none
+    std::uint32_t const past = config.RelistLimit + 1;
+    AskInput last = Lot(1, 10);
+    last.itemRecord = ItemAtRate(1.0, config);
+    AskInput looted = last;
+    AskInput forSkill = last;
+    AsMade(last, MATERIALS, true, 11, 3004, 5 * MATERIALS);
+    AsMade(forSkill, MATERIALS, false, 11, 3004);
+    AskResult refused;
+    Seller const seller = SellerOf(11, {});
+    AuctionMemory::SellerMemory memory;
+    std::uint32_t listings = 0;
+    for (std::uint32_t expiry = 1; expiry <= past + 3; ++expiry)
+    {
+        memory.Expired(expiry, 3004);
+        AskInput lot = last;
+        lot.listedSteps = memory.Of(3004).listedSteps;
+        std::uint32_t const steps = memory.Of(3004).expiredSteps;
+        if (steps >= past && WithinRelistLimit(refused, lot, steps, config).kind == AskResult::Kind::List)
+        {
+            ++listings;
+            memory.Listed(100 + expiry, 3004, 0, 1);
+        }
+    }
+    // the sale of that listing leaves the item given up; control: a sale within the limit clears it
+    std::uint32_t const spentSteps = memory.Of(3004).expiredSteps;
+    memory.Listed(200, 3004, 0, 1);
+    memory.Sold(200, 3004, config.RelistLimit);
+    AuctionMemory::SellerMemory within;
+    within.Held(3004);
+    within.Listed(1, 3004, 0, 1);
+    within.Sold(1, 3004, config.RelistLimit);
+    RuleShown(
+        spentSteps > config.RelistLimit && memory.Of(3004).expiredSteps == spentSteps && !within.Of(3004).expiredSteps,
+        "made for sale (EC52): the sale of a listing past the limit keeps the item given up");
+    AskInput spent = last;
+    spent.listedSteps = past;
+    AskResult const terms = WithinRelistLimit(refused, last, past, config);
+    RuleShown(listings == 1 && terms.ask == MATERIALS && terms.floor == MATERIALS && terms.startBid == MATERIALS &&
+                  StockWorthWithin(last, seller, past, config) > last.vendorPayout &&
+                  StockWorthWithin(last, seller, past + 2, config) > last.vendorPayout &&
+                  !StockWorthWithin(spent, seller, past + 2, config),
+              "made for sale (EC52): one listing past the limit, at " + std::to_string(terms.ask) +
+                  " copper, the paid materials, then none; steps that pass the limit by two keep it, and away it is "
+                  "stock until it is spent");
+    RuleShown(WithinRelistLimit(refused, looted, past, config).kind == AskResult::Kind::Hold &&
+                  WithinRelistLimit(refused, forSkill, past, config).kind == AskResult::Kind::Hold &&
+                  !StockWorthWithin(looted, seller, past, config),
+              "made for sale control (EC52): a looted lot and one made for skill get no listing past the limit");
     AskInput noAsks = Lot(1, 10);
     AskInput withZero = noAsks;
-    AsMade(noAsks, MATERIALS, true, 11, 3004, markUp);
-    AsMade(withZero, MATERIALS, true, 11, 3004, markUp, 0);
+    AsMade(noAsks, MATERIALS, true, 11, 3004);
+    AsMade(withZero, MATERIALS, true, 11, 3004, 0);
     AskInput skillAsked = Lot(1, 10);
-    AsMade(skillAsked, MATERIALS, false, 11, 3004, markUp, 5 * MATERIALS);
+    AsMade(skillAsked, MATERIALS, false, 11, 3004, 5 * MATERIALS);
     RuleShown(noAsks.costToMake == withZero.costToMake && noAsks.keepWorth == withZero.keepWorth &&
                   skillAsked.costToMake == MATERIALS,
               "made (EC47): without asks a lot made for sale keeps its marked-up cost; one made for skill reads no "
               "asks");
+}
+
+// EC53 (EC.21): the asks left unbought raise any seller's ask, never over their price, and lower none. Random lots,
+// shelves and sellers, each with and without asks; a raised ask over the asks' price is only its own floor.
+// Controls: the same lots with the asks' price raised by a tenth pass the unraised one, and a lot without asks asks
+// what it asked before the rule. A few copper rise: a unit sold at 6 is asked at 9 where buyers offered 9
+void CheckAskedPrice()
+{
+    std::uint64_t lots = 0;
+    std::uint64_t raised = 0;
+    std::uint64_t lowered = 0;
+    std::uint64_t over = 0;
+    std::uint64_t controlOver = 0;
+    std::uint64_t awayLower = 0;
+    std::uint64_t beliefUnder = 0;
+    for (std::uint32_t const seed : SEEDS)
+    {
+        std::mt19937 rng(seed + 53);
+        Dice dice{rng};
+        for (int trial = 0; trial < 4000; ++trial)
+        {
+            AskInput blind = RandomAsk(dice);
+            AuctionConfig config;
+            blind.beliefFactor = dice.Real(0.5, 1.5);
+            std::uint64_t const own = std::max<std::uint64_t>(OwnBelief(blind, config) / Units(blind.count), 1);
+            AuctionIndex::CurrentOffers shelf;
+            for (std::uint32_t lot = dice.Pick(40) ? 0 : dice.Range(1, 6); lot; --lot)
+            {
+                AuctionIndex::OfferLine line;
+                line.id = lot;
+                line.houseId = 7;
+                line.count = blind.count;
+                line.buyout =
+                    static_cast<std::uint32_t>(std::max<double>(static_cast<double>(own) * dice.Real(0.4, 2.0), 1.0)) *
+                    blind.count;
+                shelf.cheapest.push_back(line);
+                ++shelf.auctions;
+                shelf.units += line.count;
+            }
+            blind.shelf = &shelf;
+            AskInput asked = blind;
+            asked.askedEach =
+                std::max<std::uint64_t>(static_cast<std::uint64_t>(static_cast<double>(own) * dice.Real(0.3, 4.0)), 1);
+            AskInput control = asked;
+            control.askedEach += control.askedEach / 10 + 1;
+            Seller seller;
+            seller.bot = rng();
+            seller.listing = rng();
+            seller.patience = dice.Real(-1.0, 1.0);
+            seller.thrift = dice.Real(-1.0, 1.0);
+            seller.thoroughness = dice.Real(-1.0, 1.0);
+            seller.weight = {1.0f, static_cast<float>(dice.Real(0.05, 5.0))};
+            std::uint64_t const most = asked.askedEach * Units(asked.count);
+            QueueView const view = ViewQueue(asked, config);
+            QueueView const ownView = ViewQueue(blind, config);
+            std::uint64_t const before = DrawPrice(blind, seller, config, ownView).ask;
+            std::uint64_t const after = DrawPrice(asked, seller, config, view).ask;
+            std::uint64_t const wrong = DrawPrice(control, seller, config, ViewQueue(control, config)).ask;
+            AskResult const terms = SellerAsk(asked, seller, config);
+            AskResult const ownTerms = SellerAsk(blind, seller, config);
+            ++lots;
+            raised += after > before ? 1 : 0;
+            lowered += after < before ? 1 : 0;
+            over += (after > before && after > most) ||
+                            (terms.ask > ownTerms.ask && terms.ask > most && terms.ask > terms.floor)
+                        ? 1
+                        : 0;
+            controlOver += wrong > before && wrong > most ? 1 : 0;
+            beliefUnder += BeliefAsk(asked, config) < std::min(most, MAX_LOT_PRICE) ? 1 : 0;
+            asked.shelf = nullptr;
+            blind.shelf = nullptr;
+            awayLower += StockWorth(asked, config) < StockWorth(blind, config) ? 1 : 0;
+        }
+    }
+    RuleShown(raised && !lowered && !over && !beliefUnder && !awayLower,
+              "asks (EC53): of " + std::to_string(lots) + " random lots the asks raise " + std::to_string(raised) +
+                  ", lower " + std::to_string(lowered) + ", put " + std::to_string(over) + " over their price, leave " +
+                  std::to_string(beliefUnder) + " beliefs under it and " + std::to_string(awayLower) +
+                  " lots worth less as stock");
+    RuleShown(controlOver > 0, "asks control (EC53): a price a tenth over the asks' passes it " +
+                                   std::to_string(controlOver) + " times (caught)");
+
+    AuctionConfig config;
+    AuctionIndex::CurrentOffers const empty;
+    AskInput ore = Lot(1, 5);
+    ore.typical = {6, 9, 9.0};
+    ore.itemRecord = ItemAtRate(1.0, config);
+    ore.shelf = &empty;
+    std::uint64_t const oreBefore = Ask(ore, config).ask;
+    ore.askedEach = 9;
+    AskResult const oreAsked = Ask(ore, config);
+    RuleShown(oreBefore == 6 && oreAsked.ask == 9 && oreAsked.kind == AskResult::Kind::List,
+              "asks (EC53): a unit that sold at 6 copper is asked at " + std::to_string(oreAsked.ask) +
+                  " where buyers left without one offered 9; before the rule at " + std::to_string(oreBefore) +
+                  ", 5 % of a few copper being none");
 }
 
 // A buyer check with its numbers in the output
@@ -5726,63 +5754,53 @@ void BuyerShown(bool ok, std::string const& what)
 }
 
 // ---- AH29b, AH29: demand and the bidders (AuctionImperfect.h) ----
-// Demand on planted offers over the visits of many bots, each with its control (ChooseLine, the switch off): at or
-// under the reference value every visit buys; above it the share of visits that buy falls as the lot's price rises to
-// the ceiling, where off every visit buys; none above the ceiling; both bounds carry the worth's factor; the purse
-// decides as off; the bag for full bags and an item without a reference value keep the ceiling; a worth bidder bids
-// the visit's limit less the margin; a draw per bot, visit and item. The bidders by their direction: impatience bids
-// the worth at once, money sense the least raise, the rest near the end; each kind's bid and patience; with the
-// bidders a led lot is on its way
+// Demand on planted offers over the visits of many bots: at or under the reference value every visit buys; above it
+// the share of visits that buy falls as the lot's price rises to the ceiling; none above the ceiling; both bounds carry
+// the worth's factor; the purse bounds what is bought; the bag for full bags and an item without a reference value keep
+// the ceiling; a worth bidder bids the visit's limit less the margin; a draw per bot, visit and item. The bidders by
+// their direction: impatience bids the worth at once, money sense the least raise, the rest near the end; each kind's
+// bid and patience; a led lot is on its way
 void CheckBuyer()
 {
     AuctionConfig config;
-    AuctionConfig byWorth = config;
-    byWorth.BidByWorth = true;
     constexpr std::uint64_t REFERENCE = 400;
     constexpr std::uint64_t VISIT = 7200;
     BuyLine const gear = LineOf(LineOwner::Gear, 2589, 1, 600.0, -1.0, 1.0f, 0);
     BuyLine const use = LineOf(LineOwner::Use, 2589, 1, 1200.0, -1.0, 1.0f, 0);
     BuyInput const purse = Wallet(0, 5000);
-    // The share of the bots whose visit buys out a lot of one unit at a price, with demand or off
-    auto const bought = [&](BuyLine const& line, std::uint32_t price, BuyInput const& buyer, double factor, bool demand)
+    // The share of the bots whose visit buys out a lot of one unit at a price, with demand
+    auto const bought = [&](BuyLine const& line, std::uint32_t price, BuyInput const& buyer, double factor)
     {
         AuctionIndex::CurrentOffers const shelf = ShelfOf({StandingLot(60, 1, price)});
         return ShareOfBots(
             [&](std::uint64_t bot)
             {
-                BuyChoice const choice = demand ? ChooseDemand(shelf, line, HOUSE_NEUTRAL, {}, buyer,
-                                                               DemandLimit(line, REFERENCE, factor, bot, VISIT))
-                                                : ChooseLine(shelf, line, HOUSE_NEUTRAL, {}, buyer);
+                BuyChoice const choice = ChooseDemand(shelf, line, HOUSE_NEUTRAL, {}, buyer,
+                                                      DemandLimit(line, REFERENCE, factor, bot, VISIT));
                 return choice.kind == BuyKind::Buyout;
             });
     };
     static constexpr std::array<std::uint32_t, 7> PRICES = {300, 400, 600, 800, 1000, 1200, 1201};
     std::array<double, PRICES.size()> on{};
-    std::array<double, PRICES.size()> off{};
     std::string shares;
     for (std::size_t at = 0; at < PRICES.size(); ++at)
     {
-        on[at] = bought(use, PRICES[at], purse, 1.0, true);
-        off[at] = bought(use, PRICES[at], purse, 1.0, false);
+        on[at] = bought(use, PRICES[at], purse, 1.0);
         shares += (at ? ", " : "") + std::to_string(PRICES[at]) + " " + Percent(on[at]);
     }
     bool falling = true;
     for (std::size_t at = 2; at + 1 < PRICES.size(); ++at)
         falling = falling && on[at] < on[at - 1];
-    BuyerShown(on[0] == 1.0 && on[1] == 1.0 && falling && on[PRICES.size() - 1] == 0.0 &&
-                   std::all_of(off.begin(), off.end() - 1, [](double share) { return share == 1.0; }) &&
-                   off.back() == 0.0,
-               "demand: reference 400, ceiling 1200, the visits that buy at " + shares +
-                   "; control: off, every visit buys within the ceiling and none above it");
-    double const drawnUp = bought(DrawnLine(use, 1.2), 480, purse, 1.2, true);
-    double const undrawn = bought(use, 480, purse, 1.0, true);
+    BuyerShown(on[0] == 1.0 && on[1] == 1.0 && falling && on[PRICES.size() - 1] == 0.0,
+               "demand: reference 400, ceiling 1200, the visits that buy at " + shares);
+    double const drawnUp = bought(DrawnLine(use, 1.2), 480, purse, 1.2);
+    double const undrawn = bought(use, 480, purse, 1.0);
     BuyerShown(drawnUp == 1.0 && undrawn < 1.0,
                "demand: both bounds carry the worth's factor: at 1.2 a lot at 480 sells to every visit, at 1 to " +
                    Percent(undrawn));
     BuyInput const short350 = Wallet(0, 350);
-    BuyerShown(bought(use, 300, short350, 1.0, true) == 1.0 && bought(use, 300, short350, 1.0, false) == 1.0 &&
-                   bought(use, 400, short350, 1.0, true) == 0.0 && bought(use, 400, short350, 1.0, false) == 0.0,
-               "demand: 350 spendable over the reserve buys a lot of 300 and not one of 400, as off");
+    BuyerShown(bought(use, 300, short350, 1.0) == 1.0 && bought(use, 400, short350, 1.0) == 0.0,
+               "demand: 350 spendable over the reserve buys a lot of 300 and not one of 400");
     BuyLine const bag = BagLine(2590, 1200, 0, {});
     std::uint32_t kept = 0;
     std::uint32_t redrawn = 0;
@@ -5804,7 +5822,7 @@ void CheckBuyer()
     unbought.startBid = 100;
     unbought.endTime = 3600;
     AuctionIndex::CurrentOffers const bidShelf = ShelfOf({unbought});
-    BuyInput const worthBuyer = RuleBuyer(purse, LineOwner::Use, FACTION_FEES, byWorth);
+    BuyInput const worthBuyer = BidderBuyer(purse, BidderKind::Worth, LineOwner::Use, FACTION_FEES, config);
     std::uint32_t atLimit = 0;
     for (std::uint64_t bot = 1; bot <= 200; ++bot)
     {
@@ -5812,10 +5830,7 @@ void CheckBuyer()
         BuyChoice const bid = ChooseDemand(bidShelf, use, HOUSE_NEUTRAL, {}, worthBuyer, limit);
         atLimit += bid.kind == BuyKind::Bid && bid.price == limit * (100 - BID_MARGIN_PERCENT) / 100;
     }
-    BuyChoice const bidOff = ChooseLine(bidShelf, use, HOUSE_NEUTRAL, {}, worthBuyer);
-    BuyerShown(atLimit == 200 && bidOff.kind == BuyKind::Bid && bidOff.price == 1140,
-               "demand: a worth bidder bids the visit's limit less 5 %; control: off, the ceiling's (" +
-                   std::to_string(bidOff.price) + ")");
+    BuyerShown(atLimit == 200, "demand: a worth bidder bids the visit's limit less 5 %");
     BuyInput const least = BidderBuyer(purse, BidderKind::LeastRaise, LineOwner::Gear, FACTION_FEES, config);
 
     auto const kindShare = [](double patience, double moneySense, BidderKind kind)
@@ -5837,22 +5852,16 @@ void CheckBuyer()
     std::int64_t const longest = LinePatienceSeconds(LineOwner::Gear, FACTION_FEES, config);
     BuyInput const atEnd = BidderBuyer(purse, BidderKind::AtEnd, LineOwner::Gear, FACTION_FEES, config);
     BuyInput const worth = BidderBuyer(purse, BidderKind::Worth, LineOwner::Gear, FACTION_FEES, config);
-    BuyInput const plain = RuleBuyer(purse, LineOwner::Gear, FACTION_FEES, config);
     BuyerShown(!least.bidByWorth && least.patienceSeconds == longest && worth.bidByWorth &&
                    worth.patienceSeconds == longest && atEnd.bidByWorth &&
-                   atEnd.patienceSeconds == BID_PATIENCE_SECONDS && longest > BID_PATIENCE_SECONDS &&
-                   !plain.bidByWorth && plain.patienceSeconds == BID_PATIENCE_SECONDS,
+                   atEnd.patienceSeconds == BID_PATIENCE_SECONDS && longest > BID_PATIENCE_SECONDS,
                "bidders: the least raise and the worth wait the line's " + std::to_string(longest / 3600) +
-                   " h, near the end two hours; control: without bidders today's least raise within two hours");
-    AuctionConfig bidders = config;
-    bidders.Imperfect.Bidders = true;
+                   " h, near the end two hours");
     BuyLine wanted = gear;
     wanted.units = 3;
     AuctionIndex::CurrentOffers led = ShelfOf({StandingLot(61, 2, 500)});
     led.cheapest[0].bidder = 9;
-    BuyerShown(BidderLineAfterBids(wanted, led, 9, bidders).units == 1 &&
-                   BidderLineAfterBids(wanted, led, 9, config).units == 3,
-               "bidders: two units of a led lot are on their way; control: without bidders or bids by worth none");
+    BuyerShown(LineAfterBids(wanted, led, 9).units == 1, "bidders: two units of a led lot are on their way");
 
     // AH11e: the visit's choice (server and simulation) and its skip word over the drawn limit
     using AuctionWords::Reason;
@@ -5868,19 +5877,18 @@ void CheckBuyer()
         std::uint64_t const limit = DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
         std::uint64_t const bagLimit = DemandLimit(bag, REFERENCE, 1.0, bot, VISIT);
         std::uint64_t const unreferenced = DemandLimit(use, 0, 1.0, bot, VISIT);
-        BuyChoice const mid = ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, limit, true);
+        BuyChoice const mid = ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, limit);
         overLimit += limit < 1000 && skipped(mid, Reason::OverLimit);
         boughtWithin += limit >= 1000 && mid.kind == BuyKind::Buyout;
-        controls += skipped(ChooseAtVisit(above, use, HOUSE_NEUTRAL, {}, purse, limit, true), Reason::OverCeiling) &&
-                    skipped(ChooseAtVisit(above, bag, HOUSE_NEUTRAL, {}, purse, bagLimit, true), Reason::OverCeiling) &&
-                    ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit, true).kind == BuyKind::Buyout &&
-                    ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, unreferenced, true).kind == BuyKind::Buyout &&
-                    ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, limit, false).kind == BuyKind::Buyout;
+        controls += skipped(ChooseAtVisit(above, use, HOUSE_NEUTRAL, {}, purse, limit), Reason::OverCeiling) &&
+                    skipped(ChooseAtVisit(above, bag, HOUSE_NEUTRAL, {}, purse, bagLimit), Reason::OverCeiling) &&
+                    ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit).kind == BuyKind::Buyout &&
+                    ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, unreferenced).kind == BuyKind::Buyout;
     }
     BuyerShown(overLimit > 0 && boughtWithin > 0 && overLimit + boughtWithin == 200 && controls == 200,
                "demand: a lot of 1000 within the ceiling is skipped over_limit by " + std::to_string(overLimit) +
                    " of 200 bots, bought by the others; controls: a lot over the ceiling stays over_ceiling, the bag "
-                   "and an item without a reference value buy it, without demand every bot buys");
+                   "and an item without a reference value buy it");
     std::uint32_t same = 0;
     std::uint32_t cases = 0;
     std::uint32_t renamed = 0;
@@ -5892,7 +5900,7 @@ void CheckBuyer()
                 for (std::uint64_t bot = 1; bot <= 50; ++bot)
                 {
                     std::uint64_t const limit = DemandLimit(line, REFERENCE, 1.2, bot, VISIT);
-                    BuyChoice const visit = ChooseAtVisit(shelf, line, HOUSE_NEUTRAL, {}, wallet, limit, true);
+                    BuyChoice const visit = ChooseAtVisit(shelf, line, HOUSE_NEUTRAL, {}, wallet, limit);
                     BuyChoice const rule = ChooseDemand(shelf, line, HOUSE_NEUTRAL, {}, wallet, limit);
                     bool const word = visit.reason == rule.reason ||
                                       (rule.reason == Reason::OverCeiling && visit.reason == Reason::OverLimit);
@@ -6088,7 +6096,6 @@ void CheckFlipperRules()
                "for it; not an offers price, an own line, an unknown kind (unless ordered), white gear (even ordered), "
                "a bound item, one no vendor pays for and the table does not value");
 
-    AuctionConfig config;
     constexpr std::uint32_t UNITS = 5;
     constexpr std::uint64_t TYPICAL = 1000;
     constexpr std::uint32_t SELL = 50;
@@ -6124,47 +6131,15 @@ void CheckFlipperRules()
                "flipper: under demand a resale line keeps its ceiling at " + std::to_string(keptCeiling) +
                    " of 200 bots; control: a use line of the same numbers is drawn under it at " +
                    std::to_string(useDrawn));
-
-    BuyInput const purse = Wallet(0, 5000);
-    bool same = true;
-    for (bool const bidders : {false, true})
-        for (bool const byWorth : {false, true})
-        {
-            AuctionConfig each = config;
-            each.Imperfect.Bidders = bidders;
-            each.BidByWorth = byWorth;
-            for (std::size_t kind = 0; kind < BIDDER_KIND_COUNT; ++kind)
-                for (std::size_t owner = 0; owner < LINE_OWNER_WORDS.size(); ++owner)
-                {
-                    auto const bidder = static_cast<BidderKind>(kind);
-                    auto const of = static_cast<LineOwner>(owner);
-                    BuyInput twice = RuleBuyer(purse, of, FACTION_FEES, each);
-                    if (each.Imperfect.Bidders)
-                        twice = BidderBuyer(twice, bidder, of, FACTION_FEES, each);
-                    BuyInput const once = VisitBuyer(purse, bidder, of, FACTION_FEES, each);
-                    same = same && once.bidByWorth == twice.bidByWorth &&
-                           once.patienceSeconds == twice.patienceSeconds && once.spendable == twice.spendable;
-                }
-        }
-    BuyerShown(same, "flipper: the visit's buyer is the queue rule's and the bidder's, for every kind and owner");
 }
 
-// AH11c: the server's rule and the seller's builder. The live config is the queue rule with AH11c's switches; the
-// builder maps the plain facts the server and the simulation fill; every listing names its price's choice with a price
-// that fits it (the rule's where no drawn terms list); the starting chance in nominal hours; a stack in lots
+// AH11c: the server's rule and the seller's builder. The builder maps the plain facts the server and the simulation
+// fill; every listing names its price's choice with a price that fits it (the rule's where no drawn terms list); the
+// starting chance in nominal hours; a stack in lots
 void CheckLiveSeller()
 {
     using AuctionWords::Reason;
-    AuctionConfig const live = LiveAuctionConfig();
-    AuctionImperfection const& on = live.Imperfect;
-    Check(on.Estimate && on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve &&
-              on.Margin && on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders &&
-              on.MarkUp && on.Demand && on.Bidders && !live.BidByWorth && !SellerChances(AuctionConfig{}.Imperfect) &&
-              !AuctionConfig{}.Imperfect.Demand,
-          "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction, AH11e's "
-          "demand, AH11f's holders, AH11g's mark-up and AH22's bidders, the others off; control: the struct's "
-          "defaults have the switches off");
-
+    AuctionConfig const live;
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;
     evidence.typical.unitPrice = 120;
@@ -6181,16 +6156,12 @@ void CheckLiveSeller()
               ChoiceKey(3600, 2589, DrawSide::Buyer) != built.listing,
           "seller builder: the facts field by field, the listing keyed by second, item and side; control: a flush "
           "purse needs gold less, another second or the buyer's side another key");
-    AuctionConfig const plain;
-    Check(AuctionRules::ExpectedOf(77, evidence, plain).unitPrice == 120 &&
-              AuctionRules::ExpectedOf(77, evidence, live).unitPrice ==
+    Check(AuctionRules::ExpectedOf(77, evidence).unitPrice ==
                   ExpectedPrice(evidence.typical, evidence.recent, RecentWeight(77)).unitPrice &&
-              Near(BeliefDraw(77, 0.4, 3600, 2589, evidence.item, DrawSide::Seller, live),
+              Near(BeliefDraw(77, 0.4, 3600, 2589, evidence.item, DrawSide::Seller),
                    EstimateFactor(77, 2589, 3600, ChoiceKey(3600, 2589, DrawSide::Seller), evidence.item, 0.4,
-                                  DrawSide::Seller)) &&
-              Near(BeliefDraw(77, 0.4, 3600, 2589, evidence.item, DrawSide::Seller, plain), 1.0),
-          "seller input: the memories' blend and the estimate's factor on; control: off, the typical price and no "
-          "draw");
+                                  DrawSide::Seller)),
+          "seller input: the memories' blend and the estimate's factor");
 
     // Linen believed at 400 for 20; three lots at 200, three at 300, one at 400 (CheckSellerChances' shelf)
     AskInput linen = Lot(20, 5);
@@ -6257,15 +6228,12 @@ void CheckLiveSeller()
     Fees clock = FACTION_FEES;
     clock.rates.time = 1.0f / 6.0f;
     AuctionConfig const nominal = AtClock(live, clock);
-    AuctionConfig off = live;
-    off.Imperfect.NominalStart = false;
     double const hours = RunningHours(clock, nominal, 24);
-    Check(NominalEvenHours(24, 1.0 / 6.0) == 4 && nominal.ChanceEvenHours == 4 && Near(hours, 4.0) &&
-              Near(SaleChance({}, hours, nominal), 0.5) && AtClock(off, clock).ChanceEvenHours == 24 &&
-              !Near(SaleChance({}, hours, AtClock(off, clock)), 0.5) &&
-              AtClock(live, FACTION_FEES).ChanceEvenHours == 24,
-          "nominal start: at rate 1/6 a 24 h listing runs 4 h and sells at even odds with no record; control: off, or "
-          "at rate 1, the even odds stay at 24 h");
+    Check(
+        NominalEvenHours(24, 1.0 / 6.0) == 4 && nominal.ChanceEvenHours == 4 && Near(hours, 4.0) &&
+            Near(SaleChance({}, hours, nominal), 0.5) && AtClock(live, FACTION_FEES).ChanceEvenHours == 24,
+        "nominal start: at rate 1/6 a 24 h listing runs 4 h and sells at even odds with no record; control: at rate 1 "
+        "the even odds stay at 24 h");
 
     std::map<std::uint32_t, std::uint32_t> sizes;
     std::uint32_t wrong = 0;
@@ -6457,8 +6425,475 @@ void CheckSpread()
           "spread race: buyers one after another who leave out the gone lots are never refused");
 }
 
+namespace
+{
+// ---- what a crafter could make for a buyer (economy EC55a) ----
+bool LoadDumps(std::string const& root, RecipeIndex& index, Table& table)
+{
+    std::string error;
+    std::string core;
+    std::vector<ItemInput> inputs;
+    if (!RecipeIndex::Parse(ReadFile(root + "/tests/fixtures/recipe-index-dump.txt"), index, error) ||
+        !ParseInputs(ReadFile(root + "/tests/fixtures/auction-reference-inputs.txt"), inputs, core, error))
+        return false;
+    table = Build(inputs, index);
+    return true;
+}
+
+void CheckPieces(std::string const& root)
+{
+    RecipeIndex index;
+    Table table;
+    bool const loaded = LoadDumps(root, index, table);
+    Check(loaded, "pieces: the dumps parse");
+    if (!loaded)
+        return;
+    std::vector<CraftedUses::Piece> const pieces = CraftedUses::Pieces(index, &table);
+    int bad = 0;
+    int bags = 0;
+    std::map<std::uint16_t, int> bySkill;
+    std::map<std::uint32_t, int> seen;
+    for (CraftedUses::Piece const& piece : pieces)
+    {
+        ItemInput const& item = *table.Input(piece.item);
+        Recipe const* recipe = index.RecipeOf(piece.spell);
+        bool const kind = piece.bag ? item.classId == 1 && item.subClass == 0 && !piece.slots
+                                    : (item.classId == 2 || item.classId == 4) && piece.slots;
+        // economy EC55b: what no bot ever lists (white gear) would be asked for in vain
+        bad += NeverListed(item.classId, item.quality, item.inventoryType, item.sellPrice, item.bonding, true);
+        bad += !kind || item.bonding == 1 || item.bonding == 4 || item.vendorStocked || !piece.copper || !recipe ||
+               recipe->product != piece.item || piece.requiredLevel != item.requiredLevel || ++seen[piece.item] > 1;
+        ++bySkill[piece.skill];
+        bags += piece.bag;
+    }
+    // The controls: bound gear and white gear that recipes make are there to leave out
+    int bound = 0;
+    int white = 0;
+    for (Recipe const& recipe : index.Recipes())
+        if (ItemInput const* item = recipe.product ? table.Input(recipe.product) : nullptr)
+        {
+            bool const gear = (item->classId == 2 || item->classId == 4) && !seen.count(item->id);
+            bound += gear && item->bonding == 1;
+            white += gear && item->bonding != 1 && IsWhiteGear(item->classId, item->quality, item->inventoryType);
+        }
+    std::cout << "crafted pieces: " << bags << " bags, " << pieces.size() - static_cast<std::size_t>(bags)
+              << " pieces of gear; by skill:";
+    for (auto const& [skill, count] : bySkill)
+        std::cout << ' ' << skill << '=' << count;
+    std::cout << "; bound pieces left out " << bound << ", white ones " << white << '\n';
+    Check(bad == 0 && bags > 10 && pieces.size() > 500 && bound > 50 && white > 20,
+          "pieces: every bag and piece of gear can be listed and worn, once, with its recipe and value");
+    for (Skill const skill :
+         {Skill::Blacksmithing, Skill::Leatherworking, Skill::Tailoring, Skill::Engineering, Skill::Jewelcrafting})
+        Check(bySkill[static_cast<std::uint16_t>(skill)] > 0, "pieces: every maker of gear has some");
+    Check(CraftedUses::Pieces(index, nullptr).empty(), "pieces: none before the reference table is built");
+}
+
+// The print's model of a bot [E]: gear scored by a few stat weights, chosen by the main stat of what it wears. The
+// server scores with StatsWeightCalculator; the print only shows the rule's choices over the pool's real gear
+constexpr std::uint8_t BAG_SLOT_FIRST = 19;
+constexpr std::uint8_t BAG_SLOT_END = 23;
+constexpr std::uint32_t BACKPACK_SLOTS = 16;
+
+struct AskItem
+{
+    std::uint32_t cls{0};
+    std::uint32_t sub{0};
+    std::uint32_t inventory{0};
+    std::uint32_t itemLevel{0};
+    std::int64_t classes{-1};
+    std::uint32_t bagSlots{0};
+    double armor{0.0};
+    double dps{0.0};
+    std::array<std::pair<std::uint32_t, double>, 5> stats{};
+};
+
+struct AskBot
+{
+    std::uint32_t cls{0};
+    std::uint32_t level{0};
+    std::array<std::uint32_t, BAG_SLOT_END> worn{};  // item entries
+};
+
+enum class Lean : std::uint8_t
+{
+    Strength,
+    Agility,
+    Caster
+};
+
+double AskScore(AskItem const& item, Lean lean)
+{
+    bool const caster = lean == Lean::Caster;
+    double score = item.armor * 0.02 + (caster ? 0.0 : item.dps * 3.0);
+    for (auto const& [type, value] : item.stats)
+        switch (type)
+        {
+            case 3:  // agility
+                score += value * (lean == Lean::Agility ? 2.0 : lean == Lean::Strength ? 0.8 : 0.0);
+                break;
+            case 4:  // strength
+                score += value * (lean == Lean::Strength ? 2.0 : lean == Lean::Agility ? 0.8 : 0.0);
+                break;
+            case 5:   // intellect
+            case 45:  // spell power
+                score += caster ? value : 0.0;
+                break;
+            case 6:   // spirit
+            case 43:  // mana regeneration
+                score += caster ? value * 0.6 : 0.0;
+                break;
+            case 7:  // stamina
+                score += value * 0.5;
+                break;
+            case 31:  // hit, crit and haste rating
+            case 32:
+            case 36:
+                score += value * 0.8;
+                break;
+            case 37:  // expertise, attack power
+            case 38:
+                score += caster ? 0.0 : value * 0.8;
+                break;
+            default:
+                break;
+        }
+    return score;
+}
+
+// The weapon sub classes a class may use, a bit each (ItemSubclassWeapon)
+std::uint32_t WeaponMask(std::uint32_t cls)
+{
+    auto const bits = [](std::initializer_list<int> subs)
+    {
+        std::uint32_t mask = 0;
+        for (int const sub : subs)
+            mask |= 1u << sub;
+        return mask;
+    };
+    switch (cls)
+    {
+        case 1:
+            return bits({0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 16, 18});
+        case 2:
+            return bits({0, 1, 4, 5, 6, 7, 8});
+        case 3:
+            return bits({0, 1, 2, 3, 6, 7, 8, 10, 13, 15, 18});
+        case 4:
+            return bits({0, 2, 3, 4, 7, 13, 15, 16, 18});
+        case 5:
+            return bits({4, 10, 15, 19});
+        case 6:
+            return bits({0, 1, 4, 5, 6, 7, 8});
+        case 7:
+            return bits({0, 1, 4, 5, 10, 13, 15});
+        case 8:
+        case 9:
+            return bits({7, 10, 15, 19});
+        case 11:
+            return bits({4, 5, 6, 10, 13, 15});
+        default:
+            return 0;
+    }
+}
+
+bool AskWears(AskItem const& item, AskBot const& bot)
+{
+    if (!(item.classes & (std::int64_t{1} << (bot.cls - 1))))
+        return false;
+    if (item.cls == 2)
+        return (WeaponMask(bot.cls) >> item.sub & 1u) != 0;
+    if (item.sub == 6)
+        return bot.cls == 1 || bot.cls == 2 || bot.cls == 7;
+    if (item.sub == 0 || item.sub > 4)
+        return item.sub == 0;
+    std::uint32_t const best = bot.cls == 1 || bot.cls == 2 || bot.cls == 6 ? (bot.level >= 40 ? 4 : 3)
+                               : bot.cls == 3 || bot.cls == 7               ? (bot.level >= 40 ? 3 : 2)
+                               : bot.cls == 4 || bot.cls == 11              ? 2
+                                                                            : 1;
+    return item.sub <= best;
+}
+
+std::vector<std::vector<std::string>> TsvRows(std::string const& path)
+{
+    std::vector<std::vector<std::string>> rows;
+    std::istringstream in(ReadFile(path));
+    std::string line;
+    std::getline(in, line);  // the header
+    while (std::getline(in, line))
+    {
+        std::istringstream fields(line);
+        std::vector<std::string>& row = rows.emplace_back();
+        for (std::string field; std::getline(fields, field, '\t');)
+            row.push_back(field);
+    }
+    return rows;
+}
+
+// By class and level band of a pool of bots, the bag and the gear asked for, with the limit and the materials' cost.
+// worn.tsv: guid, class, level, money, slot, item; items.tsv: entry, class, subclass, inventory type, quality, item
+// level, required level, allowable class, bag slots, armor, dps, five stat types and values (`ac.js db query`)
+void PrintAsks(std::string const& root, std::string const& wornPath, std::string const& itemsPath)
+{
+    RecipeIndex index;
+    Table table;
+    if (!LoadDumps(root, index, table))
+        return;
+    std::vector<CraftedUses::Piece> const pieces = CraftedUses::Pieces(index, &table);
+    auto const number = [](std::string const& text) { return static_cast<std::uint32_t>(std::stoul(text)); };
+    std::map<std::uint32_t, AskItem> items;
+    for (std::vector<std::string> const& row : TsvRows(itemsPath))
+    {
+        if (row.size() < 21)
+            continue;
+        AskItem& item = items[number(row[0])];
+        item.cls = number(row[1]);
+        item.sub = number(row[2]);
+        item.inventory = number(row[3]);
+        item.itemLevel = number(row[5]);
+        item.classes = std::stoll(row[7]);
+        item.bagSlots = number(row[8]);
+        item.armor = std::stod(row[9]);
+        item.dps = std::stod(row[10]);
+        for (std::size_t i = 0; i < item.stats.size(); ++i)
+            item.stats[i] = {number(row[11 + 2 * i]), std::stod(row[12 + 2 * i])};
+    }
+    std::map<std::uint32_t, AskBot> bots;
+    for (std::vector<std::string> const& row : TsvRows(wornPath))
+    {
+        if (row.size() < 6 || number(row[4]) >= BAG_SLOT_END)
+            continue;
+        AskBot& bot = bots[number(row[0])];
+        bot.cls = number(row[1]);
+        bot.level = number(row[2]);
+        bot.worn[number(row[4])] = number(row[5]);
+    }
+
+    auto const materialsOf = [&](std::uint32_t spell)
+    {
+        std::uint64_t copper = 0;
+        for (ItemCount const& reagent : index.RecipeOf(spell)->reagents)
+        {
+            ItemReference const* value = table.Find(reagent.item);
+            ItemInput const* input = table.Input(reagent.item);
+            copper += (value ? value->copper : input ? input->sellPrice : 0) * reagent.count;
+        }
+        return copper;
+    };
+    struct Asked
+    {
+        std::vector<std::uint32_t> limits;
+        CraftedAsks::Ask ask;
+    };
+    struct Cell
+    {
+        int bots{0};
+        int bagAsks{0};
+        int gearAsks{0};
+        std::map<std::uint32_t, Asked> bags;
+        std::map<std::uint32_t, Asked> gear;
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, Cell> cells;  // (class, band)
+    std::map<std::uint16_t, std::pair<int, std::map<std::uint32_t, int>>> bySkill;
+    int bagAsks = 0;
+    int gearAsks = 0;
+    for (auto const& [guid, bot] : bots)
+    {
+        std::uint32_t const band = WorldTravel::LevelBand(bot.level);
+        WorldTravel::SlotRates const rates =
+            WorldTravel::CurrentRates(WorldTravel::SlotMeasure{}, WorldTravel::DEFAULT_SLOT_BANDS[band]);
+        auto const itemOf = [&items](std::uint32_t entry) -> AskItem const*
+        {
+            auto const found = entry ? items.find(entry) : items.end();
+            return found == items.end() ? nullptr : &found->second;
+        };
+        std::uint32_t smallest = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t general = BACKPACK_SLOTS;
+        for (std::uint8_t slot = BAG_SLOT_FIRST; slot < BAG_SLOT_END; ++slot)
+        {
+            AskItem const* bag = itemOf(bot.worn[slot]);
+            if (bot.worn[slot] && !bag)
+                continue;  // a quiver: no general bag, and it stays
+            smallest = std::min(smallest, bag ? bag->bagSlots : 0u);
+            general += bag ? bag->bagSlots : 0;
+        }
+        Lean lean = Lean::Caster;
+        std::array<double, 3> sums{};
+        Strength::Gear gear;
+        gear.level = bot.level;
+        gear.playerClass = bot.cls;
+        for (std::uint8_t slot = 0; slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            if (AskItem const* item = itemOf(bot.worn[slot]))
+            {
+                gear.slots[slot] = {true, item->itemLevel};
+                for (auto const& [type, value] : item->stats)
+                    sums[type == 4 ? 0 : type == 3 ? 1 : 2] += type == 4 || type == 3 || type == 5 ? value : 0.0;
+            }
+        if (bot.cls == 1 || bot.cls == 6 || (bot.cls == 2 && sums[0] >= sums[2]))
+            lean = Lean::Strength;
+        else if (bot.cls == 3 || bot.cls == 4 || ((bot.cls == 7 || bot.cls == 11) && sums[1] >= sums[2]))
+            lean = Lean::Agility;
+        AskItem const* const mainHand = itemOf(bot.worn[15]);
+        bool const twoHand = mainHand && mainHand->inventory == 17;
+        gear.mainHandFillsOffHand = twoHand;
+        std::array<double, GearWorth::EQUIPMENT_SLOTS> score{};
+        double summed = 0.0;
+        for (std::uint8_t slot = 0; slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            if (AskItem const* item = itemOf(bot.worn[slot]))
+                summed += score[slot] = AskScore(*item, lean);
+        std::array<float, GearWorth::EQUIPMENT_SLOTS> lags{};
+        Strength::GearLagResult const lag = Strength::GearLag(gear);
+        for (std::uint8_t slot = 0; slot < GearWorth::EQUIPMENT_SLOTS; ++slot)
+            lags[slot] = lag.slots[slot].lag;
+
+        auto const read = [&](CraftedUses::Piece const& piece)
+        {
+            CraftedAsks::Read out;
+            AskItem const* item = itemOf(piece.item);
+            if (!item)
+                return out;
+            if (piece.bag)
+            {
+                out.worth = WorldTravel::BagWorth(rates, general / 2, item->bagSlots, smallest,
+                                                  WorldTravel::DEFAULT_SLOT_BANDS[band].BagHorizonHours);
+                return out;
+            }
+            if (!AskWears(*item, bot))
+                return out;
+            while (!(piece.slots >> out.slot & 1u))
+                ++out.slot;
+            // of two fingers or trinkets the weaker; a one-hand weapon goes to the main hand
+            if ((out.slot == 10 || out.slot == 12) && score[out.slot + 1] < score[out.slot])
+                ++out.slot;
+            if (out.slot == 16 && twoHand)
+                return out;
+            GearWorth::WorthInput in;
+            in.itemScore = static_cast<float>(AskScore(*item, lean));
+            double const worn = score[out.slot] + (item->inventory == 17 ? score[16] : 0.0);
+            in.wornScore = static_cast<float>(worn);
+            in.summedScore = static_cast<float>(summed - worn) + in.itemScore;
+            in.level = bot.level;
+            in.itemLevel = item->itemLevel;
+            in.earnCopperPerMinute = rates.EarnCopperPerMinute;
+            in.hoursPerLevel = GearWorth::HoursPerLevel(bot.level);
+            in.emptySlot = !bot.worn[out.slot];
+            out.worth = GearWorth::Worth(in);
+            return out;
+        };
+        CraftedAsks::Buyer const buyer{bot.level, std::numeric_limits<std::uint64_t>::max(), {}};
+        std::optional<CraftedAsks::Ask> const bag = CraftedAsks::BagAsk(pieces, buyer, false, read);
+        std::optional<CraftedAsks::Ask> const piece =
+            CraftedAsks::GearAsk(pieces, buyer, lags, 0, read, [](CraftedUses::Piece const&) { return true; });
+        Cell& cell = cells[{bot.cls, band}];
+        ++cell.bots;
+        auto const count = [&](std::optional<CraftedAsks::Ask> const& ask, std::map<std::uint32_t, Asked>& into)
+        {
+            if (!ask)
+                return 0;
+            into[ask->item].ask = *ask;
+            into[ask->item].limits.push_back(ask->limit);
+            auto& skill = bySkill[index.RecipeOf(ask->spell)->skill];
+            ++skill.first;
+            ++skill.second[ask->item];
+            return 1;
+        };
+        int const bagAsk = count(bag, cell.bags);
+        int const gearAsk = count(piece, cell.gear);
+        cell.bagAsks += bagAsk;
+        cell.gearAsks += gearAsk;
+        bagAsks += bagAsk;
+        gearAsks += gearAsk;
+    }
+
+    constexpr std::array<char const*, 12> CLASSES = {"",       "warrior",      "paladin", "hunter", "rogue",
+                                                     "priest", "death knight", "shaman",  "mage",   "warlock",
+                                                     "",       "druid"};
+    constexpr std::array<char const*, 5> BANDS = {"1-19", "20-39", "40-59", "60-69", "70-80"};
+    constexpr std::array<char const*, 19> SLOTS = {
+        "head",   "neck",   "shoulders", "shirt",   "chest", "waist",     "legs",     "feet",   "wrists", "hands",
+        "finger", "finger", "trinket",   "trinket", "back",  "main hand", "off hand", "ranged", "tabard"};
+    auto const gold = [](std::uint64_t copper)
+    {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2) << static_cast<double>(copper) / 10000.0;
+        return out.str();
+    };
+    std::cout
+        << "\n<!-- asks -->\n# EC55a print: the bags and gear bots would ask crafters for\n\n"
+        << "Printed by `tests/auction-rules-selftest.cpp --asks` (CraftedAsks.h over CraftedUses.h Pieces) from the "
+        << "committed recipe and price dumps and the worn gear and bags of a lab's pool.\n\n"
+        << "- " << bots.size() << " bots; " << bagAsks << " ask for a bag, " << gearAsks
+        << " for a piece of gear. The pieces to choose from: "
+        << std::count_if(pieces.begin(), pieces.end(), [](CraftedUses::Piece const& one) { return one.bag; })
+        << " bags, "
+        << std::count_if(pieces.begin(), pieces.end(), [](CraftedUses::Piece const& one) { return !one.bag; })
+        << " of gear, of every tier.\n"
+        << "- Nothing is listed in the house, every bot can pay, at a need factor of 1 (the limit is the worth); "
+        << "earnings and bag use are the level band's defaults, half the bag space is free [E].\n"
+        << "- Gear is scored with a few hand-set stat weights [E], not the server's calculator: which piece wins "
+        << "a slot is indicative. Random suffixes and equip effects are not counted.\n"
+        << "- The pool's bots carry four 24-slot bags, which no crafted bag here beats: the bag asks come from hunters "
+        << "(one bag slot empty) and death knights (all four empty).\n"
+        << "- Gold. Limit: the median over the bots that ask. Materials: the reagents at their reference values. "
+        << "Reference: the piece's own reference value.\n\n## By profession\n\n"
+        << "| maker | asks | most asked |\n|---|---|---|\n";
+    auto const nameOf = [&table](std::uint32_t item) { return table.Input(item)->name; };
+    for (auto const& [skill, asked] : bySkill)
+    {
+        std::vector<std::pair<int, std::uint32_t>> most;
+        for (auto const& [item, times] : asked.second)
+            most.emplace_back(-times, item);
+        std::sort(most.begin(), most.end());
+        auto const maker =
+            std::find_if(std::begin(ProfessionRules::PROFESSIONS), std::end(ProfessionRules::PROFESSIONS),
+                         [skill = skill](ProfessionRules::ProfessionInfo const& info)
+                         { return static_cast<std::uint16_t>(info.Which) == skill; });
+        std::cout << "| " << (maker == std::end(ProfessionRules::PROFESSIONS) ? "other" : maker->Name) << " | "
+                  << asked.first << " |";
+        for (std::size_t i = 0; i < std::min<std::size_t>(most.size(), 5); ++i)
+            std::cout << (i ? ", " : " ") << nameOf(most[i].second) << " (" << -most[i].first << ')';
+        std::cout << " |\n";
+    }
+    std::cout
+        << "\n## By class and level band\n\nThe most asked piece of each kind; in brackets how many different "
+           "ones the group asks for.\n\n"
+        << "| class | levels | bots | bag asks | bag | limit | materials | reference | gear asks | piece | slot | "
+           "limit | materials | reference |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+    for (auto& [key, cell] : cells)
+    {
+        std::cout << "| " << CLASSES[key.first] << " | " << BANDS[key.second] << " | " << cell.bots;
+        for (bool const bag : {true, false})
+        {
+            std::map<std::uint32_t, Asked>& asked = bag ? cell.bags : cell.gear;
+            std::cout << " | " << (bag ? cell.bagAsks : cell.gearAsks);
+            Asked* most = nullptr;
+            for (auto& [item, one] : asked)
+                if (!most || one.limits.size() > most->limits.size())
+                    most = &one;
+            if (!most)
+            {
+                std::cout << (bag ? " | none | | | " : " | none | | | | ");
+                continue;
+            }
+            std::sort(most->limits.begin(), most->limits.end());
+            std::cout << " | " << nameOf(most->ask.item) << " x" << most->limits.size() << " (" << asked.size() << ')';
+            if (!bag)
+                std::cout << " | " << SLOTS[most->ask.slot];
+            std::cout << " | " << gold(most->limits[most->limits.size() / 2]) << " | "
+                      << gold(materialsOf(most->ask.spell)) << " | " << gold(most->ask.reference);
+        }
+        std::cout << " |\n";
+    }
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
+    if (argc > 4 && std::string(argv[2]) == "--asks")
+    {
+        PrintAsks(argv[1], argv[3], argv[4]);
+        return 0;
+    }
     CheckHand();
     Search();
     CheckCases();
@@ -6487,6 +6922,7 @@ int main(int argc, char** argv)
     ProbeLinenStock();
     CheckWorthShare();
     CheckMadeLot();
+    CheckAskedPrice();
     CheckBuyer();
     CheckFlipperRules();
     CheckRecipeMarket();
@@ -6495,6 +6931,7 @@ int main(int argc, char** argv)
     SearchChance();
     SearchBuying();
     SearchNeedWorth();
+    CheckPieces(argc > 1 ? argv[1] : ".");
     Tables(argc > 1 ? argv[1] : ".", argc > 2 && std::string(argv[2]) == "--rows");
     std::cout << "auction-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

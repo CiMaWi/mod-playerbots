@@ -11,6 +11,7 @@
 #include "BroadcastHelper.h"
 #include "ClassQuestCompletion.h"
 #include "EventLog.h"
+#include "GlyphReader.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
@@ -84,6 +85,8 @@ void AutoMaintenanceOnLevelupAction::AutoPickTalents()
     // The core adds the level's point to the active group only: the free points are the active group's, and the
     // second group of a random bot learns its link on all the same (loadouts WLO1b; InitTalentsTree does it below).
     // While a random bot's group 2 is active (a battleground, WLO3) both passes learn nothing
+    // a level may open a glyph slot or make a listed glyph usable (economy EC62b); read after the talents
+    GlyphReader::RefreshSoon(bot);
     if (bot->GetFreeTalentPoints() <= 0)
     {
         factory.InitSecondTalentGroup(false);

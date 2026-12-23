@@ -146,7 +146,11 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"bind_far", "the inn is far from here"},
                                {"home", "quests call me back here"},
                                {"capital", "the capital is a good home"},
-                               {"elite_quest", "an elite quest it can take on"}};
+                               {"elite_quest", "an elite quest it can take on"},
+                               {"quest", "a quest of the area"},
+                               {"reward", "for honor and rewards"},
+                               {"defend", "to defend what is ours"},
+                               {"pleasure", "in the mood for a fight"}};
 
 constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"stock_due", "supplies are low"},
@@ -183,7 +187,8 @@ constexpr Word PROFESSION_WORDS[] = {{"use_soon", "needs it soon"},
                                      {"circuit", "a gathering round"},
                                      {"interest", "likes it"},
                                      {"sale", "to sell"},
-                                     {"taught", "learned at the trainer"}};
+                                     {"taught", "learned at the trainer"},
+                                     {"killed", "for a material it lacks"}};
 
 constexpr Word DANGER_WORDS[] = {{"no_target", "nothing here I could take"},
                                  {"wait_out", "the place did not clear"},

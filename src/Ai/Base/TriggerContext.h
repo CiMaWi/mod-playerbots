@@ -9,9 +9,10 @@
 
 #include "AwarenessRetreat.h"
 #include "BotStateTriggers.h"
-#include "CcTacticStrategy.h"
+#include "ControlStrategy.h"
 #include "CureTriggers.h"
 #include "DefensiveTacticStrategy.h"
+#include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "FishingTriggers.h"
 #include "FocusStrategy.h"
@@ -19,12 +20,15 @@
 #include "GroupProvisions.h"
 #include "GuildTriggers.h"
 #include "HealthTriggers.h"
+#include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
+#include "KeepAtHandAction.h"
 #include "KiteTacticStrategy.h"
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
 #include "LosTacticStrategy.h"
 #include "NamedObjectContext.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStrategy.h"
 #include "NewRpgTriggers.h"
 #include "PullTriggers.h"
@@ -35,6 +39,7 @@
 #include "SpecRowTrigger.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
+#include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "WaitForAttackTriggers.h"
 #include "WorldPvpStrategy.h"
@@ -132,6 +137,8 @@ public:
         creators["prep drink"] = &TriggerContext::prep_drink;
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
+        creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
+        creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
         creators["fight lost"] = &TriggerContext::fight_lost;
         creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
         creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };
@@ -292,8 +299,10 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
+        creators["quest scene"] = &TriggerContext::quest_scene;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
+        creators["kill on the way"] = &TriggerContext::kill_on_the_way;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
         creators["visit active"] = &TriggerContext::visit_active;
@@ -534,8 +543,10 @@ private:
     static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
     static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
+    static Trigger* quest_scene(PlayerbotAI* botAI) { return new QuestSceneTrigger(botAI); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
+    static Trigger* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }

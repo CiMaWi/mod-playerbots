@@ -71,105 +71,6 @@ constexpr std::uint32_t MAX_POINTS = 450;             // points of one climb
 constexpr double MIN_MINUTES = Materials::CAST_FLOOR_MS / Planner::Goals::MINUTE_MS;
 constexpr std::uint32_t TOOL_DEPTH = 1;  // a made tool's own tools may be bought, not made in turn
 
-// Deliberate errors the selftest's negative controls switch on (each must find a counterexample to its invariant);
-// always None in the game
-enum class Fault : std::uint8_t
-{
-    None,
-    TakeNonPositive,   // 1: takes the best stretch even when its net worth is not above zero
-    DearerCheaper,     // 2: counts a material's cost with the wrong sign
-    PoorInverted,      // 3: weighs copper less the shorter of gold the bot is
-    AllowGrey,         // 4: counts a grey cast as a point
-    BlockedFree,       // 5: counts a material without a source as free
-    FirstFound,        // 6: takes the first option found, not the cheapest
-    ReserveUncapped,   // 7: reserves what the uses want, not what is held
-    SkillFirst,        // 8: lets the skill crafts claim before the uses
-    IgnoreLock,        // 9: ignores MayLearn
-    OrderTie,          // 10: keeps the order of the recipe list and of the bot's wants
-    NoExpand,          // 11: wants an intermediate the bot makes instead of its inputs
-    ToolFree,          // 12: crafts without the tools the recipe asks for
-    WantsOnly,         // 13: lists as the path's materials only what it wants, not what it holds
-    IgnoreAbility,     // 14: lets a trainer teach a recipe without the abilities its row asks for (WR.27)
-    RatesInverted,     // 15: a skill-up of the server's step gives one point at the step's cost (WR.28)
-    AnyMarket,         // 16: weighs a second gatherer for any market view, whether it prices the gatherer's yields
-    SaleFirst,         // 17: lets the crafts for sale claim the bags before the uses and the skill crafts (WA7b)
-    SaleAtLoss,        // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
-    ClaimTwice,        // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
-    OtherFirst,        // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
-    BoundOff,          // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
-    UnpricedFirstLot,  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
-    AsksBlind,         // 23: crafts for sale blind to the asks buyers left unbought: what nobody asks for (before
-                       // economy EC19)
-    PerkAnyWorth,      // 24: a perk is claimed whatever its reagents cost (item use WI22e)
-    PerkUnclaimed,     // 25: a perk short of reagents leaves its held ones to the skill crafts (WI22e)
-    PerkUnwanted,      // 26: a perk's lacking reagents are no wants (before WI22e: a spell use claimed nothing)
-    PerkSourceless     // 27: a perk wants a reagent the bags lack that nothing sells or makes, counted free (before
-                       // the WI22 review fix: the want waited forever)
-};
-
-inline char const* FaultWord(Fault fault)
-{
-    switch (fault)
-    {
-        case Fault::TakeNonPositive:
-            return "take_non_positive";
-        case Fault::DearerCheaper:
-            return "dearer_cheaper";
-        case Fault::PoorInverted:
-            return "poor_inverted";
-        case Fault::AllowGrey:
-            return "allow_grey";
-        case Fault::BlockedFree:
-            return "blocked_free";
-        case Fault::FirstFound:
-            return "first_found";
-        case Fault::ReserveUncapped:
-            return "reserve_uncapped";
-        case Fault::SkillFirst:
-            return "skill_first";
-        case Fault::IgnoreLock:
-            return "ignore_lock";
-        case Fault::OrderTie:
-            return "order_tie";
-        case Fault::NoExpand:
-            return "no_expand";
-        case Fault::ToolFree:
-            return "tool_free";
-        case Fault::WantsOnly:
-            return "wants_only";
-        case Fault::IgnoreAbility:
-            return "ignore_ability";
-        case Fault::RatesInverted:
-            return "rates_inverted";
-        case Fault::AnyMarket:
-            return "any_market";
-        case Fault::SaleFirst:
-            return "sale_first";
-        case Fault::SaleAtLoss:
-            return "sale_at_loss";
-        case Fault::ClaimTwice:
-            return "claim_twice";
-        case Fault::OtherFirst:
-            return "other_first";
-        case Fault::BoundOff:
-            return "bound_off";
-        case Fault::UnpricedFirstLot:
-            return "unpriced_first_lot";
-        case Fault::AsksBlind:
-            return "asks_blind";
-        case Fault::PerkAnyWorth:
-            return "perk_any_worth";
-        case Fault::PerkUnclaimed:
-            return "perk_unclaimed";
-        case Fault::PerkUnwanted:
-            return "perk_unwanted";
-        case Fault::PerkSourceless:
-            return "perk_sourceless";
-        default:
-            return "none";
-    }
-}
-
 inline char const* ReasonWord(Reason reason)
 {
     switch (reason)
@@ -402,7 +303,6 @@ struct PathWorld
     std::function<double(std::uint32_t)> sellCopper;  // what one unit fetches at a vendor; empty: nothing
     std::vector<Skinnable> skinnables;
     std::vector<Water> waters;
-    Fault fault{Fault::None};
     std::vector<ToolSource> tools;  // empty: a missing tool has no source
     Market::View market;            // the typical prices (auction house WA7a); empty: only vendors buy and sell
     GatherRate::View gatherRates;   // minutes per take as bots get them (WPC13b); empty: the static rule
@@ -539,8 +439,6 @@ class Weigher
 public:
     Weigher(PathBot const& bot, PathWorld const& world) : _bot(bot), _world(world), _rates(bot.rates)
     {
-        if (_world.fault == Fault::PoorInverted && _rates.factor > 0.0f)
-            _rates.factor = _rates.exchange * _rates.exchange / _rates.factor;
         _known.insert(bot.knownRecipes.begin(), bot.knownRecipes.end());
         // WPC35: a known enchant spell knows its scroll's recipe too (keyed apart, Recipes::ScrollKey)
         for (std::uint32_t const spell : bot.knownRecipes)
@@ -552,30 +450,30 @@ public:
         _zones.insert(bot.zones.begin(), bot.zones.end());
         for (Recipes::ItemCount const& item : bot.held)
             _held[item.item] += item.count;
-        // the wants by item, so nothing depends on the order of the lists (the OrderTie fault keeps their order)
-        bool const ordered = _world.fault != Fault::OrderTie;
+        // the wants by item, so nothing depends on the order of the lists
         _consumables = bot.consumables;
-        if (ordered)
-            std::sort(_consumables.begin(), _consumables.end(),
-                      [](ConsumableWant const& a, ConsumableWant const& b)
-                      {
-                          return std::tie(a.group, a.item, a.wantedStock, a.held, a.worthCopperEach, a.food) <
-                                 std::tie(b.group, b.item, b.wantedStock, b.held, b.worthCopperEach, b.food);
-                      });
+        std::sort(_consumables.begin(), _consumables.end(),
+                  [](ConsumableWant const& a, ConsumableWant const& b)
+                  {
+                      // a slot's stock is made of what is worth most to the bot first (economy EC59a: an
+                      // alchemist's best potion, not its first), then the lowest item
+                      float const worthA = a.group ? -a.worthCopperEach : 0.0f;
+                      float const worthB = b.group ? -b.worthCopperEach : 0.0f;
+                      return std::tie(a.group, worthA, a.item, a.wantedStock, a.held, a.worthCopperEach, a.food) <
+                             std::tie(b.group, worthB, b.item, b.wantedStock, b.held, b.worthCopperEach, b.food);
+                  });
         _uses = bot.uses;
-        if (ordered)
-            std::sort(_uses.begin(), _uses.end(),
-                      [](UseWant const& a, UseWant const& b)
-                      {
-                          return std::tie(a.item, a.spell, a.level, a.worthCopperEach) <
-                                 std::tie(b.item, b.spell, b.level, b.worthCopperEach);
-                      });
+        std::sort(_uses.begin(), _uses.end(),
+                  [](UseWant const& a, UseWant const& b)
+                  {
+                      return std::tie(a.item, a.spell, a.level, a.worthCopperEach, a.slots) <
+                             std::tie(b.item, b.spell, b.level, b.worthCopperEach, b.slots);
+                  });
         _skills = bot.skills;
-        if (ordered)
-            std::sort(_skills.begin(), _skills.end(),
-                      [](SkillLevel const& a, SkillLevel const& b) { return a.skill < b.skill; });
+        std::sort(_skills.begin(), _skills.end(),
+                  [](SkillLevel const& a, SkillLevel const& b) { return a.skill < b.skill; });
 
-        if (_world.tables && ordered)
+        if (_world.tables)
         {
             // LG21: the grouping and the order come from the index's tables, built once; only what the job's prices
             // decide (the sum over a group's rows, in the rows' order) is worked out here
@@ -602,10 +500,9 @@ public:
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
         for (std::size_t at = 0; at < recipes.size(); ++at)
             _ownRecipesOf[recipes[at].skill].push_back(at);
-        if (ordered)
-            for (auto& [skill, positions] : _ownRecipesOf)
-                std::sort(positions.begin(), positions.end(),
-                          [&recipes](std::size_t a, std::size_t b) { return recipes[a].spell < recipes[b].spell; });
+        for (auto& [skill, positions] : _ownRecipesOf)
+            std::sort(positions.begin(), positions.end(),
+                      [&recipes](std::size_t a, std::size_t b) { return recipes[a].spell < recipes[b].spell; });
         std::map<std::tuple<std::uint16_t, std::uint32_t, std::uint32_t>, NodeKind> kinds;
         for (Recipes::NodeRow const& row : _world.index.Nodes())
         {
@@ -742,18 +639,6 @@ public:
                     options.push_back(std::move(option));
             }
         GatherOptions(skill, at, Points(false, at, max), options);
-        if (_world.fault == Fault::RatesInverted)
-            for (Option& option : options)
-            {
-                double const slower = option.points;
-                option.value *= slower;
-                option.materials *= slower;
-                option.time *= slower;
-                option.share *= slower;
-                option.copper *= slower;
-                option.minutes *= slower;
-                option.points = 1;
-            }
         return options;
     }
 
@@ -774,8 +659,6 @@ public:
             {
                 best = option;
                 found = true;
-                if (_world.fault == Fault::FirstFound)
-                    break;
             }
         return found;
     }
@@ -954,8 +837,7 @@ public:
                 }
                 if (stretch.reason == Reason::Open && stretch.copper > static_cast<double>(_bot.money))
                     stretch.reason = Reason::GoldShort;
-                if (stretch.reason == Reason::Open && !(stretch.netWorth > 0.0) &&
-                    _world.fault != Fault::TakeNonPositive)
+                if (stretch.reason == Reason::Open && !(stretch.netWorth > 0.0))
                     stretch.reason = Reason::NotWorthIt;
                 path.weighed.push_back(std::move(stretch));
             }
@@ -994,7 +876,8 @@ public:
             if (step.kind == StepKind::Learn || step.kind == StepKind::Rank ||
                 (step.kind == StepKind::Tool && !(step.casts > 0.0)))
                 path.needs.push_back({step.kind, step.id, static_cast<std::uint32_t>(step.copper),
-                                      step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u});
+                                      step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u,
+                                      taken.skill});
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
         return path;
@@ -1013,9 +896,9 @@ public:
         path.foodUnits = claims.foodUnits;
         path.perks = claims.perks;
         path.saleSkips.clear();
-        if (_world.fault == Fault::SaleFirst || _world.market.Empty())
+        if (_world.market.Empty())
         {
-            path.saleSkips.emplace_back(0, _world.market.Empty() ? "no_market" : "sale_first");
+            path.saleSkips.emplace_back(0, "no_market");
             return;
         }
         std::map<std::uint32_t, std::uint32_t> spare;
@@ -1032,6 +915,7 @@ public:
         }
         for (Craft const& craft : SaleCrafts(path, spare, &path.saleSkips))
             path.queue.push_back(craft);
+        QueueResearch(path, spare);
     }
 
     // The chosen stretch's wants: what its casts and made tools use beyond what the uses leave, expanded through the
@@ -1048,38 +932,19 @@ public:
             auto const forUse = claims.keptForUse.find(item);
             std::uint32_t const left = (after == claims.afterUses.end() ? 0 : after->second) +
                                        (forUse == claims.keptForUse.end() ? 0 : forUse->second);
-            if (held > left && _world.fault != Fault::WantsOnly)
+            if (held > left)
                 Record(used, item, held - left, 0, 0, 0);
         }
-        if (path.chosen != NONE && path.chosen < static_cast<int>(path.weighed.size()))
+        // A material the auction sells cheapest is priced again without the auction (WA7b: its buy line's ceiling);
+        // without a market none is, and no second pricer is made
+        auto const price = [&](Materials::Pricer const& pricer, Materials::Bot const& bot, bool wantedOnly)
         {
-            Stretch const& taken = path.weighed[path.chosen];
-            std::set<std::uint32_t> learning;
-            std::map<std::uint32_t, std::uint64_t> totals;
-            std::map<std::uint32_t, std::uint32_t> firstSkill;  // the skill of the first step that uses an item
-            StretchTotals(taken, learning, totals, firstSkill);
-            Materials::Bot const bot = MaterialBot(taken.skill, taken.from);
-            Materials::Pricer const pricer(_world.index, bot);
-            std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
-            std::map<std::uint32_t, std::uint64_t> wanted;
-            for (auto const& [item, total] : totals)
-            {
-                std::uint32_t const due = firstSkill[item] > taken.from ? firstSkill[item] : 0;
-                Net(pricer, item, total, Materials::MAX_DEPTH, learning, left, wanted,
-                    {&used, ClampSkill(taken.skill), ClampSkill(due)});
-            }
-            for (auto const& [item, count] : wanted)
-                wants.push_back({item, static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX)),
-                                 pricer.UnitCost(item).value});
-            // WPC31: what the other held professions keep, due now (no want: they keep held units only)
-            for (auto const& [item, kept] : claims.keptForOthers)
-                Record(used, item, kept.units, 0, kept.skill, 0);
-            // A material the auction sells cheapest is priced again without the auction (WA7b: its buy line's
-            // ceiling); without a market none is, and no second pricer is made
             Materials::Bot alone;
             std::optional<Materials::Pricer> other;
             for (auto& [item, material] : used)
             {
+                if (wantedOnly && !material.wanted)
+                    continue;
                 Materials::Cost const unit = pricer.UnitCost(item);
                 material.copperEach = CopperOf(unit.value);
                 material.paidCopperEach = static_cast<std::uint32_t>(
@@ -1097,17 +962,16 @@ public:
                 Materials::Cost const otherUnit = other->UnitCost(item);
                 material.otherCopperEach = otherUnit.Blocked() ? 0 : CopperOf(otherUnit.value);
             }
-        }
-        // item use WI22e: a perk's reagents the bags lack, expanded like the stretch's into what the bot gets; they
-        // join the next town run's buys and open no trip of their own
-        if (!claims.useWanted.empty() && _world.fault != Fault::PerkUnwanted)
+        };
+        // The reagents the bags lack for an upgrade of the bot's own craft (a perk, WI22e; a piece of gear, EC55a),
+        // expanded like the stretch's into what the bot gets and materials of the path as they are, so the bot buys,
+        // gathers and keeps them; from what the stretch leaves of the bags
+        std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
+        auto const useWants = [&](Materials::Pricer const& pricer)
         {
-            Materials::Bot const bot = MaterialBot(0, 0);
-            Materials::Pricer const pricer(_world.index, bot);
-            std::map<std::uint32_t, std::uint32_t> left = claims.afterUses;
             std::map<std::uint32_t, std::uint64_t> wanted;
             for (auto const& [item, units] : claims.useWanted)
-                Net(pricer, item, units, Materials::MAX_DEPTH, {}, left, wanted);
+                Net(pricer, item, units, Materials::MAX_DEPTH, {}, left, wanted, {&used, 0, 0});
             for (auto const& [item, count] : wanted)
             {
                 std::uint32_t const units = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX));
@@ -1119,6 +983,43 @@ public:
                     same->count = static_cast<std::uint32_t>(
                         std::min<std::uint64_t>(static_cast<std::uint64_t>(same->count) + units, UINT32_MAX));
             }
+        };
+        bool const usesWant = !claims.useWanted.empty();
+        if (path.chosen != NONE && path.chosen < static_cast<int>(path.weighed.size()))
+        {
+            Stretch const& taken = path.weighed[path.chosen];
+            std::set<std::uint32_t> learning;
+            std::map<std::uint32_t, std::uint64_t> totals;
+            std::map<std::uint32_t, std::uint32_t> firstSkill;  // the skill of the first step that uses an item
+            StretchTotals(taken, learning, totals, firstSkill);
+            Materials::Bot const bot = MaterialBot(taken.skill, taken.from);
+            Materials::Pricer const pricer(_world.index, bot);
+            std::map<std::uint32_t, std::uint64_t> wanted;
+            for (auto const& [item, total] : totals)
+            {
+                std::uint32_t const due = firstSkill[item] > taken.from ? firstSkill[item] : 0;
+                Net(pricer, item, total, Materials::MAX_DEPTH, learning, left, wanted,
+                    {&used, ClampSkill(taken.skill), ClampSkill(due)});
+            }
+            for (auto const& [item, count] : wanted)
+                wants.push_back({item, static_cast<std::uint32_t>(std::min<std::uint64_t>(count, UINT32_MAX)),
+                                 pricer.UnitCost(item).value});
+            // WPC31: what the other held professions keep, due now (no want: they keep held units only)
+            for (auto const& [item, kept] : claims.keptForOthers)
+                Record(used, item, kept.units, 0, kept.skill, 0);
+            if (usesWant)
+            {
+                Materials::Bot const ownBot = MaterialBot(0, 0);
+                useWants(Materials::Pricer(_world.index, ownBot));
+            }
+            price(pricer, bot, false);
+        }
+        else if (usesWant)
+        {
+            Materials::Bot const bot = MaterialBot(0, 0);
+            Materials::Pricer const pricer(_world.index, bot);
+            useWants(pricer);
+            price(pricer, bot, true);
         }
         if (materials)
             for (auto const& [item, material] : used)
@@ -1222,11 +1123,11 @@ public:
         std::uint64_t const fromHeld = std::min<std::uint64_t>(held, quantity);
         held -= static_cast<std::uint32_t>(fromHeld);
         quantity -= fromHeld;
-        if (record.used && fromHeld && _world.fault != Fault::WantsOnly)
+        if (record.used && fromHeld)
             Record(*record.used, item, fromHeld, 0, record.skill, record.dueSkill);
         if (!quantity)
             return;
-        if (depth && quantity <= Materials::MAX_QUANTITY && _world.fault != Fault::NoExpand)
+        if (depth && quantity <= Materials::MAX_QUANTITY)
         {
             Materials::Cost const unit = pricer.UnitCost(item);
             if (Recipes::Recipe const* recipe = unit.kind == Materials::Kind::Made ? MakerOf(item, unit.via) : nullptr;
@@ -1298,8 +1199,8 @@ public:
             fresh -= fromMade;
             amount -= fromMade;
             std::uint32_t& held = left[item];
-            std::uint32_t const fromHeld = _world.fault == Fault::ReserveUncapped ? amount : std::min(held, amount);
-            held -= std::min(held, fromHeld);
+            std::uint32_t const fromHeld = std::min(held, amount);
+            held -= fromHeld;
             if (fromHeld)
                 claims.reserved[item] += fromHeld;
         };
@@ -1370,11 +1271,10 @@ public:
         // A recipe's casts: its intermediates first, then as many casts as the bags then allow
         auto const cast = [&](Recipes::Recipe const& recipe, std::uint32_t wanted, bool forSkill)
         {
-            if (_world.fault != Fault::ReserveUncapped && possible(recipe) < wanted)
+            if (possible(recipe) < wanted)
                 for (Recipes::ItemCount const& reagent : recipe.reagents)
                     make(reagent.item, reagent.count * wanted, forSkill, Materials::MAX_DEPTH);
-            std::uint32_t const casts =
-                _world.fault == Fault::ReserveUncapped && !forSkill ? wanted : std::min(wanted, possible(recipe));
+            std::uint32_t const casts = std::min(wanted, possible(recipe));
             if (!casts)
                 return;
             take(recipe, casts);
@@ -1395,7 +1295,7 @@ public:
                 return 0;
             return std::min(missing, claims.queue.back().casts * perCast);
         };
-        // The wants of one group share its stock (WR15: the slot's entries the bot makes, the lowest item first)
+        // The wants of one group share its stock (WR15: the slot's entries the bot makes, the dearest to it first)
         auto const uses = [&]()
         {
             // the held units the wants keep first; a group's wants are listed only while the slot holds less than its
@@ -1423,71 +1323,101 @@ public:
                 if (want.food)
                     claims.foodUnits += units;
             }
-            // item use WI22e (WI.16): a perk the bot knows is an upgrade of its own craft, cast once on its own gear
-            // outside the skill path when its worth beats its reagents at their cheapest source; the held reagents
-            // are its claims, and the units the bags lack are wanted (useWanted), so no cast is queued for them. A
-            // perk short of a reagent no source sells or makes is not wanted: nothing would ever end that want
-            std::optional<Materials::Bot> perkBot;
-            std::optional<Materials::Pricer> perkPricer;
+            // An upgrade of the bot's own craft, cast once outside the skill path when its worth beats its reagents at
+            // their cheapest source: a perk it knows, on its own gear (item use WI22e, WI.16), or a piece of gear it
+            // can make, to wear (economy EC55a, EC.22). The held reagents are its claims, and the units the bags lack
+            // are wanted (useWanted), so no cast is queued for them. One short of a reagent no source sells or makes is
+            // not wanted: nothing would ever end that want
+            struct OwnCost
+            {
+                double value{0.0};
+                bool sourceless{false};
+            };
+            std::optional<Materials::Bot> ownBot;
+            std::optional<Materials::Pricer> ownPricer;
+            auto const costOf = [&](Recipes::Recipe const& recipe)
+            {
+                if (!ownPricer)
+                {
+                    ownBot.emplace(MaterialBot(0, 0));
+                    ownPricer.emplace(_world.index, *ownBot);
+                }
+                OwnCost cost;
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                {
+                    Materials::Cost const unit = ownPricer->UnitCost(reagent.item);
+                    if (!unit.Blocked())
+                        cost.value += unit.value * reagent.count;
+                    else if (have(reagent.item) < reagent.count)
+                        cost.sourceless = true;
+                }
+                return cost;
+            };
+            auto const makeOwn = [&](Recipes::Recipe const& recipe, std::uint32_t item, double worth) -> bool
+            {
+                OwnCost const cost = costOf(recipe);
+                auto const note = [&](char const* word, bool claimed)
+                {
+                    claims.perks.push_back({recipe.spell, word, worth, cost.value, item, claimed});
+                    return claimed;
+                };
+                if (cost.sourceless)
+                    return note("no_source", false);
+                if (worth <= cost.value)
+                    return note("not_worth", false);
+                std::size_t const before = claims.queue.size();
+                cast(recipe, 1, false);
+                if (claims.queue.size() != before && claims.queue.back().spell == recipe.spell)
+                {
+                    claims.useWorth += worth;
+                    return note("cast", true);
+                }
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                {
+                    std::uint32_t const held = std::min(have(reagent.item), reagent.count);
+                    takeItem(reagent.item, held);
+                    if (reagent.count > held)
+                        claims.useWanted[reagent.item] += reagent.count - held;
+                }
+                return note("wanted", true);
+            };
+            struct OwnPiece
+            {
+                UseWant const* want{nullptr};
+                Recipes::Recipe const* recipe{nullptr};
+                double worth{0.0};
+                double surplus{0.0};
+            };
+            std::vector<OwnPiece> pieces;
+            std::uint32_t filled = 0;  // a bit per slot a piece the bot holds or makes takes
             for (UseWant const& want : _uses)
             {
                 double const worth =
                     static_cast<double>(want.worthCopperEach) * _rates.exchange * UseWeight(want.level, _bot.level);
                 if (want.item)
                 {
-                    if (!_held.count(want.item) && forUse(want.item, 1))
-                        claims.useWorth += worth;
+                    Recipes::Recipe const* recipe = KnownMaker(want.item);
+                    if (_held.count(want.item))
+                        filled |= want.slots;
+                    else if (recipe && worth > 0.0)
+                        pieces.push_back({&want, recipe, worth, worth - costOf(*recipe).value});
                     continue;
                 }
                 Recipes::Recipe const* recipe = want.spell ? KnownRecipe(want.spell) : nullptr;
-                if (!recipe || !(worth > 0.0))
-                {
+                if (recipe && worth > 0.0)
+                    makeOwn(*recipe, 0, worth);
+                else
                     claims.perks.push_back({want.spell, recipe ? "no_worth" : "no_recipe", worth, 0.0});
-                    continue;
-                }
-                if (!perkPricer)
-                {
-                    perkBot.emplace(MaterialBot(0, 0));
-                    perkPricer.emplace(_world.index, *perkBot);
-                }
-                double cost = 0.0;
-                bool sourceless = false;
-                for (Recipes::ItemCount const& reagent : recipe->reagents)
-                {
-                    Materials::Cost const unit = perkPricer->UnitCost(reagent.item);
-                    if (!unit.Blocked())
-                        cost += unit.value * reagent.count;
-                    else if (have(reagent.item) < reagent.count)
-                        sourceless = true;
-                }
-                if (sourceless && _world.fault != Fault::PerkSourceless)
-                {
-                    claims.perks.push_back({want.spell, "no_source", worth, cost});
-                    continue;
-                }
-                if (worth <= cost && _world.fault != Fault::PerkAnyWorth)
-                {
-                    claims.perks.push_back({want.spell, "not_worth", worth, cost});
-                    continue;
-                }
-                std::size_t const before = claims.queue.size();
-                cast(*recipe, 1, false);
-                if (claims.queue.size() != before && claims.queue.back().spell == recipe->spell)
-                {
-                    claims.useWorth += worth;
-                    claims.perks.push_back({want.spell, "cast", worth, cost});
-                    continue;
-                }
-                claims.perks.push_back({want.spell, "wanted", worth, cost});
-                for (Recipes::ItemCount const& reagent : recipe->reagents)
-                {
-                    std::uint32_t const held = std::min(have(reagent.item), reagent.count);
-                    if (_world.fault != Fault::PerkUnclaimed)
-                        takeItem(reagent.item, held);
-                    if (reagent.count > held)
-                        claims.useWanted[reagent.item] += reagent.count - held;
-                }
             }
+            // the piece most worth above its materials takes its slots, whatever the order of the wants
+            std::sort(pieces.begin(), pieces.end(), [](OwnPiece const& a, OwnPiece const& b)
+                      { return a.surplus != b.surplus ? a.surplus > b.surplus : a.want->item < b.want->item; });
+            for (OwnPiece const& piece : pieces)
+                if (piece.want->slots & filled)
+                    claims.perks.push_back({piece.recipe->spell, "slot_filled", piece.worth,
+                                            piece.worth - piece.surplus, piece.want->item});
+                else if (makeOwn(*piece.recipe, piece.want->item, piece.worth))
+                    filled |= piece.want->slots;
         };
         auto const skill = [&]()
         {
@@ -1526,7 +1456,7 @@ public:
                 order.push_back(stretch);
             std::stable_sort(order.begin(), order.end(),
                              [](Stretch const* a, Stretch const* b) { return a->perMinute > b->perMinute; });
-            std::map<std::uint32_t, std::uint32_t> free = _world.fault == Fault::ClaimTwice ? _held : left;
+            std::map<std::uint32_t, std::uint32_t> free = left;
             bool netted = false;
             for (Stretch const* stretch : order)
             {
@@ -1538,7 +1468,7 @@ public:
                         for (Recipes::ItemCount const& reagent : recipe->reagents)
                             need[reagent.item] += static_cast<std::uint64_t>(std::ceil(step.casts)) * reagent.count;
                 // the chosen stretch's netting only once some other stretch needs a held unit
-                if (!netted && chosenSkill && _world.fault != Fault::OtherFirst && _world.fault != Fault::ClaimTwice &&
+                if (!netted && chosenSkill &&
                     std::any_of(need.begin(), need.end(),
                                 [&free](auto const& entry) { return free.count(entry.first) && free.at(entry.first); }))
                 {
@@ -1556,9 +1486,7 @@ public:
                         continue;
                     Claims::Kept& other = claims.keptForOthers[item];
                     std::uint32_t const bound = OthersBound(item);
-                    std::uint32_t const room = _world.fault == Fault::BoundOff ? UINT32_MAX
-                                               : other.units < bound           ? bound - other.units
-                                                                               : 0;
+                    std::uint32_t const room = other.units < bound ? bound - other.units : 0;
                     std::uint32_t const take =
                         static_cast<std::uint32_t>(std::min<std::uint64_t>({found->second, units, room}));
                     if (!take)
@@ -1567,8 +1495,7 @@ public:
                             claims.keptForOthers.erase(item);
                         continue;
                     }
-                    if (_world.fault != Fault::ClaimTwice)
-                        found->second -= take;
+                    found->second -= take;
                     if (!other.units)
                         other.skill = stretch->skill;
                     other.units += take;
@@ -1595,24 +1522,10 @@ public:
                 }
             }
         };
-        if (_world.fault == Fault::SaleFirst)
-            for (Craft const& craft : SaleCrafts(path, left))
-                claims.queue.push_back(craft);
-        if (_world.fault == Fault::SkillFirst)
-        {
-            skill();
-            claims.afterUses = left;
-            uses();
-        }
-        else
-        {
-            uses();
-            claims.afterUses = left;
-            if (others && _world.fault == Fault::OtherFirst)
-                keepForOthers();
-            skill();
-        }
-        if (others && _world.fault != Fault::OtherFirst)
+        uses();
+        claims.afterUses = left;
+        skill();
+        if (others)
             keepForOthers();
         return claims;
     }
@@ -1637,8 +1550,15 @@ public:
             kept.insert(material.item);
         for (ConsumableWant const& want : _consumables)
             kept.insert(want.item);
+        // a piece of gear the bot does not make for itself (EC55a: not worth its materials, or its slot is taken) is
+        // free to be made for a buyer
+        std::set<std::uint32_t> refused;
+        for (PerkNote const& note : path.perks)
+            if (note.item && !note.claimed)
+                refused.insert(note.item);
         for (UseWant const& want : _uses)
-            kept.insert(want.item);
+            if (!refused.count(want.item))
+                kept.insert(want.item);
         std::set<std::uint32_t> queued;
         for (Craft const& craft : path.queue)
             queued.insert(craft.spell);
@@ -1691,14 +1611,13 @@ public:
                 }
                 // Economy EC19 (EC.13, EC.14): only what buyers want, asked for and left unbought or sold in the
                 // window; a product priced by its asks alone is a first lot of the units they asked for
-                bool const blind = _world.fault == Fault::AsksBlind;
-                if (!blind && !_world.market.Wanted(recipe.product))
+                if (!_world.market.Wanted(recipe.product))
                 {
                     skip("not_wanted");
                     continue;
                 }
-                bool const firstLot = (!blind && _world.market.PricedByAsks(recipe.product)) ||
-                                      !_world.market.Typical(recipe.product).unitPrice;
+                bool const firstLot =
+                    _world.market.PricedByAsks(recipe.product) || !_world.market.Typical(recipe.product).unitPrice;
                 double proceeds = firstLot ? 0.0 : SaleProceeds(recipe, 0.0);
                 if (firstLot ? !FirstLotOpen(recipe.product) : !(proceeds > 0.0))
                 {
@@ -1716,7 +1635,7 @@ public:
                 if (firstLot)
                     proceeds = SaleProceeds(recipe, inputs);
                 double const net = proceeds - inputs;
-                if (!(proceeds > 0.0) || (!(net > 0.0) && _world.fault != Fault::SaleAtLoss))
+                if (!(proceeds > 0.0) || !(net > 0.0))
                 {
                     skip(proceeds > 0.0 ? "net" : "no_proceeds");
                     continue;
@@ -1742,9 +1661,8 @@ public:
             {
                 // a lot the asks price holds the units they asked for (EC19), another first lot the item's stack
                 std::uint32_t const each = std::max<std::uint32_t>(sale.recipe->productCount, 1);
-                std::uint32_t const lot = sale.forAsks ? _world.market.AskedLot(sale.recipe->product)
-                                                       : _world.market.LotOf(sale.recipe->product);
-                casts = std::min(casts, (lot + each - 1) / each);
+                casts = std::min(casts, sale.forAsks ? AskedCasts(*sale.recipe)
+                                                     : (_world.market.LotOf(sale.recipe->product) + each - 1) / each);
             }
             if (!casts)
             {
@@ -1760,6 +1678,100 @@ public:
         return crafts;
     }
 
+    // Economy EC63 (EC.27): a research spell finds one recipe of its pool the bot lacks and its skill allows, each as
+    // likely. One cast is queued, from the units nothing else claims, when what the open asks for the products of those
+    // recipes would leave over the materials (AskedCasts, as the crafts for sale count an ask), divided by their
+    // number, beats the reagents. A spell the bot lacks adds its fee once and is a recipe to buy instead. The found
+    // recipe is a known one at the next plan, whose crafts for sale serve the ask
+    void QueueResearch(Path& path, std::map<std::uint32_t, std::uint32_t> const& spare) const
+    {
+        for (auto const& [skill, positions] : *_recipesOf)
+        {
+            std::uint32_t const at = SkillValue(skill);
+            if (!at)
+                continue;
+            for (std::size_t const position : positions)
+            {
+                Recipes::Recipe const& recipe = _world.index.Recipes()[position];
+                if (recipe.discovers.empty())
+                    continue;
+                Learning const learning = LearnOf(recipe);
+                if (!learning.ok || at < learning.skill)
+                    continue;
+                double cost = 0.0;
+                if (char const* const word = ResearchBlocked(path, recipe, at, learning, spare, cost))
+                {
+                    path.saleSkips.emplace_back(recipe.spell, word);
+                    continue;
+                }
+                if (learning.known)
+                    path.queue.push_back({recipe.spell, 1, false, 0, true, MaterialsEach(cost, 1)});
+                else if (std::none_of(path.needs.begin(), path.needs.end(),
+                                      [&recipe](Purchase const& need) { return need.spell == recipe.spell; }))
+                    path.needs.push_back({StepKind::Learn, recipe.spell, learning.fee, 0, skill});
+            }
+        }
+    }
+
+    // Why a research spell is not cast for the asks (the path print's word), or null with the reagents' cost
+    [[nodiscard]] char const* ResearchBlocked(Path const& path, Recipes::Recipe const& research, std::uint32_t at,
+                                              Learning const& learning,
+                                              std::map<std::uint32_t, std::uint32_t> const& spare, double& cost) const
+    {
+        std::uint32_t unknown = 0;
+        std::vector<Recipes::Recipe const*> asked;
+        for (Recipes::Discovery const& discovery : research.discovers)
+        {
+            if (!Finds(discovery, at))
+                continue;
+            ++unknown;
+            Recipes::Recipe const* found = _world.index.RecipeOf(discovery.spell);
+            if (found && found->product && AskedProceeds(*found) > 0.0)
+                asked.push_back(found);
+        }
+        if (!unknown)
+            return "nothing_to_find";
+        if (asked.empty())
+            return "not_asked";
+        if (std::any_of(path.queue.begin(), path.queue.end(),
+                        [&research](Craft const& craft) { return craft.spell == research.spell; }))
+            return "queued";
+        if (!ToolsHeld(research))
+            return "no_tools";
+        for (Recipes::ItemCount const& reagent : research.reagents)
+            if (auto const units = spare.find(reagent.item);
+                reagent.count && (units == spare.end() || units->second < reagent.count))
+                return "no_spare";
+        Materials::Bot const bot = MaterialBot(research.skill, at);
+        Materials::Pricer const pricer(_world.index, bot);
+        auto const inputsOf = [&](Recipes::Recipe const& recipe)
+        {
+            double inputs = 0.0;
+            for (Recipes::ItemCount const& reagent : recipe.reagents)
+                inputs += InputCopper(pricer, reagent.item) * reagent.count;
+            return inputs;
+        };
+        cost = inputsOf(research);
+        double worth = 0.0;
+        for (Recipes::Recipe const* found : asked)
+            worth += std::max(AskedProceeds(*found) - inputsOf(*found), 0.0) * AskedCasts(*found);
+        double const fee = learning.known ? 0.0 : learning.fee;
+        return worth / unknown > cost + fee ? nullptr : "net";
+    }
+
+    // The core's own test of a recipe a research cast can find (SkillDiscovery.cpp CanDiscover)
+    [[nodiscard]] bool Finds(Recipes::Discovery const& discovery, std::uint32_t at) const
+    {
+        return discovery.skill <= at && !_known.count(discovery.spell);
+    }
+
+    // The casts that make the units the open asks ask for of a recipe's product, at most a lot (EC19)
+    [[nodiscard]] std::uint32_t AskedCasts(Recipes::Recipe const& recipe) const
+    {
+        std::uint32_t const each = std::max<std::uint32_t>(recipe.productCount, 1);
+        return (_world.market.AskedLot(recipe.product) + each - 1) / each;
+    }
+
     // What one cast's products are expected to fetch listed (WA7b, AH11g): a priced product its proceeds at the
     // market's typical price; a product nobody lists its first lot, its materials' cost per unit the cast's `inputs`
     // over its products. The crafts for sale and the search harness read this one rule
@@ -1771,7 +1783,7 @@ public:
         // economy EC19: what the asks buyers left unbought offered, read beside the typical price while they stand; a
         // product asked for and not sold in the window is priced by them alone
         double const asked = AskedProceeds(recipe);
-        if (_world.fault != Fault::AsksBlind && _world.market.PricedByAsks(recipe.product))
+        if (_world.market.PricedByAsks(recipe.product))
             return asked;
         if (_world.market.Typical(recipe.product).unitPrice)
             return std::max(asked, _world.market.ProceedsOf(recipe.product, sellPrice) * each);
@@ -1781,11 +1793,9 @@ public:
     }
 
     // What one cast's products fetch at the asks buyers left unbought (economy EC19): 0 without asks, for a vendor's
-    // item, or blind to the asks (Fault::AsksBlind)
+    // item
     [[nodiscard]] double AskedProceeds(Recipes::Recipe const& recipe) const
     {
-        if (_world.fault == Fault::AsksBlind)
-            return 0.0;
         double const vendor = _world.sellCopper ? _world.sellCopper(recipe.product) : 0.0;
         auto const sellPrice = static_cast<std::uint32_t>(std::max(vendor, 0.0));
         return _world.market.AskedOf(recipe.product, sellPrice) * std::max<std::uint32_t>(recipe.productCount, 1);
@@ -1806,8 +1816,7 @@ private:
     [[nodiscard]] bool Trains(Recipes::Recipe const& recipe) const
     {
         return recipe.trainers && _bot.level >= recipe.trainerLevel &&
-               (_world.fault == Fault::IgnoreAbility ||
-                Recipes::TrainerTeaches(recipe, [this](std::uint32_t spell) { return _known.count(spell) > 0; }));
+               Recipes::TrainerTeaches(recipe, [this](std::uint32_t spell) { return _known.count(spell) > 0; });
     }
 
     // The bags hold every tool and tool category the recipe asks for (a craft for sale gets none first)
@@ -1853,10 +1862,7 @@ private:
         return std::max(cost, Sell(item));
     }
 
-    [[nodiscard]] bool MayLearn(std::uint32_t spell) const
-    {
-        return _world.fault == Fault::IgnoreLock || !_world.mayLearn || _world.mayLearn(spell);
-    }
+    [[nodiscard]] bool MayLearn(std::uint32_t spell) const { return !_world.mayLearn || _world.mayLearn(spell); }
 
     // What one unit fetches: a vendor's price, or a listing's proceeds where the market pays more (auction house
     // WA7a, PLAN 3.7: the path's income term); the vendor's alone without a market. Kept per item for the weigh
@@ -2095,29 +2101,26 @@ private:
         Learning const learning = LearnOf(recipe);
         if (!learning.ok || at < learning.skill)
             return false;
-        int chance = CraftChancePerMille(at, recipe.grey, recipe.yellow, _world.index.Rates());
+        int const chance = CraftChancePerMille(at, recipe.grey, recipe.yellow, _world.index.Rates());
         if (chance <= 0)
-        {
-            if (_world.fault != Fault::AllowGrey)
+            return false;
+        // the core refuses a research cast that finds nothing (EC63)
+        if (!recipe.discovers.empty() &&
+            std::none_of(recipe.discovers.begin(), recipe.discovers.end(),
+                         [this, at](Recipes::Discovery const& discovery) { return Finds(discovery, at); }))
+            return false;
+        for (std::uint32_t const tool : recipe.tools)
+            if (!GetTool(tool, 0, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
                 return false;
-            chance = PER_MILLE;
-        }
-        if (_world.fault != Fault::ToolFree)
-        {
-            for (std::uint32_t const tool : recipe.tools)
-                if (!GetTool(tool, 0, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
-                    return false;
-            for (std::uint32_t const category : recipe.toolCategories)
-                if (!GetTool(0, category, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
-                    return false;
-        }
+        for (std::uint32_t const category : recipe.toolCategories)
+            if (!GetTool(0, category, recipe.skill, at, acquired, cost, TOOL_DEPTH, option.tools))
+                return false;
         double sold = recipe.product ? Sell(recipe.product) * std::max<std::uint32_t>(recipe.productCount, 1) : 0;
         // A product no vendor pays for and nobody lists (a vellum, an enchant's scroll) sells as its crafter's first
         // lot (SaleProceeds, AH11g), as IncomeWorth counts it: at nothing, a cold market's scroll is dearer than the
         // gear enchant by its vellum, no enchanter climbs by it, and no scroll is ever listed (WPC35b)
         bool const firstLot = recipe.product && !(sold > 0.0) && !_world.market.Empty() &&
-                              !_world.market.Typical(recipe.product).unitPrice &&
-                              _world.fault != Fault::UnpricedFirstLot;
+                              !_world.market.Typical(recipe.product).unitPrice;
         double materials = 0.0;
         double minutes = 0.0;
         double copper = 0.0;
@@ -2126,19 +2129,13 @@ private:
         {
             Materials::Cost const& unit = cost(reagent.item);
             if (unit.Blocked())
-            {
-                if (_world.fault == Fault::BlockedFree)
-                    continue;
                 return false;
-            }
             materials += unit.value * reagent.count;
             minutes += unit.minutes * reagent.count;
             copper += unit.copperPaid * reagent.count;
             if (firstLot)
                 inputs += InputCopper(unit, reagent.item) * reagent.count;
         }
-        if (_world.fault == Fault::DearerCheaper)
-            materials = -materials;
         if (firstLot)
             sold = SaleProceeds(recipe, inputs);
         double const cast = Materials::CastMinutes(static_cast<float>(recipe.castMs));
@@ -2180,11 +2177,7 @@ private:
             [&](StepKind kind, std::uint32_t id, std::uint32_t zone, int chance, double minutes, double sold)
         {
             if (chance <= 0)
-            {
-                if (_world.fault != Fault::AllowGrey)
-                    return;
-                chance = PER_MILLE;
-            }
+                return;
             auto const risk = _bot.risks.find(zone);
             double const minuteCost =
                 Materials::MinuteCost(risk == _bot.risks.end() ? _bot.anyZone : risk->second, _rates);
@@ -2229,7 +2222,7 @@ private:
     {
         double const left = a.value * b.points;
         double const right = b.value * a.points;
-        if (left != right || _world.fault == Fault::OrderTie)
+        if (left != right)
             return left < right;
         return std::tie(a.kind, a.id, a.zone) < std::tie(b.kind, b.id, b.zone);
     }
@@ -2420,7 +2413,7 @@ private:
 
     PathBot const& _bot;
     PathWorld const& _world;
-    Materials::Rates _rates;  // the bot's rates (copper weight inverted only by the PoorInverted fault)
+    Materials::Rates _rates;  // the bot's rates
     std::set<std::uint32_t> _known;
     std::set<std::uint32_t> _recipeItems;
     std::set<std::uint32_t> _tools;

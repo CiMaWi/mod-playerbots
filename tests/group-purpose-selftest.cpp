@@ -93,7 +93,7 @@ void WordChecks()
               ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
           "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
-              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(5),
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(6),
           "the elite kind is 3");
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
@@ -539,6 +539,35 @@ void RunEndRules()
 
 // WS3b: an elite request assembles with a deadline and is never read as Questing; a questing group's purpose reopens
 // as one; every way it goes on (Ready's hand-over, an earlier end with a group) leaves a questing party at Ready
+// Outdoor-pvp-objectives WOP22, WOP22b: a party for an objective gathers as a dungeon's does and keeps its kind
+void ObjectiveRules()
+{
+    Kind const kind = Kind::Objective;
+    Check(static_cast<uint8_t>(kind) == 5 && KindWord(kind) == "objective" && ParseKind("objective") == kind &&
+              ValidKind(5),
+          "the objective's stored number and word");
+    Check(Assembles(kind) && HasDeadline(kind) && !EndsAtReady(kind) && !MembersPlayFree(kind) &&
+              AfterReady(kind) == kind && !QuestingParty(kind) && !ReopensAs(Kind::Questing, kind),
+          "it assembles with a deadline, goes on as itself and holds its members");
+    Check(RunsObjective(kind, State::Ready) && !RunsObjective(kind, State::Gathering) &&
+              !RunsObjective(Kind::Dungeon, State::Ready) && !StillMeeting(kind, State::Ready, 0),
+          "its visit runs from Ready on");
+    Check(RunSeconds(kind, 7200) == OBJECTIVE_RUN_SECONDS && RunSeconds(Kind::Dungeon, 7200) == 7200 &&
+              RunSeconds(Kind::EliteQuest, 7200) == 0,
+          "each kind's time after Ready");
+    Check(LeastMembers(5) == 3 && LeastMembers(2) == 2, "a party goes on with more than half of it");
+    Check(TakesRunEnd(kind) && DisbandReason(kind) == EndReason::Cancelled, "its visit's end ends it");
+
+    Book book;
+    uint32_t const now = 1000;
+    Purpose lone = Make(1, 0, now + 60);
+    lone.kind = kind;
+    lone.state = InitialState(0, kind);
+    lone.target = 3518;
+    Check(lone.state == State::Assembling && book.Set(lone, now) == Book::Result::Ok, "a lone bot asks");
+    Check(!book.Return(1), "it returns to no other kind at its end");
+}
+
 void EliteRules()
 {
     Check(!MembersPlayFree(Kind::EliteQuest) && Assembles(Kind::EliteQuest) && HasDeadline(Kind::EliteQuest) &&
@@ -809,6 +838,7 @@ int main()
     EntryBoundRules();
     RunEndRules();
     EliteRules();
+    ObjectiveRules();
     DungeonReturnRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

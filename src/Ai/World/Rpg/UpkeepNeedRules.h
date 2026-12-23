@@ -84,7 +84,7 @@ constexpr float WATER_PER_HOUR = 4.0f;  // the mana classes but mages
 constexpr std::array<float, WorldTravel::LEVEL_BAND_COUNT> AMMO_PER_HOUR = {200.0f, 400.0f, 600.0f, 600.0f,
                                                                             600.0f};  // hunters
 constexpr float NON_HUNTER_AMMO_PER_HOUR = 20.0f;  // warriors and rogues with a bow, crossbow or gun (WU28)
-constexpr float REAGENT_PER_HOUR = 1.0f;           // the classes the index lists for a reagent
+constexpr float REAGENT_PER_HOUR = 1.0f;           // casts of a bought reagent's dearest spell (ReagentTarget)
 constexpr float POISON_PER_HOUR = 2.0f;            // rogues: an application per weapon lasts an hour
 constexpr float PET_FOOD_PER_HOUR = 2.0f;          // hunters whose pet's diet is known
 
@@ -358,6 +358,7 @@ inline bool UsesWater(std::uint8_t cls)
            cls == CLASS_WARLOCK || cls == CLASS_DRUID;
 }
 
+// The reagents have no rate as a kind: each has its own target (ReagentTarget)
 inline float DefaultUsePerHour(std::uint8_t cls, std::uint8_t level, UpkeepStock kind)
 {
     switch (kind)
@@ -370,8 +371,6 @@ inline float DefaultUsePerHour(std::uint8_t cls, std::uint8_t level, UpkeepStock
             if (cls == CLASS_HUNTER)
                 return AMMO_PER_HOUR[WorldTravel::LevelBand(level)];
             return cls == CLASS_WARRIOR || cls == CLASS_ROGUE ? NON_HUNTER_AMMO_PER_HOUR : 0.0f;
-        case UpkeepStock::Reagent:
-            return REAGENT_PER_HOUR;
         case UpkeepStock::Poison:
             return cls == CLASS_ROGUE ? POISON_PER_HOUR : 0.0f;
         case UpkeepStock::PetFood:
@@ -431,10 +430,13 @@ inline bool GenericBuysSkillItem(bool shopsReagents, std::vector<std::uint32_t> 
     return !shopsReagents || !std::binary_search(knownReagents.begin(), knownReagents.end(), item);
 }
 
-// OfferFits, and a reagent only for a spell the bot knows
-inline bool OfferUsable(VendorOffer const& offer, Snapshot const& snapshot, UpkeepStock kind)
+// The bot's entry for a class reagent it buys (Snapshot::boughtReagents); null for any other item
+inline ClassReagents::Purchase const* ReagentBought(Snapshot const& snapshot, std::uint32_t item)
 {
-    return OfferFits(offer, snapshot, kind) && (kind != UpkeepStock::Reagent || ReagentKnown(snapshot, offer.item));
+    auto const at =
+        std::lower_bound(snapshot.boughtReagents.begin(), snapshot.boughtReagents.end(), item,
+                         [](ClassReagents::Purchase const& purchase, std::uint32_t id) { return purchase.item < id; });
+    return at != snapshot.boughtReagents.end() && at->item == item ? &*at : nullptr;
 }
 
 // The better offer for the bot's level: the higher required level, then the cheaper per unit
@@ -448,14 +450,15 @@ inline bool BetterOffer(VendorOffer const& offer, VendorOffer const* best)
                static_cast<std::uint64_t>(best->buyPrice) * offer.buyCount;
 }
 
-// The best item for the bot's level (BetterOffer) among the usable offers; at one vendor entry when vendorEntry is set
+// The best item for the bot's level (BetterOffer) among the fitting offers; at one vendor entry when vendorEntry is
+// set. Not for reagents, whose needs name their item
 inline VendorOffer const* BestOffer(UpkeepIndex const& index, Snapshot const& snapshot, UpkeepStock kind,
                                     std::uint32_t vendorEntry = 0)
 {
     VendorOffer const* best = nullptr;
     for (VendorOffer const& offer : index.Offers(kind))
         if ((!vendorEntry || offer.vendorEntry == vendorEntry) && BetterOffer(offer, best) &&
-            OfferUsable(offer, snapshot, kind))
+            OfferFits(offer, snapshot, kind))
             best = &offer;
     return best;
 }
@@ -488,6 +491,14 @@ inline std::uint32_t KeptGrade(UpkeepIndex const* index, Snapshot const& snapsho
 inline std::uint32_t GradeOf(UpkeepIndex const* index, Snapshot const& snapshot, UpkeepStock kind)
 {
     return kind == UpkeepStock::Ammo ? KeptGrade(index, snapshot) : 0;
+}
+
+// The units of one reagent in the bags
+inline std::uint32_t ReagentHeld(Snapshot const& snapshot, std::uint32_t item)
+{
+    auto const at = std::find_if(snapshot.stock.begin(), snapshot.stock.end(),
+                                 [item](Planner::StockItem const& entry) { return entry.item == item; });
+    return at != snapshot.stock.end() ? at->count : 0;
 }
 
 // A carried item counts for the kind: pet food what the pet eats, ammo only what the ranged weapon fires, nothing
@@ -535,6 +546,13 @@ inline std::uint32_t StockTarget(Snapshot const& snapshot, NeedRates const& rate
     float const use =
         rates.usePerHour[slot] > 0.0f ? rates.usePerHour[slot] : DefaultUsePerHour(snapshot.cls, snapshot.level, kind);
     return StockUnits(use, TraitUnit(snapshot, TraitRules::Trait::Thrift), StockCap(kind));
+}
+
+// A bought reagent's own target: REAGENT_PER_HOUR casts an hour of the units its dearest cast takes
+inline std::uint32_t ReagentTarget(Snapshot const& snapshot, ClassReagents::Purchase const& purchase)
+{
+    return StockUnits(REAGENT_PER_HOUR * static_cast<float>(purchase.units),
+                      TraitUnit(snapshot, TraitRules::Trait::Thrift), StockCap(UpkeepStock::Reagent));
 }
 
 // Food and water in a group (NQ27, NQ.8): a group rests far more often than a bot alone, so a grouped bot wants the cap
@@ -656,7 +674,7 @@ inline std::vector<ProvisionLine> PlanProvisions(ProvisionBot const& bot, std::v
         line.target = ProvisionAmount(kind, bot.cls);
         line.units = line.target - held;
         for (VendorOffer const& offer : kind == UpkeepStock::Food ? foodOffers : waterOffers)
-            if (BetterOffer(offer, line.offer) && OfferUsable(offer, snapshot, kind))
+            if (BetterOffer(offer, line.offer) && OfferFits(offer, snapshot, kind))
                 line.offer = &offer;
         if (line.offer)
         {
@@ -696,6 +714,21 @@ constexpr Planner::StockMask DEMAND_KINDS = Planner::StockBit(UpkeepStock::Food)
                                             Planner::StockBit(UpkeepStock::Water) |
                                             Planner::StockBit(UpkeepStock::Poison);
 
+// A carried reagent's verdict: a bought one to its own target and a lot less one, counting only that item; one of a
+// spell the bot knows and no bot casts is no stock (the generic rules keep it); any other is surplus
+inline StockKeep KeepOfReagent(Snapshot const& snapshot, Planner::StockItem const& entry)
+{
+    ClassReagents::Purchase const* const purchase = ReagentBought(snapshot, entry.item);
+    if (!purchase)
+        return {ReagentKnown(snapshot, entry.item) ? StockVerdict::None : StockVerdict::Surplus, 0};
+    std::uint32_t const target = ReagentTarget(snapshot, *purchase);
+    // A spare one is bought from spare gold only, by its need: the verdict asks no other buyer for it
+    if (entry.count < target)
+        return {purchase->spare ? StockVerdict::Keep : StockVerdict::Buy, entry.count};
+    std::uint32_t const limit = target + std::max<std::uint32_t>(entry.lot, 1) - 1;
+    return {entry.count <= limit ? StockVerdict::Keep : StockVerdict::Surplus, std::min(entry.count, limit)};
+}
+
 // Per stock kind of the item, merged by the highest verdict and keep; demand's kinds are not decided here (meat that
 // is food and pet food keeps its pet food verdict here beside demand's food verdict: one item, two uses)
 inline StockKeep KeepOf(UpkeepIndex const* index, Snapshot const& snapshot, NeedRates const& rates,
@@ -709,6 +742,13 @@ inline StockKeep KeepOf(UpkeepIndex const* index, Snapshot const& snapshot, Need
             (Planner::StockBit(kind) & DEMAND_KINDS) || (kind == UpkeepStock::PetFood && !snapshot.petDiet) ||
             (kind == UpkeepStock::Ammo && !snapshot.ammoSubClass))
             continue;
+        if (kind == UpkeepStock::Reagent)
+        {
+            StockKeep const reagent = KeepOfReagent(snapshot, entry);
+            result.verdict = std::max(result.verdict, reagent.verdict);
+            result.keep = std::max(result.keep, reagent.keep);
+            continue;
+        }
         std::uint32_t const target = StockTarget(snapshot, rates, kind);
         if (!target)
             continue;
@@ -791,7 +831,7 @@ inline UpkeepKind KindOf(UpkeepStock kind)
 }
 
 // A consumable the bot is below its target on; a pet's diet of 0 is unknown, never "eats nothing"; a hunter without
-// a bow, crossbow or gun needs no ammo; a reagent only for a spell the bot knows; what counts is KeepOf's (Counts).
+// a bow, crossbow or gun needs no ammo; the reagents are AddReagentNeeds'; what counts is KeepOf's (Counts).
 // Food, water and poison come here only when demand does not answer the kind (a granted kind, a bot in item use's
 // control or before its index): the best offer by level, every carried item of the kind counted
 inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates,
@@ -810,7 +850,7 @@ inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot cons
         return;
     VendorOffer const* offer = BestOffer(index, snapshot, kind);
     if (!offer)
-        return;  // nothing the bot may buy (for a reagent: no spell it knows uses one): no need it could meet
+        return;  // nothing the bot may buy: no need it could meet
     Need need;
     need.order = OrderOf(kind);
     need.kind = KindOf(kind);
@@ -833,7 +873,7 @@ inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot cons
 // the other kinds buy the best offer of the kind
 constexpr bool NamesItems(UpkeepStock kind) { return kind == UpkeepStock::Use || kind == UpkeepStock::Tool; }
 
-// The cheapest fitting offer of one item of a NamesItems kind; at one vendor entry when vendorEntry is set
+// The cheapest fitting offer of one item of a named need (NamedNeed); at one vendor entry when vendorEntry is set
 inline VendorOffer const* NamedOffer(UpkeepIndex const& index, Snapshot const& snapshot, UpkeepStock kind,
                                      std::uint32_t item, std::uint32_t vendorEntry = 0)
 {
@@ -857,7 +897,7 @@ inline VendorOffer const* NamedOfferOf(UpkeepIndex const& index, Snapshot const&
     return nullptr;
 }
 
-// A need that names the items it buys: a use item, a tool, demand's food, water and poison (WU37a)
+// A need that names the items it buys: a use item, a tool, demand's food, water and poison (WU37a), a class reagent
 inline bool NamedNeed(Need const& need) { return NamesItems(need.stock) || !need.useItems.empty(); }
 
 // The units the need buys of one of its items: the item's own where demand split them (a rogue's hands)
@@ -900,6 +940,39 @@ inline void AddDemandStockNeed(NeedList& list, UpkeepIndex const& index, Snapsho
     for (std::uint32_t const itemUnits : want.itemUnits)
         need.useUnits.push_back(std::min(itemUnits, units));
     list.needs.push_back(need);
+}
+
+// A need per class reagent the bot buys and holds below its own target (economy EC64b), so one reagent never answers
+// another. The spare ones (a way of travel) are the use items' kind of need: never due, never in the reserve, paid from
+// the gold above it
+inline void AddReagentNeeds(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, bool spare)
+{
+    for (ClassReagents::Purchase const& purchase : snapshot.boughtReagents)
+    {
+        if (purchase.spare != spare)
+            continue;
+        std::uint32_t const target = ReagentTarget(snapshot, purchase);
+        std::uint32_t const held = ReagentHeld(snapshot, purchase.item);
+        VendorOffer const* offer =
+            held < target ? NamedOffer(index, snapshot, UpkeepStock::Reagent, purchase.item) : nullptr;
+        if (!offer)
+            continue;
+        Need need;
+        need.order = spare ? NeedOrder::Use : NeedOrder::ReagentPoison;
+        need.kind = UpkeepKind::Reagent;
+        need.stock = UpkeepStock::Reagent;
+        need.units = target - held;
+        need.copper = offer->PriceFor(need.units);
+        need.due = !spare && StockLevel(held, target, false) >= NeedLevel::Wanted;
+        need.item = offer->item;
+        need.vendor = offer->vendorEntry;
+        need.target = target;
+        need.lotSize = std::max<std::uint32_t>(offer->buyCount, 1);
+        need.lotPrice = offer->buyPrice;
+        need.without = spare ? "travels another way" : WithoutWord(UpkeepStock::Reagent);
+        need.useItems = {purchase.item};
+        list.needs.push_back(need);
+    }
 }
 
 // Demand's buys (item use WI9b, NeedRates::useWants), one need per want an offer fits. Never due: no trip of its own,
@@ -2073,11 +2146,12 @@ struct TripFunds
 
 // The need a plan's share belongs to: the class training and the pet one each, a consumable stock or use slot one
 // each (its item is the offer the gold reaches, which may change on the way); a weapon skill, riding rank, profession
-// step, tool or market line by its item
+// step, tool, reagent or market line by its item
 inline bool FundIsFor(TripFund const& fund, Need const& need)
 {
-    bool const byItem = need.kind != UpkeepKind::TrainerSpell && need.kind != UpkeepKind::Pet &&
-                        (need.stock == UpkeepStock::Count || need.stock == UpkeepStock::Tool);
+    bool const byItem =
+        need.kind != UpkeepKind::TrainerSpell && need.kind != UpkeepKind::Pet &&
+        (need.stock == UpkeepStock::Count || need.stock == UpkeepStock::Tool || need.stock == UpkeepStock::Reagent);
     return fund.kind == need.kind && fund.stock == need.stock && fund.useSlot == need.useSlot &&
            (!byItem || fund.item == need.item);
 }
@@ -2260,7 +2334,9 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
     }
     for (UpkeepStock const kind : {UpkeepStock::Ammo, UpkeepStock::Food, UpkeepStock::Water, UpkeepStock::PetFood,
                                    UpkeepStock::Reagent, UpkeepStock::Poison})
-        if (StockWant const& want = rates.stockWants[static_cast<std::size_t>(kind)]; want.answered)
+        if (kind == UpkeepStock::Reagent)
+            AddReagentNeeds(list, index, snapshot, false);
+        else if (StockWant const& want = rates.stockWants[static_cast<std::size_t>(kind)]; want.answered)
             AddDemandStockNeed(list, index, snapshot, rates, want, kind);
         else
             AddStockNeed(list, index, snapshot, rates, kind);
@@ -2279,6 +2355,7 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
     for (Need& need : list.needs)
         if (need.kind == UpkeepKind::Pet && need.swap)
             need.due = need.due && PetSwapPayable(list.money, list.reserve, need.copper);
+    AddReagentNeeds(list, index, snapshot, true);
     AddUseNeeds(list, index, snapshot, rates);
     AddMarketNeeds(list, rates);
     AddPvpGearNeeds(list, rates);
@@ -2315,7 +2392,7 @@ inline std::string Describe(Need const& need)
         text += ", " + std::to_string(need.units) + (need.order == NeedOrder::Training ? " spells" : " units");
     if (need.item)
         text += ", item/spell " + std::to_string(need.item);
-    if (!NamesItems(need.stock) && !need.useItems.empty())
+    if (!NamesItems(need.stock) && need.stock != UpkeepStock::Reagent && !need.useItems.empty())
         for (std::size_t i = 0; i < need.useItems.size(); ++i)
             text += std::string(i ? ", " : ", demand's items ") + std::to_string(need.useItems[i]) + " x" +
                     std::to_string(i < need.useUnits.size() ? need.useUnits[i] : need.units);
@@ -2425,17 +2502,19 @@ inline bool ShopPays(Need const& need, VendorOffer const& offer)
 
 // The stock kinds among `kinds` each vendor entry can sell the bot now: its best offer of the kind (the one
 // PlanShopping buys there) meets the need (ShopPays), so a vendor chosen for a need never answers it with `budget`
-// or `not_sold`
+// or `not_sold`. A kind with a due need the gold pays is covered by a due one only: a vendor with another item of the
+// kind does not answer it
 inline std::unordered_map<std::uint32_t, Planner::StockMask> VendorCover(UpkeepIndex const& index,
                                                                          Snapshot const& snapshot, NeedList const& list,
                                                                          Planner::StockMask kinds)
 {
     std::unordered_map<std::uint32_t, Planner::StockMask> cover;
     std::unordered_map<std::uint32_t, VendorOffer const*> best;
+    Planner::StockMask const due = PayableKinds(list, true);
     for (Need const& need : list.needs)
     {
         if (need.stock == UpkeepStock::Count || need.stock == UpkeepStock::Mount ||
-            !(kinds & Planner::StockBit(need.stock)))
+            !(kinds & Planner::StockBit(need.stock)) || (!need.due && (due & Planner::StockBit(need.stock))))
             continue;
         if (NamedNeed(need))
         {
@@ -2450,7 +2529,7 @@ inline std::unordered_map<std::uint32_t, Planner::StockMask> VendorCover(UpkeepI
         for (VendorOffer const& offer : index.Offers(need.stock))
         {
             VendorOffer const*& at = best[offer.vendorEntry];
-            if (BetterOffer(offer, at) && OfferUsable(offer, snapshot, need.stock))
+            if (BetterOffer(offer, at) && OfferFits(offer, snapshot, need.stock))
                 at = &offer;
         }
         for (auto const& [entry, offer] : best)
@@ -2533,8 +2612,9 @@ constexpr std::uint32_t MAX_LOTS_PER_PURCHASE = 255;  // BuyItemFromVendorSlot's
 
 // The shopping list at a vendor (§3.6, §3.3): each stock need in Fund's order, the vendor's best offer of its kind
 // (BestOffer at this vendor: a lower level item it sells is fine, but ammo of the kept grade only; a use
-// item, a tool, demand's food, water and poison: the first of the need's items this vendor sells, never another, its
-// units), whole lots up to the target and within the need's funded share. Training and riding are not bought here
+// item, a tool, a reagent, demand's food, water and poison: the first of the need's items this vendor sells, never
+// another, its units), whole lots up to the target and within the need's funded share. Training and riding are not
+// bought here
 inline std::vector<ShopLine> PlanShopping(NeedList const& list, UpkeepIndex const& index, Snapshot const& snapshot,
                                           std::uint32_t vendorEntry)
 {
@@ -2829,8 +2909,9 @@ inline std::vector<std::string> TuningLines()
             f(THRIFT_STOCK_SCALE) + " x thrift and the reserve by 1 + " + f(THRIFT_RESERVE_SCALE) + " x thrift",
         "use per hour: food " + f(FOOD_PER_HOUR) + ", water " + f(WATER_PER_HOUR) + ", ammo by band " +
             f(AMMO_PER_HOUR[0]) + "/" + f(AMMO_PER_HOUR[1]) + "/" + f(AMMO_PER_HOUR[2]) + "/" + f(AMMO_PER_HOUR[3]) +
-            "/" + f(AMMO_PER_HOUR[4]) + " (warriors and rogues " + f(NON_HUNTER_AMMO_PER_HOUR) + "), reagents " +
-            f(REAGENT_PER_HOUR) + ", poisons " + f(POISON_PER_HOUR) + ", pet food " + f(PET_FOOD_PER_HOUR),
+            "/" + f(AMMO_PER_HOUR[4]) + " (warriors and rogues " + f(NON_HUNTER_AMMO_PER_HOUR) +
+            "), casts of each bought reagent " + f(REAGENT_PER_HOUR) + ", poisons " + f(POISON_PER_HOUR) +
+            ", pet food " + f(PET_FOOD_PER_HOUR),
         "training pressing with " + std::to_string(TRAIN_PRESSING) + " abilities waiting or one waiting " +
             std::to_string(TRAIN_PRESSING_LEVELS) + " levels, a trip of its own at the next checkpoint however far",
         "riding: reach " + std::to_string(RIDING_REACH_LEVELS) + " levels, walk share " +

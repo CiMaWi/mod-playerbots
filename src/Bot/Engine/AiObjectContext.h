@@ -18,6 +18,10 @@
 #include <string>
 
 class PlayerbotAI;
+namespace Without
+{
+struct Set;  // Without.h
+}
 
 typedef Strategy* (*StrategyCreator)(PlayerbotAI* botAI);
 typedef Action* (*ActionCreator)(PlayerbotAI* botAI);
@@ -129,6 +133,11 @@ public:
     bool HasPendingChatCommands() const { return _pendingChatCommands > 0; }
 
     static void BuildAllSharedContexts();
+
+    // Whether any class or the shared list registers an action of the name (after BuildAllSharedContexts)
+    static bool IsActionName(std::string const& name);
+    // Without.h's text for a test's `tactics` row: the names checked against every list, their ids looked up
+    static bool ParseWithout(std::string_view text, Without::Set& set, std::string& error);
 
     static void BuildSharedContexts();
     static void BuildSharedStrategyContexts(SharedNamedObjectContextList<Strategy>& strategyContexts);
