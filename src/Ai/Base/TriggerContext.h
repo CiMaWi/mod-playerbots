@@ -40,6 +40,7 @@
 #include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "WaitForAttackTriggers.h"
+#include "Ward.h"
 #include "WorldPvpStrategy.h"
 
 class PlayerbotAI;
@@ -195,6 +196,7 @@ public:
 
         creators["no drink"] = &TriggerContext::no_drink;
         creators["no food"] = &TriggerContext::no_food;
+        creators["gates open soon"] = &TriggerContext::gates_open_soon;
 
         creators["behind target"] = &TriggerContext::behind_target;
         creators["not behind target"] = &TriggerContext::not_behind_target;
@@ -370,6 +372,7 @@ private:
     static Trigger* not_behind_target(PlayerbotAI* botAI) { return new IsNotBehindTargetTrigger(botAI); }
     static Trigger* not_facing_target(PlayerbotAI* botAI) { return new IsNotFacingTargetTrigger(botAI); }
     static Trigger* no_drink(PlayerbotAI* botAI) { return new NoDrinkTrigger(botAI); }
+    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* no_food(PlayerbotAI* botAI) { return new NoFoodTrigger(botAI); }
     static Trigger* LightAoe(PlayerbotAI* botAI) { return new LightAoeTrigger(botAI); }
     static Trigger* MediumAoe(PlayerbotAI* botAI) { return new MediumAoeTrigger(botAI); }
