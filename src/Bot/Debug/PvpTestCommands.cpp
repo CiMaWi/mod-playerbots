@@ -54,6 +54,7 @@ constexpr char const* Usage =
     "[tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [withoutA=<action>+kind:<kind>] "
     "[withoutB=..] [trace=0|1] "
     "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
+    "[style=0|1|2] (the old battleground play is balanced, attacks or defends, instead of a draw) "
     "[state=<name>] (ws, ab: starts from the set state <LogsDir>/pvptest/states/<name>.txt, BgStartState.h) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
@@ -203,6 +204,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
             (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
         }
+        else if (key == "style" && Acore::StringTo<uint8>(value).value_or(3) < 3)
+            params.OldStyle = *Acore::StringTo<uint8>(value);
         else if (key == "state")
         {
             std::string stateError;
