@@ -6,6 +6,7 @@
 
 #include "EnemyPicture.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -529,6 +530,20 @@ bool LivesByCasts(PlayerbotAI* botAI, Unit* target)
     return player && player->GetHealthPct() >= Rules::KILL_HEALTH &&
            Rules::LivesByCasts(StyleOf(botAI, player), HurtsOf(botAI, player)) &&
            !MateBurstsOn(botAI->GetBot(), player);
+}
+
+bool FearReaches(PlayerbotAI* botAI, uint32 spellId)
+{
+    if (botAI->GetTacticContext() == TacticContext::Pve)
+        return true;
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!info || !info->Effects[EFFECT_0].HasRadius())
+        return false;
+    Player* const bot = botAI->GetBot();
+    float const yards = info->Effects[EFFECT_0].CalcRadius(bot);
+    std::vector<Player*> const enemies = ShownEnemies(botAI);
+    return std::any_of(enemies.begin(), enemies.end(), [bot, yards](Player const* enemy)
+                       { return bot->GetExactDist(enemy) <= yards && !StopsFear(enemy); });
 }
 
 bool CastToGround(PlayerbotAI* botAI)

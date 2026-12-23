@@ -5,6 +5,8 @@
  */
 
 #include "PriestActions.h"
+
+#include "EnemyPicture.h"
 #include "Event.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
@@ -19,6 +21,12 @@ bool CastFadeAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
     return bot->GetGroup() && !(target && target->IsPlayer());  // players have no threat
+}
+
+// Against players: attackers at range count for its rows, and it would reach none of them
+bool CastPsychicScreamAction::isUseful()
+{
+    return CastSpellAction::isUseful() && EnemyPicture::FearReaches(botAI, AI_VALUE2(uint32, "spell id", getSpell()));
 }
 
 bool CastRemoveShadowformAction::isUseful() { return botAI->HasAura("shadowform", AI_VALUE(Unit*, "self target")); }
