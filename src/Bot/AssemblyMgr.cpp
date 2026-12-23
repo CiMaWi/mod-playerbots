@@ -16,9 +16,11 @@
 #include <vector>
 
 #include "AssemblyConfig.h"
+#include "BridgeTexts.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DungeonAsk.h"
+#include "DungeonCatalog.h"
 #include "DungeonCompanyRules.h"
 #include "DungeonWishRules.h"
 #include "EventLog.h"
@@ -217,6 +219,35 @@ char const* LeadRefusal(Player const* asker, GroupPurposeRules::Purpose const* p
     if (asker->GetMap()->Instanceable())
         return "the asker is in an instance";
     return nullptr;
+}
+
+// Groups-3 GC11: what a dungeon's ask names, "<dungeon>, as <role>" (no role for an any seat); empty for another
+// kind or an unknown dungeon
+std::string AskDetail(Request const& request, Planner::WhoEntry const& person)
+{
+    if (request.kind != Kind::Dungeon)
+        return "";
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(request.target) : nullptr;
+    if (!entry)
+        return "";
+
+    size_t const seat = SeatFor(request, OfferedRoles(person), person.level);
+    if (seat == request.slots.size())
+        return entry->name;
+    namespace L = BridgeTexts::Lookups;
+    switch (request.slots[seat].role)
+    {
+        case Role::Tank:
+            return entry->name + ", as " + L::GROUP_ROLE_TANK;
+        case Role::Healer:
+            return entry->name + ", as " + L::GROUP_ROLE_HEALER;
+        case Role::Damage:
+            return entry->name + ", as " + L::GROUP_ROLE_DAMAGE;
+        case Role::Any:
+            break;
+    }
+    return entry->name;
 }
 
 // A bot a purpose holds runs no lfg or bg strategy (AiFactory): one that runs either is built again
@@ -577,8 +608,15 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         PersonsAsked(request, now, tuning);
         Player* askerPlayer = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker));
         for (uint32 const guid : persons)
+        {
+            auto const entry = std::find_if(who->persons.begin(), who->persons.end(),
+                                            [guid](Planner::WhoEntry const& person) { return person.guid == guid; });
+            std::string const detail = entry != who->persons.end() ? AskDetail(request, *entry) : "";
+            LOG_INFO("playerbots", "Assembly: {} asks {} to join ({})", NameOf(request.asker), NameOf(guid),
+                     detail.empty() ? std::string("no detail") : detail);
             StarterMgr::Instance().OnAsk(askerPlayer, ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid)),
-                                         request.step == Step::Earshot);
+                                         request.step == Step::Earshot, detail);
+        }
     }
     OffersMade(request);
     if (made)
@@ -1101,7 +1139,15 @@ std::vector<uint32> AssemblyMgr::AtMeetingPlace(Request const& request)
     for (uint32 const guid : party)
     {
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
-        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->GetMapId() != purpose->map)
+        if (!bot || !bot->IsInWorld())
+            continue;
+        // Groups-3 GC11: a seated person is not waited for here: it is expected at the entrance
+        if (IsPersonPlayer(bot))
+        {
+            present.push_back(guid);
+            continue;
+        }
+        if (!bot->IsAlive() || bot->GetMapId() != purpose->map)
             continue;
 
         float const dx = bot->GetPositionX() - purpose->x;

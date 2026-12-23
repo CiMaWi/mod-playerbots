@@ -1049,7 +1049,7 @@ inline constexpr char const* SENTENCES[] = {"You just put on an item that is bet
 // Groups-2 GR21: the lead before a starter's detail word (StarterRules::Entry::Detail, its underscores read as
 // spaces), in the same order; empty: the kind says no detail. The chat module ends the cause with it.
 inline constexpr char const* DETAIL_LEADS[] = {
-    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", ""};
+    "", "", "", "", "", "", "", "What you want:", "The idea:", "Your answer:", "The dungeon and their role:"};
 }  // namespace Starters
 
 // ---------------------------------------------------------------------------------------------

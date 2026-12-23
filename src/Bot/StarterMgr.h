@@ -48,7 +48,7 @@ public:
     void OnAnswer(Player* bot, Player* person, std::string_view reply = {});
     // Groups-2 GR19b, the world thread: a bot's assembly asks a person to take a seat (Kind::Ask), whispered to it,
     // yelled at the earshot step
-    void OnAsk(Player* bot, Player* person, bool yell);
+    void OnAsk(Player* bot, Player* person, bool yell, std::string_view detail = {});
     // Any thread: a real player is online (one atomic load)
     bool Online() const { return _online.load(std::memory_order_acquire) != 0; }
     // A copy of the starters offered to one real player, oldest first

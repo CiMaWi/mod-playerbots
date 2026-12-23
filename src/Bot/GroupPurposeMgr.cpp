@@ -2002,6 +2002,9 @@ bool GroupPurposeMgr::ApplyDungeon(uint32 groupId)
         outcome = DungeonCompanyRules::Transition(
             held, withPerson ? DungeonCompanyRules::Event::Changed : DungeonCompanyRules::Event::PersonLeft,
             PartyOf(group, entry, party));
+    // Groups-3 GC11 (GC.4): a person who takes a seat of a party still gathering leads it from the join
+    else if (withPerson)
+        outcome.leadTo = CompanyRules::LeadTo(RosterOf(group));
     if (outcome.move == DungeonCompanyRules::Move::End)
     {
         EndPurpose(held->asker, outcome.reason, 0, true);
