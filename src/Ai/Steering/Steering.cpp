@@ -2352,9 +2352,12 @@ bool LosesHealer(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules:
         bool SeesPlace(SteeringRules::Point at) const { return Sees(at.x, at.y, target->GetPositionZ()); }
         bool SeesBot() const { return Sees(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()); }
     };
+    FightPlaceRules::HealerLook const before = store.placeHealer;
     if (!FightPlaceRules::PlaceLosesHealer(f, *anchor, store.placeHealer, Asks{bot, target, healer}))
         return false;
-    botAI->GetTactics().NoteTacticUse(TacticId::HealReach);
+    // One use for a place left alone, not one a step
+    if (!before.loses || before.targetId != anchor->id)
+        botAI->GetTactics().NoteTacticUse(TacticId::HealReach);
     return true;
 }
 

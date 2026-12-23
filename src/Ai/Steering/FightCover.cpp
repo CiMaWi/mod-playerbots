@@ -245,8 +245,11 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
 
     Point const at = PointOf(bot);
     bool const waited = getMSTimeDiff(store.solvedMs, nowMs) >= FightCoverRules::SWEEP_MS;
+    // The healer's sight is part of a stand's cost: it walks out of it while all others stand still
+    std::uint64_t const healerId = wish.hasHealer && healer ? wants.healer : 0;
+    bool const healerMoved = store.solvedHealer != healerId || (healerId && Moved(store.solvedHealerAt, wish.healer));
     if (wants.standAgain ||
-        (waited && (Moved(store.solvedAnchor, wish.anchor) || (!enemy && Moved(store.solvedAt, at)))))
+        (waited && (Moved(store.solvedAnchor, wish.anchor) || healerMoved || (!enemy && Moved(store.solvedAt, at)))))
         store.hereDue = store.bestDue = true;
     if (enemy && (!store.main.live || !store.main.sweep.done))
         return rays;
@@ -257,7 +260,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
 
     FightCoverRules::Sweep* const sweep = enemy ? &store.main.sweep : nullptr;
     FightCoverRules::Wish asked = wish;
-    asked.hasHealer = wish.hasHealer && healer;
+    asked.hasHealer = healerId != 0;
     Asks const asks{{bot}, store.floor, enemy, anchor, healer, {wish.anchor.x, wish.anchor.y, wants.spotZ}, rays};
     if (store.bestDue && left - rays >= STAND_RAYS)
     {
@@ -267,6 +270,8 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
         store.solvedMs = nowMs;
         store.solvedAt = at;
         store.solvedAnchor = wish.anchor;
+        store.solvedHealer = healerId;
+        store.solvedHealerAt = wish.healer;
     }
     if (store.hereDue && rays < left)
     {
