@@ -2185,7 +2185,6 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
             path.StrafesRefused, path.Hops, path.HopsRefused, PathHopWhyName(path.LastHopWhy), path.Walks,
             path.LastShapeMs ? getMSTimeDiff(path.LastShapeMs, nowMs) : 0u);
     }
-    }
     CcBotState const& cc = botAI->GetTactics().GetCcState();
     std::string ccRows;
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
