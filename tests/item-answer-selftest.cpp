@@ -5,9 +5,11 @@
  */
 
 // Standalone check of the one answer per item (src/Ai/Item/ItemAnswerRules.h, consolidation 4 CN20a): the known
-// contradictions of the old rules on units, every kind of claim with its negative control, the split over stacks, and
-// over random bags: kept + spare = held, leaving a claim out never raises kept, the order of the claims changes nothing
+// contradictions of the old rules on units, every kind of claim with its negative control, the split over stacks, what
+// units and slots are worth and which slots go from full bags, and over random bags: kept + spare = held, leaving a
+// claim out never raises kept, the order of the claims changes nothing, the slots' worth is the sum of their units'
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -40,6 +42,9 @@ void Check(bool ok, std::string const& what)
 
 using Claims = std::vector<Claimed>;
 using Units = std::vector<std::uint32_t>;
+using Offers = std::array<Offer, 3>;
+using Slots = std::vector<SlotWorth>;
+using Given = std::vector<std::size_t>;
 
 Answer Ask(std::uint32_t bags, Claims const& claims, std::uint32_t leaveOut = 0)
 {
@@ -54,6 +59,41 @@ void CheckKept(std::string const& what, Answer const& answer, std::uint32_t kept
     Check(answer.kept == kept && answer.spare == spare, what + ": kept " + std::to_string(answer.kept) + ", spare " +
                                                             std::to_string(answer.spare) + ", expected " +
                                                             std::to_string(kept) + " and " + std::to_string(spare));
+}
+
+// One item's stacks and all it holds is in them
+Slots Worth(Units const& stacks, Claims const& claims, Offers const& offers, bool untouchable = false)
+{
+    Input in;
+    in.held.bags = std::accumulate(stacks.begin(), stacks.end(), 0u);
+    in.claims = claims;
+    in.offers = offers;
+    in.untouchable = untouchable;
+    return WorthOfSlots(Decide(in), stacks);
+}
+
+Offers Vendor(std::uint32_t each) { return {{{Outlet::Vendor, each}}}; }
+Offers Sale(std::uint32_t vendor, std::uint32_t listing, std::uint32_t disenchant = 0)
+{
+    return {{{Outlet::Vendor, vendor}, {Outlet::Listing, listing}, {Outlet::Disenchant, disenchant}}};
+}
+
+// The bags with several items in them: the slots one item after the other
+Slots Bags(std::vector<Slots> const& items)
+{
+    Slots all;
+    for (Slots const& item : items)
+        all.insert(all.end(), item.begin(), item.end());
+    return all;
+}
+
+void CheckGiven(std::string const& what, Slots const& slots, std::uint32_t wanted, Given const& expected)
+{
+    Given const given = SlotsToGive(slots, wanted);
+    std::string got;
+    for (std::size_t const slot : given)
+        got += " " + std::to_string(slot);
+    Check(given == expected, what + ": slots" + (got.empty() ? " none" : got));
 }
 
 // The contradictions of the old rules that are a matter of units
@@ -185,6 +225,244 @@ void CheckEveryKind()
     }
 }
 
+void CheckOutlets()
+{
+    Check(BestOf(Sale(100, 250, 180)) == Offer{Outlet::Listing, 250}, "the listing where it brings most (CN.23)");
+    Check(BestOf(Sale(250, 200)) == Offer{Outlet::Vendor, 250}, "the vendor where it pays more than the listing");
+    Check(BestOf(Sale(100, 0, 180)) == Offer{Outlet::Disenchant, 180}, "the disenchant of a bound piece");
+    Check(BestOf(Sale(100, 100, 100)) == Offer{Outlet::Vendor, 100}, "equal offers: the sure one");
+    Check(BestOf(Vendor(0)) == Offer{}, "an offer of nothing is none");
+    Check(BestOf(Offers{{{Outlet::None, 500}}}) == Offer{}, "a price without an outlet is none");
+}
+
+// What tests/item-worth-selftest.cpp says of the old rule, where no decision changed it: the same items and copper
+void CheckOldFigures()
+{
+    auto const slot = [](Units const& stack, Claims const& claims, Offers const& offers)
+    { return Worth(stack, claims, offers).front().copper; };
+    Check(slot({3}, {}, Vendor(125)) == 375, "sell worth: the vendor price x count");
+    Check(slot({1}, {}, Vendor(0)) == 0, "an item without a price is worth 0");
+    Check(slot({5}, {{Claim::Potion, 5, 100}}, Vendor(25)) == 500, "use worth: the buy price x count");
+    Check(slot({5}, {{Claim::Potion, 5, 300}}, Vendor(25)) == 1500, "use worth: demand's worth x count");
+    Check(slot({2}, {{Claim::GearLater, 2, 400}}, Vendor(100)) == 800, "kept worth: the later worth x count");
+    Check(slot({1}, {}, Sale(250, 200)) == 250, "the vendor where it pays more than the listing");
+
+    // Five cloth at 200 on the market against a soulbound green at 300, and the same cloth without a market
+    Slots const green = Worth({1}, {}, Vendor(300));
+    CheckGiven("listed cloth outlasts the green", Bags({Worth({5}, {}, Sale(10, 200)), green}), 1, {1});
+    CheckGiven("no market: the vendor price decides", Bags({Worth({5}, {}, Vendor(10)), green}), 1, {0});
+
+    // Junk before a kept piece, and the piece when all else is worth more
+    Slots const later = Worth({1}, {{Claim::GearLater, 1, 400}}, Vendor(100));
+    Slots const dear = Worth({1}, {}, Vendor(900));
+    CheckGiven("junk goes before a kept piece", Bags({later, dear, Worth({1}, {}, Vendor(50))}), 1, {2});
+    CheckGiven("the kept piece goes when all else is worth more", Bags({later, dear}), 1, {0});
+}
+
+void CheckUnitWorth()
+{
+    // 5 for the quest, 10 for the path at 30, 5 spare at 20
+    Slots const mixed = Worth({12, 8}, {{Claim::Path, 10, 30}, {Claim::Quest, 5, 50}}, Vendor(20));
+    Check(mixed == Slots{{5 * 50 + 7 * 30, 12, true}, {3 * 30 + 5 * 20, 3, false}},
+          "a slot is the sum of its units, each at the worth of its claim");
+
+    // A unit of two held claims counts once, at the larger worth
+    Slots const shared = Worth({10, 10}, {{Claim::PetFood, 15, 8}, {Claim::Reagent, 5, 20}}, Vendor(3));
+    Check(shared == Slots{{5 * 20 + 5 * 8, 10, false}, {5 * 8 + 5 * 3, 5, false}}, "a stock with two uses");
+    Check(Worth({10}, {{Claim::PetFood, 10, 8}, {Claim::Reagent, 10, 20}}, Vendor(3)).front().copper == 200,
+          "two uses of the same units: the larger worth");
+
+    // A kept unit is never worth less than a spare one: the bot could sell it too
+    Check(Worth({10, 10}, {{Claim::Path, 10, 5}}, Sale(4, 90)) == Slots{{900, 10, false}, {900, 0, false}},
+          "a used up claim below the market");
+    Check(Worth({10}, {{Claim::Reagent, 10, 5}}, Sale(4, 90)).front().copper == 900, "a held claim below the market");
+
+    // Sums beyond 32 bits, claims beyond the holding, loot as the last stack
+    Check(Worth({1000, 1000}, {{Claim::Potion, 1000, UINT32_MAX}}, Vendor(UINT32_MAX)) ==
+              Slots{{1000ull * UINT32_MAX, 1000, false}, {1000ull * UINT32_MAX, 0, false}},
+          "no worth is capped");
+    Check(Worth({5}, {{Claim::Path, 50, 7}}, Vendor(1)) == Slots{{35, 5, false}}, "fewer than claimed");
+    Check(Worth({}, {{Claim::Path, 50, 7}}, Vendor(1)).empty(), "no stacks, no slots");
+    Input loot;
+    loot.held.bags = 20;
+    loot.extra = 4;
+    loot.offers = Vendor(10);
+    CheckGiven("loot worth less than anything carried stays on the corpse", WorthOfSlots(Decide(loot), Units{20, 4}), 1,
+               {1});
+}
+
+// The cases of the plan
+void CheckFullBags()
+{
+    // A stack of material against a green piece, by the total alone (CN.20)
+    Slots const green = Worth({1}, {}, Sale(1200, 2500, 2000));
+    CheckGiven("a big stack of cloth outlasts a green piece", Bags({Worth({20}, {}, Sale(30, 150)), green}), 1, {1});
+    CheckGiven("a few of the cloth do not", Bags({Worth({5}, {}, Sale(30, 150)), green}), 1, {0});
+
+    // 200 linen, 20 of them needed: the spare stacks go, the 20 stay; also where a kept unit costs what a spare brings
+    Units const linen(10, 20);
+    Given const spare{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (std::uint32_t const cost : {0u, 40u, 90u})
+        CheckGiven("200 linen, 20 for the path at " + std::to_string(cost),
+                   Worth(linen, {{Claim::Path, 20, cost}}, Sale(13, 40)), 9, spare);
+    Slots const quest = Worth(linen, {{Claim::Quest, 20}}, Sale(13, 40));
+    CheckGiven("200 linen, 20 for a quest", quest, 9, spare);
+    CheckGiven("the quest's 20 never go", quest, 10, {});
+
+    // The path's cloth has a price: it goes when everything else is worth more
+    CheckGiven("the path's cloth against a dear piece",
+               Bags({Worth({1}, {}, Vendor(5000)), Worth({20}, {{Claim::Path, 20, 40}}, Sale(13, 40))}), 1, {1});
+
+    // A piece for a later level is priced as an upgrade to come (CN.39)
+    Slots const later = Worth({1}, {{Claim::GearLater, 1, 6000}}, Vendor(800));
+    CheckGiven("a later piece against a stack worth more", Bags({later, Worth({20}, {}, Sale(100, 400))}), 1, {0});
+    CheckGiven("a later piece against a stack worth less", Bags({later, Worth({20}, {}, Sale(100, 250))}), 1, {1});
+
+    // Eight shards, no vendor price and no outlet: the two beyond the six go first, then junk, then the six (CN.41)
+    Slots const bags = Bags({Worth({1}, {}, Vendor(3)), Worth(Units(8, 1), {{Claim::Reagent, 6, MADE_AGAIN_WORTH}}, {}),
+                             Worth({5}, {}, Vendor(1500))});
+    CheckGiven("spare shards go before junk", bags, 3, {7, 8, 0});
+    CheckGiven("then the junk, then a kept shard", bags, 5, {7, 8, 0, 9, 1});
+
+    // Conjured things have a price as well (CN.37)
+    CheckGiven("a healthstone before a dear stack",
+               Bags({Worth({20}, {}, Vendor(1000)), Worth({1}, {{Claim::Potion, 1, MADE_AGAIN_WORTH}}, {})}), 1, {1});
+
+    // The number asked for
+    Slots const three = Worth({1, 2, 3}, {}, Vendor(10));
+    CheckGiven("no room asked for", three, 0, {});
+    CheckGiven("the cheapest first", Worth({3, 1, 2}, {}, Vendor(10)), 2, {1, 2});
+    CheckGiven("equal worth: the earlier", Worth({2, 2, 2}, {}, Vendor(10)), 2, {0, 1});
+    CheckGiven("all of them", three, 3, {0, 1, 2});
+    CheckGiven("more than may go: none", three, 4, {});
+    CheckGiven("empty bags", {}, 1, {});
+}
+
+// No untouchable ever goes: the whole item, or the stacks the protected units reach into; the stock beyond may
+void CheckUntouchable()
+{
+    CheckGiven("a tool, worthless", Worth({1}, {}, {}, true), 1, {});
+    CheckGiven("each stack of it", Worth({5, 5}, {{Claim::Path, 2}}, Vendor(1), true), 1, {});
+    CheckGiven("a tool among dearer things", Bags({Worth({1}, {}, {}, true), Worth({1}, {}, Vendor(90000))}), 1, {1});
+
+    std::vector<Claim> const guarded{Claim::Quest, Claim::Provision, Claim::Ammo, Claim::Gear, Claim::Token};
+    for (std::uint32_t kind = 0; kind < CLAIM_KINDS; ++kind)
+    {
+        Claim const claim = static_cast<Claim>(kind);
+        std::string const name = "kind " + std::to_string(kind);
+        bool const stays = std::find(guarded.begin(), guarded.end(), claim) != guarded.end();
+
+        // 21 units kept of three stacks of 20: the second stack is reached by one unit
+        Slots const slots = Worth({20, 20, 20}, {{claim, 21, 1}}, {});
+        CheckGiven(name + ": the stack beyond goes", slots, 1, {2});
+        CheckGiven(name + ": a stack it reaches into", slots, 2, stays ? Given{} : Given{2, 1});
+
+        // Beside a larger stock without protection the units both serve stay protected
+        Slots const beside = Worth({10, 10, 10}, {{claim, 10, 1}, {Claim::PetFood, 20, 1}}, {});
+        Check(beside.front().untouchable == stays && !beside.back().untouchable, name + " beside a larger stock");
+    }
+}
+
+// Over random items: a slot's worth, kept units and protection counted unit by unit, and the slots that go
+void CheckRandomSlots()
+{
+    constexpr int ROUNDS = 5000;
+    std::mt19937 random(37);
+    auto const upTo = [&random](std::uint32_t most)
+    { return std::uniform_int_distribution<std::uint32_t>(0, most)(random); };
+
+    int worth = 0, runs = 0, touched = 0, cheaper = 0, number = 0, gave = 0;
+    for (int round = 0; round < ROUNDS; ++round)
+    {
+        Slots bags;
+        for (std::uint32_t item = 0; item < 3; ++item)
+        {
+            Claims claims(upTo(4));
+            for (Claimed& claim : claims)
+                claim = {static_cast<Claim>(upTo(CLAIM_KINDS - 1)), upTo(30), upTo(9)};
+            Units stacks(1 + upTo(3));
+            for (std::uint32_t& stack : stacks)
+                stack = 1 + upTo(19);
+            Input in;
+            in.held.bags = std::accumulate(stacks.begin(), stacks.end(), 0u);
+            in.held.bank = upTo(1) * upTo(20);
+            in.claims = claims;
+            in.offers = Sale(upTo(5), upTo(5), upTo(5));
+            in.untouchable = !upTo(9);
+            Answer const answer = Decide(in);
+            Slots const slots = WorthOfSlots(answer, stacks);
+
+            std::uint32_t kept = 0;
+            for (KeptRun const& run : answer.runs)
+                kept += run.units;
+            runs += kept == answer.kept ? 0 : 1;
+
+            std::uint32_t const spareEach =
+                std::max({in.offers[0].copperEach, in.offers[1].copperEach, in.offers[2].copperEach});
+            std::uint32_t usedUp = 0;
+            for (Claimed const& part : answer.parts)
+                usedUp += IsUsedUp(part.why) ? part.units : 0;
+            Slots expected;
+            std::uint32_t unit = 0;
+            for (std::uint32_t const stack : stacks)
+            {
+                SlotWorth slot{.untouchable = in.untouchable};
+                for (std::uint32_t const end = unit + stack; unit < end; ++unit)
+                {
+                    std::uint32_t each = spareEach;
+                    std::uint32_t before = 0;
+                    bool isKept = false;
+                    for (Claimed const& part : answer.parts)
+                    {
+                        std::uint32_t const start = IsUsedUp(part.why) ? before : usedUp;
+                        before += part.units;
+                        if (unit < start || unit >= start + part.units)
+                            continue;
+                        isKept = true;
+                        each = std::max(each, part.worthEach);
+                        slot.untouchable |= IsProtected(part.why);
+                    }
+                    slot.kept += isKept ? 1 : 0;
+                    slot.copper += each;
+                }
+                expected.push_back(slot);
+            }
+            Units held;
+            for (SlotWorth const& slot : slots)
+                held.push_back(slot.kept);
+            worth += slots == expected && held == KeptOfStacks(answer, stacks) ? 0 : 1;
+            bags.insert(bags.end(), slots.begin(), slots.end());
+        }
+
+        std::uint32_t const wanted = upTo(6);
+        Given const given = SlotsToGive(bags, wanted);
+        std::vector<bool> goes(bags.size());
+        std::uint64_t dearest = 0;
+        for (std::size_t const slot : given)
+        {
+            touched += bags[slot].untouchable || goes[slot] ? 1 : 0;
+            goes[slot] = true;
+            dearest = std::max(dearest, bags[slot].copper);
+        }
+        std::size_t mayGo = 0;
+        for (std::size_t slot = 0; slot < bags.size(); ++slot)
+        {
+            mayGo += bags[slot].untouchable ? 0 : 1;
+            cheaper += !given.empty() && !goes[slot] && !bags[slot].untouchable && bags[slot].copper < dearest ? 1 : 0;
+        }
+        number += given.size() == (mayGo < wanted ? 0 : wanted) ? 0 : 1;
+        gave += given.empty() ? 0 : 1;
+    }
+    auto const none = [](int count, std::string const& what)
+    { Check(count == 0, "random slots: " + what + " (" + std::to_string(count) + " broke it)"); };
+    none(runs, "the runs hold every kept unit once");
+    none(worth, "a slot is worth its units, one by one");
+    none(touched, "no untouchable goes, no slot twice");
+    none(cheaper, "no slot that stays is cheaper than one that goes");
+    none(number, "as many as asked for, or none");
+    Check(gave > ROUNDS / 4 && gave < ROUNDS, "random slots: some made room, some could not, " + std::to_string(gave));
+}
+
 void CheckRandom()
 {
     constexpr int ROUNDS = 20000;
@@ -280,7 +558,13 @@ int main()
     CheckParts();
     CheckStacks();
     CheckEveryKind();
+    CheckOutlets();
+    CheckOldFigures();
+    CheckUnitWorth();
+    CheckFullBags();
+    CheckUntouchable();
     CheckRandom();
+    CheckRandomSlots();
     std::cout << "item-answer: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
