@@ -32,6 +32,22 @@ public:
     bool IsActive() override;
 };
 
+// Points enough for the stun, and an enemy player it still holds
+class FinishingStunTrigger : public Trigger
+{
+public:
+    FinishingStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "finishing stun") {}
+    bool IsActive() override;
+};
+
+// Slice and Dice may take the points: always but on a player, where a finisher is worth more than its length
+class SlicePointsTrigger : public Trigger
+{
+public:
+    SlicePointsTrigger(PlayerbotAI* botAI) : Trigger(botAI, "points for slice and dice") {}
+    bool IsActive() override;
+};
+
 // A Rupture at low points supplies Hunger for Blood's bleed (KC.205; the port of upstream #3082, a5c2f40e8): Hunger
 // for Blood known, its self aura missing or in its last 5 s, the target not bleeding, a point held
 class RuptureForHungerTrigger : public Trigger

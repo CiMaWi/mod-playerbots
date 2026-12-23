@@ -68,6 +68,8 @@ public:
     {
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
+        creators["finishing stun"] = &RogueTriggerFactoryInternal::finishing_stun;
+        creators["points for slice and dice"] = &RogueTriggerFactoryInternal::slice_points;
         creators["second opening"] = &RogueTriggerFactoryInternal::second_opening;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
@@ -78,6 +80,8 @@ public:
 private:
     static Trigger* kick(PlayerbotAI* botAI) { return new KickInterruptSpellTrigger(botAI); }
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
+    static Trigger* finishing_stun(PlayerbotAI* botAI) { return new FinishingStunTrigger(botAI); }
+    static Trigger* slice_points(PlayerbotAI* botAI) { return new SlicePointsTrigger(botAI); }
     static Trigger* second_opening(PlayerbotAI* botAI) { return new SecondOpeningTrigger(botAI); }
     static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {
