@@ -11,6 +11,7 @@
 #include "BTActionContext.h"
 #include "BWLActionContext.h"
 #include "ChatActionContext.h"
+#include "Drinking.h"
 #include "EoEActionContext.h"
 #include "GruulActionContext.h"
 #include "HyjalActionContext.h"
@@ -39,6 +40,7 @@ void AiObjectContext::BuildSharedActionContexts(
 {
     actionContexts.Add(new ActionContext());
     actionContexts.Add(new Survival::ActionContext());
+    actionContexts.Add(new Survival::DrinkActionContext());
     actionContexts.Add(new ChatActionContext());
     actionContexts.Add(new WorldPacketActionContext());
     actionContexts.Add(new RaidAq20ActionContext());

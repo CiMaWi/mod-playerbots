@@ -10,6 +10,7 @@
 #include "BTTriggerContext.h"
 #include "BWLTriggerContext.h"
 #include "ChatTriggerContext.h"
+#include "Drinking.h"
 #include "EoETriggerContext.h"
 #include "GruulTriggerContext.h"
 #include "HyjalTriggerContext.h"
@@ -39,6 +40,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
 {
     triggerContexts.Add(new TriggerContext());
     triggerContexts.Add(new Survival::TriggerContext());
+    triggerContexts.Add(new Survival::DrinkTriggerContext());
     triggerContexts.Add(new ChatTriggerContext());
     triggerContexts.Add(new WorldPacketTriggerContext());
     triggerContexts.Add(new RaidAq20TriggerContext());

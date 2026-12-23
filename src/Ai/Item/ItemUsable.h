@@ -34,6 +34,7 @@ namespace Survival
 struct Pick;
 struct HeldBy;
 struct Regroup;
+struct Drinking;
 }  // namespace Survival
 
 // The bot's usable list and its situation (item use plan WI15a, INTERFACE 2.3): what the bot wears and carries that
@@ -102,7 +103,8 @@ struct BotUsable
     std::shared_ptr<Live::Kept> liveKept;        // Live::Of's last readings
     std::shared_ptr<Survival::Pick> flightPick;  // Survival::PickFor's last answer
     std::shared_ptr<Survival::HeldBy> heldBy;    // what holds the bot, as Survival::BreaksFree judged it
-    std::shared_ptr<Survival::Regroup> regroup;  // the bot closes up with its healer
+    std::shared_ptr<Survival::Regroup> regroup;    // the bot closes up with its healer
+    std::shared_ptr<Survival::Drinking> drinking;  // it drinks while the fight goes on
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
