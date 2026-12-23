@@ -7,6 +7,7 @@
 
 #include <mutex>
 
+#include "Battlefield.h"
 #include "Battleground.h"
 #include "BattlegroundIC.h"
 #include "Chat.h"
@@ -166,6 +167,36 @@ public:
 
 private:
     Battleground& _bg;
+};
+
+constexpr uint32 WAR = std::numeric_limits<uint32>::max();  // no battleground gets so far
+
+class WarMatch : public SideMatch
+{
+public:
+    explicit WarMatch(Battlefield& war) : _war(war)
+    {
+        for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+            for (ObjectGuid const& guid : war.GetPlayersInWarSet(team))
+                if (Player* const player = ObjectAccessor::FindPlayer(guid);
+                    player && player->GetZoneId() == war.GetZoneId())
+                    _players.push_back(player);
+    }
+
+    uint32 Id() const override { return WAR; }
+    std::vector<Player*> Players() const override { return _players; }
+    // The war does not tell when its next wave stands up
+    uint32 SinceLastWaveMs() const override { return RESURRECTION_INTERVAL / 2; }
+
+    std::optional<Point> GraveyardOf(Player* dead) const override
+    {
+        GraveyardStruct const* const graveyard = _war.GetClosestGraveyard(dead);
+        return graveyard ? std::optional(Point{graveyard->x, graveyard->y}) : std::nullopt;
+    }
+
+private:
+    Battlefield& _war;
+    std::vector<Player*> _players;
 };
 }  // namespace
 
@@ -516,6 +547,8 @@ std::optional<Task> SidePlan::TaskOf(Player const* member) const
     return it == side.Holders.end() ? std::nullopt : it->second.Task;
 }
 
+bool SidePlan::Has(Player const* player) const { return _sides[player->GetBgTeamId()].Holders.contains(IdOf(player)); }
+
 namespace
 {
 std::mutex plansMutex;
@@ -531,6 +564,14 @@ std::shared_ptr<SidePlan> Find(uint32 match)
 
 namespace
 {
+std::shared_ptr<SidePlan> Keep(uint32 match, std::unique_ptr<MapSide> map)
+{
+    std::shared_ptr<SidePlan> plan = std::make_shared<SidePlan>(match, std::move(map));
+    std::lock_guard<std::mutex> const lock(plansMutex);
+    plans[match] = plan;
+    return plan;
+}
+
 // The match's plan, made when it has none yet; null on a map without one
 std::shared_ptr<SidePlan> Make(Battleground const& bg)
 {
@@ -538,12 +579,13 @@ std::shared_ptr<SidePlan> Make(Battleground const& bg)
     if (std::shared_ptr<SidePlan> const plan = Find(match))
         return plan;
     std::unique_ptr<MapSide> map = MapSide::For(bg);
-    if (!map)
-        return nullptr;
-    std::shared_ptr<SidePlan> plan = std::make_shared<SidePlan>(match, std::move(map));
-    std::lock_guard<std::mutex> const lock(plansMutex);
-    plans[match] = plan;
-    return plan;
+    return map ? Keep(match, std::move(map)) : nullptr;
+}
+
+std::shared_ptr<SidePlan> Make(Battlefield& war)
+{
+    std::shared_ptr<SidePlan> const plan = Find(WAR);
+    return plan ? plan : Keep(WAR, MakeWintergraspSide(war));
 }
 }  // namespace
 
@@ -557,6 +599,16 @@ bool SidePlans::Order(Battleground* bg, TeamId team, std::string const& order)
 {
     std::shared_ptr<SidePlan> const plan = Make(*bg);
     return plan && plan->Order(team, order);
+}
+
+bool SidePlans::Order(Battlefield& war, TeamId team, std::string const& order) { return Make(war)->Order(team, order); }
+
+void SidePlans::UpdateWar(Battlefield& war)
+{
+    if (war.IsWarTime())
+        Make(war)->Update(WarMatch(war));
+    else if (Find(WAR))
+        Remove(WAR);
 }
 
 void SidePlans::Update(Battleground* bg)
@@ -594,7 +646,25 @@ void SidePlans::Remove(uint32 match)
 
 std::shared_ptr<SidePlan> SidePlans::Of(Player const* player)
 {
-    return player->InBattleground() ? Find(player->GetBattlegroundId()) : nullptr;
+    uint32 const match = MatchOf(player);
+    return match ? Find(match) : nullptr;
+}
+
+uint32 SidePlans::MatchOf(Player const* player)
+{
+    if (player->InBattleground())
+        return player->GetBattlegroundId();
+
+    return player->GetZoneId() == AREA_WINTERGRASP ? WAR : 0;
+}
+
+bool SidePlans::InMatch(Player const* player)
+{
+    if (player->InBattleground())
+        return true;
+
+    std::shared_ptr<SidePlan> const plan = Of(player);
+    return plan && plan->Has(player);
 }
 
 void SidePlans::NoteKill(Player const* killer, Player const* killed)

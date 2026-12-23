@@ -1,0 +1,178 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "WarTest.h"
+
+#include "BattlefieldMgr.h"
+#include "BattlefieldWG.h"
+#include "Chat.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "Playerbots.h"
+#include "PvpTestUtil.h"
+#include "SidePlan.h"
+#include "StringConvert.h"
+#include "WintergraspSide.h"
+
+using namespace PvpTestUtil;
+
+namespace
+{
+constexpr char const* USAGE =
+    "Usage: .playerbots pvptest war start <bots of each side> [defender=alliance|horde] [minutes=<n>] "
+    "[planA=off|<rule>:<n>,..] [planB=..] (A: the Alliance)";
+
+Battlefield* War() { return sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG); }
+
+std::string_view NameOf(TeamId team)
+{
+    return team == TEAM_ALLIANCE ? "alliance" : team == TEAM_HORDE ? "horde" : "nobody";
+}
+
+// Random bots of the level cap that do nothing else
+std::vector<Player*> Fighters(TeamId team, size_t number)
+{
+    std::vector<Player*> fighters;
+    std::shared_lock<std::shared_mutex> const lock(*HashMapHolder<Player>::GetLock());
+    for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+    {
+        std::string error;
+        if (player->GetTeamId() == team && player->IsInWorld() && player->IsAlive() && !player->InBattleground() &&
+            !player->IsBeingTeleported() && CheckBot(player->GetGUID(), {}, error))
+            fighters.push_back(player);
+    }
+
+    std::ranges::sort(fighters, {}, [](Player const* player) { return player->GetGUID().GetCounter(); });
+    if (fighters.size() > number)
+        fighters.resize(number);
+
+    return fighters;
+}
+}  // namespace
+
+bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
+{
+    Battlefield* const war = War();
+    if (!CheckEnabled(handler))
+        return false;
+
+    if (!war || !war->IsEnabled())
+        return CommandFail(handler, "Wintergrasp is off (Wintergrasp.Enable)");
+
+    if (war->IsWarTime())
+        return CommandFail(handler, "The war runs (.playerbots pvptest war status | stop)");
+
+    std::vector<std::string> const tokens = Tokenize(args ? args : "");
+    std::optional<uint32> const number = tokens.empty() ? std::nullopt : Acore::StringTo<uint32>(tokens.front());
+    if (!number || !*number)
+        return CommandFail(handler, USAGE);
+
+    std::array<std::string, PVP_TEAMS_COUNT> plans;
+    uint32 minutes = 0;
+    for (size_t index = 1; index < tokens.size(); ++index)
+    {
+        size_t const equals = tokens[index].find('=');
+        std::string const key = ToLower(tokens[index].substr(0, equals));
+        std::string const value = equals == std::string::npos ? "" : ToLower(tokens[index].substr(equals + 1));
+        if (key == "defender" && (value == "alliance" || value == "horde"))
+            war->SetDefenderTeam(value == "alliance" ? TEAM_ALLIANCE : TEAM_HORDE);
+        else if (key == "minutes" && Acore::StringTo<uint32>(value))
+            minutes = *Acore::StringTo<uint32>(value);
+        else if ((key == "plana" || key == "planb") && SidePlans::IsOrder(value))
+            plans[key == "plana" ? TEAM_ALLIANCE : TEAM_HORDE] = value;
+        else
+            return CommandFail(handler, USAGE);
+    }
+
+    war->StartBattle();
+    if (minutes)
+        war->SetTimer(minutes * MINUTE * IN_MILLISECONDS);
+
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        if (!plans[team].empty())
+            SidePlans::Order(*war, team, plans[team]);
+
+        std::vector<Player*> const fighters = Fighters(team, *number);
+        for (Player* const player : fighters)
+        {
+            war->InvitePlayerToWar(player);
+            war->PlayerAcceptInviteToWar(player);
+        }
+
+        handler->PSendSysMessage("PVPTEST war: {} {} bots sent, defender {}", fighters.size(), NameOf(team),
+                                 NameOf(war->GetDefenderTeam()));
+    }
+
+    return true;
+}
+
+bool WarTest::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
+{
+    using namespace BgSide;
+    BattlefieldWG* const war = dynamic_cast<BattlefieldWG*>(War());
+    if (!war)
+        return CommandFail(handler, "Wintergrasp is off (Wintergrasp.Enable)");
+
+    WorldPackets::WorldState::InitWorldStates signs;
+    war->FillInitialWorldStates(signs);
+    auto const sign = [&](uint32 state)
+    {
+        auto const it = std::ranges::find(signs.Worldstates, static_cast<int32>(state),
+                                          &WorldPackets::WorldState::InitWorldStates::WorldStateInfo::VariableID);
+        return it == signs.Worldstates.end() ? 0 : it->Value;
+    };
+    auto const buildings = [&](auto const& entries)
+    {
+        std::string text;
+        for (uint32 const entry : entries)
+            text +=
+                std::to_string(sign(
+                    std::ranges::find(WGGameObjectBuilding, entry, &WintergraspBuildingSpawnData::entry)->WorldState)) +
+                " ";
+
+        return text;
+    };
+    std::string workshops;
+    for (uint32 const state : {WORLD_STATE_BATTLEFIELD_WG_WORKSHOP_NE, WORLD_STATE_BATTLEFIELD_WG_WORKSHOP_NW,
+                               WORLD_STATE_BATTLEFIELD_WG_WORKSHOP_SE, WORLD_STATE_BATTLEFIELD_WG_WORKSHOP_SW})
+        workshops += std::to_string(sign(state)) + " ";
+
+    std::array<uint32, PVP_TEAMS_COUNT> dead = {};
+    std::array<uint32, PVP_TEAMS_COUNT> ranked = {};
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        for (ObjectGuid const& guid : war->GetPlayersInWarSet(team))
+        {
+            Player const* const player = ObjectAccessor::FindPlayer(guid);
+            dead[team] += player && !player->IsAlive();
+            ranked[team] += player && (player->HasAura(SPELL_CORPORAL) || player->HasAura(SPELL_LIEUTENANT));
+        }
+    }
+
+    // 1 to 3 nobody's, 4 to 6 the Horde's, 7 to 9 the Alliance's: whole, damaged, destroyed
+    handler->PSendSysMessage(
+        "PVPTEST war: {} defender {} left {} s; bots {}:{} dead {}:{} ranked {}:{} engines {}:{} of {}:{}; workshops "
+        "ne nw se sw {}lines {}towers {}",
+        war->IsWarTime() ? "runs" : "over", NameOf(war->GetDefenderTeam()), war->GetTimer() / IN_MILLISECONDS,
+        war->GetPlayersInWarSet(TEAM_ALLIANCE).size(), war->GetPlayersInWarSet(TEAM_HORDE).size(), dead[TEAM_ALLIANCE],
+        dead[TEAM_HORDE], ranked[TEAM_ALLIANCE], ranked[TEAM_HORDE], sign(VehNumWorldState[TEAM_ALLIANCE]),
+        sign(VehNumWorldState[TEAM_HORDE]), sign(MaxVehNumWorldState[TEAM_ALLIANCE]),
+        sign(MaxVehNumWorldState[TEAM_HORDE]), workshops, buildings(Wintergrasp::LINE_OBJECTS),
+        buildings(Wintergrasp::TOWER_OBJECTS));
+    return true;
+}
+
+bool WarTest::HandleStopCommand(ChatHandler* handler, char const* /*args*/)
+{
+    Battlefield* const war = War();
+    if (!war || !war->IsWarTime())
+        return CommandFail(handler, "No war runs");
+
+    war->EndBattle(true);
+    handler->SendSysMessage("PVPTEST war: stopped");
+    return true;
+}

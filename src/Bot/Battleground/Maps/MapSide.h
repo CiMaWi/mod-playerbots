@@ -16,6 +16,7 @@
 #include "SharedDefines.h"
 #include "SideTasks.h"
 
+class Battlefield;
 class Battleground;
 class Player;
 
@@ -99,5 +100,6 @@ std::unique_ptr<MapSide> MakeEyeSide();
 std::unique_ptr<MapSide> MakeAlteracSide();
 std::unique_ptr<MapSide> MakeIsleSide();
 std::unique_ptr<MapSide> MakeStrandSide();
+std::unique_ptr<MapSide> MakeWintergraspSide(Battlefield& war);
 
 #endif

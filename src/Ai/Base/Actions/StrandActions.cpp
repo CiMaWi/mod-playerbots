@@ -187,8 +187,7 @@ bool StrandTaskAction::Drive(BattlegroundSA& strand, Task const* task)
     if (!gate)
         return false;
 
-    siege.Set(gate->GetPositionX(), gate->GetPositionY(), gate->GetPositionZ(), gate->GetMapId());
-    return botAI->CanCastVehicleSpell(HURLS_BOULDER, nullptr) && botAI->CastVehicleSpell(HURLS_BOULDER, nullptr);
+    return Shoot(*gate, HURLS_BOULDER);
 }
 
 bool StrandTaskAction::FireGun(BattlegroundSA& strand)
@@ -211,9 +210,7 @@ bool StrandTaskAction::Man(BattlegroundSA& strand, uint32 first, uint32 last)
     for (uint32 number = first; number <= last; ++number)
     {
         Creature* const engine = strand.GetBgMap()->GetCreature(strand.BgCreatures[number]);
-        if (!engine || !engine->IsAlive() || !engine->IsFriendlyTo(bot) || HasDriver(engine) ||
-            Strand::Burns(*engine) || engine->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) ||
-            bot->GetExactDist2d(engine) > least)
+        if (!IsEmpty(engine) || Strand::Burns(*engine) || bot->GetExactDist2d(engine) > least)
             continue;
 
         least = bot->GetExactDist2d(engine);
@@ -223,14 +220,7 @@ bool StrandTaskAction::Man(BattlegroundSA& strand, uint32 first, uint32 last)
     if (!nearest)
         return false;
 
-    if (!bot->IsWithinDistInMap(nearest, INTERACTION_DISTANCE))
-        return MoveTo(nearest, INTERACTION_DISTANCE / 2);
-
-    GetOff();
-    // What an earlier engine shot at would turn this one away from its target
-    context->GetValue<PositionMap&>("position")->Get()["bg siege"].Reset();
-    nearest->HandleSpellClick(bot);
-    return bot->GetVehicle() != nullptr;
+    return Board(nearest);
 }
 
 bool StrandTaskAction::Hunt(BattlegroundSA& strand, Task const& task)
@@ -289,20 +279,7 @@ bool StrandTaskAction::CarryBomb(BattlegroundSA& strand, Task const& task)
     if (!bot->IsWithinDistInMap(nearest, INTERACTION_DISTANCE))
         return GoTo(strand, At(*nearest), CONTACT_DISTANCE);
 
-    GetOff();
-    WorldPacket packet(CMSG_GAMEOBJ_USE);
-    packet << nearest->GetGUID();
-    bot->GetSession()->HandleGameObjectUseOpcode(packet);
-    return true;
-}
-
-void StrandTaskAction::GetOff()
-{
-    if (bot->IsMounted())
-        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
-
-    if (bot->IsInDisallowedMountForm())
-        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    return Use(*nearest);
 }
 
 // The relic hangs high above the floor, so its own box says who reaches it

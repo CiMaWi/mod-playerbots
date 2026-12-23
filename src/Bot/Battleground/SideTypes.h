@@ -86,7 +86,8 @@ enum Ability : uint16_t
     ABILITY_RANGED = 1 << 6,
     ABILITY_INTERRUPTS = 1 << 7,  // with an instant
     ABILITY_SLOWS = 1 << 8,
-    ABILITY_BURST = 1 << 9
+    ABILITY_BURST = 1 << 9,
+    ABILITY_BUILDS = 1 << 10  // has the rank to have an engine built
 };
 
 enum class TaskKind : uint8_t
@@ -160,6 +161,7 @@ struct Task
     TaskEnd End = TaskEnd::Time;
     uint32_t EndsAtMs = 0;  // never 0 for TaskEnd::Time
     std::vector<Fit> Fits;
+    uint16_t Needs = 0;  // no use to one without all of these
 };
 
 struct Member

@@ -4967,8 +4967,11 @@ bool RandomPlayerbotMgr::ArenaOnlyOnMatchMap(Player* bot)
     if (fights.Running() && fights.Has(bot->GetGUID().GetRawValue()))
         return true;
 
-    if (!bot->InBattleground() || !bot->IsInWorld())
+    if (!bot->IsInWorld())
         return false;
+
+    if (!bot->InBattleground())
+        return SidePlans::InMatch(bot);  // Wintergrasp's war
 
     // A battleground's map has the battleground's instance id (MapInstanced::CreateBattleground)
     Map* map = bot->FindMap();

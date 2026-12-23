@@ -7,18 +7,17 @@
 #ifndef PLAYERBOTS_STRANDACTIONS_H
 #define PLAYERBOTS_STRANDACTIONS_H
 
-#include "AttackAction.h"
 #include "SideTypes.h"
+#include "SiegeTaskAction.h"
 
 class BattlegroundSA;
-class GameObject;
 
 // Strand of the Ancients: carries out what the side's plan asks of the bot (StrandRules.h). The plan names the spot;
 // the ways there, the engines, the guns, the banners and the relic are here.
-class StrandTaskAction : public AttackAction
+class StrandTaskAction : public SiegeTaskAction
 {
 public:
-    StrandTaskAction(PlayerbotAI* botAI) : AttackAction(botAI, "strand task") {}
+    StrandTaskAction(PlayerbotAI* botAI) : SiegeTaskAction(botAI, "strand task") {}
 
     bool Execute(Event event) override;
     bool isUseful() override;
@@ -29,7 +28,6 @@ private:
     bool FireGun(BattlegroundSA& strand);
     bool Man(BattlegroundSA& strand, uint32 first, uint32 last);
     bool Hunt(BattlegroundSA& strand, BgSide::Task const& task);
-    void GetOff();
     bool CarryBomb(BattlegroundSA& strand, BgSide::Task const& task);
     bool Click(GameObject* object);
     bool GoTo(BattlegroundSA& strand, BgSide::Point const& at, float near);

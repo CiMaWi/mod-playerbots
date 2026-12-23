@@ -98,8 +98,8 @@
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
-#include "SidePlan.h"
 #include "SessionScript.h"
+#include "SidePlan.h"
 #include "Stage.h"
 #include "StallLog.h"
 #include "Steering.h"
@@ -108,6 +108,7 @@
 #include "TestPlayer.h"
 #include "TravelGraph.h"
 #include "UnreachedSpawns.h"
+#include "WarWatch.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "WorldScript.h"
@@ -1115,6 +1116,8 @@ public:
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
+            // Wintergrasp: a timer add; once a second its invitations and the plans of its sides
+            TimeHookCall("WorldHook War", [diff] { WarWatch::Update(diff); });
             TimeHookCall("WorldHook PvpTest", [diff] { PvpTestMgr::Instance().Update(diff); });
             // Opt-in arena team moves; returns at once when none is pending
             TimeHookCall("WorldHook Ladder", [diff] { LadderMgr::Instance().Update(diff); });

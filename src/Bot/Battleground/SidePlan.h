@@ -24,6 +24,7 @@
 #include "SideOrders.h"
 #include "SightingBoard.h"
 
+class Battlefield;
 class Battleground;
 class Player;
 
@@ -45,6 +46,7 @@ public:
     void See(Player* member, GuidVector const& enemies);
     void Fell(Player const* killer, Player const* killed);
     std::optional<BgSide::Task> TaskOf(Player const* member) const;
+    bool Has(Player const* player) const;
 
     // World thread, before the first pass of a test match: "off" leaves this side to play without a plan, else
     // rule:number pairs with commas between them. False when it names no rule.
@@ -110,14 +112,24 @@ void Update(Battleground* bg);
 void End(uint32 match);     // any thread
 void Remove(uint32 match);  // world thread
 
+// World thread, once a second: the same for Wintergrasp's war and those who have joined it
+void UpdateWar(Battlefield& war);
+
 // Whether Order would take it
 bool IsOrder(std::string const& order);
 
 // World thread: how the sides of a test match play, before its first pass (SidePlan::Order). False: a bad order.
 bool Order(Battleground* bg, TeamId team, std::string const& order);
+bool Order(Battlefield& war, TeamId team, std::string const& order);
 
 // The killer's map thread; anything but an enemy's kill in a match is passed over
 void NoteKill(Player const* killer, Player const* killed);
+
+// The number of the match this player is in or near, 0 for none, whether it has a plan or not
+uint32 MatchOf(Player const* player);
+
+// Fights in a battleground or in Wintergrasp's war: a spirit guide raises who falls there
+bool InMatch(Player const* player);
 
 // The plan of the match this player is in, or null. A bot keeps what it got (SideTaskValue).
 std::shared_ptr<SidePlan> Of(Player const* player);

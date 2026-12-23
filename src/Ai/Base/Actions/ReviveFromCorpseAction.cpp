@@ -30,6 +30,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "RpgMemos.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "Steering.h"
@@ -221,7 +222,7 @@ constexpr uint32 START_ZONE_GRAVEYARD_MAX_LEVEL = 12;
 bool ReviveFromCorpseAction::Execute(Event event)
 {
     // BG ghosts are revived by spirit healer waves; teleporting to a world graveyard removes them from the BG.
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     Player* groupLeader = botAI->GetGroupLeader();
@@ -276,7 +277,7 @@ bool ReviveFromCorpseAction::Execute(Event event)
 
 bool FindCorpseAction::Execute(Event /*event*/)
 {
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     Corpse* corpse = bot->GetCorpse();
@@ -419,7 +420,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
 
 bool FindCorpseAction::isUseful()
 {
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     return bot->GetCorpse() || GhostWithoutCorpse(botAI, bot);
@@ -614,7 +615,7 @@ bool ReviveAtGrave(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, ch
 bool SpiritHealerAction::Execute(Event event)
 {
     // GetGrave() picks world graveyards; teleporting there from a BG removes the bot from it.
-    if (bot->InBattleground())
+    if (SidePlans::InMatch(bot))
         return false;
 
     Corpse* corpse = bot->GetCorpse();

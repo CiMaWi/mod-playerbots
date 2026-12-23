@@ -1,0 +1,207 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// clang++ -std=c++20 -I src/Bot/Battleground -I src/Bot/Battleground/Maps tests/bg-wintergrasp-selftest.cpp
+
+#include <cstdio>
+
+#include "SideAssign.h"
+#include "WintergraspRules.h"
+
+using namespace BgSide;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, char const* what)
+{
+    ok ? ++passed : ++failed;
+    if (!ok)
+        std::printf("FAIL %s\n", what);
+}
+
+// The attackers hold the south, as at the start
+Wintergrasp::Field War(bool attack)
+{
+    Wintergrasp::Field field;
+    field.Attack = attack;
+    std::array<Point, Wintergrasp::WORKSHOPS> const at = {{{4949, 2432}, {4949, 3342}, {4398, 2356}, {4391, 3304}}};
+    for (int i = 0; i < Wintergrasp::WORKSHOPS; ++i)
+        field.Workshops[i] = {at[i], {at[i].X, at[i].Y + 30}, (i < 2) == attack ? Side::Them : Side::Us};
+
+    std::array<float, Wintergrasp::LINES> const x = {5163, 5279, 5397};
+    for (int i = 0; i < Wintergrasp::LINES; ++i)
+        field.Lines[i] = {{x[i], 2841}, {x[i] - 45, 2841}, {x[i] + 25, 2841}, {x[i], 2820}, i < 2 ? 2 : 0};
+
+    field.Towers = {{{{4557, 3624}}, {{4398, 2822}}, {{4459, 1944}}}};
+    field.KeepBuilder = {5392, 2708};
+    field.Relic = {5440, 2841};
+    field.EnginesLeft = 8;
+    return field;
+}
+
+SideState Army(int count, Point const& at)
+{
+    SideState state;
+    state.NowMs = 1000;
+    state.Home = at;
+    for (int i = 0; i < count; ++i)
+    {
+        Member member;
+        member.Id = static_cast<MemberId>(i + 1);
+        member.At = at;
+        state.Members.push_back(member);
+    }
+
+    return state;
+}
+
+Task const* Find(std::vector<Task> const& tasks, TaskKind kind, int place)
+{
+    auto const it =
+        std::ranges::find_if(tasks, [&](Task const& task) { return task.Key.Kind == kind && task.Key.Place == place; });
+    return it == tasks.end() ? nullptr : &*it;
+}
+
+int Doing(SideState const& state, std::vector<Task> const& tasks, TaskKind kind)
+{
+    int count = 0;
+    for (int const given : AssignTasks(state, tasks))
+        count += given != NO_TASK && tasks[given].Key.Kind == kind;
+    return count;
+}
+
+void Hold(SideState& state, size_t member, TaskKind kind, int place)
+{
+    TaskKey key;
+    key.Kind = kind;
+    key.Place = static_cast<PlaceId>(place);
+    state.Members[member].Holds = key;
+}
+
+void TestAttackStart()
+{
+    SideState const state = Army(40, {5101, 2186});
+    std::vector<Task> const tasks = Wintergrasp::Tasks(state, War(true));
+    Task const* const nearest = Find(tasks, TaskKind::Take, 0);
+    Task const* const farther = Find(tasks, TaskKind::Take, 1);
+    Check(nearest && farther && nearest->Wanted > 2 * farther->Wanted, "most go for the workshop beside the start");
+    Check(!Doing(state, tasks, TaskKind::Crew), "nobody builds without the rank");
+    Check(Find(tasks, TaskKind::Guard, 2) && Find(tasks, TaskKind::Guard, 3), "our workshops are not left alone");
+    Check(!Find(tasks, TaskKind::Escort, Wintergrasp::LINE), "no engine, no way to the gate");
+}
+
+void TestCrews()
+{
+    SideState state = Army(40, {4949, 2440});
+    Wintergrasp::Field field = War(true);
+    field.Workshops[0].Owner = Side::Us;
+    for (size_t i = 10; i < 13; ++i)
+        state.Members[i].Abilities = ABILITY_BUILDS;
+
+    std::vector<Task> tasks = Wintergrasp::Tasks(state, field);
+    Task const* const crew = Find(tasks, TaskKind::Crew, 0);
+    Check(crew && crew->Wanted == 3 && crew->DriveTo && crew->DriveTo->X == field.Lines[0].Before.X,
+          "three have the rank and build at the workshop next to the relic");
+    std::vector<int> const given = AssignTasks(state, tasks);
+    int fitting = 0;
+    for (size_t i = 10; i < 13; ++i)
+        fitting += given[i] != NO_TASK && tasks[given[i]].Key.Kind == TaskKind::Crew;
+    Check(fitting == 3 && Doing(state, tasks, TaskKind::Crew) == 3, "only those with the rank build");
+
+    field.EnginesLeft = 1;
+    Check(Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, 0)->Wanted == 1, "no more than the workshops give");
+
+    field.EnginesLeft = 0;
+    state.Members[10].Drives = true;
+    Hold(state, 10, TaskKind::Crew, 0);
+    field.Lead = Point{5050, 2700};
+    tasks = Wintergrasp::Tasks(state, field);
+    Task const* const company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
+    Check(Find(tasks, TaskKind::Crew, 0)->Wanted == 1 && AssignTasks(state, tasks)[10] != NO_TASK &&
+              tasks[AssignTasks(state, tasks)[10]].Key.Kind == TaskKind::Crew,
+          "a driver keeps the engine");
+    Check(company && company->At.X == 5050 && company->Wanted >= 20, "the rest goes with the engines");
+    field.Lines[0].Broken = true;
+    Check(Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, 0)->DriveTo->X == field.Lines[1].Before.X,
+          "the next line once the gate is down");
+}
+
+void TestRank()
+{
+    SideState state = Army(40, {4949, 2440});
+    Wintergrasp::Field field = War(true);
+    for (Wintergrasp::Workshop& workshop : field.Workshops)
+        workshop.Owner = Side::Us;
+
+    Task const* company = nullptr;
+    std::vector<Task> tasks = Wintergrasp::Tasks(state, field);
+    company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
+    Check(company && company->At.X == field.Lines[0].Before.X, "without a rank they look for a fight");
+    state.Members[3].Abilities = ABILITY_BUILDS;
+    tasks = Wintergrasp::Tasks(state, field);
+    company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
+    Check(company && company->At.Y == field.Workshops[0].Builder.Y, "they wait for the engine that is built");
+}
+
+void TestDefence()
+{
+    SideState state = Army(40, {5345, 2842});
+    Wintergrasp::Field field = War(false);
+    std::vector<Task> tasks = Wintergrasp::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Guard, Wintergrasp::LINE)->Wanted == 4, "a watch at the quiet gate");
+    Check(Find(tasks, TaskKind::Take, 2) || Find(tasks, TaskKind::Take, 3), "the others go where engines come from");
+    Check(!Find(tasks, TaskKind::Gunner, Wintergrasp::LINE), "no gunner without an enemy");
+
+    field.TheirEngines = {{5100, 2841}, {4700, 2800}};
+    state.Enemies = [&](Point const& at)
+    {
+        Crowd crowd;
+        crowd.Number = Straight(at, field.Lines[0].Before) < 1 ? 10 : 0;
+        return crowd;
+    };
+    tasks = Wintergrasp::Tasks(state, field);
+    Task const* const hunt = Find(tasks, TaskKind::HuntEngine, Wintergrasp::LINE);
+    Check(hunt && hunt->At.X == 5100 && hunt->Wanted == 13, "the engine at the gate is hunted");
+    Check(Find(tasks, TaskKind::Gunner, Wintergrasp::LINE)->Wanted == 2, "both guns are manned");
+    Check(Find(tasks, TaskKind::Guard, Wintergrasp::LINE)->Wanted >= 13, "and the gate is held");
+
+    state.Members[0].Abilities = ABILITY_BUILDS;
+    tasks = Wintergrasp::Tasks(state, field);
+    Task const* const crew = Find(tasks, TaskKind::Crew, Wintergrasp::KEEP);
+    Check(crew && crew->DriveTo && crew->DriveTo->X < 4600, "an engine of the keep goes against a tower");
+    for (Wintergrasp::Tower& tower : field.Towers)
+        tower.Broken = true;
+    Check(!Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, Wintergrasp::KEEP), "until all of them are down");
+}
+
+void TestRelic()
+{
+    for (bool const attack : {true, false})
+    {
+        SideState const state = Army(30, {5300, 2841});
+        Wintergrasp::Field field = War(attack);
+        for (Wintergrasp::Line& line : field.Lines)
+            line.Broken = true;
+        std::vector<Task> const tasks = Wintergrasp::Tasks(state, field);
+        Check(tasks.size() == 1 && tasks[0].Key.Place == Wintergrasp::RELIC && tasks[0].Wanted == 30,
+              "everybody to the relic once the way is open");
+    }
+}
+}  // namespace
+
+int main()
+{
+    TestAttackStart();
+    TestCrews();
+    TestRank();
+    TestDefence();
+    TestRelic();
+    std::printf("bg-wintergrasp selftest: %d passed, %d failed\n", passed, failed);
+    return failed != 0;
+}

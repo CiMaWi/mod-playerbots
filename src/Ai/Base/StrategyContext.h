@@ -133,6 +133,7 @@ public:
         creators["eye"] = &StrategyContext::eye;
         creators["isle"] = &StrategyContext::isle;
         creators["strand"] = &StrategyContext::strand;
+        creators["war"] = &StrategyContext::war;
         creators["arena"] = &StrategyContext::arena;
         creators["mount"] = &StrategyContext::mount;
         creators["rtsc"] = &StrategyContext::rtsc;
@@ -224,6 +225,7 @@ private:
     static Strategy* eye(PlayerbotAI* botAI) { return new EyeStrategy(botAI); }
     static Strategy* isle(PlayerbotAI* botAI) { return new IsleStrategy(botAI); }
     static Strategy* strand(PlayerbotAI* botAI) { return new StrandStrategy(botAI); }
+    static Strategy* war(PlayerbotAI* botAI) { return new WarStrategy(botAI); }
     static Strategy* arena(PlayerbotAI* botAI) { return new ArenaStrategy(botAI); }
     static Strategy* rtsc(PlayerbotAI* botAI) { return new RTSCStrategy(botAI); }
     static Strategy* attack_tagged(PlayerbotAI* botAI) { return new AttackTaggedStrategy(botAI); }

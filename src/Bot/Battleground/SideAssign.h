@@ -141,6 +141,11 @@ private:
         }
     }
 
+    bool Can(size_t member, size_t task) const
+    {
+        return (_state.Members[member].Abilities & _tasks[task].Needs) == _tasks[task].Needs;
+    }
+
     bool IsDriver(size_t member) const
     {
         return _given[member] != NO_TASK && _state.Members[member].Drives &&
@@ -185,7 +190,7 @@ private:
             int kept = NO_TASK;
             for (size_t t = 0; t < _tasks.size(); ++t)
             {
-                if (_tasks[t].Key.Kind == TaskKind::Carry)
+                if (_tasks[t].Key.Kind == TaskKind::Carry || !Can(m, t))
                     continue;
                 if (_tasks[t].Key == *_state.Members[m].Holds)
                 {
@@ -239,7 +244,7 @@ private:
         for (size_t m = 0; m < _state.Members.size(); ++m)
         {
             Member const& member = _state.Members[m];
-            if (_given[m] != from || member.Human || member.Led || IsDriver(m))
+            if (_given[m] != from || member.Human || member.Led || IsDriver(m) || !Can(m, task))
                 continue;
             float const cost = Cost(m, task) + Misfit(member, fit) +
                                (!fit.Wanted && (member.Abilities & asked) ? NEEDED_ELSEWHERE : 0.0f);
@@ -281,7 +286,7 @@ private:
         // More hands than slots (a person does something of their own): they join the last task that takes any number
         for (size_t m = 0; m < _state.Members.size(); ++m)
             for (size_t t = _tasks.size(); t-- > 0 && IsFreeBot(m);)
-                if (_tasks[t].Key.Kind != TaskKind::Carry)
+                if (_tasks[t].Key.Kind != TaskKind::Carry && Can(m, t))
                     Give(m, t);
     }
 
@@ -310,7 +315,7 @@ private:
                     continue;
                 size_t const theirs = _given[other];
                 if (theirs == mine || _tasks[theirs].Key.Kind == TaskKind::Carry ||
-                    _tasks[theirs].Worth >= _tasks[mine].Worth)
+                    _tasks[theirs].Worth >= _tasks[mine].Worth || !Can(m, theirs) || !Can(other, mine))
                     continue;
                 float const gain = Fitted(m, mine) + Fitted(other, theirs) - Fitted(other, mine) - Fitted(m, theirs);
                 if (gain > bestGain)

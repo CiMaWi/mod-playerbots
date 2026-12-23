@@ -151,6 +151,11 @@ void StrandStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("bg active", {NextAction("strand task", ACTION_MOVE + 8.0f)}));
 }
 
+void WarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    triggers.push_back(new TriggerNode("timer", {NextAction("war task", ACTION_MOVE + 8.0f)}));
+}
+
 void ArenaStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(

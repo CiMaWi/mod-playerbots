@@ -1,0 +1,311 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_WINTERGRASPRULES_H
+#define PLAYERBOTS_WINTERGRASPRULES_H
+
+#include <numeric>
+
+#include "SideTasks.h"
+
+// What a side of Wintergrasp's war does, from what every player's map shows. Free of game types
+// (tests/bg-wintergrasp-selftest.cpp). The relic lies behind three closed lines that only engines open. Engines are
+// built at workshops, by those who have earned the rank for it, so the war begins there; then the attackers keep
+// company with their engines and the defenders stop them.
+namespace BgSide::Wintergrasp
+{
+constexpr int WORKSHOPS = 4;         // those that change hands: north-east, north-west, south-east, south-west
+constexpr int LINES = 3;             // the front gate, the inner wall, the door before the relic
+constexpr int TOWERS = 3;            // the attackers', in the south
+constexpr PlaceId KEEP = WORKSHOPS;  // where the defenders build
+constexpr PlaceId LINE = KEEP + 1;
+constexpr PlaceId RELIC = LINE + LINES;
+constexpr PlaceId TOWER = RELIC + 1;
+
+struct Workshop
+{
+    Point At;       // its banner
+    Point Builder;  // who builds the engines
+    Side Owner = Side::Nobody;
+};
+
+struct Line
+{
+    Point At;
+    Point Before;  // where engines stand
+    Point Behind;  // where its defenders wait
+    Point Guns;    // on its walls
+    int GunsLeft = 0;
+    bool Broken = false;
+};
+
+struct Tower
+{
+    Point At;
+    bool Broken = false;
+};
+
+struct Field
+{
+    bool Attack = false;
+    std::array<Workshop, WORKSHOPS> Workshops;
+    Point KeepBuilder;
+    std::array<Line, LINES> Lines;
+    std::array<Tower, TOWERS> Towers;
+    Point Relic;
+    int EnginesLeft = 0;              // that we may still build
+    std::optional<Point> Lead;        // of our engines with a driver the one nearest to the relic
+    std::vector<Point> TheirEngines;  // with a driver, as far as one of us sees them
+};
+
+struct Rules
+{
+    int CrewHands = 6;    // sent to build at a time
+    int QuietGuards = 2;  // at a workshop of ours
+    int FarHands = 8;     // for a workshop that is not the nearest to take
+    int Gunners = 4;
+    int KeepWatch = 4;    // behind the front gate while no enemy shows there
+    int RelicGuards = 3;  // once only the last door holds
+    int TowerCrews = 2;   // engines the defenders send against the southern towers
+    int Healers = 3;      // with the engines
+};
+
+namespace Detail
+{
+constexpr float WORTH_RELIC = 100.0f;
+constexpr float WORTH_CREW = 80.0f;
+constexpr float WORTH_HUNT = 75.0f;
+constexpr float WORTH_GUNS = 70.0f;
+constexpr float WORTH_TAKE = 60.0f;
+constexpr float WORTH_GUARD = 55.0f;
+constexpr float WORTH_FAR = 50.0f;
+constexpr float WORTH_LINE = 40.0f;
+constexpr float NEAR_LINE = 150.0f;
+
+class Planner
+{
+public:
+    Planner(SideState const& state, Field const& field, Rules const& rules)
+        : _state(state),
+          _field(field),
+          _rules(rules),
+          _line(std::ranges::find_if(field.Lines, [](Line const& line) { return !line.Broken; }) - field.Lines.begin()),
+          _hands(static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(),
+                                                [](Member const& member) { return !member.Led; })))
+    {
+    }
+
+    std::vector<Task> Run()
+    {
+        if (!_hands)
+            return {};
+
+        // Every hand counts at the relic: one cast ends the war
+        if (_line == LINES)
+        {
+            Add(_field.Attack ? TaskKind::Take : TaskKind::Relieve, RELIC, _field.Relic, _hands, WORTH_RELIC);
+            return std::move(_tasks);
+        }
+
+        if (_field.Attack)
+            RunAttack();
+        else
+            RunDefence();
+
+        std::stable_sort(_tasks.begin(), _tasks.end(), [](Task const& a, Task const& b) { return a.Worth > b.Worth; });
+        return std::move(_tasks);
+    }
+
+private:
+    int Foes(Point const& at) const { return _state.Enemies(at).Number; }
+
+    // Numbers are for forty a side
+    int Share(int hands) const
+    {
+        constexpr int full = 40;
+        return hands ? std::max(1, (hands * _hands + full / 2) / full) : 0;
+    }
+
+    int Free() const
+    {
+        int free = _hands;
+        for (Task const& task : _tasks)
+            free -= task.Wanted;
+
+        return std::max(free, 1);
+    }
+
+    Task& Add(TaskKind kind, int place, Point const& at, int wanted, float worth)
+    {
+        Task task;
+        task.Key.Kind = kind;
+        task.Key.Place = static_cast<PlaceId>(place);
+        task.At = at;
+        task.Wanted = static_cast<uint8_t>(std::clamp(wanted, 1, _hands));
+        task.Least = 1;
+        task.Worth = worth;
+        task.End = TaskEnd::Turned;
+        _tasks.push_back(std::move(task));
+        return _tasks.back();
+    }
+
+    // The workshops of one owner, those nearest to a point first
+    std::vector<int> WorkshopsOf(bool ours, Point const& from) const
+    {
+        std::vector<int> numbers;
+        for (int number = 0; number < WORKSHOPS; ++number)
+            if ((_field.Workshops[number].Owner == Side::Us) == ours)
+                numbers.push_back(number);
+
+        std::ranges::stable_sort(numbers, {}, [&](int number) { return Straight(_field.Workshops[number].At, from); });
+        return numbers;
+    }
+
+    bool DrivesFor(Member const& member, int place) const
+    {
+        return member.Alive && member.Drives && member.Holds && member.Holds->Kind == TaskKind::Crew &&
+               member.Holds->Place == place;
+    }
+
+    // Those who may have an engine built and have none
+    int Builders() const
+    {
+        return static_cast<int>(std::ranges::count_if(
+            _state.Members, [](Member const& member)
+            { return member.Alive && !member.Led && !member.Drives && (member.Abilities & ABILITY_BUILDS); }));
+    }
+
+    // Drivers keep theirs; the next engines are built at one place. The number of those that drive
+    int AddCrews(int buildsAt, int most, Point const& goal)
+    {
+        std::array<int, KEEP + 1> drivers = {};
+        for (int place = 0; place <= KEEP; ++place)
+            drivers[place] = static_cast<int>(
+                std::ranges::count_if(_state.Members, [&](Member const& member) { return DrivesFor(member, place); }));
+
+        int const all = std::accumulate(drivers.begin(), drivers.end(), 0);
+        int const builders =
+            std::clamp(std::min({Builders(), _field.EnginesLeft, most - all}), 0, Share(_rules.CrewHands));
+        for (int place = 0; place <= KEEP; ++place)
+        {
+            int const hands = drivers[place] + (place == buildsAt ? builders : 0);
+            if (!hands)
+                continue;
+
+            Point const& builder = place == KEEP ? _field.KeepBuilder : _field.Workshops[place].Builder;
+            Task& crew = Add(TaskKind::Crew, place, builder, hands, WORTH_CREW);
+            crew.Needs = ABILITY_BUILDS;
+            crew.DriveTo = goal;
+        }
+
+        return all;
+    }
+
+    void RunAttack()
+    {
+        Line const& line = _field.Lines[_line];
+        std::vector<int> const ours = WorkshopsOf(true, _field.Relic);
+        int const engines = ours.empty() ? 0 : AddCrews(ours.front(), _hands, line.Before);
+        for (int const number : ours)
+            Add(TaskKind::Guard, number, _field.Workshops[number].At,
+                std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
+
+        // The one next to our start first; its fights also earn the rank to build
+        std::vector<int> const theirs = WorkshopsOf(false, _state.Home);
+        for (size_t i = 0; i < theirs.size(); ++i)
+        {
+            Workshop const& workshop = _field.Workshops[theirs[i]];
+            int const hands = std::max(Share(_rules.FarHands), Foes(workshop.At) + 1);
+            if (i && !engines)
+                Add(TaskKind::Take, theirs[i], workshop.At, hands, WORTH_FAR);
+            else if (!i)
+                Add(TaskKind::Take, theirs[i], workshop.At, engines ? hands : Free() * 2 / 3, WORTH_TAKE).Together =
+                    true;
+        }
+
+        // Without an engine a closed line is no goal: the rest waits for the next one, or goes to earn the rank
+        if (!engines && !theirs.empty())
+            return;
+
+        Point const& at = engines && _field.Lead   ? *_field.Lead
+                          : !engines && Builders() ? _field.Workshops[ours.front()].Builder
+                                                   : line.Before;
+        Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
+        company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
+    }
+
+    void RunDefence()
+    {
+        Line const& line = _field.Lines[_line];
+        bool towersStand = false;
+        Point tower;
+        for (Tower const& each : _field.Towers)
+        {
+            if (each.Broken ||
+                (towersStand && Straight(each.At, _field.KeepBuilder) > Straight(tower, _field.KeepBuilder)))
+                continue;
+
+            tower = each.At;
+            towersStand = true;
+        }
+
+        if (towersStand)
+            AddCrews(KEEP, Share(_rules.TowerCrews), tower);
+
+        if (_line + 1 == LINES)
+            Add(TaskKind::Guard, RELIC, _field.Relic, Share(_rules.RelicGuards), WORTH_GUARD);
+
+        int danger = Foes(line.Before) + Foes(line.Behind);
+        Point const* nearest = nullptr;
+        for (Point const& engine : _field.TheirEngines)
+        {
+            danger += Straight(engine, line.At) < NEAR_LINE ? ENGINE_DANGER : 0;
+            if (!nearest || Straight(engine, line.At) < Straight(*nearest, line.At))
+                nearest = &engine;
+        }
+
+        if (nearest)
+            Add(TaskKind::HuntEngine, LINE + static_cast<int>(_line), *nearest, std::max(_hands / 3, 2), WORTH_HUNT);
+
+        if (danger && line.GunsLeft)
+            Add(TaskKind::Gunner, LINE + static_cast<int>(_line), line.Guns,
+                std::min(Share(_rules.Gunners), line.GunsLeft), WORTH_GUNS);
+
+        // While nobody is at the gate the war is about the workshops their engines come from
+        int const watch = danger ? std::max(danger, _hands / 3) : Share(_rules.KeepWatch);
+        Add(TaskKind::Guard, LINE + static_cast<int>(_line), line.Behind, watch, danger ? WORTH_GUARD : WORTH_LINE);
+        std::vector<int> const ours = WorkshopsOf(true, _field.Relic);
+        std::vector<int> const theirs = WorkshopsOf(false, _field.Relic);
+        for (int const number : ours)
+        {
+            int const foes = Foes(_field.Workshops[number].At);
+            Add(foes ? TaskKind::Relieve : TaskKind::Guard, number, _field.Workshops[number].At,
+                std::max(Share(_rules.QuietGuards), foes + 1), WORTH_GUARD);
+        }
+
+        if (!theirs.empty())
+            Add(TaskKind::Take, theirs.front(), _field.Workshops[theirs.front()].At, Free(), WORTH_LINE).Together =
+                true;
+    }
+
+    static constexpr int ENGINE_DANGER = 4;
+
+    SideState const& _state;
+    Field const& _field;
+    Rules const& _rules;
+    std::ptrdiff_t const _line;
+    int const _hands;
+    std::vector<Task> _tasks;
+};
+}  // namespace Detail
+
+inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules = {})
+{
+    return Detail::Planner(state, field, rules).Run();
+}
+}  // namespace BgSide::Wintergrasp
+
+#endif

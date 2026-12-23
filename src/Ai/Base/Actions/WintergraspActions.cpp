@@ -1,0 +1,301 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "WintergraspActions.h"
+
+#include "BattlefieldMgr.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "Player.h"
+#include "Playerbots.h"
+#include "ScriptedGossip.h"
+#include "SidePlan.h"
+#include "WintergraspSide.h"
+
+namespace
+{
+using namespace BgSide;
+
+constexpr uint32 GUN_SHOT = 51421;
+constexpr float GUN_YARDS = 70.0f;
+constexpr float AT_SPOT = 12.0f;
+constexpr uint32 GNOMISH_ENGINEER = 30499;
+constexpr uint32 GOBLIN_MECHANIC = 30400;
+
+Point At(WorldObject const& object) { return {object.GetPositionX(), object.GetPositionY()}; }
+
+// Each engine's shot that breaks walls, and from how near
+struct Shot
+{
+    uint32 Engine;
+    uint32 Spell;
+    float Yards;
+};
+constexpr std::array<Shot, 4> SHOTS = {{{NPC_WINTERGRASP_CATAPULT, 57606, 45.0f},
+                                        {NPC_WINTERGRASP_DEMOLISHER, 50896, 45.0f},
+                                        {NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE, 54109, 12.0f},
+                                        {NPC_WINTERGRASP_SIEGE_ENGINE_HORDE, 54109, 12.0f}}};
+
+// The enemy engine with a driver nearest to a unit
+Creature* EngineNear(Player const& bot, Unit const& from, float yards)
+{
+    Creature* nearest = nullptr;
+    std::list<Creature*> engines;
+    from.GetCreatureListWithEntryInGrid(engines, {Wintergrasp::ENGINES.begin(), Wintergrasp::ENGINES.end()}, yards);
+    for (Creature* const engine : engines)
+    {
+        Player const* const driver = Wintergrasp::DriverOf(engine);
+        if (!driver || driver->GetTeamId() == bot.GetTeamId() || from.GetExactDist2d(engine) > yards)
+            continue;
+
+        yards = from.GetExactDist2d(engine);
+        nearest = engine;
+    }
+
+    return nearest;
+}
+
+// The nearest standing wall, gate or tower that the plan sends engines to
+GameObject* BuildingNear(Unit const& from)
+{
+    constexpr float reach = 100.0f;
+    GameObject* nearest = nullptr;
+    auto const look = [&](uint32 entry)
+    {
+        GameObject* const building = from.FindNearestGameObject(entry, reach);
+        if (building && building->GetDestructibleState() != GO_DESTRUCTIBLE_DESTROYED &&
+            (!nearest || from.GetExactDist2d(building) < from.GetExactDist2d(nearest)))
+            nearest = building;
+    };
+    std::ranges::for_each(Wintergrasp::LINE_OBJECTS, look);
+    std::ranges::for_each(Wintergrasp::TOWER_OBJECTS, look);
+    return nearest;
+}
+}  // namespace
+
+bool WarTaskAction::isUseful()
+{
+    // On foot a fight comes first
+    return bot->IsAlive() && !bot->InBattleground() && SidePlans::InMatch(bot) &&
+           (bot->GetVehicle() || !bot->IsInCombat() || AI_VALUE(std::optional<Task>, "side task"));
+}
+
+bool WarTaskAction::Execute(Event /*event*/)
+{
+    std::optional<Task> const task = AI_VALUE(std::optional<Task>, "side task");
+    if (bot->GetVehicle())
+        return Drive(task ? &*task : nullptr);
+
+    if (!task || bot->IsNonMeleeSpellCast(false))
+        return false;
+
+    // One click ends the war
+    if (task->Key.Kind == TaskKind::Take && task->Key.Place == Wintergrasp::RELIC && TakeRelic())
+        return true;
+
+    if (bot->IsInCombat())
+        return false;
+
+    switch (task->Key.Kind)
+    {
+        case TaskKind::Crew:
+            return GoTo(task->At, INTERACTION_DISTANCE) || Build();
+        case TaskKind::Gunner:
+            return Man(task->At) || GoTo(task->At, AT_SPOT);
+        case TaskKind::HuntEngine:
+            return Hunt(*task);
+        default:
+            return GoTo(task->At, AT_SPOT);
+    }
+}
+
+// The engineer builds what the rank allows and seats the one who asked
+bool WarTaskAction::Build()
+{
+    constexpr float beside = 25.0f;
+    Creature* const builder =
+        bot->FindNearestCreature(bot->GetTeamId() == TEAM_ALLIANCE ? GNOMISH_ENGINEER : GOBLIN_MECHANIC, beside);
+    if (!builder)
+        return false;
+
+    if (!bot->IsWithinDistInMap(builder, INTERACTION_DISTANCE))
+        return MoveTo(builder, INTERACTION_DISTANCE / 2);
+
+    GetOff();
+    bot->StopMoving();
+    WorldPacket hello(CMSG_GOSSIP_HELLO);
+    hello << builder->GetGUID();
+    bot->GetSession()->HandleGossipHelloOpcode(hello);
+
+    // The demolisher breaks walls from afar and stands more than the catapult, the only one a corporal gets
+    uint32 const wish = GOSSIP_ACTION_INFO_DEF + (bot->HasAura(SPELL_LIEUTENANT) ? 1 : 0);
+    GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
+    for (auto const& [index, item] : menu.GetMenuItems())
+    {
+        if (item.OptionType != wish)
+            continue;
+
+        WorldPacket select(CMSG_GOSSIP_SELECT_OPTION);
+        select << builder->GetGUID() << menu.GetMenuId() << index;
+        bot->GetSession()->HandleGossipSelectOptionOpcode(select);
+        return true;
+    }
+
+    return false;
+}
+
+bool WarTaskAction::Drive(Task const* task)
+{
+    Unit* const base = bot->GetVehicleBase();
+    if (base->GetEntry() == NPC_WINTERGRASP_TOWER_CANNON)
+        return FireGun(task);
+
+    // One that burns is left, before it takes its driver with it
+    constexpr float burns = 10.0f;
+    auto const shot = std::ranges::find(SHOTS, base->GetEntry(), &Shot::Engine);
+    if (!task || task->Key.Kind != TaskKind::Crew || !task->DriveTo || shot == SHOTS.end() ||
+        base->GetHealthPct() < burns)
+    {
+        bot->ExitVehicle();
+        return true;
+    }
+
+    GameObject const* const building = BuildingNear(*base);
+    if (building && base->GetExactDist2d(building) <= shot->Yards + AT_SPOT / 2)
+    {
+        if (base->isMoving())
+            base->StopMoving();
+
+        return Shoot(*building, shot->Spell);
+    }
+
+    if (building && Straight(At(*base), *task->DriveTo) <= shot->Yards)
+        return GoTo(At(*building), shot->Yards);
+
+    return GoTo(*task->DriveTo, AT_SPOT / 2);
+}
+
+bool WarTaskAction::FireGun(Task const* task)
+{
+    Unit* const gun = bot->GetVehicleBase();
+    if (!task || task->Key.Kind != TaskKind::Gunner)
+    {
+        bot->ExitVehicle();
+        return true;
+    }
+
+    Unit* target = EngineNear(*bot, *gun, GUN_YARDS);
+    if (!target)
+        target = AI_VALUE(Unit*, "enemy player target");
+
+    return target && gun->GetExactDist2d(target) < GUN_YARDS && !gun->GetSpellHistory()->HasCooldown(GUN_SHOT) &&
+           botAI->CastVehicleSpell(GUN_SHOT, target);
+}
+
+bool WarTaskAction::Man(Point const& guns)
+{
+    constexpr float sameWall = 60.0f;
+    if (Straight(At(*bot), guns) > sameWall)
+        return false;
+
+    std::list<Creature*> cannons;
+    bot->GetCreatureListWithEntryInGrid(cannons, NPC_WINTERGRASP_TOWER_CANNON, sameWall);
+    std::erase_if(cannons, [&](Creature const* cannon) { return !IsEmpty(cannon); });
+    if (cannons.empty())
+        return false;
+
+    return Board(
+        *std::ranges::min_element(cannons, {}, [&](Creature const* cannon) { return bot->GetDistance(cannon); }));
+}
+
+bool WarTaskAction::Hunt(Task const& task)
+{
+    Creature* const engine = EngineNear(*bot, *bot, AT_PLACE);
+    if (!engine)
+        return GoTo(task.At, AT_SPOT);
+
+    // At it already: the class's own attacks go on
+    return AI_VALUE(Unit*, "current target") != engine && Attack(engine);
+}
+
+bool WarTaskAction::TakeRelic()
+{
+    GameObject* const relic = bot->FindNearestGameObject(GO_WINTERGRASP_TITAN_S_RELIC, AT_SPOT);
+    if (!relic || relic->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) || !relic->IsWithinDistInMap(bot))
+        return false;
+
+    bot->StopMoving();
+    return Use(*relic);
+}
+
+bool WarTaskAction::GoTo(Point const& at, float near)
+{
+    Unit const* const mover = bot->GetVehicleBase() ? bot->GetVehicleBase() : bot;
+    if (Straight(At(*mover), at) <= near)
+        return false;
+
+    if (std::optional<bool> const passes = PassWall(*mover, at))
+        return *passes;
+
+    return MoveTo(bot->GetMapId(), at.X, at.Y, Wintergrasp::FloorAt(*bot->GetMap(), at));
+}
+
+// The walls stop no bot, so it is told: the owners' portals lead in, a jump from the wall leads out, and their engines
+// have portals of their own. The others wait for a gate to break
+std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
+{
+    bool const isInside = Wintergrasp::IsInside(At(mover));
+    if (isInside == Wintergrasp::IsInside(at))
+        return {};
+
+    constexpr float wholeFortress = 400.0f;
+    GameObject const* const gate = mover.FindNearestGameObject(Wintergrasp::LINE_OBJECTS[0], wholeFortress);
+    if (!gate || gate->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED)
+        return {};
+
+    Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+    bool const isOurs = war && war->GetDefenderTeam() == bot->GetTeamId();
+    if (!isOurs)
+        return isInside ? std::nullopt : std::optional(false);
+
+    if (bot->GetVehicle())
+    {
+        if (!isInside)
+            return {};
+
+        GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::ENGINE_PORTAL, wholeFortress);
+        return portal &&
+               MoveTo(bot->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ());
+    }
+
+    if (!isInside)
+    {
+        GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::PORTAL, wholeFortress);
+        if (!portal)
+            return {};
+
+        constexpr float touch = 4.0f;
+        if (mover.GetExactDist(portal) > touch)
+            return MoveTo(bot->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ());
+
+        bot->StopMoving();
+        return Use(*portal);
+    }
+
+    // Onto the wall beside the gate and down on its other side
+    static Position const top(5152.5f, 2827.0f, 421.9f);
+    constexpr float onTop = 5.0f;
+    if (mover.GetExactDist(top) > onTop)
+        return MoveTo(bot->GetMapId(), top.GetPositionX(), top.GetPositionY(), top.GetPositionZ());
+
+    constexpr float ahead = 22.0f;
+    constexpr float forward = 10.0f;
+    constexpr float up = 5.0f;
+    GetOff();
+    Point const down = {top.GetPositionX() - ahead, top.GetPositionY()};
+    bot->GetMotionMaster()->MoveJump(down.X, down.Y, Wintergrasp::FloorAt(*bot->GetMap(), down), forward, up);
+    return true;
+}
