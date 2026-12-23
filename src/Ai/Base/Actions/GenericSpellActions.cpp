@@ -266,12 +266,12 @@ CastHealingSpellAction::CastHealingSpellAction(PlayerbotAI* botAI, std::string c
 
 bool CastHealingSpellAction::isUseful()
 {
-    // The aura test is for what a heal leaves on the patient. A heal that leaves nothing of its own (Flash of Light)
-    // asks no such test: another effect may bear its name (Sacred Shield's heal over time after a Flash of Light,
-    // 66922)
+    // The aura test is for what a heal leaves on the patient. One that only heals (Flash of Light) asks no such test:
+    // another effect may bear its name (Sacred Shield's heal over time after a Flash of Light, 66922). Prayer of
+    // Mending has no heal of its own and keeps the test: its mark is another spell's
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
-    if (info && !info->HasEffect(SPELL_EFFECT_APPLY_AURA) && !info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA))
-        return GetTarget() && CastSpellAction::isUseful();
+    if (info && info->HasEffect(SPELL_EFFECT_HEAL) && !info->HasEffect(SPELL_EFFECT_APPLY_AURA))
+        return CastSpellAction::isUseful();
     return CastAuraSpellAction::isUseful();
 }
 
