@@ -141,8 +141,8 @@ private:
             rules.GraveyardHands = (attack - 1) * 2;
         else if (attack == 3)
             rules.SecondLaneHands = 4;
-        else if (attack >= 4)
-            rules.CompanyHands = attack == 4 ? 8 : 6;
+        else if (attack == 4 || attack == 5)
+            rules.CompanyHands = attack == 4 ? 10 : 0;
 
         return rules;
     }
