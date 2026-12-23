@@ -5,81 +5,7 @@
  */
 
 #include "RandomPlayerbotMgr.h"
-#include "ArenaOnlyConfig.h"
-#include "LoneKeys.h"
-#include "PlannerIndexViews.h"
-#include "PlayerbotsDatabase.h"
-#include "AiFactory.h"
-#include "ArenaTeam.h"
-#include "ArenaTeamMgr.h"
-#include "Battleground.h"
-#include "BattlegroundMgr.h"
-#include "BotEventCacheRules.h"
-#include "BotKind.h"
-#include "Cell.h"
-#include "CellImpl.h"
-#include "EventLog.h"
-#include "ChannelMgr.h"
-#include "Chat.h"
-#include "Common.h"
-#include "DBCStores.h"
-#include "DBCStructure.h"
-#include "DatabaseEnv.h"
-#include "DeathKnightStartRules.h"
-#include "Define.h"
-#include "EventWanted.h"
-#include "GlyphReader.h"
-#include "GroupPurposeMgr.h"
-#include "JsonUtils.h"
-#include "LFGMgr.h"
-#include "LadderMgr.h"
-#include "LifecycleRules.h"
-#include "LoadoutGrantRules.h"
-#include "LoadoutRules.h"
-#include "LoadoutStore.h"
-#include "LoadoutSwap.h"
-#include "MapMgr.h"
-#include "NewRpgInfo.h"
-#include "NewRpgStrategy.h"
-#include "ObjectGuid.h"
-#include "ObjectMgr.h"
-#include "PerfMonitor.h"
-#include "PlannerIndexes.h"
-#include "PlannerService.h"
-#include "Player.h"
-#include "PlayerbotAI.h"
-#include "PlayerbotAIConfig.h"
-#include "PlayerbotFactory.h"
-#include "PlayerbotOperations.h"
-#include "PlayerbotTextMgr.h"
-#include "PlayerbotWorldThreadProcessor.h"
-#include "Playerbots.h"
-#include "ReachCounter.h"
-#include "Population.h"
-#include "PopulationPolicy.h"
-#include "Position.h"
-#include "RaceMgr.h"
-#include "Random.h"
-#include "RandomPlayerbotFactory.h"
-#include "ReachRule.h"
-#include "ServerFacade.h"
-#include "SharedDefines.h"
-#include "StallLog.h"
-#include "StarterMgr.h"
-#include "StringConvert.h"
-#include "TestConstraints.h"
-#include "ThreadCheck.h"
-#include "Tokenize.h"
-#include "RpgNavMeshSnap.h"
-#include "Timer.h"
-#include "Transport.h"
-#include "TravelMgr.h"
-#include "Unit.h"
-#include "World.h"
-#include "WorldLog.h"
-#include "WorldSessionMgr.h"
-#include "WorldTravelConfig.h"
-#include "WorldTravelRules.h"
+
 #include <algorithm>
 #include <array>
 #include <boost/thread/thread.hpp>
@@ -93,6 +19,85 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+
+#include "AiFactory.h"
+#include "ArenaOnlyConfig.h"
+#include "ArenaTeam.h"
+#include "ArenaTeamMgr.h"
+#include "Battleground.h"
+#include "BattlegroundMgr.h"
+#include "BotEventCacheRules.h"
+#include "BotKind.h"
+#include "Cell.h"
+#include "CellImpl.h"
+#include "ChannelMgr.h"
+#include "Chat.h"
+#include "Common.h"
+#include "DBCStores.h"
+#include "DBCStructure.h"
+#include "DatabaseEnv.h"
+#include "DeathKnightStartRules.h"
+#include "Define.h"
+#include "EventLog.h"
+#include "EventWanted.h"
+#include "GlyphReader.h"
+#include "GroupPurposeMgr.h"
+#include "JsonUtils.h"
+#include "LFGMgr.h"
+#include "LadderMgr.h"
+#include "LifecycleRules.h"
+#include "LoadoutGrantRules.h"
+#include "LoadoutRules.h"
+#include "LoadoutStore.h"
+#include "LoadoutSwap.h"
+#include "LoneKeys.h"
+#include "MapMgr.h"
+#include "NewRpgInfo.h"
+#include "NewRpgStrategy.h"
+#include "ObjectGuid.h"
+#include "ObjectMgr.h"
+#include "PerfMonitor.h"
+#include "PlannerIndexViews.h"
+#include "PlannerIndexes.h"
+#include "PlannerService.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "PlayerbotFactory.h"
+#include "PlayerbotOperations.h"
+#include "PlayerbotTextMgr.h"
+#include "PlayerbotWorldThreadProcessor.h"
+#include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
+#include "Population.h"
+#include "PopulationPolicy.h"
+#include "Position.h"
+#include "PvpFlag.h"
+#include "PvpTest.h"
+#include "PvpTestFight.h"
+#include "RaceMgr.h"
+#include "Random.h"
+#include "RandomPlayerbotFactory.h"
+#include "ReachCounter.h"
+#include "ReachRule.h"
+#include "RpgNavMeshSnap.h"
+#include "ServerFacade.h"
+#include "SharedDefines.h"
+#include "StallLog.h"
+#include "StarterMgr.h"
+#include "StringConvert.h"
+#include "TestConstraints.h"
+#include "ThreadCheck.h"
+#include "Timer.h"
+#include "Tokenize.h"
+#include "Transport.h"
+#include "TravelMgr.h"
+#include "Unit.h"
+#include "World.h"
+#include "WorldLog.h"
+#include "WorldSessionMgr.h"
+#include "WorldTravelConfig.h"
+#include "WorldTravelRules.h"
 
 struct GuidClassRaceInfo
 {
@@ -1717,6 +1722,11 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     Player* player = GetPlayerBot(botGUID);
     PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
 
+    // A forced open-world fight of the test harness owns its bots until they are back where they came from (no expiry
+    // logout either)
+    if (player && PvpTestMgr::HoldsForFight(botGUID))
+        return false;
+
     uint32 isValid = LadderMgr::Instance().IsAway(bot) ? 0 : GetEventValue(bot, "add");
     if (!isValid)
     {
@@ -1842,6 +1852,10 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
         return false;
 
     if (bot->InBattlegroundQueue())
+        return false;
+
+    // Also here: the "random bot update" action comes this way, without ProcessBot(uint32)
+    if (PvpTestMgr::HoldsForFight(bot->GetGUID()))
         return false;
 
     uint32 botId = bot->GetGUID().GetCounter();
@@ -3115,7 +3129,7 @@ void RandomPlayerbotMgr::Refresh(Player* bot)
 
     bot->DurabilityRepairAll(false, 1.0f, false);
     bot->SetFullHealth();
-    bot->SetPvP(sWorld->IsPvPRealm());
+    WorldPvp::SetRealmFlag(bot);
     PlayerbotFactory factory(bot, bot->GetLevel());
     factory.Refresh();
 
@@ -3835,7 +3849,7 @@ void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
     {
         // ObjectGuid::LowType guid = player->GetGUID().GetCounter(); //not used, conditional could be rewritten for
         // simplicity. line marked for removal.
-        player->SetPvP(sWorld->IsPvPRealm());
+        WorldPvp::SetRealmFlag(player);
     }
     else
     {
@@ -4850,6 +4864,11 @@ void RandomPlayerbotMgr::NoteArenaGroupReady(Player* captain, Player* busyMember
 
 bool RandomPlayerbotMgr::ArenaOnlyOnMatchMap(Player* bot)
 {
+    // A forced open-world fight of the test harness is a match, too: its fighters need their combat strategies
+    PvpTestFightTable const& fights = PvpTestFightStats::Instance().Table();
+    if (fights.Running() && fights.Has(bot->GetGUID().GetRawValue()))
+        return true;
+
     if (!bot->InBattleground() || !bot->IsInWorld())
         return false;
 

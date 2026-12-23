@@ -56,6 +56,7 @@ class KiteStepAction : public MovementAction
 public:
     KiteStepAction(PlayerbotAI* botAI) : MovementAction(botAI, "kite step") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool isUseful() override;
     bool Execute(Event event) override;
 };

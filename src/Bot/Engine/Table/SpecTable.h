@@ -20,6 +20,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "EnemyKinds.h"
+
 namespace spec
 {
 // The twenty kinds; a kind selects the band and the shared "when" (its rule, owned by the base)
@@ -255,13 +257,27 @@ enum class Atom : uint8_t
     Trigger,
     CastAtMe,      // the current target casts at the bot in a school the row's spell stops (KC.25)
     TargetUnheld,  // the current target is neither frozen nor rooted (KC.43)
-    Unattacked     // no unit attacks the bot (KC.45: the bot's attacker count is 0)
+    Unattacked,    // no unit or casting player is on the bot (KC.45: its "my attacker count" is 0)
+    // The enemy picture (EnemyPicture.h, class matchups VM3). All are false against a creature but TargetIsCreature
+    TargetIsPlayer,
+    TargetIsCreature,
+    TargetStyle,    // it fights in one of the styles
+    TargetReady,    // it may have one of the kinds of tool ready
+    TargetSpent,    // it used one of a kind, and none of that kind can be back
+    EnemyReady,     // any enemy of the fight, seen a moment ago, may have one of the kinds ready
+    TargetSheds,    // it shows a form or a buff that sheds roots and snares
+    TargetToSnare,  // a melee player that comes for the bot, neither slowed nor able to shed it
+    TargetToCatch,  // a shooter, caster or healer that leaves the bot's melee reach, not slowed
+    TargetToDrain,  // a healer whose mana is worth more than its health now
+    TargetCasts,    // it lives by its casts
+    NoEnemyReady,   // no enemy of the fight can have one of the kinds ready
+    FearableOnMe    // an enemy player of one of the styles is on the bot in reach, and shows nothing that stops fear
 };
 
 struct Term
 {
     Atom atom = Atom::None;
-    uint32_t number = 0;    // a percentage, power points, combo points, stacks or attackers
+    uint32_t number = 0;    // a percentage, power or combo points, stacks, attackers, a mask of kinds or of styles
     std::string_view name;  // an aura or a registered trigger
     Owner owner = Owner::Any;
 };
@@ -293,8 +309,31 @@ constexpr Term Trigger(std::string_view name) { return MakeTerm(Atom::Trigger, 0
 constexpr Term CastAtMe() { return MakeTerm(Atom::CastAtMe, 0); }
 constexpr Term TargetUnheld() { return MakeTerm(Atom::TargetUnheld, 0); }
 constexpr Term Unattacked() { return MakeTerm(Atom::Unattacked, 0); }
+constexpr Term TargetIsPlayer() { return MakeTerm(Atom::TargetIsPlayer, 0); }
+constexpr Term TargetIsCreature() { return MakeTerm(Atom::TargetIsCreature, 0); }
+template <typename... Styles>
+constexpr Term TargetStyle(Styles... styles)
+{
+    return MakeTerm(Atom::TargetStyle, (EnemyPictureRules::StyleBit(styles) | ...));
+}
+// The kinds are EnemyPictureRules::Tool bits: of several, one is enough
+constexpr Term TargetReady(uint32_t kinds) { return MakeTerm(Atom::TargetReady, kinds); }
+constexpr Term TargetSpent(uint32_t kinds) { return MakeTerm(Atom::TargetSpent, kinds); }
+constexpr Term EnemyReady(uint32_t kinds) { return MakeTerm(Atom::EnemyReady, kinds); }
+constexpr Term TargetSheds() { return MakeTerm(Atom::TargetSheds, 0); }
+constexpr Term TargetToSnare() { return MakeTerm(Atom::TargetToSnare, 0); }
+constexpr Term TargetToCatch() { return MakeTerm(Atom::TargetToCatch, 0); }
+constexpr Term TargetToDrain() { return MakeTerm(Atom::TargetToDrain, 0); }
+constexpr Term TargetCasts() { return MakeTerm(Atom::TargetCasts, 0); }
+constexpr Term NoEnemyReady(uint32_t kinds) { return MakeTerm(Atom::NoEnemyReady, kinds); }
+template <typename... Styles>
+constexpr Term FearableOnMe(Styles... styles)
+{
+    return MakeTerm(Atom::FearableOnMe, (EnemyPictureRules::StyleBit(styles) | ...));
+}
 
-// The attacker atoms on the bot's attacker count: Attackers(n) at n or more, Unattacked at none (KC12b-1)
+// The attacker atoms on the bot's attacker count: Attackers(n) at n or more, Unattacked at none (KC12b-1). The count
+// takes in an open-world enemy player or pet that fights the bot without swinging at it, a caster (VW11)
 constexpr bool AttackerTermHolds(Term const& term, uint32_t attackers)
 {
     return term.atom == Atom::Unattacked ? attackers == 0 : attackers >= term.number;
@@ -302,6 +341,38 @@ constexpr bool AttackerTermHolds(Term const& term, uint32_t attackers)
 
 // TargetUnheld on the current target's state: a target that is there and neither frozen nor rooted (KC.43)
 constexpr bool UnheldTermHolds(bool hasTarget, bool frozen, bool rooted) { return hasTarget && !frozen && !rooted; }
+
+// What the picture says of the current target; each is asked only when the term needs it
+template <typename StyleFn, typename KindsFn, typename ShedsFn>
+constexpr bool PictureTermHolds(Term const& term, bool hasTarget, bool isPlayer, StyleFn&& style, KindsFn&& kinds,
+                                ShedsFn&& sheds)
+{
+    if (!hasTarget || term.atom == Atom::TargetIsCreature)
+        return hasTarget && !isPlayer;
+    if (!isPlayer)
+        return false;
+    switch (term.atom)
+    {
+        case Atom::TargetIsPlayer:
+            return true;
+        case Atom::TargetStyle:
+            return (EnemyPictureRules::StyleBit(style()) & term.number) != 0;
+        case Atom::TargetReady:
+            return (kinds().ready & term.number) != 0;
+        case Atom::TargetSpent:
+            return (kinds().spent & term.number) != 0;
+        case Atom::TargetSheds:
+            return sheds();
+        default:
+            return false;
+    }
+}
+
+constexpr bool TermNeedsMask(Atom atom)
+{
+    return atom == Atom::TargetStyle || atom == Atom::TargetReady || atom == Atom::TargetSpent ||
+           atom == Atom::EnemyReady || atom == Atom::NoEnemyReady || atom == Atom::FearableOnMe;
+}
 
 constexpr bool TermNeedsName(Atom atom)
 {
@@ -348,7 +419,7 @@ constexpr Requirement Knows(std::string_view spell) { return MakeRequirement(Nee
 constexpr Requirement NotKnows(std::string_view spell) { return MakeRequirement(Need::NotKnows, spell, Gear::None); }
 constexpr Requirement Wields(Gear gear) { return MakeRequirement(Need::Wields, {}, gear); }
 
-constexpr size_t MAX_WHEN = 3;
+constexpr size_t MAX_WHEN = 4;
 constexpr size_t MAX_REQUIRES = 2;
 
 struct Row
@@ -797,6 +868,7 @@ enum class Fault : uint8_t
     Empty,
     NoAction,
     EmptyName,
+    EmptyMask,
     TooManyTerms,
     ReservedWithoutInstead,
     ProcWithoutEffect,
@@ -820,8 +892,12 @@ constexpr Fault CheckRow(Row const& row)
     if (row.overflow)
         return Fault::TooManyTerms;
     for (uint8_t i = 0; i < row.whenCount; ++i)
+    {
         if (row.when[i].atom == Atom::None || (TermNeedsName(row.when[i].atom) && row.when[i].name.empty()))
             return Fault::EmptyName;
+        if (TermNeedsMask(row.when[i].atom) && !row.when[i].number)
+            return Fault::EmptyMask;
+    }
     for (uint8_t i = 0; i < row.needCount; ++i)
         if (row.needs[i].need == Need::None || (row.needs[i].need == Need::Wields && row.needs[i].gear == Gear::None) ||
             (row.needs[i].need != Need::Wields && row.needs[i].spell.empty()))

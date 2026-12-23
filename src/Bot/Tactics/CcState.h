@@ -147,12 +147,12 @@ class Unit;
 
 // CF.340: a counting bot's cast, before it is prepared (an instant changes the auras inside): a dispel at a party
 // member waits for its CC to go (cc.partnerDispel), a break notes the age of the bot's worst CC (breakMs).
-// CcTacticStrategy.cpp
+// ControlHooks.cpp
 void CcNoteCountedCast(PlayerbotAI* botAI, Unit* target, SpellInfo const* spellInfo);
 
 // G4c-d review: whether the target is immune to the spell by anything besides its cyclone's immunities (a spell id,
 // dispel type, mechanic or aura state immunity: Berserker Rage, Lichborne, Icebound Fortitude); the chain through
-// the team's cyclone (PlayerbotAI::CanCastSpell) still refuses then. CcTacticStrategy.cpp
+// the team's cyclone (PlayerbotAI::CanCastSpell) still refuses then. ControlStrategy.cpp
 bool CcImmuneBesidesCyclone(Unit const* target, SpellInfo const* spellInfo);
 
 #endif

@@ -68,6 +68,7 @@ constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
 // Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
 constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
+constexpr std::uint8_t PURPOSE_KIND_OBJECTIVE = 5;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
 // Groups-2 GR14 (GR.7, plan 3.4): what a company member's own plan leaves outside the company set (LeftToCompany)
@@ -97,6 +98,8 @@ enum class GoalKind : std::uint8_t
     // lacks asked for (Situation::eliteOffers); WS3b's assembly request carries it out
     EliteQuest,
     Dungeon,  // dungeons WD5e: the asker's party for its dungeon quests (Situation::dungeons)
+    // outdoor-pvp-objectives WOP14: a visit to an outdoor PvP area (Situation::objectives), its target the area's zone
+    Objective,
     Count
 };
 // One word per line (clang-format would pack them)
@@ -116,7 +119,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(GoalKind::Count)> KIN
     "fish",
     "join",
     "elite_quest",
-    "dungeon"};
+    "dungeon",
+    "objective"};
 // clang-format on
 
 inline char const* KindWord(GoalKind kind)
@@ -133,10 +137,11 @@ enum class TargetType : std::uint8_t
     Node,
     Quest,  // a delivery: the carried quest
     Route,  // the quest route's orders on the bot's map (questing WQ18a): target 0
+    Step,   // a class quest's step in the log, at its next place (planner-6 PZ1a): the quest
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(TargetType::Count)> TARGET_WORDS = {
-    "", "camp", "spot", "node", "quest", "route"};
+    "", "camp", "spot", "node", "quest", "route", "step"};
 
 // Short stops after which the current goal goes on
 inline bool IsInterlude(GoalKind kind)
@@ -404,12 +409,14 @@ struct Inn
     std::uint32_t rating{0};
 };
 
-// A lone trip to the giver of a class quest with the unlock bonus (upkeep WU20a)
+// A lone trip to the next place of a class quest with the unlock bonus (upkeep WU20a; planner-6 PZ1a): the giver of a
+// step not taken yet, the nearest field with an open objective of a held step, or the hand-in of a complete one
 struct ClassTrip
 {
     std::uint32_t quest{0};
-    std::uint32_t camp{NO_CAMP};  // the giver's camp: the goal's target
-    Place place;                  // the giver
+    bool held{false};             // the step is in the log: the goal's target is the quest (TargetType::Step)
+    std::uint32_t camp{NO_CAMP};  // else the giver's camp: the goal's target
+    Place place;                  // the next place
     float travelMinutes{0.0f};
     float count{0.0f};  // its colour's count in quests (Take::PartsOf; questing-4 QU38)
     float bonus{0.0f};  // in quests (ClassQuests::CLASS_BONUS_QUESTS)

@@ -9,9 +9,10 @@
 
 #include "AwarenessRetreat.h"
 #include "BotStateTriggers.h"
-#include "CcTacticStrategy.h"
+#include "ControlStrategy.h"
 #include "CureTriggers.h"
 #include "DefensiveTacticStrategy.h"
+#include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "FishingTriggers.h"
 #include "FocusStrategy.h"
@@ -19,7 +20,9 @@
 #include "GroupProvisions.h"
 #include "GuildTriggers.h"
 #include "HealthTriggers.h"
+#include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
+#include "KeepAtHandAction.h"
 #include "KiteTacticStrategy.h"
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
@@ -36,6 +39,7 @@
 #include "SpecRowTrigger.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
+#include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "WaitForAttackTriggers.h"
 #include "WorldPvpStrategy.h"
@@ -133,6 +137,8 @@ public:
         creators["prep drink"] = &TriggerContext::prep_drink;
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
+        creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
+        creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
         creators["fight lost"] = &TriggerContext::fight_lost;
         creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
         creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };

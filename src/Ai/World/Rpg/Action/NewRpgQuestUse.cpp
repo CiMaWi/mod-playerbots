@@ -502,9 +502,9 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     if (creature && act == UseAct::Walk && !Planner::QuestExec::NeedsFight(seen) &&
         yards <= std::max(reach, rule->rangeYards - Planner::QuestExec::USE_REACH_MARGIN_YARDS))
     {
-        ::GoTo::Answer const near = Approach(data.targetGuid, reach, false, false, data.SightAvoid());
-        blind = (near == ::GoTo::Answer::There && yards <= reach) ||
-                (near == ::GoTo::Answer::Failed && bot->IsWithinLOSInMap(creature));
+        ::GoTo::Answer const approach = Approach(data.targetGuid, reach, false, false, data.SightAvoid());
+        blind = (approach == ::GoTo::Answer::There && yards <= reach) ||
+                (approach == ::GoTo::Answer::Failed && bot->IsWithinLOSInMap(creature));
     }
     // A living foe that joins the fight before the bot is there takes the use in the fight
     if (creature && rule->itemId && !WantsDead(*rule) && !Planner::QuestExec::NeedsFight(seen) &&
@@ -526,10 +526,12 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
                               spell && spell->weakOnly);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
+    // Off the mount and on with the use in the same step, as at an object: the mount action would mount the bot again
+    // before the next one
     if (bot->IsMounted())
     {
-        bot->Dismount();
-        return true;
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        Trace(bot, "dismount", "use", yards, data.questId);
     }
     if (NewRpgHelpers::RealShapeshift(bot))
     {
@@ -643,11 +645,15 @@ bool NewRpgDoQuestAction::FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* fo
     }
     if (!data.attackedAt)
         data.attackedAt = std::max<uint32>(getMSTime(), 1);
-    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
     data.useFoe = foe->GetGUID();
+    bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     data.useFoe.Clear();
-    if (attacked && !dismounts)
+    if (mounted && !bot->IsMounted())
+        // Not Trace, as at EngageTarget: no further executor step follows from the dismount
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", bot->GetDistance(foe),
+                           {}, data.questId);
+    if (attacked)
     {
         data.useInFight = useInFight;
         data.useWeak = useInFight;

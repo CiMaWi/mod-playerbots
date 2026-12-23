@@ -19,6 +19,7 @@
 #include "ObjectGuid.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "QuestGroupConfig.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "TestConstraints.h"
@@ -27,6 +28,8 @@
 #include "WorldLog.h"
 #include "Awareness.h"
 #include "Timer.h"
+
+#include <limits>
 
 namespace
 {
@@ -240,7 +243,28 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     return true;
 }
 
-bool AutoReleaseSpiritAction::ShouldAutoRelease() const
+// GC6 (GR.24): the seconds since the group's last fight ended, as the dead bot saw it: 0 while a member on its map
+// fights, the maximum where it saw none. Only members of the bot's own map are read (their thread is this one)
+std::uint32_t AutoReleaseSpiritAction::SecondsSinceGroupFight()
+{
+    time_t const now = GetEpochTime().count();
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (member && member != bot && member->FindMap() == bot->FindMap() && member->IsInCombat())
+        {
+            m_groupFightTime = now;
+            return 0;
+        }
+    }
+
+    if (!m_groupFightTime)
+        return std::numeric_limits<std::uint32_t>::max();
+
+    return static_cast<std::uint32_t>(std::max<time_t>(0, now - m_groupFightTime));
+}
+
+bool AutoReleaseSpiritAction::ShouldAutoRelease()
 {
     if (!bot->GetGroup())
         return true;
@@ -249,9 +273,12 @@ bool AutoReleaseSpiritAction::ShouldAutoRelease() const
     if (!groupLeader || (groupLeader == bot && !IsSelfBot(bot)))
         return true;
 
-    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does
+    // Groups-2 U1: a random bot has no master, so in a person's group (a company) it waits as a person's bot does;
+    // GC6: only for the company's raise bound, in a dungeon too
+    std::uint32_t const sinceFight = SecondsSinceGroupFight();
     if (!CompanyRules::WaitsForRaise(GroupPurposeMgr::WhoIs(bot), botAI->HasGameClientMaster(),
-                                     GroupPurposeMgr::RosterOf(bot->GetGroup())))
+                                     GroupPurposeMgr::RosterOf(bot->GetGroup()), Awareness::SecondsSinceDeath(botAI),
+                                     sinceFight, CompanyConfigStorage().raiseSeconds))
         return true;
 
     if (groupLeader->GetMapId() == bot->GetMapId() && bot->GetMap() &&

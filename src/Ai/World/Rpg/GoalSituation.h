@@ -25,6 +25,8 @@
 #include "ErrandRules.h"
 #include "GoalTypes.h"
 #include "MoneyNeedRules.h"
+#include "ObjectiveTable.h"
+#include "ObjectiveWishRules.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
 #include "SessionRules.h"
@@ -263,6 +265,18 @@ struct DungeonCandidate
     std::vector<DungeonWish::DungeonQuest> quests;
 };
 
+// An outdoor PvP area on the bot's map (outdoor-pvp-objectives WOP14), listed on the map thread while world PvP is on.
+// AddObjectives adds the bot's own facts (its side, level and traits) to the wish's; the job measures the way
+// (FillObjectiveWays)
+struct ObjectiveCandidate
+{
+    Objectives::Area area{Objectives::Area::EasternPlaguelands};
+    Place place;              // its nearest point, or its depot for the bot's side
+    float walkMinutes{0.0f};  // NaN until the job fills it; negative: no way
+    Objectives::WishFacts facts;
+    std::uint32_t crowding{0};  // own-side bots at it or on their way beyond the company its places welcome
+};
+
 struct Situation
 {
     RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
@@ -292,6 +306,7 @@ struct Situation
     bool trainingWanted{false};
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
+    std::vector<ObjectiveCandidate> objectives;
     std::vector<GatherNode> waters;      // fishing trips (professions WR16b, Fish::TripOption): id the water's area
     std::uint32_t gatherRefusedItem{0};  // a wanted material only creatures the bot may not fight give (WR20c)
     float gatherRefusedLevels{0.0f};     // the least levels those creatures are above the bot
@@ -353,7 +368,7 @@ struct Situation
     std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
-    std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
+    std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest
     std::vector<std::pair<std::uint32_t, std::uint32_t>> classCrumbs;  // PlanGoals: (quest, its breadcrumb in the log)
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
     RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route

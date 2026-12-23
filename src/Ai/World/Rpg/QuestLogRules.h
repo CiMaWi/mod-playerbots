@@ -24,15 +24,15 @@
 // The quest log's one accept and one drop (questing WQ34, decision WQ.46 items 2-5; before it WQ31, WQ.40), asked
 // for every bot the plan covers, on an order or not, on every way a quest enters its log (a giver, a start item, a
 // shared quest, a party's escort). The accept: the game lets the bot take the quest, it is not grey by the game's
-// colour line, not daily, weekly or repeatable, its holiday has not ended, the bot has not given it up, it is not
-// listed as impossible (playerbots_quest_impossible, questing-4 QU28) and it is not green beside yellow
-// (GreenBesideYellow, planner PN22). Nothing else is asked: not the quest's kind, not whether the executor can do
-// it, not room (WQ40). The drop: a quest that is not complete leaves the log when it is grey, its holiday has ended,
-// the game marks it failed (which notes a give-up) or it is green beside yellow; a complete one never does, and a
-// held listed one stays. The two cannot disagree: whatever the drop reads, the accept refuses, and the route plans no
-// take the accept refuses as green (GoalRoute::ListNeeds). What else a held quest is worth is the plan's valuation,
-// not the log's. The plan is due once the givers in reach offer nothing more or PLAN_DUE_MS after the round's first
-// accept. Pure; tests/quest-log-selftest.cpp checks it
+// colour line, not daily, weekly or repeatable (but an objective's quest on a visit for it, WOP15), its holiday has not
+// ended, the bot has not given it up, it is not listed as impossible (playerbots_quest_impossible, questing-4 QU28) and
+// it is not green beside yellow (GreenBesideYellow, planner PN22). Nothing else is asked: not the quest's kind, not
+// whether the executor can do it, not room (WQ40). The drop: a quest that is not complete leaves the log when it is
+// grey, its holiday has ended, the game marks it failed (which notes a give-up) or it is green beside yellow; a
+// complete one never does, and a held listed one stays. The two cannot disagree: whatever the drop reads, the accept
+// refuses, and the route plans no take the accept refuses as green (GoalRoute::ListNeeds). What else a held quest is
+// worth is the plan's valuation, not the log's. The plan is due once the givers in reach offer nothing more or
+// PLAN_DUE_MS after the round's first accept. Pure; tests/quest-log-selftest.cpp checks it
 namespace Planner
 {
 namespace QuestLog
@@ -115,6 +115,7 @@ struct Facts
     std::int32_t grayLevel{0};               // Acore::XP::GetGrayLevel of the bot's level
     std::span<std::uint32_t const> givenUp;  // sorted: Record::givenUp
     std::uint32_t yellowTakes{0};            // the last plan's (Goals::RoutePlan::yellowTakes); 0 without one
+    std::span<std::uint32_t const> objectiveQuests{};  // Take::Facts::objectiveQuests: these may repeat
 };
 
 // Why the accept refuses a quest, in the order it asks: the first that holds
@@ -142,7 +143,7 @@ inline Refusal Refuses(Offer const& quest, Facts const& bot)
         return Refusal::Game;
     if (IsGrey(quest.level, bot.grayLevel))
         return Refusal::Grey;
-    if (quest.repeats)
+    if (quest.repeats && !Take::Holds(bot.objectiveQuests, quest.id))
         return Refusal::Repeats;
     if (quest.holidayEnded)
         return Refusal::HolidayEnded;

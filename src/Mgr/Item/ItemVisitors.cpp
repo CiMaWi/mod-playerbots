@@ -7,9 +7,20 @@
 #include "ItemVisitors.h"
 #include "Playerbots.h"
 
+namespace
+{
+// The rule of the core's use handler (WorldSession::HandleUseItemOpcode): of the consumables an arena allows the
+// flagged ones, such as conjured food
+bool ArenaForbids(ItemTemplate const* proto)
+{
+    return proto->HasFlag(ITEM_FLAG_NOT_USEABLE_IN_ARENA) ||
+           (proto->Class == ITEM_CLASS_CONSUMABLE && !proto->HasFlag(ITEM_FLAG_IGNORE_DEFAULT_ARENA_RESTRICTIONS));
+}
+}  // namespace
+
 bool FindUsableItemVisitor::Visit(Item* item)
 {
-    if (bot->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK)
+    if (bot->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK && !(bot->InArena() && ArenaForbids(item->GetTemplate())))
         return FindItemVisitor::Visit(item);
 
     return true;

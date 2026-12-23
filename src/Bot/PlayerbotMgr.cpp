@@ -7,6 +7,7 @@
 #include "PlayerbotMgr.h"
 #include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
+#include "PvpKeep.h"
 #include "AccountMgr.h"
 #include "BankMailState.h"
 #include "BotKind.h"
@@ -15,7 +16,6 @@
 #include "BotRecordMgr.h"
 #include "BotTraitMgr.h"
 #include "BroadcastHelper.h"
-#include "CcTacticStrategy.h"
 #include "ChannelMgr.h"
 #include "CharacterCache.h"
 #include "CharacterPackets.h"
@@ -506,8 +506,9 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // G0j-b: a lab copy gets its own talents back before the save (O(1), nothing to do without copies)
         LabCopyMgr::Instance().OnLogout(bot);
-        EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
-        PlaceFeed::OnLogout(bot, botAI);
+        EarnFeed::OnLogout(bot, botAI);   // economy EC4: the income record with its open hour
+        PlaceFeed::OnLogout(bot, botAI);  // economy EC36b: its memory of places
+        WorldPvp::OnKeptLogout(botAI);    // WP60: the enthusiasm and the players who killed the bot
         bot->SaveToDB(false, false);
 
         WorldSession* botWorldSessionPtr = bot->GetSession();
@@ -522,26 +523,25 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
 
         // TODO: Review whether or not to implement timed logout.
         // Unused block. Useful only for timed logout.
-/*
-        // check for instant logout
-        bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
+        /*
+                // check for instant logout
+                bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
-        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
-            logout = true;
+                if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
+                    logout = true;
 
-        if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
-            logout = true;
+                if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
+                    logout = true;
 
-        if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-            botWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))
-            logout = true;
+                if (bot->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || bot->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
+                    botWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))
+                    logout = true;
 
-        if (master &&
-            (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT) ||
-             (masterWorldSessionPtr &&
-              masterWorldSessionPtr->GetSecurity() >= (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT))))
-            logout = true;
-*/
+                if (master &&
+                    (master->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_RESTING) || master->HasUnitState(UNIT_STATE_IN_FLIGHT)
+           || (masterWorldSessionPtr && masterWorldSessionPtr->GetSecurity() >=
+           (AccountTypes)sWorld->getIntConfig(CONFIG_INSTANT_LOGOUT)))) logout = true;
+        */
         // Instant logout (the only option right now)
         {
             std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -639,6 +639,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     BankMail::BuildBankKnowledge(botAI);
     EarnFeed::OnLogin(bot, botAI);  // economy EC4: the stored income record, or the band's e
     PlaceFeed::OnLogin(bot);        // economy EC36b: the row of its memory of places
+    WorldPvp::OnKeptLogin(botAI);   // WP60: the saved enthusiasm, so it recovers from now on
 
     Player* master = botAI->GetMaster();
 

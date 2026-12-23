@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -27,6 +28,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "Object.h"
@@ -162,6 +164,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
     state.mounted = bot->IsMounted();
     state.flightForm = bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC;
     state.moving = bot->isMoving();
+    state.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     state.cooldown = bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL);
     refusal = WorldTravel::HearthRefusalWord(state);
     // Only for a refusal nothing above explains: the core's own check names it (as PlayerbotAI::CanCastSpell asks it)
@@ -234,10 +237,11 @@ WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh(bool snapOnly)
     // The hearthstone when it is ready: the stone's own spell, no bot teleport and no sight check
     char const* refusal = nullptr;
     float castResult = 0.0f;
-    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53). A ghost
-    // casts nothing
+    // A follower casts no hearthstone of its own: it would carry it away from its master (pathing PA.53), nor does a
+    // bot that stands with a person (groups-3 GC5). A ghost casts nothing
     bool const follower = botAI->GetTravel().TripHolder() == RpgStatus::FOLLOW_HOLDER ||
-                          (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT));
+                          (botAI->GetMaster() && botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT)) ||
+                          BotKind::StandsWithPerson(botAI);
     bool const hearthReady = !snapOnly && !follower && bot->IsAlive() &&
                              TestConstraints::HearthAllowed(botAI->testConstraints) &&
                              bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&

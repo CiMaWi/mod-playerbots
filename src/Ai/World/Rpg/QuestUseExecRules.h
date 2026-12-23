@@ -76,9 +76,9 @@ inline std::uint32_t HoldMs(std::uint32_t waitMs) { return std::max(USE_HOLD_MS,
 inline float UseReach(float rangeYards, float rise = 0.0f, float minYards = 0.0f)
 {
     float const inRange = std::max(rangeYards - USE_REACH_MARGIN_YARDS, USE_REACH_MIN_YARDS);
-    float const near = std::min(inRange, USE_REACH_MAX_YARDS);
+    float const usual = std::min(inRange, USE_REACH_MAX_YARDS);
     float const beyond = minYards > 0.0f ? minYards + USE_REACH_RISE_YARDS : 0.0f;
-    return std::max(near, std::min(inRange, std::max(rise + USE_REACH_RISE_YARDS, beyond)));
+    return std::max(usual, std::min(inRange, std::max(rise + USE_REACH_RISE_YARDS, beyond)));
 }
 
 // Whether a rule's targets are gameobjects (an item used on an object, a lock's key, a spell focus) or creatures

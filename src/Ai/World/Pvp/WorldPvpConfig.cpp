@@ -20,7 +20,10 @@ constexpr uint32_t DayInSeconds = 86400;
 constexpr float MaxPoints = 1000.0f;
 constexpr float MaxWeight = 100.0f;
 
-constexpr std::array<WorldPvpRow, 5> WorldPvpRows = {{
+constexpr std::array<WorldPvpRow, 7> WorldPvpRows = {{
+    {"Enable", &WorldPvpConfig::Enable, 0, 0, ConfigKind::NotYet},
+    {"Flag.Margin", &WorldPvpConfig::FlagMargin, 0.0f, MaxPoints, ConfigKind::TuningListed,
+     ConfigOutOfRange::KeepDefault},
     {"ScanYards", &WorldPvpConfig::ScanYards, 1, 200},
     {"GraveyardYards", &WorldPvpConfig::GraveyardYards, 0, MaxRadiusYards},
     {"GhostEnemyYards", &WorldPvpConfig::GhostEnemyYards, 0, MaxRadiusYards},
@@ -29,7 +32,7 @@ constexpr std::array<WorldPvpRow, 5> WorldPvpRows = {{
 }};
 
 // A float value out of range keeps the default (KeepDefault, as the hand-written read did); a whole number clamps
-constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
+constexpr std::array<EnthusiasmRow, 33> EnthusiasmRows = {{
     {"Max", &WorldPvpEnthusiasmConfig::Max, 1.0f, MaxPoints, ConfigKind::Tuning, ConfigOutOfRange::KeepDefault},
     {"RecoveryPerHour", &WorldPvpEnthusiasmConfig::RecoveryPerHour, 0.0f, MaxPoints, ConfigKind::TuningListed,
      ConfigOutOfRange::KeepDefault},
@@ -41,14 +44,11 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
      ConfigOutOfRange::KeepDefault},
     {"DeathEditUnconfident", &WorldPvpEnthusiasmConfig::DeathEditUnconfident, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
-    {"KillEdit", &WorldPvpEnthusiasmConfig::KillEdit, 0.0f, MaxPoints, ConfigKind::Tuning,
-     ConfigOutOfRange::KeepDefault},
     {"GroupDeathYards", &WorldPvpEnthusiasmConfig::GroupDeathYards, 0, MaxRadiusYards},
     {"GroupDeathShare", &WorldPvpEnthusiasmConfig::GroupDeathShare, 0.0f, 1.0f, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"StartCost", &WorldPvpEnthusiasmConfig::StartCost, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
-    {"StartCostShare", &WorldPvpEnthusiasmConfig::StartCostShare, 0, 100, ConfigKind::TuningListed},
     {"JoinBase", &WorldPvpEnthusiasmConfig::JoinBase, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinAggression", &WorldPvpEnthusiasmConfig::JoinAggression, 0.0f, MaxPoints, ConfigKind::Tuning,
@@ -64,6 +64,8 @@ constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
     {"JoinGroupAttacked", &WorldPvpEnthusiasmConfig::JoinGroupAttacked, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinGraveyard", &WorldPvpEnthusiasmConfig::JoinGraveyard, 0.0f, MaxPoints, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"JoinObjective", &WorldPvpEnthusiasmConfig::JoinObjective, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinBalanceMax", &WorldPvpEnthusiasmConfig::JoinBalanceMax, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},

@@ -106,7 +106,7 @@ struct HandCase
 // Real records of the dump, picked by entry and spell. A mount, a quest item, the trinkets, the glove tinker and
 // the repair bots were found by their facts (class, inventory type, shape, source), not by name
 constexpr Sub ANY = Sub::Count;
-std::array<HandCase, 52> const HAND_CASES = {{
+std::array<HandCase, 53> const HAND_CASES = {{
     {"healing potion (Major Healing Potion)", false, 13446, 17534, Kind::Heal, ANY},
     {"healing potion (Super Healing Potion)", false, 22829, 28495, Kind::Heal, ANY},
     {"mana potion (Major Mana Potion)", false, 13444, 17531, Kind::Mana, Sub::Mana},
@@ -126,6 +126,7 @@ std::array<HandCase, 52> const HAND_CASES = {{
     {"oil (Frost Oil)", false, 3829, 3595, Kind::Coating, ANY},
     {"poison (Instant Poison VII)", false, 21927, 26891, Kind::Coating, ANY},
     {"trinket self (Bloodlust Brooch)", false, 29383, 35166, Kind::Boost, ANY},
+    {"trinket health (Battlemaster's Accuracy)", false, 42129, 55915, Kind::Heal, ANY},
     {"trinket friend (Living Ice Crystals)", false, 40532, 60526, Kind::Heal, ANY},
     {"trinket enemy (Tidal Charm)", false, 1404, 835, Kind::Control, ANY},
     {"trinket enemy (Goblin Rocket Launcher)", false, 23836, 46567, Kind::DamageOne, ANY},

@@ -7,7 +7,9 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <cstddef>
 #include <ctime>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -88,7 +90,6 @@ protected:
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
     const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -340,6 +341,12 @@ public:
     NewRpgTravelAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg travel") {}
     bool Execute(Event event) override;
     static bool ConsumeScheduledWork(PlayerbotAI* botAI);
+    // World PvP WP67a, for the steering layer's walk past a player (the bot's map thread). WayOn: the held trip's way
+    // on past its order, whose own end is (endX, endY): the stored points left of its link, the waypoint in hand and
+    // those after it on this map, as many as `points` takes; 0 when the order is not its walk leg's. AtTransport: its
+    // transport leg is past the approach, so it waits at the dock, rides or steps off
+    static std::size_t WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points);
+    static bool AtTransport(PlayerbotAI* botAI);
 
 private:
     // The far walk of the follower's legs (NewRpgTravelWalk.cpp); a status walks by GoTo and cannot call it (WT64b).

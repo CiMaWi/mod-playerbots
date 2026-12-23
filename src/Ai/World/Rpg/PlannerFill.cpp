@@ -1032,6 +1032,12 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.offers =
         OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
     situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
+    {
+        PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "planner objectives");
+        situation.objectives = ObjectivesOf(botAI, bot);
+        if (pmo)
+            pmo->finish();
+    }
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
@@ -1524,6 +1530,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                                     : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
+        snapshot.purposeTarget = purpose->target;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
         std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
         DungeonCatalog::Team const team =

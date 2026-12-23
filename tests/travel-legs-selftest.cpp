@@ -268,6 +268,36 @@ void CheckFreeWalk()
           "freewalk: none on the portal leg after it");
 }
 
+// World PvP WP67a: the waypoints a walk leaves out for a player it keeps away from count as reached, from the one in
+// hand on, and never the leg's last one
+void CheckGoneRound()
+{
+    auto const onWalk = [](std::uint32_t next)
+    {
+        Trip trip = StartedTrip({MakeLeg(LegType::Walk, NODES[0], NODES[2], {0, 1, 2}, 30.0f)});
+        trip.waypoints.clear();
+        for (float x : {0.0f, 100.0f, 200.0f, 300.0f, 400.0f})
+            trip.waypoints.push_back({{0, x, 0.0f, 0.0f}, TravelLegs::NO_NODE});
+        trip.next = next;
+        return trip;
+    };
+    auto const upTo = [](float yards) { return [yards](Point const& at) { return at.x <= yards; }; };
+    Trip trip = onWalk(1);
+    Check(TravelLegs::PassGoneRound(trip, 0, upTo(0.0f)) == 0 && trip.next == 1, "gone round: none, and none passed");
+    Check(TravelLegs::PassGoneRound(trip, 0, upTo(250.0f)) == 2 && trip.next == 3, "gone round: those named, in a row");
+    trip = onWalk(1);
+    TravelLegs::PassGoneRound(trip, 0, [](Point const& at) { return at.x == 300.0f; });
+    Check(trip.next == 1, "gone round: the one in hand is not, so it is walked to first");
+    Check(TravelLegs::PassGoneRound(trip, 0, upTo(1000.0f)) == 3 && trip.next == 4,
+          "gone round: the leg's last waypoint stays");
+    trip = onWalk(1);
+    Check(!TravelLegs::PassGoneRound(trip, 1, upTo(1000.0f)), "gone round: nothing on another map");
+    Trip portal = StartedTrip({MakeLeg(LegType::Portal, NODES[2], NODES[3], {2, 3}, 3.0f)});
+    Check(!TravelLegs::PassGoneRound(portal, 0, upTo(1e6f)), "gone round: walk legs only");
+    Trip done;
+    Check(!TravelLegs::PassGoneRound(done, 0, upTo(1e6f)), "gone round: no leg, nothing");
+}
+
 void CheckTimeouts()
 {
     // Walk: estimate x 3 + 60 s; completion by position wins over the timeout
@@ -5183,6 +5213,7 @@ int main()
 {
     CheckFullRoute();
     CheckFreeWalk();
+    CheckGoneRound();
     CheckTimeouts();
     CheckProbedLimit();
     CheckStuckAndReplans();

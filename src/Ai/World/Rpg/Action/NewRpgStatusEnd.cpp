@@ -25,6 +25,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
 #include "NewRpgInfo.h"
+#include "NewRpgOutdoorPvP.h"
 #include "PlaceFeed.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -41,6 +42,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
+#include "WorldPvp.h"
 #include "WorldTravelConfig.h"
 
 static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND) == StatusEnd::STATUS_GO_GRIND &&
@@ -227,6 +229,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         fish && StatusEnd::CleansUp(oldStatus, outcome))
         NewRpgDoFishAction::EndTrip(botAI, *fish, outcome,
                                     note.source ? note.source : (note.word ? note.word : StatusEnd::Word(outcome)));
+    if (auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&info.data);
+        visit && StatusEnd::CleansUp(oldStatus, outcome))
+        NewRpgOutdoorPvpAction::EndVisit(botAI, *visit, outcome, word);
     // A quest given up, by its executor or by whatever ended it: its failure row and record (questing WT35c). A free
     // quest status writes it when abandoned or ended by a give-up word (GoTo's walk deadline too); an order for its
     // failed hand-ins (WQ19b, Pursuit::WritesFailure) and, at its own end below, for the planned takes it leaves open
@@ -285,6 +290,8 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         PlaceFeed::End(botAI->GetBot(), gather->visit);  // economy EC36b
     }
     RpgStatusCore::Replace(botAI, info, std::move(next), {outcome, endWord});
+    if (StatusEnd::SetsOut(oldStatus))
+        info.lastEnd = outcome;
     info.picked = word && std::string_view(word) == "pick";
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), word);
     // A status ended or began: what follows runs in the same check (questing WQ55)
@@ -304,6 +311,9 @@ void RpgStatus::Start(PlayerbotAI* botAI, NewRpgInfo::RpgData next, char const* 
     // nothing)
     Loadout::EndDisplay(botAI->GetBot());
     Change(botAI, std::move(next), why, note, word);
+    // World PvP (WP59): the bot chooses whether to raise its PvP flag when it sets out on something
+    NewRpgInfo& info = botAI->rpgInfo;
+    WorldPvp::NoteSetOut(botAI, StatusEnd::SetsOut(info.GetStatus()), info.lastEnd == Outcome::Danger);
 }
 
 void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
@@ -324,6 +334,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     std::optional<NewRpgInfo::DoFish> fishing;
     if (auto const* const fish = std::get_if<NewRpgInfo::DoFish>(&info.data))
         fishing = *fish;
+    // An objective's visit gives up its PvP flag wish and its load (outdoor-pvp-objectives WOP14)
+    std::optional<NewRpgInfo::OutdoorPvP> objective;
+    if (auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&info.data))
+        objective = *visit;
     // A planned circuit the reset drops is a span of the observed rate as at a status change (professions WPC13b)
     std::optional<NewRpgInfo::DoGather> gathering;
     if (auto const* const gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
@@ -338,6 +352,9 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     if (fishing && !std::holds_alternative<NewRpgInfo::DoFish>(info.data) && botAI->GetBot())
         NewRpgDoFishAction::EndTrip(botAI, *fishing, StatusEnd::Outcome::Interrupted,
                                     farTeleport ? "teleport" : "reset");
+    if (objective && StatusEnd::ResetCleansUp(oldStatus, list) && botAI->GetBot())
+        NewRpgOutdoorPvpAction::EndVisit(botAI, *objective, StatusEnd::Outcome::Interrupted,
+                                         farTeleport ? "teleport" : "reset");
     if (gathering && !std::holds_alternative<NewRpgInfo::DoGather>(info.data))
     {
         Planner::NoteGatherSpan(gathering->span, gathering->spanStartMs);

@@ -133,4 +133,13 @@ public:
     bool IsActive() override;
 };
 
+// The bot's active talents hold a rank of Improved Scorch, so its Scorch leaves the crit debuff
+class ImprovedScorchTalentTrigger : public Trigger
+{
+public:
+    ImprovedScorchTalentTrigger(PlayerbotAI* botAI) : Trigger(botAI, "improved scorch talent") {}
+
+    bool IsActive() override;
+};
+
 #endif

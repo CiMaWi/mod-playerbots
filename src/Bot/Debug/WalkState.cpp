@@ -24,7 +24,9 @@
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "RpgNavMeshSnap.h"
+#include "Spell.h"
 #include "SpellAuraDefines.h"
+#include "SpellInfo.h"
 #include "Timer.h"
 #include "Unit.h"
 
@@ -89,6 +91,10 @@ std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement con
         << PointText(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) << " area " << bot->GetAreaId()
         << " zone " << bot->GetZoneId();
     out << " ustate 0x" << std::hex << bot->GetUnitState() << " mflags 0x" << bot->GetUnitMovementFlags() << std::dec;
+    for (uint8 at = 0; at < CURRENT_MAX_SPELL; ++at)
+        if (Spell* const spell = bot->GetCurrentSpell(static_cast<CurrentSpellTypes>(at)))
+            out << " cast " << static_cast<uint32>(at) << ":" << spell->GetSpellInfo()->Id << "/"
+                << static_cast<uint32>(spell->getState()) << "/" << spell->GetCastTimeRemaining();
     out << " root " << bot->HasUnitState(UNIT_STATE_ROOT) << "/" << bot->HasRootAura() << "/"
         << bot->HasUnitMovementFlag(MOVEMENTFLAG_ROOT) << " stun " << bot->HasUnitState(UNIT_STATE_STUNNED) << "/"
         << bot->HasAuraType(SPELL_AURA_MOD_STUN) << " conf " << bot->HasUnitState(UNIT_STATE_CONFUSED) << " flee "
