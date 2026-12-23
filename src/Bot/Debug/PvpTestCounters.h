@@ -223,17 +223,7 @@ struct PvpTestCcCounters
     X(TrPushPrice, "trPushPrice") \
     /* VA3: readings compared with a mate's while both were free, and those that agreed */ \
     X(TrPairs, "trPairs") \
-    X(TrSame, "trSame") \
-    /* VA16: ms with a window open (WindowRules.h); windows begun; with the victim's death (not the one that ends the \
-       match); ms with the healer to shut out held, and with the bot on the victim */ \
-    X(TrWindowMs, "trWindowMs") \
-    X(TrWindows, "trWindows") \
-    X(TrWindowKills, "trWindowKills") \
-    X(TrWindowHeldMs, "trWindowHeldMs") \
-    X(TrWindowOnMs, "trWindowOnMs") \
-    /* VA16: readings compared with a mate's while one of the two had a window open, and those on the same victim */ \
-    X(TrWindowPairs, "trWindowPairs") \
-    X(TrWindowSame, "trWindowSame")
+    X(TrSame, "trSame")
 
 enum class TacticCounter : uint8
 {

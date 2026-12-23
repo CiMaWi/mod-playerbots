@@ -75,15 +75,6 @@ inline std::string TeamJson(std::uint32_t ms, std::uint64_t unit, std::string_vi
            ",\"own\":" + std::to_string(own) + ",\"enemy\":" + std::to_string(enemy) + "}";
 }
 
-// The unit reads a chance to kill the player `tgt` (WindowRules.h), or its end; points in tenths, why a mask
-inline std::string WindowJson(std::uint32_t ms, std::uint64_t unit, bool open, std::uint64_t target,
-                              std::int32_t points, std::uint32_t why)
-{
-    return RowStart(ms, "window", unit) + ",\"open\":" + (open ? "true" : "false") +
-           ",\"tgt\":" + std::to_string(target) + ",\"points\":" + std::to_string(points) +
-           ",\"why\":" + std::to_string(why) + "}";
-}
-
 // The casts that ended on this thread and not by their caster, until the spell that ended them names itself. The core
 // cancels the cast inside the stopping spell and tells of that spell right after: of its cast once the interrupt
 // effect ran, of its aura once the aura's effects did. A cast that broke off for another reason finds no such spell
