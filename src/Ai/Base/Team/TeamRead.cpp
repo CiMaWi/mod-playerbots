@@ -38,6 +38,7 @@ constexpr float HEAL_YARDS = 40.0f;
 constexpr float CAST_YARDS = 35.0f;
 constexpr float STRIKE_YARDS = 8.0f;        // a melee player this near keeps at its victim
 constexpr int32 PLAYER_CONTROL_MS = 10000;  // no control holds a player longer
+constexpr float LOCKED_S = 1.0f;            // a school locked by an interrupt is so for at least about this long [E]
 constexpr uint32 PRICE_MS = 10000;          // a push that failed is paid for in this time
 
 Battleground* ArenaOf(Player const* bot)
@@ -46,7 +47,32 @@ Battleground* ArenaOf(Player const* bot)
     return match && match->isArena() && match->GetStatus() == STATUS_IN_PROGRESS ? match : nullptr;
 }
 
-// The buffs of a big defence or an immunity, every rank
+// Behind it blows are wasted: an immunity, a death it prevents, most hits dodged, or 40 % and more of the damage gone
+bool Shields(uint32 spellId)
+{
+    if (spellId == 48792 || spellId == 47788)  // Icebound Fortitude (grows with skill), Guardian Spirit: scripted
+        return true;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    return info && std::any_of(info->Effects.begin(), info->Effects.end(),
+                               [](SpellEffectInfo const& effect)
+                               {
+                                   switch (effect.ApplyAuraName)
+                                   {
+                                       case SPELL_AURA_SCHOOL_IMMUNITY:
+                                       case SPELL_AURA_DAMAGE_IMMUNITY:
+                                       case SPELL_AURA_DEFLECT_SPELLS:
+                                           return true;
+                                       case SPELL_AURA_MOD_DODGE_PERCENT:
+                                           return effect.CalcValue() >= 40;
+                                       case SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN:
+                                           return effect.CalcValue() <= -40;
+                                       default:
+                                           return false;
+                                   }
+                               });
+}
+
+// The buffs of a strong defence or an immunity, every rank
 std::vector<uint32> const& DefenceAuras()
 {
     static std::vector<uint32> const auras = []
@@ -55,7 +81,8 @@ std::vector<uint32> const& DefenceAuras()
         for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
             if (row.kinds & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity))
                 for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
-                    found.push_back(rank);
+                    if ((row.kinds & EnemyPictureRules::Immunity) || Shields(rank))
+                        found.push_back(rank);
         return found;
     }();
     return auras;
@@ -65,6 +92,26 @@ bool Defended(Unit const* unit)
 {
     std::vector<uint32> const& auras = DefenceAuras();
     return std::any_of(auras.begin(), auras.end(), [unit](uint32 spellId) { return unit->HasAura(spellId); });
+}
+
+// A burst of its own: Bloodlust and Heroism show on the whole team and count for the one who cast them
+bool Bursts(Player const* player)
+{
+    static std::vector<uint32> const auras = []
+    {
+        std::vector<uint32> found;
+        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
+            if (row.kinds & EnemyPictureRules::Burst)
+                for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
+                    found.push_back(rank);
+        return found;
+    }();
+    return std::any_of(auras.begin(), auras.end(),
+                       [player](uint32 spellId)
+                       {
+                           bool const shared = spellId == 2825 || spellId == 32182;
+                           return player->HasAura(spellId, shared ? player->GetGUID() : ObjectGuid::Empty);
+                       });
 }
 
 bool ShowsProc(Player const* player)
@@ -205,7 +252,13 @@ struct Reader
         member.health = player->GetHealthPct() / 100.0f;
         member.healer = heals[index];
         if (member.healer)  // only a healer's control moves a death
+        {
             member.heldS = HeldS(player, true);
+            // An interrupt keeps it from its heals as well
+            if (!mate &&
+                (EnemyPicture::LockedSchools(botAI, player) & (SPELL_SCHOOL_MASK_HOLY | SPELL_SCHOOL_MASK_NATURE)))
+                member.heldS = std::max(member.heldS, LOCKED_S);
+        }
         bool const signs = form == Rules::Form::Signs;
         bool const danger = member.known && member.liveS < Rules::Numbers{}.horizonS;
         // The race asks for the defence of a unit in danger and of the one the phase is about
@@ -215,8 +268,8 @@ struct Reader
             ReadSigns(player, mate, member);
         else
             ReadChance(player, mate ? nullptr : &store.foes[index], member);
-        // Only a unit in danger is worth the look for its healer
-        if (danger)
+        // Only a unit in danger and the window's victim are worth the look for their healer
+        if (danger || (!mate && member.unit == store.window.victim))
         {
             bool any = false;
             bool reached = false;
@@ -239,7 +292,7 @@ struct Reader
     {
         if (!foe)
         {
-            member.bursting = EnemyPicture::ShownBurst(botAI, player);
+            member.bursting = Bursts(player);
             member.proc = ShowsProc(player);
             return;
         }
