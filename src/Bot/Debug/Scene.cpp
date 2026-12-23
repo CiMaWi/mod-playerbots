@@ -16,6 +16,7 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "AwarenessStore.h"
 #include "BotWatch.h"
 #include "Chat.h"
 #include "GitRevision.h"

@@ -25,6 +25,7 @@
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"

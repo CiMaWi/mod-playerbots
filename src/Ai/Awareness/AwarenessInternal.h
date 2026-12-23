@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "CombatRecord.h"
 #include "Creature.h"
