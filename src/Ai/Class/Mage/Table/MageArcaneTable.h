@@ -23,7 +23,7 @@ inline constexpr auto ArcaneRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation
-    WardRows, ManaRows, CcRow,
+    WardRows, ManaRows, CcRow, SlowRow,
     // option "boost": Arcane Power, Icy Veins (only a build that took the talent knows it), Mirror Image
     race::RaceCooldownRows, spec::Cooldown("arcane power", spec::CooldownUse::Damage).Option("boost"),
     // Presence of Mind while Arcane Power is not up (KC.52, MAGE-02)

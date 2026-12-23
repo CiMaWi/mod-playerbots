@@ -80,6 +80,9 @@ inline constexpr auto ManaRows =
 // The hold: Polymorph on the hold's target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
+// Rotation, after the hold: Slow on a melee player that comes for the bot (class matchups VM7)
+inline constexpr auto SlowRow = spec::Rows(spec::Renewal("slow", Subject::Target).When(spec::TargetToSnare()));
+
 // Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Blizzard on a
 // pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the
 // bot (a pack on the bot is Arcane Explosion's, and a hit pushes the channel back; a pack the tank holds is the

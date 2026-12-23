@@ -58,9 +58,17 @@
 #include "LoneKeys.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
+#include "ObjectiveCatalog.h"
+#include "ObjectiveCrowd.h"
+#include "ObjectiveMemory.h"
+#include "ObjectiveQuests.h"
+#include "ObjectiveTokens.h"
+#include "ObjectiveWishRules.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
@@ -95,6 +103,7 @@
 #include "UpkeepNeedRules.h"
 #include "World.h"
 #include "WorldLog.h"
+#include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -996,6 +1005,66 @@ std::vector<uint32> SeenZones(Player* bot)
     return seen;
 }
 
+// Outdoor-pvp-objectives WOP14: the outdoor PvP areas of the bot's map with what the bot knows of them; none while
+// world PvP is off, and none for a bot that raises no flag. Another map is no pastime's trip (a quest's way there is
+// the quest route's). O(areas), and O(group) once
+std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* bot)
+{
+    std::vector<Goals::ObjectiveCandidate> candidates;
+    if (!sPlayerbotAIConfig.WorldPvp.Enable || !botAI->IsPersistentBot())
+        return candidates;
+    uint8 const side = bot->GetTeamId() == TEAM_HORDE ? Objectives::SIDE_HORDE : Objectives::SIDE_ALLIANCE;
+    uint32 const now = getMSTime();
+    auto const minutesAgo = [now](uint32 since) -> std::optional<float>
+    {
+        if (!since)
+            return std::nullopt;
+        return static_cast<float>(getMSTimeDiff(since, now)) / (MINUTE * IN_MILLISECONDS);
+    };
+    bool const grouped = NewRpgOutdoorPvpAction::WithUnflaggedPerson(bot);
+    auto const* const visit = std::get_if<NewRpgInfo::OutdoorPvP>(&botAI->rpgInfo.data);
+    for (Objectives::AreaRow const& row : Objectives::AREAS)
+    {
+        if (row.map != bot->GetMapId())
+            continue;
+        Goals::ObjectiveCandidate candidate;
+        candidate.area = row.area;
+        candidate.place = {row.map, row.depots[side].x, row.depots[side].y, row.depots[side].z};
+        float nearest = std::numeric_limits<float>::max();
+        for (Objectives::Point const& point : row.points)
+            if (float const yards = bot->GetExactDist2d(point.x, point.y); yards < nearest)
+            {
+                nearest = yards;
+                candidate.place = {row.map, point.x, point.y, point.FootZ()};
+            }
+        candidate.walkMinutes = std::numeric_limits<float>::quiet_NaN();
+        candidate.crowding = Objectives::Crowding(row, side, visit && visit->area == row.area);
+        Objectives::WishFacts& facts = candidate.facts;
+        facts.usable = ObjectiveCatalog::Usable(row.area);
+        facts.open = ContentLocks::Open(row.map, row.zone);
+        facts.fit = bot->IsAlive() && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+        facts.grouped = grouped;
+        facts.known = ObjectiveBoard::See(botAI, row.area);
+        Objectives::AreaMemory const& memory = botAI->objectiveMemory.Of(row.area);
+        facts.knownMinutesAgo = static_cast<uint32>(minutesAgo(memory.seenMs).value_or(0.0f));
+        facts.leftMinutesAgo = minutesAgo(memory.leftMs);
+        facts.failedMinutesAgo = minutesAgo(memory.failedMs);
+        facts.askedMinutesAgo = minutesAgo(memory.askedMs);
+        facts.side = side;
+        ObjectiveQuests::Errand const errand =
+            ObjectiveQuests::Of(botAI, row, Objectives::Fresh(facts) ? facts.known : std::nullopt);
+        facts.questWorth = errand.worth;
+        if (facts.usable && bot->GetLevel() >= row.minLevel)
+            facts.currencyMinutes = ObjectiveTokens::MinutesOf(botAI, row, errand.quests);
+        if (Objectives::NeedsParty(row, facts))
+            candidate.place = {row.map, row.camps[side].x, row.camps[side].y, row.camps[side].z};
+        if (errand.giver)  // a quest not taken yet: the visit's first way
+            candidate.place = {errand.giver->mapId, errand.giver->x, errand.giver->y, errand.giver->z};
+        candidates.push_back(std::move(candidate));
+    }
+    return candidates;
+}
+
 namespace
 {
 // `questing`: the bot's snapshot is a questing group's member's (Situation::servicePlaces is filled, WS18g)
@@ -1016,6 +1085,12 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.offers =
         OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
     situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
+    {
+        PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "planner objectives");
+        situation.objectives = ObjectivesOf(botAI, bot);
+        if (pmo)
+            pmo->finish();
+    }
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
@@ -1056,8 +1131,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
-            {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };
@@ -1506,6 +1580,7 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                                     : static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
+        snapshot.purposeTarget = purpose->target;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
         std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = goesIn ? DungeonCatalog::Current() : nullptr;
         DungeonCatalog::Team const team =

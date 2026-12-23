@@ -1,5 +1,5 @@
-// Standalone check of the match record's end facts (src/Bot/Debug/PvpTestRecordRules.h, PvP test bench VT6): one case
-// per new field of the writer. Run from the repository root.
+// Standalone check of the match record's end facts and occasions (src/Bot/Debug/PvpTestRecordRules.h, PvP test bench
+// VT6 and VT7): one case per field of the writer. Run from the repository root.
 #include <cmath>
 #include <iostream>
 #include <string>
@@ -68,6 +68,33 @@ int main()
     Check(MatchJson(80, 20, true) == "\"level\":80,\"tickMs\":20,\"fast\":true", "level, tick length, fast");
     Check(MatchJson(0, 0, false) == "\"level\":null,\"tickMs\":null,\"fast\":false", "unknown level and tick: null");
     Check(MeanTickMs(1010, 50) == 20 && MeanTickMs(1030, 50) == 21 && MeanTickMs(5, 0) == 0, "the mean tick");
+
+    // VT7: occasions
+    OccasionStamp stamp;
+    NoteOccasion(stamp, 5000);
+    NoteOccasion(stamp, 9000);
+    Check(stamp.Count == 2 && stamp.FirstStamp == 5000, "an occasion: counted, the first one's time kept");
+    std::array<char const*, 2> const names = {"stoppableCast", "dangerCrossed"};
+    std::array<OccasionFact, 2> const facts = {{{2, 5210}, {0, 0}}};
+    Check(
+        OccasionsJson(names, facts) ==
+            "\"occasions\":{\"stoppableCast\":{\"n\":2,\"firstMs\":5210},\"dangerCrossed\":{\"n\":0,\"firstMs\":null}}",
+        "occasions: every kind, no first time where none happened");
+
+    CastMemory casts;
+    Check(NewCast(casts, 1, 133, 1000, 750) && !NewCast(casts, 1, 133, 1500, 750) && !NewCast(casts, 1, 133, 2000, 750),
+          "one cast is one occasion, also when a pushback moves its start");
+    Check(NewCast(casts, 1, 133, 6000, 750) && NewCast(casts, 2, 133, 6000, 750) && NewCast(casts, 1, 116, 6000, 750),
+          "the next cast, another caster and another spell are new");
+    for (std::uint32_t spell = 0; spell < 8; ++spell)
+        NewCast(casts, 3, spell, 7000, 750);
+    Check(NewCast(casts, 1, 116, 6000, 750), "the oldest casts are forgotten");
+
+    bool above = false;
+    Check(!CrossedUp(above, 0.2f, 0.4f, 0.3f) && CrossedUp(above, 0.5f, 0.4f, 0.3f), "the line reached from below");
+    Check(!CrossedUp(above, 0.35f, 0.4f, 0.3f) && !CrossedUp(above, 0.6f, 0.4f, 0.3f),
+          "a value that stays near the line is one crossing");
+    Check(!CrossedUp(above, 0.1f, 0.4f, 0.3f) && CrossedUp(above, 0.4f, 0.4f, 0.3f), "counts again after falling");
 
     std::cout << "pvp-record: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

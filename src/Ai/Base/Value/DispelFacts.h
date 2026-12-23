@@ -13,6 +13,7 @@
 class Aura;
 class Player;
 class PlayerbotAI;
+class SpellInfo;
 class Unit;
 
 // DispelRules' facts read from the game (combat-foundation CF18b, CF.282 (2)): one walk of a unit's visible auras for
@@ -34,6 +35,21 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
 // The aura of the worst counted tier among the types of the mask (bits of DispelType), the one longest on the unit
 // among equals; nullptr for none
 Aura const* WorstAura(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask);
+
+// The bot casts a spell on the unit: a dispel's effects there are noted before the cast (See) and kept once it has gone
+// out (Remember)
+struct Seen
+{
+    std::array<uint32, 8> spells{};
+    uint8 count = 0;
+    bool dispels = false;
+    uint32 mark = 0;  // the spell, when it only marks an enemy player
+};
+Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit);
+void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit);
+
+// The spell only marks an enemy player, and the bot set it too short a while ago. Asked when it is not on the player
+bool MarkWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit);
 }  // namespace DispelFacts
 
 #endif

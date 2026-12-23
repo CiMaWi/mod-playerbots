@@ -26,12 +26,12 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
-#include "OutdoorPvPMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -301,11 +301,9 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         }
         case RPG_OUTDOOR_PVP:
         {
-            if (info.HasStatusPersisted(statusOutDoorPvPDuration))
-            {
-                RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
+            // OUTDOOR_PVP -> IDLE: a visit whose walk or time is over (outdoor-pvp-objectives WOP13b)
+            if (NewRpgOutdoorPvpAction::EndOverdue(botAI))
                 return true;
-            }
             break;
         }
         case RPG_DO_GATHER:
@@ -783,11 +781,6 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
                 bot->SetStandState(UNIT_STAND_STATE_SIT);
                 return true;
             }
-            case RPG_OUTDOOR_PVP:
-            {
-                RpgStatus::Start(botAI, NewRpgInfo::OutdoorPvP{}, "pick");
-                return true;
-            }
             default:
             {
                 RpgStatus::Start(botAI, NewRpgInfo::Rest{}, "pick");
@@ -880,17 +873,6 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             WorldPosition flightMasterPos;
             std::vector<uint32> path;
             return SelectRandomFlightTaxiNode(flightMasterEntry, flightMasterPos, path);
-        }
-        case RPG_OUTDOOR_PVP:
-        {
-            if (!bot->IsPvP())
-                return false;
-            uint32 zoneId = bot->GetZoneId();
-            if (zoneId == AREA_NAGRAND)
-                return false;
-
-            OutdoorPvP* outdoorPvP = sOutdoorPvPMgr->GetOutdoorPvPToZoneId(zoneId);
-            return outdoorPvP != nullptr;
         }
         default:
             return false;

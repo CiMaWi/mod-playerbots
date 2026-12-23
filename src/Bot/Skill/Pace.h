@@ -47,8 +47,9 @@ using SkillReaction::Before;
 using SkillReaction::Later;
 using SkillReaction::Load;
 
-// A few tens of milliseconds, as short as the scheduler's shortest timer (BotEvents::TIMER_MIN_MS)
-constexpr uint32 MashGapMs = 50;
+// A few tens of milliseconds: a button hit ten to fifteen times a second falls that late after the cooldown's end. With
+// instant attacks each 1.5 s it costs 2 % of the presses outside matches, where bots pressed at the end itself
+constexpr uint32 MashGapMs = 30;
 // A button pressed this recently is familiar, in this fight or the one before
 constexpr uint32 FamiliarMs = 15000;
 // A wish the bot has not come back to for so long is over, and the next one begins anew: longer than a cast, a channel

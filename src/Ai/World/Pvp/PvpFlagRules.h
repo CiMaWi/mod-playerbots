@@ -293,6 +293,13 @@ struct RaiseFacts
     double margin = 0.0;          // Playerbots.WorldPvp.Flag.Margin
 };
 
+// Whether the bot chose to fight, so that it may start one: by its own mood, or for an objective it wants to hold. The
+// threshold of the entering check holds either way
+constexpr bool ChoseToFight(uint8_t reasons, bool atObjective)
+{
+    return HasReason(reasons, FlagReason::Willing) || (atObjective && HasReason(reasons, FlagReason::Objective));
+}
+
 // Whether the bot raises its flag by its own choice: before any meeting, so the choice is visible in it. The value
 // never exceeds the scale's top, so a bot whose fight line lies there never does
 constexpr bool RaisesWilling(RaiseFacts const& facts)

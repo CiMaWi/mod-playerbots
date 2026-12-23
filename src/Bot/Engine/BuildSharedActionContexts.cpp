@@ -22,6 +22,7 @@
 #include "OSActionContext.h"
 #include "OnyActionContext.h"
 #include "RSActionContext.h"
+#include "Regroup.h"
 #include "SSCActionContext.h"
 #include "SWPActionContext.h"
 #include "TKActionContext.h"
@@ -37,6 +38,7 @@ void AiObjectContext::BuildSharedActionContexts(
     SharedNamedObjectContextList<Action>& actionContexts)
 {
     actionContexts.Add(new ActionContext());
+    actionContexts.Add(new Survival::ActionContext());
     actionContexts.Add(new ChatActionContext());
     actionContexts.Add(new WorldPacketActionContext());
     actionContexts.Add(new RaidAq20ActionContext());

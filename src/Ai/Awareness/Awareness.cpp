@@ -66,6 +66,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpThreat.h"
 #include "ReachRule.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
@@ -522,6 +523,7 @@ struct Worker
         {
             seen.type = UnitType::Player;
             seen.playerClass = player->getClass();
+            seen.pvpFlagged = WorldPvp::ShowsEnemyFlag(bot, player);
         }
         else if (pet)
         {
@@ -752,6 +754,7 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);
+    WorldPvp::MarkThreats(botAI, bot, store.picture, nowMs);
     Picture const& picture = store.picture;
 
     bool full = false;
@@ -2745,9 +2748,10 @@ AwarenessRules::Reason ReasonOf(Player* bot, Store const& store, Seen const& now
     facts.lastBusy = was ? was->busy : Busy::Idle;
     facts.chosen = chosen;
     facts.struckFirst = struckFirst;
-    // An evading creature's reach is the one it has at home (AW7): it would not attack now
+    // An evading creature's reach is the one it has at home (AW7): it would not attack now. A player attacks by its own
+    // choice, never because the bot came within its reach (WP66)
     Seen const& used = was ? *was : now;
-    facts.reached = used.busy != Busy::Evading &&
+    facts.reached = used.type == UnitType::Creature && used.busy != Busy::Evading &&
                     AwarenessRules::Covers(used, bot->GetPositionX(), bot->GetPositionY(), REACH_BOUND_YARDS);
     bool const free = !was || was->busy == Busy::Idle || was->busy == Busy::OnPath;
     if (now.type != UnitType::Creature || !free)
