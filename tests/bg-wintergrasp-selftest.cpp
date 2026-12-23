@@ -216,7 +216,7 @@ int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int 
             member.Abilities |= ABILITY_BUILDS;
     }
 
-    Wintergrasp::Muster muster;
+    Wintergrasp::Memory memory;
     for (int second = 0; second < longest; ++second)
     {
         state.NowMs += 1000;
@@ -225,7 +225,7 @@ int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int 
             if (member.Drives && (!field.Lead || Straight(member.At, field.Relic) < Straight(*field.Lead, field.Relic)))
                 field.Lead = member.At;
 
-        std::vector<Task> const tasks = Wintergrasp::Tasks(state, field, muster);
+        std::vector<Task> const tasks = Wintergrasp::Tasks(state, field, memory);
         std::vector<int> const given = AssignTasks(state, tasks);
         for (size_t i = 0; i < state.Members.size(); ++i)
         {
@@ -278,6 +278,24 @@ void TestBuildsWhereTheWayIsShort()
           "engines are built where no crew passes the gate");
 }
 
+void TestThreeWorkshopsAreEnough()
+{
+    Wintergrasp::Field field = War(true);
+    field.EnginesLeft = 8;
+    SideState state = Army(40, {5101, 2186});
+    for (Member& member : state.Members)
+        member.Abilities |= ABILITY_BUILDS;
+
+    auto const takes = [&]
+    {
+        return std::ranges::any_of(Wintergrasp::Tasks(state, field),
+                                   [](Task const& task) { return task.Key.Kind == TaskKind::Take; });
+    };
+    Check(takes(), "a siege from two workshops wins a third");
+    field.Workshops[0].Owner = Side::Us;
+    Check(!takes(), "with three all go to the gate");
+}
+
 void TestNobodyWaitsForEver()
 {
     constexpr int soon = 420;
@@ -307,13 +325,26 @@ void TestTowers()
     };
     Check(!find(TaskKind::Guard) && !find(TaskKind::HuntEngine), "a whole tower needs nobody");
     field.Towers[1].Damaged = true;
-    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 4, "some ride to a tower that is shot at");
+    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 6, "some ride to a tower that is shot at");
     state.Members[5].At = {4400, 2800};
     Check(find(TaskKind::Guard)->Wanted == 1, "one stays while no engine is there");
     field.TheirEngines = {{4420, 2780}};
-    Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 4, "the engine there is hunted");
+    Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 6, "the engine there is hunted");
+    field.Towers[1].Damaged = false;
+    field.TheirEngines = {{4850, 2850}};
+    Check(find(TaskKind::HuntEngine) && Straight(find(TaskKind::HuntEngine)->At, field.Towers[1].At) < 1.0f,
+          "one on its way is met at the tower");
+
+    Wintergrasp::Memory memory;
+    Wintergrasp::Tasks(state, field, memory);
+    field.TheirEngines.clear();
+    state.NowMs += 30000;
+    std::vector<Task> tasks = Wintergrasp::Tasks(state, field, memory);
+    Check(Find(tasks, TaskKind::HuntEngine, middle), "one out of sight is not forgotten at once");
     field.Towers[1].Broken = true;
-    Check(!find(TaskKind::HuntEngine), "a broken one is lost");
+    tasks = Wintergrasp::Tasks(state, field, memory);
+    Check(!Find(tasks, TaskKind::HuntEngine, middle) && Find(tasks, TaskKind::HuntEngine, middle - 1),
+          "after a broken one the next is kept");
 }
 
 void TestRank()
@@ -436,6 +467,7 @@ int main()
     TestAttackStart();
     TestCrews();
     TestMuster();
+    TestThreeWorkshopsAreEnough();
     TestNobodyWaitsForEver();
     TestBuildsWhereTheWayIsShort();
     TestTowers();

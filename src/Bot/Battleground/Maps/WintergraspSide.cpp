@@ -96,7 +96,7 @@ public:
 
         field.EnginesLeft = Sign(MaxVehNumWorldState[team]) - Sign(VehNumWorldState[team]);
         LookAtPlayers(match, team, state, field);
-        state.Extra = Wintergrasp::Tasks(state, field, _musters[team]);
+        state.Extra = Wintergrasp::Tasks(state, field, _memories[team]);
         for (int number = 0; number < Wintergrasp::WORKSHOPS; ++number)
             state.Named.push_back({static_cast<PlaceId>(number), WORKSHOPS[number].At, field.Workshops[number].Owner});
 
@@ -131,8 +131,8 @@ private:
         Wintergrasp::Line line;
         line.At = PointOf(building);
         line.Before = {line.At.X - enginesStand, line.At.Y};
-        // On the ridge before the fortress, which every way to its gate passes; later before the gate that is broken
-        line.Muster = number ? LineOf(0).Before : Wintergrasp::WAY_STOPS[Wintergrasp::RIDGE].At;
+        // On the ridge before the fortress, for the inner lines too: at the broken gate the enemy comes out to them
+        line.Muster = Wintergrasp::WAY_STOPS[Wintergrasp::RIDGE].At;
         line.Behind = {line.At.X + defendersWait, line.At.Y};
         line.Guns = guns[number];
         line.GunsLeft = number + 1 < Wintergrasp::LINES ? 2 : 0;
@@ -170,7 +170,7 @@ private:
     }
 
     Battlefield& _war;
-    mutable std::array<Wintergrasp::Muster, PVP_TEAMS_COUNT> _musters;
+    mutable std::array<Wintergrasp::Memory, PVP_TEAMS_COUNT> _memories;
     std::unordered_map<int32, int32> _signs;
     std::vector<int32> _shown;
 };
