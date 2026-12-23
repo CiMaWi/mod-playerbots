@@ -54,6 +54,7 @@
 #include "QuestAway.h"
 #include "QuestFailRows.h"
 #include "QuestFieldExec.h"
+#include "RestClock.h"
 
 using namespace Planner;
 using namespace Planner::QuestFields;
@@ -716,7 +717,7 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
                 handedNow = handedIn.insert(quest).second || handedNow;
         std::uint32_t const handed = X::NoteHandIns(run, now, rewarded);
         if (handed)  // the caller counts the log again
-            run.lastCount = X::Stamp(now);
+            X::NoteCounted(run, now);
         if (handedNow)
             lastFound = k;
         // on the way the bot stands on the line from its start, short of the place
@@ -949,7 +950,7 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
                 std::uint32_t const added = X::Note(run.marks, need.quest, ++progress[need.quest]);
                 ++gained[need.quest];
                 (run.arrivedAt ? run.placeCredits : run.wayCredits) += added;
-                run.lastCount = X::Stamp(now);  // a credit counts the log again
+                X::NoteCounted(run, now);  // a credit counts the log again
             }
         }
         if (gen.Chance(0.01f) && !progress.empty())  // a quest left the log (abandoned): its progress falls
@@ -2013,7 +2014,7 @@ Walked WalkOrder(QuestOrderRun& run, float x, float y, std::vector<X::Candidate>
                 --need.left;
                 std::uint32_t const added = X::Note(run.marks, need.quest, ++walked.progress[need.quest]);
                 (run.arrivedAt ? run.placeCredits : run.wayCredits) += added;
-                run.lastCount = X::Stamp(now);
+                X::NoteCounted(run, now);
             }
             candidates.erase(candidates.begin() + static_cast<std::ptrdiff_t>(*held));
             held.reset();
@@ -3445,6 +3446,176 @@ void WalkWhileClosing(std::uint32_t seed)
           "L4: no generated walk ends time within a bound of its last new best (" + std::to_string(closing) + ")");
 }
 
+// AU3d, AU.26: the order's walk bound counts only the time the bot could walk: the span of a fight, of a recovery and
+// of a rest to full is not counted (the bot's one rest clock, noted each second while the executor may be held); a bot
+// with neither ends at the bound it always had; a restart (NoteCloser, a count) restarts the acting count
+void ActingWalk()
+{
+    QuestOrder order;
+    order.word = QuestOrderWord::Field;
+    order.minutes = 0.25f;
+    order.walkMinutes = 0.5f;
+    std::uint32_t const boundMs = X::MinutesMs(X::WALK_SLACK * order.walkMinutes + order.minutes);
+    std::uint32_t const start = 0xFFFFFFFFu - 40000;  // wraps during the walk
+    auto const fresh = [&order](std::uint32_t at)
+    {
+        QuestOrderRun run;
+        run.order = order;
+        run.startedAt = at;
+        return run;
+    };
+    // one walking bot: the executor ticks each second while nothing holds it, the clock is noted each second
+    struct Walk
+    {
+        QuestOrderRun run;
+        TravelProgress::RestClock clock;
+        std::uint32_t now;
+        bool early{false};
+
+        void Tick(std::uint32_t fightedMs = 0)
+        {
+            clock.Note(now, false);
+            X::NoteActing(run, now, fightedMs, clock.PausedMs(now));
+            early = early || X::End(run, now, false).has_value();
+        }
+        void Walks(int seconds)
+        {
+            for (int second = 0; second < seconds; ++second)
+            {
+                now += 1000;
+                Tick();
+            }
+        }
+        // the executor is held: no tick of its own until the walk goes on
+        void Held(int seconds, bool resting)
+        {
+            for (int second = 0; second < seconds; ++second)
+            {
+                now += 1000;
+                clock.Note(now, resting);
+            }
+        }
+    };
+    for (bool const fought : {true, false})
+    {
+        Walk walk{fresh(start), {}, start};
+        QuestOrderRun twin = fresh(start);  // never told: today's wall clock
+        walk.Walks(30);
+        if (fought)
+        {
+            walk.Held(30, false);
+            walk.Tick(30000);
+        }
+        walk.Held(180, true);
+        walk.Walks(27);
+        Check(!walk.early && walk.now - start > 200000 && walk.run.pausedMs >= 178000 &&
+                  X::End(twin, walk.now, false) == QuestOrderEnd::Time,
+              std::string("AU.26: a recovery of 180 s ") + (fought ? "after a fight" : "after a rise") +
+                  " does not end the order time (wall clock would)");
+        std::uint32_t const paused = walk.run.pausedMs;
+        while (!X::End(walk.run, walk.now, false).has_value() && walk.now - start < 10 * boundMs)
+            walk.Walks(1);
+        std::uint32_t const acted = walk.now - start - walk.run.pausedMs;
+        Check(walk.run.pausedMs == paused && acted >= boundMs && acted < boundMs + 2000,
+              "AU.26: then the order ends time once the acting walk reaches the bound");
+    }
+    // a bot with no fight and no rest, however it stands: today's bound, to the millisecond
+    QuestOrderRun idle = fresh(start);
+    QuestOrderRun wall = fresh(start);
+    std::uint32_t at = start;
+    bool same = true;
+    while (at - start < boundMs + 5000)
+    {
+        at += 500;
+        X::NoteActing(idle, at, 0, 0);
+        same = same && X::End(idle, at, false) == X::End(wall, at, false);
+    }
+    Check(same && idle.pausedMs == 0 && X::End(idle, start + boundMs, false) == QuestOrderEnd::Time &&
+              !X::End(idle, start + boundMs - 1, false).has_value(),
+          "AU.26: a bot that stalls with no rest ends at today's bound");
+    // one continuous rest pauses the bound REST_PAUSE_MAX_MS at most: every order ends
+    Walk sitter{fresh(start), {}, start};
+    sitter.Walks(1);
+    sitter.Held(600, true);
+    sitter.now += 1000;
+    X::NoteActing(sitter.run, sitter.now, 0, sitter.clock.PausedMs(sitter.now));
+    Check(sitter.run.pausedMs == TravelProgress::REST_PAUSE_MAX_MS &&
+              X::End(sitter.run, sitter.now, false) == QuestOrderEnd::Time,
+          "AU.26: a rest that never ends pauses the bound REST_PAUSE_MAX_MS at most");
+    // Pathing-2 PB16b: a trip of the order longer than the bound ends by its arrival, not `time`; the walk after a
+    // trip that never arrived still ends `time`
+    QuestOrderRun tripped = fresh(start);
+    std::uint32_t on = start;
+    X::NoteActing(tripped, on, 0, 0, true);
+    bool cut = false;
+    while (on - start < 3 * boundMs)
+    {
+        on += 5000;
+        X::NoteActing(tripped, on, 0, 0, true);
+        cut = cut || X::End(tripped, on, false).has_value();
+    }
+    QuestOrderRun arrived = tripped;
+    arrived.arrivedAt = on;
+    Check(!cut && X::End(arrived, on, false) != QuestOrderEnd::Time,
+          "PB16b: a trip three times the bound long does not end time, and its arrival stands");
+    std::uint32_t const after = on;
+    while (!X::End(tripped, on, false).has_value() && on - after < 2 * boundMs)
+    {
+        on += 1000;
+        X::NoteActing(tripped, on, 0, 0);
+    }
+    Check(X::End(tripped, on, false) == QuestOrderEnd::Time && on - after >= boundMs - 1000 &&
+              on - after <= boundMs + 1000,
+          "PB16b: the walk without a trip still ends time at the bound");
+    // a restart restarts the acting count: the closer's pause stamp is the pause so far, a later fight extends it
+    QuestOrderRun closer = fresh(start);
+    at = start + 20000;
+    X::NoteActing(closer, at, 0, 0);
+    at += 40000;
+    X::NoteActing(closer, at, 40000, 0);  // a fight of 40 s
+    X::NoteCloser(closer, 100.0f, at);
+    Check(closer.pausedAtCloser == closer.pausedMs && closer.pausedMs == 40000, "AU3d: NoteCloser stamps the pause");
+    Check(!X::End(closer, at + boundMs - 1, false).has_value() &&
+              X::End(closer, at + boundMs, false) == QuestOrderEnd::Time,
+          "AU3d: a restart by NoteCloser restarts the bound on the acting clock");
+    at += 30000;
+    X::NoteActing(closer, at, 0, 30000);  // a rest of 30 s after the restart
+    Check(!X::End(closer, at + boundMs - 30000, false).has_value() &&
+              X::End(closer, at + boundMs, false) == QuestOrderEnd::Time,
+          "AU.26: a rest after the restart extends it by its span");
+    // after the arrival the stay stays on the wall clock
+    QuestOrderRun there = fresh(start);
+    X::NoteActing(there, start + 1000, 0, 0);
+    there.arrivedAt = start + 2000;
+    X::NoteActing(there, start + 1000 + 50000, 50000, 50000);
+    Check(there.pausedMs == 0, "AU.26: no pause is counted after the arrival (the stay is on the wall clock)");
+    // generated: the pause never exceeds the wall span, the end is never earlier than the wall clock's, every order
+    // ends
+    Gen gen{std::mt19937(0xA2600002u)};
+    int bad = 0;
+    for (int one = 0; one < 400; ++one)
+    {
+        std::uint32_t const began = static_cast<std::uint32_t>(gen.Int(0, 0x7FFFFFFF)) * 2u;
+        Walk walk{fresh(began), {}, began};
+        QuestOrderRun twin = fresh(began);
+        for (int step = 0; step < 300 && !walk.early && !bad; ++step)
+        {
+            float const what = gen.Chance(0.3f) ? 1.0f : 0.0f;
+            int const seconds = gen.Int(1, 90);
+            if (what > 0.0f)
+                walk.Held(seconds, true);
+            else
+                walk.Walks(seconds);
+            bool const ends = X::End(walk.run, walk.now, false).has_value();
+            bad += walk.run.pausedMs > walk.now - began || (ends && !X::End(twin, walk.now, false)) ? 1 : 0;
+        }
+        bad += walk.early ? 0 : 1;
+    }
+    Check(bad == 0,
+          "AU.26: generated walks: the pause stays within the wall span, no end before the wall clock's, "
+          "every order ends");
+}
+
 // WQ43 (L2): a ready quest the order would hand in leaves the log without its reward (the log upkeep or a player
 // drops it): the log is counted again, so the quest is in no NoEnderQuests; a ready quest still held, or one handed
 // in, counts nothing each tick
@@ -4853,23 +5024,126 @@ SpotCounts SpotRuns(std::uint32_t seed, SpotMutant mutant, std::size_t runs)
     return counts;
 }
 
-// WS17f round 9 (SpotEndsTrip): a spot answer that holds the member ends the order's own trip unless it is a Walk to
-// the spot already (run 8: the party lead's Stay left its trip running, and the follower walked it on to the elite)
+// Groups GR26a: a walker over a spot that moves (step lengths as the two nights: p10 40, median 90, p90 600 yd; yards
+// to go median 171), deciding by `serves` whether its walk goes on. It stops within reach of its end, not on it
+struct SpotStrolls
+{
+    int lost{0};     // never within reach of the spot's last place
+    int dropped{0};  // walks ended though their end lay nearer to the spot and the walker was not at it yet
+    int farther{0};  // kept walks that end neither at the spot nor nearer than the walker stands
+};
+
+template <typename Serves>
+SpotStrolls SpotStroll(std::uint32_t seed, Serves serves)
+{
+    constexpr float REACH = 15.0f;
+    constexpr float SPEED = 7.0f;
+    std::mt19937 random(seed ^ 0x51A7F00Du);
+    auto const real = [&random](float low, float high)
+    { return std::uniform_real_distribution<float>(low, high)(random); };
+    auto const step = [&real]
+    {
+        float const roll = real(0.0f, 1.0f);
+        if (roll < 0.1f)
+            return real(5.0f, 40.0f);
+        if (roll < 0.5f)
+            return real(40.0f, 90.0f);
+        return roll < 0.9f ? real(90.0f, 600.0f) : real(600.0f, 900.0f);
+    };
+    SpotStrolls out;
+    for (int run = 0; run < 2000; ++run)
+    {
+        float const way = real(0.0f, 6.283f);
+        float const toGo = 171.0f * std::exp(real(-1.2f, 1.2f));
+        float x = toGo * std::cos(way);
+        float y = toGo * std::sin(way);
+        float spotX = 0.0f;
+        float spotY = 0.0f;
+        float endX = 0.0f;
+        float endY = 0.0f;
+        int moves = static_cast<int>(real(0.0f, 5.99f));
+        int next = static_cast<int>(real(1.0f, 40.0f));
+        bool arrived = false;
+        for (int tick = 0; tick < 3000 && !arrived; ++tick)
+        {
+            if (moves && tick == next)
+            {
+                float const angle = real(0.0f, 6.283f);
+                float const yards = step();
+                spotX += yards * std::cos(angle);
+                spotY += yards * std::sin(angle);
+                --moves;
+                next += static_cast<int>(real(1.0f, 40.0f));
+            }
+            float const toSpot = std::hypot(x - spotX, y - spotY);
+            if (!moves && toSpot <= REACH)
+            {
+                arrived = true;
+                break;
+            }
+            float const endToSpot = std::hypot(endX - spotX, endY - spotY);
+            float const toEnd = std::hypot(x - endX, y - endY);
+            if (!serves(endToSpot, toSpot, toEnd, REACH))
+            {
+                out.dropped += toEnd > REACH && endToSpot < toSpot;
+                endX = spotX;
+                endY = spotY;
+            }
+            else if (toEnd > REACH)
+                out.farther += endToSpot > REACH && endToSpot >= toSpot;
+            float const d = std::hypot(endX - x, endY - y);
+            float const move = std::min(SPEED, std::max(0.0f, d - REACH * 0.9f));
+            if (move > 0.0f)
+            {
+                x += (endX - x) / d * move;
+                y += (endY - y) / d * move;
+            }
+        }
+        out.lost += !arrived;
+    }
+    return out;
+}
+
+// WS17f round 9 (SpotEndsTrip): a spot answer that holds the member ends the order's own trip unless it is a Walk the
+// trip still serves (GR26a; run 8: the party lead's Stay left its trip running, and the follower walked it on)
 void SpotTrips()
 {
     using X::SpotWord;
     constexpr float REACH = 15.0f;
-    Check(X::SpotEndsTrip(SpotWord::Stay, true, 0.0f, REACH) && X::SpotEndsTrip(SpotWord::Stay, true, 80.0f, REACH),
+    {
+        // Pathing-2 PB16a: on another map the coordinates say nothing: no arrival, however near they lie
+        QuestOrderRun run;
+        Check(X::ArrivesNow(run, X::OrderYards(true, 0.0f)) && !X::ArrivesNow(run, X::OrderYards(false, 0.0f)),
+              "order yards (PB16a): no arrival on another map than the order's (mutant: the maps ignored)");
+    }
+    SpotStrolls const stroll = SpotStroll(1u, X::SpotWalkServes);
+    Check(!stroll.lost, "spot walk: the walker reaches the spot's last place (" + std::to_string(stroll.lost) + ")");
+    Check(!stroll.farther, "spot walk: a kept walk ends at the spot or nearer to it than the walker stands");
+    Check(!stroll.dropped, "spot walk: no walk is ended while its end lies nearer than the walker stands (" +
+                               std::to_string(stroll.dropped) + ")");
+    SpotStrolls const today = SpotStroll(1u, [](float end, float, float, float reach) { return end <= reach; });
+    Check(today.dropped > 0, "spot walk: mutant today's rule (only an end at the spot serves) is killed");
+    SpotStrolls const keeping = SpotStroll(1u, [](float, float, float, float) { return true; });
+    Check(keeping.lost > 0, "spot walk: mutant always keep is killed");
+
+    Check(X::SpotEndsTrip(SpotWord::Stay, true, 0.0f, 0.0f, 0.0f, REACH) &&
+              X::SpotEndsTrip(SpotWord::Stay, true, 80.0f, 200.0f, 100.0f, REACH),
           "spot trip: a Stay ends the held trip wherever it goes (mutant: the Stay left to the trip, run 8)");
     Check(
-        X::SpotEndsTrip(SpotWord::Walk, true, REACH + 0.1f, REACH) &&
-            !X::SpotEndsTrip(SpotWord::Walk, true, REACH, REACH) && !X::SpotEndsTrip(SpotWord::Walk, true, 0.0f, REACH),
+        X::SpotEndsTrip(SpotWord::Walk, true, REACH + 0.1f, 0.0f, 0.0f, REACH) &&
+            !X::SpotEndsTrip(SpotWord::Walk, true, REACH, 0.0f, 0.0f, REACH) &&
+            !X::SpotEndsTrip(SpotWord::Walk, true, 0.0f, 0.0f, 0.0f, REACH),
         "spot trip: a Walk ends a trip to elsewhere and keeps one to the spot (mutant: every walk's trip begun anew)");
+    Check(!X::SpotEndsTrip(SpotWord::Walk, true, 90.0f, 200.0f, 110.0f, REACH) &&
+              X::SpotEndsTrip(SpotWord::Walk, true, 90.0f, 80.0f, 110.0f, REACH) &&
+              X::SpotEndsTrip(SpotWord::Walk, true, 12.0f, 20.0f, 10.0f, REACH),
+          "spot trip: a walk goes on while its end is nearer than the member; not farther, not past its end");
     bool none = true;
     for (SpotWord const word : {SpotWord::Take, SpotWord::Move, SpotWord::Walk, SpotWord::Stay})
         for (float const yards : {0.0f, 80.0f})
-            none = none && !X::SpotEndsTrip(word, false, yards, REACH) &&
-                   (word == SpotWord::Walk || word == SpotWord::Stay || !X::SpotEndsTrip(word, true, yards, REACH));
+            none = none && !X::SpotEndsTrip(word, false, yards, 0.0f, 0.0f, REACH) &&
+                   (word == SpotWord::Walk || word == SpotWord::Stay ||
+                    !X::SpotEndsTrip(word, true, yards, 0.0f, 0.0f, REACH));
     Check(none, "spot trip: no trip held ends nothing, and a Take or Move keeps the trip (the engage owns the walk)");
 }
 
@@ -5155,6 +5429,7 @@ int main(int argc, char** argv)
     ShareAndAmounts();
     StandBounds();
     WalkWhileClosing(seed);
+    ActingWalk();
     HandInLeftLog();
     SitOut();
     WaitPlaces();

@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 #define PLAYERBOTS_STATSWEIGHTCALCULATOR_H
 
+#include "Item.h"
 #include "Player.h"
 #include "StatsCollector.h"
 
@@ -24,12 +25,33 @@ enum StatsOverflowThreshold
     ARMOR_PENETRATION_OVERFLOW = 100
 };
 
+// What is on an owned piece beyond its template (item-use WI22a, WI.17): the permanent enchant, the gems in its sockets
+// and whether every socket holds a gem of a fitting colour. Empty for a piece nobody owns yet (a vendor's, a loot
+// table's, a reward): its template is all it is
+struct PieceEnchants
+{
+    uint32 permanent = 0;
+    std::array<uint32, MAX_GEM_SOCKETS> gems{};
+    // WI22d: the share of each gem the score counts, a meta gem's by its condition (GemReader::SharesOf, the gem
+    // rule's GemRules::Activation), 1 for every other
+    std::array<float, MAX_GEM_SOCKETS> shares{1.0f, 1.0f, 1.0f};
+    bool gemsFit = false;
+
+    static PieceEnchants Of(Item const* item);
+    bool Any() const;
+};
+
 class StatsWeightCalculator
 {
 public:
     StatsWeightCalculator(Player* player);
     void Reset();
+    // The template's score: for an item nobody owns yet, or a compare that sees no piece
     float CalculateItem(uint32 itemId, int32 randomPropertyId = 0, int32 slot = -1);
+    // The piece as it is (PieceWorthRules.h): the template, its permanent enchant, the gems in its sockets and the
+    // socket bonus when they activate it; a piece with nothing on it scores as CalculateItem
+    float CalculatePiece(Item const* item, int32 slot = -1);
+    float CalculatePiece(uint32 itemId, int32 randomPropertyId, PieceEnchants const& on, int32 slot = -1);
     float CalculateEnchant(uint32 enchantId, uint32 weaponDelay = 0, bool isRanged = false);
     int32 PickBestRandomPropertyId(uint32 itemId);
 
@@ -58,7 +80,8 @@ public:
     void CalculateItemSetMod(Player* player, ItemTemplate const* proto);
     void CollectItemSetBonus(Player* player, ItemTemplate const* proto, int32 slot,
                              std::array<float, STATS_TYPE_MAX>& setBonusStats);
-    void CalculateSocketBonus(Player* player, ItemTemplate const* proto);
+    float Calculate(uint32 itemId, int32 randomPropertyId, int32 slot, PieceEnchants const* on);
+    void CalculateSocketBonus(uint32 flatSockets);
 
     void CalculateItemTypePenalty(ItemTemplate const* proto);
     float ApplyPreferredSpecWeapons(ItemTemplate const* proto, int32 slot);

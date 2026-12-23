@@ -693,6 +693,21 @@ constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::u
            !IsWhiteGear(itemClass, quality, inventoryType);
 }
 
+// Economy EC26: a product no bot ever lists (the negation of MayBeStock): a craft is not learned or made for the first-lot
+// worth of it, a vendor's price being all it fetches
+constexpr bool NeverListed(std::uint32_t itemClass, std::uint32_t quality, std::uint32_t inventoryType,
+                           std::uint32_t sellPrice, std::uint32_t bonding, bool valued)
+{
+    return !MayBeStock(itemClass, quality, inventoryType, sellPrice, bonding, valued);
+}
+
+// Economy EC27: does a stack count for a sell trip: the item usage sells it (vendor or auction house) and a vendor pays
+// for it (a vellum, sell price 0, is auction stock only and no vendor takes it)
+constexpr bool VendorBuys(bool usageSells, std::uint32_t sellPrice) { return usageSells && sellPrice > 0; }
+
+// Economy EC27: a sell trip is worth the walk past one unit counted by VendorBuys
+constexpr bool SellTripWorthIt(std::uint32_t vendorCount) { return vendorCount > 1; }
+
 // Economy EC20: the spell a recipe item teaches, by the core's convention (ItemTemplate.h,
 // ITEM_SPELLTRIGGER_LEARN_SPELL_ID, checked at load by ObjectMgr): its second item spell, whose trigger is "learn"; the
 // first is the learning cast (483). 0: the item teaches no spell

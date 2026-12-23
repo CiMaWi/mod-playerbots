@@ -238,8 +238,10 @@ void OnEnter(Player* player, Unit* enemy)
     // fight's enemies)
     if (!botAI->awareness || !botAI->awareness->fightOpen)
     {
+        // CF.208: item use's fight serial advances where the fight opens; AU22b: first, so the open's judgement asks
+        // the big cooldown rule with this fight's serial
+        ItemUse::OnFightOpen(botAI);
         Awareness::OnFightOpen(botAI);
-        ItemUse::OnFightOpen(botAI);  // CF.208: item use's fight serial advances where the fight opens
     }
     if (!WorldLog::Active())
         return;

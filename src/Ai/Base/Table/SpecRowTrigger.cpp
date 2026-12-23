@@ -919,7 +919,7 @@ public:
             spellId = context->GetValue<uint32>("spell id", spell);
         }
         uint32 const id = holds ? spellId->Get() : 0;
-        bool const cools = id && bot->HasSpellCooldown(id);
+        bool const cools = id && bot->GetSpellHistory()->HasCooldown(id);
         if (cools && redirect)
             ThreatStrategy::CloseOpening(*holds);
         ThreatShift const shift =

@@ -201,13 +201,16 @@ struct CurrentOffers
 
 // An ask left unbought (EC39, EC.13): a buyer at the auctioneer found no offer of the item, or none within its limit
 // (AuctionRules::IsUnmetAsk; a skip for lack of gold or of bid room is none). limitEach: what the buyer would have
-// paid per unit, copper; units: the units it asked for; time: game time of the visit, s
+// paid per unit, copper; units: the units it asked for; time: game time of the visit, s; buyer: the asking bot (its
+// guid's counter, EC47), whose later ask of the item replaces this one and whose purchase of it ends it; 0 a buyer
+// without a name (the fixture's asks), each counted
 struct UnmetAsk
 {
     std::uint32_t item = 0;
     std::uint32_t limitEach = 0;
     std::uint32_t units = 0;
     std::int64_t time = 0;
+    std::uint64_t buyer = 0;
 };
 
 // The window asks left unbought are kept in: the short memory's
@@ -399,15 +402,28 @@ public:
     }
 
     // An ask left unbought (EC39), from the visits' inbox at a publication: kept newest last, the oldest leaving past
-    // UNMET_ASKS_MAX; an ask without an item or a unit is none
+    // UNMET_ASKS_MAX; an ask without an item or a unit is none. One buyer is one ask (EC47): its later ask of the
+    // item replaces its earlier one, with the newer limit, units and time
     void Ask(UnmetAsk const& ask)
     {
         if (!ask.item || !ask.units)
             return;
         std::vector<UnmetAsk>& asks = _items[ask.item].unmet;
+        if (ask.buyer)
+            std::erase_if(asks, [&ask](UnmetAsk const& earlier) { return earlier.buyer == ask.buyer; });
         asks.push_back(ask);
         if (asks.size() > UNMET_ASKS_MAX)
             asks.erase(asks.begin());
+    }
+
+    // A purchase answered the buyer's ask (EC47): a buyout or a bid the core took ends its ask of the item
+    void Served(std::uint32_t item, std::uint64_t buyer)
+    {
+        if (!buyer)
+            return;
+        auto const found = _items.find(item);
+        if (found != _items.end())
+            std::erase_if(found->second.unmet, [buyer](UnmetAsk const& ask) { return ask.buyer == buyer; });
     }
 
     // The test seam (AuctionFixture `listed`, AH6): hours of listing credited to an item's record and its kind's as if

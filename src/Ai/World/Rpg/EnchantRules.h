@@ -25,12 +25,18 @@ namespace EnchantRules
 // Scores closer than this are equal (float noise of the weight sums)
 constexpr float SCORE_EPSILON = 0.001f;
 
-// The enchant a recipe spell puts on: its permanent enchant id and the core's tier rule
+// The item's enchantment slots an enchant spell writes (the core's PERM_ENCHANTMENT_SLOT, PRISMATIC_ENCHANTMENT_SLOT)
+constexpr std::uint8_t PERMANENT_SLOT = 0;
+constexpr std::uint8_t PRISMATIC_SLOT = 6;
+
+// The enchant a recipe spell puts on: its enchant id, the core's tier rule and the slot it writes
 struct Enchant
 {
-    std::uint32_t id = 0;         // SpellItemEnchantment id (the spell's SPELL_EFFECT_ENCHANT_ITEM misc value)
+    std::uint32_t id = 0;         // SpellItemEnchantment id (the misc value of the spell's enchant effect)
     std::uint32_t baseLevel = 0;  // the spell's BaseLevel: a target below it is refused
     bool anyLevel = false;        // SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF: no level rule
+    // PRISMATIC_SLOT: an added socket (the buckle, a blacksmith's bracer or glove socket; item-use WI22e)
+    std::uint8_t slot = PERMANENT_SLOT;
 };
 
 // One worn piece as the rule sees it; the scores are gear's for the bot on this piece (a damage enchant's worth
@@ -40,12 +46,14 @@ struct Piece
     std::uint8_t slot = 0;
     bool fits = false;          // Item::IsFitToSpellRequirements for the spell
     std::uint32_t level = 0;    // the piece's required level, or its item level when that is 0 (the core's rule)
-    std::uint32_t present = 0;  // its permanent enchant id, 0 = none
+    std::uint32_t present = 0;  // the enchant id in the slot the spell writes, 0 = none
     float presentScore = 0.0f;  // the present enchant's score
-    float score = 0.0f;         // the new enchant's score
+    float score = 0.0f;         // the new enchant's score (an added socket's: what the best gem gains in it)
 };
 
-// The spell may go on the piece: it fits, its level is the spell's, and its present enchant is none or worth less
+// The spell may go on the piece: it fits, its level is the spell's, and its present enchant is none or worth less.
+// An added socket goes only where there is none: the core overwrites the prismatic slot without a word
+// (Spell::EffectEnchantItemPrismatic), so a socket that holds a gem would lose it
 inline bool Takes(Piece const& piece, Enchant const& enchant)
 {
     if (!piece.fits || !enchant.id)
@@ -54,6 +62,8 @@ inline bool Takes(Piece const& piece, Enchant const& enchant)
         return false;
     if (!piece.present)
         return true;
+    if (enchant.slot == PRISMATIC_SLOT)
+        return false;
     return piece.present != enchant.id && piece.presentScore + SCORE_EPSILON < piece.score;
 }
 

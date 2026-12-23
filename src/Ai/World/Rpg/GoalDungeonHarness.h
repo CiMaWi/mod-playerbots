@@ -96,6 +96,376 @@ inline Situation DungeonSituation(std::vector<DungeonCandidate> dungeons)
     return situation;
 }
 
+// Dungeons-2 WE9 (WE.6, plan 3.6): the gear reason's counterexample searches, shared with GoalStrengthHarness.h. A
+// deterministic stream of draws (an LCG: the same cases on every compiler) and the cases it makes: a lone bot or not,
+// its gear far behind, behind or fine, a checkpoint or not, 0-3 candidates refused for every reason or eligible
+struct Draws
+{
+    std::uint32_t state{0};
+
+    std::uint32_t Next(std::uint32_t below)
+    {
+        state = state * 1664525u + 1013904223u;
+        return (state >> 8) % below;
+    }
+
+    bool Chance(std::uint32_t percent) { return Next(100) < percent; }
+};
+
+constexpr std::uint32_t GEAR_CASES = 2000;
+constexpr std::uint32_t GEAR_SEED = 9;
+constexpr float GEAR_FAR = 12.0f;  // levels 10-19: far behind above 10 (Strength::GEAR_BANDS), behind above 6
+constexpr float GEAR_BEHIND = 8.0f;
+constexpr float GEAR_FINE = 2.0f;
+constexpr std::uint32_t GEAR_PRICE = 5000;  // a typical upgrade, copper
+constexpr std::uint32_t GEAR_RICH = 60000;  // pays it beside the reserve
+constexpr std::uint32_t GEAR_POOR = 50;
+constexpr float GEAR_EARN_RATE = 500.0f;  // copper a minute: the price is earned within gear's bound
+constexpr float NEAR_AUCTIONEER = 4.0f;   // minutes, within gear's bound
+constexpr std::size_t CASE_LIST = 80;     // a failing check names its first cases, up to this many characters
+
+inline Snapshot GearBot(std::uint8_t level, std::uint32_t money, float gearLag)
+{
+    Snapshot bot = Bot(level, money);
+    bot.strength.level = level;
+    bot.strength.gearLag = gearLag;
+    return bot;
+}
+
+// A checkpoint's strength inputs as the job reads them (PlannerQuests.cpp): the bot's parts, its purses with a typical
+// gear price and an earn rate, the auctioneer `way` minutes off
+inline void AskStrength(Snapshot const& bot, Situation& situation, float way)
+{
+    situation.strengthAsked = true;
+    situation.strength.read = true;
+    situation.strength.parts = bot.strength;
+    situation.strength.money = Strength::Purses(bot.money, situation.reserveCopper);
+    situation.strength.money.gearPrice = GEAR_PRICE;
+    situation.strength.money.earnRate = GEAR_EARN_RATE;
+    situation.strength.gearWayMinutes = way;
+}
+
+struct GearCase
+{
+    Snapshot bot;
+    Situation situation;  // as the map thread hands it in with the walks filled, before the job's FillStrengthDungeon
+};
+
+inline GearCase GearCaseOf(Draws& draw)
+{
+    std::array<float, 4> const lags = {GEAR_FAR, GEAR_FAR, GEAR_BEHIND, GEAR_FINE};
+    std::array<float, 5> const walks = {2.0f, 6.0f, 2.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()};
+    std::uint8_t const level = static_cast<std::uint8_t>(8 + draw.Next(7));
+    std::uint32_t const money = draw.Chance(50) ? GEAR_RICH : GEAR_POOR;
+    float const lag = lags[draw.Next(4)];
+    GearCase gear{GearBot(level, money, lag), Base(level)};
+    Snapshot& bot = gear.bot;
+    Situation& situation = gear.situation;
+    if (draw.Chance(15))
+    {
+        bot.purpose = true;
+        bot.purposeKind = draw.Chance(50) ? PURPOSE_KIND_QUESTING : PURPOSE_KIND_ELITE;
+    }
+    if (draw.Chance(15))
+        bot.groupSize = 2;
+    if (draw.Chance(5))
+        bot.sickMs = 60000;
+    situation.dead = draw.Chance(5);
+    situation.specRoles = OFFER_DAMAGE;
+    AskStrength(bot, situation, draw.Chance(50) ? NEAR_AUCTIONEER : std::numeric_limits<float>::infinity());
+    situation.strengthAsked = draw.Chance(75);
+    situation.strength.read = draw.Chance(85);
+    std::uint32_t const count = draw.Next(4);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        bool const quest = draw.Chance(30);
+        float const walk = walks[draw.Next(static_cast<std::uint32_t>(walks.size()))];
+        DungeonCandidate candidate =
+            CandidateOf(quest ? OneDungeonQuest() : std::vector<DungeonWish::DungeonQuest>{}, walk);
+        candidate.id = DUNGEON_ID + i;
+        if (draw.Chance(10))
+        {
+            candidate.facts.minLevel = 20;
+            candidate.facts.maxLevel = 24;
+        }
+        candidate.facts.tierOpen = !draw.Chance(10);
+        candidate.facts.offered = !draw.Chance(10);
+        candidate.blocked = draw.Chance(15);
+        candidate.capped = draw.Chance(15);
+        candidate.firstVisit = draw.Chance(20);
+        situation.dungeons.push_back(std::move(candidate));
+    }
+    return gear;
+}
+
+inline bool IsGear(Option const& option)
+{
+    return option.kind == GoalKind::Dungeon && option.reason == DUNGEON_GEAR_REASON;
+}
+
+inline Option const* GearFor(Ranked const& ranked, std::optional<std::uint32_t> target = std::nullopt)
+{
+    for (Option const& option : ranked.options)
+        if (IsGear(option) && (!target || option.target == *target))
+            return &option;
+    return nullptr;
+}
+
+inline std::size_t GearCount(Ranked const& ranked)
+{
+    return static_cast<std::size_t>(std::count_if(ranked.options.begin(), ranked.options.end(), IsGear));
+}
+
+// The case as the job runs it: the gear fill (FillDungeons' end), then the model
+inline Situation FilledGear(Snapshot const& bot, Situation situation)
+{
+    Goals::FillStrengthDungeon(bot, situation);
+    return situation;
+}
+
+inline Ranked RankGear(Snapshot const& bot, Situation const& situation)
+{
+    return Rank(bot, FilledGear(bot, situation));
+}
+
+// The harness's own statement of the rule: the bot asks for its gear at a checkpoint with its parts read, gear far
+// behind, alone, without a purpose, alive
+inline bool GearAsked(Snapshot const& bot, Situation const& situation)
+{
+    return situation.strengthAsked && situation.strength.read && !situation.dead && !bot.purpose && !bot.groupSize &&
+           Strength::LevelOf(Strength::Part::Gear, bot.strength) == Strength::PartLevel::FarBehind;
+}
+
+// The candidate a gear option may name: eligible, not blocked nor capped, the one the party reaches soonest, ties the
+// lowest id
+inline DungeonCandidate const* GearPick(Snapshot const& bot, Situation const& situation)
+{
+    DungeonWish::Tuning const tuning;
+    DungeonCandidate const* best = nullptr;
+    float bestMinutes = 0.0f;
+    for (DungeonCandidate const& candidate : situation.dungeons)
+    {
+        if (candidate.blocked || candidate.capped || !DungeonWish::Eligible(candidate.facts, bot.level, false, tuning))
+            continue;
+        float const minutes = *DungeonWish::Minutes(candidate.facts, tuning);
+        if (!best || minutes < bestMinutes || (minutes == bestMinutes && candidate.id < best->id))
+        {
+            best = &candidate;
+            bestMinutes = minutes;
+        }
+    }
+    return best;
+}
+
+// The buy holds (Strength::RemedyFor): the price within the purse and the auctioneer within gear's bound
+inline bool GearBuys(Situation const& situation)
+{
+    Strength::Money const& money = situation.strength.money;
+    return money.gearPrice && money.spendable >= money.gearPrice &&
+           situation.strength.gearWayMinutes <= Strength::GEAR_BOUND_MINUTES;
+}
+
+inline void NoteCase(std::string& list, std::uint32_t index)
+{
+    if (list.size() < CASE_LIST)
+        list += " #" + std::to_string(index);
+}
+
+// WE9 (wish side): over the generated cases, every gear option names a candidate DungeonWish::Eligible holds for and
+// GearOption makes, none a refused one (each refusal met); a bot that asks for its gear, whose purse or way does not
+// buy it, gets one gear option for the candidate the party reaches soonest at its minutes (sick: the choice, no
+// option); the quest reason's options are those the model makes without the gear inputs, AskerOption's figures, but
+// where the gear option takes its target's place. The job's walk and ChoiceOf are named rows
+inline void GearWishChecks(std::vector<Check>& checks)
+{
+    DungeonWish::Tuning const tuning;
+    Draws draw{GEAR_SEED};
+    constexpr std::size_t BLOCKED = DungeonWish::REFUSAL_WORDS.size();
+    constexpr std::size_t CAPPED = BLOCKED + 1;
+    std::array<std::uint32_t, CAPPED + 1> refused{};
+    std::uint32_t made = 0;
+    std::uint32_t chosen = 0;
+    std::uint32_t both = 0;
+    std::string outside;
+    std::string refusedMade;
+    std::string wrong;
+    std::string changed;
+    std::string order;
+    for (std::uint32_t index = 0; index < GEAR_CASES; ++index)
+    {
+        GearCase const gear = GearCaseOf(draw);
+        Snapshot const& bot = gear.bot;
+        Situation const filled = FilledGear(bot, gear.situation);
+        Ranked const with = Rank(bot, filled);
+        Ranked const without = Rank(bot, gear.situation);
+        for (Option const& option : with.options)
+        {
+            if (!IsGear(option))
+                continue;
+            ++made;
+            auto const candidate =
+                std::find_if(gear.situation.dungeons.begin(), gear.situation.dungeons.end(),
+                             [&option](DungeonCandidate const& listed) { return listed.id == option.target; });
+            DungeonWish::Bot facts;
+            facts.level = bot.level;
+            facts.strength = bot.strength;
+            if (candidate == gear.situation.dungeons.end() || candidate->capped ||
+                !DungeonWish::Eligible(candidate->facts, bot.level, false, tuning) ||
+                !DungeonWish::GearOption(candidate->facts, facts, candidate->blocked, tuning))
+                NoteCase(outside, index);
+        }
+
+        bool const asks = GearAsked(bot, gear.situation);
+        if (asks)
+            for (DungeonCandidate const& candidate : gear.situation.dungeons)
+            {
+                std::size_t const refusal =
+                    static_cast<std::size_t>(DungeonWish::Check(candidate.facts, bot.level, false, tuning));
+                std::size_t const word = refusal             ? refusal
+                                         : candidate.blocked ? BLOCKED
+                                         : candidate.capped  ? CAPPED
+                                                             : 0;
+                ++refused[word];
+                if (word && GearFor(with, candidate.id))
+                    NoteCase(refusedMade, index);
+            }
+
+        DungeonCandidate const* const pick =
+            asks && !GearBuys(gear.situation) ? GearPick(bot, gear.situation) : nullptr;
+        bool const choseDungeon = with.strength && with.strength->choice.remedy == Strength::Remedy::Dungeon;
+        Option const* const option = GearFor(with);
+        bool right = false;
+        if (!pick)
+            right = !option && !choseDungeon;
+        else if (bot.sickMs)
+            right = !option && choseDungeon;
+        else
+            right = option && GearCount(with) == 1 && option->target == pick->id && option->strength &&
+                    option->minutes == *DungeonWish::Minutes(pick->facts, tuning) &&
+                    option->expected == tuning.gearQuests && choseDungeon &&
+                    with.strength->choice.minutes == option->minutes;
+        if (!right)
+            NoteCase(wrong, index);
+        chosen += choseDungeon ? 1 : 0;
+
+        // The quest reason's options, with the gear fill and without it, and AskerOption's figures. The ranked list
+        // keeps one option a target (Finish, SameTarget): the gear option, strength's tier, stands in the place of
+        // the quest option of its target
+        std::vector<Option> withQuests;
+        std::vector<Option> withoutQuests;
+        for (Option const& listed : with.options)
+            if (listed.kind == GoalKind::Dungeon && !IsGear(listed))
+                withQuests.push_back(listed);
+        for (Option const& listed : without.options)
+            if (listed.kind == GoalKind::Dungeon && !(option && listed.target == option->target))
+                withoutQuests.push_back(listed);
+            else if (listed.kind == GoalKind::Dungeon)
+                ++both;
+        bool same = withQuests.size() == withoutQuests.size() && (asks || !filled.strength.dungeonOk);
+        for (std::size_t i = 0; same && i < withQuests.size(); ++i)
+        {
+            Option const& a = withQuests[i];
+            Option const& b = withoutQuests[i];
+            auto const candidate = std::find_if(gear.situation.dungeons.begin(), gear.situation.dungeons.end(),
+                                                [&a](DungeonCandidate const& listed) { return listed.id == a.target; });
+            DungeonWish::Bot facts;
+            facts.level = bot.level;
+            facts.firstVisit = candidate != gear.situation.dungeons.end() && candidate->firstVisit;
+            facts.strength = bot.strength;
+            if (candidate != gear.situation.dungeons.end())
+                facts.quests = candidate->quests;
+            std::optional<DungeonWish::Option> const wish =
+                candidate != gear.situation.dungeons.end()
+                    ? DungeonWish::AskerOption(candidate->facts, facts, candidate->blocked, tuning)
+                    : std::nullopt;
+            same = a.kind == b.kind && a.target == b.target && a.minutes == b.minutes && a.expected == b.expected &&
+                   a.reason == b.reason && a.reason == DUNGEON_QUESTS_REASON && TierOf(a) == Tier::Quest && wish &&
+                   a.expected == wish->worth && a.minutes == wish->minutes;
+        }
+        if (!same)
+            NoteCase(changed, index);
+        if (option &&
+            std::any_of(
+                with.options.begin(), with.options.end(), [option](Option const& listed)
+                { return listed.kind == GoalKind::Dungeon && listed.target == option->target && !IsGear(listed); }))
+            NoteCase(order, index);
+    }
+    std::string const counts = std::to_string(GEAR_CASES) + " cases, " + std::to_string(made) + " gear options, " +
+                               std::to_string(chosen) + " chose dungeon, " + std::to_string(both) +
+                               " in a quest option's place";
+    std::string refusals;
+    bool met = true;
+    for (std::size_t word = 1; word < refused.size(); ++word)
+    {
+        std::string const name = word == BLOCKED  ? std::string("blocked")
+                                 : word == CAPPED ? std::string("capped")
+                                                  : std::string(DungeonWish::REFUSAL_WORDS[word]);
+        refusals += " " + name + " " + std::to_string(refused[word]);
+        if (name != "lockout")
+            met = met && refused[word] > 0;
+    }
+    Add(checks,
+        "dungeon WE9 (search): every gear option names a candidate Eligible and GearOption hold for; no refused one "
+        "(band, tier, unoffered, no_way, blocked, capped) makes one",
+        made > 0 && met && outside.empty() && refusedMade.empty(),
+        counts + ";" + refusals + (outside.empty() ? "" : "; outside:" + outside) +
+            (refusedMade.empty() ? "" : "; refused made:" + refusedMade));
+    Add(checks,
+        "dungeon WE9 (search): a bot asking for its gear that does not buy it gets one gear option for the soonest "
+        "eligible candidate, at its minutes and the choice's; sick the choice alone; otherwise neither",
+        chosen > 0 && wrong.empty(), counts + (wrong.empty() ? "" : "; wrong:" + wrong));
+    Add(checks,
+        "dungeon WE9 (search): the quest reason's options are unchanged by the gear inputs (AskerOption's figures, the "
+        "quest tier), but for the one of the gear option's target: the gear option stands in its place, one a target",
+        both > 0 && changed.empty() && order.empty(),
+        counts + (changed.empty() ? "" : "; changed:" + changed) + (order.empty() ? "" : "; order:" + order));
+
+    // The job's walk (FillDungeons): a candidate without a quest is searched for a lone bot far behind at a
+    // checkpoint, not away from one, not blocked nor capped; the plan then names it
+    Snapshot const far = GearBot(12, GEAR_POOR, GEAR_FAR);
+    RouteContext context;
+    context.quests = &DungeonIndex();
+    DungeonCandidate const unfilled = CandidateOf({}, std::numeric_limits<float>::quiet_NaN());
+    DungeonCandidate blockedUnfilled = unfilled;
+    blockedUnfilled.id = DUNGEON_ID + 1;
+    blockedUnfilled.blocked = true;
+    DungeonCandidate cappedUnfilled = unfilled;
+    cappedUnfilled.id = DUNGEON_ID + 2;
+    cappedUnfilled.capped = true;
+    Situation asked = DungeonSituation({unfilled, blockedUnfilled, cappedUnfilled});
+    AskStrength(far, asked, std::numeric_limits<float>::infinity());
+    Situation away = asked;
+    away.strengthAsked = false;
+    Situation walkedAsked = asked;
+    Goals::FillDungeons(far, context, far.runSpeed, walkedAsked);
+    Situation walkedAway = away;
+    Goals::FillDungeons(far, context, far.runSpeed, walkedAway);
+    GoalPlan const planned = Goals::PlanGoals(far, context, asked);
+    Add(checks,
+        "dungeon WE9: the job walks to a questless candidate for a lone bot far behind at a checkpoint (not away, "
+        "blocked or capped), fills the gear figure and the plan names it",
+        std::isfinite(walkedAsked.dungeons[0].facts.walkMinutes) &&
+            std::isnan(walkedAsked.dungeons[1].facts.walkMinutes) &&
+            std::isnan(walkedAsked.dungeons[2].facts.walkMinutes) &&
+            std::isnan(walkedAway.dungeons[0].facts.walkMinutes) && walkedAsked.strength.dungeonOk &&
+            walkedAsked.strength.dungeonId == DUNGEON_ID && !walkedAway.strength.dungeonOk &&
+            GearFor(planned.ranked, DUNGEON_ID),
+        Summary(planned.ranked));
+
+    // ChoiceOf reads the figure: the same parts with no price known name no remedy, with an eligible dungeon `dungeon`
+    StrengthInputs plain;
+    plain.read = true;
+    plain.parts = far.strength;
+    StrengthInputs eligible = plain;
+    eligible.dungeonOk = true;
+    Strength::Choice const before = ChoiceOf(plain);
+    Strength::Choice const after = ChoiceOf(eligible);
+    Add(checks, "dungeon WE9: ChoiceOf names the dungeon when the figure says one is eligible, else the old choice",
+        before.remedy == Strength::Remedy::None && before.reason == Strength::Reason::NoRemedy &&
+            after.remedy == Strength::Remedy::Dungeon && after.reason == Strength::Reason::Holds,
+        std::string(Strength::RemedyWord(before.remedy)) + " / " + std::string(Strength::RemedyWord(after.remedy)));
+}
+
 // Dungeons WD26 (WD.32): a questing group's asker at Ready asks from its group's plan (Goals::DungeonPartyOf), counting
 // the quests its members hold or can take; nobody else in a group asks, nor the asker without that plan, in a full
 // group or with a member outside the band
@@ -377,6 +747,18 @@ inline std::vector<Check> DungeonChecks()
     Add(checks, "dungeon: no option when blocked, the tier closed, unoffered, no way, or the bot outside the band",
         refusals.empty(), refusals);
 
+    // WE4: a candidate the party cap holds back drops as `cap` (a real option only); uncapped it builds; a capped one
+    // that would be no option anyway (memory) drops nothing
+    DungeonCandidate capped = candidate;
+    capped.capped = true;
+    DungeonCandidate cappedBlocked = capped;
+    cappedBlocked.blocked = true;
+    Ranked const cappedRanked = Rank(bot, DungeonSituation({capped}));
+    Ranked const cappedBlockedRanked = Rank(bot, DungeonSituation({cappedBlocked}));
+    Add(checks, "dungeon WE4: a capped candidate drops as cap, builds none; uncapped it builds; blocked drops none",
+        !Has(cappedRanked, GoalKind::Dungeon) && droppedFor(cappedRanked, CAP_REASON) && dungeon &&
+            !droppedFor(alone, CAP_REASON) && !droppedFor(cappedBlockedRanked, CAP_REASON),
+        Summary(cappedRanked));
     // The bot's own state: sick (the sick gate), a live purpose (Add's), grouped or dead (none built)
     Snapshot sick = bot;
     sick.sickMs = 60000;
@@ -447,6 +829,7 @@ inline std::vector<Check> DungeonChecks()
             !Has(empty.ranked, GoalKind::Dungeon) && !Has(unreachable.ranked, GoalKind::Dungeon),
         Summary(filled.ranked) + " | " + Summary(empty.ranked) + " | " + Summary(unreachable.ranked));
 
+    GearWishChecks(checks);
     GroupChecks(checks, bot, candidate);
     return checks;
 }

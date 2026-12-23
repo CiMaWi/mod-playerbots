@@ -12,6 +12,7 @@
 
 #include "LoadoutRules.h"
 
+class Aura;
 class Player;
 
 namespace LoadoutRules
@@ -41,6 +42,10 @@ void QueueConverge(Player* bot);
 // The bot's own map thread, at each map arrival: queues Converge only when the active group is not the wanted one
 // (two reads, O(1)); this ends every deferral and the leave's teleport
 void OnMapChanged(Player* bot);
+
+// The bot's map thread, at the end of each of its auras (BotEvents): one that stunned or disarmed it runs the map
+// arrival's check, so a swap that waited for its equipment (SwapStep::Wait) runs now (loadouts WLOL3)
+void OnAuraEnded(Player* bot, Aura const* aura);
 
 // The group the bot's place wants: 1 on a battleground or arena map, else 0
 uint8_t WantedGroup(Player* bot);

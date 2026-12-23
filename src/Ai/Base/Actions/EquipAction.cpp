@@ -25,6 +25,7 @@
 #include "LoadoutSwap.h"
 #include "Playerbots.h"
 #include "RandomItemMgr.h"
+#include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldLog.h"
 
@@ -37,6 +38,7 @@ struct WornItem
     uint32 entry = 0;
     int32 randomPropertyId = 0;
     bool broken = false;
+    PieceEnchants on;  // what is on it (item-use WI22a): the row scores it as it was worn
 };
 using WornItems = std::array<WornItem, EQUIPMENT_SLOT_END>;
 constexpr uint8 NO_ROW_SLOT = EQUIPMENT_SLOT_END;
@@ -53,7 +55,7 @@ WornItems ReadWorn(Player* bot)
 
         bool const broken =
             item->GetUInt32Value(ITEM_FIELD_DURABILITY) == 0 && item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0;
-        worn[slot] = {item->GetGUID(), proto->ItemId, item->GetItemRandomPropertyId(), broken};
+        worn[slot] = {item->GetGUID(), proto->ItemId, item->GetItemRandomPropertyId(), broken, PieceEnchants::Of(item)};
     }
     return worn;
 }
@@ -122,12 +124,18 @@ void LogEquips(Player* bot, WornItems const& before)
             continue;
 
         WornItem const& worn = before[slot];
-        float const score = calculator.CalculateItem(after[slot].entry, after[slot].randomPropertyId);
-        float const wornScore = worn.entry ? calculator.CalculateItem(worn.entry, worn.randomPropertyId) : 0.0f;
+        float const score = calculator.CalculatePiece(after[slot].entry, after[slot].randomPropertyId, after[slot].on);
+        float const wornScore =
+            worn.entry ? calculator.CalculatePiece(worn.entry, worn.randomPropertyId, worn.on) : 0.0f;
+        // The part of the worn score that its enchant and gems made (0 for a bare piece): equip_lost_upgrade reads it
+        float const adorned = worn.entry && worn.on.Any()
+                                  ? wornScore - calculator.CalculateItem(worn.entry, worn.randomPropertyId)
+                                  : 0.0f;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Gear, "equip", EquipReason(bot, worn), score,
                            {{"worn", wornScore},
                             {"off", static_cast<float>(off[slot][0])},
-                            {"off2", static_cast<float>(off[slot][1])}},
+                            {"off2", static_cast<float>(off[slot][1])},
+                            {"adorned", adorned}},
                            after[slot].entry);
     }
 }
@@ -312,14 +320,13 @@ void EquipAction::EquipItem(Item* item)
             StatsWeightCalculator calculator(bot);
             calculator.SetUpForEquipCompare();
 
-            // Calculate item scores once and store them; an empty hand takes any weapon (Replaces)
-            float newItemScore = calculator.CalculateItem(itemId, item->GetItemRandomPropertyId());
-            float mainHandScore = mainHandItem ? calculator.CalculateItem(mainHandItem->GetTemplate()->ItemId,
-                                                                          mainHandItem->GetItemRandomPropertyId())
-                                               : std::numeric_limits<float>::lowest();
-            float offHandScore = offHandItem ? calculator.CalculateItem(offHandItem->GetTemplate()->ItemId,
-                                                                        offHandItem->GetItemRandomPropertyId())
-                                             : std::numeric_limits<float>::lowest();
+            // Calculate item scores once and store them, each piece as it is (item-use WI.17); an empty hand takes
+            // any weapon (Replaces)
+            float newItemScore = calculator.CalculatePiece(item);
+            float mainHandScore =
+                mainHandItem ? calculator.CalculatePiece(mainHandItem) : std::numeric_limits<float>::lowest();
+            float offHandScore =
+                offHandItem ? calculator.CalculatePiece(offHandItem) : std::numeric_limits<float>::lowest();
 
             // Determine where this weapon can go
             bool canGoMain = (invType == INVTYPE_WEAPON ||
@@ -438,15 +445,10 @@ void EquipAction::EquipItem(Item* item)
                     StatsWeightCalculator calc(bot);
                     calc.SetUpForEquipCompare();
 
-                    // Calculate new item score with random properties
-                    int32 newItemRandomProp = item->GetItemRandomPropertyId();
-                    float newItemScore = calc.CalculateItem(itemId, newItemRandomProp);
-
-                    // Calculate equipped items scores with random properties
-                    int32 firstRandomProp = equippedItems[0]->GetItemRandomPropertyId();
-                    int32 secondRandomProp = equippedItems[1]->GetItemRandomPropertyId();
-                    float firstItemScore = calc.CalculateItem(equippedItems[0]->GetTemplate()->ItemId, firstRandomProp);
-                    float secondItemScore = calc.CalculateItem(equippedItems[1]->GetTemplate()->ItemId, secondRandomProp);
+                    // Each piece as it is: random property, enchant and gems (item-use WI.17)
+                    float newItemScore = calc.CalculatePiece(item);
+                    float firstItemScore = calc.CalculatePiece(equippedItems[0]);
+                    float secondItemScore = calc.CalculatePiece(equippedItems[1]);
 
                     // Determine which slot (if any) should be replaced
                     bool betterThanFirst = Replaces(newItemScore, equippedItems[0], firstItemScore);

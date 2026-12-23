@@ -21,6 +21,8 @@
 #include "BridgeIntentEffect.h"
 #include "BridgeTexts.h"
 
+class PlayerbotAI;
+
 // The abilities a conversation partner can ask a bot for, one row each: the acts Execute runs and the topics
 // ReadBotStateTopic reads. A new verb is one Intent value and one row (with its check and effect) in
 // BridgeAbilities.cpp; a new topic is one BotStateTopic value, one row below and its reader in BridgeBotState.cpp.
@@ -46,7 +48,6 @@ enum class ParamKind : uint8_t
     Spell,
     Quest,
     Choice,  // One of the parameter's Choices
-    Flag,    // Yes or no
     Count
 };
 
@@ -58,7 +59,6 @@ enum class OrderField : uint8_t
     PlaceName,  // A known place's name or "x,y,z,map"
     QuestId,
     Shape,      // FormationShape: the index of the choice plus one
-    Enabled,    // SaveMana's yes or no
     ItemName,   // An item the bot carries, by name
     SpellName,  // A spell the bot knows, by name
     Choice,     // The index of the choice, for a row other than Mark and Formation
@@ -99,7 +99,8 @@ enum class Completion : uint8_t
 enum class QuestFrom : uint8_t
 {
     Log,
-    Shared
+    Shared,
+    Aim  // groups-2 GR20 (group_aim): a quest of the log, or the word questing (Acts::GROUP_AIM_QUESTING) or none: 0
 };
 
 struct ParamRow
@@ -177,7 +178,7 @@ bool IsUnavailable(Intent operation);
 
 // The number of Intent values: the rows' verbs and the three without one (BridgeAbilities.cpp checks it against the
 // table). A new verb is appended to Intent, given its row and counted here; mod-ollama-chat asserts its own count.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::UseItem) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GroupAim) + 1;
 
 // The wire's verb of an operation: its row's name, else the word the three without a row have on the wire; empty for
 // a value outside the enum. FindIntent is the inverse: a row by name, then the three; none for any other word.
@@ -189,6 +190,16 @@ std::span<Refusal const> CommonRefusals();
 
 // The word and sentence of a refusal; None's sentence is empty, and an unknown value reads as None.
 RefusalText const& RefusalWords(Refusal reason);
+// Groups-2 GR18: join_group's rule for a person into the bot's group of bots (CompanyRules::PersonJoins), its
+// refusing term's word; None when the bot has no group or the group takes the person. World thread
+Refusal PersonJoinWord(Player* bot, Player* person);
+// Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing),
+// its refusing term's word; None when the person may set that aim. World thread
+Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId);
+// Groups-2 GR20: follow's effect for a person of the bot's group, after the row's group checks: a random bot in a
+// company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
+// takes the person as master. World thread
+Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
 
 bool Takes(AbilityRow const& row, OrderField field);
 // The row's parameter carried in the field; null for none.
@@ -379,6 +390,12 @@ inline constexpr TopicRow TopicTable[] = {{.Topic = BotStateTopic::Inventory,
                                            .Sentence = BridgeTexts::Lookups::AUCTION_SENTENCE,
                                            .Params = {},
                                            .Limit = 8,
+                                           .Lines = true},
+                                          {.Topic = BotStateTopic::Group,
+                                           .Name = "group",
+                                           .Sentence = BridgeTexts::Lookups::GROUP_SENTENCE,
+                                           .Params = {},
+                                           .Limit = 8,
                                            .Lines = true}};
 
 constexpr bool TopicTableInOrder()
@@ -387,7 +404,7 @@ constexpr bool TopicTableInOrder()
         if (static_cast<std::size_t>(TopicTable[index].Topic) != index)
             return false;
 
-    return static_cast<std::size_t>(BotStateTopic::Auction) + 1 == std::size(TopicTable);
+    return static_cast<std::size_t>(BotStateTopic::Group) + 1 == std::size(TopicTable);
 }
 static_assert(TopicTableInOrder(), "one row per BotStateTopic, in the enum's order");
 static_assert(TopicRowsValid(TopicTable), "a topic takes at most one parameter, a name; a new one answers lines");

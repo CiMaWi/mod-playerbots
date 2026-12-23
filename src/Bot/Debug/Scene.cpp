@@ -253,25 +253,29 @@ void FillUnits(Steering::Store const* steer, AwarenessRules::Picture const& pict
     }
 }
 
-// <store>/scenes/<session>/<utc>-<who>[-<name>].jsonl, the header's session set; WorldLog::Dir() is
-// <store>/<instance>/raw/<session>
-std::filesystem::path SceneFile(SceneFormat::Header& header, std::string_view who, std::string_view name)
+// The header's session and core set; returns the store (WorldLog::Dir() is <store>/<instance>/raw/<session>)
+std::filesystem::path StampSession(SceneFormat::Header& header)
 {
     std::filesystem::path session(WorldLog::Dir());
     if (!session.has_filename())
         session = session.parent_path();
     header.session = session.filename().string();
     header.core = GitRevision::GetHash();
-    return session.parent_path().parent_path().parent_path() / "scenes" / header.session /
-           SceneFormat::FileName(WorldLog::NowMs(), who, name);
+    return session.parent_path().parent_path().parent_path();
+}
+
+// <store>/scenes/<session>/<utc>-<who>[-<name>].jsonl, the header's session set
+std::filesystem::path SceneFile(SceneFormat::Header& header, std::string_view who, std::string_view name)
+{
+    std::filesystem::path const store = StampSession(header);
+    return store / "scenes" / header.session / SceneFormat::FileName(WorldLog::NowMs(), who, name);
 }
 
 // World thread: the frames handed to the writer thread, which formats them; the reply (frames and file, or why none)
 template <class Frames>
-std::string Queue(SceneFormat::Header header, std::shared_ptr<Frames const> frames, std::string_view who,
-                  std::string_view name)
+std::string Queue(SceneFormat::Header const& header, std::shared_ptr<Frames const> frames,
+                  std::filesystem::path const& file)
 {
-    std::filesystem::path const file = SceneFile(header, who, name);
     double const seconds = static_cast<double>(frames->back().t - frames->front().t) / 1000.0;
     size_t const count = frames->size();
     bool const queued = WorldLogWriter::Instance().EnqueueFile(
@@ -293,8 +297,10 @@ void EndRecording(PlayerSlot& slot)
     Scene::anyPlayer.store(any, std::memory_order_relaxed);
 }
 
-// World thread: a player's frames written under `name`; with `end` the recording ends and its slot is free
-std::string WritePlayer(PlayerSlot& slot, Player* player, std::string_view name, bool end)
+// World thread: a player's frames written under `name` (or to `to`, a whole path); with `end` the recording ends and
+// its slot is free
+std::string WritePlayer(PlayerSlot& slot, Player* player, std::string_view name, bool end,
+                        std::filesystem::path const& to = {})
 {
     PlayerRecording& recording = *slot.recording;
     std::string reply = "no frame yet";
@@ -308,7 +314,12 @@ std::string WritePlayer(PlayerSlot& slot, Player* player, std::string_view name,
         // The end moves the frames out; a piece (a mark) copies them and the recording goes on
         auto frames = end ? std::make_shared<std::deque<SceneFormat::Frame>>(recording.pile.Take())
                           : std::make_shared<std::deque<SceneFormat::Frame>>(recording.pile.Frames());
-        reply = Queue<std::deque<SceneFormat::Frame>>(header, frames, "player", name);
+        std::filesystem::path file = to;
+        if (file.empty())
+            file = SceneFile(header, "player", name);
+        else
+            StampSession(header);
+        reply = Queue<std::deque<SceneFormat::Frame>>(header, frames, file);
     }
     if (end)
         EndRecording(slot);
@@ -410,19 +421,20 @@ std::string Scene::Write(Player* bot, std::string_view name)
     header.who = bot->GetName();
     header.map = bot->GetMapId();
     header.instance = bot->GetInstanceId();
+    std::filesystem::path const file = SceneFile(header, header.who, name);
     return Queue<std::vector<SceneFormat::Frame>>(
-        header, std::make_shared<std::vector<SceneFormat::Frame>>(ring.Ordered()), header.who, name);
+        header, std::make_shared<std::vector<SceneFormat::Frame>>(ring.Ordered()), file);
 }
 
-void Scene::SamplePlayer(Player* player)
+void Scene::SamplePlayer(Player* player, bool now)
 {
     PlayerSlot* const slot = PlayerSlotOf(player->GetGUID().GetCounter());
     if (!slot || !slot->recording || !player->IsInWorld())
         return;
 
     PlayerRecording& recording = *slot->recording;
-    // Full, it waits for the world thread's write (UpdatePlayers)
-    if (recording.pile.Full() || !SceneFormat::Due(recording.clock, getMSTime()))
+    // Full, it waits for the world thread's write (UpdatePlayers); `now` (a death) takes its frame out of turn
+    if (recording.pile.Full() || (!SceneFormat::Due(recording.clock, getMSTime()) && !now))
         return;
 
     PerfMonitorOperation* pmo =
@@ -469,6 +481,37 @@ void Scene::OnLogout(Player* player)
 
     std::string const reply = WritePlayer(*slot, player, "logout", true);
     LOG_INFO("playerbots", "WATCH: scene {}: logout, the recording ends: {}", player->GetName(), reply);
+}
+
+std::string Scene::StartPlayer(Player* player)
+{
+    if (!WorldLog::Active())
+        return "WORLDLOG off: Playerbots.WorldLog.Dir was empty at startup";
+    if (PlayerSlot const* const slot = PlayerSlotOf(player->GetGUID().GetCounter()))
+        return Acore::StringFormat("a scene recording runs already ({} frames)",
+                                   slot->recording ? slot->recording->pile.Count() : 0);
+
+    auto const open = std::find_if(players.begin(), players.end(),
+                                   [](PlayerSlot const& each) { return !each.key.load(std::memory_order_relaxed); });
+    if (open == players.end())
+        return Acore::StringFormat("{} players record already, none more", PLAYER_SLOTS);
+    open->recording = std::make_unique<PlayerRecording>();
+    open->key.store(player->GetGUID().GetCounter(), std::memory_order_relaxed);
+    anyPlayer.store(true, std::memory_order_relaxed);
+    return {};
+}
+
+bool Scene::StopPlayer(Player* player, std::string const& file, std::string& reply)
+{
+    PlayerSlot* const slot = PlayerSlotOf(player->GetGUID().GetCounter());
+    if (!slot || !slot->recording)
+    {
+        reply = "not recording";
+        return false;
+    }
+    bool const frames = slot->recording->pile.Count() > 0;
+    reply = WritePlayer(*slot, player, {}, true, std::filesystem::path(file));
+    return frames;
 }
 
 std::string Scene::MarkPiece(Player* marker, std::string_view name)
@@ -527,28 +570,12 @@ bool Scene::HandleCommand(ChatHandler* handler, char const* args)
     else if (GET_PLAYERBOT_AI(player))
         handler->PSendSysMessage("WATCH: scene: {} is a bot; .playerbots watch {} records it", player->GetName(),
                                  player->GetName());
-    else if (!WorldLog::Active())
-        handler->PSendSysMessage("WATCH: scene {}: WORLDLOG off: Playerbots.WorldLog.Dir was empty at startup",
-                                 player->GetName());
-    else if (PlayerSlot const* const slot = PlayerSlotOf(player->GetGUID().GetCounter()))
-        handler->PSendSysMessage("WATCH: scene {}: recording already ({} frames)", player->GetName(),
-                                 slot->recording ? slot->recording->pile.Count() : 0);
+    else if (std::string const why = StartPlayer(player); !why.empty())
+        handler->PSendSysMessage("WATCH: scene {}: {}", player->GetName(), why);
     else
-    {
-        auto const open = std::find_if(players.begin(), players.end(), [](PlayerSlot const& each)
-                                       { return !each.key.load(std::memory_order_relaxed); });
-        if (open == players.end())
-            handler->PSendSysMessage("WATCH: scene: {} players record already, none more", PLAYER_SLOTS);
-        else
-        {
-            open->recording = std::make_unique<PlayerRecording>();
-            open->key.store(player->GetGUID().GetCounter(), std::memory_order_relaxed);
-            anyPlayer.store(true, std::memory_order_relaxed);
-            handler->PSendSysMessage(
-                "WATCH: scene {}: recording, two frames a second for at most thirty minutes; "
-                ".playerbots scene me stop [<name>] writes it",
-                player->GetName());
-        }
-    }
+        handler->PSendSysMessage(
+            "WATCH: scene {}: recording, two frames a second for at most thirty minutes; "
+            ".playerbots scene me stop [<name>] writes it",
+            player->GetName());
     return true;
 }

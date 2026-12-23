@@ -34,6 +34,7 @@ enum class Owner : std::uint8_t
     Combat,
     Control,
     Steer,  // AS18b: the steering layer goes round a creature for the walk (Steering::Walks)
+    Rest,   // AU.26: a recovery or a rest to full (OwnerFacts::rests)
     Exempt
 };
 
@@ -79,6 +80,8 @@ inline char const* ResumeWord(Owner owner)
             return "control";
         case Owner::Steer:
             return "steer";
+        case Owner::Rest:
+            return "rest";
         default:
             return nullptr;
     }
@@ -101,6 +104,7 @@ struct OwnerFacts
     bool hasLeg{false};
     bool walks{false};    // the leg is a walk, or a transport leg's approach
     bool steered{false};  // the steering layer goes round a creature for the walk (AS18b, Steering::Walks)
+    bool rests{false};    // AU.26: the bot's recovery or its rest to full runs (RestClock::Pauses)
 };
 
 constexpr Owner OwnerOf(OwnerFacts const& facts)
@@ -113,6 +117,8 @@ constexpr Owner OwnerOf(OwnerFacts const& facts)
         return Owner::Exempt;
     if (!facts.canMove)
         return Owner::Control;
+    if (facts.rests)
+        return Owner::Rest;
     if (facts.loot)
         return Owner::Loot;
     if (facts.giver)
@@ -152,6 +158,8 @@ public:
     {
         Sample sample{!_observed, combat != _combat, _observed && lootCompleted != _lootCompleted};
         bool const acting = owner == Owner::Walk || owner == Owner::Leg;
+        if (!acting)
+            ++_breaks;
         if (_observed && _timeValid && owner == _owner && acting)
         {
             std::uint32_t const elapsed = now - _lastMs;
@@ -303,6 +311,8 @@ public:
 
     char const* TakeResume() { return ResumeWord(std::exchange(_resume, Owner::Exempt)); }
 
+    // Samples that found the bot's time owned by neither the walk nor the leg (the still rule, PB13i)
+    std::uint32_t Breaks() const { return _breaks; }
     std::uint32_t RouteMs() const { return _routeMs; }
     std::uint32_t LegMs() const { return _legMs; }
     std::uint32_t WalkMs() const { return _walkMs; }
@@ -343,6 +353,7 @@ private:
     bool _sampled{false};
     bool _rebase{true};
     bool _interruptedWalk{false};
+    std::uint32_t _breaks{0};
     bool _ownsMotion{false};
     bool _attemptedWalk{false};
     bool _probed{false};

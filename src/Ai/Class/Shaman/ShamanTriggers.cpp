@@ -92,7 +92,7 @@ bool WaterBreathingOnPartyTrigger::IsActive()
 // and not on Chain Lightning (1.5 second cast with talents).
 bool ElementalMasteryTrigger::IsActive()
 {
-    return bot->HasSpellCooldown(421);
+    return bot->GetSpellHistory()->HasCooldown(421);
 }
 
 // Checks if Sprit Wolves are out/if Spirit Walk buff is not on the bot/if the cooldown for Spirit Walk is ready.
@@ -141,7 +141,7 @@ bool CallOfTheElementsTrigger::IsActive()
         ActionButton const* const button = bot->GetActionButton(buttonId);
         uint32 const spellId = button && button->GetType() == ACTION_BUTTON_SPELL ? button->GetAction() : 0;
         SpellInfo const* const spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-        if (!spellInfo || !bot->HasSpell(spellId) || bot->HasSpellCooldown(spellId) ||
+        if (!spellInfo || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
             !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST))
             continue;
         cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());

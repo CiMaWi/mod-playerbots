@@ -16,9 +16,9 @@
 #include <string>
 #include <string_view>
 
-#include "GoalModel.h"
 #include "ItemSituation.h"
 #include "ItemUseKinds.h"
+#include "MoneyNeedRules.h"
 #include "TraitRules.h"
 
 // Item use plan WI13, PLAN 3.6 and INTERFACE 1.10: the spend rule. A consumed item is spent when what it saves is
@@ -139,6 +139,8 @@ struct SpendCase
     float thrift{0.0f};
     float daring{0.0f};
     bool control{false};
+    std::uint8_t members{1};  // WI21a: a group item's members who gain (the user too); its share is per member
+    bool trip{false};  // WI21e: the saving is trips spared out of a fight (a repair bot): no fight gate (won, danger)
 };
 
 struct SpendVerdict
@@ -351,13 +353,13 @@ inline SpendVerdict Spend(SpendCase const& spendCase)
     SpendReason gate = SpendReason::Count;
     if (spendCase.control)
         gate = SpendReason::Control;
-    else if (spendCase.won)
+    else if (spendCase.won && !spendCase.trip)
         gate = SpendReason::Won;
     else if (spendCase.freeReadySameNeed)
         gate = SpendReason::FreeReady;
     else if (spendCase.potion && spendCase.potionDrunk)
         gate = SpendReason::PotionKept;
-    else if (danger <= 0.0f)
+    else if (danger <= 0.0f && !spendCase.trip)
         gate = SpendReason::NoDanger;
     if (gate != SpendReason::Count)
     {
@@ -368,6 +370,7 @@ inline SpendVerdict Spend(SpendCase const& spendCase)
     float share = DeathShare(spendCase.kind);
     if (spendCase.kind == Kind::DamageArea)
         share *= static_cast<float>(spendCase.hits);
+    share *= static_cast<float>(std::max<std::uint8_t>(spendCase.members, 1));
     float const chance = std::min(danger * share, danger);
 
     float const death = chance * static_cast<float>(spendCase.deathCopper) *

@@ -121,7 +121,7 @@ Spot MemberSpot(size_t side, size_t index, size_t count)
 // Full health and mana, no cooldowns: the start state of a fight and the state the bots are sent back in
 void Restore(Player* player)
 {
-    player->RemoveAllSpellCooldown();
+    player->GetSpellHistory()->ResetAllCooldowns();
     player->SetFullHealth();
     if (player->GetMaxPower(POWER_MANA))
         player->SetPower(POWER_MANA, player->GetMaxPower(POWER_MANA));

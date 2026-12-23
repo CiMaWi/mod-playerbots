@@ -7,6 +7,7 @@
 #include "UseMeetingStoneAction.h"
 #include "CellImpl.h"
 #include "Event.h"
+#include "EventLog.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "NearestGameObjects.h"
@@ -133,7 +134,7 @@ bool SummonAction::SummonUsingNpcs(Player* summoner, Player* player, bool preser
                 return false;
             }
 
-            if (player->HasSpellCooldown(8690))
+            if (player->GetSpellHistory()->HasCooldown(8690))
             {
                 botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     player == bot ? "meeting_stone_hearthstone_not_ready_self" : "meeting_stone_hearthstone_not_ready_you",
@@ -237,6 +238,8 @@ bool SummonAction::Teleport(Player* summoner, Player* player, bool preserveAuras
                     player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED |
                                                           AURA_INTERRUPT_FLAG_CHANGE_MAP);
                 player->TeleportTo(mapId, x, y, z, 0);
+                // A summon is a teleport cheat (the night check teleports_to_a_group counts it in a purpose group)
+                EventLog::Honesty(player, EventLog::HonestyKind::Teleport, "summon", mapId);
                 if (player->GetPet())
                     player->GetPet()->NearTeleportTo(x, y, z, player->GetOrientation());
                 if (player->GetGuardianPet())

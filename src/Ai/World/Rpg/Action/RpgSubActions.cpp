@@ -369,7 +369,8 @@ std::vector<Item*> RpgTradeUsefulAction::CanGiveItems(GuidPosition guidPosition)
 
     std::vector<Item*> giveItems;
 
-    if (IsRealPlayer(botAI->GetMaster()) || !GET_PLAYERBOT_AI(player))
+    // A bot a person plays beside (an account alt) gives none of its items away; a random bot has no master (GR.6)
+    if (botAI->HasGameClientMaster() || !GET_PLAYERBOT_AI(player))
         return giveItems;
 
     std::vector<ItemUsage> myUsages = {ITEM_USAGE_NONE, ITEM_USAGE_VENDOR, ITEM_USAGE_AH, ITEM_USAGE_DISENCHANT};
@@ -443,8 +444,9 @@ bool RpgTradeUsefulAction::Execute(Event /*event*/)
                 // bot->Say("End trade with" + chat->FormatWorldobject(player), (bot->GetTeamId() == TEAM_ALLIANCE ?
                 // LANG_COMMON : LANG_ORCISH));
                 WorldPacket p;
-                uint32 status = TRADE_STATUS_TRADE_ACCEPT;
-                p << status;
+                // The core counts an accept only when it echoes the partner's current offer version.
+                uint32 const offerVersion = player->GetTradeData() ? player->GetTradeData()->GetServerStateIndex() : 0;
+                p << offerVersion;
                 bot->GetSession()->HandleAcceptTradeOpcode(p);
             }
         }

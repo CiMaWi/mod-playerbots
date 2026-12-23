@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotFactory.h"
+#include "SpellHistory.h"
 #include "PlayerbotsDatabase.h"
 #include "AccountMgr.h"
 #include "AiFactory.h"
@@ -18,6 +19,8 @@
 #include "EventLogFormat.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "GemReader.h"
+#include "GemRules.h"
 #include "GuildMgr.h"
 #include "InventoryAction.h"
 #include "Item.h"
@@ -44,6 +47,7 @@
 #include "QuestDef.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotFactory.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
 #include "StatsWeightCalculator.h"
@@ -714,7 +718,7 @@ void PlayerbotFactory::Randomize(bool incremental)
         }
     }
     ClearInventory();
-    bot->RemoveAllSpellCooldown();
+    bot->GetSpellHistory()->ResetAllCooldowns();
     UnbindInstance();
 
     bot->GiveLevel(level);
@@ -2661,18 +2665,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
         if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
             continue;
 
-        if (level < 50 && (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2))
-            continue;
-
-        if (level < 30 && (slot == EQUIPMENT_SLOT_NECK || slot == EQUIPMENT_SLOT_HEAD))
-            continue;
-
-        if (level < 20 && (slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2))
-            continue;
-
-        if (level < 5 && (slot != EQUIPMENT_SLOT_MAINHAND) && (slot != EQUIPMENT_SLOT_OFFHAND) &&
-            (slot != EQUIPMENT_SLOT_FEET) && (slot != EQUIPMENT_SLOT_LEGS) && (slot != EQUIPMENT_SLOT_CHEST) &&
-            (slot != EQUIPMENT_SLOT_RANGED))
+        if (level < LoadoutRules::FilledFromLevel(slot))
             continue;
 
         // Exclude resilience weighting for trinkets
@@ -2930,18 +2923,7 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
             if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
                 continue;
 
-            if (level < 50 && (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2))
-                continue;
-
-            if (level < 30 && (slot == EQUIPMENT_SLOT_NECK || slot == EQUIPMENT_SLOT_HEAD))
-                continue;
-
-            if (level < 20 && (slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2))
-                continue;
-
-            if (level < 5 && (slot != EQUIPMENT_SLOT_MAINHAND) && (slot != EQUIPMENT_SLOT_OFFHAND) &&
-                (slot != EQUIPMENT_SLOT_FEET) && (slot != EQUIPMENT_SLOT_LEGS) && (slot != EQUIPMENT_SLOT_CHEST) &&
-                (slot != EQUIPMENT_SLOT_RANGED))
+            if (level < LoadoutRules::FilledFromLevel(slot))
                 continue;
 
             // CC-break trinket was force-equipped in the main pass; leave it alone.
@@ -4677,53 +4659,6 @@ void PlayerbotFactory::InitPotions()
     }
 }
 
-std::vector<uint32> PlayerbotFactory::GetCurrentGemsCount()
-{
-    std::vector<uint32> curcount(4);
-    for (uint8 i = EQUIPMENT_SLOT_START; i < EQUIPMENT_SLOT_END; ++i)
-    {
-        Item* pItem2 = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (pItem2 && !pItem2->IsBroken() && pItem2->HasSocket())
-        {
-            for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot <= PRISMATIC_ENCHANTMENT_SLOT;
-                 ++enchant_slot)
-            {
-                if (enchant_slot == BONUS_ENCHANTMENT_SLOT)
-                    continue;
-
-                uint32 enchant_id = pItem2->GetEnchantmentId(EnchantmentSlot(enchant_slot));
-                if (!enchant_id)
-                    continue;
-
-                SpellItemEnchantmentEntry const* enchantEntry = sSpellItemEnchantmentStore.LookupEntry(enchant_id);
-                if (!enchantEntry)
-                    continue;
-
-                uint32 gemid = enchantEntry->GemID;
-                if (!gemid)
-                    continue;
-
-                ItemTemplate const* gemProto = sObjectMgr->GetItemTemplate(gemid);
-                if (!gemProto)
-                    continue;
-
-                GemPropertiesEntry const* gemProperty = sGemPropertiesStore.LookupEntry(gemProto->GemProperties);
-                if (!gemProperty)
-                    continue;
-
-                uint8 GemColor = gemProperty->color;
-
-                for (uint8 b = 0, tmpcolormask = 1; b < 4; b++, tmpcolormask <<= 1)
-                {
-                    if (tmpcolormask & GemColor)
-                        ++curcount[b];
-                }
-            }
-        }
-    }
-    return curcount;
-}
-
 void PlayerbotFactory::InitFood()
 {
     // Only a bot that eats without items skips the food: a persistent bot gets its fresh kit
@@ -5695,12 +5630,55 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
     // const SpellItemEnchantmentEntry* a = sSpellItemEnchantmentStore.LookupEntry(1);
 }
 
+static bool HasMetaSocket(ItemTemplate const* proto)
+{
+    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+        if (proto->Socket[i].Color == SOCKET_COLOR_META)
+            return true;
+    return false;
+}
+
+// Gem one piece by the gem rule, then set the socket bonus as the socket handler does when the gems fit
+// (WorldSession::HandleSocketOpcode); returns the gems set
+static uint32 GemPiece(Player* bot, Item* item, uint8 slot,
+                       std::vector<std::pair<GemRules::Gem, uint32>> const& availableGems,
+                       StatsWeightCalculator& calculator)
+{
+    uint32 const quality = item->GetTemplate()->Quality;
+    std::vector<GemRules::Gem> candidates;
+    for (auto const& [gem, gemQuality] : availableGems)
+        if (gemQuality <= quality)
+            candidates.push_back(gem);
+
+    GemRules::Pick const pick =
+        GemRules::Choose(GemReader::PieceOf(item, calculator), GemReader::BodyOf(bot, slot, &calculator), candidates);
+    uint32 set = 0;
+    for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+    {
+        if (pick.choice[i] < 0)
+            continue;
+        EnchantmentSlot const enchantSlot = EnchantmentSlot(SOCK_ENCHANTMENT_SLOT + i);
+        bot->ApplyEnchantment(item, enchantSlot, false);
+        item->SetEnchantment(enchantSlot, candidates[pick.choice[i]].enchant, 0, 0, bot->GetGUID());
+        bot->ApplyEnchantment(item, enchantSlot, true);
+        ++set;
+    }
+
+    uint32 const bonus = item->GemsFitSockets() ? item->GetTemplate()->socketBonus : 0;
+    if (item->GetEnchantmentId(BONUS_ENCHANTMENT_SLOT) != bonus)
+    {
+        bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, false);
+        item->SetEnchantment(BONUS_ENCHANTMENT_SLOT, bonus, 0, 0, bot->GetGUID());
+        bot->ApplyEnchantment(item, BONUS_ENCHANTMENT_SLOT, true);
+    }
+    return set;
+}
+
 void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 {
-    std::vector<uint32> curCount = GetCurrentGemsCount();
-    uint8 jewelersCount = 0;
-    int requiredActive = 2;
-    std::vector<uint32> availableGems;
+    StatsWeightCalculator calculator(bot);
+    // The gems the bot may get, with their quality (a piece takes none above its own); the gem rule picks among them
+    std::vector<std::pair<GemRules::Gem, uint32>> availableGems;
     for (uint32 const& enchantGem : enchantGemIdCache)
     {
         ItemTemplate const* gemTemplate = sObjectMgr->GetItemTemplate(enchantGem);
@@ -5733,11 +5711,11 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (enchant->requiredLevel > bot->GetLevel())
             continue;
 
-        availableGems.push_back(enchantGem);
+        availableGems.emplace_back(GemReader::GemOf(gemTemplate, enchant_id, &calculator), gemTemplate->Quality);
     }
-    StatsWeightCalculator calculator(bot);
     uint32 enchants = 0;  // profession coverage WPC36: the pass's permanent enchants and gems, for its honesty row
     uint32 gems = 0;
+    std::vector<uint8> metaPieces;
     for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
@@ -5817,86 +5795,15 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (!item->HasSocket())
             continue;
 
-        // A buckle's gem goes into the first colourless template socket - see WorldSession::HandleSocketOpcode.
-        uint8 firstPrismatic = 0;
-        while (firstPrismatic < MAX_GEM_SOCKETS && item->GetTemplate()->Socket[firstPrismatic].Color)
-            ++firstPrismatic;
-
-        bool const hasPrismaticSocket = item->GetEnchantmentId(PRISMATIC_ENCHANTMENT_SLOT) != 0;
-
-        for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS;
-             ++enchant_slot)
-        {
-            uint32 socketIndex = enchant_slot - SOCK_ENCHANTMENT_SLOT;
-            uint8 socketColor = item->GetTemplate()->Socket[socketIndex].Color;
-
-            // The buckle socket takes any gem the meta check below lets through.
-            bool const isPrismatic = !socketColor && hasPrismaticSocket && socketIndex == firstPrismatic;
-            if (!socketColor && !isPrismatic)
-                continue;
-
-            int32 enchantIdChosen = -1;
-            bool jewelersGemChosen;
-            float bestGemScore = -1;
-            for (uint32& enchantGem : availableGems)
-            {
-                ItemTemplate const* gemTemplate = sObjectMgr->GetItemTemplate(enchantGem);
-                if (!gemTemplate)
-                    continue;
-
-                if (gemTemplate->Quality > item->GetTemplate()->Quality)
-                    continue;
-
-                // Limit jewelers (JC) epic gems to 3
-                bool isJewelersGem = gemTemplate->ItemLimitCategory == 2;
-                if (isJewelersGem && jewelersCount >= 3)
-                    continue;
-
-                GemPropertiesEntry const* gemProperties = sGemPropertiesStore.LookupEntry(gemTemplate->GemProperties);
-                if (!gemProperties)
-                    continue;
-
-                if ((socketColor & gemProperties->color) == 0 && gemProperties->color == 1)  // meta socket
-                    continue;
-
-                uint32 enchant_id = gemProperties->spellitemenchantement;
-                if (!enchant_id)
-                    continue;
-
-                StatsWeightCalculator calculator(bot);
-                float score = calculator.CalculateEnchant(enchant_id);
-                if (curCount[0] != 0)
-                {
-                    // Ensure meta gem activation
-                    for (size_t i = 1; i < curCount.size(); i++)
-                    {
-                        if (curCount[i] < (uint32)requiredActive && (gemProperties->color & (1 << i)))
-                        {
-                            score *= 2;
-                            break;
-                        }
-                    }
-                }
-                if (socketColor & gemProperties->color)
-                    score *= 1.2f;
-                if (score > bestGemScore)
-                {
-                    enchantIdChosen = enchant_id;
-                    bestGemScore = score;
-                    jewelersGemChosen = isJewelersGem;
-                }
-            }
-            if (enchantIdChosen == -1)
-                continue;
-            bot->ApplyEnchantment(item, EnchantmentSlot(enchant_slot), false);
-            item->SetEnchantment(EnchantmentSlot(enchant_slot), enchantIdChosen, 0, 0, bot->GetGUID());
-            bot->ApplyEnchantment(item, EnchantmentSlot(enchant_slot), true);
-            ++gems;
-            curCount = GetCurrentGemsCount();
-            if (jewelersGemChosen)
-                ++jewelersCount;
-        }
+        // A meta's condition counts the gems on every piece: pieces with a meta socket get theirs last
+        if (HasMetaSocket(item->GetTemplate()))
+            metaPieces.push_back(slot);
+        else
+            gems += GemPiece(bot, item, slot, availableGems, calculator);
     }
+    for (uint8 slot : metaPieces)
+        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            gems += GemPiece(bot, item, slot, availableGems, calculator);
     // Profession coverage WPC36 (DECISIONS WPC.25): a persistent bot's enchants come from a cast or a scroll; the
     // factory's are counted, one row per pass that set any (amount the permanent enchants, id the gems)
     if (enchants || gems)

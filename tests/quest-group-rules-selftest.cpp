@@ -127,6 +127,18 @@ void Table()
     Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
+    // Groups-2 GR16d (plan 3.4(c)): a company member with nothing of its own near its person and work of its own
+    // elsewhere does not stay and is the leaver; one with no work of its own anywhere stays; the person, never
+    // reviewed, is never the leaver
+    Member elsewhere = Idle(10.0f);
+    elsewhere.shared = AtPerson(elsewhere.shared);
+    Member nowhere = Idle(0.0f);
+    nowhere.shared = AtPerson(nowhere.shared);
+    std::vector<Member> const company{Idle(0.0f), elsewhere, nowhere};
+    Check(!Stays(elsewhere, tuning, 3) && Shortfall(elsewhere, tuning, 3) == 1.0f && Stays(nowhere, tuning, 3),
+          "a company member with nothing near its person and its own work elsewhere does not stay");
+    Check(Leaver(company, 0b110u, tuning) == 1 && Leaver(company, 0b100u, tuning) == -1,
+          "of a company's reviewed members the one with its work elsewhere leaves; the person is never reviewed");
 
     // WS18c (WS.57): a pair's bar lies the pair bonus (10) below alone; a third raises it by the join step (5), a
     // fourth by the fourth step (10) more
@@ -1406,6 +1418,30 @@ void AwayByMap()
             !NoPlan(std::vector<PlanShare>{{false, true}}, true),
         "no plan (WSL3g-fix): a member waited out (left out of the plan, away with work) keeps the group (mutant: the "
         "plan after the wait ends it at once)");
+    {
+        // Groups-2 GR6 (the WSL3g landing's note): a roster change clears the waited-out mark with the others. Waited
+        // out, a new roster, away again (no wait ended for it this time): not left out, so its work is not the
+        // group's plan and the jobs take it (mutant: the roster reset keeps `waitedOut`)
+        AwayMarks marks;
+        marks.Seen(true, 100);
+        marks.waitedOut = true;
+        bool const out = marks.LeftOut();
+        marks.NewRoster();
+        bool const cleared = !marks.away && !marks.waitedOut && marks.awaySince == 0 && !marks.LeftOut();
+        marks.Seen(true, 500);
+        Check(out && cleared && marks.away && marks.awaySince == 500 && !marks.waitedOut && !marks.LeftOut() &&
+                  NoPlan(std::vector<PlanShare>{{true, false}}, marks.LeftOut()),
+              "away marks (GR6): waited out, a roster change, away again: not left out, the clock restarts");
+        AwayMarks back;
+        back.Seen(true, 10);
+        back.waitedOut = true;
+        bool const keeps = back.LeftOut() && back.awaySince == 10;
+        back.Seen(true, 20);
+        bool const stays = back.LeftOut() && back.awaySince == 10;
+        back.Seen(false, 30);
+        Check(keeps && stays && !back.away && !back.waitedOut && back.awaySince == 0 && !back.LeftOut(),
+              "away marks (GR6): a waited-out member stays left out while away and is clean once seen back");
+    }
 
     Tuning const tuning;
     Member member;
@@ -1503,6 +1539,216 @@ void AwayByMap()
               (first.empty() ? std::string() : "; first: " + first));
 }
 
+// Groups-2 GR3b (GR.5): a questing purpose has a board plan or ends `no_plan`. The board's sweep every 5 s gives
+// PlanBound `planned` (its entry holds a published plan); the cases are the causes GR3a's reading found or allows
+void PlanBoundTable()
+{
+    constexpr std::uint32_t STEP = 5000;
+    constexpr std::uint32_t BOUND = 600000;
+    // `planned(i)` at sweep i from `start`: the sweeps at which the end is due
+    auto const run = [](std::uint32_t start, std::size_t sweeps, std::function<bool(std::size_t)> const& planned)
+    {
+        PlanBound bound;
+        std::vector<std::size_t> due;
+        for (std::size_t i = 0; i < sweeps; ++i)
+            if (bound.Due(planned(i), start + static_cast<std::uint32_t>(i) * STEP, BOUND))
+                due.push_back(i);
+        return due;
+    };
+    constexpr std::size_t perBound = BOUND / STEP;
+    // A restored group split over maps whose build keeps failing (`failed` rises, no plan published) and a group
+    // whose entry is absent (no member wrote) read the same: never planned
+    std::vector<std::size_t> const never = run(1000, perBound + 2, [](std::size_t) { return false; });
+    Check(never.size() == 1 && never[0] == perBound,
+          "split at start / entry absent (invariants 1, 2): never planned, the end is due once, the first sweep a "
+          "bound after the first that saw no plan");
+    std::vector<std::size_t> const twice = run(1000, 2 * perBound + 2, [](std::size_t) { return false; });
+    Check(twice.size() == 2 && twice[1] - twice[0] == perBound,
+          "idempotent end (invariant 4): due at no sweep after it until another bound has passed (a refused end)");
+    Check(run(1000, 3 * perBound, [](std::size_t) { return true; }).empty(),
+          "group of one, or any group, that plans (invariant 3): a published plan is never ended by the bound");
+    Check(run(1000, 3 * perBound, [](std::size_t i) { return i < 10 || i > perBound - 2; }).empty(),
+          "a roster change (the plan goes until the members wrote again) shorter than the bound ends nothing");
+    constexpr std::size_t lostAt = perBound / 2 + 5;
+    std::vector<std::size_t> const again =
+        run(1000, 3 * perBound, [](std::size_t i) { return i >= perBound / 2 && i < lostAt; });
+    Check(again.size() == 2 && again[0] == lostAt + perBound,
+          "a plan back stops the clock: lost again, the bound counts from then");
+    std::vector<std::size_t> const wrapped =
+        run(0xFFFFFFFFu - 2 * STEP, perBound + 2, [](std::size_t) { return false; });
+    Check(wrapped.size() == 1 && wrapped[0] == perBound, "the millisecond clock's wrap counts on");
+    Tuning const tuning;
+    Check(tuning.PlanSeconds > tuning.WaitSeconds,
+          "the bound lies beyond a stop's wait: a group waiting for a member keeps its plan meanwhile");
+}
+
+// Groups-2 GR26b (GR.19): a member is not on one continent while its group works on another. The invariant over
+// generated plans, stops and trips: after any step no questing member holds a trip of its own to another continent than
+// its group's stop (its share is the way to that stop). Counter-cases: on the group's own continent, with an unknown
+// stop, to or from an instance nothing leaves for it
+void ApartTable()
+{
+    using Planner::Goals::Goal;
+    using Planner::Goals::GoalKind;
+    auto const goal = [](GoalKind kind, std::string reason, std::uint32_t map)
+    {
+        Goal made;
+        made.kind = kind;
+        made.reason = std::move(reason);
+        made.place.map = map;
+        return made;
+    };
+    Goal const classFar = goal(GoalKind::Quest, "class_quest_other_map", 530);
+    Goal const classNear = goal(GoalKind::Quest, "class_quest", 0);
+    Goal const stone = goal(GoalKind::Errand, Planner::Goals::BOUND_HEARTH_REASON, 1);
+    Goal const sick = goal(GoalKind::Errand, Planner::Goals::SICK_HEARTH_REASON, 1);
+    Check(IsClassQuest(classFar) && IsClassQuest(classNear) && !IsClassQuest(goal(GoalKind::Quest, "route", 0)) &&
+              !IsClassQuest(goal(GoalKind::Quest, "route_far_other_map", 1)) &&
+              !IsClassQuest(goal(GoalKind::Errand, "class_quest", 1)),
+          "apart: the class quest is one also with the other map's suffix (w7's bots 201 and 580)");
+    Check(
+        OwnTripMap(classFar) == 530u && OwnTripMap(stone) == 1u && OwnTripMap(sick) == 1u &&
+            OwnTripMap(goal(GoalKind::Quest, "route_far_other_map", 0)) == 0u &&
+            OwnTripMap(goal(GoalKind::Quest, "route_far", 1)) == 1u && !OwnTripMap(goal(GoalKind::Quest, "route", 1)) &&
+            !OwnTripMap(goal(GoalKind::Quest, "route_other_map", 1)) &&
+            !OwnTripMap(goal(GoalKind::Errand, "bags_full", 0)),
+        "apart: a trip of its own is the class quest's, the far route's and the stone's, no share and no other errand");
+    Check(JoinsApart(0u, 1u, 0) && !JoinsApart(0u, 0u, 1) && JoinsApart(0u, std::nullopt, 1) &&
+              !JoinsApart(1u, std::nullopt, 1) && !JoinsApart(std::nullopt, 1u, 0) &&
+              !JoinsApart(0u, std::nullopt, 369),
+          "apart: a join is measured at the group's stop, without one where both stand; a bot whose trip goes to the "
+          "group's continent joins");
+    Check(Apart(0u, 1u) && Apart(1u, 0u) && Apart(530u, 571u) && !Apart(1u, 1u) && !Apart(std::nullopt, 1u) &&
+              !Apart(1u, std::nullopt) && !Apart(369u, 0u) && !Apart(0u, 36u),
+          "apart: two continents; not one, not an unknown one, not an instance's");
+    Check(OwnGoal(true, true, 530u, 0u) == Verdict::Apart && OwnGoal(true, false, 530u, 0u) == Verdict::Apart &&
+              OwnGoal(false, false, 1u, 0u) == Verdict::Apart,
+          "apart: a trip apart leaves also when it was chosen before the join, and is no activity's word");
+    Check(OwnGoal(true, true, 0u, 0u) == Verdict::Activity && OwnGoal(true, false, 0u, 0u) == Verdict::Stay &&
+              OwnGoal(false, true, 0u, 0u) == Verdict::Stay &&
+              OwnGoal(true, true, 530u, std::nullopt) == Verdict::Activity,
+          "apart: on the group's continent, or with an unknown stop, the verdict is the old one");
+    Check(std::string(Word(Verdict::Apart)) == "apart", "apart: GroupLeave's word");
+
+    // The stop's map: the held stop's while one is held, else the newest plan's
+    Tuning const tuning;
+    Hold hold;
+    Check(!hold.StopMap(std::nullopt) && hold.StopMap(571u) == 571u, "stop map: none held, the plan's");
+    Planner::QuestOrder order;
+    order.node = 11;
+    order.mapId = 1;
+    order.minutes = 5.0f;
+    hold.Plan(&order, true, false, 1000, tuning);
+    Check(hold.StopMap(0u) == 1u, "stop map: the held stop's, whatever a newer plan leads to");
+    hold.Failed(11, 2000, tuning);
+    Check(!hold.Held().Held() && hold.StopMap(0u) == 0u, "stop map: over, the plan's again");
+
+    // The generator: a group's stop moves between continents, instances and unknown; members choose class quests and
+    // stones anywhere, bots on such trips ask to join. Each step is followed by one tick of every member
+    constexpr std::array<std::uint32_t, 6> MAPS = {0, 1, 530, 571, 36, 369};
+    struct Bot
+    {
+        bool member{true};
+        bool asMember{true};
+        Goal goal;
+    };
+    std::mt19937 random(20261223);
+    auto const pick = [&random](int low, int high) { return std::uniform_int_distribution<int>(low, high)(random); };
+    auto const anyMap = [&pick, &MAPS] { return MAPS[static_cast<std::size_t>(pick(0, 5))]; };
+    std::size_t apart = 0;
+    std::size_t moved = 0;
+    std::size_t kept = 0;
+    std::size_t refused = 0;
+    std::size_t joinedApart = 0;
+    std::string first;
+    for (int run = 0; run < 2000; ++run)
+    {
+        std::vector<Bot> bots(static_cast<std::size_t>(pick(2, 4)));
+        std::optional<std::uint32_t> stop;
+        for (int step = 0; step < 40; ++step)
+        {
+            Bot& bot = bots[static_cast<std::size_t>(pick(0, static_cast<int>(bots.size()) - 1))];
+            int const what = pick(0, 4);
+            std::uint32_t const to = anyMap();
+            char const* said = "share";
+            if (what == 0)
+            {
+                stop = pick(0, 4) ? std::optional<std::uint32_t>(to) : std::nullopt;
+                said = "stop";
+            }
+            else if (what == 1)
+            {
+                constexpr std::array<char const*, 4> TRIPS = {"class_quest", "class_quest_other_map", "route_far",
+                                                              "route_far_other_map"};
+                bot.goal = goal(GoalKind::Quest, TRIPS[static_cast<std::size_t>(pick(0, 3))], to);
+                bot.asMember = bot.member;
+                said = "class";
+            }
+            else if (what == 2)
+            {
+                // The stone: asked before the cast, so the goal starts only after the leave
+                Goal const home =
+                    goal(GoalKind::Errand,
+                         pick(0, 1) ? Planner::Goals::BOUND_HEARTH_REASON : Planner::Goals::SICK_HEARTH_REASON, to);
+                if (bot.member && Apart(OwnTripMap(home), stop))
+                {
+                    bot.member = false;
+                    ++apart;
+                }
+                bot.goal = home;
+                bot.asMember = bot.member;
+                said = "stone";
+            }
+            else if (what == 3 && !bot.member)
+            {
+                // A join while on a trip of its own, refused where its next tick would leave again. Without a stop the
+                // group plans where they stand (`to`)
+                if (JoinsApart(OwnTripMap(bot.goal), stop, to))
+                    ++refused;
+                else
+                {
+                    stop = stop.value_or(to);
+                    joinedApart += Apart(OwnTripMap(bot.goal), stop) ? 1 : 0;
+                    bot.member = true;
+                    bot.asMember = false;
+                }
+                said = "join";
+            }
+            else
+                bot.goal = goal(GoalKind::Quest, "route", stop.value_or(0));
+            for (Bot& each : bots)
+            {
+                if (!each.member)
+                    continue;
+                std::optional<std::uint32_t> const own = OwnTripMap(each.goal);
+                bool const activity = Classify(each.goal.kind, IsClassQuest(each.goal), false) == Use::Activity;
+                Verdict const verdict = OwnGoal(activity, each.asMember, own, stop);
+                // Told apart without Apart: two different ones of the four continents
+                auto const land = [](std::optional<std::uint32_t> map)
+                { return map && *map != 36 && *map != 369 ? static_cast<int>(*map) : -1; };
+                bool const over = land(own) >= 0 && land(stop) >= 0 && land(own) != land(stop);
+                Verdict const old = activity && each.asMember ? Verdict::Activity : Verdict::Stay;
+                if (verdict != Verdict::Stay)
+                    each.member = false;
+                bool const ok = over ? !each.member : verdict == old;
+                apart += verdict == Verdict::Apart ? 1 : 0;
+                moved += verdict == Verdict::Apart && what == 0 ? 1 : 0;
+                kept += each.member && own ? 1 : 0;
+                if (!ok && first.empty())
+                    first = "run " + std::to_string(run) + " step " + std::to_string(step) + " " + said + " own " +
+                            std::to_string(land(own)) + " stop " + std::to_string(land(stop));
+            }
+        }
+    }
+    Check(first.empty(),
+          "apart (invariant): no member holds a trip of its own on another continent than its group's "
+          "stop; else the old verdict: " +
+              first);
+    Check(joinedApart == 0, "apart (invariant): no bot joins a group it would leave apart at its next tick");
+    Check(apart > 1000 && moved > 100 && kept > 1000 && refused > 100,
+          "apart: the generator reached leaves, stops moved away, trips kept and joins refused");
+}
+
 int main()
 {
     Table();
@@ -1519,6 +1765,8 @@ int main()
     RestHoldTable();
     SightLooks();
     AwayByMap();
+    PlanBoundTable();
+    ApartTable();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

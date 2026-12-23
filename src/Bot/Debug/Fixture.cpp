@@ -25,6 +25,7 @@
 #include "LabCopies.h"
 #include "LoadoutBuy.h"
 #include "LoadoutGrantRules.h"
+#include "LoadoutRules.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
 #include "LoadoutSwap.h"
@@ -114,8 +115,9 @@ struct Slots
 {
     std::vector<uint32> filled;
     std::vector<uint32> empty;
-    // empty slots a bot of this level can fill: the factory leaves neck and head empty below 30, rings below 20 and
-    // trinkets below 50, and the off hand and the ranged slot depend on the weapon and the class
+    // empty slots a bot of this level can fill: the factory leaves a slot empty below its LoadoutRules::FilledFromLevel
+    // (neck and head 30, rings and shoulders 20, trinkets 50), and the off hand and the ranged slot depend on the
+    // weapon and the class
     std::vector<uint32> emptyHard;
 };
 
@@ -134,9 +136,7 @@ Slots SlotsOf(Player* bot)
         }
         slots.empty.push_back(slot);
         bool const soft = slot == EQUIPMENT_SLOT_OFFHAND || slot == EQUIPMENT_SLOT_RANGED ||
-                          ((slot == EQUIPMENT_SLOT_NECK || slot == EQUIPMENT_SLOT_HEAD) && level < 30) ||
-                          ((slot == EQUIPMENT_SLOT_FINGER1 || slot == EQUIPMENT_SLOT_FINGER2) && level < 20) ||
-                          ((slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2) && level < 50);
+                          level < LoadoutRules::FilledFromLevel(slot);
         if (!soft)
             slots.emptyHard.push_back(slot);
     }

@@ -117,6 +117,18 @@ void TableChecks()
               std::string_view(Word(Reason::Unperceived)) == "unperceived" &&
               std::string_view(Word(Reason::Cooldown)) == "cooldown" && std::string_view(Word(Scope::Party)) == "party",
           "words: kinds, reasons and scopes");
+    // Groups-2 GR16: the company's wish and suggest are computed rows (StarterMgr::OnWish), no event brings them
+    Check(RowOf(Kind::Wish).Event == EventType::Unknown && RowOf(Kind::Suggest).Event == EventType::Unknown &&
+              std::string_view(Word(Kind::Wish)) == "wish" && std::string_view(Word(Kind::Suggest)) == "suggest",
+          "table: wish and suggest are computed rows with their words");
+    // Groups-2 GR18: the answer to a person's invitation is a computed row (StarterMgr::OnAnswer), whispered to it
+    Check(RowOf(Kind::Answer).Event == EventType::Unknown && std::string_view(Word(Kind::Answer)) == "answer" &&
+              std::string_view(Word(Scope::Whisper)) == "whisper" && KIND_COUNT == 11,
+          "table: answer is a computed row with its word, its scope the whisper");
+    // Groups-2 GR19b: a request's ask to a person is a computed row (StarterMgr::OnAsk), whispered or yelled
+    Check(RowOf(Kind::Ask).Event == EventType::Unknown && std::string_view(Word(Kind::Ask)) == "ask" &&
+              std::string_view(Word(Scope::Yell)) == "yell" && static_cast<int>(Scope::Yell) == 3,
+          "table: ask is a computed row with its word, its scopes the whisper and the yell");
 }
 
 void DecisionChecks()
@@ -135,6 +147,25 @@ void DecisionChecks()
     Check(Offered(praise, Praise(true, true)), "praise: a usable, better item is offered");
     Check(!Offered(praise, Praise(false, true)), "praise: an item the player cannot use is none");
     Check(!Offered(praise, Praise(true, false)), "praise: an item no better than the old one is none");
+
+    // Groups-2 GR16: a wish is said when its own clocks say so (CompanyRules::Step, once per hold): its rows are above
+    // the mark and keep no cooldown of their own, so a wish said again after a hold is offered
+    for (Kind const kind : {Kind::Wish, Kind::Suggest, Kind::Answer, Kind::Ask})
+    {
+        Row const& row = RowOf(kind);
+        Book book;
+        Seen const near = kind == Kind::Answer ? Near(Scope::Whisper, 7)
+                          : kind == Kind::Ask  ? Near(Scope::Yell, 7)
+                                               : Near();
+        Verdict const first = Decide(row, Facts{}, 7, near, 1000, book);
+        book.Note(7, near, kind, 1000);
+        Verdict const again = Decide(row, Facts{}, 7, near, 1001, book);
+        Check(first.Result == Outcome::Offer && again.Result == Outcome::Offer,
+              kind == Kind::Wish     ? "wish rows: a wish is offered each time the wish says it"
+              : kind == Kind::Answer ? "answer row: each invitation's answer is whispered, no cooldown"
+              : kind == Kind::Ask    ? "ask row: each person a request offers a seat is asked, no cooldown"
+                                     : "wish rows: a suggestion is offered each time the wish says it");
+    }
 
     Row const& kill = RowOf(Kind::Kill);
     Verdict const ordinary = Once(kill, Kill(RecordRules::RANK_NORMAL, 0), Near());
@@ -211,7 +242,7 @@ void CooldownChecks()
 
     Queue queue;
     for (uint32_t bot = 1; bot <= 20; ++bot)
-        queue.Push({bot, Kind::Quest, 35, Scope::Say, T0 + bot});
+        queue.Push({bot, Kind::Quest, 35, Scope::Say, T0 + bot, 0, {}});
     Check(queue.Entries().size() == QUEUE_CAP && queue.Entries().front().Bot == 20 - QUEUE_CAP + 1 &&
               queue.Entries().back().Bot == 20,
           "queue: at most QUEUE_CAP entries, the oldest pushed out");

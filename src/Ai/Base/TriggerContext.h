@@ -89,6 +89,14 @@ public:
             creators[ItemUse::FightTriggerName(need)] = [need](PlayerbotAI* botAI)
             { return new ItemFightTrigger(botAI, need); };
         creators["item flight"] = [](PlayerbotAI* botAI) { return new ItemFlightTrigger(botAI); };
+        creators["item object"] = [](PlayerbotAI* botAI) { return new GroupObjectTrigger(botAI); };
+        creators["repair at summoned"] = [](PlayerbotAI* botAI) { return new RepairAtSummonedTrigger(botAI); };
+        creators["item place"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "item place", ItemUse::GroupObjectKind::Feast); };
+        creators["ritual of refreshment"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "ritual of refreshment", ItemUse::GroupObjectKind::Table); };
+        creators["ritual of souls"] = [](PlayerbotAI* botAI)
+        { return new GroupPlaceTrigger(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell); };
         creators["fear sleep sap"] = &TriggerContext::fear_sleep_sap;
         creators["poison disease bleed"] = &TriggerContext::poison_disease_bleed;
 
@@ -219,6 +227,7 @@ public:
 
         creators["give food"] = &TriggerContext::give_food;
         creators["give water"] = &TriggerContext::give_water;
+        creators["give healthstone"] = &TriggerContext::give_healthstone;
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
@@ -291,6 +300,7 @@ public:
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
         creators["visit active"] = &TriggerContext::visit_active;
         creators["can self resurrect"] = &TriggerContext::can_self_resurrect;
+        creators["resurrect request pending"] = &TriggerContext::resurrect_request_pending;
         creators["can fish"] = &TriggerContext::can_fish;
         creators["can use fishing bobber"] = &TriggerContext::can_use_fishing_bobber;
         creators["new pet"] = &TriggerContext::new_pet;
@@ -302,6 +312,10 @@ public:
 private:
     static Trigger* give_food(PlayerbotAI* botAI) { return new GiveFoodTrigger(botAI); }
     static Trigger* give_water(PlayerbotAI* botAI) { return new GiveWaterTrigger(botAI); }
+    static Trigger* give_healthstone(PlayerbotAI* botAI)
+    {
+        return new GiveItemTrigger(botAI, "give healthstone", "party member without healthstone");
+    }
     static Trigger* no_rti(PlayerbotAI* botAI) { return new NoRtiTrigger(botAI); }
     static Trigger* _return(PlayerbotAI* botAI) { return new ReturnTrigger(botAI); }
     static Trigger* return_to_stay_position(PlayerbotAI* botAI) { return new ReturnToStayPositionTrigger(botAI); }
@@ -533,6 +547,7 @@ private:
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }
     static Trigger* can_self_resurrect(PlayerbotAI* botAI) { return new SelfResurrectTrigger(botAI); }
+    static Trigger* resurrect_request_pending(PlayerbotAI* botAI) { return new ResurrectPendingTrigger(botAI); }
     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }
     static Trigger* new_pet(PlayerbotAI* botAI) { return new NewPetTrigger(botAI); }

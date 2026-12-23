@@ -29,6 +29,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -697,6 +698,29 @@ void OfferSessionGoal(Snapshot const& snapshot, SkillPath::Path const* path, Pat
     option.zone = goal.zone;  // the session's identity: a trip's zone, 0 for a lap where the bot stood
     situation.nodes.push_back(std::move(option));
 }
+
+// Economy EC11 (NR.4): a sick bot's lap where it stands is safe (Goals::SickSafeLap) when it kills nothing and each
+// stop lies in the bot's safe area (Situation::sickSafePlace) among grey creatures, the stop's spawn danger
+// (GatherNodeSpawn). Only for a sick bot; on the planner job, from memory
+void MarkSickSafe(Goals::GatherNode& lap, std::vector<GatherNodeSpawn> const* spawns, Snapshot const& snapshot,
+                  Goals::Situation const& situation)
+{
+    if (!situation.sickSafePlace || !spawns || Goals::GatherFights(lap))
+        return;
+    std::vector<Goals::SickStop> stops;
+    stops.reserve(lap.stops.size());
+    for (uint32 const stop : lap.stops)
+    {
+        auto const spawn = std::find_if(spawns->begin(), spawns->end(),
+                                        [stop](GatherNodeSpawn const& at) { return at.spawnId == stop; });
+        if (spawn == spawns->end())
+            return;
+        stops.push_back({situation.sickSafePlace(snapshot.position.map, spawn->pos.GetPositionX(),
+                                                 spawn->pos.GetPositionY(), snapshot.zone, 0),
+                         spawn->mobLevel, spawn->eliteShare});
+    }
+    lap.safe = Goals::SickSafeLap(lap, stops, snapshot.level);
+}
 }  // namespace
 
 void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
@@ -714,9 +738,11 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
             situation.session.unoffered.push_back({line, cause});
     };
     std::vector<Gather::Node> nodes;
-    if (gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING))
-        if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, snapshot.zone))
-            nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
+    std::vector<GatherNodeSpawn> const* const spawns = gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING)
+                                                           ? ZoneSpawns(snapshot.position.map, snapshot.zone)
+                                                           : nullptr;
+    if (spawns)
+        nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
     CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer, snapshot.zone, HereOf(snapshot), false);
     // No creature stop for a test's nofight bot or one without a weapon; a refusal is still named
     situation.gatherUnarmed = Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
@@ -758,12 +784,14 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
             else if (option.id && option.skill != line)
             {
                 lineOption.competingBots = competing;
+                MarkSickSafe(lineOption, spawns, snapshot, situation);
                 situation.nodes.push_back(std::move(lineOption));
             }
         }
         if (option.id)
         {
             option.competingBots = competing;
+            MarkSickSafe(option, spawns, snapshot, situation);
             situation.nodes.push_back(std::move(option));
         }
     }

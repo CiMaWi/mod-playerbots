@@ -14,8 +14,8 @@
 #include "RouteRules.h"
 #include "TravelGraph.h"
 
-// TravelGraph::Selftest's body (TravelGraph.h declares it), shared by tests/travel-graph-selftest.cpp and
-// `playerbots route selftest` (TravelGraph.cpp); only they include this header.
+// TravelGraph::Selftest's body (TravelGraph.h declares it), for tests/travel-graph-selftest.cpp; only it
+// includes this header.
 // Any graph: the shipped one (data/sql/playerbots/base/playerbots_travelnode*.sql plus its updates) or one that
 // replaces the three tables whole (the navigation plan's builds)
 inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, std::vector<std::string>& notes) const

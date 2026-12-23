@@ -30,6 +30,7 @@
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotStepRows.h"
 #include "EquipPushRecord.h"
 #include "BotRpgState.h"
@@ -538,6 +539,17 @@ void PlayerbotAI::LogPreGateMisses() const
     botTravel->LogPreGateMisses(word);
 }
 
+// What one update's stages share (UpdateAI)
+struct PlayerbotAI::UpdateFrame
+{
+    LightweightPerf::AiScope& perf;
+    uint32 early;                 // the work mask's first load
+    uint32 late = 0;              // its second load (Observe)
+    uint32 nowMs = 0;             // the check's clock, once the gates let it through
+    bool busyModel = false;       // the natural reaction runs for this check
+    bool stoppedForKick = false;  // the own cast was stopped for a kick (CastWait)
+};
+
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
     LightweightPerf::AiScope perf;
@@ -581,59 +593,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         Scene::Sample(this, bot);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)
-    uint32 const early = GetWork();
-    if (early)
+    UpdateFrame frame{perf, GetWork()};
+    if (frame.early)
     {
-        // A test's orders and item uses, one named part of a slow update (StallLog.h)
-        {
-            PerfMonitorScope const ordersScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI orders"));
-            // A test's order (TravelOrders) ahead of the reaction and the AI's delays, the engine then runs in this
-            // update; so does it for a bot placed aboard until its placement is decided (below)
-            if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
-                ResetActionDuration();
-
-            // A timed item use is followed to its end (its row), before a new order may meet the bot busy
-            if (GetWork() & BotWork::ItemTimed)
-                ItemUse::Update(this, bot, getMSTime());
-
-            // A test's item use order (playerbots item use): used on this map thread, the outcome is its ItemUse row
-            if (GetWork() & BotWork::ItemOrder)
-                ItemUse::TakeOrders(this, bot);
-
-            // A test's usable print (playerbots item usable): the list, the situation and the offer, on this map thread
-            if (GetWork() & BotWork::ItemUsable)
-                ItemUse::TakeUsablePrints(this, bot);
-
-            // A test's state constraints kept at every update, also on a pet summoned since: the engine passes below
-            // can be a minute apart for an idle bot, time enough for a new pet to start a fight
-            if (GetWork() & BotWork::Constraints)
-                TravelOrders::KeepConstraints(bot, testConstraints);
-
-            // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
-            // engine's one point move is all the bot does until it ends
-            if (TravelOrders::CornerWalking(this))
-            {
-                NoteReturn(this, "corner_walk");
-                return;
-            }
-
-            // A test's walk away from a fight (`aw walk`, awareness AW16): posted with the order bit, which
-            // TakeAndApply above clears when no order waits, so the walk keeps it; the walk is all the bot does until
-            // it ends
-            if ((early & BotWork::Order) && AwarenessWalk::Update(this, bot))
-            {
-                AddWork(BotWork::Order);
-                NoteReturn(this, "aw_walk");
-                return;
-            }
-        }
-
-        // A test's scripted mover (`aw redirect`, awareness-2 AS1): all the bot does until its course ends
-        if ((early & BotWork::Order) && AwarenessRedirect::Update(this, bot))
+        if (TestWork(frame))
             return;
 
         // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
-        if (early & BotWork::Steer)
+        if (frame.early & BotWork::Steer)
             Steering::Update(this, bot);
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
@@ -648,6 +615,95 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 EndWork(BotWork::Visit);
         }
     }
+
+    Observe(elapsed, frame);
+    if (Gates(elapsed, minimal, frame))
+        return;
+
+    // The scheduler's record of this check: what brought it (the idle line, the counts by cause)
+    lastCause = std::exchange(sleepCause, BotEvents::Cause::Fallback);
+    lastWokenBy = std::exchange(wokenBy, 0);
+    if (PerfMonitor::IsEnabled())
+        PerfMonitor::CountCall(
+            sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Scheduler check: ") + BotEvents::CauseName(lastCause)));
+
+    // The check's one context probe: the timing refresh, the live test and UpdateAIInternal's store read it
+    TacticContext const probed = ProbeTacticContext(bot);
+    tactics->RefreshNaturalTiming(probed);
+
+    // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
+    // the busy bot and the queue-like follow-up
+    frame.nowMs = getMSTime();
+    frame.busyModel = tactics->BusyModel(pvpSkill);
+    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt, focus and defensive
+    // followers, for a bot the live test admits (the meter's count of live AI checks)
+    perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(frame.nowMs, frame.busyModel, probed));
+
+    if (CastWait(frame))
+        return;
+
+    Step(elapsed, minimal, frame);
+}
+
+bool PlayerbotAI::TestWork(UpdateFrame const& frame)
+{
+    uint32 const early = frame.early;
+
+    // A test's orders and item uses, one named part of a slow update (StallLog.h)
+    {
+        PerfMonitorScope const ordersScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI orders"));
+        // A test's order (TravelOrders) ahead of the reaction and the AI's delays, the engine then runs in this
+        // update; so does it for a bot placed aboard until its placement is decided (below)
+        if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
+            ResetActionDuration();
+
+        // A timed item use is followed to its end (its row), before a new order may meet the bot busy
+        if (GetWork() & BotWork::ItemTimed)
+            ItemUse::Update(this, bot, getMSTime());
+
+        // A test's item use order (playerbots item use): used on this map thread, the outcome is its ItemUse row
+        if (GetWork() & BotWork::ItemOrder)
+            ItemUse::TakeOrders(this, bot);
+
+        // A test's usable print (playerbots item usable): the list, the situation and the offer, on this map thread
+        if (GetWork() & BotWork::ItemUsable)
+            ItemUse::TakeUsablePrints(this, bot);
+
+        // A test's state constraints kept at every update, also on a pet summoned since: the engine passes below
+        // can be a minute apart for an idle bot, time enough for a new pet to start a fight
+        if (GetWork() & BotWork::Constraints)
+            TravelOrders::KeepConstraints(bot, testConstraints);
+
+        // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
+        // engine's one point move is all the bot does until it ends
+        if (TravelOrders::CornerWalking(this))
+        {
+            NoteReturn(this, "corner_walk");
+            return true;
+        }
+
+        // A test's walk away from a fight (`aw walk`, awareness AW16): posted with the order bit, which
+        // TakeAndApply above clears when no order waits, so the walk keeps it; the walk is all the bot does until
+        // it ends
+        if ((early & BotWork::Order) && AwarenessWalk::Update(this, bot))
+        {
+            AddWork(BotWork::Order);
+            NoteReturn(this, "aw_walk");
+            return true;
+        }
+    }
+
+    // A test's scripted mover (`aw redirect`, awareness-2 AS1): all the bot does until its course ends
+    if ((early & BotWork::Order) && AwarenessRedirect::Update(this, bot))
+        return true;
+
+    return false;
+}
+
+void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
+{
+    LightweightPerf::AiScope& perf = frame.perf;
+    uint32 const early = frame.early;
 
     // The world log's Flight rows: one compare while the flight state stays
     bool const flying = bot->IsInFlight();
@@ -666,6 +722,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The work mask's second load: zero skips the timing row and the tactics' pre-gate hook, and travel's registered
     // steps read their bits on fresh loads; the meter counts the updates with work
     uint32 const late = GetWork();
+    frame.late = late;
     perf.Count(LightweightPerf::WorkMaskUpdates, (early | late) != 0);
 
     // The bot time in combat in a started match within the natural cadence's contexts (a PerfMon row only)
@@ -688,13 +745,19 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // load while nothing is traced)
     if (CombatRecord::Any() && combatRecord && fightTally.IsOpen())
         CombatRecord::OnUpdate(this, getMSTime());
+}
+
+bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
+{
+    LightweightPerf::AiScope& perf = frame.perf;
+    uint32 const late = frame.late;
 
     // G5e, G2a and G2g: the tactics' pre-gate hook (the natural stepper, the jump test) while either has work
     if ((late & (BotWork::PreGateStep | BotWork::JumpTest)) && tactics->PreGate(late))
     {
         botTravel->RequestRecheck();
         NoteReturn(this, "pregate");
-        return;
+        return true;
     }
 
     uint32 const maintenanceMs = getMSTime();
@@ -714,7 +777,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (traceTravel)
             LogTravelGate(*bot, *traceTravel, maintenanceMs, "falling");
         NoteReturn(this, "falling");
-        return;
+        return true;
     }
 
     // Handle cheat options (set bot health and power if cheats are enabled)
@@ -769,7 +832,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             LogTravelGate(*bot, *traceTravel, maintenanceMs,
                           doMinimalReaction ? "reaction_minimal" : "reaction_active");
         NoteReturn(this, "reaction");
-        return;
+        return true;
     }
 
     if (!CanUpdateAI())
@@ -777,54 +840,42 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (traceTravel)
             LogTravelGate(*bot, *traceTravel, maintenanceMs, "action_delay");
         NoteReturn(this, "action_delay");
-        return;
+        return true;
     }
 
     if (traceTravel)
         LogTravelGate(*bot, *traceTravel, maintenanceMs, "pre_action");
 
-    // The scheduler's record of this check: what brought it (the idle line, the counts by cause)
-    lastCause = std::exchange(sleepCause, BotEvents::Cause::Fallback);
-    lastWokenBy = std::exchange(wokenBy, 0);
-    if (PerfMonitor::IsEnabled())
-        PerfMonitor::CountCall(
-            sPerfMonitor.acquire(PERF_MON_TOTAL, std::string("Scheduler check: ") + BotEvents::CauseName(lastCause)));
+    return false;
+}
 
-    // The check's one context probe: the timing refresh, the live test and UpdateAIInternal's store read it
-    TacticContext const probed = ProbeTacticContext(bot);
-    tactics->RefreshNaturalTiming(probed);
-
-    // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
-    // the busy bot and the queue-like follow-up
-    uint32 const nowMs = getMSTime();
-    bool const busyModel = tactics->BusyModel(pvpSkill);
-    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt, focus and defensive
-    // followers, for a bot the live test admits (the meter's count of live AI checks)
-    perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(nowMs, busyModel, probed));
-
-    bool stoppedForKick = false;
-
-    // The next check its draw after the end of the own cast or GCD when that comes before the regular check (the
-    // bot's own timer, its stagger left out), else the regular check
-    auto const yieldQueued = [this, nowMs](uint32 remainingMs)
+// The next check its draw after the end of the own cast or GCD when that comes before the regular check (the
+// bot's own timer, its stagger left out), else the regular check
+void PlayerbotAI::YieldQueued(uint32 nowMs, uint32 remainingMs)
+{
+    uint32 const checkMs = GetReactDelay();
+    uint64 const guid = bot->GetGUID().GetCounter();
+    uint32 const regular = checkMs + CheckStaggerMs(guid, checkStaggerMs);
+    uint32 const draw = QueueDrawMs(tactics->reactionTypes, SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
+    uint32 const delay = QueueCheckDelayMs(remainingMs, regular, draw);
+    if (delay >= regular)
     {
-        uint32 const checkMs = GetReactDelay();
-        uint64 const guid = bot->GetGUID().GetCounter();
-        uint32 const regular = checkMs + CheckStaggerMs(guid, checkStaggerMs);
-        uint32 const draw = QueueDrawMs(tactics->reactionTypes, SplitMix64((guid << 32) ^ (nowMs + remainingMs)));
-        uint32 const delay = QueueCheckDelayMs(remainingMs, regular, draw);
-        if (delay >= regular)
-        {
-            YieldThread(bot, checkMs);
-            return;
-        }
+        YieldThread(bot, checkMs);
+        return;
+    }
 
-        nextAICheckDelay = delay;
-        lastCheckDelay = delay;
-        ++tactics->reactionBusy.QueuedChecks;
-        if (PerfMonitor::IsEnabled())
-            PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::QueuedCheck"));
-    };
+    nextAICheckDelay = delay;
+    lastCheckDelay = delay;
+    ++tactics->reactionBusy.QueuedChecks;
+    if (PerfMonitor::IsEnabled())
+        PerfMonitor::CountBlock(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::QueuedCheck"));
+}
+
+bool PlayerbotAI::CastWait(UpdateFrame& frame)
+{
+    uint32 const nowMs = frame.nowMs;
+    bool const busyModel = frame.busyModel;
+    bool& stoppedForKick = frame.stoppedForKick;
 
     // Handle a spell that is still in its preparing phase (including channeled spells).
     Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -848,7 +899,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 bot->InterruptSpell(currentSpell->GetCurrentContainer());
                 YieldThread(bot, GetReactDelay());
                 NoteReturn(this, "cast_interrupt");
-                return;
+                return true;
             }
 
             SpellInfo const* spellInfo = currentSpell->GetSpellInfo();
@@ -861,7 +912,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::TargetDead);
                     YieldThread(bot, GetReactDelay());
                     NoteReturn(this, "cast_target_dead");
-                    return;
+                    return true;
                 }
 
                 GameObject* goSpellTarget = currentSpell->m_targets.GetGOTarget();
@@ -871,7 +922,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     bot->InterruptSpell(currentSpell->GetCurrentContainer());
                     YieldThread(bot, GetReactDelay());
                     NoteReturn(this, "cast_go_gone");
-                    return;
+                    return true;
                 }
 
                 // CF.269: the target needs less than a quarter of the heal and is not in danger (needs nothing: always)
@@ -881,7 +932,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealNotNeeded);
                     YieldThread(bot, GetReactDelay());
                     NoteReturn(this, "cast_heal_not_needed");
-                    return;
+                    return true;
                 }
 
                 // Ensure bot is facing target if necessary (G2a: the natural turn where it applies, else the snap)
@@ -902,7 +953,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 {
                     // Wait for spell cast: to its end (the scheduler's timer), an event looks at it before
                     if (busyModel)
-                        yieldQueued(ownLeft);
+                        YieldQueued(nowMs, ownLeft);
                     else if (tactics->cadenceCombat)
                         YieldThread(bot, GetReactDelay());
                     else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
@@ -918,7 +969,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                                                        : patient                ? "watch"
                                                                                 : "sleep",
                                                        spellInfo->Id, spellTarget, ownLeft);
-                    return;
+                    return true;
                 }
             }
         }
@@ -930,14 +981,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             {
                 YieldThread(bot, GetReactDelay());
                 NoteReturn(this, "channel_hold");
-                return;
+                return true;
             }
             // A fishing trip's channel: the bobber watched at its own short tick (professions WR16b)
             if (NewRpgDoFishAction::HoldFishChannel(this))
             {
                 YieldThread(bot, NewRpgDoFishAction::WATCH_TICK_MS);
                 NoteReturn(this, "fish_hold");
-                return;
+                return true;
             }
             currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
             if (!currentSpell)
@@ -949,7 +1000,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         // Tame Beast cast again in the fight of the beast that broke its channel (its stun or knockback, WU21b-2)
         YieldThread(bot, GetReactDelay());
         NoteReturn(this, "tame_recast");
-        return;
+        return true;
     }
 
     // An own cast gone before its predicted end (interrupted by the enemy, or for a full-health target) ended by this
@@ -968,11 +1019,20 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
             YieldThread(bot, GetReactDelay());
             NoteReturn(this, "channel_interrupt");
-            return;
+            return true;
         }
 
         spellInterruptRequested = false;
     }
+
+    return false;
+}
+
+void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
+{
+    uint32 const nowMs = frame.nowMs;
+    bool const busyModel = frame.busyModel;
+    bool const stoppedForKick = frame.stoppedForKick;
 
     // Update the bot's group status (moved to helper function)
     UpdateAIGroupMaster();
@@ -1036,12 +1096,12 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     {
         LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
         SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
-        if (info && info->StartRecoveryCategory != 0 && bot->GetGlobalCooldownMgr().HasGlobalCooldown(info))
+        if (info && info->StartRecoveryCategory != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info))
         {
             if (static_cast<int32>(tactics->reactionBusy.GcdEndMs - nowMs) <= 0)
                 tactics->reactionBusy.GcdEndMs = nowMs + NaturalGcdMs(bot, info);
 
-            yieldQueued(tactics->reactionBusy.GcdEndMs - nowMs);
+            YieldQueued(nowMs, tactics->reactionBusy.GcdEndMs - nowMs);
             return;
         }
     }
@@ -1289,9 +1349,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
-    // LT1b: the way the bot came, a flight's fallback point (not while it flees)
-    if (awareness)
-        Awareness::KeepTrail(this);
+    // LT1b: the way the bot came, a flight's fallback point and a lead's way back (not while it flees)
+    Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 
@@ -1345,7 +1404,7 @@ void PlayerbotAI::HandleCommands()
 std::map<std::string, ChatMsg> chatMap;
 void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fromPlayer, const uint32 lang)
 {
-    if (!bot)
+    if (!bot || BotKind::RefusesCommand(bot, &fromPlayer))
         return;
 
     std::string filtered = text;
@@ -1590,7 +1649,7 @@ void PlayerbotAI::HandleTeleportAck()
         // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
         // jump it did not make, and the trip ends at the revive (`abort:death`)
         if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
-            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+            if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);
@@ -1729,7 +1788,8 @@ bool PlayerbotAI::IsAllowedCommand(std::string const text)
 
 void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fromPlayer)
 {
-    if (!GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
+    if (BotKind::RefusesCommand(bot, fromPlayer) ||
+        !GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, type != CHAT_MSG_WHISPER, fromPlayer))
         return;
 
     if (type == CHAT_MSG_ADDON)
@@ -1921,6 +1981,7 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
     if (pvpTestCounting && packet.GetOpcode() == SMSG_CAST_FAILED && packet.size() > 5 &&
         packet.read<uint8>(5) == SPELL_FAILED_UNIT_NOT_INFRONT)
         CountTactic(TacticCounter::FaceFails);
+    ItemUse::NoteHandlerAnswer(botItems.get(), packet);  // WI26: the item handler's answer to a use in flight
 
     // The work chain (questing WQ55): the loot window the bot asked for is open, its next check takes the loot
     if (packet.GetOpcode() == SMSG_LOOT_RESPONSE)
@@ -2015,60 +2076,17 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
                 horizontalSpeed = 0.11f;
             verticalSpeed = -verticalSpeed;
 
+            if (verticalSpeed > 0.0f)
+                verticalSpeed = SpeedUnderCeiling(verticalSpeed);
+
             bot->CastStop();
             bot->StopMoving();
             bot->GetMotionMaster()->Clear();
 
-            // Unit* currentTarget = GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
             // Bots are client-controlled players, so opt past the guard that protects real clients.
             bot->GetMotionMaster()->MoveKnockbackFrom(bot->GetPositionX() - vcos, bot->GetPositionY() - vsin,
                                                       horizontalSpeed, verticalSpeed, true);
 
-            // bot->AddUnitMovementFlag(MOVEMENTFLAG_FALLING);
-            // bot->AddUnitMovementFlag(MOVEMENTFLAG_FORWARD);
-            // bot->m_movementInfo.AddMovementFlag(MOVEMENTFLAG_PENDING_STOP);
-            // if (bot->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_SPLINE_ELEVATION))
-            //     bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_SPLINE_ELEVATION);
-            // bot->GetMotionMaster()->MoveIdle();
-            // Position dest = bot->GetPosition();
-            // float moveTimeHalf = verticalSpeed / Movement::gravity;
-            // float dist = 2 * moveTimeHalf * horizontalSpeed;
-            // float max_height = -Movement::computeFallElevation(moveTimeHalf, false, -verticalSpeed);
-
-            // Use a mmap raycast to get a valid destination.
-            // bot->GetMotionMaster()->MoveKnockbackFrom(fx, fy, horizontalSpeed, verticalSpeed);
-
-            // // set delay based on actual distance
-            // float newdis = sqrt(ServerFacade::instance().GetDistance2d(bot, fx, fy));
-            // SetNextCheckDelay((uint32)((newdis / dis) * moveTimeHalf * 4 * IN_MILLISECONDS));
-
-            // // add moveflags
-
-            // // copy MovementInfo
-            // MovementInfo movementInfo = bot->m_movementInfo;
-
-            // // send ack
-            // WorldPacket ack(CMSG_MOVE_KNOCK_BACK_ACK);
-            // // movementInfo.jump.cosAngle = vcos;
-            // // movementInfo.jump.sinAngle = vsin;
-            // // movementInfo.jump.zspeed = -verticalSpeed;
-            // // movementInfo.jump.xyspeed = horizontalSpeed;
-            // ack << bot->GetGUID().WriteAsPacked();
-            // // bot->m_mover->BuildMovementPacket(&ack);
-            // ack << (uint32)0;
-            // bot->BuildMovementPacket(&ack);
-            // // ack << movementInfo.jump.sinAngle;
-            // // ack << movementInfo.jump.cosAngle;
-            // // ack << movementInfo.jump.xyspeed;
-            // // ack << movementInfo.jump.zspeed;
-            // bot->GetSession()->HandleMoveKnockBackAck(ack);
-
-            // // // set jump destination for MSG_LAND packet
-            // SetJumpDestination(Position(x, y, z, bot->GetOrientation()));
-
-            // bot->Heart();
-
-            // */
             return;
         }
         case SMSG_DISMOUNT:
@@ -2133,7 +2151,7 @@ int32 PlayerbotAI::CalculateGlobalCooldown(uint32 spellid)
     if (!spellid)
         return 0;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
         return sPlayerbotAIConfig.GlobalCoolDown;
 
     return sPlayerbotAIConfig.ReactDelay;
@@ -2330,7 +2348,9 @@ void PlayerbotAI::ChangeEngineOnNonCombat()
 
 void PlayerbotAI::DoNextAction(bool min)
 {
-    if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleported()))
+    // Only far teleports of the master pause its bots. Blink, Killing Spree, and similar spells cause near teleports,
+    // which must not pause them.
+    if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleportedFar()))
     {
         SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
         NoteReturn(this, "do_teleport");
@@ -2549,11 +2569,11 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
     static const std::vector<std::string> allInstanceStrategies =
     {
         "aq20", "aq40", "blacktemple", "bwl", "gruulslair", "hyjal", "icc", "karazhan", "magtheridon",
-        "moltencore", "naxx", "onyxia", "rs", "ssc", "tbc-ac", "tbc-mech", "tbc-mgt", "tbc-ramp",
-        "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos", "wotlk-dtk",
-        "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex", "wotlk-occ",
-        "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up", "wotlk-vh",
-        "zulaman", "zulgurub"
+        "maraudon", "moltencore", "naxx", "onyxia", "rs", "ssc", "sunwell", "tbc-ac", "tbc-mech", "tbc-mgt",
+        "tbc-ramp", "tbc-seth", "tbc-ub", "tempestkeep", "ulduar", "voa", "wotlk-an", "wotlk-cos",
+        "wotlk-dtk", "wotlk-eoe", "wotlk-fos", "wotlk-gd", "wotlk-hol", "wotlk-hos", "wotlk-nex",
+        "wotlk-occ", "wotlk-ok", "wotlk-os", "wotlk-pos", "wotlk-toc", "wotlk-uk", "wotlk-up",
+        "wotlk-vh", "zulaman", "zulgurub"
     };
 
     for (std::string const& strat : allInstanceStrategies)
@@ -2570,6 +2590,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
             break;
         case 309:
             strategyName = "zulgurub";  // Zul'Gurub
+            break;
+        case 349:
+            strategyName = "maraudon";  // Maraudon
             break;
         case 409:
             strategyName = "moltencore";  // Molten Core
@@ -2636,6 +2659,9 @@ void PlayerbotAI::ApplyInstanceStrategies(uint32 mapId, bool tellMaster)
             break;
         case 578:
             strategyName = "wotlk-occ";  // The Oculus
+            break;
+        case 580:
+            strategyName = "sunwell";  // Sunwell Plateau
             break;
         case 585:
             strategyName = "tbc-mgt";  // Magisters' Terrace
@@ -4284,7 +4310,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             GroupClaims::Press const claimPress = GroupClaims::ReadPress(pet, spellInfo, target);
             bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
             // the action set the pet's cooldown when it cast (the check above left none)
-            bool const pressed = pet->HasSpellCooldown(spellId);
+            bool const pressed = pet->GetSpellHistory()->HasCooldown(spellId);
             if (pressed)
                 GroupClaims::Write(this, claimPress, spellId, spellInfo->CalcCastTime(pet));
             return pressed;
@@ -4873,7 +4899,7 @@ bool PlayerbotAI::CanCastVehicleSpell(uint32 spellId, Unit* target)
     if (!IsValidUnit(spellTarget))
         return false;
 
-    if (vehicleBase->HasSpellCooldown(spellId))
+    if (vehicleBase->GetSpellHistory()->HasCooldown(spellId))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -5289,49 +5315,6 @@ bool IsAlliance(uint8 race)
         return false;
 
     return Player::TeamIdForRace(race) == TEAM_ALLIANCE;
-}
-
-Player* PlayerbotAI::FindNewMaster()
-{
-    // Ideally we want to have the leader as master.
-    Group* group = bot->GetGroup();
-    // Only allow real players as masters unless in battleground.
-    if (!group)
-        return nullptr;
-
-    Player* groupLeader = ReachRule::GroupLeaderAnyReach(this);
-    PlayerbotAI* leaderBotAI = GET_PLAYERBOT_AI(groupLeader);
-    if (!leaderBotAI || IsSelfBot(groupLeader))
-        return groupLeader;
-
-    // Find the real player in group
-    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
-    {
-        Player* member = gref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || !member->IsInSameRaidWith(bot))
-            continue;
-
-        PlayerbotAI* memberBotAI = GET_PLAYERBOT_AI(member);
-        if ((!memberBotAI || IsSelfBot(member)) && !bot->InBattleground())
-            return member;
-
-        if (bot->InBattleground() && bot->GetBattleground() &&
-            bot->GetBattleground()->GetBgTypeID(true) == BATTLEGROUND_AV && !GET_PLAYERBOT_AI(member) &&
-            member->InBattleground() && bot->GetMapId() == member->GetMapId())
-        {
-            // Skip if same BG but same subgroup or lower level
-            if (!group->SameSubGroup(bot, member) || member->GetLevel() < bot->GetLevel())
-                continue;
-
-            // Follow real player only if higher honor points
-            uint32 honorpts = member->GetHonorPoints();
-            if (bot->GetHonorPoints() && honorpts < bot->GetHonorPoints())
-                continue;
-
-            return member;
-        }
-    }
-    return nullptr;
 }
 
 // An altbot is a bot whose master is client-based (a regular player or a SelfBot), and is not a randombot, and is not a SelfBot.

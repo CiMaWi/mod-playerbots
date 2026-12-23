@@ -239,16 +239,13 @@ void CheckTarget(std::size_t index)
             stand.lift = NavMeshSnap::ObjectLift(map, stand);
         // The sighted floor (pathing PA208): its points are the search's only ends (PA.55 item 1)
         StandRules::SightVerdict verdict = StandRules::SightVerdict::NoFloor;
-        std::vector<PathRegion::Point> seen;
-        std::vector<PathRegion::Point> blind;
+        SightFloor::Floor floor;
         bool const fire = body && body->fire;
         if (body)
         {
-            SightFloor::Floor floor = SightFloor::Build(map, phaseMask, stand, *body, StandRules::WholeRing(stand),
-                                                        RouteCheckTargetsRules::EYE_YARDS, nullptr, 0.0f, 0.0f);
-            verdict = StandRules::JudgeSight(floor.asked, floor.seen.size(), fire);
-            seen = std::move(floor.seen);
-            blind = std::move(floor.blind);
+            floor = SightFloor::Build(map, phaseMask, stand, *body, StandRules::WholeRing(stand),
+                                      RouteCheckTargetsRules::EYE_YARDS, nullptr, 0.0f, 0.0f);
+            verdict = StandRules::JudgeSight(floor.asked, floor.seen.size(), fire, floor.room.size());
         }
         facts.unseen = verdict == StandRules::SightVerdict::Refused;
         // The walk arrives from the graph (PA.16 item 2; pathing PA115b, PA.40): the region search starts at the
@@ -267,8 +264,8 @@ void CheckTarget(std::size_t index)
         }
         // The bots' region with no occupants, the whole region (where an approach's ladder ends, PA148), its ends the
         // seen points; without sight every floor point asked (a region without floor points: the whole region). As an
-        // approach (StandRules::FallsBack, pathing PA208b): none of the seen points reached, every target but a fire
-        // is searched again without sight. A fire no floor sees is not searched at all
+        // approach (StandRules::FallsBack, pathing PA208b): none of the seen points reached, the target is searched
+        // again without sight, a fire with its room's points only. A fire with neither is not searched at all
         PathGenerator::RegionWay found;
         bool bySight = false;
         bool listed = false;
@@ -277,15 +274,20 @@ void CheckTarget(std::size_t index)
             PathRegion region = NavMeshSnap::RegionOf(stand, StandRules::WholeRing(stand), {});
             auto const search = [&](bool sighted)
             {
-                region.points = seen;
+                region.points = floor.seen;
                 if (!sighted)
-                    region.points.insert(region.points.end(), blind.begin(), blind.end());
+                {
+                    auto const& more = fire ? floor.room : floor.blind;
+                    region.points.insert(region.points.end(), more.begin(), more.end());
+                }
                 listed = !region.points.empty();
                 return PathGenerator::FindRegionWay(map, G3D::Vector3(from[0], from[1], from[2]), region, true);
             };
             bySight = StandRules::BySight(verdict);
             found = search(bySight);
-            if (StandRules::FallsBack(bySight, fire) && !blind.empty() && (!found.known || found.shortOf))
+            if (bySight && (!found.known || found.shortOf) &&
+                StandRules::FallsBack(bySight, fire, fire && SightFloor::HasRoom(map, stand, floor)) &&
+                (fire || !floor.blind.empty()))
             {
                 bySight = false;
                 found = search(false);

@@ -56,6 +56,10 @@ std::size_t AgeSales(std::uint32_t item, std::int64_t seconds);
 // drops the ask (counted, logged at the publication)
 void NoteUnmetAsk(UnmetAsk const& ask);
 
+// Any thread, the auction visit's on the bot's map thread (EC47): a purchase the core took answers the buyer's ask of
+// the item; the note goes through the same inbox, in order behind the buyer's earlier asks, and the book ends the ask
+void NoteServedAsk(std::uint32_t item, std::uint64_t buyer);
+
 // Any thread, the buyer's on its map thread (EC24): whether the auction left the house since the snapshot, sold,
 // cancelled or expired, so a buyer leaves it out at once instead of at the next publication. The world thread's removal
 // hook marks it in a small lock-free table, one relaxed load here; a later removal may take its mark (then the core's

@@ -92,7 +92,7 @@ struct Names
 enum class Why : std::uint8_t
 {
     None,
-    Goal,    // the goal model's reasons (GoalModel.h)
+    Goal,    // the goal model's reasons (GoalTypes.h)
     Errand,  // an errand trip's start reasons, else the goal's
     Abort,
     Death,
@@ -107,8 +107,9 @@ enum class Why : std::uint8_t
 
 using Word = std::pair<std::string_view, std::string_view>;
 
-// Every goal reason of GoalModel.h but the filters' (the selftest reads the file)
+// Every goal reason of the goal model but the filters' (the selftest reads its files)
 constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
+                               {"cap", "too many dungeon parties already"},
                                {"sick_hearth", "sick, and the inn is safe"},
                                {"bound_hearth", "nothing to do here, home by the stone"},
                                {"training", "new training is due"},
@@ -142,6 +143,7 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"gathering", "others are gathering"},
                                {"city", "to the city"},
                                {"quests", "my quests lead into a dungeon"},
+                               {"gear", "my gear needs a dungeon"},
                                {"bind_far", "the inn is far from here"},
                                {"home", "quests call me back here"},
                                {"capital", "the capital is a good home"},
@@ -237,8 +239,10 @@ constexpr Word TIE_WORDS_SAID[] = {{"at_hand", "it is right here"},    {"under_w
                                    {"need_shop", "a shop is there"},   {"yellow", "more quests to hand in"},
                                    {"walk", "it is nearest"},          {"draw", "it felt like it"}};
 
-constexpr Word LEAVE_WORDS[] = {
-    {"rule", "better off alone"}, {"activity", "something else to do"}, {"away", "away too long"}};
+constexpr Word LEAVE_WORDS[] = {{"rule", "better off alone"},
+                                {"activity", "something else to do"},
+                                {"away", "away too long"},
+                                {"apart", "off to another continent"}};
 
 // The core's push checks and the quest log's rule (QuestGroupBoard's share rows)
 constexpr Word SHARE_WORDS[] = {{"have", "already has it"},
@@ -468,6 +472,14 @@ constexpr Line TABLE[] = {
     {Kind::Walk, REFUSED, "", "Cannot attack {who|a creature} from here{:why}", Why::Refused},
     {Kind::Walk, "back", "spent", "Going round took too long[ (priced at {#price} s)]: back on my way to fight"},
     {Kind::Walk, "back", "", "Back on my way"},
+    // The fight led away from a creature that is not in it
+    {Kind::Shift, "lead", "clear",
+     "Leading the fight {#value} yd away from {who|a creature}: it must not join[ (it is {#call} yd away)]"},
+    {Kind::Shift, "lead", "back",
+     "Leading the fight {#value} yd back the way I came: {who|a creature} must not join[ (it is {#call} yd away)]"},
+    {Kind::Shift, "end", "arrived", "Far enough from {who|the creature}: fighting on here"},
+    {Kind::Shift, "end", "cause_joined", "{who|The creature} has joined the fight"},
+    {Kind::Shift, "end", "", "Fighting on here"},
     // Recovery after a flight or a rise
     {Kind::Recover, "begin", "reset", "Got away: recovering[ (health {#health} %)]"},
     {Kind::Recover, "begin", "rise", "Back on my feet: recovering[ (health {#health} %)]"},

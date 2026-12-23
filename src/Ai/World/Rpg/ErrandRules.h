@@ -207,6 +207,8 @@ struct ErrandOffer
     // Economy EC15a: the queued craft the bags allow beside a town run, its fallback: it takes no detour; only when the
     // run's craft stays off the trip does it join a stop the trip makes anyway, and it makes no row of its own
     bool Held = false;
+    // Economy EC45: a town run's craft whose recipe the trip's profession stop teaches (that trainer spell): after it
+    uint32_t Learns = 0;
 };
 
 // A place near the bot that offers services: a vendor (that may repair), an innkeeper, a flight master
@@ -294,11 +296,12 @@ struct CraftReagent
 // run's worth (CraftTownOf); LagPoints 0 = no lag, no town run
 struct CraftLine
 {
-    uint32_t Recipe = 0;   // the craft's spell; 0 = the line has no craft to make
-    bool Known = false;    // the bot knows it
-    uint32_t Focus = 0;    // its station's spell focus; 0 = none
-    bool Carried = false;  // the bot lights the station itself
-    uint32_t Slots = 0;    // bag slots its first cast takes beyond what its reagents free
+    uint32_t Recipe = 0;    // the craft's spell; 0 = the line has no craft to make
+    bool Known = false;     // the bot knows it
+    uint32_t TaughtBy = 0;  // economy EC45: the trainer spell that teaches it, when the bot does not know it yet
+    uint32_t Focus = 0;     // its station's spell focus; 0 = none
+    bool Carried = false;   // the bot lights the station itself
+    uint32_t Slots = 0;     // bag slots its first cast takes beyond what its reagents free
     uint32_t LagPoints = 0;
     float PointsPerCast = 0.0f;  // the points a cast is expected to give at the craft's colour
     float PointMinutes = 0.0f;   // the minutes of play a point is worth (Planner::Goals::SKILLUP_MINUTES)
@@ -708,6 +711,14 @@ inline bool HasServices(std::vector<ServiceStop> const& stops, uint32_t services
                        [services](ServiceStop const& stop) { return (stop.Services & services) == services; });
 }
 
+// Economy EC45: the line's recipe is known for its town run when the bot knows it or the trip's profession learn is
+// that recipe's trainer spell: its trainer stop comes before the craft (LearnBeforeCraft)
+inline bool KnownOnTrip(ErrandSnapshot const& snapshot)
+{
+    CraftLine const& line = snapshot.Craft.Line;
+    return line.Known || (line.TaughtBy && line.TaughtBy == snapshot.Profession.Spell);
+}
+
 // The town run of the line that lags: the casts that close the lag, at most what the bags, the bank, the mail, a supply
 // vendor and the house within its ceilings give for the gold the run may spend; worth their points at the trip rules'
 // price of a point (its minutes of play at the earning rate), never the sale of what it makes. The bank, the mail and
@@ -716,6 +727,13 @@ inline bool HasServices(std::vector<ServiceStop> const& stops, uint32_t services
 // bot the bank rule does not govern takes nothing at the town, so a craft of its without a station plans no run and
 // has no cause (its queued craft stays as before). A product that finds no room after the trip's sale plans no run
 // and has no cause (ProvideCraft's rule)
+// EC18: a craft's product finds room when its bag slots fit the free slots and the slots the trip's sale frees; a craft
+// whose product takes none always does. The town line, the queued craft and the errand trigger ask this one rule
+inline bool CraftFindsRoom(std::uint64_t productSlots, std::uint32_t freeSlots, std::uint32_t sellableSlots)
+{
+    return productSlots <= static_cast<std::uint64_t>(freeSlots) + sellableSlots;
+}
+
 inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
 {
     CraftTown town;
@@ -723,7 +741,7 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
     bool const station = line.Focus && !line.Carried;
     if (!line.LagPoints || (!station && !snapshot.Governed))
         return town;
-    if (!line.Recipe || !line.Known || !(line.PointsPerCast > 0.0f))
+    if (!line.Recipe || !KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
     {
         town.Cause = CraftCause::NoRecipe;
         return town;
@@ -759,7 +777,7 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
         town.Cause = CraftCause::NoTown;
         return town;
     }
-    if (line.Slots > static_cast<uint64_t>(snapshot.FreeSlots) + snapshot.SellableSlots)
+    if (!CraftFindsRoom(line.Slots, snapshot.FreeSlots, snapshot.SellableSlots))
     {
         town.Casts = 0;
         return town;
@@ -798,10 +816,11 @@ inline void ProvideCraft(ErrandSnapshot const& snapshot, std::vector<ErrandOffer
         craft.Service = line.Focus && !line.Carried ? SERVICE_STATION : SERVICE_TOWN;
         craft.WorthCopper = town.WorthCopper;
         craft.Id = line.Recipe;
+        craft.Learns = line.Known ? 0 : line.TaughtBy;
         offers.push_back(craft);
     }
     // A product that finds no room even after the trip's sale is not planned
-    if (!snapshot.Craft.Spell || snapshot.Craft.Slots > snapshot.FreeSlots + snapshot.SellableSlots)
+    if (!snapshot.Craft.Spell || !CraftFindsRoom(snapshot.Craft.Slots, snapshot.FreeSlots, snapshot.SellableSlots))
         return;
 
     ErrandOffer offer;
@@ -1351,6 +1370,43 @@ inline bool SellsAt(TripStop const& stop)
     return (stop.Services & SERVICE_VENDOR) &&
            std::any_of(stop.Errands.begin(), stop.Errands.end(), [](ErrandOffer const& errand)
                        { return (errand.Service & (SERVICE_VENDOR | SERVICE_REPAIR)) != 0; });
+}
+
+// Economy EC45: a craft whose recipe the trip learns comes after the profession stop that teaches it (at that stop the
+// trainer comes before the craft): its station's stop moves behind it or, without a station, the errand alone. Without
+// that stop on the trip the craft is left out, as the bot could not cast it
+inline void LearnBeforeCraft(std::vector<TripStop>& stops)
+{
+    auto const at = [&stops](std::size_t i) { return stops.begin() + static_cast<std::ptrdiff_t>(i); };
+    for (std::size_t i = 0; i < stops.size(); ++i)
+    {
+        auto const craft = std::find_if(stops[i].Errands.begin(), stops[i].Errands.end(), [](ErrandOffer const& errand)
+                                        { return errand.Kind == ErrandKind::Craft && errand.Learns; });
+        if (craft == stops[i].Errands.end())
+            continue;
+
+        uint32_t const learns = craft->Learns;
+        std::size_t teach = stops.size();
+        for (std::size_t j = 0; j < stops.size() && teach == stops.size(); ++j)
+            if (std::any_of(stops[j].Errands.begin(), stops[j].Errands.end(), [learns](ErrandOffer const& errand)
+                            { return errand.Kind == ErrandKind::Profession && errand.Id == learns; }))
+                teach = j;
+        if (teach <= i)
+            return;
+
+        if (teach < stops.size() && craft->Service)
+        {
+            std::rotate(at(i), at(i + 1), at(teach + 1));
+            return;
+        }
+        ErrandOffer const moved = *craft;
+        stops[i].Errands.erase(craft);
+        if (teach < stops.size())
+            stops[teach].Errands.push_back(moved);
+        if (stops[i].Errands.empty() && !stops[i].OnRoute)
+            stops.erase(at(i));
+        return;
+    }
 }
 
 // Full bags sell before they craft (NR22): a bank stop that withdraws comes before the trip's last vendor stop, and the
@@ -1976,6 +2032,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
         plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestIndex), std::move(stop));
     }
     RankBeforeMount(plan.Stops);
+    LearnBeforeCraft(plan.Stops);
     SellBeforeCraft(plan.Stops);
     SupplyBeforeCraft(plan.Stops);
     for (std::size_t i = 0; !plan.Stops.empty() && i < offers.size(); ++i)

@@ -335,8 +335,7 @@ public:
                 return in;
             }
             // Against the worse of two worn rings, trinkets or one-handers: the one it would replace
-            float const score =
-                calculator.CalculateItem(worn->GetEntry(), worn->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID));
+            float const score = calculator.CalculatePiece(worn);
             keep.wornScore = scored ? std::min(keep.wornScore, score) : score;
             scored = true;
         }

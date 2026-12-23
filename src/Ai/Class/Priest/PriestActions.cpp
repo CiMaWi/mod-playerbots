@@ -41,85 +41,24 @@ bool CastPowerWordShieldOnPartyAction::isUseful()
     return target && !botAI->HasAura("weakened soul", target) && HealPartyMemberAction::isUseful();
 }
 
-Unit* CastPowerWordShieldOnAlmostFullHealthBelowAction::GetTarget()
-{
-    for (Player* player : ReachRule::MembersInReach(bot))
-    {
-        if (!player)
-            continue;
-        if (player->isDead())
-        {
-            continue;
-        }
-        if (player->GetHealthPct() > sPlayerbotAIConfig.AlmostFullHealth)
-        {
-            continue;
-        }
-        if (player->GetDistance2d(bot) > sPlayerbotAIConfig.SpellDistance)
-        {
-            continue;
-        }
-        if (botAI->HasAnyAuraOf(player, "weakened soul", "power word: shield", nullptr))
-        {
-            continue;
-        }
-        return player;
-    }
-    return nullptr;
-}
-
-bool CastPowerWordShieldOnAlmostFullHealthBelowAction::isUseful()
-{
-    for (Player* player : ReachRule::MembersInReach(bot))
-    {
-        if (!player)
-            continue;
-        if (player->isDead())
-        {
-            continue;
-        }
-        if (player->GetHealthPct() > sPlayerbotAIConfig.AlmostFullHealth)
-        {
-            continue;
-        }
-        if (player->GetDistance2d(bot) > sPlayerbotAIConfig.SpellDistance)
-        {
-            continue;
-        }
-        if (botAI->HasAnyAuraOf(player, "weakened soul", "power word: shield", nullptr))
-        {
-            continue;
-        }
-        return true;
-    }
-    return false;
-}
-
 Unit* CastPowerWordShieldOnNotFullAction::GetTarget()
 {
     MinValueCalculator calc(100);
     for (Player* player : ReachRule::MembersInReach(bot))
     {
-        if (!player)
+        if (!player || player->isDead() || player->IsFullHealth())
             continue;
-        if (player->isDead() || player->IsFullHealth())
-        {
-            continue;
-        }
+
         if (player->GetDistance2d(bot) > sPlayerbotAIConfig.SpellDistance)
-        {
             continue;
-        }
+
         if (botAI->HasAnyAuraOf(player, "weakened soul", "power word: shield", nullptr))
-        {
             continue;
-        }
+
         calc.probe(player->GetHealthPct(), player);
     }
-    return (Unit*)calc.param;
+
+    return static_cast<Unit*>(calc.param);
 }
 
-bool CastPowerWordShieldOnNotFullAction::isUseful()
-{
-    return GetTarget();
-}
+bool CastPowerWordShieldOnNotFullAction::isUseful() { return GetTarget(); }

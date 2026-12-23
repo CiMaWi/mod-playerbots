@@ -254,18 +254,6 @@ public:
     virtual std::string const GetTargetName() { return "current target"; }
 };
 
-class CastPowerWordShieldOnAlmostFullHealthBelowAction : public HealPartyMemberAction
-{
-public:
-    CastPowerWordShieldOnAlmostFullHealthBelowAction(PlayerbotAI* botAI)
-        : HealPartyMemberAction(botAI, "power word: shield", 15.0f, HealingManaEfficiency::HIGH)
-    {
-    }
-
-    bool isUseful() override;
-    Unit* GetTarget() override;
-};
-
 class CastPowerWordShieldOnNotFullAction : public HealPartyMemberAction
 {
 public:

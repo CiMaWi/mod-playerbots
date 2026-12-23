@@ -48,9 +48,14 @@ extern std::atomic<bool> anyPlayer;
 
 inline bool AnyPlayer() { return anyPlayer.load(std::memory_order_relaxed); }
 
-// The player's map thread (OnPlayerAfterUpdate, a player without a bot AI): a frame when one is due; PerfMonitor
-// `scene player`
-void SamplePlayer(Player* player);
+// The player's map thread (OnPlayerAfterUpdate, a player without a bot AI): a frame when one is due; `now` (the
+// death hook, on the thread that killed it) takes the frame at once; PerfMonitor `scene player`
+void SamplePlayer(Player* player, bool now = false);
+// World thread: the player's recording starts (the stage's try, AU42; the command's start); empty, or why not
+std::string StartPlayer(Player* player);
+// World thread: the recording written to `file` (a whole path) and ended; false when nothing is written (no recording
+// or no frame); `reply` says what was written or why not
+bool StopPlayer(Player* player, std::string const& file, std::string& reply);
 // World thread: a recording that reached thirty minutes is written and ends
 void UpdatePlayers();
 // World thread, before a logout: the player's recording is written (named logout) and ends

@@ -131,6 +131,8 @@ enum class Mutant : std::uint8_t
     WalkOrderEndOnly,
     WalkPastNoReplan,
     WalkPastReplansAgain,
+    WalkGoalOpens,
+    WalkGoalNoLapse,
     FightRefuses
 };
 
@@ -390,11 +392,11 @@ inline bool Holds(List const& list, std::uint8_t source)
     return false;
 }
 
-// Whether every entry of the list is this source's (true for an empty list)
-inline bool OnlySource(List const& list, std::uint8_t source)
+// Whether every entry of the list is one of these two sources' (true for an empty list)
+inline bool OnlySources(List const& list, std::uint8_t a, std::uint8_t b)
 {
     for (std::size_t i = 0; i < list.count; ++i)
-        if (list.entries[i].source != source)
+        if (list.entries[i].source != a && list.entries[i].source != b)
             return false;
     return true;
 }
@@ -1560,8 +1562,9 @@ inline bool Watches(WatchIn const& in)
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
-// fight's alone (CF13c, PHASES-D-E.md FP3): with Fight the only source, another movement takes the bot and the fight's
-// step gives no order until that movement ended; with any other source the refusal is as before
+// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources, Fight and Shift): another movement
+// takes the bot then and neither gives an order until that movement ended; with any other source the refusal is as
+// before
 inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching, bool fightOnly = false)
 {
 #ifdef STEERING_RULES_MUTANTS
@@ -2538,6 +2541,44 @@ inline bool TakeRefusedRow(RefusedRows& memo, std::uint64_t id, std::string_view
 constexpr float OPEN_YARDS = 30.0f;         // the quest executor's QUEST_ENGAGE_YARDS
 constexpr std::uint32_t CHOSEN_MS = 15000;  // the longest a creature stays chosen before it is answered afresh
 
+// AU1: the creature a walk's caller names as the one it walks to fight (Steering::NoteWalkGoal). The stamp holds
+// while it is renewed, WALK_GOAL_MS after the last note; it ends at a fight's begin and at the creature's death
+constexpr std::uint32_t WALK_GOAL_MS = 2000;
+
+struct WalkGoal
+{
+    std::uint64_t id = 0;
+    std::uint32_t atMs = 0;
+};
+
+inline bool WalkGoalHolds(WalkGoal const& noted, std::uint32_t now, bool fighting, bool alive)
+{
+    if (!noted.id || fighting || !alive)
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WalkGoalNoLapse)
+        return true;
+#endif
+    return now - noted.atMs < WALK_GOAL_MS;
+}
+
+// PI1: the creatures a walk's caller names beside its goal (Steering::NoteWalkBeside), the oldest first. No stamp: a
+// walk's caller ticks more rarely than the goal's stamp holds, so each stays named until it is gone; past the bound
+// the oldest goes
+constexpr std::size_t WALK_BESIDE_MAX = 8;
+using WalkBeside = std::array<std::uint64_t, WALK_BESIDE_MAX>;
+
+inline void NameBeside(WalkBeside& beside, std::uint64_t id)
+{
+    if (!id || std::find(beside.begin(), beside.end(), id) != beside.end())
+        return;
+    // Gone ones (0) go first, then the oldest
+    auto const free = std::find(beside.begin(), beside.end(), 0);
+    std::move((free == beside.end() ? beside.begin() : free) + 1, beside.end(),
+              free == beside.end() ? beside.begin() : free);
+    beside.back() = id;
+}
+
 enum class Opener : std::uint8_t
 {
     Chosen,    // out of reach or sight: marked chosen, no call
@@ -2556,8 +2597,16 @@ inline bool Opens(float yards, bool sight)
 }
 
 // orderHeld: the creature is the order's held target; orderKills: its work is a kill (the executor would engage it)
-inline Opener OpenerOf(bool opens, bool orderHeld, bool orderKills)
+inline Opener OpenerOf(bool opens, bool orderHeld, bool orderKills, bool goal = false)
 {
+    // AU1: the walk's named goal is the caller's to pull; the walk never opens that fight
+    if (goal)
+    {
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant != Mutant::WalkGoalOpens)
+#endif
+            return Opener::Leave;
+    }
     if (orderHeld && !orderKills)
         return Opener::Leave;
     if (!opens)

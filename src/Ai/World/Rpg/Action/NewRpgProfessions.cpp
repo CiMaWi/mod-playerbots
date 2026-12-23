@@ -25,10 +25,12 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
+#include "InventorySlots.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -210,6 +212,15 @@ uint32 CraftSlots(Player* bot, BankMail::CraftOrder const& order)
     return after > before ? after - before : 0;
 }
 
+bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order)
+{
+    Player* const bot = botAI->GetBot();
+    uint32 const slots = CraftSlots(bot, order);
+    uint32 const free = WorldTravel::FreeGeneralSlots(bot);
+    return WorldTravel::CraftFindsRoom(slots, free, 0) ||
+           WorldTravel::CraftFindsRoom(slots, free, SellableSlots(botAI));
+}
+
 namespace
 {
 // The nearest stations of a focus within the walk limit as the trip's stops; a vendor or other stop within
@@ -307,17 +318,20 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     if (!line.LagPoints || !recipe)
         return;
     line.Recipe = next->id;
-    line.Known = bot->HasSpell(Recipes::CastSpell(next->id));
+    uint32 const cast = Recipes::CastSpell(next->id);
+    line.Known = bot->HasSpell(cast);
+    std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
+        Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
+    // Economy EC45: a recipe the trip's trainer stop teaches (the errand start's profession learn) counts as known
+    line.TaughtBy = !line.Known && upkeep ? upkeep->TradeskillSpell(cast) : 0;
     line.PointsPerCast =
         SessionRules::CraftPoints(value, bot->GetMaxSkillValue(stretch.skill), recipe->yellow, recipe->grey, 1);
-    if (!line.Known || !(line.PointsPerCast > 0.0f))
+    if (!WorldTravel::KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
         return;
     line.Focus = recipe->focus;
     line.Carried = BankMail::CanLightOwnStation(bot, CraftRules::OwnStationSpell(recipe->focus));
     line.Slots = CraftSlots(bot, BankMail::CraftOrder{next->id, 0, recipe->focus, 1});
     line.PointMinutes = Planner::Goals::SKILLUP_MINUTES;
-    std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
-        Planner::UpkeepIndexReady() ? Planner::CurrentUpkeepIndex() : nullptr;
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = upkeep ? ErrandNeeds(botAI, upkeep) : nullptr;
     line.SpendCopper = needs ? AuctionRules::Spendable(bot->GetMoney(), UpkeepNeeds::MarketKept(needs->needs), 0) : 0;
     if (line.Focus && !line.Carried)

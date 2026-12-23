@@ -1769,6 +1769,124 @@ void CheckScrollClaims()
     Check(learnsSpell && !learnsKey, "scroll: the scroll's recipe is learned as its spell, never by its key");
 }
 
+// Item use WI22e (WI.16, PLAN 3.18.5): a perk the bot knows is a use of its own craft (UpgradeUsesOf's spell want),
+// cast outside the skill path. An enchanter at its cap (no stretch open) wants its ring enchant: (a) with the reagents
+// held the queue casts it once, not for skill (ForOwnUse, the craft row's `perk`), and wants nothing; (b) short of
+// reagents nothing is cast, the held dust is the perk's claim (a path material, kept from sale) and the units the bags
+// lack are wants like the path's next materials; (c) a perk worth less than its reagents is neither cast nor wanted;
+// an item want's claims are the cases above (CheckHand, CheckFirstLot), unchanged; (d) where nothing sells the
+// essence (its price blocked), a bot short of it wants no perk reagent at all, while one holding it still casts.
+// Controls: no want, no cast; perk_unwanted (before WI22e) wants nothing; perk_unclaimed leaves the held dust unkept;
+// perk_any_worth casts the cheap perk; perk_sourceless wants the essence nothing sells (each caught)
+void CheckPerkUse()
+{
+    constexpr std::uint16_t ENCH = static_cast<std::uint16_t>(Skill::Enchanting);
+    constexpr std::uint32_t DUST = 34054;
+    constexpr std::uint32_t ESSENCE = 34055;
+    constexpr std::uint32_t R_RING = 44645;
+    World world;
+    Recipe ring = MakeRecipe(ENCH, R_RING, 0, {{DUST, 8}, {ESSENCE, 1}}, 400, 415, 5000);
+    ring.effect = Recipes::Effect::Enchant;
+    ring.productCount = 0;
+    world.recipes = {ring};
+    for (std::uint32_t const id : {DUST, ESSENCE})
+        world.items.push_back(Fact(id));
+    world.vendors = {{DUST, 20, 1, 1, 0}, {ESSENCE, 30, 1, 1, 0}};
+    RecipeIndex const index = world.Index();
+
+    PathBot bot = HandBot();
+    bot.skills = {{ENCH, 450, 450}};
+    bot.knownRecipes = {R_RING};
+    bot.uses = {{0, R_RING, 50000.0f, 1}};
+    auto const pathOf = [&](PathBot const& who, Fault fault)
+    {
+        PathWorld const paths = WorldOf(index, world, fault);
+        return Weigher(who, paths).Weigh();
+    };
+    auto const castOf = [](Path const& path) -> Craft const*
+    {
+        for (Craft const& craft : path.queue)
+            if (craft.spell == R_RING)
+                return &craft;
+        return nullptr;
+    };
+    auto const wantOf = [](Path const& path, std::uint32_t item)
+    {
+        for (Want const& want : path.wants)
+            if (want.item == item)
+                return want.count;
+        return 0u;
+    };
+    auto const usedOf = [](Path const& path, std::uint32_t item)
+    {
+        for (Material const& material : path.materials)
+            if (material.item == item)
+                return material.used;
+        return 0u;
+    };
+
+    PathBot holds = bot;
+    holds.held = {{DUST, 8}, {ESSENCE, 1}};
+    Path const cast = pathOf(holds, Fault::None);
+    Craft const* perk = castOf(cast);
+    PathBot plain = holds;
+    plain.uses.clear();
+    Path const none = pathOf(plain, Fault::None);
+    std::cout << "perk use (WI22e): held reagents " << QueueText(cast.queue) << ", wants " << cast.wants.size()
+              << ", use worth " << cast.useWorth << "; control no want " << QueueText(none.queue) << "\n";
+    Check(cast.chosen == NONE && perk && perk->casts == 1 && !perk->forSkill && !perk->other && !perk->forSale &&
+              SkillPath::ForOwnUse(cast, R_RING) && cast.wants.empty() && cast.useWorth > 0.0,
+          "perk (a): a known perk with its reagents held is cast once outside the skill path, wanting nothing");
+    Check(!castOf(none) && !SkillPath::ForOwnUse(none, R_RING),
+          "control no_want: without the perk's want the capped enchanter casts nothing (caught)");
+
+    PathBot shortOf = bot;
+    shortOf.held = {{DUST, 3}};
+    Path const lacking = pathOf(shortOf, Fault::None);
+    Path const unwanted = pathOf(shortOf, Fault::PerkUnwanted);
+    Path const unclaimed = pathOf(shortOf, Fault::PerkUnclaimed);
+    std::cout << "perk use (WI22e): 3 dust held " << QueueText(lacking.queue) << ", wants dust "
+              << wantOf(lacking, DUST) << " essence " << wantOf(lacking, ESSENCE) << ", dust kept "
+              << usedOf(lacking, DUST) << "; controls perk_unwanted " << unwanted.wants.size()
+              << " wants, perk_unclaimed dust kept " << usedOf(unclaimed, DUST) << "\n";
+    Check(!castOf(lacking) && wantOf(lacking, DUST) == 5 && wantOf(lacking, ESSENCE) == 1 && usedOf(lacking, DUST) == 3,
+          "perk (b): short of reagents nothing is cast; the held dust is kept, the lacking units are wants");
+    Check(unwanted.wants.empty(), "control perk_unwanted: the rule before WI22e wants no perk reagent (caught)");
+    Check(usedOf(unclaimed, DUST) == 0, "control perk_unclaimed: the held dust is no material, free to sell (caught)");
+
+    PathBot cheap = holds;
+    cheap.uses = {{0, R_RING, 1.0f, 1}};
+    PathBot cheapShort = shortOf;
+    cheapShort.uses = cheap.uses;
+    Path const cheapCast = pathOf(cheap, Fault::None);
+    Path const cheapWant = pathOf(cheapShort, Fault::None);
+    Path const anyWorth = pathOf(cheap, Fault::PerkAnyWorth);
+    Check(!castOf(cheapCast) && !wantOf(cheapWant, DUST) && !wantOf(cheapWant, ESSENCE),
+          "perk (c): a perk worth less than its reagents is neither cast nor wanted");
+    Check(castOf(anyWorth) != nullptr, "control perk_any_worth: the worthless perk is cast (caught)");
+
+    World noEssence = world;
+    noEssence.vendors = {{DUST, 20, 1, 1, 0}};
+    RecipeIndex const bare = noEssence.Index();
+    auto const bareOf = [&](PathBot const& who, Fault fault)
+    {
+        PathWorld const paths = WorldOf(bare, noEssence, fault);
+        return Weigher(who, paths).Weigh();
+    };
+    Path const sourcelessShort = bareOf(shortOf, Fault::None);
+    Path const sourcelessHeld = bareOf(holds, Fault::None);
+    Path const sourcelessOld = bareOf(shortOf, Fault::PerkSourceless);
+    std::cout << "perk use (WI22e): essence unsold, 3 dust held: wants " << sourcelessShort.wants.size()
+              << ", dust kept " << usedOf(sourcelessShort, DUST) << "; all held " << QueueText(sourcelessHeld.queue)
+              << "; control perk_sourceless wants essence " << wantOf(sourcelessOld, ESSENCE) << "\n";
+    Check(sourcelessShort.wants.empty() && !castOf(sourcelessShort) && usedOf(sourcelessShort, DUST) == 0,
+          "perk (d): short of a reagent nothing sells, the perk is not wanted (no want waits forever)");
+    Check(castOf(sourcelessHeld) != nullptr && SkillPath::ForOwnUse(sourcelessHeld, R_RING),
+          "perk (d): with that reagent held the perk is still cast");
+    Check(wantOf(sourcelessOld, ESSENCE) == 1,
+          "control perk_sourceless: the essence nothing sells is wanted, counted free (caught)");
+}
+
 // WPC35b: a product no vendor pays for and nobody lists sells in a climb as its crafter's first lot (AH11g), as
 // IncomeWorth counts it. An enchanter at 1 with dust held, vellum at auction only and no scroll listed: the scroll's
 // skill-up is cheaper than the gear enchant's, the climb takes it and keeps vellum as a material. Controls: the rule
@@ -3803,6 +3921,7 @@ int main(int argc, char** argv)
     CheckOtherLines();
     CheckSharedOthers();
     CheckScrollClaims();
+    CheckPerkUse();
     CheckScrollFirstLot();
     std::ostringstream search;
     Search(search);

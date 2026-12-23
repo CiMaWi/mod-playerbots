@@ -14,6 +14,7 @@
 #include "AttackersValue.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
+#include "CastPayNow.h"
 #include "CastPayRules.h"
 #include "CcState.h"
 #include "CharmInfo.h"
@@ -32,6 +33,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -113,11 +115,11 @@ bool PetPressable(Pet* pet, SpellInfo const* spellInfo, Unit* target)
 // the spell off its own cooldown, the target in the pet's range and sight
 bool PetWaitsForGlobalCooldown(Pet* pet, SpellInfo const* spellInfo, Unit* target)
 {
-    if (!pet || !spellInfo || !target || !spellInfo->StartRecoveryCategory || pet->HasSpellCooldown(spellInfo->Id))
+    if (!pet || !spellInfo || !target || !spellInfo->StartRecoveryCategory || !pet->GetCharmInfo())
         return false;
 
-    CharmInfo* const charmInfo = pet->GetCharmInfo();
-    if (!charmInfo || !charmInfo->GetGlobalCooldownMgr().HasGlobalCooldown(spellInfo))
+    SpellHistory const* const history = pet->GetSpellHistory();
+    if (history->HasCooldown(spellInfo->Id) || !history->HasGlobalCooldown(spellInfo))
         return false;
 
     float maxRange = pet->GetSpellMaxRangeForTarget(target, spellInfo);
@@ -267,6 +269,11 @@ static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, C
     return !lack;
 }
 
+bool CanPayNow(Player* bot, SpellInfo const* spellInfo)
+{
+    return bot && spellInfo && !CastPay::FirstLack(CastCostOf(bot, spellInfo, nullptr));
+}
+
 // The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
 // (the `item for spell` look-up is read before it), beside "Cast gate"
 static PerfMonitorOperation* StartCastTest()
@@ -379,7 +386,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
     {
         if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
             LOG_DEBUG("playerbots", "Can cast spell failed. Spell not has cooldown. - target name: {}, spellid: {}, bot name: {}",
@@ -526,6 +533,11 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                     target->GetName(), spellid, bot->GetName(), result);
 
             castRefusal = CastRefusalOf(result);
+            // AU60a: an interrupt refused because the bot stands closer than its least range (a hunter's in the dead
+            // zone) is the fact that the bot needs distance (FightBack, the ranged triggers' victim condition)
+            if (result == SPELL_FAILED_TOO_CLOSE &&
+                (spellInfo->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) || spellInfo->HasAura(SPELL_AURA_MOD_SILENCE)))
+                Steering::NoteTooClose(this);
             return false;
     }
 }
@@ -545,7 +557,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
     if (checkHasSpell && !bot->HasSpell(spellid))
         return false;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
@@ -607,7 +619,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     if (checkHasSpell && !bot->HasSpell(spellid))
         return false;
 
-    if (bot->HasSpellCooldown(spellid))
+    if (bot->GetSpellHistory()->HasCooldown(spellid))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);

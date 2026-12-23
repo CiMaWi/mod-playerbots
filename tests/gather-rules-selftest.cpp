@@ -1690,8 +1690,9 @@ void WalkCases()
     Check(!walk(0.0f, 30), "walk: 29 s standing after the first tick is not yet a stall");
     Check(walk(0.0f, 1), "walk: 30 s standing still is a stall (negative control: a frozen bot ends)");
     fresh();
-    Check(!walk(0.0f, 20) && !walk(0.0f, 1, 6000) && !walk(0.0f, 10) && walk(0.0f, 1),
-          "walk: a 6 s pause is not counted, the clock is held, not restarted");
+    // EC12 (replaces "a 6 s pause is not counted, the clock is held"): a pause counts, at most WALK_GAP_MS
+    Check(!walk(0.0f, 21) && !walk(0.0f, 1, 6000) && !walk(0.0f, 4) && walk(0.0f, 1),
+          "walk: a 6 s pause counts as the 5 s gap cap, not zero and not 6 s");
     fresh();
     Check(!walk(0.0f, 25) && !walk(6.0f, 1) && !walk(0.0f, 29) && walk(0.0f, 1),
           "walk: moving 5 yd from the anchor restarts the clock");
@@ -1699,8 +1700,16 @@ void WalkCases()
     Check(!walk(1.0f, 30) && walk(0.0f, 30),
           "walk: steps of 1 yd that add up to 5 yd move the anchor; standing stalls");
     fresh();
-    Check(!walk(0.0f, 1) && !walk(0.0f, 10, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
-          "walk: ticks far apart (a fight in the combat engine) never count toward the stall");
+    // EC12 (replaces "ticks far apart never count toward the stall"): each far tick counts the gap cap, so a bot
+    // standing across sparse ticks still stalls
+    Check(!walk(0.0f, 1) && !walk(0.0f, 5, 20000) && walk(0.0f, 1, 20000),
+          "walk: control: ticks far apart count the 5 s gap cap each, a bot standing across them stalls");
+    fresh();
+    Check(!walk(0.0f, 25) && !walk(6.0f, 1, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
+          "walk: a far tick with 5 yd of movement credits it: the clock restarts (fails on the old gap rule)");
+    fresh();
+    Check(!walk(6.0f, 12, 20000) && !walk(0.0f, 29) && walk(0.0f, 1),
+          "walk: sparse ticks with movement between them, then dense standing, give no early stall");
     // AS18b: the ticks while the steering layer goes round a creature for the walk are a pause
     fresh();
     bool steeredFired = walk(0.0f, 25);
@@ -2877,7 +2886,7 @@ void TripCases()
           "EC6b: a line's option takes its target and place from the line's stops only; none without one (herbs " +
               std::to_string(herbs.id) + ", mines " + std::to_string(mines.id) + ", none " +
               std::to_string(noMines.id) + ")");
-    // EC6b review: the executor runs a circuit only when its first stop is the goal's target (PlannerService.cpp
+    // EC6b review: the executor runs a circuit only when its first stop is the goal's target (PlannerStart.cpp
     // StartGoal), so a line's option walks its circuit from its own first stop; the circuit's stops all kept. Mutant:
     // the circuit's order unrotated (one of the two lines then starts at the other's stop)
     auto const startsAtTarget = [&circuit](Planner::Goals::GatherNode const& option)
@@ -3219,6 +3228,340 @@ int PrintTrips(std::string const& table, std::string const& out, std::string con
 }
 }  // namespace
 
+namespace
+{
+// Economy EC9a: kills on the way (GatherRules.h JudgeWayKill, KillOnTheWay; questing WQ.45 point 4). Hand cases for
+// each cause, then a seeded search over random bots, creatures and gates for the invariants: no kill offered when the
+// path lacks nothing the creature gives (XP, coins and other loot never start one), none for a sick bot, under
+// nofight or in a fight, none the bot's own fight judgement refuses, none of a creature another fights or of a corpse,
+// none without room; an offer's material pays for its detour and kill at the place's minute cost (by hand), every such
+// kill is offered, a shorter detour never turns an offer away, and the pick is the best offer whatever the input's
+// order. Six controls (the gate ignored, the whole kill's worth, a bot that thinks itself stronger, another's fight
+// ignored, no minute cost, the hide at any skill) must be caught by the same checkers
+constexpr std::uint32_t WAY_SEED = 20261221;
+constexpr int WAY_CASES = 6000;
+
+Gather::WayCreature WayAt(Node node, float detour, bool alive = true, bool others = false)
+{
+    return {{std::move(node), detour}, alive, others};
+}
+
+Gather::KillGate OpenGate()
+{
+    Gather::KillGate gate;
+    gate.room = Slots(4);
+    return gate;
+}
+
+// By hand, with the search's prices (a path price above the vendor's, no listing): units x path copper x exchange of
+// the units the path lacks, the hide's only at the skill
+double LackingWorthByHand(Node const& node, Gatherer const& bot)
+{
+    double worth = 0.0;
+    auto const add = [&](std::vector<Yield> const& yields)
+    {
+        for (Yield const& yield : yields)
+            if (yield.perNode > 0.0 && yield.pathCopper > 0)
+                worth += yield.perNode * yield.pathCopper * bot.rates.exchange;
+    };
+    add(node.yields);
+    if (CanSkinByHand(node, bot))
+        add(node.creature.hide);
+    return worth;
+}
+
+double WayMinutesByHand(Gather::WayCreature const& way, Gatherer const& bot)
+{
+    Node const& node = way.seen.node;
+    double const middle = (node.creature.minLevel + TopLevel(node)) / 2.0;
+    double const share = std::max(0.3, 1.0 + (middle - std::max<std::uint32_t>(bot.level, 1)) * 0.15);
+    double const elite = 1.0 + std::clamp(node.creature.eliteShare, 0.0f, 1.0f) * 2.0;
+    bool const skin = CanSkinByHand(node, bot) && AnyWanted(node.creature.hide);
+    return way.seen.detourYards / (7.0 * 60.0) + 30.0 * share * elite / 60.0 + 3.0 / 60.0 + (skin ? 5.0 / 60.0 : 0.0);
+}
+
+void WayKillCases()
+{
+    using Gather::WayKillCause;
+    Gatherer skinner = FighterWith(20, 0, 100, false);
+    Gatherer const tailor = FighterWith(20, 0, 0, false);
+    std::vector<Yield> const junk = {{GREY_LOOT, 0.6, 0, 15, 0}};
+    Node beast = CreatureAt(1, 0, 0, 18, 18, 300, junk, {{LIGHT_LEATHER, 1.2, 40, 10, 0}});
+    auto const judge = [](Node const& node, float detour, Gather::KillGate const& gate, Gatherer const& bot)
+    { return Gather::JudgeWayKill(WayAt(node, detour), gate, bot); };
+    Check(judge(beast, 30.0f, OpenGate(), skinner).offer,
+          "way kill: a skinner takes a beast whose hide its path lacks");
+    Node plain = beast;
+    plain.creature.hide[0].pathCopper = 0;
+    Check(judge(plain, 30.0f, OpenGate(), skinner).cause == WayKillCause::LacksNothing,
+          "way kill: a hide the path does not lack starts no fight, XP and coins not counted");
+    Check(Gather::Net({plain, 30.0f}, skinner) > 0.0, "way kill: control: the whole kill's worth would pay for it");
+    Node humanoid = CreatureAt(2, 0, 0, 19, 19, 300, {{LINEN, 0.4, 60, 13, 0}, {GREY_LOOT, 0.6, 0, 15, 0}});
+    Check(judge(humanoid, 30.0f, OpenGate(), tailor).offer, "way kill: a tailor takes a humanoid whose cloth it lacks");
+    Check(judge(beast, 30.0f, OpenGate(), tailor).cause == WayKillCause::LacksNothing,
+          "way kill: a hide without skinning is nothing the bot lacks");
+    Check(judge(CreatureAt(3, 0, 0, 30, 30, 300, junk, {{LIGHT_LEATHER, 1.2, 40, 10, 0}}), 30.0f, OpenGate(),
+                FighterWith(29, 0, 1, false))
+                  .cause == WayKillCause::LacksNothing,
+          "way kill: a hide above the bot's skinning is nothing it lacks");
+    Gather::KillGate gate = OpenGate();
+    gate.sick = true;
+    Check(judge(beast, 30.0f, gate, skinner).cause == WayKillCause::Sick, "way kill: none for a sick bot");
+    gate = OpenGate();
+    gate.fightsHeld = true;
+    Check(judge(beast, 30.0f, gate, skinner).cause == WayKillCause::FightsHeld, "way kill: none under nofight");
+    gate = OpenGate();
+    gate.inCombat = true;
+    Check(judge(beast, 30.0f, gate, skinner).cause == WayKillCause::InCombat, "way kill: none in a fight");
+    Check(Gather::JudgeWayKill(WayAt(beast, 30.0f, false), OpenGate(), skinner).cause == WayKillCause::NotAlive,
+          "way kill: a corpse is the corpse judgement's");
+    Check(Gather::JudgeWayKill(WayAt(beast, 30.0f, true, true), OpenGate(), skinner).cause == WayKillCause::OthersFight,
+          "way kill: none of a creature another fights");
+    Node high = beast;
+    high.creature.minLevel = high.creature.maxLevel = 24;
+    Check(judge(high, 30.0f, OpenGate(), FighterWith(20, 0, 300, false)).cause == WayKillCause::FightRefused,
+          "way kill: four levels above is refused by the fight judgement");
+    Node elite = beast;
+    elite.creature.minLevel = 15;
+    elite.creature.maxLevel = 16;
+    elite.creature.eliteShare = 1.0f;
+    Check(judge(elite, 30.0f, OpenGate(), skinner).cause == WayKillCause::FightRefused,
+          "way kill: an elite near the level is refused for a bot alone");
+    Node friendly = beast;
+    friendly.creature.friendlyTo = ALLIANCE;
+    Check(judge(friendly, 30.0f, OpenGate(), skinner).cause == WayKillCause::FightRefused,
+          "way kill: a creature friendly to the side is refused");
+    Node deadly = beast;
+    deadly.risk.levelsAbove = 15.0f;
+    Check(judge(deadly, 30.0f, OpenGate(), skinner).cause == WayKillCause::TooDangerous,
+          "way kill: a refused place is too dangerous");
+    gate = OpenGate();
+    gate.room = Slots(0);
+    Check(judge(beast, 30.0f, gate, skinner).cause == WayKillCause::NoRoom, "way kill: none without room");
+    Check(judge(beast, 3000.0f, OpenGate(), skinner).cause == WayKillCause::NotWorthIt,
+          "way kill: a detour the material does not pay for is not worth it");
+    skinner.rates.minuteValue = 200.0f;
+    Check(judge(beast, 30.0f, OpenGate(), skinner).cause == WayKillCause::NotWorthIt,
+          "way kill: a bot whose minutes are dear passes the same beast");
+    skinner.rates.minuteValue = 20.0f;
+    Node twin = beast;
+    twin.id = 9;
+    Check(Gather::KillOnTheWay({WayAt(beast, 40.0f), WayAt(twin, 20.0f)}, OpenGate(), skinner) == 1,
+          "way kill pick: the nearer of two equal beasts");
+    Check(Gather::KillOnTheWay({WayAt(plain, 5.0f), WayAt(beast, 3000.0f)}, OpenGate(), skinner) == Gather::NO_PICK,
+          "way kill pick: none when nothing is offered");
+}
+
+struct WayViolations
+{
+    int lacksNothing = 0;
+    int gate = 0;
+    int fight = 0;
+    int others = 0;
+    int room = 0;
+    int bound = 0;
+    int missed = 0;
+    int detour = 0;
+    int pick = 0;
+};
+
+struct WayCase
+{
+    Gather::WayCreature way;
+    Gather::KillGate gate;
+    Gatherer bot;
+};
+
+WayCase RandomWayCase(std::mt19937& rng)
+{
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    auto const upTo = [&](std::uint32_t top) { return static_cast<std::uint32_t>(unit(rng) * top); };
+    WayCase out;
+    std::uint32_t const level = 1 + upTo(80);
+    out.bot = FighterWith(level, 0, unit(rng) < 0.5f ? 1 + upTo(450) : 0, false);
+    out.bot.rates.factor = 0.5f + 1.5f * unit(rng);
+    out.bot.rates.minuteValue = 5.0f + 35.0f * unit(rng);
+    std::uint32_t const low = level > 12 ? level - 12 + upTo(19) : 1 + upTo(level + 6);
+    std::vector<Yield> loot = {{GREY_LOOT, 0.6, 0, 1 + upTo(50), 0}};
+    if (unit(rng) < 0.4f)
+    {
+        std::uint32_t const path = 5 + upTo(300);
+        loot.push_back({LINEN, 0.05 + 0.55 * unit(rng), unit(rng) < 0.7f ? path : 0u, path / 3, 0});
+    }
+    std::vector<Yield> hide;
+    if (unit(rng) < 0.5f)
+    {
+        std::uint32_t const path = 10 + upTo(300);
+        hide.push_back({LIGHT_LEATHER, 0.5 + 1.5 * unit(rng), unit(rng) < 0.5f ? path : 0u, path / 4, 0});
+    }
+    Node node = CreatureAt(1 + upTo(1000), 0, 0, low, low + upTo(3), 10.0f + 490.0f * unit(rng), std::move(loot),
+                           std::move(hide), 200.0 * unit(rng));
+    node.creature.eliteShare = unit(rng) < 0.15f ? 1.0f : 0.0f;
+    node.creature.friendlyTo = unit(rng) < 0.1f ? ALLIANCE : 0;
+    node.risk.levelsAbove = unit(rng) < 0.1f ? 15.0f : std::max(0.0f, static_cast<float>(TopLevel(node)) - level);
+    node.risk.eliteShare = node.creature.eliteShare;
+    out.way = WayAt(std::move(node), 400.0f * unit(rng), unit(rng) < 0.9f, unit(rng) < 0.1f);
+    out.gate = OpenGate();
+    out.gate.sick = unit(rng) < 0.1f;
+    out.gate.fightsHeld = unit(rng) < 0.1f;
+    out.gate.inCombat = unit(rng) < 0.1f;
+    if (unit(rng) < 0.1f)
+        out.gate.room = Slots(0);
+    return out;
+}
+
+enum class WayControl
+{
+    None,
+    GateIgnored,
+    WholeKill,
+    ThinksStronger,
+    OthersIgnored,
+    NoMinuteCost,
+    HideAnySkill
+};
+
+Gather::WayKill WayJudge(WayCase const& c, WayControl control)
+{
+    Gather::WayCreature way = c.way;
+    Gather::KillGate gate = c.gate;
+    Gatherer bot = c.bot;
+    switch (control)
+    {
+        case WayControl::GateIgnored:
+            gate.sick = gate.fightsHeld = gate.inCombat = false;
+            break;
+        case WayControl::WholeKill:
+        {
+            Gather::WayKill const real = Gather::JudgeWayKill(way, gate, bot);
+            bool const open = !gate.sick && !gate.fightsHeld && !gate.inCombat && way.alive && !way.othersFight;
+            double const net = Gather::Net(way.seen, bot);
+            return {open && net > 0.0, real.cause, net};
+        }
+        case WayControl::ThinksStronger:
+            bot.level = 80;
+            break;
+        case WayControl::OthersIgnored:
+            way.othersFight = false;
+            break;
+        case WayControl::NoMinuteCost:
+            bot.rates.minuteValue = 0.0f;
+            break;
+        case WayControl::HideAnySkill:
+            bot.skills = {{SKINNING, 450, 450}};
+            break;
+        default:
+            break;
+    }
+    return Gather::JudgeWayKill(way, gate, bot);
+}
+
+// The checkers read the case as it is; `offer` is the judged rule's (or a control's)
+void CheckWayKill(WayCase const& c, bool offer, WayViolations& v)
+{
+    Node const& node = c.way.seen.node;
+    double const worth = LackingWorthByHand(node, c.bot);
+    double const cost = Materials::MinuteCost(node.risk, c.bot.rates);
+    bool const gateShut = c.gate.sick || c.gate.fightsHeld || c.gate.inCombat;
+    bool const fightOk = MayFightByHand(node, c.bot) && cost >= 0.0;
+    bool const theirs = !c.way.alive || c.way.othersFight;
+    bool const noRoom = c.gate.room.freeSlots == 0 && !c.gate.room.stacks;
+    double const minutes = WayMinutesByHand(c.way, c.bot);
+    bool const pays = worth > minutes * cost * 1.001 + 1e-6;  // clear of the rounding at the bound
+    if (!offer)
+    {
+        v.missed += !gateShut && fightOk && !theirs && !noRoom && worth > 0.0 && pays;
+        return;
+    }
+    v.lacksNothing += worth <= 0.0;
+    v.gate += gateShut;
+    v.fight += !fightOk;
+    v.others += theirs;
+    v.room += noRoom;
+    v.bound += fightOk && !(worth >= minutes * cost * 0.999);
+}
+
+void WayKillSearch()
+{
+    std::mt19937 rng(WAY_SEED);
+    WayViolations v;
+    std::array<WayViolations, 7> controls{};
+    int offers = 0;
+    int picks = 0;
+    for (int at = 0; at < WAY_CASES; ++at)
+    {
+        WayCase const c = RandomWayCase(rng);
+        Gather::WayKill const kill = Gather::JudgeWayKill(c.way, c.gate, c.bot);
+        offers += kill.offer;
+        CheckWayKill(c, kill.offer, v);
+        if (kill.offer)
+        {
+            WayCase nearer = c;
+            nearer.way.seen.detourYards /= 2.0f;
+            v.detour += !Gather::JudgeWayKill(nearer.way, nearer.gate, nearer.bot).offer;
+        }
+        for (std::size_t control = 1; control < controls.size(); ++control)
+            CheckWayKill(c, WayJudge(c, static_cast<WayControl>(control)).offer, controls[control]);
+    }
+    // The pick over a handful of creatures seen at once: an offered one with the best net, the same in any order
+    for (int at = 0; at < WAY_CASES / 10; ++at)
+    {
+        WayCase const first = RandomWayCase(rng);
+        std::vector<Gather::WayCreature> seen = {first.way};
+        for (int more = 0; more < 5; ++more)
+        {
+            Gather::WayCreature way = RandomWayCase(rng).way;
+            way.seen.node.id = 2000 + more;
+            seen.push_back(std::move(way));
+        }
+        double best = 0.0;
+        bool any = false;
+        for (Gather::WayCreature const& way : seen)
+        {
+            Gather::WayKill const kill = Gather::JudgeWayKill(way, first.gate, first.bot);
+            if (kill.offer && (!any || kill.net > best))
+                best = kill.net;
+            any = any || kill.offer;
+        }
+        std::size_t const pick = Gather::KillOnTheWay(seen, first.gate, first.bot);
+        std::vector<Gather::WayCreature> reversed(seen.rbegin(), seen.rend());
+        std::size_t const back = Gather::KillOnTheWay(reversed, first.gate, first.bot);
+        if (!any)
+        {
+            v.pick += pick != Gather::NO_PICK;
+            continue;
+        }
+        ++picks;
+        v.pick += pick == Gather::NO_PICK || back == Gather::NO_PICK ||
+                  !Near(Gather::JudgeWayKill(seen[pick], first.gate, first.bot).net, best) ||
+                  seen[pick].seen.node.id != reversed[back].seen.node.id;
+    }
+    Check(offers > WAY_CASES / 50 && picks > 0, "way search: offers and picks are exercised (" +
+                                                    std::to_string(offers) + " offers, " + std::to_string(picks) +
+                                                    " picks)");
+    Check(v.lacksNothing == 0, "way search: no kill when the path lacks nothing the creature gives");
+    Check(v.gate == 0, "way search: no kill for a sick bot, under nofight or in a fight");
+    Check(v.fight == 0, "way search: no kill the bot's own fight judgement refuses");
+    Check(v.others == 0, "way search: no kill of a creature another fights, nor of a corpse");
+    Check(v.room == 0, "way search: no kill without room for the material");
+    Check(v.bound == 0, "way search: the material pays for the detour and the kill at the minute cost");
+    Check(v.missed == 0, "way search: every kill whose material pays is offered");
+    Check(v.detour == 0, "way search: a shorter detour never turns an offer away");
+    Check(v.pick == 0, "way search: the pick is the best offer, whatever the order");
+    Check(controls[static_cast<int>(WayControl::GateIgnored)].gate > 0, "way control: the gate ignored is caught");
+    Check(controls[static_cast<int>(WayControl::WholeKill)].lacksNothing > 0,
+          "way control: the whole kill's worth (XP, coins) is caught");
+    Check(controls[static_cast<int>(WayControl::ThinksStronger)].fight > 0,
+          "way control: a bot that thinks itself stronger is caught");
+    Check(controls[static_cast<int>(WayControl::OthersIgnored)].others > 0,
+          "way control: another's fight ignored is caught");
+    Check(controls[static_cast<int>(WayControl::NoMinuteCost)].bound > 0, "way control: no minute cost is caught");
+    Check(controls[static_cast<int>(WayControl::HideAnySkill)].lacksNothing > 0,
+          "way control: a hide counted at any skill is caught");
+}
+
+}  // namespace
+
 int main(int argc, char** argv)
 {
     std::string repo = ".";
@@ -3253,6 +3596,8 @@ int main(int argc, char** argv)
     DangerCases();
     CreatureCases();
     CreatureSearch();
+    WayKillCases();
+    WayKillSearch();
     RateCases();
     MarketSearch();
     GatherRateSearch();

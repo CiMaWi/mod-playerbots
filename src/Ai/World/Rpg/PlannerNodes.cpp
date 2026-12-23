@@ -23,6 +23,8 @@
 #include "Log.h"
 #include "NodeTargets.h"
 #include "NodeZones.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerQuestInternal.h"
 #include "PlannerService.h"

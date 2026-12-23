@@ -699,9 +699,9 @@ void SkillMultiplier::MeetBusy(ReactionEvent& event, SkillNoticeCategory categor
         SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
         if (info)
         {
-            waitMs = bot->GetSpellCooldownDelay(spellId);
+            waitMs = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
             if (info->StartRecoveryCategory != 0 && static_cast<int32>(busy.GcdEndMs - nowMs) > 0 &&
-                bot->GetGlobalCooldownMgr().HasGlobalCooldown(info))
+                bot->GetSpellHistory()->HasGlobalCooldown(info))
                 waitMs = std::max(waitMs, busy.GcdEndMs - nowMs);
         }
     }

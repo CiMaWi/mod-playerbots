@@ -1008,6 +1008,14 @@ public:
     }
 };
 
+class ResurrectPendingTrigger : public Trigger
+{
+public:
+    ResurrectPendingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "resurrect request pending") {}
+
+    bool IsActive() override { return bot->isResurrectRequested(); }
+};
+
 class NewPetTrigger : public Trigger
 {
 public:

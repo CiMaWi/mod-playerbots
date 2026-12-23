@@ -87,6 +87,8 @@ bool PetitionSignAction::Execute(Event event)
 
     if (!accept || !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, _inviter, true))
     {
+        // The petition handlers are not map-thread safe; the session queue runs
+        // them on the world thread.
         WorldPacket data(MSG_PETITION_DECLINE);
         data << petitionGuid;
         SendOnWorldThread(bot, std::move(data));
