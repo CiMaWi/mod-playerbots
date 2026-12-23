@@ -269,6 +269,10 @@ bool CcToolFits(Player* bot, CcBotState const& state, CcParams const& params, Un
     ControlTrial::Variant const& trial = ControlTrial::Of(GET_PLAYERBOT_AI(bot));
     if (trial.bfree > 0.0f && ControlTrial::MateTargets(bot, unit))
         input.TeamDotOn = true;
+    if (trial.stay > 0.0f && ControlTrial::MateTargets(bot, unit))
+        for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+            if (!ControlTrial::KillRow(trial, index, unit))
+                input.ReadyMask &= ~CcOptionBit(index);
     input.SolidWeight = trial.solid;
     input.MaxCastMs = static_cast<uint32>(trial.maxCast);
     if (params.DrAware)
@@ -1035,6 +1039,10 @@ bool CcReadyTrigger::IsActive()
         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
     if (trial.bfree > 0.0f && ControlTrial::MateTargets(bot, target))
         input.TeamDotOn = true;
+    if (trial.stay > 0.0f && ControlTrial::MateTargets(bot, target))
+        for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+            if (!ControlTrial::KillRow(trial, index, target))
+                input.ReadyMask &= ~CcOptionBit(index);
     input.SolidWeight = trial.solid;
     input.MaxCastMs = static_cast<uint32>(trial.maxCast);
     if (params.DrAware)

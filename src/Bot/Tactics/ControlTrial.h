@@ -67,6 +67,7 @@ struct Variant
     float nodelay = 0.0f;    // 1: a control chosen needs no reaction of its own
     float offgcd = 0.0f;     // 1: a probe, no way to play: controls ignore the global cooldown
     float silKill = 0.0f;    // 1: Strangulate, 2: every silence, on a healer that is the own target (killStun)
+    float stay = 0.0f;       // 1: a mate's target gets only a stun or a horror (no Cyclone, no Banish)
     float ihold = 0.0f;      // 1: nothing below the highest rank while an enemy healer stands in the tool's range
 };
 

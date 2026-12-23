@@ -57,7 +57,8 @@ Table Load()
             {"irows", &v.irows},       {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},     {"bfree", &v.bfree},
             {"burst", &v.burst},       {"solid", &v.solid},       {"maxCast", &v.maxCast},   {"selfHp", &v.selfHp},
             {"dheal", &v.dheal},       {"arms", &v.arms},         {"killStun", &v.killStun}, {"refit", &v.refit},
-            {"silKill", &v.silKill},   {"nodelay", &v.nodelay},   {"offgcd", &v.offgcd},     {"selfAny", &v.selfAny}};
+            {"stay", &v.stay},         {"silKill", &v.silKill},   {"nodelay", &v.nodelay},   {"offgcd", &v.offgcd},
+            {"selfAny", &v.selfAny}};
         std::string word;
         while (words >> word)
         {
