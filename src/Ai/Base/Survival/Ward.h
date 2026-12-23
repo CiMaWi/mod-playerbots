@@ -67,4 +67,16 @@ private:
     WardOf const of;
 };
 
+// PvP survival (VR16): the last seconds before the gates of an arena or a battleground open: a short protection put up
+// now covers the first exchange, and its cooldown runs while the sides walk
+class GatesOpenSoonTrigger : public Trigger
+{
+public:
+    static constexpr int32 LAST_MS = 7 * IN_MILLISECONDS;
+
+    GatesOpenSoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "gates open soon") {}
+
+    bool IsActive() override;
+};
+
 #endif

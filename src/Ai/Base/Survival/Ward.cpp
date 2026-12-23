@@ -80,3 +80,10 @@ bool WardBareTrigger::IsActive()
     Battleground const* const bg = bot->GetBattleground();
     return bg && (bg->isArena() || bg->GetStatus() == STATUS_WAIT_JOIN) && bot->GetGroup() && BuffTrigger::IsActive();
 }
+
+bool GatesOpenSoonTrigger::IsActive()
+{
+    Battleground const* const bg = bot->GetBattleground();
+    return bg && bg->GetStatus() == STATUS_WAIT_JOIN && bg->GetStartDelayTime() > 0 &&
+           bg->GetStartDelayTime() <= LAST_MS;
+}

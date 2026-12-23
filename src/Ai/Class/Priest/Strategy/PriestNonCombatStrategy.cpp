@@ -17,6 +17,9 @@ void PriestNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     NonCombatStrategy::InitTriggers(triggers);
 
+    triggers.push_back(new TriggerNode(
+        "gates open soon", {NextAction("shadowform", 42.0f), NextAction("power word: shield on main tank", 41.0f),
+                            NextAction("fear ward", 40.0f)}));
     triggers.push_back(
         new TriggerNode("inner fire",{ NextAction("inner fire", 10.0f) }));
     triggers.push_back(
