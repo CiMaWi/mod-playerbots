@@ -199,6 +199,7 @@ private:
     bool resetObjective();
     WsgJumpResult WsJumpDown();
     bool eyJumpDown();
+    bool PressesFlag();
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
     bool StopCapture();
     bool ReturnToPlace();

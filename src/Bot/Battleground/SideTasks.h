@@ -56,6 +56,7 @@ struct MapRules
     bool Reliefs = true;           // whether an attacked place is helped, or its guards are on their own
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
+    bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
@@ -138,7 +139,10 @@ public:
         AddRest();
         Fill();
         for (Task& task : _tasks)
+        {
             task.RideOn = task.Key.Place != NO_PLACE ? _rules.RideOn : 0;
+            task.Presses = task.Key.Place != NO_PLACE && _rules.Presses;
+        }
         return std::move(_tasks);
     }
 

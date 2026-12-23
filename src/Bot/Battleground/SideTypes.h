@@ -158,6 +158,7 @@ struct Task
     float Worth = 0.0f;
     bool Together = false;  // go in as a group
     uint8_t RideOn = 0;     // on the way to the place 1: starts no fight, 2: joins none either
+    bool Presses = false;   // who has no enemy on them captures while the others fight
     TaskEnd End = TaskEnd::Time;
     uint32_t EndsAtMs = 0;  // never 0 for TaskEnd::Time
     std::vector<Fit> Fits;

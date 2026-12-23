@@ -4764,6 +4764,30 @@ bool BGTactics::FightsForFlagFirst(GameObject const* flag)
     return enemies && around(AI_VALUE(GuidVector, "nearest friendly players")) + 1 < enemies + task->Spare - 1;
 }
 
+// In a fight at a place the one nobody hits goes to the banner: to stop it the enemy must leave the others alone
+bool BGTactics::PressesFlag()
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->Presses || !bot->getAttackers().empty() ||
+        BgSide::Straight(task->At, {bot->GetPositionX(), bot->GetPositionY()}) > BgSide::AT_PLACE)
+        return false;
+
+    bool isHeldForMe = false;
+    for (ObjectGuid const& guid : AI_VALUE(GuidVector, "nearest friendly players"))
+    {
+        Player* const player = ObjectAccessor::GetPlayer(*bot, guid);
+        if (!player || player == bot || !player->IsAlive() || !player->IsWithinDist(bot, BgSide::AT_PLACE))
+            continue;
+
+        if (PlaceHold::CapturedBy(player))
+            return false;
+
+        isHeldForMe |= player->IsInCombat();
+    }
+
+    return isHeldForMe;
+}
+
 /**
  * @brief Handles flag/base capturing gameplay in battlegrounds
  *
@@ -4874,6 +4898,11 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     if (closeObjects.empty())
         return false;
 
+    constexpr float pressReach = 25.0f;
+    bool const presses = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_IC) && PressesFlag();
+    if (presses)
+        closeObjects = AI_VALUE(GuidVector, "nearest game objects no los");
+
     // First identify which flag/base we're trying to interact with
     GameObject* targetFlag = nullptr;
     for (ObjectGuid const guid : closeObjects)
@@ -4901,7 +4930,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
 
         // Check if we're in range (using double range for enemy detection)
         float const dist = bot->GetDistance(go);
-        if (flagRange && dist > flagRange * 2.0f)
+        if (flagRange && dist > (presses ? pressReach : flagRange * 2.0f))
         {
             continue;
         }
@@ -4913,7 +4942,13 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     // If we found a valid flag/base to interact with
     if (bgType != BATTLEGROUND_WS && bgType != BATTLEGROUND_AV)
     {
-        if (targetFlag)
+        if (presses && targetFlag && bot->CanUseBattlegroundObject(targetFlag))
+        {
+            if (bot->GetDistance(targetFlag) > flagRange)
+                return MoveTo(bot->GetMapId(), targetFlag->GetPositionX(), targetFlag->GetPositionY(),
+                              targetFlag->GetPositionZ());
+        }
+        else if (targetFlag)
         {
             // Engage an enemy at the flag before attempting the capture
             if (Unit* enemy = PlaceHold::EnemyAtFlag(botAI, targetFlag, flagRange * 2.0f))

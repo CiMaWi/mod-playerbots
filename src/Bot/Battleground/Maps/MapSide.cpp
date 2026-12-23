@@ -60,12 +60,17 @@ constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGua
                                     HeadsRule{"variant", &MapRules::Variant},
                                     HeadsRule{"carrierwaits", &MapRules::CarrierWaits},
                                     HeadsRule{"meetguards", &MapRules::MeetGuards}};
-constexpr std::array CHOICE_RULES = {
-    ChoiceRule{"restescorts", &MapRules::RestEscorts},   ChoiceRule{"escortsstick", &MapRules::EscortsStick},
-    ChoiceRule{"fittesttakes", &MapRules::FittestTakes}, ChoiceRule{"carriertools", &MapRules::CarrierTools},
-    ChoiceRule{"onelane", &MapRules::OneLane},           ChoiceRule{"quietlane", &MapRules::QuietLane},
-    ChoiceRule{"waitforrest", &MapRules::WaitForRest},   ChoiceRule{"trades", &MapRules::Trades},
-    ChoiceRule{"carrierturns", &MapRules::CarrierTurns}, ChoiceRule{"reliefs", &MapRules::Reliefs}};
+constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEscorts},
+                                     ChoiceRule{"escortsstick", &MapRules::EscortsStick},
+                                     ChoiceRule{"fittesttakes", &MapRules::FittestTakes},
+                                     ChoiceRule{"carriertools", &MapRules::CarrierTools},
+                                     ChoiceRule{"onelane", &MapRules::OneLane},
+                                     ChoiceRule{"quietlane", &MapRules::QuietLane},
+                                     ChoiceRule{"waitforrest", &MapRules::WaitForRest},
+                                     ChoiceRule{"trades", &MapRules::Trades},
+                                     ChoiceRule{"carrierturns", &MapRules::CarrierTurns},
+                                     ChoiceRule{"reliefs", &MapRules::Reliefs},
+                                     ChoiceRule{"presses", &MapRules::Presses}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};
 
