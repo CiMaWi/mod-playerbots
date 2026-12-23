@@ -60,8 +60,9 @@
 //   (F7; it may close in again between casts, F8), or while a row of the bot's table needs a distance it does not have
 //   (the executor refused it for the spell's least range just now): then the row keeps the enemy's reach and
 //   BACK_MARGIN_YARDS. From an enemy after the bot that is held or slower than it, the bot steps so far that its next
-//   cast ends before the enemy is back, when that pays (AU60c, BackYards); between two such steps being slower is no
-//   gain. An enemy after the bot as fast as it, not casting, no row needing distance: no gain, no row.
+//   cast ends before the enemy is back, when that pays (AU60c, BackYards), and from a player in a hard fight as far as
+//   a step can open (VP4); between two such steps being slower is no gain. An enemy after the bot as fast as it, not
+//   casting, no row needing distance: no gain, no row.
 // - VP2: a path (FP4) does not switch FightDanger off. A bot in a harmful area leaves it first (its entries: the danger
 //   rows, the cast's hold and the drops, no reach, place or back), then the path is the answer again. A path whose next
 //   WAY_SECONDS come into an area is broken off at the edge, and the bot stands there until its way is free. One bound
@@ -170,6 +171,8 @@ enum class Mutant : std::uint8_t
     BackIgnoresPays,         // I-FP10: a step from a moving enemy that costs more time than it wins
     BackIgnoresHard,         // I-FP10: ... and none in a hard fight
     BackHardSkipsLimits,     // I-FP10: a hard fight skips the limits too
+    BackLongFromCreatures,   // I-FP10 (VP4): the longest step also from a creature, whoever tanks it
+    BackEndsInReach,         // I-FP10 (VP4): the longest step though it ends in the enemy's reach
     BackIgnoresStep,         // I-FP10: no limit to the yards a step opens
     BackIgnoresReach,        // I-FP10: ... to the bot's own reach
     BackIgnoresWait,         // I-FP10: ... to the time the casts wait
@@ -276,9 +279,11 @@ struct Facts
     float enemyFreeSpeed = RUN_SPEED;
     bool enemyHoldEnds = false;
     float slowLeftSeconds = NO_END_SECONDS;
-    // ... the bot's next cast, and whether the fight is hard (HardFight)
+    // ... the bot's next cast, whether the fight is hard (HardFight), and whether that enemy is a player or a player's
+    // pet
     float nextCastSeconds = CAST_SECONDS;
     bool hardFight = false;
+    bool enemyIsPlayers = false;
     // FP2: the rows' permissions (a veto switches one off)
     bool allowDanger = true;
     bool allowReach = true;
@@ -761,6 +766,8 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     bool all = false;
     bool pays = false;
     bool hard = f.hardFight;
+    bool fromPlayer = f.enemyIsPlayers;
+    bool endsInReach = false;
     bool shortens = follows <= 0.0f;
     float slowLeft = f.slowLeftSeconds;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
@@ -773,6 +780,8 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     all = mutant == Mutant::BackHardSkipsLimits && hard;
     pays = mutant == Mutant::BackIgnoresPays;
     hard = hard && mutant != Mutant::BackIgnoresHard;
+    fromPlayer = fromPlayer || mutant == Mutant::BackLongFromCreatures;
+    endsInReach = mutant == Mutant::BackEndsInReach;
     shortens = shortens || mutant == Mutant::BackShortensMoving;
     slowLeft = mutant == Mutant::BackIgnoresSlowEnd ? NO_LIMIT : slowLeft;
 #endif
@@ -785,10 +794,10 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
         return all || (yards <= most && Length(Sub(Add(bot, Scale(away, f.speed * walk)), then)) <= reach &&
                        (!home || StaysNearHome(enemy, away, follows * walk + back)));
     };
-    // A hard fight takes all a step can open, whether or not it covers the next cast: the yards are a runner's head
-    // start and room for instants (one against one with players, 2026-12-23: 37 % won against 30 %; no farther than the
-    // next cast needs: 34 %)
-    if (hard && fits(most))
+    // A hard fight takes all a step from a player can open, whether or not it covers the next cast: the yards are a
+    // runner's head start and room for instants (one against one, 2026-12-23: 37 % won against 30 %; no farther than
+    // the next cast needs: 34 %). Not from a creature: a group's tank would have to follow it
+    if (hard && fromPlayer && (most > least || endsInReach) && fits(most))
         return most;
     if (shortens)
     {
