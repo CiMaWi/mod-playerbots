@@ -65,13 +65,14 @@ struct Field
 struct Rules
 {
     int CrewHands = 3;       // sent to the engines of one park at a time
-    int GraveyardHands = 3;  // for one that is open
+    int GraveyardHands = 3;  // for one that is open; 0: they are left alone
     int BombHands = 6;       // while no engine is there: a gate takes about nine of them
     int Gunners = 2;         // at a gate
     int RelicGuards = 2;     // once the last line but one is down
     float LaneWorth = 3.0f;  // enemies the damaged gate may have more than the other
     float LaneStick = 8.0f;  // and the gate the company is at already
     float OnFootSeconds = 45.0f;
+    int SecondLaneHands = 0;  // so many keep the other lane busy; 0: nobody
     int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
     bool SalliesOut = false;  // the guards of a gate meet who shoots at it instead of waiting behind it
 };
@@ -98,7 +99,9 @@ constexpr float WORTH_CREW = 75.0f;
 constexpr float WORTH_HUNT = 70.0f;
 constexpr float WORTH_GRAVEYARD = 60.0f;
 constexpr float WORTH_BOMB = 50.0f;
+constexpr float WORTH_LANE = 45.0f;
 constexpr float WORTH_GATE = 40.0f;
+constexpr int SMALL_SIDE = 8;
 constexpr float NEAR_GATE = 120.0f;
 
 class Planner
@@ -181,7 +184,7 @@ private:
 
         int const gate = LaneGate();
         int const engines = AddCrews(_field.Gates[gate].Before);
-        if (_line > 0 && !IsLate())
+        if (_line > 0 && !IsLate() && _rules.GraveyardHands)
             for (int number = 0; number < GRAVEYARDS; ++number)
                 if (!_field.Graveyards[number].Ours && (number < GRAVEYARDS - 1 || _line > 1))
                     Add(TaskKind::Take, GRAVEYARD + number, _field.Graveyards[number].At,
@@ -189,6 +192,13 @@ private:
 
         if (!engines || IsLate())
             Add(TaskKind::CarryBomb, gate, _field.Gates[gate].Before, IsLate() ? Free() : _rules.BombHands, WORTH_BOMB);
+
+        auto const [first, second] = LINES[_line];
+        if (_rules.SecondLaneHands && first != second && _hands > SMALL_SIDE)
+        {
+            int const other = gate == first ? second : first;
+            Add(TaskKind::Guard, other, _field.Gates[other].Before, _rules.SecondLaneHands, WORTH_LANE);
+        }
 
         Add(TaskKind::Escort, gate, _field.Gates[gate].Before, Free(), WORTH_GATE).Together = true;
     }
@@ -250,7 +260,7 @@ private:
                     nearest = &engine;
             }
 
-            if (gate.Guns && gate.GunsLeft)
+            if (gate.Guns && gate.GunsLeft && _rules.Gunners)
                 Add(TaskKind::Gunner, gates[i], *gate.Guns, std::min(_rules.Gunners, gate.GunsLeft), WORTH_GUNS);
 
             if (nearest)

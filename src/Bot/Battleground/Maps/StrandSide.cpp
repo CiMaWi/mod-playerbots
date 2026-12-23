@@ -116,12 +116,23 @@ public:
     }
 
 private:
+    // The last digit changes the defence, the one before it the attack
     static Strand::Rules NumbersOf(uint8 variant)
     {
         Strand::Rules rules;
-        rules.SalliesOut = variant == 1 || variant == 2;
-        if (variant == 2 || variant == 3)
-            rules.HunterShare = 1;
+        int const defence = variant % 10;
+        int const attack = variant / 10;
+        rules.SalliesOut = defence == 1 || defence == 2;
+        if (defence >= 2)
+            rules.HunterShare = defence == 6 ? 2 : 1;
+
+        if (defence == 4 || defence == 5)
+            rules.Gunners = 5 - defence;
+
+        if (attack == 1 || attack == 2)
+            rules.GraveyardHands = (attack - 1) * 2;
+        else if (attack == 3)
+            rules.SecondLaneHands = 4;
 
         return rules;
     }

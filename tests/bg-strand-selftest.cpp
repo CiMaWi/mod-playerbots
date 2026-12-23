@@ -91,6 +91,14 @@ void TestAttack()
     Check(!Find(tasks, TaskKind::CarryBomb, 0), "with engines nobody carries bombs");
     Check(Hands(tasks) == 15, "everybody has something to do");
 
+    Strand::Rules twoLanes;
+    twoLanes.SecondLaneHands = 4;
+    tasks = Strand::Tasks(state, field, twoLanes);
+    Check(Find(tasks, TaskKind::Guard, 1) && Find(tasks, TaskKind::Escort, 0)->Wanted == 7,
+          "a few keep the other lane busy when asked to");
+    tasks = Strand::Tasks(state, field);
+    company = Find(tasks, TaskKind::Escort, 0);
+
     state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 0 ? 3 : 0), 0, 0, 0}; };
     Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 1), "the lane with fewer defenders");
     state.Members[0].Holds = company->Key;
