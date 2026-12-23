@@ -152,6 +152,7 @@ enum JoinTerm : uint32_t
     TERM_BALANCE = 32,
     TERM_WEAK_AGGRESSION = 64,
     TERM_OBJECTIVE = 128,
+    TERM_GRUDGE = 256,
 };
 
 // No saved pet react state (the ReactStates values are 0 to 2)
@@ -306,6 +307,13 @@ inline bool GroupDue(BotEnthusiasm const& bot, uint32_t nowMs)
     return !bot.groupKnown || nowMs - bot.groupMs >= BALANCE_REFRESH_MS;
 }
 
+// Whether the bot holds a killer at all, for the scan's lowest threshold. ReadContext drops the ended ones
+inline bool KnowsKiller(BotEnthusiasm const& bot)
+{
+    return std::any_of(bot.killers.begin(), bot.killers.end(),
+                       [](PvpKeep::Killer const& killer) { return killer.guid != 0; });
+}
+
 // The first use starts the value at a random level (StartValue of `random`, a uniform draw); later calls do nothing
 inline void Seed(BotEnthusiasm& bot, uint32_t random, uint32_t nowMs, EnthusiasmValues const& values)
 {
@@ -406,7 +414,7 @@ inline void NewTraits(BotEnthusiasm& bot, float aggression, float caution, float
     bot.caution = caution;
     bot.helpfulness = helpfulness;
     bot.confidence = confidence;
-    bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values, bot.atObjective);
+    bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values, bot.atObjective, KnowsKiller(bot));
     SetFlee(bot, values);
     bot.line = FightLine(aggression, bot.flee, values);
     bot.contextKnown = true;
@@ -420,7 +428,16 @@ inline void SetObjective(BotEnthusiasm& bot, bool atObjective, EnthusiasmValues 
         return;
     bot.atObjective = atObjective;
     if (bot.contextKnown)
-        bot.lowestJoin = LowestJoinThreshold(bot.aggression, bot.helpfulness, values, atObjective);
+        bot.lowestJoin = LowestJoinThreshold(bot.aggression, bot.helpfulness, values, atObjective, KnowsKiller(bot));
+}
+
+// A player killed the bot (WP60): it is remembered, and the lowest threshold follows at once
+inline void NoteKiller(BotEnthusiasm& bot, uint32_t guid, uint32_t nowSeconds, EnthusiasmValues const& values)
+{
+    PvpKeep::Remember(bot.killers, guid, nowSeconds);
+    if (bot.contextKnown)
+        bot.lowestJoin =
+            LowestJoinThreshold(bot.aggression, bot.helpfulness, values, bot.atObjective, KnowsKiller(bot));
 }
 
 inline bool ContextDue(BotEnthusiasm const& bot, uint32_t nowMs)
@@ -536,8 +553,10 @@ inline bool LeftAloneBy(BotEnthusiasm const& bot, bool attacksBot) { return bot.
 // flight to its outcome and lets a bot that stood fight on in that PvP combat)
 inline bool FleesNow(BotEnthusiasm const& bot) { return bot.left && bot.attacked; }
 
-// The join facts of a target from the cached state and what the caller sees of the target
-inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAttacksFaction, bool targetAttacksGroup)
+// The join facts of a target from the cached state and what the caller sees of the target. `targetGuid`: the target's
+// guid counter at `nowSeconds`, for the grudge (WP62); 0 for no player in particular
+inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAttacksFaction, bool targetAttacksGroup,
+                          uint32_t targetGuid = 0, uint32_t nowSeconds = 0)
 {
     JoinFacts facts;
     facts.aggression = bot.aggression;
@@ -548,6 +567,7 @@ inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAt
     facts.nearGraveyard = bot.nearGraveyard;
     facts.balance = bot.balance;
     facts.atObjective = bot.atObjective;
+    facts.killedBot = PvpKeep::Knows(bot.killers, targetGuid, nowSeconds);
     return facts;
 }
 
@@ -646,6 +666,8 @@ inline uint32_t JoinTerms(JoinFacts const& facts, EnthusiasmValues const& values
         terms |= TERM_GRAVEYARD;
     if (facts.atObjective && values.joinObjective != 0.0f)
         terms |= TERM_OBJECTIVE;
+    if (facts.killedBot && values.joinGrudge != 0.0f)
+        terms |= TERM_GRUDGE;
     if (BalanceJoinShift(facts.balance, values) != 0.0f)
         terms |= TERM_BALANCE;
     if (ongoing && facts.aggression != 0.0f && values.joinAggressionFactor != 1.0f)

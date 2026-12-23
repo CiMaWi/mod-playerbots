@@ -35,7 +35,8 @@ struct WorldPvpEnthusiasmConfig
     // up to -JoinFactionHelpfulness more by the bot's zeal for its faction (LC.47: the helpfulness trait is gone, the
     // option keeps its name) when the target attacks a player of the bot's faction;
     // -JoinGroupAttacked when it attacks a group member; +JoinGraveyard within GraveyardYards of a graveyard;
-    // -JoinObjective at an outdoor PvP objective the bot wants to hold;
+    // -JoinObjective at an outdoor PvP objective the bot wants to hold; -JoinGrudge for a target that killed the bot
+    // in the last four hours;
     // -JoinBalanceMax..+JoinBalanceMax by the local balance. When the target already attacks a player of the bot's
     // faction or a group member, the Aggression term counts at AggressionJoinFactor of its size (0..1)
     float JoinBase = 60.0f;
@@ -46,6 +47,7 @@ struct WorldPvpEnthusiasmConfig
     float JoinFactionHelpfulness = 15.0f;
     float JoinGroupAttacked = 50.0f;
     float JoinGraveyard = 40.0f;
+    float JoinGrudge = 20.0f;
     float JoinObjective = 20.0f;
     float JoinBalanceMax = 30.0f;
     // Flee threshold: FleeBase + FleeCaution x caution, FleeGroupHold lower while a living group member within

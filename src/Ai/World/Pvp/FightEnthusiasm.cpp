@@ -254,6 +254,7 @@ void ReadContext(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 n
         helpfulness = TraitRules::Unit(*traits, TraitRules::Trait::FactionZeal);
         confidence = TraitRules::Unit(*traits, TraitRules::Trait::Confidence);
     }
+    state.killers = PvpKeep::Live(state.killers, NowSeconds());
     NewTraits(state, aggression, caution, helpfulness, confidence, nowMs, values);
     state.realMaster = RealMasterOf(botAI).has;
     // From the published view: the group's person may be on another map
@@ -526,7 +527,8 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
     bool const company = choice && InCompany(state);
     // A person's fight is joined also when the person began it and the enemy attacks nobody (yet, or it only casts)
     entering.facts =
-        FactsFor(state, colour, faction, groupAttacked || (company && FightsGroup(enemy, enemy, bot->GetMap(), group)));
+        FactsFor(state, colour, faction, groupAttacked || (company && FightsGroup(enemy, enemy, bot->GetMap(), group)),
+                 enemy->GetGUID().GetCounter(), NowSeconds());
 
     BanFacts ban;
     ban.colour = colour;
@@ -707,7 +709,7 @@ void EditOne(Player* player, EditCause cause, uint32 nowMs, EnthusiasmValues con
     double const after = ValueAt(state, nowMs, values);
     CheckWilling(botAI, state, nowMs, values, {.killedByPlayer = cause == EditCause::Death});
     if (killer)
-        PvpKeep::Remember(state.killers, killer->GetGUID().GetCounter(), NowSeconds());
+        NoteKiller(state, killer->GetGUID().GetCounter(), NowSeconds(), values);
     SaveKept(botAI);
     EventLog::Emit(player, EventLog::EventType::PvpEnthusiasm, Word(cause), static_cast<uint32>(std::lround(before)),
                    static_cast<int64>(std::lround(after)));
