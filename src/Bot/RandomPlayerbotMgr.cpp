@@ -75,6 +75,7 @@
 #include "PopulationPolicy.h"
 #include "Position.h"
 #include "PvpFlag.h"
+#include "PvpTest.h"
 #include "PvpTestFight.h"
 #include "RaceMgr.h"
 #include "Random.h"
@@ -1770,6 +1771,10 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
     }
 
     if (!player->IsInWorld())
+        return false;
+
+    // A forced open-world fight of the test harness owns its bots until they are back where they came from
+    if (PvpTestMgr::HoldsForFight(player->GetGUID()))
         return false;
 
     // Playerbots.ArenaOnly.SpreadContinents: a waiting bot stands on its home continent (at login and after a match;

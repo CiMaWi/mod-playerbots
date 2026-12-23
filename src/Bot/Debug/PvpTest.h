@@ -58,6 +58,9 @@ public:
     // so a later match on a reused instance id counts again. Mutex-guarded, a handful of ids
     static void MarkHarnessArena(uint32 instanceId, bool harness);
     static bool TakeHarnessArena(uint32 instanceId);
+    // World thread: a bot of an open-world fight, from its launch until it is back. It stands in no battleground, so
+    // the random bot manager would send it home, revive or teleport it in the middle of the fight
+    static bool HoldsForFight(ObjectGuid guid);
 
 private:
     PvpTestMgr() = default;
