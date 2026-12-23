@@ -128,6 +128,8 @@ PoisonKind PoisonKindOf(Record const& record)
                 return PoisonKind::Deadly;
             if (spell->Effects[e].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
                 kind = PoisonKind::Instant;
+            else if (spell->Effects[e].ApplyAuraName == SPELL_AURA_MOD_DECREASE_SPEED && kind == PoisonKind::None)
+                kind = PoisonKind::Slowing;
         }
     }
     return kind;

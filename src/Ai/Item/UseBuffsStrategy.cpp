@@ -317,6 +317,9 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     buffBot.control = InControl(botAI, bot);
     buffBot.classMask = 1u << (bot->getClass() - 1);
     buffBot.reach = held.reach;
+    constexpr uint32 SPELL_MUTILATE_RANK_1 = 1329;
+    buffBot.slows = ahead == ItemUse::Ahead::Battleground;  // class matchups VM10; arenas too
+    buffBot.stacks = bot->HasSpell(SPELL_MUTILATE_RANK_1);  // the Assassination talent: Envenom spends the stacks
     return buffBot;
 }
 

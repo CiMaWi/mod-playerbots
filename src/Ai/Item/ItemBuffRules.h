@@ -240,6 +240,8 @@ struct BuffBot
     bool control{false};
     std::uint32_t classMask{0};  // WI8b: the bot's class bit (1 << (class - 1)); a coating of another class is no pick
     std::span<BuffReach const> reach;  // WI21b: indexed as the list; shorter: no reach
+    bool slows{false};                 // players are ahead: a rogue's off hand slows them
+    bool stacks{false};                // the bot's own strikes ask for the deadly poison on the target
 };
 
 // Why a pick is used or skipped, the item_buff row's reason. Words: ahead_dungeon ahead_elite ahead_group ahead_bg
@@ -683,12 +685,15 @@ constexpr float POISON_SYNERGY_SCORE = 1000.0f;  // a poison of the hand's wante
 // A rogue's poison types, read from the enchantment's proc spell (UseBuffsStrategy.cpp, PoisonKindOf): a direct damage
 // effect is the instant type, a periodic damage aura the deadly type. The rogue wants the instant type on the main hand
 // and the deadly type on the off hand (the user's synergy rule, 2026-11-17: the instant hit and the stacking damage
-// over time proc independently); when a type is missing, the best rank of what is held fills the hand.
+// over time proc independently); when a type is missing, the best rank of what is held fills the hand. Against players
+// (BuffBot::slows) the off hand takes the slowing type before the deadly one, and a rogue who lives by the stacks
+// (BuffBot::stacks) keeps the deadly type on the main hand.
 enum class PoisonKind : std::uint8_t
 {
     None = 0,
     Instant = 1,
-    Deadly = 2
+    Deadly = 2,
+    Slowing = 3
 };
 
 // The stat of a coating enchantment's stat entry (ITEM_ENCHANTMENT_TYPE_STAT): the game's ItemModType ids
@@ -811,9 +816,11 @@ inline CoatPick PickCoating(BuffBot const& bot, std::span<UsableEntry const> lis
         if (record.needs.classMask)
         {
             score = OWN_COATING_SCORE + static_cast<float>(entry.rank);
-            PoisonKind const wanted = offHand ? PoisonKind::Deadly : PoisonKind::Instant;
+            PoisonKind const wanted = offHand || (bot.slows && bot.stacks) ? PoisonKind::Deadly : PoisonKind::Instant;
             if (i < kinds.size() && kinds[i] == wanted)
                 score += POISON_SYNERGY_SCORE;
+            else if (i < kinds.size() && kinds[i] == PoisonKind::Slowing && bot.slows && offHand)
+                score += 2.0f * POISON_SYNERGY_SCORE;
         }
         else if (i < stats.size())
             for (std::size_t s = 0; s < BUFF_STAT_COUNT && s < weights.size(); ++s)

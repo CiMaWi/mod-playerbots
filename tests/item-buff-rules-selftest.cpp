@@ -672,6 +672,8 @@ PoisonKind PoisonKindOfEntry(std::uint32_t entry)
         return PoisonKind::Instant;
     if (name.find("Deadly Poison") != std::string::npos)
         return PoisonKind::Deadly;
+    if (name.find("Crippling Poison") != std::string::npos)
+        return PoisonKind::Slowing;
     return PoisonKind::None;
 }
 
@@ -816,6 +818,28 @@ void CoatCases()
     Check(CoatEntry(Coat(rogue, lowerDeadly, rogueSword), lowerDeadly) == 21927 &&
               CoatEntry(Coat(rogue, lowerDeadly, rogueSword, true), lowerDeadly) == 43233,
           "coat: a lower instant before a higher deadly on the main hand (the type beats the rank)");
+    // Class matchups VM10: against players the off hand slows
+    Holding threeKinds = Hold({3775, 43231, 43233});
+    for (UsableEntry& entry : threeKinds.list)
+    {
+        entry.kind = Kind::Coating;
+        entry.count = 2;
+        entry.rank = Rec(entry.item.entry).itemLevel;
+    }
+    BuffBot duelist = Bot(Role::Melee, Ahead::Battleground, threeKinds, 1000);
+    duelist.classMask = CLASS_BIT_ROGUE;
+    Check(CoatEntry(Coat(duelist, threeKinds, rogueSword, true), threeKinds) == 43233,
+          "coat: no slowing poison where none is asked for");
+    duelist.slows = true;
+    Check(CoatEntry(Coat(duelist, threeKinds, rogueSword), threeKinds) == 43231 &&
+              CoatEntry(Coat(duelist, threeKinds, rogueSword, true), threeKinds) == 3775,
+          "coat: against players instant on the main hand, slowing on the off hand");
+    Check(CoatEntry(Coat(duelist, poisons, rogueSword, true), poisons) == 43233,
+          "coat: against players without a slowing poison the deadly one");
+    duelist.stacks = true;
+    Check(CoatEntry(Coat(duelist, threeKinds, rogueSword), threeKinds) == 43233 &&
+              CoatEntry(Coat(duelist, threeKinds, rogueSword, true), threeKinds) == 3775,
+          "coat: against players a rogue who spends the stacks keeps the deadly one on the main hand");
     poisons.list[0].count = 0;
     Check(CoatEntry(Coat(rogue, poisons, rogueSword), poisons) == 43233,
           "coat: the deadly poison fills the main hand when the instant is used up");
