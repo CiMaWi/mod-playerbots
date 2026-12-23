@@ -10,9 +10,9 @@
 #include <unordered_set>
 
 #include "Awareness.h"
-#include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "DispelFacts.h"
+#include "EstimatedLifetimeValue.h"
 #include "Event.h"
 #include "FoodActions.h"
 #include "GenericBuffUtils.h"
@@ -429,5 +429,5 @@ bool CastDebuffSpellAction::isUseful()
     if (Awareness::Fleeing(botAI))
         return true;
 
-    return (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
+    return EstimatedLifeSeconds(botAI, target) >= needLifeTime;
 }

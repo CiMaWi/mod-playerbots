@@ -795,8 +795,8 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
                        (!home || StaysNearHome(enemy, away, follows * walk + back)));
     };
     // A hard fight takes all a step from a player can open, whether or not it covers the next cast: the yards are a
-    // runner's head start and room for instants (one against one, 2026-12-23: 37 % won against 30 %; no farther than
-    // the next cast needs: 34 %). Not from a creature: a group's tank would have to follow it
+    // runner's head start and room for instants (one against one, 2026-12-23: +2.2 +- 2.4 points of health; beside the
+    // hold on an attacker at hand +3.4 +- 3.0). Not from a creature: a group's tank would have to follow it
     if (hard && fromPlayer && (most > least || endsInReach) && fits(most))
         return most;
     if (shortens)

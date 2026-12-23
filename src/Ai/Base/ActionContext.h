@@ -17,16 +17,17 @@
 #include "BuyAction.h"
 #include "CarrierToolAction.h"
 #include "CastCustomSpellAction.h"
-#include "CcTacticStrategy.h"
 #include "ChangeStrategyAction.h"
 #include "ChangeTalentsAction.h"
 #include "CheckValuesAction.h"
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
 #include "ChooseTravelTargetAction.h"
+#include "ControlStrategy.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
 #include "DestroyItemAction.h"
+#include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
@@ -42,6 +43,7 @@
 #include "GuildAcceptAction.h"
 #include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
+#include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
 #include "KiteTacticStrategy.h"
@@ -77,6 +79,7 @@
 #include "StayActions.h"
 #include "SuggestWhatToDoAction.h"
 #include "TravelAction.h"
+#include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "UseItemAction.h"
 #include "VehicleActions.h"
@@ -153,6 +156,7 @@ public:
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
+        creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
         creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;
         creators["attack rti target"] = &ActionContext::attack_rti_target;

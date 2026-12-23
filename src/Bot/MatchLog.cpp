@@ -156,7 +156,8 @@ void Prune(Map& map, size_t cap)
 void MergeExtras(PvpTestMatchRecord const& from, PvpTestMatchRecord& to)
 {
     to.Server = from.Server;
-    to.Real = from.Real;
+    // The harness's own mark stays: a member the organic view never saw keeps it too
+    to.Real = to.Real || from.Real;
     to.RatingsKnown = from.RatingsKnown;
     for (size_t index = 0; index < to.Sides.size(); ++index)
     {

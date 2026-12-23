@@ -241,6 +241,7 @@ GoTo::Answer NewRpgBaseAction::FailGoTo(GoToWalk& walk, bool endsStatus, char co
 {
     walk = GoToWalk{};
     walk.spent = true;
+    walk.lost = word;
     // A visit's walk under the idle status has no status to end: the refusal (step 2) answers its next ticks
     if (endsStatus && botAI->rpgInfo.GetStatus() != RPG_IDLE)
         RpgStatus::End(botAI, word ? ::GoTo::OutcomeOf(word) : fallback, {.word = word});
@@ -259,11 +260,11 @@ void NewRpgBaseAction::FreshWalk(GoToWalk& walk)
     walk.statusStart = info.startT;
 }
 
-GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach)
+GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach, bool endsStatus)
 {
     if (!goTo)
         goTo = std::make_unique<GoToWalk>();
-    return JudgedWalk(*goTo, place, place, reach, true, true);
+    return JudgedWalk(*goTo, place, place, reach, true, endsStatus);
 }
 
 GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool endsStatus, bool quiet,
@@ -981,9 +982,10 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::TaxiWalk(WorldPosition const& to, 
     return Away(to, reach).value_or(true) ? TaxiStart::Moving : TaxiStart::Stalled;
 }
 
-std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer)
+std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer,
+                                           bool endsStatus)
 {
-    ::GoTo::Answer const walked = GoTo(place, reach);
+    ::GoTo::Answer const walked = GoTo(place, reach, endsStatus);
     if (answer)
         *answer = walked;
     if (walked == ::GoTo::Answer::There)
