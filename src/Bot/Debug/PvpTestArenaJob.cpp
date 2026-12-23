@@ -20,6 +20,7 @@
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
 #include "BattlegroundRV.h"
+#include "BgStartApply.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
@@ -59,6 +60,7 @@ namespace
 constexpr uint32 AcceptFallbackMs = 15000;         // bots that have not entered by then get the accept packet sent
 constexpr uint16 BattlefieldPortUnknown = 0x1F90;  // the constant the client sends, as in BGStatusAction
 constexpr uint8 BattlefieldPortAccept = 1;
+constexpr uint32 StartLandingMs = 10000;  // a set state waits no longer for a bot that does not land
 
 struct ArenaMap
 {
@@ -830,6 +832,26 @@ PvpTestMatchRecord PvpTestArenaJob::BuildRecord() const
     return record;
 }
 
+// VT15b: the bots go to their places, then the match is set; what it shows then goes into the record
+void PvpTestArenaJob::UpdateStart(Battleground* bg)
+{
+    BgStart::State const& state = *_params.Start;
+    BgStart::Rosters const rosters = {_sideA.Members, _sideB.Members};
+    if (!_startSent)
+    {
+        _startSent = true;
+        BgStart::SendBots(state, rosters);
+        return;
+    }
+
+    if (!BgStart::HaveLanded(state, rosters) && _totalMs - _fightStartMs < StartLandingMs)
+        return;
+
+    _startSet = true;
+    BgStart::SetMatch(state, rosters, bg);
+    _record.Start = BgStart::Describe(bg);
+}
+
 void PvpTestArenaJob::UpdateMonitor(bool slowTick)
 {
     // One lookup per tick, so the end status is not missed before the arena closes
@@ -852,6 +874,9 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
 
     if (status == STATUS_IN_PROGRESS)
         WatchPillars(arena);
+
+    if (status == STATUS_IN_PROGRESS && _params.Start && !_startSet)
+        UpdateStart(arena);
 
     if (status == STATUS_WAIT_LEAVE)
     {

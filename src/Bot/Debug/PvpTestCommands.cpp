@@ -10,6 +10,7 @@
 
 #include "Battleground.h"
 #include "BattlegroundRV.h"
+#include "BgStartApply.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
@@ -49,6 +50,7 @@ constexpr char const* Usage =
     "Warsong Gulch, Arathi Basin, Eye of the Storm) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
     "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
+    "[state=<name>] (ws, ab: starts from the set state <LogsDir>/pvptest/states/<name>.txt, BgStartState.h) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
@@ -209,6 +211,12 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
             (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
         }
+        else if (key == "state")
+        {
+            std::string stateError;
+            if (!BgStart::Load(value, params.Start.emplace(), stateError))
+                return CommandFail(handler, stateError);
+        }
         else if ((key == "copya" || key == "copyb") && !value.empty())
         {
             std::string name = value;
@@ -238,6 +246,9 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
 
         params.ArenaType = static_cast<uint8>(size);
     }
+
+    if (params.Start && (options.MapKey != params.Start->Map || !BgStart::Fits(*params.Start, params.ArenaType)))
+        return CommandFail(handler, "the state is for another map or names more bots than a side has");
 
     if ((params.CopyA && params.SkillA) || (params.CopyB && params.SkillB))
         return CommandFail(handler, "copyA / copyB give the template's skill: leave skillA / skillB out");

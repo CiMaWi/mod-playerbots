@@ -118,6 +118,8 @@ struct PvpTestMatchRecord
     uint32 TotalMs = 0;
     // battlegrounds VB11a (additive): the score of side A and side B, in a battleground only
     std::optional<std::array<uint32, 2>> Score;
+    // VT15b (additive): what a match put into a set state showed right after (BgStart::Describe), empty without one
+    std::string Start;
     // M9 (additive): the server (Playerbots.Ladder.ServerId, "main" when empty), the match id <server>-<ts>-<n>, the
     // origin (organic, harness or player), whether a real player took part, whether the ratings are known
     std::string Server;

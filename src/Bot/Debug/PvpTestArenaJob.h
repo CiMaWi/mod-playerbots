@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "BgStartState.h"
 #include "Common.h"
 #include "ObjectGuid.h"
 #include "PvpTestRecord.h"
@@ -63,6 +64,8 @@ struct PvpTestArenaParams
     // battlegrounds VB11a: how each side of a battleground plays (SidePlan::Order), unset = by the side plan as it is
     std::optional<std::string> PlanA;
     std::optional<std::string> PlanB;
+    // test bench VT15b: the state the match is put into when its gates open, unset = the start as it is
+    std::optional<BgStart::State> Start;
     // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
@@ -128,6 +131,7 @@ private:
     bool ApplyCopies(std::string& error);
     void RestoreCopies();
     void UpdateMonitor(bool slowTick);
+    void UpdateStart(Battleground* bg);
     void WatchPillars(Battleground* arena);
     void SendAcceptFallback();
     void UpdateTearDown();
@@ -146,6 +150,9 @@ private:
     // VT6: the world ticks of the fight
     uint32 _fightTicks = 0;
     bool _fightStarted = false;
+    // VT15b: the bots were sent to their places; the match was put into its state
+    bool _startSent = false;
+    bool _startSet = false;
     bool _acceptFallbackSent = false;
     // G0a: forced skills were set on the bots (by CaptureRoster) and are restored from the profiles at tear-down
     bool _skillsApplied = false;
