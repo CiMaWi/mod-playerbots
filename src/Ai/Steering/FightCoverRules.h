@@ -41,9 +41,8 @@
 // - A stand's way keeps the anchor in sight where it is asked (SeesOnWay): else the fight's path to sight takes the bot
 //   back on it, and the two take turns.
 // - How far a stand may lie is a value of the request (Wish::walk); the walk searched, the floor's radius, its cells
-// and
-//   the parts it is asked in follow from it (SearchYards to PartOf). STAND_WALK_YARDS and the three beside it are what
-//   a bot without a longer walk has.
+//   and the parts it is asked in follow from it (SearchYards to PartOf). STAND_WALK_YARDS and the three beside it are
+//   what a bot without a longer walk has.
 namespace FightCoverRules
 {
 using SteeringRules::Point;

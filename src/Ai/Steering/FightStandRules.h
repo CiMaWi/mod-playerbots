@@ -125,6 +125,7 @@ enum class Mutant : std::uint8_t
     RecastIsSame,      // VP17: a bar begun anew after a stop is the old one
     HidesMelee,        // VP17: the key makes every role hide
     LeavesPatient,     // FAR: a long walk asks for no more health than a short one
+    LeftStraight,      // FAR: what is left of a long way is measured straight to its end, not round its corners
     WalksToBare,       // FAR: the walk goes on though its place has no exit any more
     WalksIntoEnemy,    // FAR: ... or an enemy stands there
     WalksAgain,        // FAR: a long walk begins at once after one that came to nothing
@@ -846,6 +847,32 @@ inline bool OnFarWay(State const& state, float walk)
            state.why != Why::Circler && state.why != Why::Named;
 }
 
+// What is left of the way to a place from `at`, by the corners ahead of the leg `at` is nearest to
+inline float WayLeft(Place const& place, Point at)
+{
+    float left = Yards(at, place.at);
+    if (Wrong(Mutant::LeftStraight))
+        return left;
+    float nearest = FightCoverRules::NO_WAY;
+    float after = 0.0f;
+    for (std::size_t i = place.cornerCount; i-- > 0;)
+    {
+        Point const from = i ? place.corners[i - 1] : place.from;
+        Point const leg = SteeringRules::Sub(place.corners[i], from);
+        Point const off = SteeringRules::Sub(at, from);
+        float const square = std::max(0.01f, leg.x * leg.x + leg.y * leg.y);
+        float const share = std::clamp((off.x * leg.x + off.y * leg.y) / square, 0.0f, 1.0f);
+        float const apart = Yards(at, SteeringRules::Add(from, SteeringRules::Scale(leg, share)));
+        if (apart < nearest)
+        {
+            nearest = apart;
+            left = Yards(at, place.corners[i]) + after;
+        }
+        after += Yards(from, place.corners[i]);
+    }
+    return left;
+}
+
 // One step's work on the state; Step below runs it in the interface's order
 struct Stepper
 {
@@ -1125,7 +1152,7 @@ struct Stepper
 
     void GiveNear()
     {
-        s.pulled = !Quiet(OnFarWay(s, f.walk) ? Yards(f.at, s.place.at) : 0.0f) || Wrong(Mutant::NearPulls);
+        s.pulled = !Quiet(OnFarWay(s, f.walk) ? WayLeft(s.place, f.at) : 0.0f) || Wrong(Mutant::NearPulls);
         if (s.pulled)
             Give(NEAR_RADIUS);
     }

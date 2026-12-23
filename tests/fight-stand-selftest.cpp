@@ -1885,6 +1885,7 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::RecastIsSame, FORCED, "a cast begun anew is the old one"},
                                {FS::Mutant::HidesMelee, FORCED, "the key makes a melee bot hide"},
                                {FS::Mutant::LeavesPatient, LONG, "a long walk regards no patient"},
+                               {FS::Mutant::LeftStraight, LONG, "a way round a corner counts as a straight one"},
                                {FS::Mutant::WalksToBare, LONG, "a long walk to a place without its exit goes on"},
                                {FS::Mutant::WalksIntoEnemy, LONG, "a long walk ends beside an enemy"},
                                {FS::Mutant::WalksAgain, LONG, "a long walk follows one that failed"},
@@ -2185,6 +2186,22 @@ void LongWalks()
     expect(!r.changed, "a better place waits for the hold, which begins at the way's end");
     r = Go(f, r, FS::PLACE_HOLD_MS);
     expect(r.changed && r.ended == End::Better, "... and is taken after it");
+
+    // Round a corner the way counts, not the yards straight to its end: 9 there, 9 back
+    f = farHealer();
+    Point const behind{0.0f, 2.0f};
+    f.best = StandAt(behind, 18.0f, 2.0f, 6.3f);
+    f.best.place.corners = {Point{9.0f, 1.0f}, behind};
+    f.best.place.cornerCount = 2;
+    r = FS::Step(f, fresh);
+    expect(r.hasEntry, "with everybody well it goes round the corner");
+    f.at = {1.0f, 0.1f};
+    f.lowestPct = 60.0f;
+    f.needed = true;
+    r = Go(f, r);
+    expect(!r.hasEntry && !r.changed, "a place 2 yd beyond a wall is still 17 yd away for a member at 60 %");
+    f.at = {5.0f, 1.5f};
+    expect(Go(f, r).hasEntry, "... and round the corner it is 5");
 
     // The exit is seen: once is a passing enemy, twice the end, and no other long walk for a while
     f = farHealer();

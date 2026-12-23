@@ -255,12 +255,13 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     store.searchYards = FightCoverRules::SearchYards(wants.walk);
 
     // What the bot no longer perceives goes with its answers
-    if (!enemy)
+    // ... and so does the look at an enemy that is no longer the main one: a larger floor may keep the new one waiting
+    if (!enemy || store.main.sweep.enemy != wants.mainEnemy)
         store.main.live = false;
-    // The main enemy's own cast is judged by its sweep. With a longer walk that takes seconds: unless it is done the
-    // cast gets one of its own, as short as ever
+    // The main enemy's own cast is judged by its sweep. With a longer walk that takes seconds: unless it is done, or
+    // when the place it gave is bad, the cast gets one of its own, as short as ever
     bool const swept = store.main.live && store.main.sweep.halved && store.main.sweep.enemy == wants.caster;
-    bool const own = caster && (caster != enemy || (far && (store.caster.live || !swept)));
+    bool const own = caster && (caster != enemy || (far && (store.caster.live || !swept || wants.casterAgain)));
     if (!own)
         store.caster.live = false;
     if (!caster || store.exitFrom != wants.caster)
