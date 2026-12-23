@@ -40,8 +40,8 @@ bool BloodrageBuffTrigger::IsActive()
 
 bool EnrageWantedTrigger::IsActive()
 {
-    return bot->HasSpell(SPELL_ENRAGED_REGENERATION) && !bot->GetSpellHistory()->HasCooldown(SPELL_ENRAGED_REGENERATION) &&
-           !bot->HasAuraState(AURA_STATE_ENRAGE);
+    return bot->HasSpell(SPELL_ENRAGED_REGENERATION) &&
+           !bot->GetSpellHistory()->HasCooldown(SPELL_ENRAGED_REGENERATION) && !bot->HasAuraState(AURA_STATE_ENRAGE);
 }
 
 bool ChargeStanceTrigger::IsActive()

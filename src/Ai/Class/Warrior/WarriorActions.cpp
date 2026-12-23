@@ -177,7 +177,8 @@ bool CastShatteringThrowAction::Execute(Event /*event*/)
 
 bool CastShatteringThrowAction::isUseful()
 {
-    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW) && GetTarget();
+    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW) &&
+           GetTarget();
 }
 
 bool CastShatteringThrowAction::isPossible()

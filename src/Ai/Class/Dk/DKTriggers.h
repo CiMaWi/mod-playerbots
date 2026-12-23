@@ -33,18 +33,6 @@ private:
     float radius = 0.0f;
 };
 
-class StrangulateInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    StrangulateInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "strangulate") {}
-};
-
-class StrangulateOnEnemyHealerTrigger : public InterruptEnemyHealerTrigger
-{
-public:
-    StrangulateOnEnemyHealerTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "strangulate") {}
-};
-
 // The rune conditions of the tables, by the kind a rune has now (DeathKnightRuneRules.h)
 class BloodRuneReadyTrigger : public Trigger
 {

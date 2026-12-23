@@ -16,7 +16,6 @@
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "SpecTableStrategy.h"
-#include "TacticInterruptTrigger.h"
 
 class DeathKnightStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -66,9 +65,6 @@ public:
         creators["pestilence glyph"] = &DeathKnightTriggerFactoryInternal::pestilence_glyph;
         creators["diseases to spread"] = &DeathKnightTriggerFactoryInternal::diseases_to_spread;
         creators["horn of winter"] = &DeathKnightTriggerFactoryInternal::horn_of_winter;
-        creators["tactic interrupt strangulate"] = &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate;
-        creators["tactic interrupt strangulate on enemy healer"] =
-            &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate_on_enemy_healer;
         creators["blood rune ready"] = &DeathKnightTriggerFactoryInternal::blood_rune_ready;
         creators["blood rune cooling"] = &DeathKnightTriggerFactoryInternal::blood_rune_cooling;
         creators["frost pair ready"] = &DeathKnightTriggerFactoryInternal::frost_pair_ready;
@@ -88,14 +84,6 @@ private:
     static Trigger* pestilence_glyph(PlayerbotAI* botAI) { return new PestilenceGlyphTrigger(botAI); }
     static Trigger* diseases_to_spread(PlayerbotAI* botAI) { return new DiseasesToSpreadTrigger(botAI); }
     static Trigger* horn_of_winter(PlayerbotAI* botAI) { return new HornOfWinterTrigger(botAI); }
-    static Trigger* tactic_interrupt_strangulate(PlayerbotAI* botAI)
-    {
-        return new TacticInterruptTrigger(botAI, new StrangulateInterruptSpellTrigger(botAI));
-    }
-    static Trigger* tactic_interrupt_strangulate_on_enemy_healer(PlayerbotAI* botAI)
-    {
-        return new TacticInterruptTrigger(botAI, new StrangulateOnEnemyHealerTrigger(botAI));
-    }
     static Trigger* blood_rune_ready(PlayerbotAI* botAI) { return new BloodRuneReadyTrigger(botAI); }
     static Trigger* blood_rune_cooling(PlayerbotAI* botAI) { return new BloodRuneCoolingTrigger(botAI); }
     static Trigger* frost_pair_ready(PlayerbotAI* botAI) { return new FrostPairReadyTrigger(botAI); }

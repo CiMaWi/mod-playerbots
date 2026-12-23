@@ -15,8 +15,6 @@ CAN_CAST_TRIGGER(RevengeAvailableTrigger, "revenge");
 CAN_CAST_TRIGGER(OverpowerAvailableTrigger, "overpower");
 BUFF_TRIGGER_A(BloodrageBuffTrigger, "bloodrage");
 CAN_CAST_TRIGGER(VictoryRushTrigger, "victory rush");
-INTERRUPT_HEALER_TRIGGER(PummelInterruptEnemyHealerSpellTrigger, "pummel");
-INTERRUPT_TRIGGER(PummelInterruptSpellTrigger, "pummel");
 HAS_AURA_TRIGGER(SlamInstantTrigger, "slam!");
 
 // Enraged Regeneration is ready and no Enrage is on the bot (KC.242)

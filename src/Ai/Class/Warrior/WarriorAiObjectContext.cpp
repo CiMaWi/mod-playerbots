@@ -13,7 +13,6 @@
 #include "Playerbots.h"
 #include "ProtectionTable.h"
 #include "SpecTableStrategy.h"
-#include "TacticInterruptTrigger.h"
 #include "WarriorActions.h"
 #include "WarriorPullStrategy.h"
 #include "WarriorTriggers.h"
@@ -61,9 +60,6 @@ public:
         creators["sunder armor"] = &WarriorTriggerFactoryInternal::sunder_armor;
         creators["revenge"] = &WarriorTriggerFactoryInternal::revenge;
         creators["overpower"] = &WarriorTriggerFactoryInternal::overpower;
-        creators["tactic interrupt pummel"] = &WarriorTriggerFactoryInternal::tactic_interrupt_pummel;
-        creators["tactic interrupt pummel on enemy healer"] =
-            &WarriorTriggerFactoryInternal::tactic_interrupt_pummel_on_enemy_healer;
         creators["instant slam"] = &WarriorTriggerFactoryInternal::instant_slam;
         // creators["slam"] = &WarriorTriggerFactoryInternal::slam;
         creators["vigilance"] = &WarriorTriggerFactoryInternal::vigilance;
@@ -78,14 +74,6 @@ private:
     static Trigger* victory_rush(PlayerbotAI* botAI) { return new VictoryRushTrigger(botAI); }
     static Trigger* bloodrage(PlayerbotAI* botAI) { return new BloodrageBuffTrigger(botAI); }
     static Trigger* instant_slam(PlayerbotAI* botAI) { return new SlamInstantTrigger(botAI); }
-    static Trigger* tactic_interrupt_pummel(PlayerbotAI* botAI)
-    {
-        return new TacticInterruptTrigger(botAI, new PummelInterruptSpellTrigger(botAI));
-    }
-    static Trigger* tactic_interrupt_pummel_on_enemy_healer(PlayerbotAI* botAI)
-    {
-        return new TacticInterruptTrigger(botAI, new PummelInterruptEnemyHealerSpellTrigger(botAI));
-    }
     static Trigger* overpower(PlayerbotAI* botAI) { return new OverpowerAvailableTrigger(botAI); }
     static Trigger* revenge(PlayerbotAI* botAI) { return new RevengeAvailableTrigger(botAI); }
     static Trigger* sunder_armor(PlayerbotAI* botAI) { return new SunderArmorDebuffTrigger(botAI); }
