@@ -92,6 +92,12 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
 
 bool KeepsLogRule(PlayerbotAI* botAI) { return botAI && (OnOrder(botAI) || Planner::Owns(botAI)); }
 
+bool HolidayRuns(Quest const* quest)
+{
+    uint16 const event = quest->GetEventIdForQuest();
+    return event && Acore::EventCalendar::IsGoverned(event) && sGameEventMgr->IsActiveEvent(event);
+}
+
 bool HolidayEnded(Quest const* quest)
 {
     uint16 const event = quest->GetEventIdForQuest();
@@ -364,7 +370,7 @@ bool IsQuestWorthDoing(Player* bot, Quest const* quest)
     if (quest->IsRepeatable())
         return false;
 
-    if (quest->IsSeasonal())
+    if (quest->IsSeasonal() && !HolidayRuns(quest))
         return false;
 
     return true;
