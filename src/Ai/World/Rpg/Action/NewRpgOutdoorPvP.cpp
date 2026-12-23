@@ -330,12 +330,11 @@ std::optional<bool> NewRpgOutdoorPvpAction::Way(Visit& data, WorldPosition const
     if (data.lostMs && getMSTimeDiff(data.lostMs, now) < LOST_WAIT_MS)
         return true;
     data.lostMs = 0;
-    ::GoTo::Answer const answer = GoTo(place, reach, false);
-    if (answer == ::GoTo::Answer::There)
-        return std::nullopt;
-    if (answer == ::GoTo::Answer::Going)
-        return goTo->spent;
-    char const* const word = goTo->lost;
+    ::GoTo::Answer answer = ::GoTo::Answer::Going;
+    std::optional<bool> const walk = Away(place, reach, &answer, false);
+    if (answer != ::GoTo::Answer::Failed)
+        return walk;
+    char const* const word = LostWayWord();
     StatusEnd::Outcome const outcome = word ? ::GoTo::OutcomeOf(word) : StatusEnd::Outcome::Stuck;
     if (!Objectives::SetsOutAgain(outcome, word ? word : "", data.lostWays))
     {

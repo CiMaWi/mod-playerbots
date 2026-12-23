@@ -82,7 +82,10 @@ protected:
     // GoTo for an executor, one line per site: nothing when the bot is there, else what Execute returns this tick
     // (false: the held trip's follower did nothing this tick, so the lower actions run as under travel's own status).
     // answer, when given: GoTo's own, for a caller that ends its work on a failed walk
-    std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr);
+    std::optional<bool> Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer = nullptr,
+                             bool endsStatus = true);
+    // The word of the last way that Failed (a literal), for a caller whose status goes on; null: none, or no word
+    char const* LostWayWord() const { return goTo ? goTo->lost : nullptr; }
     // go_grind's and go_camp's reach: inside the 10 yd at which the status update takes them as arrived
     static constexpr float PLACE_REACH_YARDS = 8.0f;
     // The mover gives dest up: the Stuck row (ClassifyGiveUp) and, off the mesh, the recovery; quiet (OffMesh, no row

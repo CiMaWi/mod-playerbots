@@ -982,9 +982,10 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::TaxiWalk(WorldPosition const& to, 
     return Away(to, reach).value_or(true) ? TaxiStart::Moving : TaxiStart::Stalled;
 }
 
-std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer)
+std::optional<bool> NewRpgBaseAction::Away(WorldPosition const& place, float reach, ::GoTo::Answer* answer,
+                                           bool endsStatus)
 {
-    ::GoTo::Answer const walked = GoTo(place, reach);
+    ::GoTo::Answer const walked = GoTo(place, reach, endsStatus);
     if (answer)
         *answer = walked;
     if (walked == ::GoTo::Answer::There)
