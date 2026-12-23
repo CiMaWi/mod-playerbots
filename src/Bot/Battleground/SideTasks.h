@@ -23,6 +23,9 @@ struct MapRules
     uint8_t UnseenForce = 3;  // how many we expect where an assault runs and nobody of ours is left to count
     uint8_t HomeGuards = 3;   // at our own flag
     uint8_t LeadHomeGuards = 4;
+    // So many stay at our flag while our own carrier is on its way home and nobody is known to threaten it; the others
+    // go to meet the carrier. 0: all stay
+    uint8_t MeetGuards = 0;
     uint8_t Runners = 3;  // for a flag: the carrier, a healer, one who controls
     uint8_t Escorts = 2;
     uint8_t TakeSpare = 0;      // Task::Spare of their flag
@@ -344,9 +347,16 @@ private:
                     return;
                 }
                 int const enemies = _state.Enemies(flag.At).Number;
-                int const quiet = Quiet(_aim.Kind == AimKind::MustScore  ? 1
-                                        : _aim.Kind == AimKind::KeepLead ? _rules.LeadHomeGuards
-                                                                         : _rules.HomeGuards);
+                int guards = _aim.Kind == AimKind::MustScore  ? 1
+                             : _aim.Kind == AimKind::KeepLead ? _rules.LeadHomeGuards
+                                                              : _rules.HomeGuards;
+                bool const oursComes =
+                    std::any_of(_state.Flags.begin(), _state.Flags.end(), [](Flag const& other)
+                                { return other.State == FlagState::Carried && other.CarriedBy == Side::Us; });
+                if (_rules.MeetGuards && oursComes && !enemies)
+                    guards = std::min<int>(guards, _rules.MeetGuards);
+
+                int const quiet = Quiet(guards);
                 TaskKey const relief = {TaskKind::Relieve, NO_PLACE, Side::Us, true};
                 int const wanted = enemies ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
                 bool const relieve = wanted > quiet;

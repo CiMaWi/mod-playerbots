@@ -379,6 +379,10 @@ void TestFlags()
         Check(board.Tasks().front().Tools && !board.Tasks().back().Tools, "only the carrier uses its means");
         board.Rules.RestEscorts = true;
         CheckState(board, "Carry flag 1, Escort flag 6, Guard ours 3", "by the other rule the rest goes with it");
+        board.Rules.MeetGuards = 1;
+        CheckState(board, "Carry flag 1, Escort flag 8, Guard ours 1", "and two of the guards come to meet it");
+        board.Foes.emplace_back(OUR_FLAG, 1);
+        Check(board.Tasks().back().Wanted == 3, "but not with an enemy near our flag");
     }
     {
         Board board(false);
