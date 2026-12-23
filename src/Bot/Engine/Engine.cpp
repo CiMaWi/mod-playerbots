@@ -523,7 +523,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                         : nullptr;
                 // An action that casts nothing leaves no stale prepare result for the no-power test below
                 if (castRead)
+                {
                     botAI->ClearPrepareResult();
+                    CombatRecord::NoteCastWait(botAI, nullptr);
+                }
                 lastTried = action->getName();
                 actionExecuted = ListenAndExecute(action, event);
                 if (pmo)
@@ -595,10 +598,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     otherFailed |= watched && !failedNoPower && !failedForm && CombatTally::IsCast(action);
                     CombatTrace::RejectReason const failed =
                         failedNoPower ? CombatTrace::RejectReason::NoPower : CombatTrace::RejectReason::Failed;
+                    float causeValue = 1.0f;
+                    std::string const cause =
+                        rejects || offTraced ? CombatTrace::FailedCause(botAI, causeValue) : std::string();
                     if (rejects)
-                        rejects->Add(botAI, action, action->getName(), failed, relevance);
+                        rejects->Add(botAI, action, action->getName(), failed, relevance, cause, causeValue);
                     if (offTraced)
-                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance);
+                        CombatTrace::OffEngineRejected(botAI, action, action->getName(), failed, relevance, cause,
+                                                       causeValue);
                     MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
                 }
             }

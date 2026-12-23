@@ -1024,6 +1024,12 @@ State& StateOf(PlayerbotAI* botAI)
     return *botAI->combatRecord;
 }
 
+void NoteCastWait(PlayerbotAI* botAI, char const* why)
+{
+    if (botAI->combatRecord)
+        botAI->combatRecord->castWait = why;
+}
+
 void Track(Player* bot)
 {
     PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;

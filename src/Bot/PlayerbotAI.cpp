@@ -4401,6 +4401,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         {
             tactics->GetTurnState().NoteCastWait(target->GetGUID().GetRawValue(), getMSTime());
 
+            CombatRecord::NoteCastWait(this, "facing");
             SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             return refuse();
         }
@@ -4517,6 +4518,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // bot->StopMoving();
         // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
         // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
+        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : "walk_first");
         Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
@@ -4817,6 +4819,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
+        CombatRecord::NoteCastWait(this, bot->isMoving() ? "moving" : "walk_first");
         Steering::FightMoveRefused(this);  // FP5 (CF13c), as the unit cast's wait; CF.122 as there
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
