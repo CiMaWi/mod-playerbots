@@ -8,35 +8,24 @@
 #include "PlayerbotsDatabase.h"
 #include "Playerbots.h"
 #include <regex>
-#include <stdexcept>
 
 std::map<std::string, std::string> CustomStrategy::actionLinesCache;
 
-NextAction toNextAction(std::string const action)
-{
-    std::vector<std::string> tokens = split(action, '!');
-
-    if (tokens[0].empty())
-        throw std::invalid_argument("Invalid action");
-
-    if (tokens.size() == 2)
-        return NextAction(tokens[0], atof(tokens[1].c_str()));
-
-    if (tokens.size() == 1)
-        return NextAction(tokens[0], ACTION_NORMAL);
-
-    LOG_ERROR("playerbots", "Invalid action {}", action.c_str());
-
-    throw std::invalid_argument("Invalid action");
-}
-
 std::vector<NextAction> toNextActionArray(const std::string actions)
 {
-    const std::vector<std::string> tokens = split(actions, ',');
-    std::vector<NextAction> res = {};
+    std::vector<NextAction> res;
+    for (std::string const& token : split(actions, ','))
+    {
+        // The line is a player's text (the "cs" command): a malformed action is left out, never thrown
+        std::vector<std::string> const parts = split(token, '!');
+        if (parts.empty() || parts.size() > 2 || parts[0].empty())
+        {
+            LOG_ERROR("playerbots", "Invalid action {}", token);
+            continue;
+        }
 
-    for (std::string const& token : tokens)
-        res.push_back(toNextAction(token));
+        res.push_back(NextAction(parts[0], parts.size() == 2 ? atof(parts[1].c_str()) : ACTION_NORMAL));
+    }
 
     return res;
 }
