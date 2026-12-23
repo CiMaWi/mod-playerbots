@@ -192,6 +192,16 @@ void MasterRules()
     }
 }
 
+// GC5 (GR.23): who stands with a person, by its master and its group's purpose
+void StandRules()
+{
+    Check(StandsWithPerson(false, Kind::Company), "a random bot in a company stands with a person");
+    Check(!StandsWithPerson(false, Kind::Questing), "a random bot in a bot group does not");
+    Check(!StandsWithPerson(false, std::nullopt), "a lone random bot does not");
+    Check(StandsWithPerson(true, std::nullopt), "an alt with a person as its master does");
+    Check(!StandsWithPerson(false, std::nullopt), "an alt with no master does not");
+}
+
 void CommandRules()
 {
     Check(CommandLevel(Who::RandomBot, false) == Level::Talk, "a random bot only talks to a non-GM");
@@ -1612,6 +1622,7 @@ int main()
     KindRules();
     WhoRules();
     MasterRules();
+    StandRules();
     CommandRules();
     LeadRules();
     StepTable();

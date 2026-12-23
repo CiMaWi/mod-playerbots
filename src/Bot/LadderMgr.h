@@ -139,6 +139,9 @@ public:
     // Checks PairPoolBots on made-up inputs (no game state)
     static bool HandlePoolSelftestCommand(ChatHandler* handler, char const* args);
 
+    // What ties a player to a real one (grouped, duel, trade, battleground); nullptr: nothing
+    static char const* WithRealPlayer(Player* player);
+
 private:
     struct Move
     {
@@ -166,7 +169,6 @@ private:
     static bool IsBusy(State state);
     static char const* StateName(State state);
     static bool GroupedWithRealPlayer(Player* player);
-    static char const* WithRealPlayer(Player* player);
     static void DropTeam(ArenaTeam* team);
 
     void SetState(Move& move, State state);

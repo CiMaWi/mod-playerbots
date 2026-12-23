@@ -124,7 +124,8 @@ char const* BusyReason(Player* member)
     if (LadderMgr::Instance().IsQueueBlocked(member))
         return "may not queue (its team departs or the ladder is drained)";
 
-    return nullptr;
+    // GC5 (GR.23): no team takes a bot out of the user's group, duel or trade
+    return LadderMgr::WithRealPlayer(member) ? "is with a player (group, duel, trade or battleground)" : nullptr;
 }
 }  // namespace
 

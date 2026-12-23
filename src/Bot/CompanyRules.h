@@ -358,6 +358,14 @@ inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster)
     return bot == Who::RandomBot && Holds(roster, Who::Person);
 }
 
+// GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
+// before (an account alt), and a member of a company (random bots, which have no master). `purpose` is the cached kind
+// of the bot's group purpose
+inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& purpose)
+{
+    return masterIsPerson || purpose == Kind::Company;
+}
+
 // PlayerbotSecurityLevel's numbers
 enum class Level : uint8_t
 {
