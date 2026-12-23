@@ -641,8 +641,8 @@ inline DemandAnswer Demand(DemandInput const& input)
     items.reserve(std::min(order.size(), DEMAND_MAX_ENTRIES));
     std::size_t heldItems = 0;  // the cap counts held and offered entries apart: an offer never pushes a held one out
     std::size_t offeredItems = 0;
-    std::uint32_t slowingLeft = SLOWING_POISON_STOCK;
     std::size_t madeItems = 0;  // nor does what the bot makes push an offer out
+    std::uint32_t slowingLeft = SLOWING_POISON_STOCK;
     for (std::size_t const i : order)
     {
         UsableEntry const& entry = input.list[i];
@@ -668,6 +668,11 @@ inline DemandAnswer Demand(DemandInput const& input)
         item.poison = i < input.poisonKinds.size() ? input.poisonKinds[i] : PoisonKind::None;
         item.offered = offered(i);
         item.made = made(i);
+        item.makeCopper = makeCopper(i);
+        // A rogue coats with its poisons, upkeep's stock: it makes itself no stone
+        if (input.cls == UpkeepNeeds::CLASS_ROGUE && item.record->exclude == Exclude::Coating &&
+            !item.record->needs.classMask)
+            item.made = false;
         // A rogue's slowing poison is for fights with players only (BuffBot::slows): no hand's stock, a stack is kept
         if (item.poison == PoisonKind::Slowing)
         {
@@ -687,11 +692,6 @@ inline DemandAnswer Demand(DemandInput const& input)
             answer.keeps.push_back(keep);
             continue;
         }
-        item.makeCopper = makeCopper(i);
-        // A rogue coats with its poisons, upkeep's stock: it makes itself no stone
-        if (input.cls == UpkeepNeeds::CLASS_ROGUE && item.record->exclude == Exclude::Coating &&
-            !item.record->needs.classMask)
-            item.made = false;
         if (!DemandSlotOf(item.entry, *item.record, input.usesMana, item.slot))
             continue;
         ++capped;
