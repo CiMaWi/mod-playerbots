@@ -208,7 +208,6 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
                                              [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });
     snapshot.GuildBankOpen = BankMail::GuildBankOffers(botAI);
-    snapshot.GuildBankEnds = snapshot.GuildBankOpen && BankMail::GuildBankEnds(botAI);
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
     if (!indexes || (!mail && !bank && !auction && !town && !townBank && !snapshot.GuildBankOpen))

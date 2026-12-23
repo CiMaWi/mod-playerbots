@@ -83,14 +83,20 @@ char const* ErrandRefusal(PlayerbotAI* botAI, bool sickErrandOpen)
     return nullptr;
 }
 
-// A trip the bot owes a guildmate (guilds WGU4c): 1 a mail, 2 a craft at a station, 0 none
+// SlotMeasure::FavourSpoken, one bit each
+constexpr uint8 OWES_MAIL = 1;
+constexpr uint8 OWES_CRAFT = 2;
+constexpr uint8 OWES_GUILD_BANK = 4;
+
+// A trip the bot owes a guildmate (guilds WGU4c): a mail, else a craft at a station
 uint8 FavourOf(PlayerbotAI* botAI)
 {
     if (Guilds::HasOrderMail(botAI))
-        return 1;
+        return OWES_MAIL;
     std::vector<BankMail::CraftOrder> const crafts = BankMail::GuildOrderCrafts(botAI);
-    return std::any_of(crafts.begin(), crafts.end(), [](BankMail::CraftOrder const& craft) { return craft.focus; }) ? 2
-                                                                                                                    : 0;
+    return std::any_of(crafts.begin(), crafts.end(), [](BankMail::CraftOrder const& craft) { return craft.focus; })
+               ? OWES_CRAFT
+               : 0;
 }
 
 // The test probe (planning WT63c): the errand check's answer of a test-constrained bot, one line per check
@@ -195,6 +201,12 @@ bool InventoryPressureTrigger::IsActive()
                 static_cast<uint8>(Planner::Goals::ErrandPressurePercent(Planner::Goals::FromTraits(traits)));
             // The repair's rise row is the plan's (Planner TakeGoals): it reads the level at every plan
             asks = WorldTravel::LevelRose(measure.RepairSpoken, WorldTravel::RepairLevelOf(bot));
+            // A favour the bot newly owes near a mailbox or a vault (guilds WGU4e); a sick bot's plan has none
+            Planner::Goals::Favours const owed = sick ? Planner::Goals::Favours{} : Planner::FavoursNear(botAI);
+            uint8 const favours =
+                (owed.orderMail >= 0.0f ? OWES_MAIL : 0) | (owed.guildBank >= 0.0f ? OWES_GUILD_BANK : 0);
+            asks = asks || (favours & ~measure.FavourSpoken);
+            measure.FavourSpoken = favours;
         }
         if (WorldTravel::NeedLevel const bags = WorldTravel::BagsLevel(bagSpace, measure.BagsWantedPercent);
             WorldTravel::LevelRose(measure.BagsSpoken, bags))

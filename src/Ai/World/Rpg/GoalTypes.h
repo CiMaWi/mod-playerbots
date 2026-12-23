@@ -47,6 +47,9 @@ constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
 constexpr char const* CHARTER_REASON = "charter";  // guilds WGU1c: what the guild book has it do at a guild master
+// Guilds WGU4e: a trip only for what a guildmate waits for (Favours): an order's mail, the guild's bank
+constexpr char const* ORDER_MAIL_REASON = "order_mail";
+constexpr char const* GUILD_BANK_REASON = "guild_bank";
 // NQ32 (NQ.18): wanted stock bought at a vendor at hand (the repair and the training at hand keep their own words)
 constexpr char const* STOCK_REASON = "stock";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out

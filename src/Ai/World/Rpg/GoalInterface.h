@@ -2564,16 +2564,16 @@ inline bool EndChangesPlans(Goals::GoalKind kind)
 // waits out the failed goal's wait (RetryWaits); one that arrived or finished clears the stamp. An end from outside
 // (interrupted, ordered, sick) says nothing about the interlude. A rest has no result to miss: its overrun is no
 // failure (PlannedEnd). An interlude that finished without its result missed it, as a failure: a bag trip without its
-// bag (bagBought unset), an errand with the repair still due (repairDue, read at that end: a repairer dead or gone, a
-// stand point off the mesh; the due repair ranks first and would start the same trip again at once), an errand to a
-// stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as the repair does),
-// an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same trip again).
-// Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end of the
-// status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
+// bag (bagBought unset), an errand with the repair or its guild favour still due (stillDue, read at that end: a
+// repairer dead or gone, a stand point off the mesh; the due repair ranks first and would start the same trip again at
+// once), an errand to a stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as
+// the repair does), an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same
+// trip again). Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end
+// of the status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
 // while the errand still holds the slot, and says nothing about it. An errand ended on its trip's deaths (endWord
 // "trip_deaths") stamps no kind: its miss and the place's refusal hold that trip, another stop may start at once
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, std::uint32_t nowMs,
-                             bool repairDue = false, std::uint8_t level = 0, char const* endWord = nullptr)
+                             bool stillDue = false, std::uint8_t level = 0, char const* endWord = nullptr)
 {
     if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
@@ -2583,7 +2583,7 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
     bool const ownStop = Goals::OwnStopReason(goal.reason) && !goals.ownStopDone;
     bool const unsold = std::string_view(goal.reason).starts_with("bags_full") && !goals.sold;
     bool const missed = finished && ((kind == Goals::GoalKind::BuyBag && !goals.bagBought) ||
-                                     (kind == Goals::GoalKind::Errand && (repairDue || ownStop || unsold)));
+                                     (kind == Goals::GoalKind::Errand && (stillDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
     {
         failed = 0;

@@ -108,6 +108,15 @@ bool Owns(PlayerbotAI* botAI);
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+namespace Goals
+{
+struct Favours;
+}
+// Guilds WGU4e: what the bot owes its guild with a mailbox or a vault near that serves it. The bot's map thread, at a
+// plan's fill and at the trigger's look (WorldTravel::LookDue)
+Goals::Favours FavoursNear(PlayerbotAI* botAI);
+// Whether an errand for that favour alone ended with the favour still owed (GoalApply::NoteInterludeEnd's miss)
+bool FavourStays(PlayerbotAI* botAI, std::string_view reason);
 // Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
 // route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
 void StrengthCheckpoint(PlayerbotAI* botAI);

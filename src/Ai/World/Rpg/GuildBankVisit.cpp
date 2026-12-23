@@ -896,14 +896,6 @@ bool GuildBankOffers(PlayerbotAI* botAI)
     return AnyTab(state, [](GuildBankTab const& tab) { return tab.deposit; }) && !PlanPuts(botAI, bot, state).empty();
 }
 
-bool GuildBankEnds(PlayerbotAI* botAI)
-{
-    GuildBankState const& state = GuildBankOf(botAI);
-    return state.ofBots && state.members == 1 && GameTime::GetGameTime().count() >= state.lookedUntil &&
-           AnyTab(state, [](GuildBankTab const& tab)
-                  { return tab.view && tab.takes && (!tab.listed || !tab.stacks.empty()); });
-}
-
 void SetRankTabRights(Guild& guild, Player* leader, RankTabRights const& rights)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("SetRankTabRights");

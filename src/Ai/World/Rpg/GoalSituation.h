@@ -260,6 +260,14 @@ inline Strength::Choice ChoiceOf(StrengthInputs const& in)
     return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts), in.dungeonOk);
 }
 
+// Guilds WGU4e: the walk in minutes to what serves a favour the bot owes its guild (Planner::FavoursNear); negative:
+// none owed, or nothing near serves it
+struct Favours
+{
+    float orderMail{-1.0f};  // a mailbox, while an order's mail is to be sent or lies unopened
+    float guildBank{-1.0f};  // a guild vault, while the bank has something for the bot (BankMail::GuildBankOffers)
+};
+
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 // Dungeons WD5e (plan section 3.4): a dungeon the bot may ask a party for, listed on the map thread for a bot alone,
 // alive and without a purpose, or a questing group's asker at Ready (WD26): the catalogue's offered entries in its
@@ -334,6 +342,7 @@ struct Situation
     // thread's, all of it. It is due only with its price above what the needs keep (bagKept)
     OwnStop guildMaster;
     std::uint32_t guildMasterCopper{0};
+    Favours favours;  // the map thread's, all of it; none for a sick bot
     // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the riding trainers and the
     // vendors that sell a mount for gold within the errand walk; the class trainers of the bot's class on every map,
     // map by map (the bot's map, the bind's, the others), each map's nearest first (NQ7: no walk cut, the job prices

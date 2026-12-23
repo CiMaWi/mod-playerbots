@@ -4122,6 +4122,41 @@ inline void OwnStops(std::vector<Check>& checks)
             TopIs(brings, GoalKind::Errand, GUILD_KEEPER, CHARTER_REASON),
         Summary(buys) + " / " + Summary(waits) + " / " + Summary(brings));
 
+    // Guilds WGU4e: a guildmate waits for a mail, or the guild's bank for the bot: a trip of its own to a near mailbox
+    // or vault at an order's end, never pressing
+    {
+        constexpr float NEAR_WALK = 1.0f;
+        constexpr float PAST_WALK = 4.0f;
+        auto const favour = [&base](float mail, float bank)
+        {
+            Situation situation = base;
+            situation.favours = {mail, bank};
+            return situation;
+        };
+        auto const wanted = [](Ranked const& ranked, char const* reason)
+        {
+            return TopIs(ranked, GoalKind::Errand, 0, reason) && Top(ranked)->level == NeedLevel::Wanted &&
+                   Top(ranked)->peaceful;
+        };
+        Ranked const mail = Rank(bot, favour(NEAR_WALK, -1.0f));
+        Ranked const bank = Rank(bot, favour(-1.0f, NEAR_WALK));
+        Ranked const owesBoth = Rank(bot, favour(NEAR_WALK, NEAR_WALK));
+        Ranked const idle = Rank(bot, favour(-1.0f, -1.0f));
+        Ranked const past = Rank(bot, favour(PAST_WALK, PAST_WALK));
+        Snapshot ill = bot;
+        ill.sickMs = 60000;
+        ill.sickErrandOpen = true;
+        Ranked const resting = Rank(ill, favour(NEAR_WALK, NEAR_WALK));
+        Add(checks,
+            "favour: an order's mail or the guild's bank near makes a wanted errand, both one named by the mail",
+            wanted(mail, ORDER_MAIL_REASON) && wanted(bank, GUILD_BANK_REASON) && wanted(owesBoth, ORDER_MAIL_REASON) &&
+                errands(owesBoth) == 1 && Top(owesBoth)->expected > Top(mail)->expected,
+            Summary(mail) + " / " + Summary(bank) + " / " + Summary(owesBoth));
+        Add(checks, "favour: none owed, one too far to pay the round trip, or a sick bot: no errand",
+            !Has(idle, GoalKind::Errand) && !Has(past, GoalKind::Errand) && !Has(resting, GoalKind::Errand),
+            Summary(idle) + " / " + Summary(past) + " / " + Summary(resting));
+    }
+
     // Riding and training pass the sick gate like any errand: peaceful, and offered when the stop is in the safe area
     Snapshot sickBot = bot;
     sickBot.sickMs = 60000;

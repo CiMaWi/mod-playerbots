@@ -386,8 +386,6 @@ struct ErrandSnapshot
     // The guild's bank has a tab open to the bot, and it has something to put in or has not looked into it today
     // (guilds WGU2b)
     bool GuildBankOpen = false;
-    // Its last member may take something before the guild and its bank end (guilds WGU2c)
-    bool GuildBankEnds = false;
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
@@ -435,8 +433,8 @@ inline float RoundTripCost(SlotRates const& rates, float walkMinutes)
 // A due need is worth a trip of its own: more than the round trip to any stop within the walk limit
 inline float DueWorth(SlotRates const& rates) { return RoundTripCost(rates, ERRAND_MAX_WALK_MINUTES) + 1.0f; }
 
-// What a guildmate waits for (an order's mail or craft, guilds WGU4c) earns the bot nothing: worth a stop a few minutes
-// away, a trip of its own too
+// What a guildmate waits for (an order's mail or craft, guilds WGU4c; what the guild's bank is for, WGU4e) earns the
+// bot nothing: worth a stop a few minutes away, a trip of its own too
 constexpr float FAVOUR_WALK_MINUTES = 5.0f;
 inline float FavourWorth(SlotRates const& rates) { return DetourCost(rates, FAVOUR_WALK_MINUTES, true) + JOIN_WORTH; }
 
@@ -1077,8 +1075,8 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
 }
 
 // The guild's bank (guilds WGU2b): what a guildmate could use goes there instead of to the vendor, so the bot earns
-// nothing by it. It joins a stop the trip makes anyway and pays no detour, but for the last member of a guild: what it
-// can use would be lost, so a vault within a few minutes is worth a trip (WGU2c)
+// nothing by it: a favour, worth a trip to a vault within a few minutes (WGU4e). It ends itself: a visit looks once a
+// day, gives once a day, and what it could not put in is no reason to come again
 inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     if (!snapshot.Governed || !snapshot.GuildBankOpen)
@@ -1087,7 +1085,7 @@ inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandO
     ErrandOffer offer;
     offer.Kind = ErrandKind::GuildBank;
     offer.Service = SERVICE_GUILD_BANK;
-    offer.WorthCopper = snapshot.GuildBankEnds ? FavourWorth(snapshot.Rates) : JOIN_WORTH;
+    offer.WorthCopper = FavourWorth(snapshot.Rates);
     offers.push_back(offer);
 }
 

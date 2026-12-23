@@ -2487,8 +2487,8 @@ inline void GuildMasterTrip(std::vector<Check>& checks)
 }
 
 // Guilds WGU2b: the guild's bank joins a stop with a vault beside it, before the vendor; alone it makes no trip, and a
-// closed bank (no tab, nothing to do there) or a bot outside the trip rules is offered none. The last member of a guild
-// (WGU2c) goes there for its own sake, when it is near
+// closed bank (no tab, nothing to do there) or a bot outside the trip rules is offered none. It goes there for its
+// own sake when it is near (WGU4e)
 inline void GuildBankJoins(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = GovernedBot(0, 12);
@@ -2507,16 +2507,12 @@ inline void GuildBankJoins(std::vector<Check>& checks)
     content.GuildBankOpen = true;
     WithServices(content, {}, {{GUILD_VAULT, At(310.0f, 10.0f), SERVICE_GUILD_BANK}});
     TripPlan const alone = Plan(content, Request(content), TripProviders());
-    Add(checks, "guild bank: closed to the bot, no errand; alone, no trip",
-        !PlanHasKind(none, ErrandKind::GuildBank) && alone.Stops.empty(), Describe(none) + " / " + Describe(alone));
-
-    content.GuildBankEnds = true;
-    TripPlan const last = Plan(content, Request(content), TripProviders());
     WithServices(content, {}, {{GUILD_VAULT, At(3000.0f, 0.0f), SERVICE_GUILD_BANK}});
     TripPlan const far = Plan(content, Request(content), TripProviders());
-    Add(checks, "guild bank: the last member's own trip to a near vault, none to a far one",
-        PlanHasKind(last, ErrandKind::GuildBank) && far.Stops.empty() && far.Refused.size() == 1,
-        Describe(last) + " / " + Describe(far));
+    Add(checks, "guild bank: closed to the bot, no errand; open, a trip of its own to a near vault, none to a far one",
+        !PlanHasKind(none, ErrandKind::GuildBank) && PlanHasKind(alone, ErrandKind::GuildBank) && far.Stops.empty() &&
+            far.Refused.size() == 1,
+        Describe(none) + " / " + Describe(alone) + " / " + Describe(far));
 
     // Guilds WGU4c: a guildmate waits for a mail
     ErrandSnapshot owing = GovernedBot(20, 0);

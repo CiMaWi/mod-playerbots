@@ -1221,7 +1221,17 @@ private:
         // the level wanted, picked up at an order's end and never ending one (ReplanDecision). The sale is the branch
         // below (its slots pay the stop); a sick bot's stops are its safe ones above
         WorldTravel::WantedService const* const atHand = sick ? nullptr : ServiceAtHand(repairLevel);
-        if (!known(bags.vendor) && !repair && !craft && !townRun && !ownDue && !atHand)
+        // Guilds WGU4e: what a guildmate waits for, by the errand rules' own worth: a trip of its own to a near mailbox
+        // or vault, taken at an order's end (wanted, never pressing: an order lasts days)
+        std::pair<float, char const*> const favours[] = {{_situation.favours.orderMail, ORDER_MAIL_REASON},
+                                                         {_situation.favours.guildBank, GUILD_BANK_REASON}};
+        auto const owed = [sick, &rates](std::pair<float, char const*> const& favour)
+        {
+            return !sick && favour.first >= 0.0f && favour.first <= WorldTravel::ERRAND_MAX_WALK_MINUTES &&
+                   WorldTravel::FavourWorth(rates) > WorldTravel::RoundTripCost(rates, favour.first);
+        };
+        bool const favour = std::any_of(std::begin(favours), std::end(favours), owed);
+        if (!known(bags.vendor) && !repair && !craft && !townRun && !ownDue && !atHand && !favour)
         {
             if (sick)
                 AddSickHearthErrand(sickLevel, rates);
@@ -1337,6 +1347,20 @@ private:
                 option.reason = TRAINING_REASON;
                 option.trainerEntry = atHand->Entry;
                 option.place = {atHand->Place.MapId, atHand->Place.X, atHand->Place.Y, atHand->Place.Z};
+            }
+        }
+        // It names no stop: the errand entry plans the mailbox or the vault as on any trip
+        for (std::pair<float, char const*> const& each : favours)
+        {
+            if (!owed(each))
+                continue;
+            option.level = std::max(option.level, NeedLevel::Wanted);
+            option.expected += WorldTravel::FavourWorth(rates) * _model.need.exchange;
+            if (option.reason.empty())
+            {
+                option.reason = each.second;
+                option.target = 0;
+                option.minutes = each.first + VISIT_MINUTES;
             }
         }
         if (!option.reason.empty())

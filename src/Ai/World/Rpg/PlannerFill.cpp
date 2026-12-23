@@ -48,7 +48,9 @@
 #include "GoalsJobInputs.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
 #include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -320,6 +322,41 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
         }
         quests.push_back(entry);
     }
+}
+
+Goals::Favours FavoursNear(PlayerbotAI* botAI)
+{
+    Goals::Favours favours;
+    Player* bot = botAI->GetBot();
+    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !botAI->KeepsPossessions())
+        return favours;
+
+    // A favour is worth FAVOUR_WALK_MINUTES there and back. Mailboxes and vaults have a zone and no faction
+    // (NewRpgErrandStart AddBankMail)
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    float const reach = WorldTravel::FAVOUR_WALK_MINUTES / 2.0f * MINUTE * runSpeed;
+    auto const keep = [bot](Service const& spot)
+    { return FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    auto const walkTo = [&](ServiceKind kind)
+    {
+        std::vector<Nearby> const found = indexes->NearestWhere(
+            kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 1, keep, reach);
+        return found.empty() ? -1.0f : WorldTravel::WalkMinutes(found.front().distance, runSpeed);
+    };
+    if (Guilds::HasOrderMail(botAI))
+        favours.orderMail = walkTo(ServiceKind::Mailbox);
+    // The bank's rules read the bags and the guild: asked only with a vault near
+    if (bot->GetGuildId())
+        if (float const walk = walkTo(ServiceKind::GuildBank); walk >= 0.0f && BankMail::GuildBankOffers(botAI))
+            favours.guildBank = walk;
+    return favours;
+}
+
+bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
+{
+    return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
+           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
@@ -993,6 +1030,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
         if (situation.governed)
             FillGuildMaster(bot, *indexes, situation, sick ? &*sick : nullptr);
+        if (!sick)
+            situation.favours = FavoursNear(botAI);
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {

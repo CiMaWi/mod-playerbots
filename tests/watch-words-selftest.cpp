@@ -333,6 +333,10 @@ int main()
     Says(Kind::Errand, "trainer", "train_due", none, "Going to a trainer: a new spell to learn");
     Says(Kind::Errand, "bank_deposit", "worth_it", none, "Going to the bank: worth the trip");
     Says(Kind::Errand, "mail", "worth_it", none, "Going to the mailbox: worth the trip");
+    Says(Kind::Errand, "mail", "order_mail", none, "Going to the mailbox: a guildmate waits for it");
+    Says(Kind::Errand, "guild_bank", "guild_bank", none,
+         "Going to the guild bank: something to do there for the guild");
+    Says(Kind::Errand, "guild_bank", "joined", all, "");
     Says(Kind::Errand, "auction", "worth_it", none, "Going to the auction house: worth the trip");
     Says(Kind::Errand, "turn_in", "worth_it", none, "Going to hand in a quest: worth the trip");
     Says(Kind::Trip, "abort", "no_route", none, "Giving up the way: no route");

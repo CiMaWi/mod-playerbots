@@ -175,9 +175,6 @@ GuildBankState& GuildBankOf(PlayerbotAI* botAI);
 // looked for something to take today; or the guild wants a tab and the bot has a gift for it or buys it. Asks for the
 // rights when it does not know them; the next check has the answer
 bool GuildBankOffers(PlayerbotAI* botAI);
-// Of a bank that offers: the bot is its guild's last member and may still take something. The guild ends after a
-// charter's life, and what lies in its bank is lost
-bool GuildBankEnds(PlayerbotAI* botAI);
 
 std::optional<VisitSpot> GuildBankSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards);
 bool BeginGuildBankVisit(PlayerbotAI* botAI, VisitSpot const& spot);
