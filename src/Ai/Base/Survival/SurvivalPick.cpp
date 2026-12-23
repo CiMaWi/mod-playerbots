@@ -145,8 +145,8 @@ AnswerRules::Tool ToolOf(uint32 spellId)
     for (std::size_t i = 0; i < facts.effects.size() && i < MAX_SPELL_EFFECTS; ++i)
     {
         SpellEffectInfo const& effect = info->Effects[i];
-        facts.effects[i] = AnswerRules::Effect{effect.Effect, effect.ApplyAuraName, effect.CalcValue(),
-                                               effect.MiscValue, OnEnemy(effect)};
+        facts.effects[i] = AnswerRules::Effect{effect.Effect, static_cast<uint32>(effect.ApplyAuraName),
+                                               effect.CalcValue(), effect.MiscValue, OnEnemy(effect)};
     }
     return AnswerRules::ToolOf(facts);
 }

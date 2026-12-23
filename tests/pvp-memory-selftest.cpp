@@ -9,6 +9,8 @@
 // table's rows and SQL text read back as the same state, and the value a login starts with (FightEnthusiasm.h Restore:
 // the saved value in place of the seed, with recovery only for the time in play). Build (Git Bash, module root):
 //   clang-cl /nologo /std:c++20 /EHsc /W4 /WX /Od /I src/Ai/World/Pvp tests/pvp-memory-selftest.cpp
+#define _CRT_SECURE_NO_WARNINGS  // std::sscanf for the rows, as on every other platform
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

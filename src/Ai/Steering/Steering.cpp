@@ -989,9 +989,9 @@ WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, 
     if (leader && leader != bot && ReachRule::InReach(bot, leader) &&
         bot->IsWithinDistInMap(leader, sPlayerbotAIConfig.SightDistance))
         return {};
-    WorldPvp::NearThreats const near = WorldPvp::LookForThreats(botAI);
-    return SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), near.count > 0, now) ? WorldPvp::NearThreats{}
-                                                                                        : near;
+    WorldPvp::NearThreats const threats = WorldPvp::LookForThreats(botAI);
+    return SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), threats.count > 0, now) ? WorldPvp::NearThreats{}
+                                                                                           : threats;
 }
 
 void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
@@ -1039,7 +1039,7 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
     {
         bool const threat =
             std::any_of(threats.each.begin(), threats.each.begin() + threats.count,
-                        [&](WorldPvp::NearThreat const& near) { return near.player == worker.kept[i]; });
+                        [&](WorldPvp::NearThreat const& entry) { return entry.player == worker.kept[i]; });
         SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way, threat ? threatReach : 0.0f);
         if (store.fightArmed)
         {
@@ -2073,9 +2073,9 @@ bool KeepHeld(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             store.walkSeenCount = 0;
             return Withdraw(botAI, bot, store, "clear", now);
         }
-        SteeringRules::Way const near = store.threatLed ? SteeringRules::NearPart(rest) : rest;
-        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, near, rest, met, now);
-        return ActWalk(botAI, bot, store, out, near, rest, met.data(), now);
+        SteeringRules::Way const nearPart = store.threatLed ? SteeringRules::NearPart(rest) : rest;
+        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, nearPart, rest, met, now);
+        return ActWalk(botAI, bot, store, out, nearPart, rest, met.data(), now);
     }
     if (store.threatLed)
         HeldUp(bot, store, now);
@@ -2149,9 +2149,9 @@ bool KeepWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             for (std::size_t i = 0; i < metCount; ++i)
                 if (store.walkSeen[s].id == met[i].unit.id && SteeringRules::IsThreat(met[i].unit))
                     store.walkSeen[s].last = SteeringRules::WalkAnswer::Nothing;
-        SteeringRules::Way const near = SteeringRules::NearPart(rest);
-        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, near, rest, met, now);
-        return ActWalk(botAI, bot, store, out, near, rest, met.data(), now);
+        SteeringRules::Way const nearPart = SteeringRules::NearPart(rest);
+        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, nearPart, rest, met, now);
+        return ActWalk(botAI, bot, store, out, nearPart, rest, met.data(), now);
     }
     // AT.31 (§3.13 rules 2 and 3): a creature seen on the way closed the way past: the walk's next look judges the
     // creature gone round anew from where the bot stands (round if a way past is still cheaper than the fight, else
