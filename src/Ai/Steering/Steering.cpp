@@ -2871,18 +2871,16 @@ bool BarOf(Player const* foe, FightStandRules::Cast& cast)
     return true;
 }
 
-// How long this bot takes from seeing a bar to answering it: its notice delay or the reaction the interrupt tactic
-// counts with, the longer of the two. VS7's one delay replaces it
+// How long this bot takes from seeing a bar to answering it: the reaction the interrupt tactic counts with (skill VS8
+// retired the notice delay beside it)
 std::uint32_t NoticeMs(PlayerbotAI* botAI)
 {
     BotTactics& tactics = botAI->GetTactics();
     if (tactics.HasFullSkillAbility())
         return 0;
-    std::uint32_t const noticeMs = tactics.GetSkillNoticeDelayMs();
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
-    return std::max(noticeMs, ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(),
-                                                             ReactionEase::Common, reaction.PingMs + reaction.DisplayMs,
-                                                             reaction.MinMs));
+    return ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+                                          reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
 }
 
 // The bars of the step (positioning INTERFACE.md §1.5): of the enemy players in the bot's fight, and of those in the
