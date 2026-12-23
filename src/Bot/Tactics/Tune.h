@@ -44,7 +44,16 @@
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)               \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
     X(CcChoice, "cc.choice", Tune::ON_OFF, 0.0f, 1.0f)      \
-    X(CcStun, "cc.stun", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(CcStun, "cc.stun", "%", 0.0f, 100.0f)                 \
+    X(CcHealer, "cc.healer", "worth", -10.0f, 10.0f)        \
+    X(CcInKill, "cc.inkill", "worth", -10.0f, 10.0f)        \
+    X(CcRanged, "cc.ranged", "worth", -10.0f, 10.0f)        \
+    X(CcCasting, "cc.casting", "worth", -10.0f, 10.0f)      \
+    X(CcOnHealer, "cc.onhealer", "worth", -10.0f, 10.0f)    \
+    X(CcOwnFirst, "cc.ownfirst", Tune::ON_OFF, 0.0f, 1.0f)  \
+    X(CcSpare, "cc.spare", Tune::ON_OFF, 0.0f, 1.0f)        \
+    X(CcWorth, "cc.worth", "ms", 0.0f, 6000.0f)             \
+    X(CcHold, "cc.hold", Tune::ON_OFF, 0.0f, 1.0f)          \
     X(CcWalk, "cc.walk", "yd", 0.0f, 40.0f)                 \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
     X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \

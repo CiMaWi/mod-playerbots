@@ -307,8 +307,17 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     // A rogue's combo points decide between a stun and damage: that is a rule of its class (class matchups)
-    bool const stunsOwn = bot->getClass() != CLASS_ROGUE && Tune::Value(botAI, Tune::Key::CcStun, true);
-    bool const sparesDamaged = botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs);
+    bool const stunsOwn = bot->getClass() != CLASS_ROGUE && current &&
+                          current->GetHealthPct() <= Tune::Value(botAI, Tune::Key::CcStun, 100.0f);
+    ControlChoice::Weights weights;
+    weights.healer = Tune::Value(botAI, Tune::Key::CcHealer, weights.healer);
+    weights.healerInKill = Tune::Value(botAI, Tune::Key::CcInKill, weights.healerInKill);
+    weights.ranged = Tune::Value(botAI, Tune::Key::CcRanged, weights.ranged);
+    weights.casting = Tune::Value(botAI, Tune::Key::CcCasting, weights.casting);
+    weights.onHealer = Tune::Value(botAI, Tune::Key::CcOnHealer, weights.onHealer);
+    weights.ownFirst = Tune::Value(botAI, Tune::Key::CcOwnFirst, true);
+    bool const sparesDamaged = Tune::Value(botAI, Tune::Key::CcSpare, true) &&
+                               botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs);
     std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
 
     std::vector<Unit*> units;
@@ -326,6 +335,9 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemy.ranged = style == EnemyPictureRules::Style::Ranged;
         enemy.casting = EnemyPicture::RunningCast(botAI, unit).info != nullptr;
         enemy.ownTarget = unit == current;
+        for (Player* const mate : mates)
+            enemy.onHealer = enemy.onHealer || (!enemy.healer && PlayerbotAI::IsHeal(mate) &&
+                                                (unit->GetVictim() == mate || unit->GetTarget() == mate->GetGUID()));
         for (Player* const mate : mates)
             enemy.mateOn = enemy.mateOn || (sparesDamaged && mate != bot && mate->GetTarget() == guid);
         enemy.teamDot = sparesDamaged && CcTeamDotOn(unit, bot);
@@ -351,7 +363,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         input.TeamDotOn = use == ControlChoice::Use::Solid;
         return PickCc(input, state.Spells, params) != CC_NO_ROW && bot->IsWithinLOSInMap(unit);
     };
-    ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
+    ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands, weights);
 
     // A free healer some yards beyond the reach is worth the walk, and a control is not spent on another one meanwhile
     float const walkYards = Tune::Value(botAI, Tune::Key::CcWalk, 0.0f);
@@ -972,7 +984,7 @@ bool CcReadyTrigger::IsActive()
     bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
     CcParams params = state.Params;
     if (chosen)
-        params.MinExpectedMs = std::min(params.MinExpectedMs, CC_WORTH_MS);
+        params.MinExpectedMs = Tune::Value(botAI, Tune::Key::CcWorth, CC_WORTH_MS);
     bool const chains = params.Chains && config.CcChainEnable != 0;
     CcTargetPick pick;
     if (ready && !CcMoonTarget(botAI, bot, pick))
