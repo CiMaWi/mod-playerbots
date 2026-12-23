@@ -233,6 +233,8 @@ public:
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
+        creators["opening stun"] = &TriggerContext::opening_stun;
+        creators["gates open soon"] = &TriggerContext::gates_open_soon;
         creators["bg invite active"] = &TriggerContext::bg_invite_active;
         creators["inside bg"] = &TriggerContext::inside_bg;
         creators["player has no flag"] = &TriggerContext::player_has_no_flag;
@@ -484,6 +486,8 @@ private:
     static Trigger* new_player_nearby(PlayerbotAI* botAI) { return new NewPlayerNearbyTrigger(botAI); }
     static Trigger* bg_waiting(PlayerbotAI* botAI) { return new BgWaitingTrigger(botAI); }
     static Trigger* bg_active(PlayerbotAI* botAI) { return new BgActiveTrigger(botAI); }
+    static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
+    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* bg_invite_active(PlayerbotAI* botAI) { return new BgInviteActiveTrigger(botAI); }
     static Trigger* inside_bg(PlayerbotAI* botAI) { return new InsideBGTrigger(botAI); }
     static Trigger* player_has_no_flag(PlayerbotAI* botAI) { return new PlayerHasNoFlag(botAI); }
