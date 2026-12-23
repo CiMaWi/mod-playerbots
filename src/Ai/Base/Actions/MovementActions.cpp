@@ -606,6 +606,9 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
     }
     if (IsDuplicateMove(x, y, z))
     {
+        // A place asked for again that the bot was taken from: the fight's step leaves the bot to it as to a move given
+        if (bot->GetExactDist2d(x, y) > CONTACT_DISTANCE)
+            Steering::NoteMade(botAI, WalkKind());
         refusal = Refusal::Duplicate;
         return false;
     }
@@ -614,7 +617,6 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         refusal = Refusal::Waiting;
         return false;
     }
-    Steering::NoteMade(botAI, WalkKind());
 
     // G2c: a walked leg's walk flag goes before any other move (NaturalPath.h)
     if (sPlayerbotAIConfig.NaturalPath.WalkEnable)
@@ -638,6 +640,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         float distance = vehicleBase->GetExactDist(x, y, z);  // use vehicle distance, not bot
         if (distance > 0.01f)
         {
+            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(vehicleBase, x, y, z, generatePath, backwards);
             float speed = backwards ? vehicleBase->GetSpeed(MOVE_RUN_BACK) : vehicleBase->GetSpeed(MOVE_RUN);
             float delay = IN_MILLISECONDS * (distance / speed);
@@ -661,6 +664,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
+            Steering::NoteMade(botAI, WalkKind());
             DoMovePoint(bot, x, y, z, generatePath, backwards, ownWay);
             float delay = IN_MILLISECONDS * MoveDelay(distance, backwards);
             if (lessDelay)
@@ -707,6 +711,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
             // bot->CastStop();
 
+            Steering::NoteMade(botAI, WalkKind());
             // G2c: the natural path (a walked leg, a hop or the wandering path) where NaturalPathHere says so
             if (!backwards && sPlayerbotAIConfig.NaturalPath.Enable &&
                 NaturalPathMove(botAI, bot, context, *way, mapId, x, y, modifiedZ, distance, priority, lessDelay))
@@ -1349,7 +1354,6 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
     {
         return false;
     }
-    Steering::NoteMade(botAI, WalkKind());
 
     if (Vehicle* vehicle = bot->GetVehicle())
     {
@@ -1357,11 +1361,13 @@ bool MovementAction::ChaseTo(WorldObject* obj, float distance)
         if (!seat || !seat->CanControl())
             return false;
 
+        Steering::NoteMade(botAI, WalkKind());
         // vehicle->GetMotionMaster()->Clear();
         vehicle->GetBase()->GetMotionMaster()->MoveChase((Unit*)obj, 30.0f);
         return true;
     }
 
+    Steering::NoteMade(botAI, WalkKind());
     UpdateMovementState();
 
     if (!bot->IsStandState())
