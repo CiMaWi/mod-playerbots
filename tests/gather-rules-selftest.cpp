@@ -23,7 +23,8 @@
 // another's; a span cut at once changes nothing; a span without a take raises the minutes per take; fading brings an
 // estimate back toward its prior; one control each. The readers (circuit, Gathered, DropCost) by hand; the night's
 // part 4 rows (tests/fixtures/gather-rate-night.tsv, args: the module root, `--night` prints every pair) fed through
-// the rule after 1, 3 and 6 hours. `--decisions` prints the step's decisions.
+// the rule after 1, 3 and 6 hours. `--decisions` prints the step's decisions. The memory of
+// places (economy EC36a) has its cases in place-memory-cases.h; `--places` prints its simulation.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -45,6 +46,7 @@
 #include "GatherRules.h"
 #include "WayKillRules.h"
 #include "economy-cases.h"
+#include "place-memory-cases.h"
 
 using Gather::Circuit;
 using Gather::Gatherer;
@@ -3881,6 +3883,11 @@ int main(int argc, char** argv)
             PrintDecisions();
             return 0;
         }
+        if (arg == "--places")
+        {
+            PlaceCases::Print();
+            return 0;
+        }
         if (arg == "--trips" && at + 2 < argc)
             return PrintTrips(argv[at + 1], argv[at + 2], at + 3 < argc ? argv[at + 3] : "");
         if (arg == "--night")
@@ -3912,6 +3919,7 @@ int main(int argc, char** argv)
     GatherRateReaders();
     TripCases();
     TripSearch();
+    PlaceCases::Run(Check);
     NightTable(repo, everyPair);
     std::cout << "GATHER rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";
