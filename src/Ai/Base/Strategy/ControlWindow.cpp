@@ -31,7 +31,7 @@ namespace
 {
 constexpr uint32 KEEP_MS = 4000;             // an open window lasts at least this long after its last reason
 constexpr uint32 LONGEST_MS = 25000;         // and no longer than this
-constexpr float TOOL_SLACK_YARDS = 15.0f;    // a control so far out of reach still counts for the opening
+constexpr float TOOL_SLACK_YARDS = 6.0f;     // a control so far out of reach still counts for the opening
 constexpr uint32 HELD_MS = 1500;             // a healer held for so long still is a reason
 
 // How long the ready controls of the bot and its mates hold the healer, one after the other
@@ -60,7 +60,10 @@ uint32 ToolsMs(PlayerbotAI* botAI, Unit* healer, uint32 nowMs)
             uint32 ms = ExpectedMs(spell, level, true);
             // without a cooldown it goes twice
             SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-            if (info && !info->RecoveryTime && !info->CategoryRecoveryTime)
+            SpellInfo const* const aura = sSpellMgr->GetSpellInfo(spell.AuraSpellId);
+            if (!info || healer->IsImmunedToSpell(info) || (aura && healer->IsImmunedToSpell(aura)))
+                continue;
+            if (!info->RecoveryTime && !info->CategoryRecoveryTime)
                 ms += ExpectedMs(spell, std::min<uint8>(level + 1, CC_DR_LEVEL_IMMUNE), true);
             groups[spell.Group] = std::max(groups[spell.Group], ms);
         }
@@ -132,6 +135,20 @@ void Read(PlayerbotAI* botAI, CcWindow& window, uint32 mode, uint32 nowMs)
     bool const chance = (fought && (victim->GetHealthPct() <= Tune::Value(botAI, Tune::Key::CcLow, 50.0f) ||
                                     mates.BurstOn(victim->GetGUID()))) ||
                         shutOutLeftMs >= HELD_MS;
+    if (mode == 1)
+    {
+        // Only while a control of the team really holds the healer, or takes over in time
+        uint32 const need = Tune::Value(botAI, Tune::Key::CcTools, 3000u);
+        bool const holds = shutOutLeftMs >= (window.Open() ? 300u : need);
+        if (holds && !window.Open())
+            window.OpenedMs = nowMs;
+        window.OpenUntilMs = holds ? nowMs + 1000 : window.Open() && FocusBefore(nowMs, window.OpenUntilMs)
+                                                        ? window.OpenUntilMs
+                                                        : 0;
+        window.Victim = victim->GetGUID();
+        window.ShutOut = shutOut->GetGUID();
+        return;
+    }
     bool const open = window.Open() && FocusBefore(nowMs, window.OpenUntilMs);
     bool const reason = mode >= 3 || (chance && (!open || getMSTimeDiff(window.OpenedMs, nowMs) < LONGEST_MS)) ||
                         (mode >= 2 && !open &&
