@@ -36,6 +36,18 @@ void Check(bool ok, char const* what)
     std::printf("FAILED: %s\n", what);
 }
 
+// The notice as a plain time from the moment the condition stands; the server's is the bot's reaction to it
+struct NoticeFacts : Facts
+{
+    std::uint32_t noticeMs = 0;
+};
+
+Verdict Hold(NoticeFacts const& facts, State& state)
+{
+    return ThreatRules::Hold(facts, state,
+                             [&facts](Mode, std::uint32_t sinceMs) { return facts.nowMs - sinceMs >= facts.noticeMs; });
+}
+
 // Without a living tank ThreatValue passes this as the tank's threat
 constexpr float NO_TANK_THREAT = -1.0f;
 
@@ -63,9 +75,9 @@ void TestNoTankAndFleeing()
     Check(Percent(40.0f, 0.0f, true, true, true) == 0, "fleeing, tank without threat");
 }
 // The hold: a tank with threat 1000 on the enemy; the bot's share is botThreat / 10 percent
-Facts Base(std::uint32_t now, float bot, bool ranged = false)
+NoticeFacts Base(std::uint32_t now, float bot, bool ranged = false)
 {
-    Facts facts;
+    NoticeFacts facts;
     facts.tankAble = true;
     facts.tankThreat = 1000.0f;
     facts.botThreat = bot;
@@ -147,9 +159,9 @@ void TestHolds()
 }
 
 // CF.254, CF.255: the Shed and Redirect conditions, each clause alone
-Facts Shape(float bot, float tank, bool ranged = false)
+NoticeFacts Shape(float bot, float tank, bool ranged = false)
 {
-    Facts facts;
+    NoticeFacts facts;
     facts.tankAble = true;
     facts.tankThreat = tank;
     facts.botThreat = bot;
@@ -176,7 +188,7 @@ void TestShed()
     Check(TurnLine(false) == 110 && TurnLine(true) == 130 && TurnLine(false) > HoldLine(false) &&
               TurnLine(true) > HoldLine(true),
           "the turn lines, above the hold lines");
-    Facts facts = Shape(2000.0f, 1000.0f);
+    NoticeFacts facts = Shape(2000.0f, 1000.0f);
     facts.tankAble = false;
     Check(ShedOf(facts, true) == Shift::None && ShedOf(facts, false) == Shift::None, "shed: no able tank");
     facts = Shape(2000.0f, 0.0f);
@@ -203,7 +215,7 @@ void TestRedirect()
     Check(RedirectOf(Shape(949.0f, 1000.0f, true)) == Shift::None, "redirect ranged: 94 % is under the line");
     Check(RedirectOf(Shape(950.0f, 1000.0f, true)) == Shift::Lead, "redirect ranged: 95 % leads");
     Check(RedirectOf(Shape(800.0f, 1000.0f, true)) == Shift::None, "redirect: the ranged line is not the melee one");
-    Facts facts = Shape(0.0f, 1000.0f);
+    NoticeFacts facts = Shape(0.0f, 1000.0f);
     facts.tankAble = false;
     Check(RedirectOf(facts) == Shift::None, "redirect: no able tank");
     facts = Shape(0.0f, 1000.0f);
@@ -246,7 +258,7 @@ void TestRedirect()
     facts.opening = true;
     facts.enemyHealthPct = LAST_TENTH_PCT;
     Check(RedirectOf(facts) == Shift::None, "redirect opening: the last tenth");
-    Facts shed = Shape(1000.0f, 1050.0f);
+    NoticeFacts shed = Shape(1000.0f, 1050.0f);
     shed.opening = true;
     Check(ShedOf(shed, false) == Shift::None, "shed: the opening is the redirect's only");
 }
@@ -288,11 +300,11 @@ void TestTankFacts()
 {
     // I-D11: no able tank, no hold
     State state = Holding(1000.0f, false);
-    Facts facts = Base(1100, 1000.0f);
+    NoticeFacts facts = Base(1100, 1000.0f);
     facts.tankAble = false;
     Verdict verdict = Hold(facts, state);
     Check(!verdict.held && verdict.ended && verdict.endReason == Reason::Tank, "the tank is gone: the hold ends");
-    Facts noTank = Base(1200, 5000.0f);
+    NoticeFacts noTank = Base(1200, 5000.0f);
     noTank.tankAble = false;
     State fresh;
     Check(!Hold(noTank, fresh).held && !Hold(noTank, fresh).started, "no able tank: a bot that pulls is free");
@@ -332,7 +344,7 @@ void TestClock()
 {
     // A tank without threat: the bot waits from the first sight, 3 s at most
     State state;
-    Facts facts = Base(1000, 50.0f);
+    NoticeFacts facts = Base(1000, 50.0f);
     facts.tankThreat = 0.0f;
     Verdict verdict = Hold(facts, state);
     Check(
@@ -366,9 +378,9 @@ void TestClock()
 
     // A hold ends 3 s after the tank's threat last rose; a rise keeps it
     State holding = Holding(950.0f, false, 1000);
-    Facts steady = Base(2000, 950.0f);
+    NoticeFacts steady = Base(2000, 950.0f);
     Check(Hold(steady, holding).held, "the hold stands, the tank's threat rose at the start");
-    Facts rising = Base(3500, 950.0f);
+    NoticeFacts rising = Base(3500, 950.0f);
     rising.tankThreat = 1010.0f;
     Check(Hold(rising, holding).held, "a rise at 3500 keeps the hold");
     steady = Base(6499, 1010.0f);
@@ -396,7 +408,7 @@ void TestNotice()
 {
     // CF.232: a hold begins once its condition has stood for the notice; a release is at once
     State state;
-    Facts facts = Base(1000, 950.0f);
+    NoticeFacts facts = Base(1000, 950.0f);
     facts.noticeMs = 200;
     Check(!Hold(facts, state).held, "notice: not at once");
     facts.nowMs = 1199;
@@ -446,9 +458,9 @@ void TestNotice()
 }
 
 // CF.241's looks: the tank's threat rises with the clock (no stall), the bot's share is the given percent
-Facts Look(std::uint32_t now, float sharePct, std::uint32_t noticeMs)
+NoticeFacts Look(std::uint32_t now, float sharePct, std::uint32_t noticeMs)
 {
-    Facts facts;
+    NoticeFacts facts;
     facts.tankAble = true;
     facts.tankThreat = 1000.0f + static_cast<float>(now);
     facts.botThreat = facts.tankThreat * (sharePct + 0.5f) / 100.0f;
@@ -458,9 +470,9 @@ Facts Look(std::uint32_t now, float sharePct, std::uint32_t noticeMs)
 }
 
 // A look through the free branch: no able tank, so the multiplier reads no threat
-Facts FreeLook(std::uint32_t now, std::uint32_t noticeMs)
+NoticeFacts FreeLook(std::uint32_t now, std::uint32_t noticeMs)
 {
-    Facts facts;
+    NoticeFacts facts;
     facts.nowMs = now;
     facts.noticeMs = noticeMs;
     return facts;
@@ -519,7 +531,7 @@ void TestCredit()
     // A look through the wait branch is the previous look as well
     State waitMiddle;
     Hold(Look(1000, 50.0f, 200), waitMiddle);
-    Facts noThreat = Look(2000, 50.0f, 200);
+    NoticeFacts noThreat = Look(2000, 50.0f, 200);
     noThreat.tankThreat = 0.0f;
     verdict = Hold(noThreat, waitMiddle);
     Check(verdict.started && verdict.startedMode == Mode::Wait && verdict.creditMs == 1000,
@@ -538,7 +550,7 @@ void TestCredit()
     // Skill 1 (3000 ms) still never waits for a tank without threat, even credited from an earlier free look
     State skillOne;
     Hold(FreeLook(1000, 3000), skillOne);
-    Facts late = Look(4100, 50.0f, 3000);
+    NoticeFacts late = Look(4100, 50.0f, 3000);
     late.tankThreat = 0.0f;
     verdict = Hold(late, skillOne);
     Check(!verdict.held && !verdict.started, "skill 1: a credited wait is past the 3 s clock");
@@ -553,7 +565,7 @@ void TestEnd()
         "End: gone, the episode's length");
     Check(!End(state, 5000, Reason::Gone).ended, "End: nothing open, no row");
     State wait;
-    Facts facts = Base(1000, 0.0f);
+    NoticeFacts facts = Base(1000, 0.0f);
     facts.tankThreat = 0.0f;
     Hold(facts, wait);
     Check(End(wait, 1500, Reason::Gone).endedMode == Mode::Wait, "End closes a wait");
@@ -579,7 +591,7 @@ void TestInvariants()
         {
             // CF.241: random look gaps, dense (a melee check) and sparse (a cast, a channel)
             now += rng() % 4 == 0 ? rng() % 4000 : rng() % 400;
-            Facts facts;
+            NoticeFacts facts;
             facts.nowMs = now;
             facts.tankAble = rng() % 8 != 0;
             facts.creature = rng() % 20 != 0;

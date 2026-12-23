@@ -32,6 +32,7 @@
 #include "Group.h"
 #include "Item.h"
 #include "ItemUse.h"
+#include "Live.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -51,6 +52,8 @@
 #include "SpellMgr.h"
 #include "Tactics.h"
 #include "Timer.h"
+#include "Tune.h"
+#include "Without.h"
 #include "WorldSession.h"
 
 namespace
@@ -459,10 +462,11 @@ void CcNoteChainLanding(Unit* unit, Player* caster, Aura const* aura, uint8 grou
                 "playerbots",
                 "CC {}: {} (skill {}, lead {} ms) {} ({}) on {} after {}, gap {} ms, lasts {} ms, at {} ms, react "
                 "{} ms, busy {}",
-                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(), state.Params.ChainLeadMs,
-                aura->GetSpellInfo()->SpellName[0], PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT],
-                unit->GetName(), PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs,
-                durationMs, nowMs, state.ChainReactMs, busy ? "yes" : "no");
+                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(),
+                Tune::Value(casterAI, Tune::Key::CcLead, state.Params.ChainLeadMs), aura->GetSpellInfo()->SpellName[0],
+                PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT], unit->GetName(),
+                PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs, durationMs, nowMs,
+                state.ChainReactMs, busy ? "yes" : "no");
         }
     }
 
@@ -1529,13 +1533,14 @@ bool CcReadyTrigger::IsActive()
             return false;
     }
 
-    // The chain's moment: the CC lands ChainLeadMs before the team's CC ends; the answer is asked again at that
+    // The chain's moment: the CC lands leadMs before the team's CC ends; the answer is asked again at that
     // moment rather than a whole refresh later (the engine's cadence and the reaction model add the spread, DT.11)
     uint32 const castMs = CcCastMsNow(bot, state, row);
-    if (chains && !ChainDue(view, castMs, params.ChainLeadMs, true))
+    uint32 const leadMs = Tune::Value(botAI, Tune::Key::CcLead, params.ChainLeadMs);
+    if (chains && !ChainDue(view, castMs, leadMs, true))
     {
         ++state.ChainWaits;
-        uint32 const waitMs = CcChainWaitMs(view, castMs, params.ChainLeadMs);
+        uint32 const waitMs = CcChainWaitMs(view, castMs, leadMs);
         if (waitMs && waitMs < CC_READY_REFRESH_MS)
             state.PickUntilMs = nowMs + waitMs;
 
@@ -1770,6 +1775,8 @@ Item* CcWornPvpTrinket(Player* bot)
     return nullptr;
 }
 
+}  // namespace
+
 bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
 {
     if (bot->GetSpellHistory()->HasCooldown(SPELL_PVP_TRINKET))
@@ -1779,6 +1786,8 @@ bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
     return item && bot->CanUseItem(item) == EQUIP_ERR_OK;
 }
 
+namespace
+{
 bool CcRacialReady(Player* bot, uint32 spellId) { return bot->HasSpell(spellId) && !bot->GetSpellHistory()->HasCooldown(spellId); }
 
 // A partner (another group member on the bot's map, alive, within CcPartnerRangeYards) at or below the line
@@ -2154,7 +2163,16 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 bool CcMattersTrigger::IsActive() { return CcBreakAnswer(botAI) != CcBreaker::None; }
 
-bool PvpTrinketAction::isUseful() { return CcBreakAnswer(botAI) == CcBreaker::Trinket; }
+// The old tactic's answer where it is on, else the table row's rule has decided (VR5)
+bool PvpTrinketAction::isUseful()
+{
+    // VT17: the trinket is used as an item, past the cast gate
+    if (Without::Kinds(botAI) & Without::TRINKET)
+        return false;
+    if (botAI->TacticEnabledHere(TacticId::Trinket))
+        return CcBreakAnswer(botAI) == CcBreaker::Trinket;
+    return Live::FightsPlayers(bot) && CcTrinketReady(bot, botAI->GetTactics().GetCcState());
+}
 
 bool PvpTrinketAction::Execute(Event /*event*/)
 {
@@ -2298,18 +2316,6 @@ uint32 DefensiveHealthPct(Unit const* unit)
     return static_cast<uint32>(std::clamp(std::ceil(unit->GetHealthPct()), 1.0f, 100.0f));
 }
 
-// The unit an enemy aims at as a player sees it: its cast bar's target while it casts at a unit (a healer healing
-// its partner or itself aims at no one of ours, whoever its melee victim is), else its victim (melee, wand, shots)
-Unit* DefensiveAimedAt(Unit* enemy)
-{
-    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-        if (Spell* const spell = enemy->GetCurrentSpell(type))
-            if (Unit* const target = ObjectAccessor::GetUnit(*enemy, spell->m_targets.GetUnitTargetGUID()))
-                return target;
-
-    return enemy->GetVictim();
-}
-
 // A disc priest with Protect active keeps pain suppression (3 min cooldown) for a living partner: on itself only at
 // the critical reason, never on focused, burst or the opener
 bool SelfDefensiveHeldForPartner(PlayerbotAI* botAI, Player* bot, uint32 spellId, DefensiveReason reason)
@@ -2388,7 +2394,10 @@ bool BurstTrigger::IsActive()
     input.FocusedBy = state.FocusedBy;
     input.EnemyTeam = DefensiveEnemyTeam(bot);
     input.OpenerDue = DefensiveOpenerDue(state.OpenerDrawn, state.CombatSinceMs, nowMs);
-    DefensiveReason const reason = SelfDefensiveReason(input, state.Params);
+    // A test's side may press at another health line (Tune.h def.hp)
+    DefensiveParams params = state.Params;
+    params.HpPct = Tune::Value(botAI, Tune::Key::DefHp, params.HpPct);
+    DefensiveReason const reason = SelfDefensiveReason(input, params);
     if (potion)
         return state.Params.PotionEnable && reason != DefensiveReason::None && input.HpPct <= state.Params.PotionHpPct;
 
@@ -2562,7 +2571,7 @@ void FollowDefensive(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
             if (!unit || !unit->IsInWorld() || !unit->IsPlayer() || !unit->IsAlive() || !bot->IsHostileTo(unit))
                 continue;
 
-            if (DefensiveAimedAt(unit) == bot)
+            if (Live::AimedAt(unit) == bot)
                 ++focused;
         }
     }
@@ -2732,7 +2741,7 @@ Unit* DefensivePartnerToProtect(PlayerbotAI* botAI)
         if (!unit || !unit->IsInWorld() || !unit->IsAlive())
             continue;
 
-        Unit* const victim = DefensiveAimedAt(unit);
+        Unit* const victim = Live::AimedAt(unit);
         Player* const partner = victim ? victim->ToPlayer() : nullptr;
         if (!partner || partner == bot || !partner->IsAlive() || !partner->IsInMap(bot) ||
             !bot->IsInSameRaidWith(partner) || unit->GetExactDist2d(partner) > distance)

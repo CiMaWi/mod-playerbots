@@ -96,6 +96,7 @@ void WarsongStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("often", {NextAction("bg use buff", ACTION_BG)}));
     triggers.push_back(new TriggerNode("low health", {NextAction("bg use buff", ACTION_MOVE)}));
     triggers.push_back(new TriggerNode("low mana", {NextAction("bg use buff", ACTION_MOVE)}));
+    triggers.push_back(new TriggerNode("bg active", {NextAction("carrier tool", ACTION_EMERGENCY + 0.6f)}));
     triggers.push_back(new TriggerNode("player has flag", {NextAction("bg wsg route", ACTION_EMERGENCY + 0.4f),
                                                            NextAction("bg wsg approach", ACTION_EMERGENCY + 0.3f),
                                                            NextAction("bg wsg corridor", ACTION_EMERGENCY + 0.2f),

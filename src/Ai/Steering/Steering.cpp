@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "AiObjectContext.h"
+#include "ArenaCc.h"
+#include "ArenaInterrupt.h"
 #include "Awareness.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
@@ -41,6 +43,7 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Group.h"
+#include "HiddenMemory.h"
 #include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
@@ -60,6 +63,8 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PointMovementGenerator.h"
+#include "PvpFlag.h"
+#include "PvpThreat.h"
 #include "PvpValues.h"
 #include "ReachRule.h"
 #include "Spell.h"
@@ -70,6 +75,7 @@
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "ThreatWalkRules.h"
 #include "Timer.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -97,6 +103,8 @@ struct StandStore
     std::uint64_t patient = 0;
     FightCoverRules::Place way;                                         // the held place with the way as last drawn ...
     FightStandRules::Watched watched = FightStandRules::Watched::None;  // ... and what its anchor is
+    bool exitKnown = false;  // the exit it was chosen for, looked at on a long way there
+    FightCoverRules::Cell exit;
     std::uint32_t drawnMs = 0;
     bool noWay = false;  // the last try to draw it anew found none
     std::uint32_t lookedMs = 0;
@@ -106,6 +114,22 @@ struct StandStore
     std::uint32_t sightMs = 0;
     bool sight = false;
     std::uint32_t toldOpen = 0;  // a bit per Why
+    // Behind cover (VP17): the bars it reads, stopsReach and the plan of the last step, the look at the held place, and
+    // whether that place was found bad already
+    FightStandRules::Watches watches;
+    bool holds = false;
+    std::uint32_t castsUntilMs = 0;
+    bool placeSeen = false;
+    bool placeBad = false;
+    FightStandRules::Chase chase;  // VP19: a melee bot's target
+    FightStandRules::Tally tally;
+    bool anchorSeen = false;
+    std::uint32_t steppedMs = 0;
+};
+
+struct HiddenStore
+{
+    FightCover::Query query;
 };
 
 Store::Store() = default;
@@ -135,6 +159,8 @@ constexpr std::uint8_t NO_BREAK = 0xFF;
 constexpr std::uint32_t WOBBLE_ROW_GAP_MS = 10 * 1000;
 // The recovery's stay (AS15, AS.30): within about this many yards of where the bot rested
 constexpr float RECOVER_SPOT_YARDS = 2.0f;
+// WP67a: a near picture older than this says nothing of where a player's reach lies now (GoneRound)
+constexpr std::uint32_t THREATS_READ_MS = 2000;
 
 // Server-wide counters (§13)
 std::atomic<std::uint64_t> stepsAll{0};
@@ -632,7 +658,25 @@ struct NearWorker
         if (!isNamed && (!Enemy(unit, unit->ToCreature()) || !bot->CanSeeOrDetect(unit)))
             return;
         // A named unit is kept before any other
-        float const rank = isNamed ? -1.0f : distance;
+        Keep(unit, isNamed ? KEPT_FIRST : distance);
+    }
+
+    // WP67a: a player the bot keeps away from, at WorldPvp's own distance: kept before the others too
+    void OfferThreat(Player* player)
+    {
+        for (std::size_t i = 0; i < keptCount; ++i)
+            if (kept[i] == player)
+            {
+                keptDistance[i] = KEPT_FIRST;
+                return;
+            }
+        Keep(player, KEPT_FIRST);
+    }
+
+    static constexpr float KEPT_FIRST = -1.0f;
+
+    void Keep(Unit* unit, float rank)
+    {
         if (keptCount < kept.size())
         {
             kept[keptCount] = unit;
@@ -695,13 +739,15 @@ bool AfterBot(Player const* bot, Unit const* unit)
     return player ? player->GetTarget() == bot->GetGUID() : unit->GetVictim() == bot;
 }
 
-SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights const& way)
+// `threatReach`: of a player the bot keeps away from (WP67a), 0 for every other unit
+SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights const& way, float threatReach)
 {
     SteeringRules::Unit seen;
     Creature* creature = unit->ToCreature();
     Player* player = unit->ToPlayer();
     bool const pet = !player && unit->IsControlledByPlayer();
     bool const npc = creature && !pet;
+    seen.player = player != nullptr;
     seen.id = unit->GetGUID().GetRawValue();
     seen.side =
         !unit->IsHostileTo(bot) && unit->IsFriendlyTo(bot) ? SteeringRules::Side::Ally : SteeringRules::Side::Enemy;
@@ -774,6 +820,15 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit, SteeringRules::WayHeights 
     if (npc && !creature->CanFly())
         seen.bandYards =
             CREATURE_Z_ATTACK_RANGE + creature->m_CombatDistance + creature->GetObjectSize() + bot->GetObjectSize();
+    // WP67a: the bot fights nobody while a player has a reach (ThreatsNow), so one that has it selected fights it not
+    if (threatReach > 0.0f)
+    {
+        seen.aggroReach = threatReach;
+        seen.bandYards = WorldPvp::REACH_HEIGHT_YARDS;
+        seen.targetsBot = false;
+        if (seen.state == SteeringRules::UnitState::FightsBot)
+            seen.state = SteeringRules::UnitState::FightsOther;
+    }
     seen.heightToBot = SteeringRules::HeightToWay(SteeringRules::KeepOutAnchor(seen), seen.z,
                                                   seen.aggroReach + SteeringRules::AGGRO_MARGIN_YARDS + PetYards(bot),
                                                   way.points.data(), way.z.data(), way.count);
@@ -900,6 +955,24 @@ FightShiftRules::UnitFacts ShiftFactsOf(Player* bot, Unit* unit)
     return more;
 }
 
+// WP67a: the players the bot keeps away from now (WorldPvp::LookForThreats). None while it fights or flees, whose
+// rules move it then (a player's keep-out would take it from the creature it fights); for a follower, whose leader
+// keeps away for all; while it swims, or stands at a ship's dock or deck; and once it goes past them
+WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    if (!WorldPvp::Enabled() || store.fightArmed || bot->IsInCombat() || bot->IsInWater() || bot->GetTransport() ||
+        bot->GetVehicle() || Awareness::Fleeing(botAI) ||
+        SteeringRules::Holds(store.list, SourceValue(Source::Flight)) || NewRpgTravelAction::AtTransport(botAI))
+        return {};
+    Player const* const leader = botAI->GetMaster();
+    if (leader && leader != bot && ReachRule::InReach(bot, leader) &&
+        bot->IsWithinDistInMap(leader, sPlayerbotAIConfig.SightDistance))
+        return {};
+    WorldPvp::NearThreats const near = WorldPvp::LookForThreats(botAI);
+    return SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), near.count > 0, now) ? WorldPvp::NearThreats{}
+                                                                                        : near;
+}
+
 void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
 {
     PerfMonitorScope const scope(Row(row));
@@ -919,6 +992,14 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
             worker.named[worker.namedCount++] = anchor;
     }
     Cell::VisitObjects(bot, worker, NEAR_YARDS);
+    WorldPvp::NearThreats const threats = ThreatsNow(botAI, bot, store, getMSTime());
+    for (std::size_t i = 0; i < threats.count; ++i)
+        worker.OfferThreat(threats.each[i].player);
+    store.threatMs = threats.count ? std::max<std::uint32_t>(getMSTime(), 1) : 0;
+    // A rest is led farther off than a walk goes round (SteeringRules::AnyRestNear)
+    float const threatReach =
+        WorldPvp::ThreatReachYards(threats.threat) +
+        (SteeringRules::Holds(store.list, SourceValue(Source::Recover)) ? SteeringRules::THREAT_REST_YARDS : 0.0f);
     // AT1b (AT.5): each unit's sight where it enters the rules (SightMatters): the awareness picture's while that is
     // fresh, the engine's for a unit whose sight decides the step (SightDecides) when no answer of the last
     // SIGHT_RECHECK_MS is held, else what the bot last knew
@@ -935,7 +1016,10 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
     float const petYards = worker.keptCount ? PetYards(bot) : 0.0f;
     for (std::size_t i = 0; i < worker.keptCount; ++i)
     {
-        SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way);
+        bool const threat =
+            std::any_of(threats.each.begin(), threats.each.begin() + threats.count,
+                        [&](WorldPvp::NearThreat const& near) { return near.player == worker.kept[i]; });
+        SteeringRules::Unit& unit = store.units[i] = Describe(bot, worker.kept[i], way, threat ? threatReach : 0.0f);
         if (store.fightArmed)
         {
             store.fightsUs[i] = FightsUs(bot, worker.kept[i]);
@@ -1186,7 +1270,7 @@ void ForgetShift(Player* bot, Store& store, FightShiftRules::End why)
 }
 
 // The end of a stance or its place (positioning VP14a, `Stand` rows): an order with the action's name; id the anchor's
-// kind, amount the ms it was held
+// kind, a hide's the spell; amount the ms it was held
 void StandEndRow(Player* bot, StandStore const& stand, FightStandRules::State const& was, FightStandRules::End end,
                  std::uint32_t now)
 {
@@ -1195,8 +1279,34 @@ void StandEndRow(Player* bot, StandStore const& stand, FightStandRules::State co
     std::string text = std::string("end ") + FightStandRules::WordOf(end);
     if (end == FightStandRules::End::Order && !stand.orderName.empty())
         text += " " + stand.orderName;
+    if (was.stance == FightStandRules::Stance::Behind)
+    {
+        EventLog::Emit(bot, EventLog::EventType::Stand, text.c_str(), was.cast.spell, getMSTimeDiff(was.sinceMs, now));
+        return;
+    }
     EventLog::Emit(bot, EventLog::EventType::Stand, text.c_str(), static_cast<std::uint32_t>(stand.watched),
                    getMSTimeDiff(was.placedMs, now));
+}
+
+// What the fight's stances came to (positioning INTERFACE.md §1.14), a row for each that is not 0
+void StandSumRows(Player* bot, FightStandRules::Tally const& tally)
+{
+    using namespace FightStandRules;
+    if (!EventLog::Wanted(EventLog::EventType::Stand))
+        return;
+    auto const row = [bot](std::string const& what, std::uint32_t amount, std::uint32_t id = 0)
+    {
+        if (amount)
+            EventLog::Emit(bot, EventLog::EventType::Stand, ("sum " + what).c_str(), id, amount);
+    };
+    for (std::size_t s = 0; s < tally.ms.size(); ++s)
+        row(WordOf(static_cast<Stance>(s)), tally.ms[s]);
+    row("exit", tally.exitMs);
+    row("hides", tally.hides, tally.broken);
+    row("landed", tally.landed);
+    row("away", tally.awayMs);
+    for (std::size_t s = 0; s < tally.stays.size(); ++s)
+        row(std::string("stay ") + WordOf(static_cast<Stay>(s)), tally.stays[s]);
 }
 
 // The stand source starts anew, with the fight's end or a teleport: its entry, state and search go
@@ -1207,6 +1317,7 @@ void ForgetStand(Player* bot, Store& store, FightStandRules::End why)
         return;
     if (store.stand->state.stance != FightStandRules::Stance::Open)
         StandEndRow(bot, *store.stand, store.stand->state, why, getMSTime());
+    StandSumRows(bot, store.stand->tally);
     store.stand.reset();
 }
 
@@ -1365,7 +1476,7 @@ SteeringRules::Watcher WatcherOf(Player* bot)
 // passed; fresh while the spline has run no longer than one watch interval. A bot that stands has a way of one point.
 // AT61b: a spline that ends PIECE_END_YARDS or more short of the end its point order walks to (the noted walk's own
 // end, else the order's point; SteeringRules::OrderEndOf) is a piece of the way on to that end
-SteeringRules::Way WayNow(PlayerbotAI* botAI, Player* bot)
+SteeringRules::Way WayNow(PlayerbotAI* botAI, Player* bot, float longest = SteeringRules::WAY_YARDS)
 {
     std::array<SteeringRules::Point, SteeringRules::WAY_POINTS> path{};
     std::size_t count = 0;
@@ -1382,7 +1493,7 @@ SteeringRules::Way WayNow(PlayerbotAI* botAI, Player* bot)
         }
     }
     SteeringRules::Way way =
-        SteeringRules::WayOf({bot->GetPositionX(), bot->GetPositionY()}, path.data(), count, fresh);
+        SteeringRules::WayOf({bot->GetPositionX(), bot->GetPositionY()}, path.data(), count, fresh, longest);
     MotionMaster* const master = bot->GetMotionMaster();
     auto const* const order = count && master && !master->empty()
                                   ? dynamic_cast<PointMovementGenerator<Player> const*>(master->top())
@@ -1397,6 +1508,21 @@ SteeringRules::Way WayNow(PlayerbotAI* botAI, Player* bot)
         SteeringRules::OrderEndOf(way, {end.x, end.y}, {x, y}, store ? store->walkEnd : SteeringRules::WalkEnd{});
     }
     return way;
+}
+
+// WP67a: the way as far as a player in the way is looked for along it: the spline, then the trip's way on past its
+// order (NewRpgTravelAction::WayOn), or any other walk's on to its own end
+SteeringRules::Way LongWay(PlayerbotAI* botAI, Player* bot)
+{
+    SteeringRules::Way const way = WayNow(botAI, bot, SteeringRules::THREAT_WAY_YARDS);
+    std::array<TravelRoute::Point, SteeringRules::THREAT_ONWARD_MAX> trip;
+    std::size_t const count = NewRpgTravelAction::WayOn(botAI, way.orderEnd.x, way.orderEnd.y, trip);
+    if (!count)
+        return SteeringRules::LegWay(way, SteeringRules::THREAT_WAY_YARDS);
+    std::array<SteeringRules::Point, SteeringRules::THREAT_ONWARD_MAX> onward{};
+    for (std::size_t i = 0; i < count; ++i)
+        onward[i] = {trip[i].x, trip[i].y};
+    return SteeringRules::WayOn(way, onward.data(), count);
 }
 
 // The units the walk does not go round (§19.7): the order's target (the quest executor's held target, a gather stop's
@@ -1479,7 +1605,8 @@ Targets TargetsOf(PlayerbotAI* botAI, Player* bot)
     return targets;
 }
 
-// The creatures with attention as the choice and the withdraw read them; the judgement and the wait come later
+// The creatures with attention as the choice and the withdraw read them; the judgement and the wait come later. A
+// player the bot keeps away from is never wanted, whoever has it selected
 std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attention, Targets const& targets,
                   std::array<SteeringRules::Met, SteeringRules::UNITS_MAX>& met)
 {
@@ -1488,7 +1615,7 @@ std::size_t MetOf(Store const& store, SteeringRules::AttentionList const& attent
     {
         met[i] = SteeringRules::Met{};
         met[i].unit = store.units[attention.unit[i]];
-        met[i].wanted = targets.Has(met[i].unit.id);
+        met[i].wanted = !SteeringRules::IsThreat(met[i].unit) && targets.Has(met[i].unit.id);
     }
     return count;
 }
@@ -1553,6 +1680,9 @@ void WalkRow(Player* bot, Store const& store, char const* choice, char const* re
                 alternatives.Add({"nosight", seen.unseenSeconds});
             if (seen.heightToBot > seen.bandYards)
                 alternatives.Add({"dz", seen.heightToBot});
+            // WP67a: a player's reach says whether the bot's own flag was up
+            if (SteeringRules::IsThreat(seen))
+                alternatives.Add({"reach", seen.aggroReach});
             break;
         }
         if (waited > 0.0f)
@@ -1560,6 +1690,15 @@ void WalkRow(Player* bot, Store const& store, char const* choice, char const* re
     }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Walk, choice, reason, value, alternatives,
                        unit ? ObjectGuid(unit).GetEntry() : 0);
+}
+
+// WP67a: a player holds the bot up now, on its walk or its rest. The row `walk pass threat` with the seconds it was
+// held up when that was long enough: from the next near picture on it goes past
+void HeldUp(Player* bot, Store& store, std::uint32_t now)
+{
+    if (SteeringRules::HoldsUp(store.threatStop, bot->IsPvP(), now))
+        WalkRow(bot, store, "pass", SteeringRules::WordOf(SteeringRules::WalkWhy::Threat),
+                static_cast<float>(getMSTimeDiff(store.threatStop.sinceMs, now)) / 1000.0f, 0);
 }
 
 // AT62 (§3.13 rule 4): the chosen creature counts as wanted while its mark holds (SteeringRules::KeepChosen): the
@@ -1588,9 +1727,11 @@ void KeepChosenMark(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules
 
 // The walk's choice (AS18b; the rule AS18a's SteeringRules::Choose, §19.7) at a watch step that found creatures with
 // attention, or at a wait's look along the way it kept. The awareness picture is read only for the order's targets and
-// the creatures on the way. A row per creature whose answer changed (none for nothing); the act is ActWalk's
+// the creatures on the way. A row per creature whose answer changed (none for nothing); the act is ActWalk's. WP67a: a
+// player's answer is SteeringRules::AnswerThreats', along `onward`, the way farther on; no picture is read for one
 SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
                                   SteeringRules::AttentionList const& attention, SteeringRules::Way const& way,
+                                  SteeringRules::Way const& onward,
                                   std::array<SteeringRules::Met, SteeringRules::UNITS_MAX>& met, std::uint32_t now)
 {
     PerfMonitorScope const scope(Row(ROW_WALK_CHOICE));
@@ -1604,8 +1745,14 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
     in.met = met.data();
     // AT61 (§3.13 rule 2): the fight's time is the bot's own (Awareness::FightSeconds)
     in.fightSeconds = Awareness::FightSeconds(botAI);
+    bool threats = false;
     for (std::size_t i = 0; i < in.metCount; ++i)
     {
+        if (SteeringRules::IsThreat(met[i].unit))
+        {
+            threats = true;
+            continue;
+        }
         for (std::size_t s = 0; s < store.walkSeenCount; ++s)
             if (store.walkSeen[s].id == met[i].unit.id)
                 met[i].wait = store.walkSeen[s].wait;
@@ -1626,7 +1773,12 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
         ++store.groundTests;
         return GroundAt(bot, after ? G3D::Vector3(after->endX, after->endY, after->endZ) : from, angle, yards);
     };
-    SteeringRules::WalkOut const out = SteeringRules::Choose(in, ground);
+    SteeringRules::WalkOut out = SteeringRules::Choose(in, ground);
+    if (threats)
+    {
+        SteeringRules::AnswerThreats(in, onward, store.threatStop, out, ground);
+        SteeringRules::Settle(in, out);
+    }
     // AT61 (§3.13 rule 3): the creature gone round is gone round again only once it is off the way: its mark ends
     // AT.31: so does the mark of a way past planned again
     bool marked = false;
@@ -1671,6 +1823,7 @@ bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, st
     store.hold = SteeringRules::WalkHold::None;
     WalkRow(bot, store, "back", why, static_cast<float>(getMSTimeDiff(store.walkBeginMs, now)), 0);
     store.past = SteeringRules::WalkPast{};
+    store.threatLed = false;
     if (SteeringRules::Active(store.list))
         return true;
     store.cleared = true;
@@ -1679,19 +1832,25 @@ bool Withdraw(PlayerbotAI* botAI, Player* bot, Store& store, char const* why, st
 }
 
 // A hold (AS18c): the walk's entry at the bot's spot with the drops of the order's targets, so the default keep-outs
-// alone move it; a new hold starts its clocks
+// alone move it; a new hold starts its clocks. WP67a: a wait for a player keeps to where it began, or steps aside for
+// one that comes on (SteeringRules::WaitSpot), so the bot never runs ahead of it
 void Hold(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkHold hold, SteeringRules::Met const* met,
           std::size_t metCount, std::uint32_t now)
 {
-    std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
-    std::size_t const count = SteeringRules::WalkEntries({bot->GetPositionX(), bot->GetPositionY()}, met, metCount,
-                                                         RankValue(Rank::Walk), entries.data(), entries.size());
+    SteeringRules::Point const here{bot->GetPositionX(), bot->GetPositionY()};
     if (store.hold != hold)
     {
         store.walkBeginMs = now;
         store.holdLookMs = now;
+        store.holdAt = here;
     }
     store.hold = hold;
+    SteeringRules::Point const at = store.threatLed ? SteeringRules::WaitSpot(store.holdAt, here, store.units.data(),
+                                                                              store.unitCount, PetYards(bot))
+                                                    : here;
+    std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
+    std::size_t const count =
+        SteeringRules::WalkEntries(at, met, metCount, RankValue(Rank::Walk), entries.data(), entries.size());
     store.past = SteeringRules::WalkPast{};
     if (SteeringRules::Holds(store.list, SourceValue(Source::Walk)))
         SteeringRules::Replace(store.list, SourceValue(Source::Walk), entries.data(), count, now, RENEW_LAPSE_MS);
@@ -1778,9 +1937,12 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
 // The bot's one answer (AS18b, AS18c; §19.7). Round: the walk source's entry at the point ahead, the way kept. Wait: a
 // hold at the bot's spot, the choice asked again at the executor's look pace. Danger: a hold and the stamp its walk
 // takes (TakeBlocked). Attack: AttackWalk. Again: the stale order stops and the AI wakes so the walk orders afresh. A
-// hold whose answer is none of round, wait and danger withdraws first. False: the layer handed the bot back
+// hold whose answer is none of round, wait and danger withdraws first. False: the layer handed the bot back. WP67a:
+// round a player by the same two pieces, or by the layer's own steps; the long way is kept, and a wait for one has no
+// bound but SteeringRules::HoldsUp
 bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkOut const& out,
-             SteeringRules::Way const& way, SteeringRules::Met const* met, std::uint32_t now)
+             SteeringRules::Way const& way, SteeringRules::Way const& onward, SteeringRules::Met const* met,
+             std::uint32_t now)
 {
     using SteeringRules::WalkAnswer;
     bool live = true;
@@ -1790,6 +1952,9 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
         out.answer != WalkAnswer::Wait && out.answer != WalkAnswer::Danger)
         live = Withdraw(botAI, bot, store,
                         out.answer == WalkAnswer::Nothing ? "clear" : SteeringRules::WordOf(out.answer), now);
+    store.threatLed = SteeringRules::ThreatLeads(out);
+    if (store.threatLed)
+        HeldUp(bot, store, now);
     switch (out.answer)
     {
         case WalkAnswer::Round:
@@ -1801,7 +1966,8 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
             for (std::size_t i = 0; i < out.count; ++i)
             {
                 SteeringRules::WalkChoice const& choice = out.each[i];
-                if (choice.id != out.lead || choice.why != SteeringRules::WalkWhy::Cheaper)
+                if (choice.id != out.lead ||
+                    (choice.why != SteeringRules::WalkWhy::Cheaper && !(store.threatLed && choice.past.found)))
                     continue;
                 store.past.on = true;
                 store.past.seconds = choice.past.seconds;
@@ -1810,15 +1976,20 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
                 store.past.to = choice.past.to;  // AT.27: a point of the way beyond the creature
                 store.past.id = choice.id;
                 store.past.again = store.pastAgain == choice.id;  // AT.31: planned again once already
-                store.wentRound = out.lead;
+                if (!store.threatLed)
+                    store.wentRound = out.lead;
             }
             store.pastStepMs = now;
+            store.roundGain = SteeringRules::RoundGain{};
+            store.roundMs = store.threatLed ? std::max<std::uint32_t>(now, 1) : 0;
+            SteeringRules::Point const aim = store.threatLed
+                                                 ? SteeringRules::RoundAim(store.past, BotOf(bot), out.point)
+                                                 : SteeringRules::PastAim(store.past, here, out.point);
             std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
             std::size_t const count =
-                SteeringRules::WalkEntries(SteeringRules::PastAim(store.past, here, out.point), met, out.count,
-                                           RankValue(Rank::Walk), entries.data(), entries.size());
+                SteeringRules::WalkEntries(aim, met, out.count, RankValue(Rank::Walk), entries.data(), entries.size());
             // AT61b: a detour round a creature the bot can take keeps the way on to the walk's end it was priced on
-            store.kept = store.past.on ? SteeringRules::LegWay(way) : way;
+            store.kept = store.threatLed ? onward : store.past.on ? SteeringRules::LegWay(way) : way;
             if (fresh)
                 store.keptHeights = HeightsNow(bot);
             store.walkBeginMs = now;
@@ -1830,7 +2001,7 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
         case WalkAnswer::Wait:
             if (store.hold != SteeringRules::WalkHold::Wait)
             {
-                store.kept = way;
+                store.kept = store.threatLed ? onward : way;
                 if (fresh)
                     store.keptHeights = HeightsNow(bot);
                 ++store.walkWaits;
@@ -1873,8 +2044,10 @@ bool ActWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::WalkO
 // renews at the bot's spot. False: the layer handed the bot back
 bool KeepHeld(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
+    // WP67a: a wait for a player has no bound of its own (HeldUp)
     SteeringRules::HoldKeep const keep = SteeringRules::KeepHold(
-        store.hold, bot->IsInCombat(), getMSTimeDiff(store.walkBeginMs, now), getMSTimeDiff(store.holdLookMs, now));
+        store.hold, bot->IsInCombat(), store.threatLed ? 0 : getMSTimeDiff(store.walkBeginMs, now),
+        getMSTimeDiff(store.holdLookMs, now));
     if (keep == SteeringRules::HoldKeep::Fight || keep == SteeringRules::HoldKeep::Net)
         return Withdraw(botAI, bot, store, SteeringRules::WordOf(keep), now);
     SteeringRules::Way const rest = SteeringRules::Rest(store.kept, {bot->GetPositionX(), bot->GetPositionY()});
@@ -1889,17 +2062,20 @@ bool KeepHeld(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             store.walkSeenCount = 0;
             return Withdraw(botAI, bot, store, "clear", now);
         }
-        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, rest, met, now);
-        return ActWalk(botAI, bot, store, out, rest, met.data(), now);
+        SteeringRules::Way const near = store.threatLed ? SteeringRules::NearPart(rest) : rest;
+        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, near, rest, met, now);
+        return ActWalk(botAI, bot, store, out, near, rest, met.data(), now);
     }
+    if (store.threatLed)
+        HeldUp(bot, store, now);
     Hold(botAI, bot, store, store.hold, met.data(), MetOf(store, attention, TargetsOf(botAI, bot), met), now);
     return true;
 }
 
 // The walk source at each step while it holds (AS18b, AS.49; SteeringRules::KeepWalk): its entry moves to the walk's
 // point on the rest of its kept way (SteeringRules::WalkPoint), or it withdraws (the way clear, run dry, a fight, its
-// net) with a `back` row and the handback as built; a hold is KeepHeld's. False: the withdraw emptied the list and the
-// layer handed the bot back
+// net) with a `back` row and the handback as built; a hold is KeepHeld's. WP67a: a way round a player is
+// SteeringRules::KeepRound's. False: the withdraw emptied the list and the layer handed the bot back
 bool KeepWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     std::uint8_t const walk = SourceValue(Source::Walk);
@@ -1927,24 +2103,49 @@ bool KeepWalk(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         store.past.stillMs = still ? store.past.stillMs + getMSTimeDiff(store.pastStepMs, now) : 0;
         store.pastStepMs = now;
     }
-    SteeringRules::WalkKeep const keep = SteeringRules::KeepWalk(
-        rest, store.units.data(), store.unitCount, met.data(), metCount, pet, bot->IsInCombat(), steeredMs, store.past);
-    if (keep == SteeringRules::WalkKeep::Renew)
+    using SteeringRules::WalkKeep;
+    WalkKeep keep = WalkKeep::Renew;
+    if (store.threatLed)
+    {
+        keep = SteeringRules::KeepRound(BotOf(bot), rest, store.units.data(), store.unitCount, met.data(), metCount,
+                                        bot->IsInCombat(), steeredMs, store.past, store.roundGain, now);
+        store.roundMs = std::max<std::uint32_t>(now, 1);
+        HeldUp(bot, store, now);
+        SteeringRules::NoteRound(store.threatStop, keep, now);
+    }
+    else
+        keep = SteeringRules::KeepWalk(rest, store.units.data(), store.unitCount, met.data(), metCount, pet,
+                                       bot->IsInCombat(), steeredMs, store.past);
+    if (keep == WalkKeep::Renew)
     {
         std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
         SteeringRules::Point const ahead =
             SteeringRules::WalkPoint(rest, store.units.data(), store.unitCount, met.data(), metCount, pet);
-        std::size_t const count = SteeringRules::WalkEntries(
-            SteeringRules::PastAim(store.past, {bot->GetPositionX(), bot->GetPositionY()}, ahead), met.data(), metCount,
-            RankValue(Rank::Walk), entries.data(), entries.size());
+        SteeringRules::Point const aim =
+            store.threatLed ? SteeringRules::RoundAim(store.past, BotOf(bot), ahead)
+                            : SteeringRules::PastAim(store.past, {bot->GetPositionX(), bot->GetPositionY()}, ahead);
+        std::size_t const count = SteeringRules::WalkEntries(aim, met.data(), metCount, RankValue(Rank::Walk),
+                                                             entries.data(), entries.size());
         SteeringRules::Replace(store.list, walk, entries.data(), count, now, RENEW_LAPSE_MS);
         return true;
     }
     ++store.walkBacks[static_cast<std::size_t>(keep)];
+    // WP67a: a way round a player that no longer serves is answered anew at once from where the bot stands, with rows
+    // of its own; the trip orders afresh only past the player, or where the kept way was cut and ends beside it
+    if (store.threatLed && keep != WalkKeep::Clear && keep != WalkKeep::Fight && !(keep == WalkKeep::Dry && rest.cut))
+    {
+        for (std::size_t s = 0; s < store.walkSeenCount; ++s)
+            for (std::size_t i = 0; i < metCount; ++i)
+                if (store.walkSeen[s].id == met[i].unit.id && SteeringRules::IsThreat(met[i].unit))
+                    store.walkSeen[s].last = SteeringRules::WalkAnswer::Nothing;
+        SteeringRules::Way const near = SteeringRules::NearPart(rest);
+        SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, near, rest, met, now);
+        return ActWalk(botAI, bot, store, out, near, rest, met.data(), now);
+    }
     // AT.31 (§3.13 rules 2 and 3): a creature seen on the way closed the way past: the walk's next look judges the
     // creature gone round anew from where the bot stands (round if a way past is still cheaper than the fight, else
     // attack), its row written again; once only (WalkPast::again)
-    if (keep == SteeringRules::WalkKeep::Closed)
+    if (keep == WalkKeep::Closed)
     {
         store.pastAgain = store.past.id;
         store.wentRound = 0;
@@ -1981,7 +2182,8 @@ bool RecoveryWatch(SteeringRules::WatchIn const& in) { return in.resting || (in.
 
 // The recovery's stay (AS15, AS.56): one entry of the source Recover, within RECOVER_SPOT_YARDS of where the bot
 // rested when a creature came near; a new stay stands the bot first, so the layer's first order never finds it
-// sitting (the layer may step before the AI's tick). The layer's step renews it (KeepRecover)
+// sitting (the layer may step before the AI's tick). The layer's step renews it (KeepRecover). WP67a: beside it while a
+// player comes on (SteeringRules::WaitSpot)
 void Stay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     std::uint8_t const recover = SourceValue(Source::Recover);
@@ -1996,8 +2198,11 @@ void Stay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     }
     SteeringRules::Entry entry;
     entry.anchor = SteeringRules::Anchor::Point;
-    entry.x = store.recoverX;
-    entry.y = store.recoverY;
+    SteeringRules::Point const at =
+        SteeringRules::WaitSpot({store.recoverX, store.recoverY}, {bot->GetPositionX(), bot->GetPositionY()},
+                                store.units.data(), store.unitCount, PetYards(bot));
+    entry.x = at.x;
+    entry.y = at.y;
     entry.kind = SteeringRules::Kind::Within;
     entry.range = RECOVER_SPOT_YARDS;
     entry.rank = RankValue(Rank::Recover);
@@ -2009,16 +2214,21 @@ void Stay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 
 // The stay at each step while it holds (AS15, AS.56): renewed while the bot recovers and a creature is near (the
 // picture FillNear just read), else withdrawn; a fight ends the recovery and so withdraws it. False: the withdraw
-// emptied the list and the layer handed the bot back (its `recover` action sits it again)
+// emptied the list and the layer handed the bot back (its `recover` action sits it again). WP67a: a rest to full
+// (GuardRest) is moved by a player alone, and ends its stay when it is held up too long (HeldUp)
 bool KeepRecover(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     std::uint8_t const recover = SourceValue(Source::Recover);
     if (!SteeringRules::Holds(store.list, recover))
         return true;
     SteeringRules::WatchIn const in = WatchOf(botAI, bot, false);
-    if (!in.ghost && RecoveryWatch(in) &&
-        SteeringRules::AnyRecoveryNear(WatcherOf(bot), store.units.data(), store.unitCount))
+    bool const recovers = RecoveryWatch(in);
+    bool const rests = !in.inFight && botAI->awareness && botAI->awareness->restingToFull;
+    if (!in.ghost && (recovers || rests) &&
+        SteeringRules::AnyRestNear(WatcherOf(bot), store.units.data(), store.unitCount, recovers, true))
     {
+        if (store.threatMs)
+            HeldUp(bot, store, now);
         Stay(botAI, bot, store, now);
         return true;
     }
@@ -2095,6 +2305,15 @@ std::uint32_t CastLength(Player* bot)
         return static_cast<std::uint32_t>(std::max(0, channel->GetSpellInfo()->GetDuration()));
     Spell const* cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
     return cast ? static_cast<std::uint32_t>(std::max(0, cast->GetCastTime())) : 0;
+}
+
+// What is left of the cast or channel CastingNow sees
+std::uint32_t CastLeft(Player* bot)
+{
+    Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    if (!spell || spell->getState() != SPELL_STATE_CASTING)
+        spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    return spell ? static_cast<std::uint32_t>(std::max(0, spell->GetCastTimeRemaining())) : 0;
 }
 
 // AU60c: whether the unit is held by a root or stun and every one on it ends by itself
@@ -2306,11 +2525,13 @@ std::size_t MatesOf(Player* bot, std::array<FightStandRules::Mate, MAXRAIDSIZE>&
 SteeringRules::Point PointOf(WorldObject const* object) { return {object->GetPositionX(), object->GetPositionY()}; }
 
 // What of the stance is switched on for the bot (positioning INTERFACE.md §1.13). The one place that reads it: VT5b's
-// keys near_heal, near_ranged and healer_cost replace it, and the three tactic ids go with that
+// keys near_heal, near_ranged, healer_cost, hide_heal and hide_ranged replace it, and the four tactic ids go with that
 FightStandRules::Keys StandKeys(PlayerbotAI const* botAI)
 {
-    return {botAI->TacticEnabledHere(TacticId::Stand), botAI->TacticEnabledHere(TacticId::StandRanged),
-            botAI->TacticEnabledHere(TacticId::HealReach)};
+    return {botAI->TacticEnabledHere(TacticId::Stand),     botAI->TacticEnabledHere(TacticId::StandRanged),
+            botAI->TacticEnabledHere(TacticId::HealReach), botAI->TacticEnabledHere(TacticId::Hide),
+            botAI->TacticEnabledHere(TacticId::Far14),     botAI->TacticEnabledHere(TacticId::Far20),
+            botAI->TacticEnabledHere(TacticId::NoChase)};
 }
 
 // The own healer (positioning INTERFACE.md §1.10), picked anew at most every CHECK_MS; nullptr: none
@@ -2519,7 +2740,10 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
         }
     f.needsDistance = f.allowBack && store.fightTooClose &&
                       getMSTimeDiff(store.fightTooCloseMs, now) <= FightPlaceRules::TOO_CLOSE_MS;
-    f.otherSource = !OnlyFightSources(store.list);
+    // VP17: behind cover no other move and no stop has the bot; Stand's own entry was cleared before this step
+    bool const behind = store.stand && store.stand->state.stance == FightStandRules::Stance::Behind;
+    f.standHolds = store.stand && store.stand->holds;
+    f.otherSource = !OnlyFightSources(store.list) || behind;
     f.foreignMoves = foreign;
     f.foreignEnds = generator != CHASE_MOTION_TYPE && generator != FOLLOW_MOTION_TYPE;
     f.foreignMs = foreign ? getMSTimeDiff(store.fightForeignMs, now) : 0;
@@ -2565,7 +2789,20 @@ float NearBudget(PlayerbotAI const* botAI, FightPlaceRules::Role role)
 }
 
 // The ground a stand and its way keep out of (positioning INTERFACE.md §1.4, *Shut ground*): the harmful areas, the
-// default keep-outs, and round the enemy FightBack names what the bot can keep
+// default keep-outs, and round the enemy FightBack names what the bot can keep (EnemyShut)
+void EnemyShut(Player* bot, Store const& store, float speed, Unit const* enemy,
+               std::vector<FightCoverRules::Circle>& shut)
+{
+    FightPlaceRules::Facts pace;
+    pace.speed = speed;
+    pace.enemyReach = enemy->GetMeleeRange(bot);
+    FillEnemyPace(pace, enemy);
+    if (store.fightCastMs)
+        pace.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
+    if (auto const ground = FightCoverRules::EnemyGround(pace, PointOf(enemy), AfterBot(bot, enemy)))
+        shut.push_back(*ground);
+}
+
 std::vector<FightCoverRules::Circle> StandShut(PlayerbotAI* botAI, Player* bot, Store& store,
                                                SteeringRules::Bot const& me, std::uint32_t now)
 {
@@ -2581,17 +2818,107 @@ std::vector<FightCoverRules::Circle> StandShut(PlayerbotAI* botAI, Player* bot, 
     }
     std::uint64_t const id = BackNow(botAI, bot, store, now).enemy;
     if (Unit const* const enemy = id ? ObjectAccessor::GetUnit(*bot, ObjectGuid(id)) : nullptr)
-    {
-        FightPlaceRules::Facts pace;
-        pace.speed = me.speed;
-        pace.enemyReach = enemy->GetMeleeRange(bot);
-        FillEnemyPace(pace, enemy);
-        if (store.fightCastMs)
-            pace.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
-        if (auto const ground = FightCoverRules::EnemyGround(pace, PointOf(enemy), AfterBot(bot, enemy)))
-            shut.push_back(*ground);
-    }
+        EnemyShut(bot, store, me.speed, enemy, shut);
     return shut;
+}
+
+// An enemy player the bot may read: alive, here and perceived
+bool ReadsFoe(Player const* bot, Player const* foe)
+{
+    return foe && foe->IsInWorld() && foe->IsAlive() && foe->GetMap() == bot->GetMap() && !bot->IsFriendlyTo(foe) &&
+           !IsHiddenEnemyPlayer(bot, foe);
+}
+
+// What a long walk keeps out of besides `shut`: the ground of every enemy player of the fight, not only of the one
+// FightBack names, for the bot meets them on the way or at its end
+std::vector<FightCoverRules::Circle> FoesShut(Player* bot, Store const& store, float speed)
+{
+    std::vector<FightCoverRules::Circle> foes;
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit const* const other = ref ? ref->GetOther(bot) : nullptr;
+        if (Player const* const foe = other ? other->ToPlayer() : nullptr; ReadsFoe(bot, foe))
+            EnemyShut(bot, store, speed, foe, foes);
+    }
+    return foes;
+}
+
+// The cast or channel of an enemy player as its bar shows it, if it goes at one unit it harms: false for a heal, a
+// summons or an area on the ground, which the bar's name tells a player too
+bool BarOf(Player const* foe, FightStandRules::Cast& cast)
+{
+    Spell* spell = foe->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    cast.channel = !spell || spell->getState() != SPELL_STATE_PREPARING || spell->GetCastTime() <= 0;
+    if (cast.channel)
+        spell = foe->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    if (!spell || (cast.channel && spell->getState() != SPELL_STATE_CASTING))
+        return false;
+    SpellInfo const* const info = spell->GetSpellInfo();
+    if (info->IsPositive() || !(info->GetExplicitTargetMask() & TARGET_FLAG_UNIT_MASK))
+        return false;
+    cast.caster = foe->GetGUID().GetRawValue();
+    cast.spell = info->Id;
+    std::int32_t const total = cast.channel ? info->GetDuration() : spell->GetCastTime();
+    cast.totalMs = static_cast<std::uint32_t>(std::max(0, total));
+    cast.leftMs = std::min(cast.totalMs, static_cast<std::uint32_t>(std::max(0, spell->GetCastTimeRemaining())));
+    CcKind kind = CcKind::Snare;
+    std::uint32_t const auras =
+        GetDiminishingReturnsGroupForSpell(info, false) == DIMINISHING_CYCLONE ? CC_AURA_CYCLONE : 0;
+    cast.control = CcKindOfAura(info->GetAllEffectsMechanicMask(), auras, kind) && kind != CcKind::Snare;
+    // Spell::CheckCast asks no sight of the target for either
+    cast.needsSight = !info->HasAttribute(SPELL_ATTR2_IGNORE_LINE_OF_SIGHT) &&
+                      !info->HasAttribute(SPELL_ATTR5_ALWAYS_AOE_LINE_OF_SIGHT);
+    return true;
+}
+
+// How long this bot takes from seeing a bar to answering it: the reaction the interrupt tactic counts with (skill VS8
+// retired the notice delay beside it)
+std::uint32_t NoticeMs(PlayerbotAI* botAI)
+{
+    BotTactics& tactics = botAI->GetTactics();
+    if (tactics.HasFullSkillAbility())
+        return 0;
+    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
+    return ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+                                          reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
+}
+
+// The bars of the step (positioning INTERFACE.md §1.5): of the enemy players in the bot's fight, and of those in the
+// near picture that have it selected, for a fight's first cast at the bot comes before the engine calls it one.
+// Returns the rays
+std::size_t ReadCasts(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now, FightStandRules::Facts& f)
+{
+    StandStore& stand = *store.stand;
+    std::array<FightStandRules::Bar, FightStandRules::BARS_MAX> bars{};
+    std::size_t count = 0;
+    auto const offer = [&](Player const* foe)
+    {
+        FightStandRules::Bar bar;
+        if (count == bars.size() || !ReadsFoe(bot, foe) || !BarOf(foe, bar.cast) ||
+            std::any_of(bars.begin(), bars.begin() + count,
+                        [&bar](FightStandRules::Bar const& one) { return one.cast.caster == bar.cast.caster; }))
+            return;
+        bar.atBot = AfterBot(bot, foe);
+        bars[count++] = bar;
+    };
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+        if (Unit const* const other = ref ? ref->GetOther(bot) : nullptr)
+            offer(other->ToPlayer());
+    for (std::size_t u = 0; u < store.unitCount; ++u)
+        if (ObjectGuid const guid(store.units[u].id);
+            guid.IsPlayer() && store.units[u].side == SteeringRules::Side::Enemy)
+            offer(ObjectAccessor::GetPlayer(*bot, guid));
+    std::size_t const rays =
+        FightStandRules::Read(stand.watches, stand.state, {bars.data(), count}, NoticeMs(botAI), now,
+                              [bot](std::uint64_t id)
+                              {
+                                  Unit const* const caster = ObjectAccessor::GetUnit(*bot, ObjectGuid(id));
+                                  return caster && SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(),
+                                                                 bot->GetPositionZ(), caster, true);
+                              });
+    f.cast = FightStandRules::CastNow(stand.watches, stand.state, now);
+    f.castEnded = stand.state.stance == FightStandRules::Stance::Behind && FightStandRules::HiddenOver(stand.state);
+    return rays;
 }
 
 // The enemy player whose sight the bot wants to be able to leave, of those in its fight that it perceives
@@ -2603,8 +2930,7 @@ std::uint64_t MainEnemyNow(Player* bot, std::uint64_t held)
     {
         Unit const* const other = ref ? ref->GetOther(bot) : nullptr;
         Player const* const foe = other ? other->ToPlayer() : nullptr;
-        if (count == foes.size() || !foe || !foe->IsInWorld() || !foe->IsAlive() || foe->GetMap() != bot->GetMap() ||
-            bot->IsFriendlyTo(foe) || IsHiddenEnemyPlayer(bot, foe))
+        if (count == foes.size() || !ReadsFoe(bot, foe))
             continue;
         foes[count++] = {foe->GetGUID().GetRawValue(), foe->GetExactDist2d(bot), StyleOf(foe), AfterBot(bot, foe)};
     }
@@ -2670,15 +2996,46 @@ bool StepsBack(Store const& store, SteeringRules::Point at)
     return false;
 }
 
-// The facts of the places: the held one looked at each CHECK_MS, the search with the rays that leaves
-// `healer`: the own one if its sight counts, else nullptr
+// The held place of a hide: shut in every step, seen by a ray each CHECK_MS; and whether the bot was in sight when the
+// cast ended. The first step that finds it bad has the caster swept anew. Returns the rays
+std::size_t HidePlace(Player* bot, StandStore& stand, std::span<FightCoverRules::Circle const> shut, std::uint32_t now,
+                      FightStandRules::Facts& f, FightCover::Wants& wants)
+{
+    Unit const* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(stand.state.hidesFrom));
+    Unit const* const caster = unit && !IsHiddenEnemyPlayer(bot, unit) ? unit : nullptr;
+    if (f.castEnded)
+    {
+        // One that died or vanished landed nothing
+        f.sawBot = caster && caster->IsAlive() &&
+                   SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), caster, true);
+        return caster && caster->IsAlive() ? 1 : 0;
+    }
+    std::size_t rays = 0;
+    FightCoverRules::Place const& held = stand.state.place;
+    f.heldShut = stand.noWay || FightCoverRules::Shut(held.at, shut);
+    if (caster && getMSTimeDiff(stand.lookedMs, now) >= FightCoverRules::CHECK_MS)
+    {
+        ++rays;
+        stand.lookedMs = now;
+        stand.placeSeen = SeesFromPoint(bot, held.at.x, held.at.y, held.z, caster, true);
+    }
+    f.placeSeen = stand.placeSeen;
+    bool const bad = f.heldShut || f.placeSeen || (stand.state.wasCarried && !f.carried);
+    wants.casterAgain = bad && !stand.placeBad;
+    wants.exitHeld = !bad;
+    stand.placeBad = bad;
+    return rays;
+}
+
+// The facts of the places: the held one looked at each CHECK_MS, the search with the rays that leaves; `rays` of the
+// step are asked already. `healer`: the own one if its sight counts, else nullptr
 void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle const> shut, FightStandRules::Range range,
-                 Player const* healer, std::uint32_t now, FightStandRules::Facts& f)
+                 Player const* healer, std::uint32_t now, std::size_t rays, FightStandRules::Facts& f)
 {
     StandStore& stand = *store.stand;
-    std::size_t rays = 0;
     Unit const* const anchor = f.anchorId ? ObjectAccessor::GetUnit(*bot, ObjectGuid(f.anchorId)) : nullptr;
     bool const seen = anchor && StandSees(bot, store, anchor, now, rays);
+    stand.anchorSeen = seen;
     FightCoverRules::Wish wish;
     FightStandRules::Bound(range, wish);
     wish.budget = f.budget;
@@ -2691,6 +3048,15 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
     }
     if (anchor)
         wish.anchor = PointOf(anchor);
+    wish.walk = FightStandRules::WalkNow(f.walk, f.lowestPct, stand.state.farRestMs != 0);
+    bool const farWay = FightStandRules::OnFarWay(stand.state, f.walk);
+    std::vector<FightCoverRules::Circle> beside;
+    if (FightCoverRules::Far(f.walk))
+    {
+        beside = FoesShut(bot, store, f.speed);
+        f.heldEnemy = farWay && FightCoverRules::Shut(stand.state.place.at, beside);
+        beside.insert(beside.end(), shut.begin(), shut.end());
+    }
     FightStandRules::Left const left = FightStandRules::LastLeft(stand.state, now);
     wish.hasLeft = left.atMs != 0;
     wish.left = left.at;
@@ -2730,16 +3096,34 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
                                                 {held.at.x, held.at.y, held.z}, healerSees, wish, shut);
             }
             f.held.cost += FightCoverRules::WALK_WEIGHT * yards;
+            // On a long way the sweep grows old: the exit the place was chosen for is looked at itself
+            Unit const* const enemy = farWay && stand.exitKnown && !f.heldFails && f.mainEnemy
+                                          ? ObjectAccessor::GetUnit(*bot, ObjectGuid(f.mainEnemy))
+                                          : nullptr;
+            if (enemy && !IsHiddenEnemyPlayer(bot, enemy))
+            {
+                ++rays;
+                f.exitAsked = true;
+                f.exitBare = SeesFromPoint(bot, stand.exit.x, stand.exit.y, stand.exit.z, enemy, true);
+            }
         }
     }
 
     FightCover::Wants wants;
-    wants.mainEnemy = f.mainEnemy;
-    wants.stand = anchor && f.mainEnemy;
+    if (stand.state.stance == FightStandRules::Stance::Behind)
+        rays += HidePlace(bot, stand, shut, now, f, wants);
+    if (f.cast.caster && FightStandRules::WorthHiding(f.cast))
+        wants.caster = f.cast.caster;
+    // A bot that only hides looks for no place near cover
+    wants.mainEnemy = f.budget > 0.0f ? f.mainEnemy : 0;
+    wants.stand = anchor && wants.mainEnemy;
     wants.anchor = f.anchorId;
     wants.healer = healer ? healer->GetGUID().GetRawValue() : 0;
     wants.standAgain = stand.again;
-    if (wants.stand && !stand.cover)
+    wants.walk = f.walk;
+    wants.underway = farWay && stand.state.pulled;
+    wants.beside = beside;
+    if ((wants.stand || wants.caster) && !stand.cover)
         stand.cover = std::make_unique<FightCover::Store>();
     // Without an enemy to leave it only drops its old answers
     if (stand.cover)
@@ -2752,7 +3136,65 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
         // The ground may have been shut since the search
         f.here.place.found = f.here.place.found && !FightCoverRules::Shut(f.here.place.at, shut);
         f.best.place.found = f.best.place.found && !FightCoverRules::Shut(f.best.place.at, shut);
+        f.exitKnown = wants.caster && stand.cover->exitKnown && stand.cover->exitFrom == wants.caster;
+        if (f.exitKnown)
+            f.exit = stand.cover->exit;
+        f.exit.found = f.exit.found && !FightCoverRules::Shut(f.exit.at, shut);
     }
+    ++store.standAsked;
+    store.standRays += static_cast<std::uint32_t>(rays);
+    store.standRaysMost = std::max(store.standRaysMost, static_cast<std::uint32_t>(rays));
+    if (rays)
+        sightRaysAll.fetch_add(rays, std::memory_order_relaxed);
+}
+
+// The facts of the melee limit (positioning INTERFACE.md §1.10): what the bot sees of its target, and the place its
+// healer last saw it at. The bot perceives the target (StandTarget), so it knows how far off it is behind a wall too
+void ChaseFacts(PlayerbotAI* botAI, Player* bot, Store& store, std::span<FightCoverRules::Circle const> shut,
+                std::uint32_t now, FightStandRules::Facts& f)
+{
+    struct Asks
+    {
+        Player* bot;
+        StandStore& stand;
+        Player const* healer;
+        std::span<FightCoverRules::Circle const> shut;
+        std::uint32_t now;
+
+        bool Serves(FightCoverRules::Cell at) const
+        {
+            return FightCoverRules::Apart(FightCoverRules::Flat(at), PointOf(healer)) <=
+                       sPlayerbotAIConfig.HealDistance &&
+                   SeesFromPoint(bot, at.x, at.y, at.z, healer, true);
+        }
+        FightCoverRules::Place Way(FightCoverRules::Cell at) const
+        {
+            if (!stand.cover)
+                stand.cover = std::make_unique<FightCover::Store>();
+            return FightCover::WayTo(bot, *stand.cover, at, shut, now);
+        }
+    };
+    StandStore& stand = *store.stand;
+    std::size_t rays = 0;
+    FightStandRules::Chased chased;
+    if (Unit const* const target = StandTarget(botAI, bot, store))
+    {
+        chased.id = target->GetGUID().GetRawValue();
+        chased.player = target->IsPlayer();
+        chased.ordered =
+            botAI->GetAiObjectContext()->GetValue<ObjectGuid>("ordered target")->Get() == target->GetGUID();
+        chased.inSight = StandSees(bot, store, target, now, rays);
+        chased.yards = target->GetExactDist2d(bot);
+        chased.at = PointOf(target);
+    }
+    Player const* const healer = OwnHealerNow(bot, store, now);
+    f.watched = healer ? FightStandRules::Watched::Healer : FightStandRules::Watched::None;
+    f.anchorId = healer ? healer->GetGUID().GetRawValue() : 0;
+    if (FightStandRules::Circling(stand.state))
+        f.heldShut = stand.noWay || FightCoverRules::Shut(stand.state.place.at, shut);
+    FightCoverRules::Cell const at{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    rays += FightStandRules::Track(stand.chase, stand.state, chased, f.anchorId, at, f,
+                                   Asks{bot, stand, healer, shut, now});
     ++store.standAsked;
     store.standRays += static_cast<std::uint32_t>(rays);
     store.standRaysMost = std::max(store.standRaysMost, static_cast<std::uint32_t>(rays));
@@ -2767,6 +3209,9 @@ void StandRows(Player* bot, StandStore& stand, FightStandRules::State const& was
 {
     using namespace FightStandRules;
     State const& s = r.state;
+    if (r.stays != Stay::None && EventLog::Wanted(EventLog::EventType::Stand))
+        EventLog::Emit(bot, EventLog::EventType::Stand, (std::string("stay ") + WordOf(r.stays)).c_str(), f.cast.spell,
+                       f.cast.leftMs);
     if (s.stance == Stance::Open)
     {
         std::uint32_t const bit = 1u << static_cast<unsigned>(s.why);
@@ -2792,6 +3237,12 @@ void StandRows(Player* bot, StandStore& stand, FightStandRules::State const& was
     }
     float const exitYards = s.why == Why::Here ? f.here.exitYards : f.best.exitYards;
     WorldLogFormat::Place const place{bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), s.place.at.x, s.place.at.y};
+    if (s.stance == Stance::Behind)
+    {
+        EventLog::EmitAt(bot->GetGUID().GetCounter(), place, EventLog::EventType::Stand, text.c_str(), s.cast.spell,
+                         f.cast.leftMs);
+        return;
+    }
     EventLog::EmitAt(bot->GetGUID().GetCounter(), place, EventLog::EventType::Stand, text.c_str(),
                      static_cast<std::uint32_t>(f.watched), std::lround(exitYards * 10.0f));
 }
@@ -2803,13 +3254,16 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
 {
     using FightPlaceRules::Why;
     float const budget = NearBudget(botAI, store.fightRole);
-    if (!FightStandRules::Runs(store.stand != nullptr, !bot->GetCombatManager().GetPvPCombatRefs().empty(), budget))
+    bool const hides = FightStandRules::HidesHere(store.fightRole, StandKeys(botAI));
+    bool const limits = FightStandRules::LimitsHere(store.fightRole, StandKeys(botAI));
+    if (!FightStandRules::Runs(store.stand != nullptr, !bot->GetCombatManager().GetPvPCombatRefs().empty(), budget,
+                               hides || limits))
         return;
     PerfMonitorScope const scope(Row(ROW_STAND));
     if (!store.stand)
     {
         store.stand = std::make_unique<StandStore>();
-        store.stand->state.sinceMs = now;
+        store.stand->state.sinceMs = store.stand->steppedMs = now;
     }
     StandStore& stand = *store.stand;
     SteeringRules::Bot const me = BotOf(bot);
@@ -2835,6 +3289,10 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     f.speed = me.speed;
     f.casting = store.fightSawCast;
     f.budget = budget;
+    f.walk = FightStandRules::WalkOf(f.role, StandKeys(botAI));
+    f.mayHide = hides;
+    if (f.casting)
+        f.ownLeftMs = CastLeft(bot);
     if (!f.enemyPlayer)
         stand.cover.reset();
     std::vector<FightCoverRules::Circle> shut;
@@ -2848,6 +3306,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         }
         FightStandRules::Range range{ReachNow(store, nullptr), 0.0f};
         Player const* healer = nullptr;
+        bool const chases = limits || FightStandRules::Circling(stand.state);
         if (f.role == FightPlaceRules::Role::Healer)
         {
             std::array<FightStandRules::Mate, MAXRAIDSIZE> mates{};
@@ -2858,12 +3317,13 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
                 mana ? 100.0f * static_cast<float>(bot->GetPower(POWER_MANA)) / static_cast<float>(mana) : 0.0f);
             f.needed = hurt.needed;
             f.healsFirst = hurt.healsFirst;
+            f.lowestPct = hurt.lowest;
             stand.patient = FightStandRules::Patient(
                 {mates.data(), count}, (store.fightAllow & FIGHT_LATCHED) ? store.fightAnchor : 0, stand.patient);
             f.watched = stand.patient ? FightStandRules::Watched::Patient : FightStandRules::Watched::None;
             f.anchorId = stand.patient;
         }
-        else if (Unit const* const target = StandTarget(botAI, bot, store))
+        else if (Unit const* const target = chases ? nullptr : StandTarget(botAI, bot, store))
         {
             f.watched = FightStandRules::Watched::Target;
             f.anchorId = target->GetGUID().GetRawValue();
@@ -2872,12 +3332,21 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
                 healer = OwnHealerNow(bot, store, now);
         }
         f.mainEnemy = stand.mainEnemy = MainEnemyNow(bot, stand.mainEnemy);
+        // The whole of the decision to give the own cast up: what comes takes control, and nobody needs the bot (§1.5)
+        std::size_t rays = 0;
+        if (hides || stand.state.stance == FightStandRules::Stance::Behind)
+            rays = ReadCasts(botAI, bot, store, now, f);
+        f.mayBreakOwn = f.cast.control && !f.needed;
         shut = StandShut(botAI, bot, store, me, now);
-        StandPlaces(bot, store, shut, range, healer, now, f);
+        if (chases)
+        {
+            if (limits)
+                ChaseFacts(botAI, bot, store, shut, now, f);
+        }
+        else
+            StandPlaces(bot, store, shut, range, healer, now, rays, f);
         healerCounts = healer != nullptr;
     }
-    stand.noWay = false;
-
     using FightStandRules::End;
     using FightStandRules::Stance;
     FightStandRules::State const was = stand.state;
@@ -2885,20 +3354,63 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     stand.state = r.state;
     stand.again = r.ended == End::Failed || r.ended == End::Shut || r.ended == End::Moved || r.ended == End::Kites;
     StandRows(bot, stand, was, f, r, now);
+    FightStandRules::Count(stand.tally, was, f, r, stand.anchorSeen, getMSTimeDiff(stand.steppedMs, now));
+    stand.steppedMs = now;
+    stand.castsUntilMs = r.castsUntilMs;
+    // Behind cover a way that is not found stays so until there is another place
+    stand.noWay = stand.noWay && !r.changed && r.state.stance == Stance::Behind;
+    bool const behind = r.state.stance == Stance::Behind;
+    if (behind != (was.stance == Stance::Behind) || r.stopsReach != stand.holds)
+    {
+        // The rows of the fight are still those of the step before, and the AI has other things to do now (§1.9)
+        store.due = true;
+        store.memory.lastDirection = SteeringRules::NO_DIRECTION;
+        WakeAI(botAI, store);
+    }
+    stand.holds = r.stopsReach;
+    if (behind && was.stance != Stance::Behind)
+    {
+        // Another walk under way ends; "last movement" goes with it, or its wait would hold the path back afterwards
+        BreakPath(botAI, bot, store, store.fightPath || store.fightForeign);
+        store.fightForeign = false;
+        ++store.standHides;
+        botAI->GetTactics().NoteTacticUse(TacticId::Hide);
+    }
+    bool const circling = FightStandRules::Circling(r.state);
+    if (circling && !FightStandRules::Circling(was))
+    {
+        // The walk after the target ends, as for a hide
+        BreakPath(botAI, bot, store, store.fightPath || store.fightForeign);
+        store.fightForeign = false;
+    }
+    if (r.stopOwnCast)
+        CombatRecord::StopOwnCasts(bot, CastBreak::Reason::Hide);
+    if (behind && r.changed)
+    {
+        stand.way = r.state.place;
+        stand.placeSeen = stand.placeBad = false;
+        stand.lookedMs = now;  // a ray has just answered it
+    }
     if (r.changed && r.state.stance == Stance::Near)
     {
         stand.way = r.state.place;
         stand.watched = f.watched;
+        FightCoverRules::Stand const& taken = r.state.why == FightStandRules::Why::Here ? f.here : f.best;
+        stand.exitKnown = taken.exitKnown;
+        stand.exit = taken.exit;
+        if (FightStandRules::OnFarWay(r.state, f.walk))
+            botAI->GetTactics().NoteTacticUse(f.walk > FightStandRules::FAR_YARDS ? TacticId::Far20 : TacticId::Far14);
         ++store.standTaken;
-        botAI->GetTactics().NoteTacticUse(f.role == FightPlaceRules::Role::Healer ? TacticId::Stand
-                                                                                  : TacticId::StandRanged);
+        botAI->GetTactics().NoteTacticUse(circling                                    ? TacticId::NoChase
+                                          : f.role == FightPlaceRules::Role::Healer ? TacticId::Stand
+                                                                                    : TacticId::StandRanged);
         if (healerCounts)
             botAI->GetTactics().NoteTacticUse(TacticId::HealReach);
     }
     if (!r.hasEntry)
         return;
     Entry entry = r.entry;
-    entry.rank = RankValue(Rank::StandNear);
+    entry.rank = RankValue(behind ? Rank::StandHide : Rank::StandNear);
     // Off its place the bot is sent along the way (§1.4, *The way*); with none it stands until the next look
     if (FightStandRules::Yards(f.at, r.state.place.at) > entry.range)
     {
@@ -2906,7 +3418,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         if (!aimed.straight && stand.cover && getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS)
         {
             stand.drawnMs = now;
-            stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut);
+            stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut, circling);
             if (!stand.noWay)
                 aimed = FightCover::AimOn(bot, stand.way, r.entry.range);
         }
@@ -3238,7 +3750,7 @@ void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     {
         PerfMonitorScope const scope(Row(ROW_WATCH_RULE));
         if (recovering)
-            creatureNear = SteeringRules::AnyRecoveryNear(watcher, store.units.data(), store.unitCount);
+            creatureNear = SteeringRules::AnyRestNear(watcher, store.units.data(), store.unitCount, true, false);
         else
             attention = SteeringRules::Attend(watcher, store.units.data(), store.unitCount);
     }
@@ -3276,8 +3788,9 @@ void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     }
     std::array<SteeringRules::Met, SteeringRules::UNITS_MAX> met{};
     SteeringRules::Way const way = WayNow(botAI, bot);
-    SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, way, met, now);
-    ActWalk(botAI, bot, store, out, way, met.data(), now);
+    SteeringRules::Way const onward = store.threatMs ? LongWay(botAI, bot) : way;
+    SteeringRules::WalkOut const out = ChooseWalk(botAI, bot, store, attention, way, onward, met, now);
+    ActWalk(botAI, bot, store, out, way, onward, met.data(), now);
 }
 
 // The test source takes its posts: a set waits for its constraint (posted with it), a clear never does
@@ -3549,6 +4062,15 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
         bot->GetName(), Walks(botAI) ? "yes" : "no", store->walkSeenCount, store->walkChoices, store->walkRounds,
         store->walkBacks[1], store->walkBacks[2], store->walkBacks[3], store->walkBacks[4], store->walkBacks[5],
         store->walkBacks[6], store->walkAgain, store->walkAttacks, store->walkWaits, store->walkBlocked));
+    // WP67a: the players it keeps away from: near now, whether the walk's act is about them, since when they hold it
+    // up, whether it goes past them
+    SteeringRules::ThreatStop const& stop = store->threatStop;
+    std::uint32_t const nowMs = getMSTime();
+    lines.push_back(
+        Acore::StringFormat("[AW] {} steer threats: near {} led {} held up {} ms past {} failed {} replans {}",
+                            bot->GetName(), store->threatMs ? "yes" : "no", store->threatLed ? "yes" : "no",
+                            stop.on ? getMSTimeDiff(stop.sinceMs, nowMs) : 0, stop.passes ? "yes" : "no",
+                            stop.failed ? "yes" : "no", static_cast<unsigned>(stop.replans)));
     // The fight source (CF13c): armed, whether it holds entries, its rows' bits, the anchor and reach latched, fights
     // armed and steps that ran the rule
     lines.push_back(Acore::StringFormat(
@@ -3566,11 +4088,11 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     FightStandRules::State const stand = store->stand ? store->stand->state : FightStandRules::State{};
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer stand: holds {} stance {} why {} place {:.1f} {:.1f} budget {:.1f} taken {} steps {} asked {} "
-        "rays {} most in a step {}",
+        "rays {} most in a step {} hides {}",
         bot->GetName(), SteeringRules::Holds(store->list, SourceValue(Source::Stand)) ? "yes" : "no",
         FightStandRules::WordOf(stand.stance), FightStandRules::WordOf(stand.why), stand.place.at.x, stand.place.at.y,
         NearBudget(botAI, store->fightRole), store->standTaken, store->standSteps, store->standAsked, store->standRays,
-        store->standRaysMost));
+        store->standRaysMost, store->standHides));
     if (!SteeringRules::Active(store->list))
         return lines;
     SteeringRules::Prepared const& prepared = last.prepared;
@@ -3646,8 +4168,19 @@ void Recover(PlayerbotAI* botAI)
     if (SteeringRules::Holds(store.list, SourceValue(Source::Recover)))
         return;
     FillNear(botAI, bot, store, ROW_WATCH_READ);
-    if (SteeringRules::AnyRecoveryNear(WatcherOf(bot), store.units.data(), store.unitCount))
+    if (SteeringRules::AnyRestNear(WatcherOf(bot), store.units.data(), store.unitCount, true, false))
         Stay(botAI, bot, store, now);
+}
+
+void GuardRest(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->IsAlive() || bot->IsInCombat() || Active(botAI) || !WorldPvp::LookForThreats(botAI).count)
+        return;
+    Store& store = StoreOf(botAI);
+    FillNear(botAI, bot, store, ROW_WATCH_READ);
+    if (SteeringRules::AnyRestNear(WatcherOf(bot), store.units.data(), store.unitCount, false, false))
+        Stay(botAI, bot, store, getMSTime());
 }
 
 void Set(PlayerbotAI* botAI, Source source, Entry const* entries, std::size_t count, std::uint32_t lapseMs)
@@ -3926,6 +4459,9 @@ void FightMoveRefused(PlayerbotAI* botAI)
     Store* store = botAI->steering.get();
     if (!store || !store->fightArmed)
         return;
+    // VP17: a hold would rank above the hide and keep the bot in the cast
+    if (store->stand && (store->stand->holds || store->stand->castsUntilMs))
+        return;
     std::uint32_t const now = getMSTime();
     if (SteeringRules::Active(store->list) &&
         FightPlaceRules::StepGoesFirst(store->fightCastWait, store->last.decision.move, store->memory.broken,
@@ -3994,6 +4530,24 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
     StoreOf(botAI).walkEnd = {{orderX, orderY}, {endX, endY}, true};
 }
 
+bool GoneRound(PlayerbotAI* botAI, float x, float y)
+{
+    Store const* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || (!store->roundMs && !store->threatMs))
+        return false;
+    Player* const bot = botAI->GetBot();
+    std::uint32_t const now = getMSTime();
+    SteeringRules::Point const at{x, y};
+    if (store->roundMs && getMSTimeDiff(store->roundMs, now) < SteeringRules::THREAT_FREE_MS &&
+        SteeringRules::LeftBehind(store->kept, {bot->GetPositionX(), bot->GetPositionY()}, at))
+        return true;
+    if (!store->threatMs || getMSTimeDiff(store->threatMs, now) > THREATS_READ_MS)
+        return false;
+    float const pet = PetYards(bot);
+    return std::any_of(store->units.begin(), store->units.begin() + store->unitCount,
+                       [&](SteeringRules::Unit const& unit) { return SteeringRules::Covers(unit, at, pet); });
+}
+
 void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal)
 {
     if (!botAI || !goal)
@@ -4058,7 +4612,9 @@ bool Refuses(PlayerbotAI* botAI, Raw raw, std::string_view name)
     if (!botAI)
         return false;
     Store* store = botAI->steering.get();
-    if (!store || !RefusesRaw(store->list, store->watching, raw))
+    bool const hides =
+        store && store->stand && store->stand->state.stance == FightStandRules::Stance::Behind && store->stand->holds;
+    if (!store || !RefusesRaw(store->list, store->watching, raw, hides))
     {
         if (store && store->stand && raw == Raw::Order)
             NoteOrder(botAI, name);
@@ -4091,6 +4647,75 @@ void NoteOrder(PlayerbotAI* botAI, std::string_view name)
     store->stand->orderName = name;
     if (store->stand->state.stance != FightStandRules::Stance::Open)
         store->due = true;
+}
+
+bool StandHolds(PlayerbotAI* botAI)
+{
+    Store const* const store = botAI ? botAI->steering.get() : nullptr;
+    return store && store->stand && store->stand->holds;
+}
+
+bool CannotReach(PlayerbotAI* botAI, ObjectGuid target)
+{
+    Store const* const store = botAI ? botAI->steering.get() : nullptr;
+    return store && store->stand &&
+           FightStandRules::LetGo(store->stand->state, store->stand->chase, target.GetRawValue(), getMSTime());
+}
+
+bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info)
+{
+    Store const* const store = botAI ? botAI->steering.get() : nullptr;
+    if (!store || !store->stand)
+        return false;
+    StandStore const& stand = *store->stand;
+    Player* const bot = botAI->GetBot();
+    if (stand.state.stance == FightStandRules::Stance::Behind)
+        return FightStandRules::Yards({bot->GetPositionX(), bot->GetPositionY()}, stand.state.place.at) >
+               FightStandRules::HIDE_RADIUS + SteeringRules::KEPT_YARDS;
+    std::int32_t const castMs = info->IsChanneled() ? info->GetDuration() : info->CalcCastTime(bot);
+    return stand.castsUntilMs &&
+           SteeringRules::Ended(stand.castsUntilMs, getMSTime() + static_cast<std::uint32_t>(std::max(0, castMs)));
+}
+
+Asked HiddenPlace(PlayerbotAI* botAI, Position& place)
+{
+    Player* const bot = botAI->GetBot();
+    Store& store = StoreOf(botAI);
+    std::uint32_t const now = getMSTime();
+    if (!store.hidden)
+        store.hidden = std::make_unique<HiddenStore>();
+    FightCover::Query& query = store.hidden->query;
+    if (FightCover::Over(bot, query, now))
+    {
+        std::vector<Player*> players;
+        Acore::AnyPlayerInObjectRangeCheck check(bot, FightCover::HIDDEN_YARDS);
+        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
+        Cell::VisitObjects(bot, searcher, FightCover::HIDDEN_YARDS);
+        std::vector<std::pair<float, std::uint64_t>> foes;
+        for (Player const* const player : players)
+            if (player != bot && ReadsFoe(bot, player))
+                foes.push_back({player->GetExactDist2d(bot), player->GetGUID().GetRawValue()});
+        std::sort(foes.begin(), foes.end());
+        std::array<std::uint64_t, FightCover::HIDDEN_ENEMIES> nearest{};
+        std::size_t const count = std::min(foes.size(), nearest.size());
+        for (std::size_t i = 0; i < count; ++i)
+            nearest[i] = foes[i].second;
+        // Outside a fight nobody fills the near picture, whose creatures' reach is shut ground
+        FillNear(botAI, bot, store, ROW_NEAR);
+        FightCover::Begin(bot, query, {nearest.data(), count}, now);
+    }
+    std::vector<FightCoverRules::Circle> const shut = StandShut(botAI, bot, store, BotOf(bot), now);
+    FightCoverRules::Place found;
+    std::size_t rays = 0;
+    FightCover::Answer const answer = FightCover::Ask(bot, query, HiddenMemory::Read(botAI), shut, found, rays, now);
+    if (rays)
+        sightRaysAll.fetch_add(rays, std::memory_order_relaxed);
+    if (answer == FightCover::Answer::Pending)
+        return Asked::Pending;
+    if (answer == FightCover::Answer::None)
+        return Asked::None;
+    place.Relocate(found.at.x, found.at.y, found.z);
+    return Asked::Found;
 }
 
 bool Carried(Player* bot) { return bot->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_CONTROLLED) != nullptr; }

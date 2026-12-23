@@ -731,6 +731,13 @@ void Kinds()
     std::vector<Need> const explored = Needs(index, done, 0, Pricing{}, ALONE);
     Check(explored.size() == 1 && explored[0].kind == NeedKind::Talk,
           "an explored slot has no explore need, its other objectives still have theirs");
+
+    // Outdoor-pvp-objectives WOP15: a held objective's quest is the visit's work; only its hand-in is the route's
+    for (QuestRecord& quest : index.quests)
+        quest.flags |= QuestFlag::PVP | QuestFlag::DAILY;
+    std::vector<Need> const visits = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(visits.size() == 1 && visits[0].quest == 73 && visits[0].kind == NeedKind::HandIn,
+          "a held PvP daily gives no need, a complete one its hand-in");
 }
 
 // Questing-4 QU25: an event beaten out of its giver (q1640) is one talk need, its source the giver

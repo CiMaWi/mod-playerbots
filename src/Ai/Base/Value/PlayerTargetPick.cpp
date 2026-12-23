@@ -30,6 +30,7 @@
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "TargetTrial.h"
 #include "TargetValue.h"
 #include "Timer.h"
@@ -390,7 +391,8 @@ Facts ActFactsOf(PlayerbotAI* botAI, State& state, Unit* unit, bool seen, uint32
     Facts facts;
     facts.unit = unit->GetGUID().GetRawValue();
     facts.reachS = ReachSeconds(bot, unit);
-    facts.stuck = bot->HasUnitState(UNIT_STATE_ROOT) || botAI->HasStrategy("stay", botAI->GetState());
+    facts.stuck = bot->HasUnitState(UNIT_STATE_ROOT) || botAI->HasStrategy("stay", botAI->GetState()) ||
+                  Steering::CannotReach(botAI, unit->GetGUID());
 
     Sight& sight = SightOf(state, unit->GetGUID(), nowMs);
     sight.readMs = nowMs;

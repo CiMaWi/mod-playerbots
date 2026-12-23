@@ -49,6 +49,8 @@ struct Order
     std::uint32_t quest{0};
     std::uint32_t tactics{0};
     int tune{0};  // the settings (Tune.h): their identity is enough here
+    int without{0};
+    std::optional<int> skill;
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
@@ -655,10 +657,12 @@ void TestTable()
         later.on = TACTICS;
         later.tactics = 9;
         later.tune = 2;
+        later.skill = 60;
         Order swapped = first;
         Merge(swapped, std::move(later));
         Check(
-            first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 && swapped.tune == 2,
+            first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 && swapped.tune == 2 &&
+                swapped.skill == 60,
             "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
     }
     Check(Format(0) == "none" && Format(NOFIGHT | HEARTH) == "hearth,nofight", "format: none and table order");

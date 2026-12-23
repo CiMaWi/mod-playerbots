@@ -43,9 +43,11 @@
 #include "ItemUseConfig.h"
 #include "ItemUseIndex.h"
 #include "ItemWorthRules.h"
+#include "Live.h"
 #include "Log.h"
 #include "MoveSpline.h"
 #include "ObjectMgr.h"
+#include "PartyMemberToHeal.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerTargetPick.h"
@@ -75,6 +77,7 @@ constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a 
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
+constexpr std::uint32_t PLAYER_DANGER_MS = 250;     // VR2: in a fight with players, whose bursts last a few seconds
 constexpr std::uint32_t BLOODLUST = 2825;
 constexpr std::uint32_t HEROISM = 32182;
 constexpr std::uint32_t EXHAUSTION = 57723;  // the lock-out after Heroism, after Bloodlust it is SATED
@@ -292,7 +295,9 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.healthPct = unit->GetHealthPct();
     listed.health = unit->GetHealth();
     listed.inFight = unit->IsInCombat();
-    listed.onBot = unit->GetVictim() == bot;
+    // a player is on whom his cast aims at, else on his victim (VR2): a caster has none
+    Unit* const victim = unit->IsPlayer() ? Live::AimedAt(unit) : unit->GetVictim();
+    listed.onBot = victim == bot;
     listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
@@ -300,7 +305,6 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.friendly = bot->IsFriendlyTo(unit);
     // CF.124: the victim is the bot or a living member of its group within the listing's yards (the group danger's
     // attackers; a pet is no member, so an enemy on a pet waits)
-    Unit* const victim = unit->GetVictim();
     Group* const group = bot->GetGroup();
     listed.onGroup = victim && (victim == bot ||
                                 (group && victim->IsPlayer() && victim->IsAlive() &&
@@ -756,6 +760,34 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     return result.use;
 }
 
+// PvP survival (VR1, VR2): the facts the own danger reads in a fight with a player in it, whether or not the bot sees
+// one now. Before the group's members are listed: every unit so far is an enemy or a neutral target
+void ReadPlayerFight(Situation& situation, PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32_t nowMs)
+{
+    situation.playerFight = situation.inFight && Live::FightsPlayers(bot);
+    situation.playerLoss = usable.loss.Read(nowMs);
+    usable.playerFight.Step(nowMs, situation.playerFight, situation.playerLoss.measured);
+    if (!situation.playerFight)
+        return;
+
+    for (std::size_t i = 0; i < situation.unitCount; ++i)
+    {
+        NearUnit const& unit = situation.units[i];
+        if (unit.friendly || !unit.inFight || unit.healthPct <= 0.0f)
+            continue;
+        if (unit.onBot && !unit.held && !unit.flees && usable.playerFight.Joins(nowMs, unit.guid))
+            situation.newcomerStrength += SpendDetail::Strength(unit, situation.level);
+        if (unit.rank != Rank::Player)
+            continue;
+        if (unit.casts && Live::CastsHeal(botAI->GetUnit(ObjectGuid(unit.guid))))
+            usable.playerFight.SawHealer();
+        situation.enemyHealerSeen = usable.playerFight.Healer();
+    }
+    situation.heals = PartyMemberToHeal::LandingAt(botAI, bot);
+    situation.fightAgeMs = usable.playerFight.AgeMs(nowMs);
+    situation.hitInFight = usable.playerFight.Hit();
+}
+
 Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32_t nowMs)
 {
     Situation situation;
@@ -788,9 +820,9 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->Get())
         if (Unit* const attacker = botAI->GetUnit(guid); HiddenMemory::Shown(botAI, attacker))
             AddUnit(situation, bot, attacker);
-    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster, or
-    // the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy,
-    // so "won")
+    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster,
+    // or the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no
+    // enemy, so "won")
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;
@@ -802,6 +834,7 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
         else if (judged.by == HiddenRules::Answer::Live && other->IsAlive() && !other->IsTotem())
             AddUnit(situation, bot, other);
     }
+    ReadPlayerFight(situation, botAI, bot, usable, nowMs);
     std::uint8_t const coverBits = CoverBitsOf(usable.fight);
     situation.selfCovered = CoveredBy(bot, coverBits);
     SampleGroup(situation, bot, (usable.fightKinds & KindBit(Kind::Resurrect)) != 0, coverBits);
@@ -933,10 +966,15 @@ bool GearWantsRepair(Player* bot)
     return UpkeepNeeds::RepairWear(wear.broken, wear.lowestPercent) != WorldTravel::NeedLevel::None;
 }
 
-void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount)
+void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount, std::uint32_t absorbed, bool physical)
 {
-    if (botAI && amount)
-        CacheOf(botAI).damage.Add(getMSTime(), amount);
+    if (!botAI || (!amount && !absorbed))
+        return;
+    BotUsable& usable = CacheOf(botAI);
+    std::uint32_t const nowMs = getMSTime();
+    if (amount)
+        usable.damage.Add(nowMs, amount);
+    usable.loss.Add(nowMs, amount + absorbed, physical);
 }
 
 float DamageTakenPerSecond(PlayerbotAI const* botAI)
@@ -1270,7 +1308,9 @@ FightDanger const& GetFightDanger(PlayerbotAI* botAI)
     if (!usable)
         return none;
     std::uint32_t const nowMs = getMSTime();
-    if (usable->dangerMs && getMSTimeDiff(usable->dangerMs, nowMs) < DANGER_MS)
+    std::uint32_t const keptMs =
+        usable->playerFight.On() || Live::FightsPlayers(botAI->GetBot()) ? PLAYER_DANGER_MS : DANGER_MS;
+    if (usable->dangerMs && getMSTimeDiff(usable->dangerMs, nowMs) < keptMs)
         return usable->danger;
     usable->danger = FightDangerOf(SampleSituation(botAI));
     usable->dangerMs = nowMs ? nowMs : 1;

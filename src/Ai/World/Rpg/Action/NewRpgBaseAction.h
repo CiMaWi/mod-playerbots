@@ -119,6 +119,8 @@ protected:
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
                         WorldObject* center = nullptr);
     static constexpr int ROAM_SAMPLES = 8;
+    // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
+    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
     bool ForceToWait(uint32 duration, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
 
     /* QUEST RELATED CHECK */
@@ -277,8 +279,6 @@ private:
     // The local piece's typed end at a place in the record of failed attempts
     void NoteLocalFailure(char const* word, WorldPosition const& place);
     ::GoTo::Answer FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback);
-    // One roam sample: valid coords, no water, a carried path (GoTo::RoamCarried), then the order
-    bool OrderRoamSample(float x, float y, float z, MovementPriority priority);
 
 protected:
     /* FOR QUEST GIVER */

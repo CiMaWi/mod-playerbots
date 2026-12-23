@@ -48,7 +48,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 13;
+constexpr int INVARIANTS = 14;
 
 struct Tally
 {
@@ -802,6 +802,57 @@ void PlaceHealer()
     Check(0, !loses(look, false, true) && !rays, "a bot in its place stays without a look");
     w = Base(FP::Role::Tank, 5.0f, 3.0f, 0.0f);
     Check(0, !loses(look, false, true) && !rays, "a tank's place knows no healer");
+}
+
+// I-FP14 (VP17): behind cover the fight neither walks the bot back into sight nor stops it there; danger, its own cast
+// and the keep-out of an enemy's reach stay
+void Hidden()
+{
+    currentCase = "hidden";
+    StepOut s;
+    auto const rows = [&s](Rank rank, SR::Kind kind) { return Find(s, rank, kind) >= 0; };
+    Fight w = Base(FP::Role::Ranged, 28.0f, 20.0f, 0.0f);
+    w.f.targetInSight = false;
+    Step(w, s, false);
+    Check(14, s.r.why == FP::Why::Path, "out of sight the approach is a path ...");
+    w.f.standHolds = true;
+    w.f.sinceMoveRefusedMs = 0;
+    Step(w, s, false);
+    Check(14, s.r.why == FP::Why::Entries && !rows(Rank::FightReach, SR::Kind::Within), "... but not behind cover");
+    w.f.targetInSight = true;
+    Step(w, s, false);
+    Check(14, !rows(Rank::FightReach, SR::Kind::Within), "nor the reach while the target is still in sight");
+    Check(14, !rows(Rank::FightHold, SR::Kind::Within), "a refused cast holds no bot on its way behind cover");
+    w.f.casting = true;
+    w.areas[0] = FP::Area{20.0f, 0.0f, 4.0f, 500.0f};
+    w.areaCount = 1;
+    Step(w, s, false);
+    Check(14, rows(Rank::FightHold, SR::Kind::Within) && rows(Rank::FightDanger, SR::Kind::FartherThan),
+          "its own cast and a harmful area count as ever");
+    w = Base(FP::Role::Melee, 5.0f, 3.0f, 0.0f);
+    w.f.placeWanted = true;
+    w.f.standHolds = true;
+    Step(w, s, false);
+    Check(14, !rows(Rank::FightPlace, SR::Kind::Within), "no place behind the target");
+    // A target the near picture has lost
+    w = Base(FP::Role::Healer, 38.0f, 20.0f, 0.0f);
+    w.f.targetId = 77;
+    w.f.standHolds = true;
+    w.f.sinceMoveRefusedMs = 0;
+    Step(w, s, false);
+    Check(14, s.r.why == FP::Why::Entries && !s.r.inReach && !s.r.count, "without its target it has no rows");
+    // An enemy that casts at arm's length: its reach is kept out of, a longer step under way ends
+    w = Base(FP::Role::Ranged, 28.0f, 3.0f, 0.0f);
+    w.f.enemyId = 1;
+    w.f.enemyReach = 5.0f;
+    w.f.enemyCasts = true;
+    w.f.standHolds = true;
+    w.memory.targetId = 1;
+    w.memory.back = FP::BackStep{1, 12.0f, 900, false, 0};
+    Step(w, s, false);
+    int const back = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+    Check(14, back >= 0 && s.entries[back].range < 7.0f && w.memory.back.yards <= 0.0f && w.memory.back.ended,
+          "a back step ends, the keep-out of the enemy's reach stays");
 }
 
 // CF.114: a point move of other code that has the bot ends the place row and its tries; the row comes back only when
@@ -2762,6 +2813,7 @@ void HandMade()
     AreaRules();
     PlaceTries();
     PlaceHealer();
+    Hidden();
     PlaceYields();
     BackGains();
     BackCounts();
@@ -2790,7 +2842,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 54> MUTANTS{{
+constexpr std::array<MutantRow, 56> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2842,6 +2894,8 @@ constexpr std::array<MutantRow, 54> MUTANTS{{
     {FP::Mutant::LeapsAnywhere, "leaps from the target out of the bot's own reach", 12},
     {FP::Mutant::HardOnlyJudged, "knows a hard fight only by its forecast", 13},
     {FP::Mutant::HardByUnseen, "counts a player the bot does not perceive", 13},
+    {FP::Mutant::ReachWhileHidden, "walks a bot behind cover back into sight", 14},
+    {FP::Mutant::HoldsWhileHidden, "stops a bot on its way behind cover", 14},
     {FP::Mutant::PlaceForgetsHealer, "goes behind the target out of its healer's sight", 0},
     {FP::Mutant::PlaceNeedsHealer, "leaves the place though the healer does not see it anyway", 0},
     {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},

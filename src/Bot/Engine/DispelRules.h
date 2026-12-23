@@ -357,21 +357,27 @@ constexpr Tier WorstTier(std::span<AuraFacts const> auras, UnitFacts const& unit
     return worst;
 }
 
-// A pick's rank (CF.277 (1)): its tier, then the role, the master first within its role, then the walk
+// A pick's rank (CF.277 (1)): a unit whose answer is due, its tier, then the role, the master first within its role,
+// then the walk
 struct Rank
 {
     Tier tier = Tier::None;
     Role role = Role::Other;
     bool master = false;
     std::uint32_t walk = 0;
+    // The bot's reaction to it is over (ReactionKeys::DueDispel): one afflicted now does not put that answer off, it
+    // has its own reaction before it
+    bool due = false;
 };
 
 constexpr bool Before(Rank const& a, Rank const& b)
 {
+    if (a.tier == Tier::None || b.tier == Tier::None)
+        return a.tier != Tier::None;
+    if (a.due != b.due)
+        return a.due;
     if (a.tier != b.tier)
         return a.tier < b.tier;
-    if (a.tier == Tier::None)
-        return false;
     if (a.role != b.role)
         return a.role < b.role;
     if (a.master != b.master)
@@ -379,7 +385,7 @@ constexpr bool Before(Rank const& a, Rank const& b)
     return a.walk < b.walk;
 }
 
-// Nothing ranks before it (one master): the walk may stop
+// Nothing ranks before it (one master) while no unit's answer is due: the walk may stop
 constexpr bool Unbeatable(Rank const& rank)
 {
     return rank.tier == Tier::Control && rank.role == Role::Healer && rank.master;

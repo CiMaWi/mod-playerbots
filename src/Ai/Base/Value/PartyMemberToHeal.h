@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "HealRules.h"
+#include "LiveRules.h"
 #include "PartyMemberValue.h"
 
 class Pet;
@@ -41,6 +42,9 @@ public:
     // A heal: a spell with an effect SPELL_EFFECT_HEAL, HEAL_MAX_HEALTH or HEAL_MECHANICAL (the CF.269 stop's test and
     // the engine switch's, CF.286)
     static bool Heals(SpellInfo const* info);
+
+    // The direct heals the bot sees under way at the unit (CF.266's, with its notice draw), without `except`'s own (VR2)
+    static LiveRules::Landings LandingAt(PlayerbotAI* botAI, Unit* target, ObjectGuid except = ObjectGuid::Empty);
 
     // CF.294: the one unit a heal in preparation is cast at, when every effect reaches only it (Healing Wave's ranks
     // below 11 aim at the chain-heal kind with no chain); else nullptr. The CF.269 stop and the CF.295 watch read it
@@ -78,7 +82,8 @@ private:
     PartyMemberToHeal* _heal = nullptr;
 };
 
-class PartyMemberToProtect : public PartyMemberValue
+// Qualified by the tool (VR6): fights with players ask whom it helps
+class PartyMemberToProtect : public PartyMemberValue, public Qualified
 {
 public:
     PartyMemberToProtect(PlayerbotAI* botAI, std::string const name = "party member to protect")
@@ -88,6 +93,9 @@ public:
 
 protected:
     Unit* Calculate() override;
+
+private:
+    Value<uint32>* spellId = nullptr;
 };
 
 class HealerLowMana : public PartyMemberValue

@@ -772,8 +772,8 @@ void RunLooks()
     uint32 const due = event.DueMs;
     SR::Event& cast = Look(ring, bot, Cast(base), base);
     uint32 const back = base + 6000;
-    SR::Away(ring, base + 10, back);
-    Check(event.LastLookMs == back && cast.LastLookMs == base, "the own cast: the wrong events are kept");
+    SR::Away(ring, base, back);
+    Check(event.LastLookMs == back - 1 && cast.LastLookMs == base, "the own cast: the wrong events are kept");
     SR::Event& after = Look(ring, bot, {SR::Kind::Danger, 0, 7, back + 50}, back + 50);
     Check(&after == &event && after.DueMs == due && SR::Passes(ring, after, SR::Later(due, back + 50)),
           "the own cast ends an event");
@@ -781,6 +781,78 @@ void RunLooks()
     SR::Event& gone = Look(idle, bot, danger, base);
     SR::Away(idle, base + SR::QuietGapMs + 1, base + 9000);
     Check(gone.LastLookMs == base, "an event over before the cast is kept");
+    SR::Away(idle, base, base + SR::AwayMaxMs + 1);
+    Check(gone.LastLookMs == base, "a long rest keeps an event");
+
+    // Cast after cast: what the bot looks at in each check between them goes on, what it does not is over after two
+    for (uint32 castMs : {1500u, 2500u, 3000u, 8000u})
+        for (bool looks : {true, false})
+        {
+            SR::Ring chain;
+            SR::Event& kept = Look(chain, bot, danger, base);
+            uint32 at = base;
+            for (unsigned casts = 0; casts < 6; ++casts)
+            {
+                SR::Away(chain, at, at + castMs);
+                at += castMs;
+                if (looks)
+                    Look(chain, bot, {SR::Kind::Danger, 0, 7, at}, at);
+                if (looks || casts == 0)
+                    Check(SR::Lasts(kept, at), "cast after cast: over too soon");
+            }
+
+            Check(SR::Lasts(kept, at) == looks, "cast after cast: " + std::to_string(castMs));
+        }
+
+    // Answered and not looked at in the check before the wait: the next danger has its own reaction
+    SR::Ring answered;
+    SR::Event& old = Look(answered, bot, danger, base);
+    Check(SR::Passes(answered, old, old.DueMs), "the first danger's answer");
+    uint32 const seenAt = old.DueMs;
+    Look(answered, bot, {SR::Kind::Danger, 0, 7, seenAt}, seenAt);
+    SR::Away(answered, seenAt, seenAt + 5000);
+    Check(SR::Lasts(old, seenAt + 5000), "answered, looked at before the wait: over too soon");
+    SR::Away(answered, seenAt + 5000, seenAt + 10000);
+    SR::Event& next = Look(answered, bot, {SR::Kind::Danger, 0, 7, seenAt + 10000}, seenAt + 10000);
+    Check(!SR::Passes(answered, next, seenAt + 10000), "an old answer passes for a new danger at once");
+
+    // The threat hold's question (ThreatStrategy.cpp): the line's event is dated from when it was crossed. One that
+    // stands on is the same event however often it is asked, one crossed again has its own reaction after any pause
+    SR::Bot const best = MakeBot(99);
+    SR::Ring threat;
+    SR::Key const line{SR::Kind::Danger, FRIEND, 102, base};
+    auto const crossed = [&](uint32 sinceMs, uint32 now) -> SR::Event&
+    {
+        SR::Key const key{SR::Kind::Danger, FRIEND, 102, sinceMs};
+        SR::Anew(threat, key);
+        return Look(threat, best, key, now);
+    };
+    SR::Event& standing = crossed(base, base + 300);
+    uint32 const standingDue = standing.DueMs;
+    Check(standing.AtMs == base && &crossed(base, base + 900) == &standing && standing.DueMs == standingDue,
+          "a line that stands on is asked again: another event");
+    Check(SR::Passes(threat, standing, SR::Later(standingDue, base + 900)), "the line's answer");
+    uint32 const again = base + 1300;
+    SR::Event& anew = crossed(again, again + 100);
+    Check(anew.AtMs == again && !SR::Passes(threat, anew, again + 100),
+          "a line crossed again passes with the old answer");
+    SR::Event& stood = crossed(again, again + REACTION_MAX_STAMP_AGE_MS + 100);
+    Check(&stood == &anew && anew.AtMs == again, "a line that stands long begins anew");
+    SR::Ring evicted;
+    Check(Look(evicted, best, line, base + 900).DueMs == standingDue, "the same line after an eviction: another draw");
+
+    // What a surprise made the bot look at is dated from the surprise, and no further back than the look it waited for
+    Check(SR::FirstLook(0, SOONEST, base + 5000) == base + 5000, "a first look without a surprise is dated from now");
+    uint32 const hit = base ? base : 1;
+    Check(SR::FirstLook(hit, SOONEST, hit + SOONEST) == hit && SR::FirstLook(hit, SOONEST, hit + 5) == hit,
+          "the look after a surprise is a wait before the reaction");
+    Check(
+        SR::FirstLook(hit, SOONEST, hit + 2000) == hit + 2000 - SOONEST && SR::FirstLook(hit, 0, hit + 30) == hit + 30,
+        "a first look is dated from before the wait for it");
+    SR::Ring surprised;
+    uint32 const seenMs = hit + SOONEST;
+    SR::Event const& own = Look(surprised, best, {SR::Kind::Danger, 0, 7, SR::FirstLook(hit, SOONEST, seenMs)}, seenMs);
+    Check(own.AtMs == hit && !SR::Before(own.DueMs, seenMs), "an answer after a surprise waits twice, or not at all");
 
     // The slowest regular check outside matches, 1,000 ms at skill 1's stretch of 3 and the stagger: still one event
     SR::Ring slow;
@@ -945,7 +1017,7 @@ void RunTimer()
     SR::Bot bot = MakeBot(50);
     bot.Types.LoadMissPercentPerEvent = 0;
     SR::Ring ring;
-    Check(SR::NextDue(ring, base) == UINT32_MAX && !SR::AnyDue(ring, SR::Kind::Cast, base), "an empty ring");
+    Check(SR::NextDue(ring, base) == UINT32_MAX && !SR::DueEvent(ring, SR::Kind::Cast, base), "an empty ring");
     Check(SR::Latest(ring, SR::Kind::Cast, 0) == nullptr && SR::LatePick(ring, base) == nullptr,
           "an empty ring's events");
 
@@ -972,8 +1044,9 @@ void RunTimer()
 
     SR::Event& skipped = *SR::Latest(ring, SR::Kind::Cast, 2);
     SR::Skip(skipped);
-    Check(!SR::Passes(ring, Look(ring, bot, Cast(base, BOLT, 2), now), now) && SR::OpenEvents(ring, now) == 4,
-          "skipped");
+    Check(SR::OpenEvents(ring, base) == 4 && SR::OpenEvents(ring, now) == 0,
+          "one skipped or due, answered or not, occupies the bot no more");
+    Check(!SR::Passes(ring, Look(ring, bot, Cast(base, BOLT, 2), now), now), "skipped");
 
     // Made due: now, whatever was missed, skipped or would be added
     SR::Bot const blind = MakeBot(1, 4711, 100);
@@ -989,20 +1062,61 @@ void RunTimer()
     SR::MakeDue(event, base + 900);
     Check(SR::Due(event) == base + 300, "made due later");
 
-    // An aura is due: ask at once; answered, gone or no longer found: not any more
+    // A due time beyond the quiet gap: a look before it, and looks that come when the timer says let the answer go in
+    // the tick it is due, whatever the length
+    SR::Bot const slow = MakeBot(1, 4711, 100);
+    for (SR::Kind kind : {SR::Kind::Danger, SR::Kind::Control, SR::Kind::BetterTarget})
+        for (uint64 unit = 1; unit <= 200; ++unit)
+        {
+            SR::Ring sleeper;
+            uint32 const firstDue = Look(sleeper, slow, {kind, unit, 7, base}, base).DueMs;
+            uint32 at = base;
+            unsigned looks = 0;
+            while (SR::Before(at, firstDue) && looks < 50)
+            {
+                uint32 const next = SR::NextDue(sleeper, at);
+                if (next == UINT32_MAX)
+                    break;
+
+                at += next + (SR::Before(at + next, firstDue) ? 60 : 0);
+                Look(sleeper, slow, {kind, unit, 7, at}, at);
+                ++looks;
+            }
+
+            Check(!SR::Before(at, firstDue) && at - firstDue <= 60 &&
+                      SR::Passes(sleeper, Look(sleeper, slow, {kind, unit, 7, at}, at), at),
+                  "woken for a look before the gap and at the due time");
+        }
+
+    SR::Ring lost;
+    uint64 far = 1;
+    while (SR::DueInMs(Look(lost, slow, {SR::Kind::Danger, far, 7, base}, base), base) <= SR::QuietGapMs)
+    {
+        lost = SR::Ring();
+        ++far;
+    }
+
+    Check(SR::NextDue(lost, base) == SR::QuietGapMs - SR::LateLookMs &&
+              SR::NextDue(lost, base + SR::QuietGapMs - SR::LateLookMs) == UINT32_MAX,
+          "no wake for what goes quiet");
+
+    // An aura is due: ask at once, also after the answer may go (the global cooldown); gone or long due: not any more
     SR::Key const aura{SR::Kind::Aura, FRIEND, SHEEP, base};
     SR::Ring cure;
     SR::Event& debuff = Look(cure, bot, aura, base);
     uint32 const due = debuff.DueMs;
-    Check(!SR::AnyDue(cure, SR::Kind::Aura, due - 1) && SR::AnyDue(cure, SR::Kind::Aura, due) &&
-              !SR::AnyDue(cure, SR::Kind::Cast, due),
+    Check(!SR::DueEvent(cure, SR::Kind::Aura, due - 1) && SR::DueEvent(cure, SR::Kind::Aura, due) &&
+              !SR::DueEvent(cure, SR::Kind::Cast, due),
           "an aura due");
-    Check(!SR::AnyDue(cure, SR::Kind::Aura, base + SR::QuietGapMs + 1), "an aura no longer found");
+    Check(!SR::DueEvent(cure, SR::Kind::Aura, due + SR::QuietGapMs + 1), "an aura long due");
+    SR::Ring late;
+    uint32 const lateDue = Look(late, slow, aura, base).DueMs;
+    Check(SR::NextDue(late, base) == lateDue - base && SR::DueEvent(late, SR::Kind::Aura, lateDue),
+          "an aura due long after the last look");
     SR::Ring gone = cure;
     SR::Ended(*SR::Latest(gone, SR::Kind::Aura, FRIEND), bot, PARAMS, due, due);
-    Check(!SR::AnyDue(gone, SR::Kind::Aura, due), "an aura that is gone");
-    SR::Passes(cure, debuff, due);
-    Check(!SR::AnyDue(cure, SR::Kind::Aura, due), "an aura answered");
+    Check(!SR::DueEvent(gone, SR::Kind::Aura, due), "an aura that is gone");
+    Check(SR::Passes(cure, debuff, due) && SR::DueEvent(cure, SR::Kind::Aura, due + 1000), "an answer that waits");
 }
 }  // namespace
 

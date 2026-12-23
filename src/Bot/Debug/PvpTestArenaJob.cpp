@@ -20,7 +20,7 @@
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
 #include "BattlegroundRV.h"
-#include "BotProfileMgr.h"
+#include "BgStartApply.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
@@ -42,10 +42,9 @@
 #include "PvpTest.h"
 #include "PvpTestConfig.h"
 #include "RandomPlayerbotMgr.h"
+#include "SidePlan.h"
 #include "StringFormat.h"
 #include "Tactics.h"
-#include "TestConstraints.h"
-#include "TestOrders.h"
 #include "Timer.h"
 #include "Transport.h"
 #include "WorldPacket.h"
@@ -58,6 +57,7 @@ namespace
 constexpr uint32 AcceptFallbackMs = 15000;         // bots that have not entered by then get the accept packet sent
 constexpr uint16 BattlefieldPortUnknown = 0x1F90;  // the constant the client sends, as in BGStatusAction
 constexpr uint8 BattlefieldPortAccept = 1;
+constexpr uint32 StartLandingMs = 10000;  // a set state waits no longer for a bot that does not land
 
 struct ArenaMap
 {
@@ -83,7 +83,8 @@ std::string DescribeSide(PvpTestSide const& side)
 }
 }  // namespace
 
-bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, std::string& error)
+bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestLevels const& levels, PvpTestSide& side,
+                 std::string& error)
 {
     side = PvpTestSide();
     side.Label = spec;
@@ -133,7 +134,7 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, st
 
     for (ObjectGuid const& guid : side.Members)
     {
-        if (!CheckBot(guid, error))
+        if (!CheckBot(guid, levels, error))
             return false;
 
         side.Names.push_back(sCharacterCache->GetCharacterCacheByGuid(guid)->Name);
@@ -143,18 +144,31 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, st
     return true;
 }
 
+bool IsForcedGround(BattlegroundTypeId type)
+{
+    return std::any_of(ForcedGrounds.begin(), ForcedGrounds.end(),
+                       [type](ForcedGround const& ground) { return ground.Type == type; });
+}
+
+ForcedGround const* FindForcedGround(std::string const& key)
+{
+    auto const itr = std::find_if(ForcedGrounds.begin(), ForcedGrounds.end(),
+                                  [&key](ForcedGround const& ground) { return key == ground.Key; });
+    return itr == ForcedGrounds.end() ? nullptr : &*itr;
+}
+
 // Fills in the map: a named arena, or one drawn from the seed among the arenas this server has
 bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& error)
 {
-    if (key == "ws")
+    if (ForcedGround const* const ground = FindForcedGround(key))
     {
-        if (!sBattlegroundMgr->GetBattlegroundTemplate(HarnessBattleground))
+        if (!sBattlegroundMgr->GetBattlegroundTemplate(ground->Type))
         {
-            error = "Warsong Gulch is not available on this server";
+            error = Acore::StringFormat("Battleground '{}' is not available on this server", key);
             return false;
         }
 
-        params.Map = HarnessBattleground;
+        params.Map = ground->Type;
         return true;
     }
 
@@ -164,7 +178,7 @@ bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& 
             std::find_if(ArenaMaps.begin(), ArenaMaps.end(), [&key](ArenaMap const& map) { return key == map.Key; });
         if (itr == ArenaMaps.end())
         {
-            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, random)", key);
+            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, ab, ey, random)", key);
             return false;
         }
 
@@ -223,17 +237,7 @@ PvpTestArenaJob::PvpTestArenaJob(PvpTestArenaParams const& params, PvpTestSide s
         sideRecord.TeamId = side.ArenaTeamId;
         sideRecord.Faction = index == 0 ? "alliance" : "horde";
         sideRecord.ForcedComp = index == 0 ? _params.CompA : _params.CompB;
-        if (uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB)
-            sideRecord.ForcedSkill = forcedSkill;
-
-        std::optional<std::string> const& forcedTactics = index == 0 ? _params.TacticsA : _params.TacticsB;
-        uint32 forcedMask = 0;
-        std::string tacticsError;
-        if (forcedTactics && ApplyTacticMaskEdit(0, *forcedTactics, forcedMask, tacticsError))
-        {
-            sideRecord.ForcedTactics = *forcedTactics;
-            sideRecord.ForcedTacticMask = forcedMask;
-        }
+        _forced[index].Resolve(_params.Settings[index], sideRecord);
 
         for (size_t member = 0; member < side.Members.size(); ++member)
         {
@@ -278,8 +282,8 @@ char const* PvpTestArenaJob::StageName(Stage stage)
 bool PvpTestArenaJob::Resolve(PvpTestArenaParams const& params, PvpTestSide& sideA, PvpTestSide& sideB,
                               std::string& error)
 {
-    if (!ResolveSide(params.SideA, params.ArenaType, sideA, error) ||
-        !ResolveSide(params.SideB, params.ArenaType, sideB, error))
+    if (!ResolveSide(params.SideA, params.ArenaType, params.Levels, sideA, error) ||
+        !ResolveSide(params.SideB, params.ArenaType, params.Levels, sideB, error))
         return false;
 
     std::set<ObjectGuid> distinct(sideA.Members.begin(), sideA.Members.end());
@@ -529,6 +533,9 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
         return false;
     }
 
+    if (players.size() > MAXGROUPSIZE)
+        group->ConvertToRaid();
+
     sGroupMgr->AddGroup(group);
     side.GroupId = group->GetGUID().GetCounter();
     for (size_t index = 1; index < players.size(); ++index)
@@ -544,9 +551,9 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
 // WorldSession::HandleBattlemasterJoinArena, without the queue wait
 bool PvpTestArenaJob::StartArena(std::string& error)
 {
-    // WLO3b: map=ws queues and invites the groups for the battleground itself, with no arena type
-    bool const battleground = _params.Map == HarnessBattleground;
-    BattlegroundTypeId const queueBgTypeId = battleground ? HarnessBattleground : BATTLEGROUND_AA;
+    // WLO3b: a battleground queues and invites the groups for the battleground itself, with no arena type
+    bool const battleground = IsForcedGround(_params.Map);
+    BattlegroundTypeId const queueBgTypeId = battleground ? _params.Map : BATTLEGROUND_AA;
     uint8 const arenaType = battleground ? 0 : _params.ArenaType;
     Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(queueBgTypeId);
     Group* groupA = sGroupMgr->GetGroupByGUID(_sideA.GroupId);
@@ -635,8 +642,15 @@ bool PvpTestArenaJob::StartArena(std::string& error)
         return false;
     }
 
+    if ((_params.PlanA && !SidePlans::Order(arena, TEAM_ALLIANCE, *_params.PlanA)) ||
+        (_params.PlanB && !SidePlans::Order(arena, TEAM_HORDE, *_params.PlanB)))
+    {
+        error = "planA / planB names an unknown rule";
+        return false;
+    }
+
     // M9: the match log leaves the record of this arena to this job (it hands over the ratings at the arena's end)
-    MatchLog::Claim(arena->GetInstanceID(), _record.MatchId);
+    MatchLog::Claim(arena->GetInstanceID(), _record.MatchId, _params.Trace);
     // The invite decides the sides, so two teams of one faction can meet
     arena->SetArenaMatchmakerRating(TEAM_ALLIANCE, matchmakerRatingA);
     arena->SetArenaMatchmakerRating(TEAM_HORDE, matchmakerRatingB);
@@ -655,21 +669,6 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     return true;
 }
 
-namespace
-{
-// CF.335: a side's tactic set as the test constraint row tactics (on with a set, off with 0), taken on the bot's map
-// thread at its next update
-void PostTacticsRow(PlayerbotAI* botAI, uint32 tactics)
-{
-    TravelOrder order;
-    order.on = tactics ? TestConstraints::TACTICS : 0;
-    order.off = tactics ? 0 : TestConstraints::TACTICS;
-    order.tactics = tactics;
-    order.postedMs = getMSTime();
-    TravelOrders::Post(botAI, std::move(order));
-}
-}  // namespace
-
 // Class, race, level, spec and gear score of the bots while all of them are online
 void PvpTestArenaJob::CaptureRoster()
 {
@@ -678,10 +677,7 @@ void PvpTestArenaJob::CaptureRoster()
     uint32 traced = 0;
     for (size_t index = 0; index < _record.Sides.size(); ++index)
     {
-        // G0a: the skill forced on this side, set once here before it is read into the record and counting starts
-        uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB;
-        // G0c, CF.335: the side's tactic set, posted as the test constraint row tactics until the tear-down
-        std::optional<uint32> const forcedMask = _record.Sides[index].ForcedTacticMask;
+        PvpTestForcedSide& forced = _forced[index];
         for (PvpTestBotRecord& bot : _record.Sides[index].Bots)
         {
             Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
@@ -694,18 +690,11 @@ void PvpTestArenaJob::CaptureRoster()
             bot.Spec = AiFactory::GetPlayerSpecName(player);
             if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
             {
-                if (forcedSkill)
-                {
-                    botAI->SetPvpSkill(forcedSkill);
-                    _skillsApplied = true;
-                }
-
-                if (forcedMask && *forcedMask)
-                    PostTacticsRow(botAI, *forcedMask);
-
+                forced.Post(botAI);
                 bot.GearScore = botAI->GetEquipGearScore(player);
-                if (botAI->GetPvpSkill())
-                    bot.Skill = botAI->GetPvpSkill();
+                // The posted skill is not the bot's yet
+                if (uint8 const skill = forced.Skill() ? forced.Skill() : botAI->GetPvpSkill())
+                    bot.Skill = skill;
 
                 bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
                 botAI->SetPvpTestCounting(true);
@@ -742,6 +731,9 @@ void PvpTestArenaJob::SetCounting(bool on)
 // the entry.
 void PvpTestArenaJob::CaptureScores(Battleground const* arena)
 {
+    if (IsForcedGround(_bgTypeId))
+        _record.Score = {arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE)};
+
     auto const* scores = arena->GetPlayerScores();
     for (PvpTestSideRecord& sideRecord : _record.Sides)
     {
@@ -803,6 +795,26 @@ PvpTestMatchRecord PvpTestArenaJob::BuildRecord() const
     return record;
 }
 
+// VT15b: the bots go to their places, then the match is set; what it shows then goes into the record
+void PvpTestArenaJob::UpdateStart(Battleground* bg)
+{
+    BgStart::State const& state = *_params.Start;
+    BgStart::Rosters const rosters = {_sideA.Members, _sideB.Members};
+    if (!_startSent)
+    {
+        _startSent = true;
+        BgStart::SendBots(state, rosters);
+        return;
+    }
+
+    if (!BgStart::HaveLanded(state, rosters) && _totalMs - _fightStartMs < StartLandingMs)
+        return;
+
+    _startSet = true;
+    BgStart::SetMatch(state, rosters, bg);
+    _record.Start = BgStart::Describe(bg);
+}
+
 void PvpTestArenaJob::UpdateMonitor(bool slowTick)
 {
     // One lookup per tick, so the end status is not missed before the arena closes
@@ -825,6 +837,9 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
 
     if (status == STATUS_IN_PROGRESS)
         WatchPillars(arena);
+
+    if (status == STATUS_IN_PROGRESS && _params.Start && !_startSet)
+        UpdateStart(arena);
 
     if (status == STATUS_WAIT_LEAVE)
     {
@@ -955,7 +970,7 @@ void PvpTestArenaJob::SendAcceptFallback()
             continue;
 
         WorldPacket packet(CMSG_BATTLEFIELD_PORT, 20);
-        uint8 const arenaType = _bgTypeId == HarnessBattleground ? 0 : _params.ArenaType;  // WLO3b: a battleground
+        uint8 const arenaType = IsForcedGround(_bgTypeId) ? 0 : _params.ArenaType;  // WLO3b: a battleground
         packet << arenaType << uint8(0) << uint32(_bgTypeId) << BattlefieldPortUnknown << BattlefieldPortAccept;
         player->GetSession()->QueuePacket(new WorldPacket(packet));
         LOG_INFO("playerbots", "PVPTEST arena {} vs {}: {} had not entered after {} s, accept sent", _sideA.Label,
@@ -995,33 +1010,6 @@ void PvpTestArenaJob::UpdateTearDown()
         return;
 
     FinishTearDown(pending);
-}
-
-// G0a: the forced skills were in memory only; the stored profile (never touched by the harness) gives them back. A bot
-// that logged out meanwhile reloads its profile at login.
-void PvpTestArenaJob::RestoreSkills()
-{
-    if (!_skillsApplied)
-        return;
-
-    for (PvpTestSide const* side : {&_sideA, &_sideB})
-    {
-        if (!(side == &_sideA ? _params.SkillA : _params.SkillB))
-            continue;
-
-        for (ObjectGuid const& guid : side->Members)
-        {
-            Player* player = ObjectAccessor::FindConnectedPlayer(guid);
-            PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr;
-            if (!botAI)
-                continue;
-
-            auto const profile = BotProfileMgr::instance().Find(guid.GetCounter());
-            botAI->SetPvpSkill(profile ? profile->Skill : 0, profile ? BotProfileMgr::FirstRoll(*profile) : 0);
-        }
-    }
-
-    _skillsApplied = false;
 }
 
 // G0j-b: a copy template must be online for its talents and loadout (logged in once, waited for like a member, and
@@ -1145,21 +1133,10 @@ void PvpTestArenaJob::FinishTearDown(bool timedOut)
     }
 
     SetCounting(false);
-    // CF.335: the sides' tactics rows end with the match
-    for (PvpTestSideRecord const& side : _record.Sides)
-    {
-        if (!side.ForcedTacticMask.value_or(0))
-            continue;
+    // The sides' tactics rows and forced skills end with the match
+    _forced[0].Release(_sideA.Members);
+    _forced[1].Release(_sideB.Members);
 
-        for (PvpTestBotRecord const& bot : side.Bots)
-        {
-            Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
-            if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
-                PostTacticsRow(botAI, 0);
-        }
-    }
-
-    RestoreSkills();
     RestoreCopies();
     if (NaturalTrace::Any())
         NaturalTrace::EndMatch(_record.MatchId);

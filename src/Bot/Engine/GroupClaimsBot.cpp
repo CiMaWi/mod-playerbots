@@ -18,6 +18,8 @@
 #include "DispelRules.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "MatchTrace.h"
+#include "MatchTraceRules.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "PetCast.h"
@@ -407,7 +409,11 @@ void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs
 
     if (!owner->groupClaims)
         owner->groupClaims = std::make_unique<Store>();
-    owner->groupClaims->Write(key, spellId, getMSTime(), castMs);
+    uint32 const nowMs = getMSTime();
+    // A traced arena keeps a new claim, not the renewal of a live one
+    if (MatchTrace::Runs(owner->GetBot()) && !owner->groupClaims->Find(key, nowMs))
+        MatchTrace::OnClaim(owner->GetBot(), MatchTraceRules::ClaimIndex(key.kind), ObjectGuid(key.unit), spellId);
+    owner->groupClaims->Write(key, spellId, nowMs, castMs);
 }
 
 bool SeenKey(PlayerbotAI* botAI, Key const& key)

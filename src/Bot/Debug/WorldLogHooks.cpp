@@ -20,6 +20,7 @@
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
+#include "NewRpgOutdoorPvP.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
@@ -566,6 +567,7 @@ public:
         DeathEdge::Killer unnamed;
         LifeKiller* named = player->CustomData.Get<LifeKiller>(LIFE_KILLER_KEY);
         WriteDeath(player, named ? named->killer : unnamed);
+        NewRpgOutdoorPvpAction::OnDeath(player);
     }
 
     // Level-up and economy hooks; each does nothing while its type has no reader (EventLog::Wanted). They run on the
