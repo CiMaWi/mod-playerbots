@@ -25,6 +25,7 @@
 #include "MatchLog.h"
 #include "MatchLogConfig.h"
 #include "NaturalTrace.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -904,7 +905,7 @@ private:
         row.Kind = kind;
         row.Guid = caster->GetGUID().GetCounter();
         row.Spell = spellInfo ? spellInfo->Id : 0;
-        row.Other = PlayerCounter(spell->m_targets.GetUnitTarget());
+        row.Other = PlayerCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
         PushRow(key, row);
     }
 };

@@ -45,21 +45,30 @@ struct Facts
     bool lootNear = false;         // a corpse the bot may loot lies in its loot reach ("has available loot")
     bool noMount = false;          // the test constraint nomount (TestConstraints::MountsOnItsOwn)
     bool carrying = false;         // the bot carries an objective's load, which a mount would drop (WOP17)
+    bool patient = false;          // a grouped healer has a hurt member in heal range (PatientWaits, KC31)
     bool onFoot = false;           // the trip keeps the bot on foot (TravelKeepsOnFoot: a transport leg, a tame)
 };
 
 struct Verdict
 {
     bool allowed;
-    bool waits;  // refused for now: the loot ends soon, so a fly leg's try does not count
+    bool waits;  // refused for now: the loot or the heal ends soon, so a fly leg's try does not count
     Kind kind;
-    char const* why;  // allowed, none, loot, nomount, carrying, on_foot (no string is built: a literal)
+    char const* why;  // allowed, none, loot, nomount, carrying, patient, on_foot (no string is built: a literal)
 };
+
+// KC31: the healer heals before it mounts: the pick's patient is hurt (predicted below the Medium bar; a topping up
+// waits for no one) and in heal range (out of a fight no row walks to it)
+inline bool PatientWaits(bool groupedHealer, bool found, float urgency, float mediumPct, float yards, float rangeYards)
+{
+    return groupedHealer && found && urgency < mediumPct && yards <= rangeYards;
+}
 
 // The rules in order: loot first (a running interaction, an open window or a corpse in reach: a mounted bot cannot
 // open a corpse and rides out of reach before it looks for one, so it loots before it rides on: WT44), then the test
-// constraint, then a carried load, then the trip's on-foot rule. A fly leg asks with Kind::Flying: nomount
-// stops it too (one rule, judgment call WT.40; a test that needs a flight sets no nomount)
+// constraint, then a carried load, then a healer's hurt member (KC31: a mounted bot casts no heal, and the mount is
+// cast while the cooldown all spells share holds the heal back), then the trip's on-foot rule. A fly leg asks with
+// Kind::Flying: nomount stops it too (one rule, judgment call WT.40; a test that needs a flight sets no nomount)
 inline Verdict Policy(Facts const& facts, Kind wanted)
 {
     if (wanted == Kind::None)
@@ -70,6 +79,8 @@ inline Verdict Policy(Facts const& facts, Kind wanted)
         return {false, false, Kind::None, "nomount"};
     if (facts.carrying)
         return {false, false, Kind::None, "carrying"};
+    if (facts.patient)
+        return {false, true, Kind::None, "patient"};
     if (facts.onFoot)
         return {false, false, Kind::None, "on_foot"};
     return {true, false, wanted, "allowed"};

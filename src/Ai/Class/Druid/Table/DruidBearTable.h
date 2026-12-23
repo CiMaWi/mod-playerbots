@@ -26,8 +26,10 @@ inline constexpr auto BearRows = spec::Rows(
     // Interrupt: Bash, Bash on an enemy healer; Growl, then Faerie Fire (Feral), on an enemy that left the bear
     spec::Interrupt("bash"), spec::Interrupt("bash on enemy healer", spec::Who::EnemyHealer), spec::Taunt("growl"),
     spec::Taunt("faerie fire (feral)"),
-    // Move, at its head: Dire Bear Form, Bear Form while Dire Bear Form is not known; the flag dashes
+    // Move, at its head: Dire Bear Form, Bear Form while Dire Bear Form is not known; the flag dashes; Feral Charge
+    // on an enemy out of melee (option "feral charge")
     spec::Form("dire bear form"), spec::Form("bear form").Requires(spec::NotKnows("dire bear form")), DashRows,
+    spec::MoveTool("feral charge - bear", spec::Purpose::Close).Option("feral charge"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
     // Rotation, at its head: the hold; Nature's Grasp; Berserk (option "boost")
@@ -35,13 +37,10 @@ inline constexpr auto BearRows = spec::Rows(
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two
     spec::Aoe("challenging roar", spec::Centre::Self, 4), spec::Proc("mangle (bear)", "berserk", spec::Subject::Target),
     spec::Aoe("demoralizing roar", spec::Centre::Self, 3), spec::Aoe("swipe (bear)", spec::Centre::Self, 2),
-    // Feral Charge on an enemy out of melee (option "feral charge"), tried where the walk is refused
-    spec::Cooldown("feral charge - bear", spec::CooldownUse::Move).Instead("enemy out of melee").Option("feral charge"),
     // Mangle, Faerie Fire (Feral), Lacerate and its Maul, Demoralizing Roar on the target
     spec::Renewal("mangle (bear)", Subject::Target).Instead("mangle (bear)"),
     spec::Renewal("faerie fire (feral)", Subject::Target).Instead("faerie fire (feral)"),
-    spec::Renewal("lacerate", Subject::TargetMine).Stacks(5).Instead("lacerate"),
-    spec::Spender("maul").When(spec::Trigger("lacerate")),
+    spec::Renewal("lacerate", Subject::TargetMine).Stacks(5), spec::Spender("maul").When(spec::Trigger("lacerate")),
     spec::Renewal("demoralizing roar", Subject::Target)
         .When(spec::TargetLacks("curse of weakness", spec::Any), spec::TargetLacks("demoralizing shout", spec::Any),
               spec::TargetLacks("vindication", spec::Any)),

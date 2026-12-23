@@ -5,15 +5,18 @@
  */
 
 #include "ICCScripts.h"
+
+#include <algorithm>
+#include <mutex>
+
 #include "Creature.h"
 #include "ICCTriggers.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
-#include <algorithm>
-#include <mutex>
 
 namespace
 {
@@ -68,7 +71,7 @@ public:
 
         // Malleable Goo is cast triggered, so m_UniqueTargetInfo is not yet
         // populated at this point; read the explicit unit target directly.
-        Unit* target = spell->m_targets.GetUnitTarget();
+        Unit* target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target || !target->IsPlayer())
             return;
 
@@ -111,7 +114,7 @@ public:
         if (caster->GetEntry() != NPC_PROFESSOR_PUTRICIDE)
             return;
 
-        Unit* target = spell->m_targets.GetUnitTarget();
+        Unit* target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target || !target->IsPlayer())
             return;
 
@@ -138,7 +141,7 @@ public:
         if (spellInfo->Id != DEFILE_CAST_ID)
             return;
 
-        Unit* target = spell->m_targets.GetUnitTarget();
+        Unit* target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target || !target->IsPlayer())
             return;
 

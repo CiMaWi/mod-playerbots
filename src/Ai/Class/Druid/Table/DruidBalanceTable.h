@@ -21,14 +21,13 @@ inline constexpr auto BalanceRows = spec::Rows(
     // Survive, Dispel
     BarkskinRow, CureRows,
     // Move, at its head: Moonkin Form; Typhoon to make room from an enemy in melee (option "aoe")
-    spec::Form("moonkin form"),
-    spec::MoveTool("typhoon", spec::Purpose::Escape).Instead("enemy within melee").Option("aoe"),
+    spec::Form("moonkin form"), spec::MoveTool("typhoon", spec::Purpose::Escape).Option("aoe"),
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows,
-    // Rotation, at its head: Force of Nature's treants, their stance set and spells toggled (option "boost",
-    // INTERFACE 15.6)
-    spec::Pet("set pet stance").Instead("new pet").Option("boost"),
-    spec::Pet("toggle pet spell").Instead("new pet").Option("boost"),
+    // Rotation, at its head: Force of Nature's treants, their stance set and spells toggled once per new treant
+    // (option "boost", KC.19)
+    spec::Pet("set pet stance", spec::PetUse::Order).Option("boost"),
+    spec::Pet("toggle pet spell", spec::PetUse::Order).Option("boost"),
     // Rotation
     CcRows, GraspRow, spec::Renewal("faerie fire", Subject::Target), RebirthRow,
     spec::Recover("innervate", spec::ManaTier::Medium), race::RaceCooldownRows,

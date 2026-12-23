@@ -137,6 +137,18 @@ public:
         CastBuffSpellAction(botAI, "shamanistic rage") {}
 };
 
+class CastNaturesSwiftnessShamanAction : public CastBuffSpellAction
+{
+public:
+    CastNaturesSwiftnessShamanAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "nature's swiftness") {}
+};
+
+class CastTidalForceAction : public CastBuffSpellAction
+{
+public:
+    CastTidalForceAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "tidal force") {}
+};
+
 class CastFeralSpiritAction : public CastSpellAction
 {
 public:
@@ -153,6 +165,12 @@ public:
 };
 
 // CC, Interrupt, and Dispel Actions
+
+class CastHexAction : public CastCrowdControlSpellAction
+{
+public:
+    CastHexAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "hex") {}
+};
 
 class CastWindShearAction : public CastSpellAction
 {
@@ -254,11 +272,10 @@ public:
 
 // Damage and Debuff Actions
 
-class CastFireNovaAction : public CastMeleeSpellAction
+class CastFireNovaAction : public CastSpellAction
 {
 public:
-    CastFireNovaAction(PlayerbotAI* botAI) :
-        CastMeleeSpellAction(botAI, "fire nova") {}
+    CastFireNovaAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "fire nova") {}
 
     bool isUseful() override;
 };
@@ -412,17 +429,9 @@ public:
 class CastTotemAction : public CastBuffSpellAction
 {
 public:
-    CastTotemAction(
-        PlayerbotAI* botAI, std::string const spell,
-        std::string const buffName = "") : CastBuffSpellAction(botAI, spell)
-    {
-        buff = (buffName == "") ? spell : buffName;
-    }
+    CastTotemAction(PlayerbotAI* botAI, std::string const spell) : CastBuffSpellAction(botAI, spell) {}
 
     bool isUseful() override;
-
-protected:
-    std::string buff;
 };
 
 class CastCallOfTheElementsAction : public CastSpellAction
@@ -437,87 +446,78 @@ class CastTotemicRecallAction : public CastSpellAction
 public:
     CastTotemicRecallAction(PlayerbotAI* botAI) :
         CastSpellAction(botAI, "totemic recall") {}
+
+    // It destroys the totems and needs no target; the current target is empty out of a fight (KC.69)
+    std::string const GetTargetName() override { return "self target"; }
 };
 
 class CastStrengthOfEarthTotemAction : public CastTotemAction
 {
 public:
-    CastStrengthOfEarthTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "strength of earth totem", "strength of earth") {}
+    CastStrengthOfEarthTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "strength of earth totem") {}
 };
 
 class CastStoneskinTotemAction : public CastTotemAction
 {
 public:
-    CastStoneskinTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "stoneskin totem", "stoneskin") {}
+    CastStoneskinTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "stoneskin totem") {}
 };
 
 class CastTremorTotemAction : public CastTotemAction
 {
 public:
-    CastTremorTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "tremor totem", "") {}
+    CastTremorTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "tremor totem") {}
 };
 
 class CastEarthbindTotemAction : public CastTotemAction
 {
 public:
-    CastEarthbindTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "earthbind totem", "") {}
+    CastEarthbindTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "earthbind totem") {}
 };
 
 class CastStoneclawTotemAction : public CastTotemAction
 {
 public:
-    CastStoneclawTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "stoneclaw totem", "") {}
+    CastStoneclawTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "stoneclaw totem") {}
     bool isUseful() override;
 };
 
 class CastSearingTotemAction : public CastTotemAction
 {
 public:
-    CastSearingTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "searing totem", "") {}
+    CastSearingTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "searing totem") {}
 };
 
 class CastMagmaTotemAction : public CastTotemAction
 {
 public:
-    CastMagmaTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "magma totem", "") {}
+    CastMagmaTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "magma totem") {}
 
     std::string const GetTargetName() override { return "self target"; }
-    bool isUseful() override;
 };
 
 class CastFlametongueTotemAction : public CastTotemAction
 {
 public:
-    CastFlametongueTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "flametongue totem", "flametongue totem") {}
+    CastFlametongueTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "flametongue totem") {}
 };
 
 class CastTotemOfWrathAction : public CastTotemAction
 {
 public:
-    CastTotemOfWrathAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "totem of wrath", "totem of wrath") {}
+    CastTotemOfWrathAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "totem of wrath") {}
 };
 
 class CastFrostResistanceTotemAction : public CastTotemAction
 {
 public:
-    CastFrostResistanceTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "frost resistance totem", "frost resistance") {}
+    CastFrostResistanceTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "frost resistance totem") {}
 };
 
 class CastFireElementalTotemAction : public CastTotemAction
 {
 public:
-    CastFireElementalTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "fire elemental totem", "") {}
+    CastFireElementalTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "fire elemental totem") {}
 
     virtual std::string const GetTargetName() override { return "self target"; }
     virtual bool isUseful() override { return CastTotemAction::isUseful(); }
@@ -526,8 +526,7 @@ public:
 class CastFireElementalTotemMeleeAction : public CastTotemAction
 {
 public:
-    CastFireElementalTotemMeleeAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "fire elemental totem", "") {}
+    CastFireElementalTotemMeleeAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "fire elemental totem") {}
 
     virtual std::string const GetTargetName() override { return "self target"; }
     virtual bool isUseful() override
@@ -542,30 +541,26 @@ public:
 class CastHealingStreamTotemAction : public CastTotemAction
 {
 public:
-    CastHealingStreamTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "healing stream totem", "") {}
+    CastHealingStreamTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "healing stream totem") {}
 };
 
 class CastManaSpringTotemAction : public CastTotemAction
 {
 public:
-    CastManaSpringTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "mana spring totem", "mana spring") {}
+    CastManaSpringTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "mana spring totem") {}
 };
 
 class CastCleansingTotemAction : public CastTotemAction
 {
 public:
-    CastCleansingTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "cleansing totem", "") {}
+    CastCleansingTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "cleansing totem") {}
     virtual bool isUseful();
 };
 
 class CastManaTideTotemAction : public CastTotemAction
 {
 public:
-    CastManaTideTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "mana tide totem", "") {}
+    CastManaTideTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "mana tide totem") {}
 
     std::string const GetTargetName() override { return "self target"; }
 };
@@ -573,29 +568,25 @@ public:
 class CastFireResistanceTotemAction : public CastTotemAction
 {
 public:
-    CastFireResistanceTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "fire resistance totem", "fire resistance") {}
+    CastFireResistanceTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "fire resistance totem") {}
 };
 
 class CastWrathOfAirTotemAction : public CastTotemAction
 {
 public:
-    CastWrathOfAirTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "wrath of air totem", "wrath of air totem") {}
+    CastWrathOfAirTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "wrath of air totem") {}
 };
 
 class CastWindfuryTotemAction : public CastTotemAction
 {
 public:
-    CastWindfuryTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "windfury totem", "windfury totem") {}
+    CastWindfuryTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "windfury totem") {}
 };
 
 class CastNatureResistanceTotemAction : public CastTotemAction
 {
 public:
-    CastNatureResistanceTotemAction(PlayerbotAI* botAI) :
-        CastTotemAction(botAI, "nature resistance totem", "nature resistance") {}
+    CastNatureResistanceTotemAction(PlayerbotAI* botAI) : CastTotemAction(botAI, "nature resistance totem") {}
 };
 
 // The air totem the set grounding totem action puts on the bar (SHAMAN-04: it had no action)

@@ -16,6 +16,7 @@
 
 #include "Enthusiasm.h"
 #include "GhostWait.h"
+#include "OpenedOnRules.h"
 #include "PvpKeepRules.h"
 
 // A bot's enthusiasm as its AI holds it (WP23, PlayerbotAI::enthusiasm) and the steps the glue (FightEnthusiasm.cpp)
@@ -225,6 +226,8 @@ struct BotEnthusiasm
     // The pet's react state before the leave edge set it passive (SavePetReact), NO_PET_REACT for none; restored on
     // the disengaged edge (RestoredPetReact)
     uint8_t petReact = NO_PET_REACT;
+    // The moment the bot is opened on (open-world fights VW12)
+    OpenedOnRules::State opened;
 };
 
 // Engaged (PLAN 3.2): on an open-world map, in PvP combat or holding an enemy player (or its pet) as its victim; a

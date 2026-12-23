@@ -128,6 +128,8 @@ private:
     uint32 _tickMs = 0;
     uint32 _totalMs = 0;
     uint32 _fightStartMs = 0;
+    // VT6: the world ticks of the fight
+    uint32 _fightTicks = 0;
     bool _fightStarted = false;
     bool _acceptFallbackSent = false;
     // G0a: forced skills were set on the bots (by CaptureRoster) and are restored from the profiles at tear-down

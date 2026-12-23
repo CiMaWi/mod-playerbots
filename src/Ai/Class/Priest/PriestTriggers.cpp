@@ -5,11 +5,19 @@
  */
 
 #include "PriestTriggers.h"
+
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PriestManaLine.h"
 #include "TargetValue.h"
+
+bool DamageManaTrigger::IsActive()
+{
+    return priest::SpendsOnDamage(botAI->HasAura("shadowform", bot), AI_VALUE2(uint8, "mana", "self target"),
+                                  sPlayerbotAIConfig.MediumMana);
+}
 
 bool ShadowProtectionTrigger::IsActive()
 {
@@ -20,13 +28,4 @@ bool InnerFireTrigger::IsActive()
 {
     Unit* target = GetTarget();
     return SpellTrigger::IsActive() && !botAI->HasAura(spell, target);
-}
-
-bool FearWardOnMainTankTrigger::IsActive()
-{
-    uint32 const spellId = AI_VALUE2(uint32, "spell id", spell);
-    if (!spellId || bot->GetSpellHistory()->HasCooldown(spellId))
-        return false;
-
-    return BuffOnMainTankTrigger::IsActive();
 }

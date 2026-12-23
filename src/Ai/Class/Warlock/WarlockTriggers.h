@@ -131,6 +131,13 @@ public:
     HasHealthstoneTrigger(PlayerbotAI* botAI) : WarlockConjuredItemTrigger(botAI, "healthstone") {}
 };
 
+// The summon the bot casts now (0: none): the hand-set pet or the pet by band, spec and group, the Imp without any
+// pet (KC.34, WarlockPetRule)
+uint32 WarlockPetSummonSpell(PlayerbotAI* botAI);
+
+// The pet the bot wants, out or not, costs a soul shard to summon again
+bool WarlockPetTakesShard(PlayerbotAI* botAI);
+
 class WrongPetTrigger : public Trigger
 {
 public:
@@ -139,66 +146,6 @@ public:
 };
 
 // CC and Pet Triggers
-
-// DoT/Curse Triggers
-
-class CorruptionOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    CorruptionOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "corruption", true) {}
-    bool IsActive() override
-    {
-        return BuffTrigger::IsActive() && !botAI->HasAura("seed of corruption", GetTarget(), false, true);
-    }
-};
-
-class HauntTrigger : public DebuffTrigger
-{
-public:
-    HauntTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "haunt", 1, true, 0) {}
-};
-
-class CurseOfAgonyTrigger : public DebuffTrigger
-{
-public:
-    CurseOfAgonyTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of agony", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfTheElementsTrigger : public DebuffTrigger
-{
-public:
-    CurseOfTheElementsTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of the elements", 1, true, 0.5f) {}
-    bool IsActive() override;
-};
-
-class CurseOfDoomTrigger : public DebuffTrigger
-{
-public:
-    CurseOfDoomTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of doom", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfExhaustionTrigger : public DebuffTrigger
-{
-public:
-    CurseOfExhaustionTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of exhaustion", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfTonguesTrigger : public DebuffTrigger
-{
-public:
-    CurseOfTonguesTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of tongues", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class CurseOfWeaknessTrigger : public DebuffTrigger
-{
-public:
-    CurseOfWeaknessTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "curse of weakness", 1, true, 0.5f) {}
-    bool IsActive() override;
-};
 
 // Proc/Cooldown Triggers
 
@@ -209,17 +156,11 @@ public:
     bool IsActive() override;
 };
 
-class DemonicEmpowermentTrigger : public BuffTrigger
-{
-public:
-    DemonicEmpowermentTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "demonic empowerment") {}
-    bool IsActive() override;
-};
-
 class ImmolationAuraActiveTrigger : public HasAuraTrigger
 {
 public:
     ImmolationAuraActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "immolation aura") {}
+    bool IsActive() override;
 };
 
 class DecimationTrigger : public HasAuraTrigger
