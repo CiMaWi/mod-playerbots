@@ -147,6 +147,7 @@
 #include "StallLog.h"
 #include "Steering.h"
 #include "TacticHooks.h"
+#include "TeamRead.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
