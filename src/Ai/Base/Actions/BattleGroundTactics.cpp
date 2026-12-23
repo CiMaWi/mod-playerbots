@@ -2193,6 +2193,38 @@ std::optional<Position> BGTactics::ArathiTaskGoal()
     return Position(task->At.X, task->At.Y, bot->GetMap()->GetHeight(task->At.X, task->At.Y, MAX_HEIGHT));
 }
 
+std::optional<Position> BGTactics::EyeTaskGoal()
+{
+    using BgSide::TaskKind;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || task->Key.Kind == TaskKind::Carry)
+        return std::nullopt;
+    if (task->WaitsAt)
+        return Position(task->WaitsAt->X, task->WaitsAt->Y, bot->GetPositionZ());
+    if (task->Key.Place < EY_POINTS_MAX)
+        return EY_NodePositions[task->Key.Place];
+
+    BattlegroundEY* const eye = bot->GetBattleground()->ToBattlegroundEY();
+    if (task->Key.AboutFlag)
+    {
+        GameObject const* flag = nullptr;
+        if (eye->GetFlagState() == BG_EY_FLAG_STATE_ON_BASE)
+            flag = eye->GetBGObject(BG_EY_OBJECT_FLAG_NETHERSTORM);
+        else if (eye->GetFlagState() == BG_EY_FLAG_STATE_ON_GROUND)
+            flag = bot->GetMap()->GetGameObject(eye->GetDroppedFlagGUID());
+        if (flag)
+            return flag->GetPosition();
+        // The map shows every player where a carrier is, but not how high
+        if (Player const* const carrier = ObjectAccessor::GetPlayer(*bot, eye->GetFlagPickerGUID()))
+            if (carrier->GetBgTeamId() == bot->GetBgTeamId() || bot->CanSeeOrDetect(carrier))
+                return carrier->GetPosition();
+    }
+    // Under it is only the void
+    constexpr float lowestGround = 1000.0f;
+    float const z = bot->GetMap()->GetHeight(task->At.X, task->At.Y, MAX_HEIGHT);
+    return z > lowestGround ? std::optional(Position(task->At.X, task->At.Y, z)) : std::nullopt;
+}
+
 bool BGTactics::selectObjective(bool reset)
 {
     Battleground* bg = bot->GetBattleground();
@@ -2931,6 +2963,15 @@ bool BGTactics::selectObjective(bool reset)
         }
         case BATTLEGROUND_EY:
         {
+            if (std::optional<Position> const goal = EyeTaskGoal())
+            {
+                bool const isPlace = AI_VALUE(std::optional<BgSide::Task>, "side task")->Key.Place < EY_POINTS_MAX;
+                Position const spot = bot->GetRandomPoint(*goal, isPlace ? frand(5.0f, 15.0f) : 3.0f);
+                pos.Set(spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), bot->GetMapId());
+                posMap["bg objective"] = pos;
+                return true;
+            }
+
             BattlegroundEY* eyeOfTheStormBG = (BattlegroundEY*)bg;
             TeamId team = bot->GetTeamId();
             uint8 role = context->GetValue<uint32>("bg role")->Get();
@@ -2983,6 +3024,8 @@ bool BGTactics::selectObjective(bool reset)
                 uint32 bestNodeId = 0;
                 float bestDist = FLT_MAX;
                 uint32 bestTrigger = 0;
+                std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+                bool const isTold = task && task->Key.Kind == BgSide::TaskKind::Carry;
 
                 for (auto const& [nodeId, _, areaTrigger] : EY_AttackObjectives)
                 {
@@ -2993,7 +3036,8 @@ bool BGTactics::selectObjective(bool reset)
                     if (it == EY_NodePositions.end())
                         continue;
 
-                    float dist = bot->GetDistance(it->second);
+                    float dist =
+                        isTold ? it->second.GetExactDist2d(task->At.X, task->At.Y) : bot->GetDistance(it->second);
                     if (dist < bestDist)
                     {
                         bestDist = dist;
@@ -3637,8 +3681,9 @@ bool BGTactics::moveToObjective(bool ignoreDist)
 
     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
     // The side has another task for this bot than the one it is under way for
-    std::optional<BgSide::Task> const task =
-        bgType == BATTLEGROUND_AB && pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
+    std::optional<BgSide::Task> const task = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY) && pos.isSet()
+                                                 ? AI_VALUE(std::optional<BgSide::Task>, "side task")
+                                                 : std::nullopt;
     if (task && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)
     {
         resetObjective();

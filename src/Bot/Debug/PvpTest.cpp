@@ -100,7 +100,8 @@ struct ForcedGround
     size_t Roster;  // of a full side
 };
 
-constexpr std::array<ForcedGround, 2> ForcedGrounds = {{{"ws", BATTLEGROUND_WS, 10}, {"ab", BATTLEGROUND_AB, 15}}};
+constexpr std::array<ForcedGround, 3> ForcedGrounds = {
+    {{"ws", BATTLEGROUND_WS, 10}, {"ab", BATTLEGROUND_AB, 15}, {"ey", BATTLEGROUND_EY, 15}}};
 
 bool IsForcedGround(BattlegroundTypeId type)
 {
@@ -123,8 +124,9 @@ constexpr char const* PlanUsage =
 
 constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, a "
-    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|random] (ws, ab: Warsong "
-    "Gulch, Arathi Basin) [rated=0|1] "
+    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|random] (ws, ab, ey: "
+    "Warsong "
+    "Gulch, Arathi Basin, Eye of the Storm) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
     "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "

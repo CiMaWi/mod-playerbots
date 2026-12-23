@@ -111,6 +111,8 @@ std::unique_ptr<MapSide> MapSide::For(Battleground const& bg)
             return MakeWarsongSide();
         case BATTLEGROUND_AB:
             return MakeArathiSide();
+        case BATTLEGROUND_EY:
+            return MakeEyeSide();
         default:
             return nullptr;
     }

@@ -53,5 +53,6 @@ protected:
 
 std::unique_ptr<MapSide> MakeWarsongSide();
 std::unique_ptr<MapSide> MakeArathiSide();
+std::unique_ptr<MapSide> MakeEyeSide();
 
 #endif
