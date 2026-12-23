@@ -18,8 +18,11 @@
 // - a bot asked by a guild that said no is not asked again within the week;
 // - a change is a move from one guild into another in one step, ten played hours or more after the last;
 // - a guild takes nobody far above its target;
+// - a guild with enough active members of one level band has a meeting before it, one with too few plans none; every
+//   meeting has its end within the longest gap, and none starts before the last one ended;
 // - no leader and no member of a raiding guild is replaced at the cap.
-// Events and orders get their "every one ends" with the steps that add them.
+// Apart from that world, random runs, stops and crashes of a server prove the spans of running time against the time it
+// truly ran. Orders get their "every one ends" with the step that adds them.
 
 #include <algorithm>
 #include <array>
@@ -28,6 +31,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -81,6 +85,13 @@ struct Rules
     bool (*leaderGone)(uint32_t) = LeaderGone;
     bool (*guildEnds)(uint32_t, uint32_t) = GuildEnds;
     bool (*kept)(Aim, Rank) = KeptFromReplacement;
+    uint32_t (*sinceLook)(uint32_t, uint32_t) = SinceLook;
+    RunningSpan (*countSpan)(RunningSpan, uint32_t, bool) = CountSpan;
+    bool (*isStoreDue)(RunningSpan const&) = IsStoreDue;
+    LevelBand (*fullestBand)(std::vector<uint32_t>) = FullestBand;
+    std::optional<Meeting> (*planMeeting)(MeetingFacts const&) = PlanMeeting;
+    std::optional<std::size_t> (*pickMeetingPlace)(uint32_t, std::vector<MeetingSpot> const&,
+                                                   std::vector<MeetingPlace> const&) = PickMeetingPlace;
 };
 
 // ---- The cases of each rule
@@ -130,6 +141,57 @@ ChangeFacts Mover()
     facts.friendsThere = 2;
     facts.worthThereToGuild = 1.0f;
     facts.worthThereToBot = 1.0f;
+    return facts;
+}
+
+// A guild book's spans over a server's runs and stops: one member's absence, or a guild's time with one member
+class SpanBook
+{
+public:
+    explicit SpanBook(Rules const& rules) : _rules(rules) {}
+
+    // A look every ten minutes, each writing the row when that is due
+    void Run(uint32_t seconds, bool holds)
+    {
+        for (uint32_t ran = 0; ran < seconds; ran += LOOK)
+        {
+            _now += LOOK;
+            _span = _rules.countSpan(_span, _rules.sinceLook(_lastLook, _now), holds);
+            _lastLook = _now;
+            if (_rules.isStoreDue(_span))
+                _span.stored = _span.seconds;
+        }
+    }
+
+    // The date goes on; only the row is left. A crash loses what was not written
+    void Stop(uint32_t downFor, bool crash)
+    {
+        if (!crash)
+            _span.stored = _span.seconds;
+        _span.seconds = _span.stored;
+        _lastLook = 0;
+        _now += downFor;
+    }
+
+    uint32_t Seconds() const { return _span.seconds; }
+
+    static constexpr uint32_t LOOK = HOUR / 6;
+
+private:
+    Rules const& _rules;
+    RunningSpan _span;
+    uint32_t _lastLook = 0;
+    uint32_t _now = 1790000000;
+};
+
+MeetingFacts Meets(Aim aim, uint32_t members, Meeting last, uint32_t now)
+{
+    MeetingFacts facts;
+    facts.guild = 12;
+    facts.aim = aim;
+    facts.bandMembers = members;
+    facts.last = last;
+    facts.now = now;
     return facts;
 }
 
@@ -471,6 +533,109 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
     expect(rules.kept(Aim::Raiding, Rank::Initiate) && rules.kept(Aim::Social, Rank::Leader) &&
                !rules.kept(Aim::Social, Rank::Officer) && !rules.kept(Aim::Questing, Rank::Member),
            "replacement: only raiding guilds' members and leaders are kept");
+
+    // Running time. The first look after a start counts nothing, so each run gives one look less than it lasted
+    SpanBook leader(rules);
+    leader.Run(13 * DAY, true);
+    uint32_t const before = leader.Seconds();
+    leader.Stop(60 * DAY, false);
+    leader.Run(SpanBook::LOOK, true);
+    expect(leader.Seconds() == before && before == 13 * DAY - SpanBook::LOOK && !rules.leaderGone(leader.Seconds()),
+           "running time: sixty days down add nothing to a leader's absence");
+    leader.Run(DAY + SpanBook::LOOK, true);
+    expect(rules.leaderGone(leader.Seconds()), "running time: fourteen days of running make a leader gone");
+    leader.Run(SpanBook::LOOK, false);
+    leader.Stop(DAY, true);
+    leader.Run(DAY, true);
+    expect(leader.Seconds() < DAY, "running time: back online the absence is over, also after a crash");
+    SpanBook alone(rules);
+    alone.Run(6 * DAY, true);
+    alone.Stop(60 * DAY, false);
+    alone.Run(DAY / 2, true);
+    expect(!rules.guildEnds(1, alone.Seconds()), "running time: a stopped server ends no guild of one");
+    alone.Run(DAY, true);
+    expect(rules.guildEnds(1, alone.Seconds()), "running time: seven days of running end a guild of one");
+    expect(rules.countSpan({NEVER - 5, 0}, 10, true).seconds == NEVER, "running time: a span does not wrap");
+
+    // Runs, stops and crashes at random, against the time the server truly ran
+    uint64_t random = 0x3A;
+    bool never = true;
+    bool most = true;
+    for (uint32_t history = 0; history < 60; ++history)
+    {
+        SpanBook book(rules);
+        uint32_t held = 0;
+        uint32_t lost = 0;
+        for (uint32_t run = 0; run < 12; ++run)
+        {
+            bool const holds = TraitRules::NextRandom(random) % 6 != 0;
+            uint32_t const looks = 1 + static_cast<uint32_t>(TraitRules::NextRandom(random) % 200);
+            book.Run(looks * SpanBook::LOOK, holds);
+            held = holds ? held + looks * SpanBook::LOOK : 0;
+            lost = holds ? lost + SpanBook::LOOK : 0;
+            bool const crash = TraitRules::NextRandom(random) % 3 == 0;
+            lost += crash ? HOUR : 0;
+            book.Stop(static_cast<uint32_t>(TraitRules::NextRandom(random) % (90 * DAY)), crash);
+            never = never && book.Seconds() <= held;
+            most = most && book.Seconds() + lost >= held;
+        }
+    }
+    expect(never, "running time: never more than the server ran");
+    expect(most, "running time: a crash takes an hour at most");
+
+    // Meetings
+    LevelBand const band = rules.fullestBand({30, 11, 16, 10, 14, 31, 15, 60});
+    expect(band.lowest == 11 && band.members == 4 && IsInBand(band, 16) && !IsInBand(band, 10) && !IsInBand(band, 17),
+           "meeting: a band is no more than five levels wide");
+    expect(rules.fullestBand({10, 11, 40, 41}).lowest == 40, "meeting: of equal bands the higher");
+    expect(!rules.fullestBand({}).members, "meeting: no members, no band");
+    uint32_t const now = 1790000000;
+    expect(!rules.planMeeting(Meets(Aim::Raiding, 4, {}, now)) && rules.planMeeting(Meets(Aim::Raiding, 5, {}, now)),
+           "meeting: five members of one level band");
+    Meeting const last = {now - 3 * HOUR, now};
+    std::optional<Meeting> const raiders = rules.planMeeting(Meets(Aim::Raiding, 5, last, now));
+    std::optional<Meeting> const questers = rules.planMeeting(Meets(Aim::Questing, 5, last, now));
+    expect(raiders && raiders->start == now + 10 * HOUR, "meeting: raiders meet ten hours after the last one's end");
+    expect(questers && questers->start == now + 30 * HOUR, "meeting: others thirty hours after it");
+    expect(raiders && raiders->end == raiders->start + 2 * HOUR + HOUR / 4, "meeting: its end is set with its start");
+    expect(!rules.planMeeting(Meets(Aim::Raiding, 5, {now + HOUR, now + 3 * HOUR}, now)) &&
+               !rules.planMeeting(Meets(Aim::Raiding, 5, {now - HOUR, now + 1}, now)),
+           "meeting: none is planned while one stands");
+    std::optional<Meeting> const late = rules.planMeeting(Meets(Aim::Raiding, 5, {now - 9 * DAY, now - 8 * DAY}, now));
+    expect(late && late->start == now + HOUR / 2, "meeting: an overdue one is still announced before it starts");
+    bool inGap = true;
+    std::vector<uint32_t> starts;
+    for (uint32_t guild = 1; guild <= 50; ++guild)
+    {
+        MeetingFacts facts = Meets(Aim::Raiding, 5, {}, now);
+        facts.guild = guild;
+        std::optional<Meeting> const first = rules.planMeeting(facts);
+        inGap = inGap && first && first->start >= now + HOUR / 2 && first->start < now + 10 * HOUR + HOUR / 2;
+        starts.push_back(first ? first->start : 0);
+    }
+    std::sort(starts.begin(), starts.end());
+    expect(inGap && starts[39] - starts[9] > 4 * HOUR, "meeting: the first ones are spread over the first gap");
+    MeetingFacts shortGap = Meets(Aim::Raiding, 5, {}, now);
+    shortGap.raidingGap = 60;
+    std::optional<Meeting> const soon = rules.planMeeting(shortGap);
+    expect(soon && soon->start < now + 121, "meeting: a short gap makes a short notice");
+
+    // Its place: inns in zones 12 and 40, capitals on both maps
+    std::vector<MeetingPlace> const places = {{{0, 1519, 5000.0f, 5000.0f}, true}, {{0, 12, 900.0f, 900.0f}, false},
+                                              {{0, 12, 100.0f, 100.0f}, false},    {{0, 40, 0.0f, 0.0f}, false},
+                                              {{0, 1537, 500.0f, 500.0f}, true},   {{1, 1657, 0.0f, 0.0f}, true}};
+    expect(rules.pickMeetingPlace(1, {{0, 40}, {0, 12, 200.0f, 0.0f}, {0, 12, 0.0f, 200.0f}}, places) ==
+               std::optional<std::size_t>(2),
+           "meeting place: the nearest inn of the zone most members are in");
+    expect(rules.pickMeetingPlace(1, {{0, 12}, {0, 40}}, places) == std::optional<std::size_t>(2) &&
+               rules.pickMeetingPlace(1, {{0, 40}, {0, 12}}, places) == std::optional<std::size_t>(2),
+           "meeting place: the members' order does not matter");
+    expect(rules.pickMeetingPlace(1, {{0, 99, 400.0f, 400.0f}}, places) == std::optional<std::size_t>(4),
+           "meeting place: without an inn the nearest capital of the map");
+    expect(rules.pickMeetingPlace(3, {{530, 99}}, places) == std::optional<std::size_t>(0) &&
+               rules.pickMeetingPlace(4, {}, places) == std::optional<std::size_t>(4),
+           "meeting place: else a capital by the guild's id");
+    expect(!rules.pickMeetingPlace(1, {{0, 12}}, {}), "meeting place: none without places");
     return fails;
 }
 
@@ -584,6 +749,7 @@ struct Guild
     std::array<uint32_t, CRAFTS> crafters{};
     std::optional<uint32_t> aloneSince;
     std::unordered_map<uint32_t, uint32_t> refusals;  // guid, hour
+    Meeting meeting;
 };
 
 struct Charter
@@ -627,6 +793,8 @@ struct Row
     uint32_t lapsed = 0;
     uint32_t ended = 0;
     uint32_t handovers = 0;
+    std::array<uint32_t, AIM_COUNT> meetings{};
+    std::array<uint32_t, AIM_COUNT> meetingBands{};  // the members their level bands held
 };
 
 class Simulation
@@ -653,6 +821,7 @@ public:
             Stream();
             if (_hour % 24 == 0)
                 Daily();
+            Meetings();
             Audit();
             if (_world.stopAtFirst && !_violations.empty())
                 return;
@@ -1411,6 +1580,55 @@ private:
         }
     }
 
+    // Every guild is asked every hour, also while its meeting stands
+    void Meetings()
+    {
+        uint32_t const now = _hour * HOUR;
+        for (Guild& guild : _guilds)
+        {
+            if (!guild.living)
+                continue;
+
+            std::vector<uint32_t> levels;
+            std::array<uint32_t, CAP + 1> active{};
+            for (uint32_t slot : guild.members)
+                if (Bot const& bot = _bots[slot]; !Away(bot) || _hour - bot.awaySince < 3 * 24)
+                {
+                    levels.push_back(bot.level);
+                    ++active[bot.level];
+                }
+            uint32_t fullest = 0;
+            for (std::size_t lowest = 0; lowest + 5 < active.size(); ++lowest)
+                fullest =
+                    std::max(fullest, std::accumulate(active.begin() + static_cast<std::ptrdiff_t>(lowest),
+                                                      active.begin() + static_cast<std::ptrdiff_t>(lowest) + 6, 0u));
+
+            MeetingFacts facts;
+            facts.guild = guild.id;
+            facts.aim = guild.aim;
+            facts.bandMembers = _rules.fullestBand(levels).members;
+            facts.last = guild.meeting;
+            facts.now = now;
+            std::optional<Meeting> const next = _rules.planMeeting(facts);
+            if (!next)
+            {
+                if (fullest >= 5 && guild.meeting.end <= now)
+                    Violate("a guild with enough members plans no meeting");
+                continue;
+            }
+
+            if (fullest < 5)
+                Violate("a meeting with too few members of one level band");
+            if (next->start < guild.meeting.end || next->start < now)
+                Violate("a meeting before the last one's end");
+            if (next->end <= next->start || next->end > now + 2 * DAY)
+                Violate("a meeting without its end");
+            guild.meeting = *next;
+            ++_row.meetings[static_cast<std::size_t>(guild.aim)];
+            _row.meetingBands[static_cast<std::size_t>(guild.aim)] += fullest;
+        }
+    }
+
     void Audit()
     {
         std::vector<uint8_t> seen(_bots.size(), 0);
@@ -1817,6 +2035,70 @@ constexpr Control CONTROLS[] = {
     {"guilds of a few end", [](Rules& r) { r.guildEnds = [](uint32_t members, uint32_t) { return members < 12; }; },
      true},
     {"nobody is kept at the cap", [](Rules& r) { r.kept = [](Aim, Rank) { return false; }; }, true},
+    {"the time down counts", [](Rules& r)
+     { r.sinceLook = [](uint32_t last, uint32_t now) { return last ? SinceLook(last, now) : 30 * DAY; }; }, false},
+    {"back online the absence goes on", [](Rules& r)
+     { r.countSpan = [](RunningSpan span, uint32_t elapsed, bool) { return CountSpan(span, elapsed, true); }; }, false},
+    {"spans are not written", [](Rules& r) { r.isStoreDue = [](RunningSpan const&) { return false; }; }, false},
+    {"all levels are one band",
+     [](Rules& r)
+     {
+         r.fullestBand = [](std::vector<uint32_t> levels)
+         { return LevelBand{1, static_cast<uint32_t>(levels.size())}; };
+     },
+     true},
+    {"four are enough to meet",
+     [](Rules& r)
+     {
+         r.planMeeting = [](MeetingFacts const& facts)
+         {
+             MeetingFacts f = facts;
+             ++f.bandMembers;
+             return PlanMeeting(f);
+         };
+     },
+     true},
+    {"meetings over each other",
+     [](Rules& r)
+     {
+         r.planMeeting = [](MeetingFacts const& facts)
+         {
+             MeetingFacts f = facts;
+             f.last = {};
+             return PlanMeeting(f);
+         };
+     },
+     true},
+    {"meetings without an end",
+     [](Rules& r)
+     {
+         r.planMeeting = [](MeetingFacts const& facts)
+         {
+             std::optional<Meeting> meeting = PlanMeeting(facts);
+             if (meeting)
+                 meeting->end = NEVER;
+             return meeting;
+         };
+     },
+     true},
+    {"everyone meets as raiders do",
+     [](Rules& r)
+     {
+         r.planMeeting = [](MeetingFacts const& facts)
+         {
+             MeetingFacts f = facts;
+             f.aim = Aim::Raiding;
+             return PlanMeeting(f);
+         };
+     },
+     false},
+    {"any place will do",
+     [](Rules& r)
+     {
+         r.pickMeetingPlace = [](uint32_t, std::vector<MeetingSpot> const&, std::vector<MeetingPlace> const& places)
+         { return places.empty() ? std::nullopt : std::optional<std::size_t>(0); };
+     },
+     false},
 };
 
 void Controls()
@@ -1915,6 +2197,16 @@ void Population(uint32_t bots, uint32_t fillPerHour, uint32_t streamPerHour, uin
                           << " (" << row.aimSmallest[aim] << "-" << row.aimLargest[aim] << ", "
                           << row.aimTargets[aim] / guilds << ")";
             }
+            std::cout << "\n";
+        }
+        std::cout << "Meetings a guild and week by aim (members of their level bands)\n";
+        for (Row const& row : rows)
+        {
+            std::cout << std::setw(4) << row.day;
+            for (std::size_t aim = 0; aim < AIM_COUNT; ++aim)
+                std::cout << std::setw(8) << row.meetings[aim] * 0.7 / std::max<uint32_t>(row.aims[aim], 1) << " ("
+                          << static_cast<double>(row.meetingBands[aim]) / std::max<uint32_t>(row.meetings[aim], 1)
+                          << ")";
             std::cout << "\n";
         }
         std::cout << "At the cap: kept as a raiding guild's member, kept as a leader, replaceable now | replaced a day,"

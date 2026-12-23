@@ -23,7 +23,9 @@
 // one guild's members or one bot's offers. The first values are judged by the population that
 // tests/guild-rules-selftest.cpp simulates.
 //
-// - Spans are seconds of running server time; the span between two judgements of a change is played time.
+// - Spans are seconds of running server time; the span between two judgements of a change is played time. The spans
+//   that end a guild or its leader's time are counted (RunningSpan), never read from a date: a server that was down for
+//   weeks finds nobody gone.
 // - A friend is a pair at or above FriendRules' friend score; the caller counts them.
 // - Every worth is a sum of parts between 0 and 1 times their weight, so a bar can be read against the weights.
 namespace GuildRules
@@ -40,6 +42,33 @@ constexpr uint32_t NEAR_LEVELS = 5;
 inline bool LevelsNear(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) <= NEAR_LEVELS; }
 
 inline bool NearCap(uint32_t level, uint32_t cap) { return level + NEAR_LEVELS >= cap; }
+
+// ---- Running time
+
+constexpr uint32_t SPAN_STORED_EVERY = HOUR;  // what a crash can take from a span at most
+
+// How long something has held, counted from look to look
+struct RunningSpan
+{
+    uint32_t seconds = 0;
+    uint32_t stored = 0;  // the seconds its row holds
+};
+
+// The running time between two looks at one thing. `lastLook` is memory only, 0 before the first look since the start:
+// that one counts nothing, whatever the date was before
+inline uint32_t SinceLook(uint32_t lastLook, uint32_t now) { return lastLook && now > lastLook ? now - lastLook : 0; }
+
+inline RunningSpan CountSpan(RunningSpan span, uint32_t elapsed, bool holds)
+{
+    span.seconds = holds ? span.seconds + std::min(elapsed, NEVER - span.seconds) : 0;
+    return span;
+}
+
+// A row is written when the span is over and once per hour of it; the shutdown writes the rest
+inline bool IsStoreDue(RunningSpan const& span)
+{
+    return span.seconds < span.stored || span.seconds - span.stored >= SPAN_STORED_EVERY;
+}
 
 // ---- Open or reserved
 
@@ -699,6 +728,160 @@ inline bool GuildEnds(uint32_t members, uint32_t aloneFor)
 
 // A bot at the cap the level 1 stream may not replace for its bot guild's sake
 inline bool KeptFromReplacement(Aim aim, Rank rank) { return aim == Aim::Raiding || rank == Rank::Leader; }
+
+// ---- Meetings
+
+// Members of a guild come together at a place and leave it in parties of five; it is no group. The times are game time
+enum class MeetingKind : uint8_t
+{
+    DungeonRun
+};
+constexpr std::array<std::string_view, 1> MEETING_KIND_WORDS = {"dungeon_run"};
+
+constexpr std::string_view MeetingKindWord(MeetingKind kind)
+{
+    return MEETING_KIND_WORDS[static_cast<std::size_t>(kind)];
+}
+
+constexpr uint32_t MEETING_MEMBERS = 5;              // of one level band: a party
+constexpr uint32_t DEFAULT_MEETING_GAP = 10 * HOUR;  // of a raiding guild, from the end of one to the start of the next
+constexpr uint32_t OTHERS_MEETING_GAPS = 3;          // another guild's gap is so many of them
+constexpr uint32_t MEETING_NOTICE = HOUR / 2;        // at least so long between its announcement and its start
+constexpr uint32_t MEETING_WAIT = HOUR / 4;          // after the start, for those who come late
+constexpr uint32_t MEETING_LASTS = 2 * HOUR;         // after the wait: a dungeon run
+
+struct LevelBand
+{
+    uint32_t lowest = 0;
+    uint32_t members = 0;
+};
+
+inline bool IsInBand(LevelBand const& band, uint32_t level)
+{
+    return level >= band.lowest && level <= band.lowest + NEAR_LEVELS;
+}
+
+// The levels no more than NEAR_LEVELS apart that most members have; of equals the higher. The caller gives the active
+// members' levels
+inline LevelBand FullestBand(std::vector<uint32_t> levels)
+{
+    std::sort(levels.begin(), levels.end());
+    LevelBand best;
+    std::size_t end = 0;
+    for (std::size_t i = 0; i < levels.size(); ++i)
+    {
+        while (end < levels.size() && levels[end] <= levels[i] + NEAR_LEVELS)
+            ++end;
+        uint32_t const members = static_cast<uint32_t>(end - i);
+        if (members >= best.members)
+            best = {levels[i], members};
+    }
+    return best;
+}
+
+struct Meeting
+{
+    uint32_t start = 0;
+    uint32_t end = 0;  // 0 = there was none
+};
+
+inline bool IsStanding(Meeting const& meeting, uint32_t now) { return now < meeting.end; }
+
+inline uint32_t MeetingGap(Aim aim, uint32_t raidingGap)
+{
+    return std::max<uint32_t>(raidingGap, 1) * (aim == Aim::Raiding ? 1 : OTHERS_MEETING_GAPS);
+}
+
+struct MeetingFacts
+{
+    uint32_t guild = 0;
+    Aim aim = Aim::Questing;
+    uint32_t bandMembers = 0;  // FullestBand
+    Meeting last;              // the standing one, or the last that ended
+    uint32_t now = 0;
+    uint32_t raidingGap = DEFAULT_MEETING_GAP;
+};
+
+// The guild's next meeting; nothing while one stands or too few members are of one level band. It follows the last one
+// by the gap. A first one comes somewhere in the first gap, by the guild's id, so that the guilds of a new world do not
+// all meet at once
+inline std::optional<Meeting> PlanMeeting(MeetingFacts const& facts)
+{
+    if (facts.bandMembers < MEETING_MEMBERS || IsStanding(facts.last, facts.now))
+        return std::nullopt;
+
+    uint32_t const gap = MeetingGap(facts.aim, facts.raidingGap);
+    uint32_t const soonest = facts.now + std::min(MEETING_NOTICE, gap);
+    uint64_t state = facts.guild;
+    uint32_t const start = facts.last.end ? std::max(facts.last.end + gap, soonest)
+                                          : soonest + static_cast<uint32_t>(TraitRules::NextRandom(state) % gap);
+    return Meeting{start, start + MEETING_WAIT + MEETING_LASTS};
+}
+
+struct MeetingSpot
+{
+    uint32_t map = 0;
+    uint32_t zone = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct MeetingPlace
+{
+    MeetingSpot spot;
+    bool capital = false;  // else an inn
+};
+
+// The index of the place, all of the guild's side: in the zone where most of the members that can come are, the inn
+// nearest to their middle; without an inn there the nearest capital of that map; else a capital by the guild's id
+inline std::optional<std::size_t> PickMeetingPlace(uint32_t guild, std::vector<MeetingSpot> const& members,
+                                                   std::vector<MeetingPlace> const& places)
+{
+    MeetingSpot home;
+    std::size_t most = 0;
+    for (MeetingSpot const& member : members)
+    {
+        MeetingSpot sum{member.map, member.zone};
+        std::size_t count = 0;
+        for (MeetingSpot const& other : members)
+            if (other.zone == member.zone && other.map == member.map)
+            {
+                sum.x += other.x;
+                sum.y += other.y;
+                ++count;
+            }
+        // Of equals the lower id, so the members' order does not matter
+        if (count > most || (count == most && member.zone < home.zone))
+        {
+            most = count;
+            home = {sum.map, sum.zone, sum.x / static_cast<float>(count), sum.y / static_cast<float>(count)};
+        }
+    }
+
+    std::optional<std::size_t> best;
+    float bestSquare = 0.0f;
+    std::vector<std::size_t> capitals;
+    for (std::size_t i = 0; i < places.size(); ++i)
+    {
+        MeetingPlace const& place = places[i];
+        if (place.capital)
+            capitals.push_back(i);
+        if (!most || place.spot.map != home.map || (!place.capital && place.spot.zone != home.zone))
+            continue;
+
+        float const dx = place.spot.x - home.x;
+        float const dy = place.spot.y - home.y;
+        float const square = dx * dx + dy * dy;
+        if (!best || (place.capital != places[*best].capital ? !place.capital : square < bestSquare))
+        {
+            best = i;
+            bestSquare = square;
+        }
+    }
+    if (!best && !capitals.empty())
+        best = capitals[guild % capitals.size()];
+    return best;
+}
 
 // ---- Leftover guilds
 

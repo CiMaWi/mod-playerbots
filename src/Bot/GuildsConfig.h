@@ -23,6 +23,9 @@ struct GuildsConfig
     uint32 ReservedPercent = GuildRules::DEFAULT_RESERVED_PERCENT;
     // 1..31536000 seconds of running time: a charter that is not full by then is given up. A test sets it short
     uint32 CharterSeconds = GuildRules::CHARTER_LIFE;
+    // 1..31536000 seconds of running time from the end of a raiding guild's meeting to the start of its next; another
+    // guild waits three times as long. A test sets it short
+    uint32 EventGapSeconds = GuildRules::DEFAULT_MEETING_GAP;
 };
 
 template <typename Struct>

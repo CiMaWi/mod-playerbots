@@ -223,11 +223,11 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_DEL_FRIENDSHIP, "DELETE FROM playerbots_friendship WHERE bot_a = ? AND bot_b = ?",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_GUILD_BOOK_ALL,
-                     "SELECT guild_id, aim, founder, founded, target, next_event, alone_since FROM playerbots_guild_book",
+                     "SELECT guild_id, aim, founder, founded, target, next_event, alone_for FROM playerbots_guild_book",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_GUILD_BOOK,
                      "REPLACE INTO playerbots_guild_book (guild_id, aim, founder, founded, target, next_event, "
-                     "alone_since) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     "alone_for) VALUES (?, ?, ?, ?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GUILD_BOOK, "DELETE FROM playerbots_guild_book WHERE guild_id = ?",
                      CONNECTION_ASYNC);
@@ -240,11 +240,11 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
     PrepareStatement(PLAYERBOTS_DEL_GUILD_CHARTER, "DELETE FROM playerbots_guild_charter WHERE owner = ?",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_GUILD_MEMBER_ALL,
-                     "SELECT guid, guild_id, joined, joined_played, judged_played FROM playerbots_guild_member",
+                     "SELECT guid, guild_id, joined, joined_played, judged_played, absent FROM playerbots_guild_member",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_GUILD_MEMBER,
-                     "REPLACE INTO playerbots_guild_member (guid, guild_id, joined, joined_played, judged_played) "
-                     "VALUES (?, ?, ?, ?, ?)",
+                     "REPLACE INTO playerbots_guild_member (guid, guild_id, joined, joined_played, judged_played, "
+                     "absent) VALUES (?, ?, ?, ?, ?, ?)",
                      CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_DEL_GUILD_MEMBER,
                      "DELETE FROM playerbots_guild_member WHERE guid = ? AND guild_id = ?", CONNECTION_ASYNC);

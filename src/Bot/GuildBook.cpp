@@ -59,7 +59,6 @@ constexpr size_t SWEEP_BOTS = 50;            // per world tick
 constexpr uint32 SWEEP_EVERY_SECONDS = 5;    // between two sweeps: one place per faction each
 constexpr uint32 FIRST_CENSUS_SECONDS = 60;  // after the start
 constexpr uint32 CENSUS_EVERY_SECONDS = GuildRules::HOUR;
-constexpr uint32 SIGN_IN_SECONDS = GuildRules::HOUR;  // after a start the bots are still coming online
 constexpr uint32 MAX_FIXTURE_DAYS = 3650;
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
@@ -505,7 +504,7 @@ void GuildBook::Load()
             entry.founded = fields[3].Get<uint32>();
             entry.target = fields[4].Get<uint32>();
             entry.nextEvent = fields[5].Get<uint32>();
-            entry.aloneSince = fields[6].Get<uint32>();
+            entry.alone.seconds = entry.alone.stored = fields[6].Get<uint32>();
         } while (result->NextRow());
     }
 
@@ -521,7 +520,11 @@ void GuildBook::Load()
             if (entry == _entries.end())
                 _deletedMembers.insert({id, bot});
             else
-                entry->second.members[bot] = {fields[2].Get<uint32>(), fields[3].Get<int32>(), fields[4].Get<int32>()};
+            {
+                uint32 const absent = fields[5].Get<uint32>();
+                entry->second.members[bot] = {
+                    fields[2].Get<uint32>(), fields[3].Get<int32>(), fields[4].Get<int32>(), {absent, absent}};
+            }
         } while (result->NextRow());
     }
 
@@ -644,6 +647,15 @@ void GuildBook::Update()
 void GuildBook::Shutdown()
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::Shutdown");
+    // What was counted since the last hourly write
+    for (auto const& [id, entry] : _entries)
+    {
+        if (entry.alone.seconds != entry.alone.stored)
+            _dirty.insert(id);
+        for (auto const& [bot, member] : entry.members)
+            if (member.absent.seconds != member.absent.stored)
+                _dirtyMembers.insert({id, bot});
+    }
     Flush();
     LOG_INFO("playerbots", "Guilds: {} entries, {} rows written and {} deleted since startup", _entries.size(),
              _rowsWritten, _rowsDeleted);
@@ -1406,14 +1418,7 @@ void GuildBook::Judge(uint32 id)
         _dirty.insert(id);
     }
 
-    uint32 const now = Now();
-    bool const alone = guild->GetMemberCount() == 1;
-    if (alone != (entry.aloneSince != 0))
-    {
-        entry.aloneSince = alone ? now : 0;
-        _dirty.insert(id);
-    }
-    KnowMembers(id, entry, *guild, now);
+    KnowMembers(id, entry, *guild, Now());
 }
 
 void GuildBook::KnowMembers(uint32 id, Entry& entry, Guild const& guild, uint32 now)
@@ -1445,18 +1450,21 @@ void GuildBook::KnowMembers(uint32 id, Entry& entry, Guild const& guild, uint32 
     }
 }
 
-uint32 GuildBook::OfflineFor(uint32 bot, uint32 logout, uint32 now) const
+void GuildBook::TallyAbsence(uint32 id, Entry& entry, Guild const& guild, uint32 now)
 {
-    auto const away = _away.find(bot);
-    if (away != _away.end())
-        return away->second;
-    if (ObjectAccessor::FindConnectedPlayer(PlayerGuid(bot)))
-        return 0;
+    uint32 const elapsed = GuildRules::SinceLook(entry.lastLook, now);
+    entry.lastLook = now;
 
-    // A server that was down for weeks must not find its leaders gone because others are online first
-    uint32 const uptime = static_cast<uint32>(GameTime::GetUptime().count());
-    uint32 const offline = Since(logout, now);
-    return uptime < SIGN_IN_SECONDS ? std::min(offline, uptime) : offline;
+    entry.alone = GuildRules::CountSpan(entry.alone, elapsed, guild.GetMemberCount() == 1);
+    if (GuildRules::IsStoreDue(entry.alone))
+        _dirty.insert(id);
+    for (auto& [bot, member] : entry.members)
+    {
+        member.absent =
+            GuildRules::CountSpan(member.absent, elapsed, !ObjectAccessor::FindConnectedPlayer(PlayerGuid(bot)));
+        if (GuildRules::IsStoreDue(member.absent))
+            _dirtyMembers.insert({id, bot});
+    }
 }
 
 std::vector<GuildRules::MemberFacts> GuildBook::MembersOf(Entry const& entry, Guild const& guild, uint32 now) const
@@ -1469,8 +1477,13 @@ std::vector<GuildRules::MemberFacts> GuildBook::MembersOf(Entry const& entry, Gu
         if (known == entry.members.end() && !OnBotAccount(PlayerGuid(guid)))
             continue;
 
-        facts.push_back({guid, known == entry.members.end() ? 0 : Since(known->second.joined, now),
-                         OfflineFor(guid, static_cast<uint32>(member.GetLogoutTime()), now),
+        // A bot that was never online since the book knows it has no row: it just joined and is not away
+        bool const hasRow = known != entry.members.end();
+        auto const away = _away.find(guid);
+        facts.push_back({guid, hasRow ? Since(known->second.joined, now) : 0,
+                         away != _away.end() ? away->second
+                         : hasRow            ? known->second.absent.seconds
+                                             : 0,
                          static_cast<GuildRules::Rank>(member.GetRankId())});
     }
     return facts;
@@ -1483,9 +1496,10 @@ void GuildBook::Govern(uint32 id, uint32 now)
     if (!guild)
         return;
 
-    Entry const& entry = found->second;
+    Entry& entry = found->second;
+    TallyAbsence(id, entry, *guild, now);
     uint32 leader = guild->GetLeaderGUID().GetCounter();
-    if (GuildRules::GuildEnds(guild->GetMemberCount(), entry.aloneSince ? Since(entry.aloneSince, now) : 0))
+    if (GuildRules::GuildEnds(guild->GetMemberCount(), entry.alone.seconds))
     {
         Remove(leader, id);
         return;
@@ -1746,7 +1760,7 @@ void GuildBook::Flush()
 
     for (auto const& [id, bot] : _dirtyMembers)
     {
-        Member const& member = _entries.at(id).members.at(bot);
+        Member& member = _entries.at(id).members.at(bot);
         PlayerbotsDatabasePreparedStatement* stmt =
             PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_GUILD_MEMBER);
         stmt->SetData(0, bot);
@@ -1754,12 +1768,14 @@ void GuildBook::Flush()
         stmt->SetData(2, member.joined);
         stmt->SetData(3, member.joinedPlayed);
         stmt->SetData(4, member.judgedPlayed);
+        stmt->SetData(5, member.absent.seconds);
+        member.absent.stored = member.absent.seconds;
         transaction->Append(stmt);
     }
 
     for (uint32 const id : _dirty)
     {
-        Entry const& entry = _entries.at(id);
+        Entry& entry = _entries.at(id);
         PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_GUILD_BOOK);
         stmt->SetData(0, id);
         stmt->SetData(1, static_cast<uint8>(entry.aim));
@@ -1767,7 +1783,8 @@ void GuildBook::Flush()
         stmt->SetData(3, entry.founded);
         stmt->SetData(4, entry.target);
         stmt->SetData(5, entry.nextEvent);
-        stmt->SetData(6, entry.aloneSince);
+        stmt->SetData(6, entry.alone.seconds);
+        entry.alone.stored = entry.alone.seconds;
         transaction->Append(stmt);
     }
 
@@ -1887,7 +1904,9 @@ std::string GuildBook::Describe(Subject const& subject) const
         text += Acore::StringFormat(", rank {}", RankIn(subject.guild, subject.bot));
         if (subject.entry)
             if (auto const member = subject.entry->members.find(subject.bot); member != subject.entry->members.end())
-                text += Acore::StringFormat(", in it for {} h", Since(member->second.joined, Now()) / GuildRules::HOUR);
+                text += Acore::StringFormat(", in it for {} h, away for {} h",
+                                            Since(member->second.joined, Now()) / GuildRules::HOUR,
+                                            member->second.absent.seconds / GuildRules::HOUR);
     }
     return text;
 }
@@ -2272,10 +2291,9 @@ bool GuildBook::HandleAgeCommand(ChatHandler* handler, char const* args)
     member.joinedPlayed -= played;
     member.judgedPlayed -= played;
     book._dirtyMembers.insert({subject.id, subject.bot});
-    if (entry.aloneSince)
+    if (subject.guild && subject.guild->GetMemberCount() == 1)
     {
-        // 0 means that it is not alone
-        entry.aloneSince -= std::min(entry.aloneSince - 1, back);
+        entry.alone = GuildRules::CountSpan(entry.alone, back, true);
         book._dirty.insert(subject.id);
     }
     book.Flush();

@@ -65,18 +65,21 @@ GuildRules::MasterTask MasterTaskOf(uint32 bot);
 // Each guild looks for a new member every GuildRules::INVITE_EVERY and invites one bot at a time; the invited bot's
 // answer is given here too. Searches, pending invitations and refusals are memory only: a restart forgets them.
 // `playerbots_guild_member` holds what the core does not know of a member: when it joined. From it come the ranks, the
-// heir of a leader that is gone and the moment a member may weigh another guild (after played time, once at a time). A
-// change is one call on the world thread: everything the core could refuse is asked before the leave, so no bot is
-// without a guild between its leave and its join. A leader left alone for a charter's life ends its guild.
+// heir of a leader that is gone and the moment a member may weigh another guild (after played time, once at a time).
+// How long a member has been offline and a guild has had one member is counted while the server runs, not read from the
+// core's logout time: a stopped server takes no leader and ends no guild. A change is one call on the world thread:
+// everything the core could refuse is asked before the leave, so no bot is without a guild between its leave and its
+// join. A leader left alone for a charter's life ends its guild.
 class GuildBook
 {
 public:
     // A member that is a bot. A person's membership is not the book's: its rank stays as it is, it is no heir
     struct Member
     {
-        uint32 joined = 0;       // game time
-        int32 joinedPlayed = 0;  // seconds of its played time
-        int32 judgedPlayed = 0;  // when it last weighed another guild
+        uint32 joined = 0;                 // game time
+        int32 joinedPlayed = 0;            // seconds of its played time
+        int32 judgedPlayed = 0;            // when it last weighed another guild
+        GuildRules::RunningSpan absent{};  // offline without a break, 0 while online
     };
 
     struct Entry
@@ -86,11 +89,12 @@ public:
         uint32 founded = 0;  // the core's creation date: a guild id can be used again after a restart
         uint32 target = 0;
         uint32 nextEvent = 0;                          // game time, 0 = none
-        uint32 aloneSince = 0;                         // game time, 0 = it has more than one member
+        GuildRules::RunningSpan alone{};               // with one member, 0 while it has more
         std::unordered_map<uint32, Member> members{};  // by guid counter; the table playerbots_guild_member
         std::string name;                              // memory only: names a guild that is gone
         uint32 emblemFor = 0;  // memory only: the leader that has an emblem to buy, 0 once the guild has one
         // Memory only
+        uint32 lastLook = 0;                            // game time of the last TallyAbsence, 0 = none since the start
         uint32 fixedTarget = 0;                         // the fixture's, 0 = none
         uint32 nextSearch = 0;                          // game time, 0 = not set yet
         uint32 invited = 0;                             // the bot (guid counter) whose answer is awaited, 0 = none
@@ -163,8 +167,8 @@ public:
     static bool HandleRecruitCommand(ChatHandler* handler, char const* args);
     // .playerbots guild target <member | guild name> <size>: its target size until the restart, 0 = its own again
     static bool HandleTargetCommand(ChatHandler* handler, char const* args);
-    // .playerbots guild age <member> <days> [<played hours>]: it joined, and its guild has been alone, so much longer
-    // ago; it joined and last weighed another guild so many played hours earlier
+    // .playerbots guild age <member> <days> [<played hours>]: it joined so much longer ago and its guild, if it has one
+    // member, has been alone for so much longer; it joined and last weighed another guild so many played hours earlier
     static bool HandleAgeCommand(ChatHandler* handler, char const* args);
     // .playerbots guild away <member> <days>: it counts as offline for so long until the restart, 0 = as it is
     static bool HandleAwayCommand(ChatHandler* handler, char const* args);
@@ -212,8 +216,9 @@ private:
     void DisbandLeftovers();
     // After Judge, never at the load: the end of a guild left alone, the heir of a leader that is gone, the ranks
     void Govern(uint32 id, uint32 now);
+    // Counts the running time since the guild's last look to its offline members and to a guild of one
+    void TallyAbsence(uint32 id, Entry& entry, Guild const& guild, uint32 now);
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
-    uint32 OfflineFor(uint32 bot, uint32 logout, uint32 now) const;
     // The member leaves by the core; the last one's leave ends the guild and its entry
     void Remove(uint32 bot, uint32 id);
     // An open member whose span is over weighs its friends' guilds and a raiding one, and goes to the first worth it

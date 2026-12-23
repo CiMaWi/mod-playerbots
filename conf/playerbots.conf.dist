@@ -182,6 +182,11 @@ Playerbots.AllowAccountBots = 1
 # Allow/deny inviting altbots in the player's guild
 Playerbots.AllowGuildBots = 1
 
+# How often a bot guild meets: seconds of running server time from the end of a raiding guild's meeting to the start of
+# its next one. The other guilds wait three times as long
+# Default: 36000 (10 hours)
+Playerbots.Guilds.EventGapSeconds = 36000
+
 # Allow linking accounts for shared altbot control
 Playerbots.AllowTrustedAccountBots = 1
 
