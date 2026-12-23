@@ -145,7 +145,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                             // Trial x2: a control about to land on an enemy player protects better than most defences:
                             // it is cast to its end while the bot lives that long
                             if (!byPet && asker->asker == CastBreak::Asker::Defensive && own->spell &&
-                                Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f)
+                                Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 5.0f)
                             {
                                 Unit* const at = own->spell->m_targets.GetUnitTarget();
                                 if (at && at->IsPlayer() &&

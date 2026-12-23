@@ -28,6 +28,7 @@
 #include "PvpTestCounters.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Tune.h"
 #include "TacticIds.h"
 
 namespace
@@ -86,7 +87,7 @@ void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowM
 
     FakeBotState& state = botAI->GetTactics().GetFakeState();
     state.ClearPending();
-    if (!botAI->TacticEnabledHere(TacticId::Fake))
+    if (!(botAI->TacticEnabledHere(TacticId::Fake) || Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f))
         return;
 
     FakeParams const& params = state.Params;
@@ -242,7 +243,7 @@ std::atomic<uint32> tacticsSeen{0};
 // its skill for the trace line.
 void NoteFakeKickCast(Player* caster, Spell* spell)
 {
-    if (!(tacticsSeen.load(std::memory_order_relaxed) & TacticBit(TacticId::Fake)) || !caster || !spell)
+    if (!caster || !spell)
         return;
 
     SpellInfo const* const info = spell->GetSpellInfo();
@@ -266,7 +267,7 @@ void NoteFakeKickCast(Player* caster, Spell* spell)
             continue;
 
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(seer);
-        if (!botAI || !botAI->TacticEnabledHere(TacticId::Fake))
+        if (!botAI || !(botAI->TacticEnabledHere(TacticId::Fake) || Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f))
             continue;
 
         botAI->GetTactics().GetOpponentMemory().NoteKick(caster->GetGUID().GetCounter(), info->Id, nowMs);

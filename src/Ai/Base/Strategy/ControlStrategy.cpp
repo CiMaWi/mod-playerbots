@@ -674,11 +674,28 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     bool onlyInstant = false;
     // Trial x1: no control with a cast time while an enemy near may have an interrupt ready
     bool kickable = false;
+    auto const interruptYards = [&](std::size_t i)
+    {
+        // 2: by what the class interrupts with, 1: by how the enemy fights
+        if (Tune::Value(botAI, Tune::Key::Try1, 0.0f) < 2.0f)
+            return enemies[i].ranged || enemies[i].healer ? 25.0f : 6.0f;
+        switch (units[i]->getClass())
+        {
+            case CLASS_HUNTER:
+            case CLASS_PRIEST:
+            case CLASS_SHAMAN:
+            case CLASS_MAGE:
+            case CLASS_WARLOCK:
+                return 30.0f;
+            default:
+                return 6.0f;
+        }
+    };
     if (Tune::Value(botAI, Tune::Key::Try1, 0.0f) > 0.0f)
         for (std::size_t i = 0; i < units.size(); ++i)
             kickable = kickable ||
                        (!enemies[i].held &&
-                        bot->GetDistance(units[i]) <= (enemies[i].ranged || enemies[i].healer ? 25.0f : 6.0f) &&
+                        bot->GetDistance(units[i]) <= interruptYards(i) &&
                         EnemyPicture::Foresee(botAI, units[i], {EnemyPictureRules::Interrupt, 0}).chance >=
                             EnemyPictureRules::Chance::Expected);
     float const baited = Tune::Value(botAI, Tune::Key::Try7, 0.0f);
@@ -1089,6 +1106,61 @@ private:
     std::unordered_map<Action*, uint32> unknownSinceMs;  // the lookup that found no spell id
 };
 
+// Trial: an enemy that may have an interrupt ready is near enough to stop a cast of the bot
+bool CcUnderInterrupt(PlayerbotAI* botAI, Player* bot)
+{
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (!unit || !unit->IsPlayer() || !unit->IsInMap(bot) || !unit->IsAlive())
+            continue;
+        uint8 const cls = unit->getClass();
+        bool const ranged = cls == CLASS_HUNTER || cls == CLASS_PRIEST || cls == CLASS_SHAMAN || cls == CLASS_MAGE ||
+                            cls == CLASS_WARLOCK;
+        if (bot->GetDistance(unit) <= (ranged ? 30.0f : 6.0f) && !CcUnitControlled(unit) &&
+            EnemyPicture::Foresee(botAI, unit, {EnemyPictureRules::Interrupt, 0}).chance >=
+                EnemyPictureRules::Chance::Expected)
+            return true;
+    }
+    return false;
+}
+
+// Trial x6 (healers), x7 (the others): no cast longer than so many ms while an enemy near may interrupt it
+class ShortCastMultiplier : public Multiplier
+{
+public:
+    ShortCastMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "short cast") {}
+
+    float GetValue(Action* action) override
+    {
+        Player* const bot = botAI->GetBot();
+        uint32 const nowMs = getMSTime();
+        if (!untilMs || !FocusBefore(nowMs, untilMs))
+        {
+            untilMs = nowMs + 200;
+            float const limit =
+                Tune::Value(botAI, PlayerbotAI::IsHeal(bot) ? Tune::Key::Try6 : Tune::Key::Try7, 0.0f);
+            limitMs = limit > 0.0f && CcUnderInterrupt(botAI, bot) ? static_cast<uint32>(limit) : 0;
+        }
+        if (!limitMs || !action)
+            return 1.0f;
+
+        CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
+        if (!cast)
+            return 1.0f;
+        uint32 const id = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", cast->getSpell())->Get();
+        SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!info || info->PreventionType != SPELL_PREVENTION_TYPE_SILENCE ||
+            !(info->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT))
+            return 1.0f;
+        return info->CalcCastTime(bot) > limitMs ? 0.0f : 1.0f;
+    }
+
+private:
+    uint32 untilMs = 0;
+    uint32 limitMs = 0;
+};
+
 // G4c-b pet call-off (Avoid.PetCallOffEnable): the bot's pets and guardians stop attacking, and stop a cast at, an
 // enemy the bot keeps out (at the list's refresh, on the bot's own update)
 void CcCallOffPets(Player* bot, CcBotState& state)
@@ -1220,6 +1292,7 @@ void PvpCcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 
     // Trial: always there, idle without a chain (its GetValue is one test)
     multipliers.push_back(new CcChainGuardMultiplier(botAI));
+    multipliers.push_back(new ShortCastMultiplier(botAI));
 }
 
 void TacticCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -1353,7 +1426,7 @@ bool CcReadyTrigger::IsActive()
     if (!botAI->TacticEnabledHere(TacticId::Cc))
         return false;
     // Trial: no control at all, to see what controls are worth
-    if (Tune::Value(botAI, Tune::Key::Try7, 0.0f) >= 100.0f)
+    if (Tune::Value(botAI, Tune::Key::Try7, 0.0f) < 0.0f)
         return false;
 
     CcBotState& state = botAI->GetTactics().GetCcState();

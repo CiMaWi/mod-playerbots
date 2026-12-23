@@ -22,6 +22,7 @@
 #include "PvpTestCounters.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Tune.h"
 #include "Timer.h"
 #include "Value.h"
 
@@ -183,7 +184,7 @@ void TacticHooks::DecideFakeOn(PlayerbotAI* botAI, Player* bot, uint32 spellId)
 {
     // G5e: a long cast may be a fake (one tactic test; a pending fake ends with a new long cast)
     BotTactics const& tactics = botAI->GetTactics();
-    if (botAI->TacticEnabledHere(TacticId::Fake) || (tactics.fakeState && tactics.fakeState->Pending()))
+    if (botAI->TacticEnabledHere(TacticId::Fake) || Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f || (tactics.fakeState && tactics.fakeState->Pending()))
         DecideFakeCast(botAI, bot, spellId, getMSTime());
 }
 
