@@ -190,7 +190,7 @@ struct NewRpgInfo
         uint8 tried{0};        // a bit per point done or given up in this visit
         uint8 taken{0};        // points that became the side's while the bot worked there
         uint8 deaths{0};       // since its first arrival
-        uint8 lostWays{0};     // ways that failed since the last result
+        uint8 lostWays{0};     // ways that failed since the last arrival or result
         uint32 lostMs{0};      // the last of them
         bool inside{false};    // within the point's radius at the last tick
         uint32 setOutMs{0};    // the walk to the point began, or the bot was last inside

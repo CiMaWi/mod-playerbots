@@ -332,6 +332,8 @@ std::optional<bool> NewRpgOutdoorPvpAction::Way(Visit& data, WorldPosition const
     data.lostMs = 0;
     ::GoTo::Answer answer = ::GoTo::Answer::Going;
     std::optional<bool> const walk = Away(place, reach, &answer, false);
+    if (answer == ::GoTo::Answer::There)
+        data.lostWays = 0;
     if (answer != ::GoTo::Answer::Failed)
         return walk;
     char const* const word = LostWayWord();
