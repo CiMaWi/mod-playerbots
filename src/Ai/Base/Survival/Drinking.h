@@ -8,10 +8,10 @@
 #define PLAYERBOTS_DRINKING_H
 
 #include "DrinkRules.h"
+#include "Hiding.h"
 #include "MovementActions.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
-#include "Position.h"
 #include "Strategy.h"
 #include "Trigger.h"
 
@@ -24,8 +24,7 @@ struct Drinking
 {
     DrinkRules::State state;
     DrinkRules::Facts facts;
-    Position place;           // of the last question; a plan's end forgets it
-    bool found = false;       // `place` is one
+    Hiding hiding;            // a plan's end forgets it
     uint32 readMs = 0;        // the last read of the enemies
     uint32 noDrinkUntil = 0;  // the bags were asked and had none
 };

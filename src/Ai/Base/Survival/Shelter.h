@@ -7,10 +7,10 @@
 #ifndef PLAYERBOTS_SHELTER_H
 #define PLAYERBOTS_SHELTER_H
 
+#include "Hiding.h"
 #include "MovementActions.h"
 #include "Multiplier.h"
 #include "NamedObjectContext.h"
-#include "Position.h"
 #include "ShelterRules.h"
 #include "Strategy.h"
 #include "Trigger.h"
@@ -24,8 +24,7 @@ struct Shelter
 {
     ShelterRules::State state;
     ShelterRules::Facts facts;
-    Position place;      // of the last question
-    bool found = false;  // `place` is one
+    Hiding hiding;
 };
 
 class ShelterTrigger : public Trigger

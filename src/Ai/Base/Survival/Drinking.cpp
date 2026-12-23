@@ -22,7 +22,6 @@
 #include "Regroup.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
-#include "Steering.h"
 #include "Timer.h"
 #include "Upkeep.h"
 #include "UseItemAction.h"
@@ -80,7 +79,7 @@ void ReadEnemies(PlayerbotAI* botAI, DrinkRules::Facts& facts)
         if (!enemy || !enemy->IsAlive() || !enemy->IsInMap(bot))
             continue;
         bool const sees = PartyMemberValue::CastSees(bot, enemy);
-        facts.atPlace = facts.atPlace && !sees;
+        facts.atPlace = facts.atPlace && (!sees || PlayerbotAI::IsHeal(enemy));  // a healer does it no harm
         if (enemy->HasUnitState(UNIT_STATE_CONTROLLED))
             continue;
         bool const ranged = PlayerbotAI::IsRanged(enemy);
@@ -138,7 +137,7 @@ bool CouldDrink(Player* bot, bool running)
 // The plan just ended: the row, and the bot is as before it
 void AfterEnd(Player* bot, Drinking& drinking)
 {
-    drinking.found = false;
+    drinking.hiding.found = false;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "drink_end",
                        DrinkRules::Word(drinking.state.LastEnd()), drinking.facts.mateSeconds,
                        {{"mana", drinking.facts.manaPct}, {"paid", drinking.state.Paid() ? 1.0f : 0.0f}}, 0);
@@ -175,7 +174,7 @@ bool DrinkTrigger::IsActive()
     if (!running && (facts.manaPct >= (facts.healer ? DrinkRules::HEALER_PCT : DrinkRules::OTHER_PCT) ||
                      drinking->state.Refused(nowMs) || !HasDrink(botAI, *drinking, nowMs) || Flees(botAI)))
     {
-        drinking->found = false;  // a place found now would be stale at the next plan
+        drinking->hiding.found = false;  // a place found now would be stale at the next plan
         return false;
     }
 
@@ -198,24 +197,17 @@ bool DrinkTrigger::IsActive()
     if (facts.atPlace || facts.seated)
         facts.place = true;
     else if (bot->HasUnitState(UNIT_STATE_ROOT))
-        facts.place = drinking->found = false;
+        facts.place = drinking->hiding.found = false;
     // a bot itself in trouble begins no plan, and the question is its shelter's then (Shelter.cpp): asked by both in
     // turn, one of them may never get the answer
     else if (running || (facts.mateSeconds > DrinkRules::PARTNER_SECONDS &&
                          facts.ownSeconds > DrinkRules::PARTNER_SECONDS && !facts.enemyOn))
     {
-        Position place;
-        Steering::Asked const asked = Steering::HiddenPlace(botAI, place);
-        if (asked != Steering::Asked::Pending)
-        {
-            drinking->found = asked == Steering::Asked::Found;
-            drinking->place = place;
-        }
-        facts.place =
-            drinking->found || (asked == Steering::Asked::Pending && drinking->state.Now() == DrinkRules::Phase::Clear);
+        Seek(botAI, drinking->hiding);
+        facts.place = drinking->hiding.found || (running && drinking->hiding.asks);
     }
     else
-        facts.place = drinking->found = false;
+        facts.place = drinking->hiding.found = false;
 
     DrinkRules::Phase const before = drinking->state.Now();
     DrinkRules::Phase const now = drinking->state.Step(facts);
@@ -241,9 +233,10 @@ bool FightDrinkAction::Execute(Event /*event*/)
 
     // out of sight before anything else, also when an enemy came round meanwhile; a walk would end a drink that runs
     if (!drinking->facts.atPlace && !drinking->facts.seated)
-        return drinking->found &&
-               MoveTo(bot->GetMapId(), drinking->place.GetPositionX(), drinking->place.GetPositionY(),
-                      drinking->place.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
+        return drinking->hiding.found &&
+               MoveTo(bot->GetMapId(), drinking->hiding.place.GetPositionX(), drinking->hiding.place.GetPositionY(),
+                      drinking->hiding.place.GetPositionZ(), false, false, false, false,
+                      MovementPriority::MOVEMENT_COMBAT);
 
     if (bot->isMoving())
     {

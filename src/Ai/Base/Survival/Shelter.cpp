@@ -22,7 +22,6 @@
 #include "Regroup.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 
@@ -105,21 +104,16 @@ void Read(PlayerbotAI* botAI, Shelter& shelter)
     ReadEnemies(botAI, facts);
 }
 
-// The question for a place runs over several looks; the last answer holds meanwhile
-void Seek(PlayerbotAI* botAI, Shelter& shelter)
+void SeekPlace(PlayerbotAI* botAI, Shelter& shelter)
 {
     Player* const bot = botAI->GetBot();
-    Position place;
-    Steering::Asked const asked = Steering::HiddenPlace(botAI, place);
-    if (asked != Steering::Asked::Pending)
-    {
-        shelter.found = asked == Steering::Asked::Found;
-        shelter.place = place;
-    }
-    shelter.facts.place = shelter.found;
-    if (shelter.found)
+    Hiding& hiding = shelter.hiding;
+    Seek(botAI, hiding);
+    // a place that no longer serves is asked for anew on the way
+    shelter.facts.place = hiding.found || (hiding.asks && shelter.state.On());
+    if (hiding.found)
         shelter.facts.walkSeconds =
-            bot->GetExactDist2d(&shelter.place) * WAY_ROUND / std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
+            bot->GetExactDist2d(&hiding.place) * WAY_ROUND / std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
 }
 
 void Row(Player* bot, Shelter const& shelter, bool begins)
@@ -130,6 +124,12 @@ void Row(Player* bot, Shelter const& shelter, bool begins)
                        {{"health", facts.healthPct}, {"walk", facts.walkSeconds}}, 0);
 }
 }  // namespace
+
+bool Sheltering(PlayerbotAI* botAI)
+{
+    ItemUse::BotUsable const* const usable = botAI->botUsable.get();
+    return usable && usable->shelter && usable->shelter->state.On();
+}
 
 bool ShelterTrigger::IsActive()
 {
@@ -146,7 +146,7 @@ bool ShelterTrigger::IsActive()
     if (!bot->IsAlive() || !Live::FightsPlayers(bot))
     {
         shelter->state.Leave(getMSTime());
-        shelter->found = false;
+        shelter->hiding.found = false;
         if (before)
             Row(bot, *shelter, false);
         return false;
@@ -155,24 +155,24 @@ bool ShelterTrigger::IsActive()
     if (!before && (bot->GetHealthPct() >= ShelterRules::TROUBLE_PCT || shelter->state.Refused(getMSTime()) ||
                     Live::Of(botAI, bot).liveS >= ShelterRules::TROUBLE_SECONDS))
     {
-        shelter->found = false;  // a place found now would be stale at the next trouble
+        shelter->hiding.found = false;  // a place found now would be stale at the next trouble
         return false;
     }
     Read(botAI, *shelter);
     if (before ? !shelter->facts.atPlace : ShelterRules::Wants(shelter->facts))
-        Seek(botAI, *shelter);
+        SeekPlace(botAI, *shelter);
     else if (!before)
-        shelter->found = false;  // as above: not wanted now
+        shelter->hiding.found = false;  // as above: not wanted now
     bool const now = shelter->state.Step(shelter->facts);
     if (before != now)
         Row(bot, *shelter, now);
-    return now && !shelter->facts.atPlace && shelter->found;
+    return now && !shelter->facts.atPlace && shelter->hiding.found;
 }
 
 bool ShelterAction::isUseful()
 {
     Shelter const* const shelter = StateOf(botAI);
-    return shelter && shelter->state.On() && shelter->found && !shelter->facts.atPlace;
+    return shelter && shelter->state.On() && shelter->hiding.found && !shelter->facts.atPlace;
 }
 
 bool ShelterAction::Execute(Event /*event*/)
@@ -183,8 +183,8 @@ bool ShelterAction::Execute(Event /*event*/)
     if (Spell* const cast = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         cast && cast->getState() == SPELL_STATE_PREPARING)
         bot->InterruptNonMeleeSpells(false);
-    return MoveTo(bot->GetMapId(), shelter->place.GetPositionX(), shelter->place.GetPositionY(),
-                  shelter->place.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
+    return MoveTo(bot->GetMapId(), shelter->hiding.place.GetPositionX(), shelter->hiding.place.GetPositionY(),
+                  shelter->hiding.place.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
 }
 
 float ShelterMultiplier::GetValue(Action* action)
