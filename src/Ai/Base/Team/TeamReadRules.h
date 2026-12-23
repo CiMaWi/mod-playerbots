@@ -29,8 +29,8 @@ struct Numbers
     float defenceS = 8.0f;           // a full defence puts a death off by this
     float edgeIn = 6.0f;             // the lead that starts a push or a hold
     float edgeOut = 2.0f;            // the lead under which it ends
-    float nearInS = 12.0f;           // the death it is about is at most this far away when it starts
-    float nearOutS = 18.0f;          // and when it goes on
+    float nearInS = 8.0f;            // the death it is about is at most this far away when it starts
+    float nearOutS = 12.0f;          // and when it goes on
     std::uint32_t openingMs = 5000;  // the opening lasts this long after the first contact
     std::uint32_t keepMs = 3000;     // a phase lasts so long at least, a death or a full defence aside
     std::uint32_t signsIn = 3;       // form Signs: so many of the four start a push
