@@ -177,19 +177,6 @@ public:
     }
 };
 
-class MangleCatTrigger : public DebuffTrigger
-{
-public:
-    MangleCatTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "mangle (cat)", 1, false, 0.0f) {}
-    bool IsActive() override
-    {
-        if (botAI->HasAura("prowl", bot))
-            return false;
-        return DebuffTrigger::IsActive() && !botAI->HasAura("mangle (bear)", GetTarget(), false, false, -1, true)
-            && !botAI->HasAura("trauma", GetTarget(), false, false, -1, true);
-    }
-};
-
 class FerociousBiteTimeTrigger : public Trigger
 {
 public:

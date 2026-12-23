@@ -33,13 +33,13 @@ inline constexpr auto ProtectionRows = spec::Rows(
     FleeHinderRows,
     // Rotation; Holy Shield's trigger renews it early: it keeps the rule
     SnareRows, spec::Renewal("holy shield", Subject::Self),
-    spec::Spender("hammer of wrath").When(spec::Trigger("target critical health")), ProtWisdomSwapRows, ThreatRows,
+    spec::Spender("hammer of wrath").When(spec::Trigger("target critical health")), ProtSealRows, ThreatRows,
     spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 3),
     spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),
     spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
     spec::Aoe("judgement of light", spec::Centre::Target, 2),
     spec::Spender("consecration").When(spec::Trigger("enough mana")), race::RaceCooldownRows,
-    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, ProtSealRows, AuraRows,
+    spec::Cooldown("avenging wrath", spec::CooldownUse::Damage), UtilityRows, AuraRows,
     // the old defaults; Judgement of Light stands in for Judgement of Wisdom
     spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),
     spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),

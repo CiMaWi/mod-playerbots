@@ -26,4 +26,9 @@ bool PetBarSpell(uint32 spellId);
 // for the action turns the pet). Defined in PlayerbotAICastCheck.cpp
 bool PetPressable(Pet* pet, SpellInfo const* spellInfo, Unit* target);
 
+// A press the pet's global cooldown alone refuses (KC.41: its own autocast holds it, a felhunter's Shadow Bite at every
+// global cooldown), the spell ready and the target in range and sight: the press waits for that cooldown as the core's
+// pending pet cast. Defined in PlayerbotAICastCheck.cpp
+bool PetWaitsForGlobalCooldown(Pet* pet, SpellInfo const* spellInfo, Unit* target);
+
 #endif
