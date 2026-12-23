@@ -686,7 +686,7 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     }
 
     // M9: the match log leaves the record of this arena to this job (it hands over the ratings at the arena's end)
-    MatchLog::Claim(arena->GetInstanceID(), _record.MatchId);
+    MatchLog::Claim(arena->GetInstanceID(), _record.MatchId, _params.Trace);
     // The invite decides the sides, so two teams of one faction can meet
     arena->SetArenaMatchmakerRating(TEAM_ALLIANCE, matchmakerRatingA);
     arena->SetArenaMatchmakerRating(TEAM_HORDE, matchmakerRatingB);

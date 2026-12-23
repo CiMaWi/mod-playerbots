@@ -83,7 +83,8 @@ struct PvpTestArenaParams
     // VT17: what each side plays without (Without.h's text, checked by the command), unset = none
     std::optional<std::string> WithoutA;
     std::optional<std::string> WithoutB;
-    // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
+    // G0e: trace=1: the match keeps its match trace, and the bots leave a natural trace (when that tracer is on and
+    // Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
     // pinned at the gather and unpinned at the tear-down

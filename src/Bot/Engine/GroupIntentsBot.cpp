@@ -11,6 +11,8 @@
 
 #include "BotTactics.h"
 #include "GroupClaims.h"
+#include "MatchTrace.h"
+#include "MatchTraceRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -24,6 +26,14 @@ GroupClaims::Store& StoreOf(PlayerbotAI* botAI)
     if (!botAI->groupClaims)
         botAI->groupClaims = std::make_unique<GroupClaims::Store>();
     return *botAI->groupClaims;
+}
+
+// A goal begun or confirmed; a traced arena keeps a new one
+void WriteGoal(PlayerbotAI* botAI, GroupClaims::Intent intent, ObjectGuid unit,
+               uint32 keepMs = GroupClaims::INTENT_KEEP_MS)
+{
+    if (StoreOf(botAI).WriteIntent(intent, unit.GetRawValue(), getMSTime(), keepMs))
+        MatchTrace::OnClaim(botAI->GetBot(), MatchTraceRules::ClaimIndex(intent), unit, 0);
 }
 }  // namespace
 
@@ -48,7 +58,7 @@ void GroupIntents::WriteTarget(PlayerbotAI* botAI, Unit* enemy)
     if (enemy)
     {
         if (botAI->GetBot()->GetGroup())
-            StoreOf(botAI).WriteIntent(GroupClaims::Intent::Target, enemy->GetGUID().GetRawValue(), getMSTime());
+            WriteGoal(botAI, GroupClaims::Intent::Target, enemy->GetGUID());
     }
     else if (botAI->groupClaims)
         botAI->groupClaims->EndIntent(GroupClaims::Intent::Target, GroupClaims::IntentEnd::Dropped);
@@ -57,21 +67,19 @@ void GroupIntents::WriteTarget(PlayerbotAI* botAI, Unit* enemy)
 void GroupIntents::WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs)
 {
     if (enemy && botAI->GetBot()->GetGroup())
-        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Burst, enemy->GetGUID().GetRawValue(), getMSTime(),
-                                   std::max(shownMs, GroupClaims::INTENT_KEEP_MS));
+        WriteGoal(botAI, GroupClaims::Intent::Burst, enemy->GetGUID(), std::max(shownMs, GroupClaims::INTENT_KEEP_MS));
 }
 
 void GroupIntents::WriteProtect(PlayerbotAI* botAI, Unit* mate)
 {
     if (mate && botAI->GetBot()->GetGroup())
-        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Protect, mate->GetGUID().GetRawValue(), getMSTime());
+        WriteGoal(botAI, GroupClaims::Intent::Protect, mate->GetGUID());
 }
 
 void GroupIntents::WriteRetreat(PlayerbotAI* botAI, Unit* mate, uint32 keepMs)
 {
     if (botAI->GetBot()->GetGroup())
-        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Retreat, mate ? mate->GetGUID().GetRawValue() : 0, getMSTime(),
-                                   keepMs);
+        WriteGoal(botAI, GroupClaims::Intent::Retreat, mate ? mate->GetGUID() : ObjectGuid::Empty, keepMs);
 }
 
 bool GroupIntents::ProtectedByMate(PlayerbotAI* botAI, Unit const* mate)

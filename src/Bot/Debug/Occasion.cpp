@@ -18,6 +18,7 @@
 #include "Group.h"
 #include "ItemUsable.h"
 #include "LosTactic.h"
+#include "MatchTrace.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -233,8 +234,12 @@ void SamplePartnerSight(PlayerbotAI* botAI, Player* bot, Occasion::State& state,
 
 void Occasion::Note(PlayerbotAI* botAI, Kind kind)
 {
-    if (PvpTestCounterBlock* const block = botAI->GetPvpTestCountingBlock())
-        PvpTestRecordRules::NoteOccasion(block->Occasions.Stats[static_cast<uint32>(kind)], getMSTime());
+    PvpTestCounterBlock* const block = botAI->GetPvpTestCountingBlock();
+    if (!block)
+        return;
+
+    PvpTestRecordRules::NoteOccasion(block->Occasions.Stats[static_cast<uint32>(kind)], getMSTime());
+    MatchTrace::OnOccasion(botAI->GetBot(), static_cast<uint8>(kind));
 }
 
 void Occasion::Update(PlayerbotAI* botAI)
