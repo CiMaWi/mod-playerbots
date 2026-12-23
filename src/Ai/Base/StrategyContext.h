@@ -47,6 +47,7 @@
 #include "PullStrategy.h"
 #include "QuestStrategies.h"
 #include "RTSCStrategy.h"
+#include "SearchTacticStrategy.h"
 #include "RacialsStrategy.h"
 #include "RangedCombatStrategy.h"
 #include "ReactionStrategy.h"
@@ -96,6 +97,7 @@ public:
         creators["tactic interrupt"] = &StrategyContext::tactic_interrupt;
         creators["tactic defensive"] = &StrategyContext::tactic_defensive;
         creators["tactic drink"] = &StrategyContext::tactic_drink;
+        creators["tactic search"] = &StrategyContext::tactic_search;
         creators["world pvp"] = &StrategyContext::world_pvp;
         creators["distance"] = &StrategyContext::distance;
         creators["retreat"] = &StrategyContext::retreat;
@@ -167,6 +169,7 @@ private:
     static Strategy* tactic_interrupt(PlayerbotAI* botAI) { return new TacticInterruptStrategy(botAI); }
     static Strategy* tactic_defensive(PlayerbotAI* botAI) { return new TacticDefensiveStrategy(botAI); }
     static Strategy* tactic_drink(PlayerbotAI* botAI) { return new TacticDrinkStrategy(botAI); }
+    static Strategy* tactic_search(PlayerbotAI* botAI) { return new TacticSearchStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
     static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }
     static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }

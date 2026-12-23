@@ -1811,6 +1811,19 @@
             "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
         },
         {
+            "file": "hidden-search-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "hidden-search: \\d+ passed, 0 failed"
+        },
+        {
             "file": "hidden-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"

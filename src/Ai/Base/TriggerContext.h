@@ -33,6 +33,7 @@
 #include "RangeTriggers.h"
 #include "RpgTriggers.h"
 #include "RtiTriggers.h"
+#include "SearchTacticStrategy.h"
 #include "SpecRowTrigger.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
@@ -128,6 +129,7 @@ public:
         creators["burst potion"] = &TriggerContext::burst_potion;
         creators["prep drink"] = &TriggerContext::prep_drink;
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
+        creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
         creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
@@ -410,6 +412,7 @@ private:
     static Trigger* burst_potion(PlayerbotAI* botAI) { return new BurstTrigger(botAI, true); }
     static Trigger* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkTrigger(botAI); }
     static Trigger* safe_to_drink(PlayerbotAI* botAI) { return new SafeToDrinkTrigger(botAI); }
+    static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }
     static Trigger* not_dps_aoe_target_active(PlayerbotAI* botAI) { return new NotDpsAoeTargetActiveTrigger(botAI); }

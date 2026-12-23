@@ -722,6 +722,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     else
         nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.NonCombatStrategies);
 
+    AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::NonCombat);
+
     // Battleground switch
     if (player->InBattleground() && player->GetBattleground())
     {

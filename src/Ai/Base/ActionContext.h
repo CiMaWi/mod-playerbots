@@ -71,6 +71,7 @@
 #include "RpgSubActions.h"
 #include "RtiAction.h"
 #include "SayAction.h"
+#include "SearchTacticStrategy.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
 #include "SuggestWhatToDoAction.h"
@@ -143,6 +144,7 @@ public:
         creators["self defensive"] = &ActionContext::self_defensive;
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
+        creators["search hidden"] = &ActionContext::search_hidden;
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
@@ -392,6 +394,7 @@ private:
     static Action* self_defensive(PlayerbotAI* botAI) { return new SelfDefensiveAction(botAI); }
     static Action* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkAction(botAI); }
     static Action* safe_drink(PlayerbotAI* botAI) { return new SafeDrinkAction(botAI); }
+    static Action* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
     static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }
     static Action* dps_aoe(PlayerbotAI* botAI) { return new DpsAoeAction(botAI); }

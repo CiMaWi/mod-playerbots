@@ -6,6 +6,7 @@
 
 #include "HiddenMemory.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -14,7 +15,9 @@
 #include <vector>
 
 #include "AiObjectContext.h"
+#include "ArenaInterrupt.h"
 #include "Awareness.h"
+#include "BotTactics.h"
 #include "CellImpl.h"
 #include "EventLog.h"
 #include "EventWanted.h"
@@ -25,6 +28,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "Spell.h"
@@ -46,6 +50,7 @@ struct Store
     bool met = false;              // the last list met an enemy player in the fight: the work goes on
     HiddenRules::EnemyKey target;  // the bot's selection at the last step
     HiddenRules::EnemyKey duel;    // its opponent at the last step
+    HiddenSearch::Search search;
 };
 
 void Free::operator()(Store* store) const { delete store; }
@@ -376,6 +381,28 @@ void EndDuel(Player* bot, Store& store, std::uint32_t nowMs)
     store.duel = now;
 }
 
+// The own search: its landed cast takes places, its channel ends, its next cast wakes the engine
+void StepSearch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
+{
+    HiddenSearch::Search& search = store.search;
+    if (!search.live && (!HiddenRules::Latest(store.memory) || !botAI->TacticEnabledHere(TacticId::Search)))
+        return;
+    bool const channels = search.flying && search.channel;
+    Spell const* const channel = channels ? bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
+    bool const runs = channel && channel->GetSpellInfo()->Id == search.spell;
+    bool const landed = HiddenSearch::Landed(search, nowMs);
+    // A channel that broke before its first hit has shown nothing
+    if (landed && (runs || !channels))
+        HiddenRules::AreaEmpty(store.memory, search.at.x, search.at.y, search.radius);
+    bool const over = HiddenSearch::Step(search, store.memory, SearchSkill(botAI), nowMs);
+    if (runs && (landed || over))
+        bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+    if (over && EventLog::Wanted(EventLog::EventType::Hidden))
+        EventLog::Emit(bot, EventLog::EventType::Hidden, "search over", bot->getClass(), search.made);
+    if (HiddenSearch::Due(search, nowMs))
+        botAI->Wake();
+}
+
 void TakeStep(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
 {
     HiddenRules::Memory& memory = store.memory;
@@ -454,6 +481,7 @@ void TakeStep(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs
         store.nextLearnMs = nowMs + HiddenRules::LEARN_MS;
         Learn(bot, memory, nowMs);
     }
+    StepSearch(botAI, bot, store, nowMs);
 
     if (lost)
         ResetLists(botAI);
@@ -557,4 +585,43 @@ HiddenRules::Judged Judge(PlayerbotAI* botAI, Unit* unit)
 }
 
 bool Shown(PlayerbotAI* botAI, Unit* unit) { return unit && Judge(botAI, unit).by == HiddenRules::Answer::Live; }
+
+bool SearchDue(PlayerbotAI const* botAI)
+{
+    Store const* const store = botAI->hidden.get();
+    return store && HiddenSearch::Due(store->search, getMSTime());
+}
+
+HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI)
+{
+    BotTactics& tactics = botAI->GetTactics();
+    if (tactics.HasFullSkillAbility())
+        return HiddenSearch::SkillOf(0, 0);
+    ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
+    std::uint32_t const noticeMs =
+        ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(), ReactionEase::Common,
+                                       reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
+    return HiddenSearch::SkillOf(botAI->GetPvpSkill(), noticeMs);
+}
+
+void NoteSearch(PlayerbotAI* botAI, HiddenSearch::Order const& order, HiddenSearch::Area const& area, bool channel)
+{
+    Store* const store = botAI->hidden.get();
+    if (!store)
+        return;
+    Player* const bot = botAI->GetBot();
+    HiddenSearch::Pressed(store->search, order, area, channel, {bot->GetPositionX(), bot->GetPositionY()}, getMSTime());
+    if (!EventLog::Wanted(EventLog::EventType::Hidden))
+        return;
+    std::uint32_t const share = std::min(static_cast<std::uint32_t>(order.share * 1000.0f), 999u);
+    WorldLogFormat::Place const place{bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), order.x, order.y};
+    EventLog::EmitAt(bot->GetGUID().GetCounter(), place, EventLog::EventType::Hidden, "search", area.spell,
+                     store->search.made * 1000 + share);
+}
+
+void NoteNoSearch(PlayerbotAI* botAI, HiddenSearch::Answer answer)
+{
+    if (Store* const store = botAI->hidden.get())
+        HiddenSearch::Refused(store->search, answer, getMSTime());
+}
 }  // namespace HiddenMemory

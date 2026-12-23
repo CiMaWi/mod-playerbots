@@ -21,7 +21,8 @@
 enum class TacticEngine : uint8
 {
     Combat,
-    BattlegroundNonCombat  // the non-combat engine of a bot in a battleground (the prep drink)
+    BattlegroundNonCombat,  // the non-combat engine of a bot in a battleground (the prep drink)
+    NonCombat               // the non-combat engine anywhere
 };
 
 struct TacticStrategyRow
@@ -36,7 +37,7 @@ struct TacticStrategyRow
 constexpr uint32 TACTICS_HOLD_PLAN = TacticBit(TacticId::Hold) | TacticBit(TacticId::Plan);
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
 
-constexpr std::array<TacticStrategyRow, 11> TACTIC_STRATEGY_ROWS = {{
+constexpr std::array<TacticStrategyRow, 13> TACTIC_STRATEGY_ROWS = {{
     {TACTICS_HOLD_PLAN, "pvp hold", TacticEngine::Combat, false, false},
     {TACTICS_HOLD_PLAN, "arena focus", TacticEngine::Combat, true, false},
     {TACTICS_CC, "tactic cc", TacticEngine::Combat, false, false},
@@ -48,6 +49,8 @@ constexpr std::array<TacticStrategyRow, 11> TACTIC_STRATEGY_ROWS = {{
     {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::Combat, false, false},
     {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, false, true},
     {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::BattlegroundNonCombat, false, false},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat, false, false},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat, false, false},
 }};
 
 // The classes whose cleanses free a partner of crowd control: paladin 2, priest 5, shaman 7 (SharedDefines.h's

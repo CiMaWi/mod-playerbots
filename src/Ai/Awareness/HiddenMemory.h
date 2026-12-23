@@ -11,6 +11,7 @@
 #include <optional>
 
 #include "HiddenRules.h"
+#include "HiddenSearchRules.h"
 
 class ObjectGuid;
 class Player;
@@ -40,6 +41,12 @@ HiddenRules::Memory const* Read(PlayerbotAI const* botAI);  // nullptr without a
 // Ask before any read of a unit in the bot's fight. A creature that no player controls is always Live
 HiddenRules::Judged Judge(PlayerbotAI* botAI, Unit* unit);
 bool Shown(PlayerbotAI* botAI, Unit* unit);  // Judge answers Live; false for nullptr
+
+// The search for the enemy lost last (HiddenSearchRules.h). It lives in the store and runs only with TacticId::Search
+bool SearchDue(PlayerbotAI const* botAI);  // one pointer test for a bot that remembers nobody
+HiddenSearch::Skill SearchSkill(PlayerbotAI* botAI);
+void NoteSearch(PlayerbotAI* botAI, HiddenSearch::Order const& order, HiddenSearch::Area const& area, bool channel);
+void NoteNoSearch(PlayerbotAI* botAI, HiddenSearch::Answer answer);
 }  // namespace HiddenMemory
 
 #endif
