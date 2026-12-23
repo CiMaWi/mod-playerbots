@@ -909,11 +909,14 @@ bool Pending(Player* bot)
     return items && items->active;
 }
 
-bool LastInterrupted(Player* bot)
+bool LastInterrupted(Player* bot, std::uint32_t entry)
 {
     BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
-    return items && items->lastCount &&
-           items->lastUses[(items->lastHead + LAST_USES - 1) % LAST_USES].result.starts_with("interrupted");
+    for (std::size_t back = 1; items && back <= items->lastCount; ++back)
+        if (LastUse const& use = items->lastUses[(items->lastHead + LAST_USES - back) % LAST_USES];
+            !entry || use.entry == entry)
+            return use.result.starts_with("interrupted");
+    return false;
 }
 
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs)

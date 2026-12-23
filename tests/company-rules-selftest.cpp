@@ -192,6 +192,16 @@ void MasterRules()
     }
 }
 
+// GC5 (GR.23): who stands with a person, by its master and its group's purpose
+void StandRules()
+{
+    Check(StandsWithPerson(false, Kind::Company), "a random bot in a company stands with a person");
+    Check(!StandsWithPerson(false, Kind::Questing), "a random bot in a bot group does not");
+    Check(!StandsWithPerson(false, std::nullopt), "a lone random bot does not");
+    Check(StandsWithPerson(true, std::nullopt), "an alt with a person as its master does");
+    Check(!StandsWithPerson(false, std::nullopt), "an alt with no master does not");
+}
+
 void CommandRules()
 {
     Check(CommandLevel(Who::RandomBot, false) == Level::Talk, "a random bot only talks to a non-GM");
@@ -560,6 +570,12 @@ void WiringTable()
           "wiring: each member's facts name its kind (offline by account)");
     Check(!TakesMaster(Who::RandomBot) && TakesMaster(Who::SelfBot) && TakesMaster(Who::AccountBot),
           "wiring: a random bot takes no master at the accept or a login; the others do");
+    Check(Followed(Who::RandomBot, 0, 1, 0) == 0, "followed: a random bot does not follow the leader of its company");
+    Check(Followed(Who::RandomBot, 0, 2, 1) == 1, "followed: once asked, a random bot follows the person who asked");
+    Check(Followed(Who::RandomBot, 3, 2, 1) == 3 && Followed(Who::AccountBot, 3, 2, 0) == 3,
+          "followed: a master comes first");
+    Check(Followed(Who::AccountBot, 0, 2, 0) == 2 && Followed(Who::SelfBot, 0, 2, 0) == 2,
+          "followed: a masterless bot that takes a master follows the leader");
 
     std::vector<WiredRow> const rows = {
         {"a person joins a bot-led questing pair",
@@ -739,13 +755,25 @@ void AfterRules()
     Roster const company = {person, random, alt};
     Roster const bots = {random2, random};
 
-    Check(WaitsForRaise(Who::RandomBot, false, company),
+    uint32_t const bound = Clocks{}.raiseSeconds;
+    Check(WaitsForRaise(Who::RandomBot, false, company, 0, 0, bound),
           "raise: a random bot in a person's group waits for a resurrection without a master");
-    Check(!WaitsForRaise(Who::RandomBot, false, bots) && !WaitsForRaise(Who::RandomBot, false, {random2, alt}),
+    Check(!WaitsForRaise(Who::RandomBot, false, bots, 0, 0, bound) &&
+              !WaitsForRaise(Who::RandomBot, false, {random2, alt}, 0, 0, bound),
           "raise: a random bot among bots releases at once, as before");
-    Check(WaitsForRaise(Who::AccountBot, true, company) && !WaitsForRaise(Who::AccountBot, false, company) &&
-              WaitsForRaise(Who::SelfBot, true, bots) && !WaitsForRaise(Who::SelfBot, false, company),
-          "raise: an alt or a self bot keeps upstream's master test");
+    // GC6 (GR.24): the wait ends once both the death and the group's last fight lie the bound back
+    Check(bound == 120 && WaitsForRaise(Who::RandomBot, false, company, bound - 1, bound, bound) &&
+              !WaitsForRaise(Who::RandomBot, false, company, bound, bound, bound) &&
+              !WaitsForRaise(Who::RandomBot, true, company, bound, bound, bound),
+          "raise: the wait for a raise ends at the bound");
+    Check(WaitsForRaise(Who::RandomBot, false, company, 10 * bound, 0, bound) &&
+              WaitsForRaise(Who::RandomBot, false, company, 10 * bound, bound - 1, bound),
+          "raise: while the group's fight goes on, or just ended, the bot still waits");
+    Check(WaitsForRaise(Who::AccountBot, true, company, 10 * bound, 10 * bound, bound) &&
+              !WaitsForRaise(Who::AccountBot, false, company, 0, 0, bound) &&
+              WaitsForRaise(Who::SelfBot, true, bots, 10 * bound, 10 * bound, bound) &&
+              !WaitsForRaise(Who::SelfBot, false, company, 0, 0, bound),
+          "raise: an alt or a self bot keeps upstream's master test, without a bound");
 
     Check(AsksAfterEnd(true, true, Kind::Dungeon, EndReason::Done) &&
               AsksAfterEnd(true, true, Kind::EliteQuest, EndReason::Deadline),
@@ -835,6 +863,9 @@ void WishTable()
     Clocks const low = Bounded({1, 1});
     Clocks const high = Bounded({100000, 100000});
     Clocks const under = Bounded({120, 30});
+    Check(Bounded({60, 600, 1}).raiseSeconds == RAISE_SECONDS_MIN &&
+              Bounded({60, 600, 100000}).raiseSeconds == RAISE_SECONDS_MAX && Bounded({}).raiseSeconds == 120,
+          "clocks: the raise bound, bounded, two minutes by default");
     Check(low.graceSeconds == GRACE_SECONDS_MIN && low.holdSeconds == HOLD_SECONDS_MIN &&
               high.graceSeconds == GRACE_SECONDS_MAX && high.holdSeconds == HOLD_SECONDS_MAX &&
               under.holdSeconds == 120 && Bounded({}).graceSeconds == 60 && Bounded({}).holdSeconds == 600,
@@ -1574,6 +1605,11 @@ void AimRules()
     Check(StaysFor(false, 52, true), "stay: the aim's quest still open keeps the member");
     Check(!StaysFor(false, 52, false), "stay: the aim's quest done or dropped: the review decides");
 
+    Check(HoldsQuestOrder(52, 52, true), "order: the company's open aim takes no member off the company's plan");
+    Check(!HoldsQuestOrder(52, 52, false), "order: the aim's quest done, its hand-in is ordered as ever");
+    Check(!HoldsQuestOrder(52, 60, true), "order: another quest is ordered as ever");
+    Check(!HoldsQuestOrder(0, 52, true) && !HoldsQuestOrder(0, 0, true), "order: a company without an elite aim");
+
     Check(!PersonInviteOpen(0, false, false), "invite: GroupInvitationPermission 0 declines a person's invitation");
     Check(PersonInviteOpen(1, false, false) && PersonInviteOpen(2, false, false), "invite: permission 1 or 2 opens");
     Check(!PersonInviteOpen(2, true, false), "invite: a battleground queue declines");
@@ -1594,6 +1630,32 @@ void AimRules()
         "aim: back to questing");
     Check(!book.SetAim(8, Kind::Questing, 0), "aim: an asker without a purpose refuses");
 }
+// GC7 (GR.25): which of the user's packets reach the bots of their own group, and whose a dungeon key is
+void PersonButtonRules()
+{
+    Check(ReachesCompany(0x19D) && ReachesCompany(0x322) && ReachesCompany(0x3C6),
+          "buttons: a shared quest, a ready check and its end reach the group's bots");
+    uint32_t reached = 0;
+    for (uint32_t opcode = 0; opcode <= 0xFFFF; ++opcode)
+        reached += ReachesCompany(static_cast<uint16_t>(opcode));
+    Check(reached == 3, "buttons: no other packet of the user reaches them");
+
+    struct Row
+    {
+        char const* name;
+        bool selfBot, otherPersonMaster, personInGroup, leaves;
+    };
+    Row const rows[] = {
+        {"a bot group loots its keys", false, false, false, false},
+        {"a company bot leaves the key to the person", false, false, true, true},
+        {"an account alt leaves it to its master", false, true, true, true},
+        {"an alt whose master is elsewhere leaves it too", false, true, false, true},
+        {"a self bot loots keys for itself", true, false, true, false},
+    };
+    for (Row const& row : rows)
+        Check(LeavesKeyToPerson(row.selfBot, row.otherPersonMaster, row.personInGroup) == row.leaves,
+              std::string("key: ") + row.name);
+}
 }  // namespace
 
 int main()
@@ -1601,6 +1663,7 @@ int main()
     KindRules();
     WhoRules();
     MasterRules();
+    StandRules();
     CommandRules();
     LeadRules();
     StepTable();
@@ -1618,6 +1681,7 @@ int main()
     PersonJoinRules();
     JoinTable();
     AimRules();
+    PersonButtonRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

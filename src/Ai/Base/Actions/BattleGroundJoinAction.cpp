@@ -180,7 +180,8 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
             if (!memberBotAI)
                 continue;
 
-            if (member->GetGroup() && memberBotAI->HasGameClientMaster())
+            // GC5 (GR.23): no team takes a bot out of the user's group, duel or trade
+            if (LadderMgr::WithRealPlayer(member))
                 continue;
 
             if (!sPlayerbotAIConfig.IsInRandomAccountList(member->GetSession()->GetAccountId()))

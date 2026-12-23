@@ -1925,12 +1925,7 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
         store.walkAttack = 0;
         return attacked;
     };
-    // A mounted bot's first call only dismounts; the attack follows in the same step, since a bot standing still has
-    // no watch step that would make the second call (part 4: the walk into the keep-out was refused meanwhile)
-    bool const mounted = bot->IsMounted();
     bool attacked = open();
-    if (attacked && mounted && !bot->IsMounted())
-        attacked = open();
     // The executor's engagement may also pass the creature over (its own rows): only an attack is the walk's
     if (executor)
     {
