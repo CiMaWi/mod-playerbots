@@ -175,6 +175,10 @@ void TestPlaceOnTheWay()
         return Crowd{static_cast<uint8_t>(at.Y > 1 ? 12 : at.Y < -1 ? 3 : 8), 0, 0, 0};
     };
     std::vector<Task> tasks = Isle::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth < Find(tasks, TaskKind::BossGroup, Isle::GATE)->Worth,
+          "right after the gate falls all go for it together");
+    field.TheirsOpenForMs = 200 * 1000;
+    tasks = Isle::Tasks(state, field);
     Task const* const group = Find(tasks, TaskKind::BossGroup, Isle::GATE);
     Task const* place = Find(tasks, TaskKind::Take, AIR);
     Check(group && place && place->Worth > group->Worth && place->Wanted == 9,
