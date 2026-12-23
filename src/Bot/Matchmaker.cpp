@@ -300,6 +300,12 @@ bool Matchmaker::Step(Request& request, uint32 now)
             if (!playerWaits)
             {
                 LOG_INFO("playerbots", "Matchmaker: {} left the queue before a pick", request.LeaderName);
+                WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "left",
+                                         playerMatched          ? "matched"
+                                         : request.Note.empty() ? "early"
+                                                                : "no_team",
+                                         getMSTimeDiff(request.QueuedAtMs, now) / IN_MILLISECONDS,
+                                         {{"size", static_cast<float>(request.Source.ArenaType)}});
                 return false;
             }
 

@@ -44,7 +44,7 @@ constexpr uint32 BringSeconds = 15 * MINUTE;
 std::array<uint8, 3> constexpr Types{ARENA_TYPE_2v2, ARENA_TYPE_3v3, ARENA_TYPE_5v5};
 
 // The share of the bot cap that kept teams take, and with those that log in for a player
-constexpr uint32 KeptCapDivisor = 4;
+constexpr uint32 KeptCapDivisor = 3;
 constexpr uint32 BroughtCapDivisor = 2;
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
@@ -146,18 +146,18 @@ void KeptTeams::Check(uint8 type, uint32 now)
     uint32 const wanted =
         std::min(sPlayerbotAIConfig.Ladder.KeptTeams, BotArenaTeams::Wanted(type, ArenaTeamPurpose::Ladder));
     std::vector<KeptTeamRules::Team> const teams = TeamsOf(type);
-    std::vector<std::size_t> const chosen = KeptTeamRules::Choose(teams, wanted, now);
-    std::size_t const mostBots = sRandomPlayerbotMgr.GetMaxAllowedBotCount() / KeptCapDivisor;
-    std::size_t bots = _members.size();
+    std::size_t otherBots = _members.size();
+    for (KeptTeamRules::Team const& team : teams)
+        otherBots -= team.KeptUntil ? std::min<std::size_t>(otherBots, team.Size) : 0;
+
+    std::vector<std::size_t> const chosen =
+        KeptTeamRules::Within(teams, KeptTeamRules::Choose(teams, wanted, now), otherBots,
+                              sRandomPlayerbotMgr.GetMaxAllowedBotCount() / KeptCapDivisor, now);
     std::unordered_map<uint32, Keep> kept;
     for (std::size_t const index : chosen)
     {
         KeptTeamRules::Team const& team = teams[index];
         bool const starts = !team.KeptUntil;
-        if (starts && bots + team.Size > mostBots)
-            continue;
-
-        bots += starts ? team.Size : 0;
         kept[team.Id] = {starts ? now + urand(KeepMinSeconds, KeepMaxSeconds) : team.KeptUntil, team.Brought};
         if (team.Online >= team.Size)
             continue;

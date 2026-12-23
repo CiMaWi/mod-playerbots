@@ -104,6 +104,20 @@ int main()
         Check(NearestOffline(teams, 1042, {1, 2, 3, 4, 7, 8, 9, 10}) == teams.size(), "none left");
     }
     {
+        // Room for two teams of five, both kept, the first one's time up
+        std::vector<Team> teams = Teams(10, 5);
+        teams[0].Online = teams[9].Online = 5;
+        teams[0].KeptUntil = now;
+        teams[9].KeptUntil = now + 5;
+        std::vector<std::size_t> const chosen = Within(teams, Choose(teams, 2, now), 0, 10, now);
+        Check(chosen.size() == 3 && Set(chosen).contains(0) && Set(chosen).contains(9),
+              "at the bot limit the next team logs in while the old one stands in");
+        teams[0].KeptUntil = now + 5;
+        Check(Within(teams, Choose(teams, 3, now), 0, 10, now).size() == 2,
+              "no more teams than the limit has room for");
+        Check(Within(teams, Choose(teams, 2, now), 9, 10, now).size() == 2, "a kept team is never cut short");
+    }
+    {
         // Two days in checks of 10 s: logins take a check, matches bind teams for 3 minutes, bots come online by chance
         std::mt19937 random(5);
         std::vector<Team> teams = Teams(40, 5);

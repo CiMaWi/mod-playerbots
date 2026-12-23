@@ -209,9 +209,7 @@ void LadderTeams::OnCandidates(QueryResult result)
         pool.Taken.assign(pool.Bots.size(), false);
     }
 
-    bool const relaxed = _stuck >= RelaxAfterChecks;
-    _strict = 0;
-    uint32 const refilled = Refill(pools, relaxed);
+    uint32 const refilled = Refill(pools, false) + Refill(pools, true);
     uint32 founded = 0;
     // The size furthest from its number first, the factions in turn; a size nobody can found a team of any more is
     // left for the next check
@@ -236,9 +234,8 @@ void LadderTeams::OnCandidates(QueryResult result)
         if (done[next][faction])
             faction = 1 - faction;
 
-        bool const fits = Found(Types[next], pools[faction], false);
-        _strict += fits;
-        if (fits || (relaxed && Found(Types[next], pools[faction], true)))
+        if (Found(next, faction, pools[faction], false) ||
+            (MayRelax(next, faction) && Found(next, faction, pools[faction], true)))
             ++founded;
         else
             done[next][faction] = true;
@@ -249,7 +246,14 @@ void LadderTeams::OnCandidates(QueryResult result)
     _founded += founded;
     _refilled += refilled;
     _short = IsShort();
-    _stuck = _short && !_strict ? _stuck + 1 : 0;
+    for (std::array<Tries, 2>& size : _tries)
+        for (Tries& tries : size)
+        {
+            // Nobody to choose from says nothing about the rules
+            uint32 const stuck = tries.Fits || !_short ? 0 : tries.Stuck + tries.Failed;
+            tries = {false, false, stuck};
+        }
+
     _note = Acore::StringFormat(
         "last check: {} free bots at level {} ({} alliance, {} horde), {} members refilled, "
         "{} teams founded",
@@ -306,15 +310,17 @@ uint32 LadderTeams::Refill(std::array<Pool, 2>& pools, bool relaxed)
             !TeamActivity::Instance().MayTake(team, TeamActivity::Use::Members))
             continue;
 
+        std::size_t const size = std::find(Types.begin(), Types.end(), team->GetType()) - Types.begin();
+        if (size == Types.size() || (relaxed && !MayRelax(size, faction)))
+            continue;
+
         PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()), ArenaTeamPurpose::Ladder);
         PartnerRules::Team rule = store.TeamOf(team, store.Percentile(team));
-        std::vector<ObjectGuid> joined = Fill(rule, pools[faction], field, false);
-        _strict += joined.size();
-        if (relaxed && rule.Members.size() < rule.Size)
-        {
-            std::vector<ObjectGuid> const more = Fill(rule, pools[faction], field, true);
-            joined.insert(joined.end(), more.begin(), more.end());
-        }
+        std::vector<bool> const& taken = pools[faction].Taken;
+        bool const anyFree = std::find(taken.begin(), taken.end(), false) != taken.end();
+        std::vector<ObjectGuid> const joined = Fill(rule, pools[faction], field, relaxed);
+        if (!relaxed && anyFree)
+            NoteTry(size, faction, !joined.empty());
 
         uint32 added = 0;
         for (ObjectGuid const guid : joined)
@@ -338,8 +344,19 @@ uint32 LadderTeams::Refill(std::array<Pool, 2>& pools, bool relaxed)
     return refilled;
 }
 
-bool LadderTeams::Found(uint8 type, Pool& pool, bool relaxed)
+void LadderTeams::NoteTry(std::size_t size, std::size_t faction, bool fits)
 {
+    (fits ? _tries[size][faction].Fits : _tries[size][faction].Failed) = true;
+}
+
+bool LadderTeams::MayRelax(std::size_t size, std::size_t faction) const
+{
+    return _tries[size][faction].Stuck >= RelaxAfterChecks;
+}
+
+bool LadderTeams::Found(std::size_t size, std::size_t faction, Pool& pool, bool relaxed)
+{
+    uint8 const type = Types[size];
     PartnerRules::Field const field = BotArenaTeams::Instance().FieldOf(type, ArenaTeamPurpose::Ladder);
     std::vector<size_t> founders;
     for (size_t i = 0; i < pool.Bots.size(); ++i)
@@ -368,6 +385,9 @@ bool LadderTeams::Found(uint8 type, Pool& pool, bool relaxed)
             continue;
         }
 
+        if (!relaxed)
+            NoteTry(size, faction, true);
+
         members.insert(members.begin(), captain);
         Player* founder = ObjectAccessor::FindConnectedPlayer(captain);
         if (!founder)
@@ -382,6 +402,9 @@ bool LadderTeams::Found(uint8 type, Pool& pool, bool relaxed)
 
         return true;
     }
+
+    if (!relaxed)
+        NoteTry(size, faction, false);
 
     return false;
 }

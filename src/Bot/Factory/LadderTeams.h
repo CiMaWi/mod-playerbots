@@ -8,6 +8,7 @@
 #define _PLAYERBOT_LADDERTEAMS_H
 
 #include <array>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -75,8 +76,13 @@ private:
     // any skill and any line-up, when nobody has fitted for some checks
     static std::vector<ObjectGuid> Fill(PartnerRules::Team& team, Pool& pool, PartnerRules::Field const& field,
                                         bool relaxed);
+    // One pass over the teams short of a member; relaxed: only those of a size and faction whose rules found nobody for
+    // some checks
     uint32 Refill(std::array<Pool, 2>& pools, bool relaxed);
-    bool Found(uint8 type, Pool& pool, bool relaxed);
+    bool Found(std::size_t size, std::size_t faction, Pool& pool, bool relaxed);
+    // What a try by the rules came to, where there were bots to choose from
+    void NoteTry(std::size_t size, std::size_t faction, bool fits);
+    bool MayRelax(std::size_t size, std::size_t faction) const;
 
     QueryCallbackProcessor _queries;
     bool _pending = false;
@@ -84,8 +90,13 @@ private:
     uint32 _timer = 0;
     uint32 _founded = 0;
     uint32 _refilled = 0;
-    uint32 _strict = 0;  // members and teams the rules found in this check
-    uint32 _stuck = 0;   // checks in a row that left a place open and found none
+    struct Tries
+    {
+        bool Failed = false;
+        bool Fits = false;
+        uint32 Stuck = 0;  // checks in which free bots were there and none fitted, since the last that did
+    };
+    std::array<std::array<Tries, 2>, 3> _tries{};  // by size and faction
     std::string _note = "not checked yet";
 };
 

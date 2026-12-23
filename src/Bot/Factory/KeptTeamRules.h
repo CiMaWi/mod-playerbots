@@ -117,6 +117,33 @@ inline std::vector<std::size_t> Choose(std::vector<Team> const& teams, std::uint
     return chosen;
 }
 
+// Of the chosen teams those that fit into `mostBots`, with `otherBots` kept beside this size: kept ones always, new
+// ones while there is room. A team whose time is up takes none, so the next one may log in while it stands in
+inline std::vector<std::size_t> Within(std::vector<Team> const& teams, std::vector<std::size_t> const& chosen,
+                                       std::size_t otherBots, std::size_t mostBots, std::uint32_t now)
+{
+    std::size_t bots = otherBots;
+    for (Team const& team : teams)
+        bots += team.IsHeld(now) ? team.Size : 0;
+
+    std::vector<std::size_t> fitting;
+    for (std::size_t const index : chosen)
+    {
+        Team const& team = teams[index];
+        if (!team.KeptUntil)
+        {
+            if (bots + team.Size > mostBots)
+                continue;
+
+            bots += team.Size;
+        }
+
+        fitting.push_back(index);
+    }
+
+    return fitting;
+}
+
 inline std::uint32_t Distance(Team const& team, std::uint32_t rating)
 {
     return std::max(team.Rating, rating) - std::min(team.Rating, rating);

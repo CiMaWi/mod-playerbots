@@ -6,6 +6,8 @@
 
 #include "TeamActivity.h"
 
+#include <algorithm>
+#include <array>
 #include <utility>
 
 #include "ArenaTeam.h"
@@ -181,10 +183,16 @@ bool TeamActivity::IsQueueBlocked(Player* bot) const
     if (!draining && !_anyClaim.load(std::memory_order_relaxed) && !_anyKept.load(std::memory_order_relaxed))
         return false;
 
+    std::array<uint32, LoadoutGrantRules::ARENA_TEAM_SLOTS> teams{};
+    for (uint8 slot = 0; slot < teams.size(); ++slot)
+        teams[slot] = bot->GetArenaTeamId(slot);
+
+    if (std::all_of(teams.begin(), teams.end(), [](uint32 teamId) { return !teamId; }))
+        return false;
+
     std::lock_guard<std::mutex> guard(_lock);
-    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
-        if (uint32 const teamId = bot->GetArenaTeamId(slot);
-            teamId && (draining || _claims.IsHeld(teamId) || _kept.contains(teamId)))
+    for (uint32 const teamId : teams)
+        if (teamId && (draining || _claims.IsHeld(teamId) || _kept.contains(teamId)))
             return true;
 
     return false;

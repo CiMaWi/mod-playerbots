@@ -320,9 +320,15 @@ bool BGJoinAction::isUseful()
     if (bot->InBattlegroundQueue())
         return false;
 
-    // Ladder moves (Playerbots.Ladder.Role): a member of a departing arena team does not queue
+    // A member of an arena team that departs or is kept free for a player does not queue, nor does its group
     if (TeamActivity::Instance().IsQueueBlocked(bot))
         return false;
+
+    if (Group* group = bot->GetGroup(); group && group->GetLeaderGUID() == bot->GetGUID())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource();
+                member && member != bot && TeamActivity::Instance().IsQueueBlocked(member))
+                return false;
 
     // do not try right after login
     if (getMSTimeDiff(bot->GetInGameTime(), GameTime::GetGameTimeMS().count()) < BG_JOIN_LOGIN_DELAY_MS)

@@ -2201,7 +2201,8 @@ Playerbots.Ladder.Teams5v5 = 20
 # Main role: whole ladder teams of each size kept online and free, spread over the ratings, so that one can answer a
 # player's arena queue at any time (0-100). Their members log in together and stay for one to three hours, then other
 # teams take their turn; as many other random bots log out, so the number of bots online stays the same. Kept
-# teams take a quarter of the bot cap at most and queue for no battleground meanwhile. When no free
+# teams take a third of the bot cap at most (3 teams of each size are 30 bots) and queue for no battleground
+# meanwhile. When no free
 # team fits a player's queue, the nearest offline team logs in for it, whatever this value is.
 # Command: .playerbots ladder pool status
 # Default: 3
@@ -3142,7 +3143,8 @@ Playerbots.ArenaTeam.CompLearning.Enable = 1
 # counts as the population mean 50, so the rule still applies). The acquaintance score
 # widens the allowed rating gap but never replaces the test: a big gap always refuses.
 # Otherwise the bot refuses in character (texts arena_team_recruit_*, translatable; never a number, never the skill).
-# Invites from other bots keep today's behaviour. 0 = every invite is accepted as before.
+# Invites from other bots keep today's behaviour. 0 = no such rule: a bot in no
+# arena team accepts every invite, one in a bot team refuses.
 # The starting values below are not tuned yet (E4).
 #   RatingAtSkill1, RatingAtSkill99 (0..10000): the team rating a bot of skill 1 / 99 considers its own level (linear).
 #   DeltaBase (0..10000): the rating gap every bot allows. DeltaPerAcquaintancePoint (0.0..1000.0): extra gap per

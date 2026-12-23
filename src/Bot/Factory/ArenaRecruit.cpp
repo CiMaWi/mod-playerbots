@@ -208,15 +208,15 @@ void ArenaRecruit::ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid)
     {
         // What the core would refuse, before the bot leaves its own team
         CharacterCacheEntry const* captain = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
+        bool const full = team->GetMembersSize() >= team->GetType() * 2u;
         bool const otherFaction = !captain || Player::TeamIdForRace(captain->Race) != bot->GetTeamId();
-        if (team->GetMembersSize() >= team->GetType() * 2u ||
-            (otherFaction && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA)))
+        if (full || (otherFaction && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA)))
         {
             WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
             bot->GetSession()->HandleArenaTeamDeclineOpcode(data);
             LOG_INFO("playerbots", "Bot {} <{}> declines Arena Team invite of <{}> (team {}): {}",
                      bot->GetGUID().ToString(), bot->GetName(), inviter->GetName(), team->GetId(),
-                     otherFaction ? "of the other faction" : "the team is full");
+                     full ? "the team is full" : "of the other faction");
             return;
         }
 
