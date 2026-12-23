@@ -59,6 +59,7 @@ struct MapRules
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
+    uint8_t Variant = 0;           // for a test match on a map with its own rules: another set of their numbers
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead

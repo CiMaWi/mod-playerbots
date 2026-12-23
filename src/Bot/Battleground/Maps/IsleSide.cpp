@@ -98,8 +98,9 @@ public:
         for (uint32 const number : GATES[team])
             field.OursIsOpen |= IsBroken(bg, number);
 
+        field.Lead = LeadEngine(bg, team);
         field.Guns = GunsWanted(bg, team);
-        state.Extra = Isle::Tasks(state, field);
+        state.Extra = Isle::Tasks(state, field, NumbersOf(_rules[team].Variant));
         return {};
     }
 
@@ -137,6 +138,19 @@ private:
         return node;
     }
 
+    static Isle::Rules NumbersOf(uint8 variant)
+    {
+        Isle::Rules rules;
+        // Nearly everybody together at the first place with engines
+        if (variant == 1)
+        {
+            rules.SecondHands = 3;
+            rules.AirHands = 0;
+        }
+
+        return rules;
+    }
+
     // One that was left on the way is lost for the plan
     static int Waiting(Battleground& bg, std::span<uint32 const> engines, Point const& park)
     {
@@ -151,6 +165,28 @@ private:
                        !engine->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && !engine->GetVehicleKit()->IsVehicleInUse() &&
                        Straight({engine->GetPositionX(), engine->GetPositionY()}, park) < stillThere;
             }));
+    }
+
+    static std::optional<Point> LeadEngine(Battleground& bg, TeamId team)
+    {
+        std::optional<Point> lead;
+        auto const look = [&](std::span<uint32 const> engines)
+        {
+            for (uint32 const number : engines)
+            {
+                Creature const* const engine = bg.GetBgMap()->GetCreature(bg.BgCreatures[number]);
+                if (!engine || !engine->IsAlive() || !engine->GetVehicleKit() ||
+                    !engine->GetVehicleKit()->IsVehicleInUse())
+                    continue;
+
+                Point const at = {engine->GetPositionX(), engine->GetPositionY()};
+                if (!lead || Straight(at, BEFORE_GATE[team]) < Straight(*lead, BEFORE_GATE[team]))
+                    lead = at;
+            }
+        };
+        look(WORKSHOP_ENGINES[team]);
+        look(DOCKS_ENGINES[team]);
+        return lead;
     }
 
     // Our guns nearest to an enemy engine with a driver before our gate: who stands there sees it

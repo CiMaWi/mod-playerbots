@@ -42,6 +42,7 @@ struct Field
     std::optional<Point> TheirBoss;
     std::optional<Point> OurBoss;
     Point BeforeTheirGate;
+    std::optional<Point> Lead;  // of our engines with a driver the one nearest to their gate
     std::optional<Point> Guns;  // of ours nearest to an enemy engine that stands before our keep
     bool TheirsIsOpen = false;
     bool OursIsOpen = false;
@@ -108,7 +109,7 @@ public:
         if (_field.TheirsIsOpen)
             GoIn();
         else if (haveEngines)
-            Add(TaskKind::Escort, GATE, _field.BeforeTheirGate, Free(), 1, WORTH_GATE);
+            Add(TaskKind::Escort, GATE, CompanyAt(), Free(), 1, WORTH_GATE);
 
         return std::move(_tasks);
     }
@@ -118,7 +119,7 @@ private:
     int Share(int hands) const
     {
         constexpr int full = 40;
-        return std::max(1, (hands * _hands + full / 2) / full);
+        return hands ? std::max(1, (hands * _hands + full / 2) / full) : 0;
     }
 
     int Free() const
@@ -201,6 +202,22 @@ private:
         task.Together = true;
     }
 
+    // Before their gate nobody lives long alone, and an engine alone neither: they go at the engine's pace, and wait
+    // where it is built
+    Point CompanyAt() const
+    {
+        if (_field.Lead)
+            return *_field.Lead;
+
+        for (Node const& node : _field.Engines)
+        {
+            if (node.Owner == Side::Us && node.Assault != Side::Them)
+                return node.Waiting ? node.Park : node.At;
+        }
+
+        return _field.BeforeTheirGate;
+    }
+
     // Who drives keeps that task; with their gate open nobody needs an engine
     void AddCrews()
     {
@@ -229,6 +246,9 @@ private:
 
     void AddSmall(Node const& node, int hands, float worth)
     {
+        if (!hands)
+            return;
+
         if (node.Assault == Side::Us)
             Add(TaskKind::HoldAssault, node.Id, node.At, Share(hands), 1, worth).EndsAtMs = node.TurnsAtMs;
         else if (node.Owner != Side::Us || node.Assault == Side::Them)

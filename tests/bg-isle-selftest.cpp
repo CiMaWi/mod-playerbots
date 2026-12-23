@@ -93,7 +93,10 @@ void TestEngines()
     field.Engines[0].Owner = Side::Us;
     std::vector<Task> tasks = Isle::Tasks(Army(40, {500, 0}), field);
     Task const* const gate = Find(tasks, TaskKind::Escort, Isle::GATE);
-    Check(gate && gate->Wanted > 15, "with engines the side goes along to the gate");
+    Check(gate && gate->Wanted > 15 && Straight(gate->At, field.Engines[0].At) < 1, "the company waits for an engine");
+    field.Lead = Point{700, 0};
+    std::vector<Task> const along = Isle::Tasks(Army(40, {500, 0}), field);
+    Check(Straight(Find(along, TaskKind::Escort, Isle::GATE)->At, *field.Lead) < 1, "and goes along with it");
     Check(Find(tasks, TaskKind::Guard, WORKSHOP), "two stay where they come from");
     field.Engines[0].Assault = Side::Them;
     tasks = Isle::Tasks(Army(40, {500, 0}), field);
