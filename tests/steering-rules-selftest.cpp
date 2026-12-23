@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 57;
+constexpr int INVARIANTS = 58;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -76,8 +76,8 @@ constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this d
 constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
 // Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees);
 // renewed at AT60, whose rule 1 drops the disc of a creature that fights someone else or runs home (0x87badffee98cb64f
-// before it)
-constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0x9740c7259145deacull;
+// before it), and at the reach that waits for no enemy that does not come (invariant 58; 0x9740c7259145deac before it)
+constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0xaf81c1351470c099ull;
 // The watch (AS16)
 constexpr std::uint32_t WATCH_SEED = 20261214;
 constexpr int WATCH_WORLDS = 4000;
@@ -185,7 +185,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "past-wide",
                                                            "order-end",
                                                            "past-closed",
-                                                           "walk-goal"};
+                                                           "walk-goal",
+                                                           "comes-now"};
 
 struct Tally
 {
@@ -1798,6 +1799,32 @@ void CaseChaser()
     script.walk.push_back(UnitEntry(1, Kind::FartherThan, 8.0f, Rank::TestKeepOut));
     script.walk.push_back(UnitEntry(2, Kind::FartherThan, 8.0f, Rank::TestKeepOut));
     Play(world, script, 20, NoStep);
+}
+
+// Invariant 58: a bot that wants to be near an enemy that targets it walks there while the enemy stands (a caster, or
+// another fighter that waits for the bot) or runs from it, and stands only for one that comes now
+void CaseComesNow()
+{
+    currentCase = "comes-now";
+    auto const first = [](bool moving, float angle)
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        Body enemy = Enemy(1, {7.0f, 0.0f});
+        enemy.unit.closesTo = 2.5f;
+        enemy.unit.targetsBot = true;
+        enemy.unit.state = UnitState::FightsBot;
+        enemy.unit.moving = moving;
+        enemy.unit.moveAngle = angle;
+        world.bodies.push_back(enemy);
+        Script script;
+        script.walk.push_back(UnitEntry(1, Kind::Within, 3.0f, Rank::FightReach));
+        Output out;
+        Play(world, script, 1, [&](int, Output const& step, Run const&) { out = step; });
+        return out.decision.move;
+    };
+    Check(58, first(false, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and stands");
+    Check(58, first(true, 0.0f) == Move::Go, "the bot waits for an enemy that targets it and runs from it");
+    Check(58, first(true, 0.5f * TWO_PI) == Move::Stand, "the bot walks into an enemy that comes to it");
 }
 
 // Invariant 5: a jump in place changes the place only
@@ -4878,6 +4905,7 @@ void HandMade()
     CasePocket();
     CaseStates();
     CaseChaser();
+    CaseComesNow();
     CaseHoldChaser();
     CaseBlink();
     CaseAllowedSpeed();
@@ -5815,7 +5843,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 64> MUTANTS{{
+constexpr std::array<MutantRow, 65> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5823,6 +5851,7 @@ constexpr std::array<MutantRow, 64> MUTANTS{{
     {Mutant::TiesByOrder, "breaks ties by candidate order alone", 4},
     {Mutant::VelocityFromPlaces, "takes a velocity from two places", 5},
     {Mutant::ChaserStraight, "carries a chaser straight on", 6},
+    {Mutant::WaitsForAnyChaser, "waits for an enemy that targets the bot and does not come", 58},
     {Mutant::NoLapse, "keeps a list without the lapse", 7},
     {Mutant::NoClock, "reports without the clock", 8},
     {Mutant::LastWorld, "reports from the previous step's world", 9},

@@ -69,6 +69,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
+#include "GroupIntentsBot.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
@@ -105,6 +106,7 @@
 #include "PetCast.h"
 #include "PetsAction.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotMgr.h"
@@ -113,6 +115,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "PvpFlag.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
@@ -718,6 +721,8 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // World PvP (WP23, WP24, WP38b): the engaged edge and leave check while in PvP combat or engaged, then the fight
     // episode's end (one empty() check and two flags while neither)
     WorldPvp::NoteEpisode(this, bot, getMSTime());
+    // The bot's PvP flag (WP58): a few compares for a bot with nothing to do
+    WorldPvp::UpdateFlag(this, bot, getMSTime());
 
     lastUpdateDiff = elapsed;
     // The work mask's second load: zero skips the timing row and the tactics' pre-gate hook, and travel's registered
@@ -4364,11 +4369,13 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     bool const focusAct = onFocus && ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
                                                       tactics->focusState->Target.Pick.Guid) == FocusAct::Focus;
-    auto const restoreFocusSelection = [this, &oldSel, target, focusAct]()
+    // After the cast and after a refused one alike: a bot left with another selection (itself, after a refused cast on
+    // itself) loses the walk to its target, which the steering layer keeps by the selection
+    auto const restoreSelection = [this, &oldSel, target, focusAct]()
     {
-        if (focusAct)
-            bot->SetSelection(
-                ObjectGuid(FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), true)));
+        if (oldSel || focusAct)
+            bot->SetSelection(ObjectGuid(
+                FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), focusAct)));
     };
 
     bot->SetSelection(target->GetGUID());
@@ -4386,7 +4393,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             tactics->GetTurnState().NoteCastWait(target->GetGUID().GetRawValue(), getMSTime());
 
             SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
-            restoreFocusSelection();
+            restoreSelection();
             return false;
         }
         // failWithDelay = true;
@@ -4397,7 +4404,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (failWithDelay)
     {
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
-        restoreFocusSelection();
+        restoreSelection();
         return false;
     }
 
@@ -4506,7 +4513,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
-        restoreFocusSelection();
+        restoreSelection();
         return false;
     }
 
@@ -4617,7 +4624,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             TellMasterNoFacing(out);
         }
 
-        restoreFocusSelection();
+        restoreSelection();
         return false;
     }
     // if (spellInfo->Effects[0].Effect == SPELL_EFFECT_OPEN_LOCK || spellInfo->Effects[0].Effect ==
@@ -4645,9 +4652,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
-    if (oldSel || focusAct)
-        bot->SetSelection(
-            ObjectGuid(FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), focusAct)));
+    restoreSelection();
 
     if (HasStrategy("debug spell", BOT_STATE_NON_COMBAT))
     {
@@ -4678,6 +4683,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         fightTally.NoteInterrupt(interruptVain);
     if (fightTally.IsOpen() && CombatRecord::BigCooldown(spellInfo))
         fightTally.NoteBigCooldown();
+    if (ItemUse::BurstOnPlayer(this, spellId))
+        GroupIntents::WriteBurst(this, aiObjectContext->GetValue<Unit*>("current target")->Get(),
+                                 static_cast<uint32>(std::max(spellInfo->GetMaxDuration(), 0)));
 
     tactics->AfterCast(spellId, spellInfo, spell, target,
                        {.oldSel = oldSel,

@@ -471,7 +471,9 @@
         {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
-                "src/Ai/World/Pvp"
+                "src/Ai/World/Pvp",
+                "src/Ai/World/Rpg",
+                "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -529,6 +531,11 @@
             "includes": [
                 "src/Ai/World/Pvp"
             ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "fight-list-rules-selftest.cpp",
+            "includes": ["src/Ai/Base/Value"],
             "success": "\\d+ passed, 0 failed"
         },
         {
@@ -599,6 +606,20 @@
                 "{core}/src/server/game/Maps"
             ],
             "success": "reach-rule: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-memory-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-flag-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "pvp-flag: \\d+ passed, 0 failed"
         },
         {
             "file": "ghost-wait-selftest.cpp",
@@ -752,6 +773,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "cooldown-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "target-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "target-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "defensive-rules-selftest.cpp",
@@ -1716,7 +1744,6 @@
             "file": "upkeep-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
-                "src/Ai/World",
                 "src/Ai/World/Rpg",
                 "src/Bot"
             ],

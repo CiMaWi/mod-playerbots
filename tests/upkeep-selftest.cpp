@@ -5,9 +5,8 @@
  */
 
 // Standalone check of the upkeep rules (src/Ai/World/Rpg/UpkeepRules.h): the grant (only a bot that keeps no
-// possessions), the guid mix of ShareSlot.h that world PvP's start-cost share uses (stable, monotone, near its
-// percent, the SQL form), the kind table, the sick gate (a sick bot rests: the status pick, the status update and the
-// rest timeout over a table of statuses) and the errand start.
+// possessions), the kind table, the sick gate (a sick bot rests: the status pick, the status update and the rest
+// timeout over a table of statuses) and the errand start.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -19,7 +18,6 @@
 #include "AwarenessRules.h"
 #include "BotKindRules.h"
 #include "ProfessionConfig.h"
-#include "ShareSlot.h"
 #include "UpkeepRules.h"
 
 namespace
@@ -65,51 +63,6 @@ void CheckPredicate()
         }
     Check(persistentNever, "a persistent bot gets no handout");
     Check(otherAlways, "a bot that is not persistent gets a handout");
-}
-
-// The guid mix of ShareSlot.h (world PvP's start-cost share; its only test)
-void CheckShare()
-{
-    using BotShare::InShare;
-    using BotShare::SHARE_PERCENT_MAX;
-    using BotShare::ShareSlot;
-    bool stable = true;
-    bool monotone = true;
-    bool inRange = true;
-    for (uint32_t guid = 0; guid < 10000; ++guid)
-    {
-        uint32_t const slot = ShareSlot(guid);
-        stable = stable && slot == ShareSlot(guid);
-        inRange = inRange && slot < SHARE_PERCENT_MAX;
-        for (uint32_t share = 0; share < SHARE_PERCENT_MAX; ++share)
-            if (InShare(guid, share) && !InShare(guid, share + 1))
-                monotone = false;
-    }
-    Check(stable, "the same guid always lands in the same slot");
-    Check(inRange, "every slot is 0..99");
-    Check(monotone, "a guid in the share at p% stays in at any larger p");
-    Check(!InShare(12345, 0), "share 0 holds nobody");
-    Check(InShare(12345, 100), "share 100 holds everybody");
-
-    // The formula as conf.dist and server-tools.md give it for SQL, with 64-bit arithmetic
-    bool sqlMatches = true;
-    for (uint64_t guid : {0ull, 1ull, 2ull, 1000ull, 65535ull, 123456ull, 4000000ull, 4294967295ull})
-    {
-        uint64_t const sql = (((guid * 2654435761ull) & 0xFFFFFFFFull) >> 16) % 100;
-        sqlMatches = sqlMatches && sql == ShareSlot(static_cast<uint32_t>(guid));
-    }
-    Check(sqlMatches, "the SQL formula gives the same slot");
-
-    // Over 10000 consecutive guids (bot guids are dense) the share lands within 1.5 points of p
-    for (uint32_t share : {1u, 5u, 10u, 25u, 50u, 90u})
-    {
-        uint32_t count = 0;
-        for (uint32_t guid = 1; guid <= 10000; ++guid)
-            count += InShare(guid, share) ? 1 : 0;
-        int32_t const deviation = static_cast<int32_t>(count) - static_cast<int32_t>(share * 100);
-        Check(std::abs(deviation) <= 150,
-              "share " + std::to_string(share) + "% holds " + std::to_string(count) + " of 10000 guids");
-    }
 }
 
 void CheckKinds()
@@ -456,7 +409,6 @@ void CheckSickErrandOpen()
 int main()
 {
     CheckPredicate();
-    CheckShare();
     CheckKinds();
     PrintKinds();
     CheckSickGate();
