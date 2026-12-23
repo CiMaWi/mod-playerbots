@@ -10,9 +10,12 @@
 #include <thread>
 
 #include "AiFactory.h"
+#include "BotCircleMgr.h"
 #include "BotPastMgr.h"
 #include "BotRecordMgr.h"
 #include "BridgeBotFactsRules.h"
+#include "CharacterCache.h"
+#include "ChatHelper.h"
 #include "DBCStores.h"
 #include "GameTime.h"
 #include "Guild.h"
@@ -33,10 +36,41 @@ namespace PlayerbotBridge
 {
 namespace
 {
+constexpr std::size_t MAX_CIRCLE_OTHERS = 2;  // The wire's bound
+
 void AddServant(std::vector<std::string>& servants, std::string const& name)
 {
     if (!name.empty() && std::find(servants.begin(), servants.end(), name) == servants.end())
         servants.push_back(name);
+}
+
+// LC20f: the bot's circle and the others in it, from the character cache (offline bots too); one without an entry is
+// left out. `statements` is the copy `before` is built from.
+void ReadCircle(uint32 guid, std::vector<PastRules::Statement> const& statements, std::optional<BotCircle>& circle)
+{
+    std::optional<BotCircleMgr::Row> const row = BotCircleMgr::Instance().Find(guid);
+    if (!row)
+        return;
+
+    BotCircle read;
+    read.id = row->CircleId;
+    read.kind = CircleRules::KindWord(row->Of);
+    read.shared = PastRules::SharedCount(statements, row->CircleId);
+    for (uint32 const member : BotCircleMgr::Instance().Members(row->CircleId))
+    {
+        if (member == guid || read.members.size() == MAX_CIRCLE_OTHERS)
+            continue;
+
+        ObjectGuid const memberGuid = ObjectGuid::Create<HighGuid::Player>(member);
+        CharacterCacheEntry const* character = sCharacterCache->GetCharacterCacheByGuid(memberGuid);
+        if (!character)
+            continue;
+
+        read.members.push_back({memberGuid.GetRawValue(), character->Name, ChatHelper::FormatRace(character->Race),
+                                std::string(FactsRules::ClassWord(character->Class)),
+                                character->Sex == GENDER_FEMALE ? "female" : "male"});
+    }
+    circle = std::move(read);
 }
 
 void ReadServants(Player* bot, std::vector<std::string>& servants)
@@ -196,7 +230,10 @@ bool ReadBotFacts(ObjectGuid const& botGuid, BotFacts& facts)
     if (bot->GetGuildId())
         if (Guild const* guild = sGuildMgr->GetGuildById(bot->GetGuildId()))
             facts.guild = guild->GetName();
-    facts.before = PastRules::Before(BotPastMgr::Instance().Statements(bot->GetGUID().GetCounter()));
+    // One copy, so that `before` and the circle's `shared` agree
+    std::vector<PastRules::Statement> const statements = BotPastMgr::Instance().Statements(bot->GetGUID().GetCounter());
+    facts.before = PastRules::Before(statements);
+    ReadCircle(bot->GetGUID().GetCounter(), statements, facts.circle);
     facts.visits = FactsRules::VisitFacts(BotRecordMgr::Instance().Visits(bot->GetGUID().GetCounter()),
                                           static_cast<uint32>(GameTime::GetGameTime().count()), VisitPlaceNames);
 
