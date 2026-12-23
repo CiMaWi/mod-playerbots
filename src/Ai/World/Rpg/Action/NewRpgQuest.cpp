@@ -1033,6 +1033,9 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     }
     if (approach != ::GoTo::Answer::Failed)
         return true;
+    // Someone the bot called is still in the air: the bot stays and looks again
+    if (AwaitsCalled() && object->GetTypeId() == TYPEID_UNIT && !object->ToCreature()->GetSpawnId())
+        return true;
     // Its stand point is not carried: skipped as a giver given up on
     memo.skippedQuestGivers[npcOrGo] = getMSTime();
     memo.questGiver.Clear();

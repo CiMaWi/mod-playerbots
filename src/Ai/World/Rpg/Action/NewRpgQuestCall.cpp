@@ -19,6 +19,7 @@
 #include "NewRpgInternal.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
+#include "ObjectUse.h"
 #include "Opcodes.h"
 #include "PlannerIndexViews.h"
 #include "Player.h"
@@ -89,19 +90,25 @@ private:
     std::optional<NewRpgHelpers::LogAccept> _take;
 };
 
-// The first option of the object's own talk, where a click opened one
-void PickOption(Player* bot, GameObject* object)
+// The first option of the object's own talk, once the click has opened one; the click may be a cast that takes a while
+bool PickOption(Player* bot, ObjectGuid const& object)
 {
-    if (object->GetGoType() != GAMEOBJECT_TYPE_GOOBER && object->GetGoType() != GAMEOBJECT_TYPE_QUESTGIVER)
-        return;
     GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
-    if (menu.Empty() || menu.GetSenderGUID() != object->GetGUID())
-        return;
+    if (menu.Empty() || menu.GetSenderGUID() != object)
+        return false;
     WorldPacket packet(CMSG_GOSSIP_SELECT_OPTION, 8 + 4 + 4);
-    packet << object->GetGUID() << menu.GetMenuId() << menu.GetMenuItems().begin()->first;
+    packet << object << menu.GetMenuId() << menu.GetMenuItems().begin()->first;
     bot->GetSession()->HandleGossipSelectOptionOpcode(packet);
+    return true;
 }
 }  // namespace
+
+bool NewRpgBaseAction::AwaitsCalled(uint32 questId) const
+{
+    RpgMemos const& memo = botAI->rpgMemos;
+    return memo.calledAt && (!questId || memo.calledQuest == questId) &&
+           GetMSTimeDiffToNow(memo.calledAt) < CALL_AGAIN_MS;
+}
 
 bool NewRpgBaseAction::CallQuestPerson()
 {
@@ -109,7 +116,14 @@ bool NewRpgBaseAction::CallQuestPerson()
     if (bot->IsInCombat() || bot->IsInFlight() || !bot->IsAlive())
         return false;
     if (memo.calledAt && GetMSTimeDiffToNow(memo.calledAt) < CALL_WAIT_MS)
+    {
+        if (!memo.calledAtObject.IsEmpty() && PickOption(bot, memo.calledAtObject))
+        {
+            memo.calledAtObject.Clear();
+            memo.calledAt = getMSTime();  // the person comes from now on
+        }
         return true;
+    }
     if (memo.callLookAt && GetMSTimeDiffToNow(memo.callLookAt) < CALL_LOOK_MS)
         return false;
     memo.callLookAt = getMSTime();
@@ -124,6 +138,7 @@ bool NewRpgBaseAction::CallQuestPerson()
     {
         memo.calledAt = getMSTime();
         memo.calledQuest = questId;
+        memo.calledAtObject.Clear();
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "call", how, 0.0f,
                            {{"entry", static_cast<float>(via)}, {"ender", ender ? 1.0f : 0.0f}}, questId);
     };
@@ -198,10 +213,17 @@ bool NewRpgBaseAction::CallQuestPerson()
         }
         if (!object->IsWithinDistInMap(bot, INTERACTION_DISTANCE))
             continue;
-        if (ItemUse::UseObject(bot, object, ItemUse::Caller::Quest).outcome != ItemUse::Outcome::Used)
+        // Its lock may want an opening spell, as a client casts it
+        ObjectUse::State const used = ObjectUse::Use(bot, object, ItemUse::Caller::Quest).state;
+        if (used == ObjectUse::State::Locked || used == ObjectUse::State::Refused)
+        {
+            memo.calledAt = getMSTime() - CALL_WAIT_MS;
+            memo.calledQuest = spot.quest;
             continue;
-        PickOption(bot, object);
+        }
         note(spot.quest, "object", spot.object, spot.ender);
+        if (!PickOption(bot, object->GetGUID()))
+            memo.calledAtObject = object->GetGUID();
         return true;
     }
     return false;

@@ -56,6 +56,7 @@ struct RpgMemos
     uint32 callLookAt{0};
     uint32 calledAt{0};
     uint32 calledQuest{0};
+    ObjectGuid calledAtObject;  // the object clicked, until the bot picked an option of its talk
     // END QUEST GIVER
 
     QuestSceneMemo scene;

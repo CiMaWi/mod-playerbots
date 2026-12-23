@@ -90,8 +90,8 @@ std::vector<Planner::QuestExec::PlaceKey> TriedOrClosed(Player* bot, NewRpgInfo:
         return left;
     bool open = false;
     for (uint32 i = 0; i < record->objectives.size(); ++i)
-        for (uint32 a = 0; record->objectives[i].kind == Planner::ObjectiveKind::Turnin &&
-                           a < record->objectives[i].areas.size();
+        for (uint32 a = 0;
+             record->objectives[i].kind == Planner::ObjectiveKind::Turnin && a < record->objectives[i].areas.size();
              ++a)
         {
             Planner::AreaPoint const& area = record->objectives[i].areas[a];
@@ -135,9 +135,10 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
             return false;
         Planner::QuestRecord const* record = index->Find(questId);
         Planner::QuestExec::Step const next =
-            record ? Planner::QuestExec::NextEnder(*record, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                                                   static_cast<uint8>(bot->GetTeamId()), TriedOrClosed(bot, data, *index))
-                   : Planner::QuestExec::Step{Act::NoPlace};
+            record
+                ? Planner::QuestExec::NextEnder(*record, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                                static_cast<uint8>(bot->GetTeamId()), TriedOrClosed(bot, data, *index))
+                : Planner::QuestExec::Step{Act::NoPlace};
         if (next.act != Act::TurnIn)
         {
             // The ender may be one that the bot calls to itself, once a fight is over
@@ -146,6 +147,8 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
             botAI->rpgMemos.callLookAt = 0;
             if (CallQuestPerson())
                 return true;
+            if (AwaitsCalled(questId))
+                return false;
             // No ender on this map (no_place), or every one tried (no_ender): the hook writes the QuestFail row
             RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Planner::QuestExec::EndWord(next)});
             return true;
