@@ -456,6 +456,43 @@ inline Record PieceRecord(Record record, std::uint32_t pieceEntry, std::uint8_t 
     record.inventoryType = inventoryType;
     return record;
 }
+
+// What a use does to the bot's walk. Refuse: no use now; Stop: the bot stops, the use comes with the next try; Use: now
+enum class WalkAnswer : std::uint8_t
+{
+    Refuse,
+    Stop,
+    Use
+};
+
+#ifdef ITEM_USE_RULES_MUTANTS
+enum class WalkMutant : std::uint8_t
+{
+    None,
+    AsksFirst,  // the stop is asked about before the check has answered
+    StopsStep   // a use stops a step the steering layer takes between two casts
+};
+inline WalkMutant walkMutant = WalkMutant::None;
+#endif
+
+// `cause` and `movingOnly`: Check's answer, and whether the engine refused only because the bot walks (food, drink, a
+// use with a cast time). `steps`: the steering layer takes a step between two casts, which goes on (AU12b); what the
+// engine takes on the move is used on the move. `mayStop` asks the steering layer, which counts a yes as a stop
+// and leaves the bot alone for a second (FOREIGN_STOP_MS): so it is asked only where the bot then stops
+template <typename Ask>
+WalkAnswer OnTheWalk(bool walking, Cause cause, bool movingOnly, bool steps, Ask const& mayStop)
+{
+#ifdef ITEM_USE_RULES_MUTANTS
+    if (walkMutant == WalkMutant::AsksFirst && walking)
+        mayStop();
+    steps = steps && walkMutant != WalkMutant::StopsStep;
+#endif
+    if (cause != Cause::None && !(walking && movingOnly))
+        return WalkAnswer::Refuse;
+    if (walking && !steps && mayStop())
+        return WalkAnswer::Stop;
+    return cause == Cause::None ? WalkAnswer::Use : WalkAnswer::Refuse;
+}
 }  // namespace ItemUse
 
 #endif

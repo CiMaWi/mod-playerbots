@@ -18,6 +18,7 @@
 #include "FoodActions.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
+#include "ItemUseRules.h"
 #include "LootObjectStack.h"
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
@@ -369,21 +370,22 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     }
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update, and a use the
-    // core would refuse never stops a walk
-    bool const mustStop = bot->isMoving() && !Steering::Refuses(botAI);
+    // core would refuse never stops a walk, nor asks the steering layer for the stop (ItemUse::OnTheWalk)
     uint32 engine = 0;
     ItemUse::Cause const cause = ItemUse::Check(bot, request, &engine);
     // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
     // mount, so a mounted bot's answer stands
-    bool const walkOnly =
-        mustStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
-    if (cause != ItemUse::Cause::None && !walkOnly)
+    bool const movingOnly = !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
+    ItemUse::WalkAnswer const answer =
+        ItemUse::OnTheWalk(bot->isMoving(), cause, movingOnly, Steering::StepsBetweenCasts(botAI),
+                           [this]() { return !Steering::Refuses(botAI); });
+    if (answer == ItemUse::WalkAnswer::Refuse)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
     }
 
-    if (mustStop)
+    if (answer == ItemUse::WalkAnswer::Stop)
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
