@@ -54,6 +54,7 @@
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Vehicle.h"
+#include "WarsongRules.h"
 
 // common bg positions
 Position const WS_WAITING_POS_HORDE_1 = {944.981f, 1423.478f, 345.434f, 6.18f};
@@ -1516,6 +1517,65 @@ uint8 BGTactics::GetWsgDefenderCount(Player const* bot)
     }
 }
 
+namespace
+{
+struct WsgDescent
+{
+    std::span<Position const> Points;
+    uint32 Landing;  // of the jump that starts at the point before
+};
+
+// The way from a side's graveyard down its ledge
+WsgDescent WsgLedge(TeamId team)
+{
+    static Position const horde[] = {
+        {1038.220f, 1420.197f, 340.099f}, {1029.242f, 1387.024f, 340.866f}, {1045.764f, 1389.831f, 340.825f},
+        {1057.076f, 1393.081f, 339.505f}, {1075.233f, 1398.645f, 323.669f}, {1096.590f, 1395.070f, 317.016f},
+        {1134.380f, 1370.130f, 312.741f},
+    };
+    static Position const alliance[] = {
+        {1415.548f, 1554.538f, 343.164f}, {1407.234f, 1551.658f, 343.432f}, {1385.325f, 1544.592f, 322.047f},
+        {1370.710f, 1543.550f, 321.585f}, {1339.410f, 1533.420f, 313.336f},
+    };
+    if (team == TEAM_HORDE)
+        return {horde, 4};
+    return {alliance, 2};
+}
+}  // namespace
+
+bool BGTactics::HangsInWsgJump()
+{
+    Battleground* const bg = bot->GetBattleground();
+    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || !bot->IsAlive() || !bot->movespline->Finalized())
+        return false;
+
+    auto const spot = [](Position const& at)
+    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        auto const [points, landing] = WsgLedge(team);
+        if (BgSide::HangsBetween(spot(points[landing - 1]), spot(points[landing]), spot(bot->GetPosition())))
+            return true;
+    }
+    return false;
+}
+
+bool BGTactics::FinishWsgJump()
+{
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        auto const [points, landing] = WsgLedge(team);
+        Position const& at = points[landing];
+        constexpr float ofThisLedge = 30.0f;
+        if (bot->GetExactDist(at) > ofThisLedge)
+            continue;
+        ClearWsgRoute();
+        ClearWsgJump();
+        return JumpTo(bot->GetMapId(), at.GetPositionX(), at.GetPositionY(), at.GetPositionZ());
+    }
+    return false;
+}
+
 BGTactics::WsgJumpResult BGTactics::WsJumpDown()
 {
     Battleground* bg = bot->GetBattleground();
@@ -1537,20 +1597,7 @@ BGTactics::WsgJumpResult BGTactics::WsJumpDown()
     if (!_wsgGraveyardDeparture && !_wsgJumpNextPoint && !towardEnemyBase && !belowLedge)
         return WsgJumpResult::NotApplicable;
 
-    Position const hordeJumpPositions[] = {
-        {1038.220f, 1420.197f, 340.099f}, {1029.242f, 1387.024f, 340.866f}, {1045.764f, 1389.831f, 340.825f},
-        {1057.076f, 1393.081f, 339.505f}, {1075.233f, 1398.645f, 323.669f}, {1096.590f, 1395.070f, 317.016f},
-        {1134.380f, 1370.130f, 312.741f},
-    };
-    Position const allianceJumpPositions[] = {
-        {1415.548f, 1554.538f, 343.164f}, {1407.234f, 1551.658f, 343.432f}, {1385.325f, 1544.592f, 322.047f},
-        {1370.710f, 1543.550f, 321.585f}, {1339.410f, 1533.420f, 313.336f},
-    };
-    std::span<Position const> positions = team == TEAM_HORDE ? std::span<Position const>(hordeJumpPositions)
-                                                             : std::span<Position const>(allianceJumpPositions);
-    constexpr uint32 hordeJumpPoint = 4;
-    constexpr uint32 allianceJumpPoint = 2;
-    uint32 jumpPoint = team == TEAM_HORDE ? hordeJumpPoint : allianceJumpPoint;
+    auto const [positions, jumpPoint] = WsgLedge(team);
     constexpr float departureRadius = 4.0f;
     constexpr float graveyardRadius = 12.0f;
     if (!_wsgJumpNextPoint)
@@ -1997,7 +2044,8 @@ bool WsgObjectiveRouteAction::isUseful()
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false, false, true) &&
                   !PlayerHasFlag::Stays(botAI) &&
-                  (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
+                  (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI) ||
+                   HangsInWsgJump());
     if (!useful)
         return false;
     if (botAI->IsHeal(bot) && ShouldYieldWsgTactics(botAI))
@@ -2019,6 +2067,13 @@ bool WsgObjectiveRouteAction::Execute(Event /*event*/)
 bool BGTactics::ExecuteWsgRoute()
 {
     _wsgState._wsgRouteBlocked = false;
+    // No way starts in the air: a jump that a cast or a stop broke off is made again
+    if (HangsInWsgJump())
+    {
+        _wsgState._wsgRouteBlocked = true;
+        return FinishWsgJump();
+    }
+
     ValidateWsgRoute();
     UpdateWsgRouteLane();
     // A corridor that leads past the gathering point goes on far behind it

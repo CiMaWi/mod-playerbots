@@ -271,6 +271,16 @@ void TestMusterKeeps()
     goers[0].At = goers[1].At = {500.0f, 0.0f};
     Check(waiting(few, 3, 66000).size() == 5, "and go on");
 }
+
+void TestHangs()
+{
+    constexpr Spot ledge = {{1057.1f, 1393.1f}, 339.5f};
+    constexpr Spot landing = {{1075.2f, 1398.6f}, 323.7f};
+    Check(HangsBetween(ledge, landing, {{1070.95f, 1397.33f}, 331.07f}), "a jump broken off half way hangs");
+    Check(!HangsBetween(ledge, landing, ledge) && !HangsBetween(ledge, landing, landing), "at its ends nobody does");
+    Check(!HangsBetween(ledge, landing, {{1066.0f, 1410.0f}, 331.0f}), "nor beside its way");
+    Check(!HangsBetween(ledge, landing, {{1066.0f, 1396.0f}, 317.0f}), "nor on the ground below");
+}
 }  // namespace
 
 int main()
@@ -283,6 +293,7 @@ int main()
     TestCompany();
     TestMeeting();
     TestMusterKeeps();
+    TestHangs();
     std::printf("bg-warsong selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
