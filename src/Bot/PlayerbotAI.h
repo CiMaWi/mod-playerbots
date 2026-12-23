@@ -735,6 +735,10 @@ public:
     // costs one flag test. The block stays until logout; a bot that never counted reads an empty one.
     void SetPvpTestCounting(bool on);
     bool IsPvpTestCounting() const { return pvpTestCounting; }
+    // VT6, while counting only: a death of the bot (spiritForm: it goes into Spirit of Redemption), and its health and
+    // mana at the arena's end
+    void AddPvpTestDeath(bool spiritForm = false);
+    void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
     void CountPvpTestReceivedCc(uint32 drGroup);
     void CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune);

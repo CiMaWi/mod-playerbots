@@ -1185,6 +1185,14 @@ public:
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
     }
 
+    // Map thread (the harness's timeout: world thread), after the core revived the dead and before it refills the
+    // living: the end state of a counting bot (test bench VT6)
+    void OnBattlegroundEndReward(Battleground* /*bg*/, Player* player, TeamId /*winnerTeam*/) override
+    {
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
+            botAI->ReadPvpTestEndState();
+    }
+
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
