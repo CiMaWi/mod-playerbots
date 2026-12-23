@@ -41,6 +41,10 @@ struct Row
     bool Dated = false;  // it answers an event, which has a due time of its own (Reaction.h)
 };
 
+// Whether a row that ran counts for the pace. What went out for another button does not: the button follows it, and as
+// the first press of a fight it is still free
+inline bool Counts(Row const& row) { return row.Press && row.Id != 0 && !(row.Marks & MARK_PREREQUISITE); }
+
 // Kept: what the engine needs to queue a held row again
 template <typename Kept>
 class Pass
@@ -104,7 +108,7 @@ public:
     // The row ran
     Pace::Pressed Went(Row const& row)
     {
-        return _state && row.Press && row.Id ? Pace::Press(*_state, row.Id, row.Rank, _nowMs) : Pace::Pressed();
+        return _state && Counts(row) ? Pace::Press(*_state, row.Id, row.Rank, _nowMs) : Pace::Pressed();
     }
 
 private:

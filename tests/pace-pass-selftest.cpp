@@ -392,6 +392,20 @@ void RunCases()
     bench.Run(NOW + 1550);
     Check(bench.ran == Ids{NEW}, "the button is held again after its form");
 
+    // The first press of a fight is free. Its form is no press of its own, so it does not take that place
+    bench = Make();
+    bench.state.Opening = true;
+    bench.acts[NEW].needs = {FORM};
+    rows(bench, NOW, {{NEW, 20.0f}, {FILLER, 10.0f}});
+    bench.Run(NOW);
+    Check(bench.ran == Ids{FORM}, "the opener's form");
+    rows(bench, NOW + 1550, {{NEW, 20.0f}, {FILLER, 10.0f}});
+    bench.Run(NOW + 1550);
+    Check(bench.ran == Ids{NEW}, "the opener is held after its form");
+    rows(bench, NOW + 3100, {{OTHER, 20.0f}, {FILLER, 10.0f}});
+    bench.Run(NOW + 3100);
+    Check(bench.ran == Ids{FILLER}, "the second press of a fight is free too");
+
     // Full ability, and a pass the pace leaves alone
     bench = Make();
     bench.who.HeldShare = 0.0f;

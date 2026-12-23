@@ -17,6 +17,7 @@
 #include "ItemUsable.h"
 #include "MovementActions.h"
 #include "NameIds.h"
+#include "PetCast.h"
 #include "Playerbots.h"
 #include "SpellHistory.h"
 #include "Timer.h"
@@ -101,7 +102,7 @@ bool EnginePace::Goes(EnginePass& pass, PacePass::Row const& row, Action* action
 
 void EnginePace::Went(PacePass::Row const& row)
 {
-    if (row.Press && row.Id)
+    if (PacePass::Counts(row))
         Pace::Press(botAI->GetBotSkill().GetPace(), row.Id, row.Rank, getMSTime());
 }
 
@@ -109,7 +110,11 @@ bool EnginePace::CooldownOver(Button const& button, uint32 id) const
 {
     Player* const bot = botAI->GetBot();
     if (button.SpellId)
-        return !bot->GetSpellHistory()->HasCooldown(id);
+    {
+        // A pet's spell cools down on the pet
+        Unit const* const caster = PetCasts(bot, id) ? static_cast<Unit const*>(bot->GetPet()) : bot;
+        return !caster->GetSpellHistory()->HasCooldown(id);
+    }
 
     // The offer names only what is ready
     if (!button.Item)
