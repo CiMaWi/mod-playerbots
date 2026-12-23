@@ -7,17 +7,15 @@
 #ifndef _PLAYERBOT_CLASSREAGENTREADER_H
 #define _PLAYERBOT_CLASSREAGENTREADER_H
 
-#include <vector>
-
 #include "ClassReagents.h"
 
 class Player;
 
-// The bought list of a bot's class spells (ClassReagents.h); the kept list is ItemUsageValue::ClassSpellReagents.
-// Read in ItemUsageValue.cpp.
+// The kept and the bought list of a bot's class spells (ClassReagents.h), from one walk over its spell map. Defined in
+// ItemUsageValue.cpp.
 namespace ClassReagentReader
 {
-std::vector<ClassReagents::Purchase> Bought(Player* bot);
+ClassReagents::Lists Read(Player* bot);
 }
 
 #endif

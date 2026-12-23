@@ -1061,7 +1061,7 @@ bool ItemUsageValue::IsItemNeededForClassSpell(ItemTemplate const* proto)
     return std::binary_search(reagents.begin(), reagents.end(), proto->ItemId);
 }
 
-static ClassReagents::Lists ReadClassSpells(Player* bot)
+ClassReagents::Lists ClassReagentReader::Read(Player* bot)
 {
     std::vector<ClassReagents::Spell> spells;
     uint8 const activeSpec = bot->GetActiveSpec();
@@ -1090,9 +1090,7 @@ static ClassReagents::Lists ReadClassSpells(Player* bot)
     return ClassReagents::Read(std::move(spells));
 }
 
-std::vector<uint32> ItemUsageValue::ClassSpellReagents(Player* bot) { return ReadClassSpells(bot).kept; }
-
-std::vector<ClassReagents::Purchase> ClassReagentReader::Bought(Player* bot) { return ReadClassSpells(bot).bought; }
+std::vector<uint32> ItemUsageValue::ClassSpellReagents(Player* bot) { return ClassReagentReader::Read(bot).kept; }
 
 static SpellInfo const* GetTemporaryEnchantSpell(ItemTemplate const* proto)
 {

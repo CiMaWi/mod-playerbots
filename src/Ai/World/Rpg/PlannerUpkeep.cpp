@@ -33,7 +33,7 @@
 #include "BotProfessionMgr.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
-#include "ClassReagents.h"
+#include "ClassReagentReader.h"
 #include "ContentLocks.h"
 #include "DBCStores.h"
 #include "GlyphRules.h"
@@ -813,6 +813,13 @@ void FillMounts(Player* bot, Snapshot& snapshot)
     }
 }
 
+void FillReagents(Player* bot, Snapshot& snapshot)
+{
+    ClassReagents::Lists lists = ClassReagentReader::Read(bot);
+    snapshot.knownReagents = std::move(lists.kept);
+    snapshot.boughtReagents = std::move(lists.bought);
+}
+
 }  // namespace
 
 StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto)
@@ -838,6 +845,8 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
     snapshot.level = static_cast<uint8>(bot->GetLevel());
     snapshot.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
     FillStockFacts(bot, snapshot);
+    if (kinds & StockBit(UpkeepStock::Reagent))
+        FillReagents(bot, snapshot);
     VisitBagItems(bot, [&](Item const* item) { AddStock(snapshot, index.get(), item, cls); });
     StockItem entry = StockEntryOf(facts, kinds, 0);
     for (StockItem const& owned : snapshot.stock)
@@ -944,7 +953,7 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
         TrainerList const* classList = index->ClassList(cls);
         TrainerList const* riding = index->RidingList(bot->getRace(true));
         FillKnown(bot, classList, snapshot.knownClassSpells, snapshot.canLearnClassSpells);
-        snapshot.knownReagents = ItemUsageValue::ClassSpellReagents(bot);
+        FillReagents(bot, snapshot);
         FillKnown(bot, riding, snapshot.knownRidingSpells, snapshot.canLearnRidingSpells);
         FillMounts(bot, snapshot);
         if (classList)
@@ -1306,7 +1315,8 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args)
     for (std::size_t kind = 0; kind < UPKEEP_STOCK_COUNT; ++kind)
     {
         UpkeepStock const stock = static_cast<UpkeepStock>(kind);
-        if (stock == UpkeepStock::Mount || stock == UpkeepStock::Use || stock == UpkeepStock::Tool)
+        if (stock == UpkeepStock::Mount || stock == UpkeepStock::Use || stock == UpkeepStock::Tool ||
+            stock == UpkeepStock::Reagent)
             continue;
         bool const measured = rates.usePerHour[kind] > 0.0f;
         use += Acore::StringFormat(
@@ -1316,6 +1326,14 @@ bool HandleNeedsCommand(ChatHandler* handler, char const* args)
     }
     handler->PSendSysMessage("PLANNER   use per hour: {}; ranged ammo subclass {}, equipped ammo damage {:.1f}", use,
                              snapshot.ammoSubClass, snapshot.ammoDamage / 1000.0f);
+    for (ClassReagents::Purchase const& purchase : snapshot.boughtReagents)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(purchase.item);
+        handler->PSendSysMessage("PLANNER   reagent {} {}: held {}, target {} ({} a cast{})", purchase.item,
+                                 proto ? proto->Name1 : "?", UpkeepNeeds::ReagentHeld(snapshot, purchase.item),
+                                 UpkeepNeeds::ReagentTarget(snapshot, purchase), purchase.units,
+                                 purchase.spare ? ", spare" : "");
+    }
     for (std::string const& line : UpkeepNeeds::DescribeAll(list))
         handler->PSendSysMessage("PLANNER   {}", line);
     // Demand's buys (item use WI9b): last in the order, from the gold above the reserve only, never due

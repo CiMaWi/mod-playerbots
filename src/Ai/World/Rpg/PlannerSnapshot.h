@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "ClassReagents.h"
 #include "ProfessionRules.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
@@ -193,6 +194,8 @@ struct Snapshot
     // The reagent items of the class spells the bot knows and pays reagents for, sorted
     // (ItemUsageValue::ClassSpellReagents)
     std::vector<std::uint32_t> knownReagents;
+    // Those of them the bot buys, each with the units of its dearest cast, sorted by item (ClassReagents.h)
+    std::vector<ClassReagents::Purchase> boughtReagents;
     // The riding skill the bot's best known mount of each kind needs; a riding rank is complete with a mount of its
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
@@ -266,6 +269,7 @@ struct Snapshot
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *
                    sizeof(std::uint32_t) +
+               boughtReagents.capacity() * sizeof(ClassReagents::Purchase) +
                gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
                ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
