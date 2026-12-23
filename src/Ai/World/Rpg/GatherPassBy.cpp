@@ -306,16 +306,18 @@ Gather::PassFate FateOf(PlayerbotAI* botAI, Gather::PassEntry const& entry)
     bool const node = guid.IsGameObject();
     Player* const bot = botAI->GetBot();
     uint32 const spawnId = entry.last.spawnId;
-    uint32 const taker =
-        spawnId ? NewRpgDoGatherAction::LastHarvester(node ? spawnId : spawnId | Gather::CREATURE_STOP,
-                                                      GetMSTimeDiffToNow(entry.firstLet.ms) + Gather::HARVEST_RUNS_MS)
-                : 0;
+    uint32 takenAgoMs = 0;
+    uint32 const taker = spawnId ? NewRpgDoGatherAction::LastHarvester(
+                                       node ? spawnId : spawnId | Gather::CREATURE_STOP,
+                                       GetMSTimeDiffToNow(entry.firstLet.ms) + Gather::HARVEST_RUNS_MS, takenAgoMs)
+                                 : 0;
+    uint32 const lookAgoMs = GetMSTimeDiffToNow(entry.last.ms);
     if (!node)
-        return Gather::FateOf(taker, bot->GetGUID().GetCounter(), true);
+        return Gather::FateOf(taker, bot->GetGUID().GetCounter(), true, takenAgoMs, lookAgoMs);
     GameObject const* const go = botAI->GetGameObject(guid);
     GameObjectData const* const spawn = spawnId ? sObjectMgr->GetGameObjectData(spawnId) : nullptr;
     bool const stands = go ? go->isSpawned() : spawn && spawn->mapid != bot->GetMapId();
-    return Gather::FateOf(taker, bot->GetGUID().GetCounter(), stands);
+    return Gather::FateOf(taker, bot->GetGUID().GetCounter(), stands, takenAgoMs, lookAgoMs);
 }
 
 std::string_view StepWord(Gather::PassStep step)

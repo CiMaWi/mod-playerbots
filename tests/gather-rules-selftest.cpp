@@ -33,6 +33,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
 #include <sstream>
@@ -435,6 +436,10 @@ void PassCases()
     Check(Gather::FateOf(7, 5, true) == PassFate::TakenOther && Gather::FateOf(5, 5, false) == PassFate::OwnTake &&
               Gather::FateOf(0, 5, false) == PassFate::Gone && Gather::FateOf(0, 5, true) == PassFate::Stands,
           "fate: another's cast, the bot's own, gone without a taker, still there (EC57)");
+    Check(Gather::FateOf(7, 5, false, 20000, 20000 + Gather::LEFT_MS) == PassFate::TakenOther &&
+              Gather::FateOf(7, 5, false, 20000, 20001 + Gather::LEFT_MS) == PassFate::Stands &&
+              Gather::FateOf(7, 5, true, 20000, 1000) == PassFate::TakenOther,
+          "fate: a target another took after the bot had left it stays untaken (EC57)");
     Gather::Passes fates;
     for (std::uint64_t target = 1; target <= 5; ++target)
         fates.Judge(target, pays, 10.0f, Gather::HERBALISM);
@@ -2201,6 +2206,22 @@ void GatherRateReaders()
         GatherRate::TakeScale({40.0, 15.0, 40.0}, 0.6) == 1.0 && GatherRate::TakeScale({40.0, 4.0, 0.0}, 1.0) == 1.0 &&
             Near(GatherRate::TakeScale({40.0, 40.0, 40.0}, 0.1), 8.2),
         "the take's scale: within twice of the plan, or without a resolved stop, the plan's; else the measured (EC57)");
+
+    // A measured share above twice the plan's: a stop's take ends at one, and the lap's worth follows the takes
+    std::vector<Node> rare = nodes;
+    for (std::size_t i = 1; i < rare.size(); ++i)
+        rare[i].share = 0.1f;
+    Book often;
+    often.Observe({ZONE, Way::Herbalism, 40 * 60000, 40, 40});
+    bot.gatherRates = {};
+    Circuit const planned = Gather::BuildCircuit(anchor, rare, bot);
+    bot.gatherRates = {often.Publish()};
+    Circuit const richer = Gather::BuildCircuit(anchor, rare, bot);
+    auto const takesOf = [](Circuit const& circuit)
+    { return std::accumulate(circuit.takes.begin(), circuit.takes.end(), 0.0); };
+    Check(richer.stops == planned.stops && takesOf(richer) > takesOf(planned) &&
+              std::abs(richer.worthPerLap / planned.worthPerLap - takesOf(richer) / takesOf(planned)) < 1e-3,
+          "circuit: a take capped at one adds no worth beyond it (EC57)");
 
     // The pruning by the same factor: at a slow enough observed rate no stop pays
     Book slow;

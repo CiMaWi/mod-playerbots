@@ -604,11 +604,14 @@ void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
         NoteHarvester(botAI->GetBot(), go->GetSpawnId());
 }
 
-ObjectGuid::LowType NewRpgDoGatherAction::LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs)
+ObjectGuid::LowType NewRpgDoGatherAction::LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs, uint32& agoMs)
 {
     std::lock_guard<std::mutex> lock(harvestNotesMutex);
     auto const note = harvestNotes.find(spawnId);
-    return note != harvestNotes.end() && GetMSTimeDiffToNow(note->second.ms) <= withinMs ? note->second.bot : 0;
+    if (note == harvestNotes.end())
+        return 0;
+    agoMs = GetMSTimeDiffToNow(note->second.ms);
+    return agoMs <= withinMs ? note->second.bot : 0;
 }
 
 void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, bool writeOff, std::string_view cause)

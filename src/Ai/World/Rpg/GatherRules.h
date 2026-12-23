@@ -897,7 +897,7 @@ struct PassLook
 enum class PassFate : std::uint8_t
 {
     Stands,
-    TakenOther,  // another bot's harvest cast since the let-through, or running at it
+    TakenOther,  // another bot's harvest cast since the let-through, or running at it, while the bot was after it
     OwnTake,     // the bot's own cast: the circuit's stop, which has its own row
     Gone         // not there, its taker not noted
 };
@@ -906,11 +906,19 @@ constexpr std::uint32_t HARVEST_RUNS_MS = 10000;
 // A status that ends this soon after the bot's last look at a target cut its approach: the next status counts it
 constexpr std::uint32_t CARRY_MS = 5000;
 
-// taker: the bot whose harvest of the target was noted since HARVEST_RUNS_MS before the let-through (0: none)
-constexpr PassFate FateOf(std::uint32_t taker, std::uint32_t self, bool stands)
+// The loot stack forgets a target this long after its last look: the bot had left what another took later
+constexpr std::uint32_t LEFT_MS = 30000;
+
+// taker: the bot whose harvest of the target was noted since HARVEST_RUNS_MS before the let-through (0: none);
+// takenAgoMs, lookAgoMs: the time since that harvest and since the bot's last look. A target another took after the
+// bot had left it stood for the bot, so it stays untaken
+constexpr PassFate FateOf(std::uint32_t taker, std::uint32_t self, bool stands, std::uint32_t takenAgoMs = 0,
+                          std::uint32_t lookAgoMs = 0)
 {
+    if (taker == self && taker)
+        return PassFate::OwnTake;
     if (taker)
-        return taker == self ? PassFate::OwnTake : PassFate::TakenOther;
+        return lookAgoMs > takenAgoMs && lookAgoMs - takenAgoMs > LEFT_MS ? PassFate::Stands : PassFate::TakenOther;
     return stands ? PassFate::Stands : PassFate::Gone;
 }
 
@@ -1318,7 +1326,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         double const take = std::min(candidate.take * scale, 1.0);
         circuit.takes.push_back(static_cast<float>(take));
         circuit.longestRespawnSecs = std::max(circuit.longestRespawnSecs, node.respawnSecs);
-        circuit.worthPerLap += candidate.expected * scale;
+        circuit.worthPerLap += candidate.expected * take / candidate.take;
         stopping += candidate.stopMinutes;
         wanted = wanted || (node.kind == StopKind::Creature && GivesWanted(node, bot));
         takes += candidate.take;

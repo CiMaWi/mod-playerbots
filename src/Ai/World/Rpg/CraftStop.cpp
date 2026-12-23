@@ -199,7 +199,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     {
         std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run, runRefusal);
         if (order && !StationFor(bot, *order, reach, spot))
-            runRefusal = "no_station";
+            runRefusal = OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling ? "fire_cooling" : "no_station";
         else if (order && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
             run.crafted = run.began = run.open = true;
@@ -208,8 +208,10 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
         }
         else if (order)
             runRefusal = "busy";
-        // Economy EC61: the run made nothing (a running visit is no answer: the stop's next look tries again)
-        if (!order || runRefusal != std::string_view("busy"))
+        // Economy EC61: the run made nothing. A running visit and the own fire's cooldown are no answers: both pass
+        // without a change of the line, which a record would then hold back for good
+        std::string_view const answer = runRefusal;
+        if (answer != "busy" && answer != "fire_cooling")
             WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, false, false, run.cut);
     }
     // Economy EC40b: then the products the trip bought inputs for, each once
