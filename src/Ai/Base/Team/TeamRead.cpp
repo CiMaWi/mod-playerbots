@@ -115,6 +115,8 @@ struct Reader
     std::size_t ownCount = 0;
     std::array<Player*, Rules::MEMBERS_MAX> enemy{};  // null: not shown now
     std::size_t enemyCount = 0;
+    std::size_t unseen = 0;                           // enemies that live and were never shown
+    bool healersLast = false;                         // only healers are left of the enemies: one of them is the victim
     std::array<bool, Rules::MEMBERS_MAX> ownHeals{};  // read once: a role costs a walk over talents or habits
     std::array<bool, Rules::MEMBERS_MAX> enemyHeals{};
     Rules::Form form = Rules::Form::Race;
@@ -161,12 +163,14 @@ struct Reader
             if (store.mateCount < store.mates.size())
                 store.mates[store.mateCount++] = Store::Mate{own[i]->GetGUID(), ownHeals[i]};
         }
+        healersLast = !unseen;
         for (std::size_t i = 0; i < enemyCount; ++i)
         {
             Store::Foe& foe = store.foes[i];
             if (enemy[i] && (!foe.known || nowMs - foe.knownMs >= KNOWN_MS))
                 Know(foe, enemy[i]);
             enemyHeals[i] = enemy[i] && foe.heals;
+            healersLast = healersLast && (!foe.alive || enemyHeals[i]);
         }
     }
 
@@ -240,7 +244,7 @@ struct Reader
             return;
         }
         // Behind its buff a victim is none, in danger or not
-        member.defended = member.defended || (!member.healer && Defended(player));
+        member.defended = member.defended || ((!member.healer || healersLast) && Defended(player));
         member.spent = foe->spent;
         member.answers = foe->answers;
         for (std::size_t i = 0; i < ownCount; ++i)
@@ -297,7 +301,10 @@ void NoteFoes(PlayerbotAI* botAI, Battleground* match, Store& store, Reader& rea
         if (foe == end)
         {
             if (!shown || store.foeCount == store.foes.size())
+            {
+                reader.unseen += player->IsAlive() ? 1 : 0;
                 continue;
+            }
             *foe = Store::Foe{player->GetGUID(), player->getClass(), true};
             ++store.foeCount;
         }
@@ -322,6 +329,7 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     reader.ReadRoles(store);
 
     Rules::Facts facts;
+    facts.enemy.unseen = reader.unseen;
     bool blows = false;
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
@@ -462,11 +470,12 @@ void Tick(PlayerbotAI* botAI)
     Player* const bot = botAI->GetBot();
     if (!bot->IsAlive() || !ArenaOf(bot))
         return;
-    bool const known = botAI->teamRead && botAI->teamRead->read && botAI->teamRead->instanceId == bot->GetInstanceId();
-    Store const before = known ? *botAI->teamRead : Store{};
     Store* const store = Current(botAI);
-    if (known && store->readMs == before.readMs)
+    bool const known = store->counted.any;
+    if (known && store->readMs == store->counted.readMs)
         return;
+    Store::Counted const before = store->counted;
+    store->counted = Store::Counted{true, store->readMs, store->state, store->window, store->shutOutS};
 
     Rules::State const& last = before.state;
     Rules::State const& now = store->state;

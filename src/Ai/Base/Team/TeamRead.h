@@ -69,6 +69,17 @@ struct Store
     uint32 nextOwnMs = 0;  // until the first of them is ready, 0: now
     WindowRules::Window window;
     float shutOutS = 0.0f;  // the healer of the window is out of control for at most so long
+
+    // A counted match: the reading that was counted last; whoever asked for the readings, each is counted once
+    struct Counted
+    {
+        bool any = false;
+        uint32 readMs = 0;
+        TeamReadRules::State state;
+        WindowRules::Window window;
+        float shutOutS = 0.0f;
+    };
+    Counted counted;
 };
 
 // The phase of the bot's team as the bot reads it; Even outside a running arena

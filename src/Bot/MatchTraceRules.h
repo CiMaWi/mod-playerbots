@@ -67,7 +67,7 @@ inline std::string InterruptJson(std::uint32_t ms, std::uint64_t unit, std::uint
 }
 
 // The unit reads a new phase of its team's fight (arena team play VA3) about the player `tgt`, 0 for none; own and
-// enemy: tenths of a second until each side loses its next member, -1 unknown
+// enemy: tenths of a second until each side loses its next member, -10 unknown
 inline std::string TeamJson(std::uint32_t ms, std::uint64_t unit, std::string_view phase, std::uint64_t target,
                             std::int32_t own, std::int32_t enemy)
 {

@@ -111,6 +111,11 @@ void Victims()
     fight.enemy.members[0].alive = false;
     Window window = WindowOf({}, fight.own, fight.enemy, false, NOW);
     Check(window.victim == 12 && !window.shutOut, "victim: the healer once he is alone, nobody is shut out");
+    fight.enemy.unseen = 1;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "victim: not the healer while a hidden enemy lives");
+    fight.enemy.unseen = 0;
+    fight.enemy.members[1].defended = true;
+    Check(!WindowOf({}, fight.own, fight.enemy, false, NOW).open, "victim: not the last healer behind a full defence");
 
     fight = Pair();
     fight.own.members[0].bursting = fight.own.members[1].bursting = true;

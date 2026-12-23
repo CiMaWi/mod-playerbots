@@ -92,8 +92,9 @@ struct Window
 
 inline bool Heals(Side const& side, Member const& member)
 {
-    // The last ones standing are killed whatever they are
-    return member.healer && std::any_of(side.begin(), side.end(), [](Member const& m) { return m.alive && !m.healer; });
+    // The last ones standing are killed whatever they are; one that hides since the gates stands too
+    return member.healer &&
+           (side.unseen || std::any_of(side.begin(), side.end(), [](Member const& m) { return m.alive && !m.healer; }));
 }
 
 // How well an enemy serves as the victim, before anything opens

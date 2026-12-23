@@ -92,6 +92,7 @@ struct Side
 {
     std::array<Member, MEMBERS_MAX> members{};
     std::size_t count = 0;
+    std::size_t unseen = 0;  // more of them live that the bot was never shown: an arena tells how many are left
 
     void Add(Member const& member)
     {
