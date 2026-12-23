@@ -117,7 +117,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
         if (act == Planner::QuestExec::ObjectAct::Skip || act == Planner::QuestExec::ObjectAct::Wait)
             continue;
         float const yards = bot->GetDistance(go);
-        if (yards < nearestYards)
+        if (yards < nearestYards && !LeavesCovered(go))
         {
             nearest = go;
             nearestYards = yards;

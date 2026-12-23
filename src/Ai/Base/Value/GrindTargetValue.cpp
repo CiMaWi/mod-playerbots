@@ -14,10 +14,11 @@
 #include "Awareness.h"
 #include "AwarenessRules.h"
 #include "KillValues.h"
-#include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
+#include "NewRpgInfo.h"
 #include "PlannerBotState.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "QuestFieldExec.h"
 #include "QuestGroupBoard.h"
 #include "ReachRule.h"
@@ -174,8 +175,8 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
         if (unit->ToCreature())
             aggroRange = std::min(30.0f, unit->ToCreature()->GetAggroRange(bot) + 10.0f);
         bool outOfAggro = unit->ToCreature() && bot->GetDistance(unit) > aggroRange;
-        bool const hasValue = values && unit->ToCreature() &&
-                              values->Of(Planner::FieldKind::Creature, unit->GetEntry()) > 0.0f;
+        bool const hasValue =
+            values && unit->ToCreature() && values->Of(Planner::FieldKind::Creature, unit->GetEntry()) > 0.0f;
         // questing WQ20: a bot on an order takes a quest target beyond aggro reach only by its executor's rule (the
         // order's place, the way's allowance); what comes at it is fought as before (a field order at its place:
         // only what attacks it, above). Questing-2 QS25b: off an order, beyond aggro reach only a kind worth
@@ -213,6 +214,22 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
     }
     if (found.empty())
         return nullptr;
+
+    // World PvP WP67b: none beside a player the bot keeps away from while there is another. What fights the bot already
+    // was taken above
+    WorldPvp::Cover const cover = WorldPvp::LookForCover(botAI);
+    if (cover.count)
+    {
+        auto const covered = std::stable_partition(
+            found.begin(), found.end(), [&](Found const& each) { return !WorldPvp::Covers(cover, bot, each.unit); });
+        bool const grinds = botAI->rpgInfo.GetStatus() == RPG_WANDER_RANDOM || botAI->rpgInfo.GetStatus() == RPG_IDLE;
+        WorldPvp::CoverAct const act = WorldPvp::PickUnderCover(
+            botAI, WorldPvp::CoverWork::Grind, covered != found.begin(), covered != found.end(), grinds);
+        if (act == WorldPvp::CoverAct::Wait)
+            return nullptr;
+        if (act == WorldPvp::CoverAct::Open)
+            found.erase(covered, found.end());
+    }
 
     std::stable_sort(found.begin(), found.end(), [](Found const& a, Found const& b)
                      { return Planner::QuestFields::GrindBefore(a.valued, a.distance, b.valued, b.distance); });

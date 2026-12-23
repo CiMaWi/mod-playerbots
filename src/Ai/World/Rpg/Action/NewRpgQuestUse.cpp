@@ -236,7 +236,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
             return;  // questing WQ20: one the order does not take (not of its place, off the way)
         seen.pending = false;
         float const yards = bot->GetDistance(target);
-        if (Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < nearestYards)
+        if (Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < nearestYards && !LeavesCovered(target))
         {
             nearest = target;
             nearestYards = yards;

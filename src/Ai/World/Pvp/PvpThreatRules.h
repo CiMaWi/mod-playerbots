@@ -15,6 +15,7 @@
 #include <span>
 
 #include "FightEnthusiasm.h"
+#include "PvpCoverRules.h"
 
 // Who is a threat to a bot in the open world (WP66), without the game: an enemy player whose PvP flag is up and whom
 // the bot does not want to fight. Such a player gets a reach in the bot's picture, as an aggressive creature has one.
@@ -57,6 +58,7 @@ constexpr float THREAT_LOOK_YARDS = 70.0f;
 constexpr float THREAT_KEEP_LOOK_YARDS = 90.0f;  // one looked at already is let go only this far out [E]
 constexpr std::size_t THREATS_NEAR_MAX = 8;
 constexpr uint32_t THREAT_SEARCH_MS = 1000;
+static_assert(THREATS_NEAR_MAX == COVER_THREATS_MAX, "every threat near the bot covers its work");
 
 constexpr float ThreatReachYards(Threat threat)
 {
@@ -197,6 +199,7 @@ struct ThreatMemo
     std::array<HeldThreat, THREATS_MAX> held{};
     uint8_t count = 0;
     uint32_t readMs = 0;  // the last picture's time
+    CoverMemo cover;      // the work they cover (WP67b)
 
     HeldThreat const* Find(uint64_t guid) const
     {

@@ -48,6 +48,7 @@
 #include "Playerbots.h"
 #include "Position.h"
 #include "PositionValue.h"
+#include "PvpCover.h"
 #include "PvpTestCounters.h"
 #include "Random.h"
 #include "ReachRule.h"
@@ -2380,6 +2381,10 @@ bool MoveToLootAction::Execute(Event /*event*/)
     float const distance = bot->GetDistance(target);
     if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, availableLoot->Reach(loot.guid)))
         return drop("beyond_reach");
+
+    // World PvP WP67b: a player the bot keeps away from came to it meanwhile
+    if (WorldPvp::LetsGoCovered(botAI, target))
+        return drop("covered");
 
     // A target the bot is not getting closer to (blocked path, pulled elsewhere)
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), distance, getMSTime(),

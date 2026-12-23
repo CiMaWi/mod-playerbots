@@ -55,6 +55,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PointMovementGenerator.h"
+#include "PvpCover.h"
 #include "PvpFlag.h"
 #include "PvpThreat.h"
 #include "ReachRule.h"
@@ -908,9 +909,11 @@ WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, 
     if (leader && leader != bot && ReachRule::InReach(bot, leader) &&
         bot->IsWithinDistInMap(leader, sPlayerbotAIConfig.SightDistance))
         return {};
-    WorldPvp::NearThreats const near = WorldPvp::LookForThreats(botAI);
-    return SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), near.count > 0, now) ? WorldPvp::NearThreats{}
-                                                                                        : near;
+    WorldPvp::NearThreats near = WorldPvp::LookForThreats(botAI);
+    if (SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), near.count > 0, now))
+        return {};
+    WorldPvp::OpenService(botAI, near);
+    return near;
 }
 
 void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
@@ -1617,6 +1620,9 @@ SteeringRules::WalkOut ChooseWalk(PlayerbotAI* botAI, Player* bot, Store& store,
     {
         SteeringRules::AnswerThreats(in, onward, store.threatStop, out, ground);
         SteeringRules::Settle(in, out);
+        if (std::any_of(out.each.begin(), out.each.begin() + out.count, [](SteeringRules::WalkChoice const& choice)
+                        { return choice.why == SteeringRules::WalkWhy::Threat && choice.destination; }))
+            WorldPvp::NoteEndCovered(botAI);
     }
     // AT61 (§3.13 rule 3): the creature gone round is gone round again only once it is off the way: its mark ends
     // AT.31: so does the mark of a way past planned again
@@ -3147,6 +3153,20 @@ void GuardRest(PlayerbotAI* botAI)
     if (SteeringRules::AnyRestNear(WatcherOf(bot), store.units.data(), store.unitCount, false, false))
         Stay(botAI, bot, store, getMSTime());
 }
+
+bool HeldByThreat(PlayerbotAI* botAI, bool waits)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || (!waits && !botAI->steering))
+        return false;
+    Store& store = StoreOf(botAI);
+    std::uint32_t const now = getMSTime();
+    if (!SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), true, now) && waits)
+        HeldUp(botAI, bot, store, now);
+    return store.threatStop.passes;
+}
+
+float KeepOutYards(Player const* bot) { return SteeringRules::AGGRO_MARGIN_YARDS + PetYards(bot); }
 
 void Set(PlayerbotAI* botAI, Source source, Entry const* entries, std::size_t count, std::uint32_t lapseMs)
 {

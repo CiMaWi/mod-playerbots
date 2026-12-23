@@ -636,6 +636,14 @@
             "success": "pvp-threat: \\d+ passed, 0 failed"
         },
         {
+            "file": "pvp-cover-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp",
+                "src/Ai/Steering"
+            ],
+            "success": "pvp-cover: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ghost-wait-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"

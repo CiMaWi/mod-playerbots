@@ -58,6 +58,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PursuitRules.h"
+#include "PvpCover.h"
 #include "QuestAway.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
@@ -305,6 +306,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
             data.lastScan = getMSTime();
             if (SeekHeld(data))
                 return true;
+            // A target a player covers is waited for: the look round of the place is held while one is in sight
+            if (coveredSeen && AtWork(data))
+                data.lastEngage = getMSTime();
         }
     }
 
@@ -377,6 +381,8 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
 {
     if (data.assist)
         return EngageTarget(data);
+    if (LetGoCovered(data))
+        return true;
     // Planner-3 PV5 (QuestFieldExec::KeepsApproach): a trip first taken for another target is dropped before this
     // target's approach
     ApproachView const approach = ApproachState();
@@ -424,7 +430,54 @@ bool NewRpgDoQuestAction::EngageOnWay(PlayerbotAI* botAI)
     return executor && executor->EngageTarget(*data);
 }
 
+bool NewRpgDoQuestAction::LeavesCovered(WorldObject const* target, bool service)
+{
+    if (!leavesCovered || !cover.count || (service && !bot->IsPvP()) || !WorldPvp::Covers(cover, bot, target))
+        return false;
+    coveredSeen = true;
+    return true;
+}
+
+bool NewRpgDoQuestAction::AtWork(NewRpgInfo::DoQuest const& data)
+{
+    return data.order ? data.order->arrivedAt != 0 : data.lastReachPOI != 0;
+}
+
+bool NewRpgDoQuestAction::LetGoCovered(NewRpgInfo::DoQuest& data)
+{
+    // What the bot acted on already it brings to its end
+    if (bot->IsInCombat() || data.actedAt || data.usePending || data.selected ||
+        (HeldWorkOf(data) == HeldWork::Talk && !bot->IsPvP()))
+        return false;
+    WorldObject const* const target = ObjectAccessor::GetWorldObject(*bot, data.targetGuid);
+    if (!target || !WorldPvp::LetsGoCovered(botAI, target))
+        return false;
+    // Not remembered as passed over: once nobody covers it any more it is a target as before
+    Trace(bot, "pass_over", "covered", data.engagedMs / 1000.0f, data.questId,
+          {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
+    ClearTarget(data);
+    return true;
+}
+
 bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
+{
+    cover = WorldPvp::LookForCover(botAI);
+    leavesCovered = true;
+    coveredSeen = false;
+    if (SeekWork(data, only))
+    {
+        // The seek may have ended the status, and data with it
+        WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, true, coveredSeen, false);
+        return true;
+    }
+    if (!coveredSeen || WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, false, true, AtWork(data)) !=
+                            WorldPvp::CoverAct::All)
+        return false;
+    leavesCovered = false;
+    return SeekWork(data, only);
+}
+
+bool NewRpgDoQuestAction::SeekWork(NewRpgInfo::DoQuest& data, uint32 only)
 {
     using Planner::QuestExec::Work;
     bool const objects = data.work == static_cast<uint8>(Work::Object) || data.work == static_cast<uint8>(Work::Chest);
@@ -924,16 +977,21 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
     uint32 const mapId = bot->GetMapId();
     std::vector<Candidate> candidates;
+    // World PvP WP67b: the candidates a player covers whom the bot keeps away from
+    std::vector<Candidate> coveredOnes;
+    cover = WorldPvp::LookForCover(botAI);
     // Questing-2 QS25b: each candidate carries its kind's worth to the bot (the values of its last count)
     std::shared_ptr<Planner::QuestFields::KillValues const> const values = botAI->planner.killValues;
-    auto const add =
-        [&run, &candidates, &values, mapId](uint32 entry, bool object, uint64 guid, uint32 spawn, float x, float y)
+    auto const add = [&](uint32 entry, bool object, uint64 guid, uint32 spawn, WorldObject const* at)
     {
         Planner::FieldKind const kind = object ? Planner::FieldKind::Object : Planner::FieldKind::Creature;
         float const value = values ? values->Of(kind, entry) : 0.0f;
+        std::vector<Candidate>& list = WorldPvp::Covers(cover, bot, at) ? coveredOnes : candidates;
+        float const x = at->GetPositionX();
+        float const y = at->GetPositionY();
         for (Planner::QuestOrderSeek const& seek : run.seeks)
             if (seek.entry == entry && seek.object == object)
-                candidates.push_back(
+                list.push_back(
                     {seek.need, kind, guid, mapId, x, y, Planner::TargetJudgement::Unasked, spawn, entry, value});
     };
     if (!creatureEntries.empty())
@@ -952,8 +1010,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 }
                 if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) || SkipListed(data, creature))
                     continue;
-                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
-                    creature->GetPositionX(), creature->GetPositionY());
+                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(), creature);
             }
         // Groups and guilds WS16d-2, WS18d: the sight trigger's cause tap (WS.41): the pass-over of a target another
         // tapped, its tapper a candidate. Map chunks MC29: the tapper on the bot's map, cut beyond the reach in a task
@@ -968,7 +1025,35 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         for (GameObject* go : objects)
             if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()) &&
                 !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()) && !SkipListed(data, go))
-                add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
+                add(go->GetEntry(), true, 0, go->GetSpawnId(), go);
+    }
+    if (!coveredOnes.empty())
+    {
+        // Those the order takes alone: another place's target says nothing about its work
+        std::shared_ptr<Planner::NodeTargets const> const places = Planner::Nodes();
+        auto const onOrder = [&](Candidate const& each)
+        {
+            return Planner::QuestFieldExec::OnOrder(run.order, Planner::QuestFieldExec::ViewOf(places.get()),
+                                                    OrderAsk(bot, data), each.kind, each.spawn, each.mapId, each.x,
+                                                    each.y);
+        };
+        bool const open = std::any_of(candidates.begin(), candidates.end(), onOrder);
+        std::erase_if(coveredOnes, [&](Candidate const& each) { return !onOrder(each); });
+        WorldPvp::CoverAct const act =
+            WorldPvp::PickUnderCover(botAI, WorldPvp::CoverWork::Quest, open, !coveredOnes.empty(), AtWork(data));
+        if (act == WorldPvp::CoverAct::All)
+        {
+            candidates.insert(candidates.end(), coveredOnes.begin(), coveredOnes.end());
+            coveredOnes.clear();
+        }
+        else if (act == WorldPvp::CoverAct::Wait && AtWork(data))
+        {
+            // A find the bot is kept from: the place is neither empty nor dry, and a group's spot stays
+            data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+            spotWord = 0;
+            spotBusyMs = 0;
+            return false;
+        }
     }
     // Groups-guilds WS17f (WS.49): at the group's held stop, arrived or on its way, the look keeps to the group's spot
     // (QuestFieldExec::SpotAnswer): Take, only the candidates within helpYards of it (the seek of the picked kind asks
@@ -1057,6 +1142,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     spotWord = 0;
     if (spot)
         AskSpotAgain(data, candidates);
+    if (!coveredOnes.empty() && AtWork(data))
+        data.order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
     return false;
 }
 

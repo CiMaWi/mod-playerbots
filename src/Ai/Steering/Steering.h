@@ -356,6 +356,12 @@ void Recover(PlayerbotAI* botAI);
 // it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
 // creature moves it. A bot held up too long rests where it is (SteeringRules::HoldsUp)
 void GuardRest(PlayerbotAI* botAI);
+// WP67b: whether the bot goes past the players it keeps away from. `waits`: it has nothing to do but what they cover,
+// so this counts against its patience as a walk they hold up does (one count over all of them, SteeringRules::HoldsUp).
+// Ask it only while such a player is near
+bool HeldByThreat(PlayerbotAI* botAI, bool waits);
+// How far outside a unit's reach the bot's walk keeps: the margin and its pet's distance
+float KeepOutYards(Player const* bot);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t

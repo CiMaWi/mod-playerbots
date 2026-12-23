@@ -20,7 +20,9 @@
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "Spell.h"
+#include "Steering.h"
 #include "Unit.h"
 #include "WorldLog.h"
 
@@ -842,7 +844,8 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
 
     LootObject nearest;
     float nearestDistance = std::numeric_limits<float>::max();
-    std::optional<uint32> freeSlots;  // read once, and only when a target was left for room
+    std::optional<uint32> freeSlots;       // read once, and only when a target was left for room
+    std::optional<WorldPvp::Cover> cover;  // World PvP WP67b: read once, for the first target the bot would walk to
 
     for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end();)
     {
@@ -876,6 +879,19 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
         {
             ++i;
             continue;
+        }
+
+        // Loot beside a player the bot keeps away from stays there, unless the bot stands at it
+        if (distance > INTERACTION_DISTANCE)
+        {
+            PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+            if (!cover)
+                cover = WorldPvp::LookForCover(botAI);
+            if (WorldPvp::Covers(*cover, bot, worldObj) && !Steering::HeldByThreat(botAI, false))
+            {
+                ++i;
+                continue;
+            }
         }
 
         LootObject lootObject(bot, guid);
