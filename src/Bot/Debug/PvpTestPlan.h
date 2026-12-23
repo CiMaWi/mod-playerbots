@@ -15,6 +15,7 @@
 #include "Common.h"
 #include "ObjectGuid.h"
 #include "PvpTestRoster.h"
+#include "PvpTestSettings.h"
 #include "PvpTestUtil.h"
 
 constexpr size_t RecentOutcomeCount = 3;  // outcomes shown by "plan status"
@@ -60,15 +61,8 @@ struct PvpTestPlan
     // skill=<hi>:<lo>: A is high on odd matches and low on even ones, B the other way round (0 = not forced)
     uint8 SkillHigh = 0;
     uint8 SkillLow = 0;
-    // tacticsA= / tacticsB=: the same edits for every match of the plan
-    std::optional<std::string> TacticsA;
-    std::optional<std::string> TacticsB;
-    // tuneA= / tuneB=: the same settings for every match of the plan
-    std::optional<std::string> TuneA;
-    std::optional<std::string> TuneB;
-    // withoutA= / withoutB=: the same for every match too
-    std::optional<std::string> WithoutA;
-    std::optional<std::string> WithoutB;
+    // tacticsA=, tuneA=, withoutA= and their B: the same for every match of the plan (the skills are SkillHigh/Low)
+    PvpTestSidesSettings Settings;
     // trace=1: every match of the plan asks for a natural trace (G0e)
     bool Trace = false;
     std::string WaitReason;  // why the last draw gave no roster (a comp short of bots), empty when it did

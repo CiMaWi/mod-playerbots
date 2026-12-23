@@ -339,20 +339,15 @@ bool PvpTestMgr::LaunchPlanMatch(std::string& error)
     if (!DrawRoster(*_plan, MembersInUse(), params))
         return false;
 
+    params.Settings = _plan->Settings;
     // G0a: skill=<hi>:<lo>: side A is high on odd matches and low on even ones
     if (_plan->SkillHigh)
     {
         bool const sideAHigh = (_plan->Launched + 1) % 2 == 1;
-        params.SkillA = sideAHigh ? _plan->SkillHigh : _plan->SkillLow;
-        params.SkillB = sideAHigh ? _plan->SkillLow : _plan->SkillHigh;
+        params.Settings[0].Skill = sideAHigh ? _plan->SkillHigh : _plan->SkillLow;
+        params.Settings[1].Skill = sideAHigh ? _plan->SkillLow : _plan->SkillHigh;
     }
 
-    params.TacticsA = _plan->TacticsA;
-    params.TacticsB = _plan->TacticsB;
-    params.TuneA = _plan->TuneA;
-    params.TuneB = _plan->TuneB;
-    params.WithoutA = _plan->WithoutA;
-    params.WithoutB = _plan->WithoutB;
     params.Trace = _plan->Trace;
     params.PlanId = _plan->Id;
     params.PlanIndex = _plan->Launched + 1;

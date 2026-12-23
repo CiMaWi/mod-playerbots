@@ -1473,6 +1473,8 @@ Playerbots.Watch.OnLogin = 0
 #   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [<fight options>]
 #     fight options: [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] [gap=<yards>] [swap=0|1] [seed=<n>]
 #                    [situation=<name>] [stateA=<state>] [stateB2=<state>] [open=a|b|both] [end=<rule>]
+#                    [skillA=<n>] [tacticsA=<edit>] [tuneA=<key>:<value>+..] [withoutA=<action>+kind:<kind>]
+#                    (and their B forms: what a side plays with for this fight only, as for "arena")
 # "arena" forces one 2v2 arena match between two random-bot sides, each a 2v2 arena team name (quoted if it has
 # spaces) or two bot names. All four bots must be at the maximum level. Offline bots are logged in, taken out of
 # their groups and BG queues, put into one group per side and invited straight into a new arena (no queue wait).
