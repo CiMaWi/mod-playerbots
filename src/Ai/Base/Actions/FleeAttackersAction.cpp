@@ -24,6 +24,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PvpValues.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -106,7 +107,7 @@ std::vector<Unit*> FleeAttackersAction::Pursuers() const
 {
     std::vector<Unit*> pursuers;
     // The PvP combat references hold whoever attacks the bot or it attacked. (getAttackers() holds only the units
-    // whose melee victim the bot is: no caster)
+    // whose melee victim the bot is: no caster.) The references outlive a vanish: a hidden attacker does not count
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* other = ref ? ref->GetOther(bot) : nullptr;
@@ -118,6 +119,7 @@ std::vector<Unit*> FleeAttackersAction::Pursuers() const
             owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap() && owner->IsAlive())
             other = owner;
         if (other->IsInWorld() && other->GetMapId() == bot->GetMapId() && other->IsAlive() &&
+            !IsHiddenEnemyPlayer(bot, other) &&
             std::find(pursuers.begin(), pursuers.end(), other) == pursuers.end())
             pursuers.push_back(other);
     }

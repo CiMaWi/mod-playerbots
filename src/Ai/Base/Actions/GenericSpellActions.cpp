@@ -9,7 +9,6 @@
 #include <ctime>
 #include <unordered_set>
 
-#include "ArenaCcSpells.h"
 #include "Awareness.h"
 #include "CcTacticStrategy.h"
 #include "Chat.h"
@@ -27,6 +26,7 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
+#include "TacticHooks.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -402,17 +402,8 @@ bool CastDebuffSpellAction::isUseful()
     if (!CastAuraSpellAction::isUseful())
         return false;
 
-    // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;
-    // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
-    // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
-    // debuff as before G4d
-    if (target->GetCharmerOrOwnerPlayerOrPlayerItself() && botAI->TacticEnabledHere(TacticId::Cc))
-    {
-        SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
-        if (info &&
-            CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false))))
-            return true;
-    }
+    if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
+        return true;
 
     // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
     // chaser, not the debuff's damage, so the life time does not apply

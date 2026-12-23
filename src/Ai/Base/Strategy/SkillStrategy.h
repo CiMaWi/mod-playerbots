@@ -7,19 +7,19 @@
 #ifndef PLAYERBOTS_SKILLSTRATEGY_H
 #define PLAYERBOTS_SKILLSTRATEGY_H
 
-#include <array>
 #include <string>
 #include <unordered_map>
 
 #include "Multiplier.h"
-#include "NaturalReaction.h"
+#include "Reaction.h"
 #include "Strategy.h"
+#include "Value.h"
 
 class Action;
 class PlayerbotAI;
 class Unit;
 
-// Skill knob 2, noticing (Playerbots.Skill.Notice*). The categories the hidden skill slows down; the order matches the
+// The categories of actions the hidden skill slows down (Reaction.h); the order matches the
 // counters in PlayerbotAI::SkillNoticeCounters and the names in SkillNoticeCategoryName.
 enum class SkillNoticeCategory : uint8
 {
@@ -30,21 +30,38 @@ enum class SkillNoticeCategory : uint8
     CrowdControl,
     CrowdControlBreak,
     TargetSwitch,
-    // A reaction only (G0h3-b: avoid aoe): no notice counter, no D4 delay
+    // A reaction only (G0h3-b: avoid aoe): no notice counter
     Movement,
     // A reaction only as well (G2e, G2f: regain los, break los, pillar step; Playerbots.Natural.Reaction.Positioning.
-    // Enable): no notice counter (SkillNoticeCounters::Categories stays), no D4 delay, so no match record changes
-    Positioning
+    // Enable): no notice counter (SkillNoticeCounters::Categories stays), so no match record changes
+    Positioning,
+    // A reaction only as well: every healing spell, by its class and not by its name
+    Heal
 };
 
 char const* SkillNoticeCategoryName(SkillNoticeCategory category);
 // The category of an action by its name (None for an action the skill strategy leaves alone)
 SkillNoticeCategory SkillNoticeCategoryOf(std::string const& actionName);
 
-// Returns 0 for an action of a notice category until the bot has noticed it in the current window. The notice time
-// and the missed windows come from a hash of guid, category and window, so the result is stable within a window and
-// costs no roll per tick. In Playerbots.Natural.Reaction.Contexts the delay is a human reaction time
-// from the event's start instead (NaturalReaction.h): one event per category, the bot's focus, a view-cone penalty.
+// What an action is the answer to (Reaction.h): which key its event has. Its number is also the Id of a Danger event
+enum class ReactionAnswer : uint8
+{
+    None = 0,
+    Interrupt,      // the target's cast; one without a bar in view: Control
+    Control,        // the target
+    Dispel,         // the target's aura of the worst tier among those the spell removes
+    Break,          // the aura that holds the bot
+    BreakMovement,  // the root or slow on the bot or the friend it frees
+    LeaveGround,    // the ground effect that hurts the bot
+    Defend,         // the bot's own danger, or the friend's health
+    TakePosition,   // the bot's own danger
+    SwitchTarget,   // the better target
+    Heal            // the patient's health
+};
+
+// Returns 0 for an action of a notice category until the bot has reacted to what the action answers, in every fight:
+// one event per key and one due time for it (Reaction.h, BotReactions.h), whichever action asks and however often. At
+// full ability everything passes at once and no event is opened.
 class SkillMultiplier : public Multiplier
 {
 public:
@@ -53,31 +70,37 @@ public:
     float GetValue(Action* action) override;
 
 private:
-    // An action's notice category and the ease of its button (G0h3), resolved once per action and bot
+    // What an action's name says, resolved once per action and bot
     struct ActionClass
     {
         SkillNoticeCategory Category = SkillNoticeCategory::None;
+        ReactionAnswer Answer = ReactionAnswer::None;
         ReactionEase Ease = ReactionEase::Common;
+        Value<uint32>* SpellId = nullptr;  // of a spell action
     };
 
     ActionClass const& GetClass(Action* action);
+    // For a bot that is not in combat itself. Its combat engine answers a fight about to begin; beside one, only what
+    // helps a friend who fights does. What it does in peace answers nothing
+    bool AnswersFight(ActionClass const& actionClass, Action* action);
     bool IsTargetSwitch(Action* action, Unit*& target);
-    bool HasNoticed(SkillNoticeCategory category) const;
-    bool HasReacted(SkillNoticeCategory category, ReactionEase ease, Action* action, Unit* target);
-    // G0h3's inputs of an event at its start, from values the bot has already built
-    ReactionEventInputs EventInputs(SkillNoticeCategory category, ReactionEase ease, Unit* target, uint32 nowMs);
-    // G0h3-b at an event's start: the bot's own cast within it, and for a kick a stop for it or the busy skip
-    void MeetBusy(ReactionEvent& event, SkillNoticeCategory category, Action* action, Unit* target, uint32 nowMs,
-                  bool starting);
+    // Whether the action may go: its event is due. target: a target switch's new target, else asked from the action
+    bool HasReacted(ActionClass const& actionClass, Action* action, Unit* target);
+    // The event the action answers, begun if the bot did not know it; nullptr where there is nothing to react to
+    SkillReaction::Event* OpenEvent(ActionClass const& actionClass, Unit* target, uint32 nowMs);
+    // The price of the answer, from values the bot has already built
+    SkillReaction::Additions PriceOf(ActionClass const& actionClass, SkillReaction::Event const& event, Unit* target,
+                                     uint32 nowMs);
+    // An interrupt and the bot's own cast (G0h3-b). MeetKickStop: the bot stopped its cast for this kick, so it is due
+    // now. MeetOwnCast: the own cast left no time for it. ButtonTooLate: this button's cooldown or the GCD does
+    bool MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs);
+    bool MeetOwnCast(SkillReaction::Event& event, Unit* target, uint32 ownMs, uint32 nowMs);
+    // The spell of the action has to wait for the bot's global cooldown
+    bool OnGlobalCooldown(ActionClass const& actionClass) const;
+    bool ButtonTooLate(ActionClass const& actionClass, SkillReaction::Event const& event, Unit* target, uint32 nowMs);
 
     // Per bot: the actions of a bot's context live as long as the bot, so the pointer is a stable key
     std::unordered_map<Action*, ActionClass> categories;
-    // Natural reaction, per bot (touched only by the bot's own update): the current event per category, whether that
-    // event's context uses the natural path, and the bot's focus
-    static constexpr size_t ReactionCategories = static_cast<size_t>(SkillNoticeCategory::Positioning);
-    std::array<ReactionEvent, ReactionCategories> reactionEvents{};
-    std::array<bool, ReactionCategories> reactionNatural{};
-    ReactionFocus reactionFocus;
 };
 
 class SkillStrategy : public Strategy

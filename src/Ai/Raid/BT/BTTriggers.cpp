@@ -7,6 +7,7 @@
 #include "BTTriggers.h"
 #include "BTHelpers.h"
 #include "EncounterHelpers.h"
+#include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "Spell.h"
@@ -61,7 +62,7 @@ bool ShadowmoonReaverWandBuildsChargesTrigger::IsActive()
     if (!wand || GetChaoticChargeReach(wand->m_spellInfo) == ChaoticChargeReach::None)
         return false;
 
-    return IsShadowmoonReaverUnsafeForMagic(wand->m_targets.GetUnitTarget());
+    return IsShadowmoonReaverUnsafeForMagic(ObjectAccessor::GetUnit(*bot, wand->m_targets.GetUnitTargetGUID()));
 }
 
 // A pet keeps its victim when its owner switches (PetAI::OwnerAttacked), so it needs commanding.
@@ -230,7 +231,7 @@ bool TeronGorefiendCastsShadowOfDeathTrigger::IsActiveInEncounter()
     // Once the bolt is launched, nothing cancels it.
     Spell* shadow = gorefiend->FindCurrentSpellBySpellId(Id(BtSpells::SPELL_SHADOW_OF_DEATH));
     return shadow && shadow->getState() == SPELL_STATE_PREPARING &&
-        shadow->m_targets.GetUnitTarget() == bot;
+        shadow->m_targets.GetUnitTargetGUID() == bot->GetGUID();
 }
 
 bool TeronGorefiendShouldPositionForVengefulSpiritTrigger::IsActiveInEncounter()
@@ -379,7 +380,7 @@ bool ReliquaryOfSoulsEssenceOfDesireCastingDeadenTrigger::IsActiveInEncounter()
 
     Spell* deaden = desire->FindCurrentSpellBySpellId(Id(BtSpells::SPELL_DEADEN));
     return deaden && deaden->getState() == SPELL_STATE_PREPARING &&
-        deaden->m_targets.GetUnitTarget() == bot;
+        deaden->m_targets.GetUnitTargetGUID() == bot->GetGUID();
 }
 
 // Mother Shahraz
@@ -437,7 +438,7 @@ bool IllidariCouncilGathiosCastingJudgementOfCommandTrigger::IsActiveInEncounter
 
     Spell* judgement = gathios->FindCurrentSpellBySpellId(Id(BtSpells::SPELL_JUDGEMENT));
     return judgement && judgement->getState() == SPELL_STATE_PREPARING &&
-        judgement->m_targets.GetUnitTarget() == bot && PlayerbotAI::IsMainTank(bot);
+        judgement->m_targets.GetUnitTargetGUID() == bot->GetGUID() && PlayerbotAI::IsMainTank(bot);
 }
 
 bool IllidariCouncilMalandeCastingCircleOfHealingTrigger::IsActiveInEncounter()

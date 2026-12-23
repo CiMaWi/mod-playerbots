@@ -511,19 +511,20 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
         if (config.TacticInterrupt.SeeCancelLag)
         {
             ReactionParams const& reaction = config.NaturalReaction;
-            slot->SeeLagMs = ArenaInterrupt::HoldReactionMs(reactionState, reactionTypes, ReactionEase::Common,
-                                                            reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
+            slot->SeeLagMs = ArenaInterrupt::HoldReactionMs(botSkill.GetReactionState(), botSkill.GetReactionTypes(),
+                                                            ReactionEase::Common, reaction.PingMs + reaction.DisplayMs,
+                                                            reaction.MinMs);
         }
         uint64 const hash = ReactionEventHash(bot->GetGUID().GetCounter(),
                                               static_cast<uint8>(SkillNoticeCategory::Interrupt), startMs) ^
                             enemyGuid;
         ArenaInterrupt::Params const params = ArenaInterrupt::ComputeParams(
-            botAI->GetPvpSkill(), attributes.Get(BotAttribute::Patience), attributes.Get(BotAttribute::Knowledge),
-            config.SkillGate.CurveExponent, config.TacticInterrupt);
+            botAI->GetPvpSkill(), botSkill.GetAttribute(BotAttribute::Patience),
+            botSkill.GetAttribute(BotAttribute::Knowledge), config.SkillGate.CurveExponent, config.TacticInterrupt);
         ArenaInterrupt::Input input;
         input.CastMs = bar.CastMs;
-        input.Deep =
-            ArenaInterrupt::UsesDeep(TacticActive(TacticId::Interrupt), HasFullSkillAbility(), reactionTypes, hash);
+        input.Deep = ArenaInterrupt::UsesDeep(TacticActive(TacticId::Interrupt), botSkill.Full(),
+                                              botSkill.GetReactionTypes(), hash);
         if (follows)
         {
             input.ReadyMs = state.KickReadyMs(nowMs);
@@ -552,7 +553,8 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
                 ArenaInterrupt::InterruptHoldInput& hold = input.Hold;
                 casting = FillInterruptHold(botAI, bot, enemy, params, state, nowMs, hold);
                 ReactionParams const& reaction = config.NaturalReaction;
-                hold.ReactionMs = ArenaInterrupt::HoldReactionMs(reactionState, reactionTypes, ReactionEase::Common,
+                hold.ReactionMs = ArenaInterrupt::HoldReactionMs(botSkill.GetReactionState(),
+                                                                 botSkill.GetReactionTypes(), ReactionEase::Common,
                                                                  reaction.PingMs + reaction.DisplayMs, reaction.MinMs);
                 hold.HeldMs = state.Hold.HeldMs(nowMs);
                 hold.Expired = state.Hold.Expired;

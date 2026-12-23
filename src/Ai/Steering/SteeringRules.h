@@ -134,7 +134,12 @@ enum class Mutant : std::uint8_t
     WalkPastReplansAgain,
     WalkGoalOpens,
     WalkGoalNoLapse,
-    FightRefuses
+    FightRefuses,
+    OrderRefused,    // SteeringRanks.h: a hide refuses an order
+    OrderIsNoWalk,   // SteeringRanks.h: only Raw::Move counts as a walk
+    HideUnderReach,  // the rank table: StandHide and FightReach swapped (the selftest's)
+    NoCloseWay,
+    CloseWayFirst
 };
 
 inline Mutant mutant = Mutant::None;
@@ -202,7 +207,7 @@ struct Unit
     bool moving = false;
     float moveAngle = 0.0f;     // the direction of the server's current move (a player's: keys and facing)
     float allowedSpeed = 0.0f;  // the speed it moves with now, its effects counted (AllowedSpeed); 0 if it cannot move
-    bool targetsBot = false;    // fill for enemies only: a unit that targets the bot is predicted as chasing
+    bool targetsBot = false;    // fill for enemies only: it may be chasing the bot (AnchorChases)
     UnitState state = UnitState::Free;
     float aggroReach = 0.0f;  // against this bot's level; 0 if it would not attack on sight
     float closesTo = 0.0f;    // how near its chase comes to the bot: the engine's melee chase ends at both hitboxes
@@ -322,6 +327,9 @@ struct Entry
     std::uint8_t source = 0;
     std::uint8_t intervals = INTERVALS;  // a farther than is measured over the move's first intervals (AS.41)
     bool whole = false;                  // a farther than entered at all counts as its whole range (a caster, AS.41)
+    // A within of a point the bot walks straight up to (VP14a, CloseWay). Without it the bot rests up to 1.9 yd from
+    // any point, whatever the range: every other order is ORDER_SECONDS long, in one of the DIRECTIONS
+    bool close = false;
     std::uint32_t endsAtMs = 0;
 };
 
@@ -393,11 +401,11 @@ inline bool Holds(List const& list, std::uint8_t source)
     return false;
 }
 
-// Whether every entry of the list is one of these two sources' (true for an empty list)
-inline bool OnlySources(List const& list, std::uint8_t a, std::uint8_t b)
+// Whether every entry of the list is of a source in the mask, a bit per source (true for an empty list)
+inline bool OnlySources(List const& list, std::uint32_t sources)
 {
     for (std::size_t i = 0; i < list.count; ++i)
-        if (list.entries[i].source != a && list.entries[i].source != b)
+        if (!(sources & 1u << list.entries[i].source))
             return false;
     return true;
 }
@@ -719,8 +727,9 @@ inline bool Chases(Unit const& unit)
 
 constexpr float CLOSING_COS = 0.5f;  // a move within 60 degrees of the way to the bot closes on it
 
-// Whether an entry's track lets its unit close on the bot. Where the bot wants to be near the unit only one that comes
-// now does: an enemy that targets the bot may stand and cast, run from it, or wait for it as it waits for the enemy
+// Whether an entry's track lets its unit close on the bot. Where the bot wants to be near the unit, or near a place
+// that moves with it, only one that comes now does: an enemy that targets the bot may stand and cast, run from it, or
+// wait for it as it waits for the enemy
 inline bool AnchorChases(Entry const& entry, Unit const& unit, Point bot)
 {
     if (!Chases(unit))
@@ -729,7 +738,7 @@ inline bool AnchorChases(Entry const& entry, Unit const& unit, Point bot)
     if (mutant == Mutant::WaitsForAnyChaser)
         return true;
 #endif
-    if (entry.kind != Kind::Within || entry.anchor != Anchor::Unit)
+    if (entry.kind != Kind::Within)
         return true;
     Point const way = Sub(bot, Point{unit.x, unit.y});
     Point const velocity = Velocity(unit);
@@ -947,6 +956,7 @@ struct Decision
     float endX = 0.0f;   // the end the ground returned, with its height
     float endY = 0.0f;
     float endZ = 0.0f;
+    bool last = false;  // a close within's last stretch: it ends at the point, so a longer order gives way to it
 };
 
 // A fresh creature whose radius the decided step enters (AS27b): an enemy free on its place that does not fight the
@@ -1105,6 +1115,64 @@ bool Holds(Prepared const& p, std::array<std::uint8_t, OPTIONS> set, std::size_t
     return heldCount > 0;
 }
 
+// A close within's own way (VP14a): straight to its point, and no farther. The bot's places on it, ORDER_SECONDS apart
+inline void CloseTrack(Prepared const& p, Entry const& close, Point* track)
+{
+    Point const at{p.bot.x, p.bot.y};
+    Point const to = Sub(Point{close.x, close.y}, at);
+    float const yards = Length(to);
+    for (std::size_t k = 0; k <= INTERVALS; ++k)
+        track[k] = Add(at, Scale(to, std::min(1.0f, static_cast<float>(k) * p.yards / yards)));
+}
+
+// The close within of the highest rank that is broken, if its own way leaves no rank above it worse off than the pick
+// does; NO_UNIT for none. Its own rank it always serves best: no direction leads straighter to the point, and every
+// other order runs past it
+template <typename BreakAt>
+std::int8_t CloseWay(Prepared const& p, std::size_t pick, BreakAt& breakAt)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::NoCloseWay)
+        return NO_UNIT;
+#endif
+    std::int8_t close = NO_UNIT;
+    for (std::size_t i = 0; i < p.rankStart[RANKS_MAX] && close == NO_UNIT; ++i)
+    {
+        Entry const& entry = p.entries[p.byRank[i]];
+        if (entry.close && entry.kind == Kind::Within && entry.anchor == Anchor::Point &&
+            Length(Sub(Point{entry.x, entry.y}, Point{p.bot.x, p.bot.y})) > entry.range + KEPT_YARDS)
+            close = static_cast<std::int8_t>(p.byRank[i]);
+    }
+    if (close == NO_UNIT)
+        return close;
+    std::array<Point, INTERVALS + 1> bot;
+    std::array<Point, INTERVALS + 1> anchor;
+    CloseTrack(p, p.entries[close], bot.data());
+    for (std::size_t r = 0; r < p.entries[close].rank; ++r)
+    {
+        if (p.rankStart[r] == p.rankStart[r + 1])
+            continue;
+        float best = breakAt(pick == STANDING ? STANDING_OPTION : pick * STOPS, r);
+        for (std::size_t s = 1; s < STOPS && pick != STANDING; ++s)
+            best = std::min(best, breakAt(pick * STOPS + s, r));
+        float own = 0.0f;
+        for (std::size_t i = p.rankStart[r]; i < p.rankStart[r + 1]; ++i)
+        {
+            if (p.neutral[p.byRank[i]])
+                continue;
+            AnchorTrack(p, p.byRank[i], bot.data(), anchor.data());
+            own += Break(p.entries[p.byRank[i]], anchor.data(), bot.data());
+        }
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::CloseWayFirst)
+            continue;
+#endif
+        if (own > best + Tolerance(best))
+            return NO_UNIT;
+    }
+    return close;
+}
+
 #ifdef STEERING_RULES_MUTANTS
 struct MutantWorld
 {
@@ -1156,15 +1224,16 @@ Output Decide(Input const& in, GroundTest&& ground)
 
     // A candidate's breaks at a rank, for all its stops at once, computed when an option of it first needs them
     std::array<std::array<std::array<float, STOPS>, RANKS_MAX>, CANDIDATES> cache;
-    std::array<std::uint16_t, CANDIDATES> cached{};
+    static_assert(RANKS_MAX <= 32, "a computed rank is a bit of its candidate's word");
+    std::array<std::uint32_t, CANDIDATES> cached{};
     auto breakAt = [&](std::size_t option, std::size_t rank)
     {
         std::size_t const candidate = CandidateOf(option);
-        std::uint16_t const bit = static_cast<std::uint16_t>(1u << rank);
+        std::uint32_t const bit = 1u << rank;
         if (!(cached[candidate] & bit))
         {
             StopBreaks(p, candidate, rank, cache[candidate][rank].data());
-            cached[candidate] = static_cast<std::uint16_t>(cached[candidate] | bit);
+            cached[candidate] |= bit;
             ++out.measured;
         }
         return cache[candidate][rank][option == STANDING_OPTION ? 0 : option % STOPS];
@@ -1262,11 +1331,37 @@ Output Decide(Input const& in, GroundTest&& ground)
     }
 
     Decision& d = out.decision;
+    std::int8_t close = NO_UNIT;
+    if (p.canMove && !noGround && !noWay && !p.flees && out.groundTests < GROUND_TESTS_MAX)
+        close = CloseWay(p, pick, breakAt);
+    if (close != NO_UNIT)
+    {
+        Point const to = Sub(Point{p.entries[close].x, p.entries[close].y}, Point{p.bot.x, p.bot.y});
+        float const angle = std::fmod(std::atan2(to.y, to.x) + TWO_PI, TWO_PI);
+        bool const last = Length(to) < p.yards;
+        float const yards = last ? Length(to) : p.yards;
+        GroundAnswer const answer = ground(angle, yards);
+        ++out.groundTests;
+        // The floor's edge may cut the end of the last stretch short
+        if (Passes(answer, last ? yards - RANK_TOLERANCE_YARDS : yards) && answer.reached > REACH_SLACK_YARDS)
+        {
+            d.move = Move::Go;
+            d.candidate = static_cast<std::uint8_t>(std::lround(angle / (TWO_PI / DIRECTIONS)) % DIRECTIONS);
+            d.angle = angle;
+            d.yards = std::min(yards, answer.reached);
+            d.endX = answer.endX;
+            d.endY = answer.endY;
+            d.endZ = answer.endZ;
+            d.last = last;
+        }
+        else
+            close = NO_UNIT;
+    }
     if (!p.canMove || noGround || noWay)
         d.move = Move::None;
-    else if (pick == STANDING)
+    else if (pick == STANDING && close == NO_UNIT)
         d.move = Move::Stand;
-    else
+    else if (close == NO_UNIT)
     {
         d.move = Move::Go;
         d.candidate = static_cast<std::uint8_t>(pick);
@@ -1281,6 +1376,8 @@ Output Decide(Input const& in, GroundTest&& ground)
     std::array<Point, INTERVALS + 1> bot;
     std::array<Point, INTERVALS + 1> anchor;
     BotTrack(p.bot, pick, bot.data());
+    if (close != NO_UNIT)
+        CloseTrack(p, p.entries[close], bot.data());
     std::array<float, ENTRIES_MAX> depthNow{};
     bool held = true;
     bool anyBroken = false;
@@ -1402,7 +1499,7 @@ Output Decide(Input const& in, GroundTest&& ground)
         report.state = State::NoWay;
     else if (report.noProgress)
         report.state = State::NoProgress;
-    else if (pick == STANDING && out.refused > 0)
+    else if (pick == STANDING && out.refused > 0 && close == NO_UNIT)
         report.state = State::Blocked;
     else
         report.state = held ? State::Held : State::Pressed;
@@ -1588,9 +1685,9 @@ inline bool Watches(WatchIn const& in)
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
-// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources, Fight and Shift): another movement
-// takes the bot then and neither gives an order until that movement ended; with any other source the refusal is as
-// before
+// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources: Fight, Shift, Stand): another
+// movement takes the bot then and neither gives an order until that movement ended; with any other source the refusal
+// is as before
 inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching, bool fightOnly = false)
 {
 #ifdef STEERING_RULES_MUTANTS

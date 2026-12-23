@@ -20,6 +20,7 @@
 #include "PossibleRpgTargetsValue.h"
 #include "PvpTriggers.h"
 #include "PvpValues.h"
+#include "ReachTargetActions.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -111,6 +112,10 @@ bool DropTargetAction::Execute(Event /*event*/)
     // {
     //     context->GetValue<ObjectGuid>("pull target")->Set(ObjectGuid::Empty);
     // }
+
+    // Before the engine's change, which forgets the fight's path
+    if (IsHiddenEnemyPlayer(bot, target))
+        StopReachPath(botAI);
 
     context->GetValue<Unit*>("current target")->Set(nullptr);
 
@@ -276,6 +281,8 @@ bool AttackRtiTargetAction::Execute(Event /*event*/)
     {
         botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({rtiTarget->GetGUID()});
         // The marked unit is an explicit order (CF.88): exempt from the control clause and the drop's mark
+        if (AI_VALUE(ObjectGuid, "ordered target") != rtiTarget->GetGUID())
+            Steering::NoteOrder(botAI, getName());
         context->GetValue<ObjectGuid>("ordered target")->Set(rtiTarget->GetGUID());
         bool result = Attack(botAI->GetUnit(rtiTarget->GetGUID()));
         if (result)

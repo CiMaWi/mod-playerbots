@@ -59,6 +59,7 @@ enum class EventType : uint8_t
     GroupLeave,  // a bot left a group, with the cause
     Heard,       // groups-2 GR28b: a bot's chat line reached a test player: src the channel, id the hearer, amount type
     Hearth,
+    Hidden,  // positioning VP10: a bot's memory of an enemy that hid was made or ended
     Inventory,
     ItemIn,
     ItemOut,
@@ -101,6 +102,7 @@ enum class EventType : uint8_t
     Spec,  // groups and guilds WS17g: a bot's main talent tab at login and when it changes (src login or talents)
     SpellLearn,
     Stall,  // test tools TT27b: a slow update (src its cause, id CPU ms, amount wall ms; bot 0 = the server)
+    Stand,  // positioning VP14a: a bot's stance against enemy players began or ended
     Starter,
     StarterDrop,
     Status,
@@ -213,6 +215,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::GroupLeave, "GroupLeave", ROW_ONLY},
     {EventType::Heard, "Heard", ROW_ONLY},
     {EventType::Hearth, "Hearth", ROW_ONLY},
+    {EventType::Hidden, "Hidden", ROW_ONLY},
     {EventType::Inventory, "Inventory", ROW_ONLY},
     {EventType::ItemIn, "ItemIn", ROW_ONLY},
     {EventType::ItemOut, "ItemOut", ROW_ONLY},
@@ -255,6 +258,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Spec, "Spec", ROW_ONLY},
     {EventType::SpellLearn, "SpellLearn", RECORD_ROW},
     {EventType::Stall, "Stall", ROW_ONLY},
+    {EventType::Stand, "Stand", ROW_ONLY},
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},

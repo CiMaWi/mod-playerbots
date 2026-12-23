@@ -16,6 +16,7 @@
 #include "CombatTrace.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
+#include "OwnCastAnswer.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
 #include "PlayerbotAI.h"
@@ -131,6 +132,22 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                             if (!byPet && asker->asker == CastBreak::Asker::Interrupt &&
                                 !InterruptBreaksNow(reaction, own->leftMs))
                                 reaction = nullptr;
+                            // The cast in progress is the answer itself (a Howl of Terror cast with a cast time): a
+                            // row never breaks its own spell's cast to start it again (KC11f: a 30 ms stop-start loop).
+                            // A spell cast at a unit is the same answer only at the row's unit (OwnCastAnswer.h)
+                            SpellInfo const* const ownInfo = own->spell ? own->spell->GetSpellInfo() : nullptr;
+                            if (reaction && !byPet && asker->spellId && ownInfo)
+                            {
+                                uint32 const askId = asker->spellId->Get();
+                                uint32 const ownFirst = sSpellMgr->GetFirstSpellInChain(ownInfo->Id);
+                                uint32 const askFirst = askId ? sSpellMgr->GetFirstSpellInChain(askId) : 0;
+                                bool const needsUnit = ownInfo->NeedsExplicitUnitTarget();
+                                // the row's unit is read only for the same spell cast at a unit
+                                bool const atRowUnit = ownFirst == askFirst && needsUnit &&
+                                                       own->spell->m_targets.GetUnitTarget() == reaction->GetTarget();
+                                if (CastBreak::OwnCastAnswers(ownFirst, askFirst, needsUnit, atRowUnit))
+                                    reaction = nullptr;
+                            }
                         }
                     }
                     asksToBreak = breakWhy != CastBreak::Reason::None && !byPet;
@@ -290,6 +307,8 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool canControlSelf, b
                     : std::max<uint32>(1u, static_cast<uint32>(sPlayerbotAIConfig.ReactDelay * skillFactor));
             if (aiReactionUpdateDelay < reset)
                 aiReactionUpdateDelay = minimal ? reset * 10 : reset;
+
+            botAI->WakeForDue();
         }
     }
 

@@ -7,6 +7,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ArenaOnlyConfig.h"
 #include "LoneKeys.h"
+#include "PlannerIndexViews.h"
 #include "PlayerbotsDatabase.h"
 #include "AiFactory.h"
 #include "ArenaTeam.h"
@@ -484,12 +485,12 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     {
         if (sWorldSessionMgr->GetActiveAndQueuedSessionCount() > 0)
         {
-            RealPlayerLastTimeSeen = time(nullptr);
+            RealPlayerLastTimeSeen = GetEpochTime().count();
             realPlayerIsLogged = true;
 
             if (DelayLoginBotsTimer == 0)
             {
-                DelayLoginBotsTimer = time(nullptr) + sPlayerbotAIConfig.DisabledWithoutRealPlayerLoginDelay;
+                DelayLoginBotsTimer = GetEpochTime().count() + sPlayerbotAIConfig.DisabledWithoutRealPlayerLoginDelay;
             }
         }
         else
@@ -500,7 +501,8 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             }
 
             if (RealPlayerLastTimeSeen != 0 && onlineBotCount > 0 &&
-                time(nullptr) > RealPlayerLastTimeSeen + sPlayerbotAIConfig.DisabledWithoutRealPlayerLogoutDelay)
+                GetEpochTime().count() >
+                    RealPlayerLastTimeSeen + sPlayerbotAIConfig.DisabledWithoutRealPlayerLogoutDelay)
             {
                 LogoutAllBots();
                 LOG_INFO("playerbots", "Logout all bots due no real player session.");
@@ -509,7 +511,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 
         if (availableBotCount < maxAllowedBotCount &&
             (sPlayerbotAIConfig.DisabledWithoutRealPlayer == false ||
-             (realPlayerIsLogged && DelayLoginBotsTimer != 0 && time(nullptr) >= DelayLoginBotsTimer)))
+             (realPlayerIsLogged && DelayLoginBotsTimer != 0 && GetEpochTime().count() >= DelayLoginBotsTimer)))
         {
             AddRandomBots();
         }
@@ -534,19 +536,19 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     part = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr checks");
     if (sPlayerbotAIConfig.SyncLevelWithPlayers && !players.empty())
     {
-        if (time(nullptr) > (PlayersCheckTimer + 60))
+        if (GetEpochTime().count() > (PlayersCheckTimer + 60))
             sRandomPlayerbotMgr.CheckPlayers();
     }
 
     if (sPlayerbotAIConfig.RandomBotJoinBG /* && !players.empty()*/)
     {
-        if (time(nullptr) > (BgCheckTimer + 35))
+        if (GetEpochTime().count() > (BgCheckTimer + 35))
             sRandomPlayerbotMgr.CheckBgQueue();
     }
 
     if (sPlayerbotAIConfig.RandomBotJoinLfg /* && !players.empty()*/)
     {
-        if (time(nullptr) > (LfgCheckTimer + 30))
+        if (GetEpochTime().count() > (LfgCheckTimer + 30))
             sRandomPlayerbotMgr.CheckLfgQueue();
     }
 
@@ -554,11 +556,11 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         part->finish();
 
     if (sPlayerbotAIConfig.RandomBotAutologin && sPlayerbotAIConfig.RandomBotPrintStatsInterval &&
-        time(nullptr) > (printStatsTimer + sPlayerbotAIConfig.RandomBotPrintStatsInterval))
+        GetEpochTime().count() > (printStatsTimer + sPlayerbotAIConfig.RandomBotPrintStatsInterval))
     {
         if (!printStatsTimer)
         {
-            printStatsTimer = time(nullptr);
+            printStatsTimer = GetEpochTime().count();
         }
         else
         {
@@ -571,7 +573,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     uint32 maxNewBots =
         onlineBotCount < maxAllowedBotCount &&
                 (sPlayerbotAIConfig.DisabledWithoutRealPlayer == false ||
-                 (realPlayerIsLogged && DelayLoginBotsTimer != 0 && time(nullptr) >= DelayLoginBotsTimer))
+                 (realPlayerIsLogged && DelayLoginBotsTimer != 0 && GetEpochTime().count() >= DelayLoginBotsTimer))
             ? maxAllowedBotCount - onlineBotCount
             : 0;
     uint32 loginBots = std::min(sPlayerbotAIConfig.RandomBotsPerInterval - updateBots, maxNewBots);
@@ -969,9 +971,9 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
         if (maxAllowedBotCount)
         {
             if (missingBotsTimer == 0)
-                missingBotsTimer = time(nullptr);
+                missingBotsTimer = GetEpochTime().count();
 
-            if (time(nullptr) - missingBotsTimer >= 10)
+            if (GetEpochTime().count() - missingBotsTimer >= 10)
             {
                 // GP13: silent while the level-1 stream still fills the roster up to the online count
                 bool const streamFilling = Population::StreamOn() && roster.size() < GetEventValue(0, "bot_count");
@@ -1223,17 +1225,17 @@ void RandomPlayerbotMgr::CheckBgQueue()
 {
     if (!BgCheckTimer)
     {
-        BgCheckTimer = time(nullptr);
+        BgCheckTimer = GetEpochTime().count();
         return;  // Exit immediately after initializing the timer
     }
 
-    if (time(nullptr) < BgCheckTimer)
+    if (GetEpochTime().count() < BgCheckTimer)
     {
         return;  // No need to proceed if the current time is less than the timer
     }
 
     // Update the timer to the current time
-    BgCheckTimer = time(nullptr);
+    BgCheckTimer = GetEpochTime().count();
 
     LOG_DEBUG("playerbots", "Checking BG Queue...");
 
@@ -1614,8 +1616,8 @@ void RandomPlayerbotMgr::CheckLfgQueue()
 {
     PLAYERBOT_CHECK_WORLD_THREAD("RandomPlayerbotMgr LFG queue check");  // Reads LFGMgr, which inserts on read
 
-    if (!LfgCheckTimer || time(nullptr) > (LfgCheckTimer + 30))
-        LfgCheckTimer = time(nullptr);
+    if (!LfgCheckTimer || GetEpochTime().count() > (LfgCheckTimer + 30))
+        LfgCheckTimer = GetEpochTime().count();
 
     LOG_DEBUG("playerbots", "Checking LFG Queue...");
 
@@ -1652,8 +1654,8 @@ void RandomPlayerbotMgr::CheckLfgQueue()
 
 void RandomPlayerbotMgr::CheckPlayers()
 {
-    if (!PlayersCheckTimer || time(nullptr) > (PlayersCheckTimer + 60))
-        PlayersCheckTimer = time(nullptr);
+    if (!PlayersCheckTimer || GetEpochTime().count() > (PlayersCheckTimer + 60))
+        PlayersCheckTimer = GetEpochTime().count();
 
     LOG_INFO("playerbots", "Checking Players...");
 
@@ -3908,7 +3910,7 @@ Player* RandomPlayerbotMgr::GetRandomPlayer()
 
 void RandomPlayerbotMgr::PrintStats()
 {
-    printStatsTimer = time(nullptr);
+    printStatsTimer = GetEpochTime().count();
     LOG_INFO("playerbots", "Random Bots Stats: {} online", playerBots.size());
     LOG_INFO("playerbots", "Event cache: {} loads off the world thread", _offThreadEventLoads.load());
     PlayerbotWorldThreadProcessor::Statistics const opStats = PlayerbotWorldThreadProcessor::instance().GetStatistics();
@@ -4354,7 +4356,7 @@ void RandomPlayerbotMgr::ExportQuestStatsToJson()
     }
 
     char stamp[32] = "";
-    std::time_t const now = std::time(nullptr);
+    std::time_t const now = GetEpochTime().count();
     if (std::tm const* utc = std::gmtime(&now))
         std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", utc);
 

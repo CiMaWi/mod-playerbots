@@ -7,6 +7,7 @@
 #include "RandomBotUpdateAction.h"
 #include "Event.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReachRule.h"
 
 bool RandomBotUpdateAction::Execute(Event /*event*/)

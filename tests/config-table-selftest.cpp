@@ -530,12 +530,12 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(SkillFamily, 14, "Skill");
+        visit(SkillFamily, 12, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 16, "Reaction");
+        visit(ReactionFamily, 15, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
@@ -842,7 +842,7 @@ void TestSkillFamilies()
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
                      {"Playerbots.Skill.ReactFactorAtSkill1", "2.5"},
-                     {"Playerbots.Skill.NoticeDelayMsAtSkill99", "5"},
+                     {"Playerbots.Skill.NoticeMissPercentAtSkill99", "5"},
                      {"Playerbots.Skill.KnowledgeSpread", "80"},
                      {"Playerbots.Skill.CurveExponent", "0.01"}};
     uint32 const warned =
@@ -871,11 +871,8 @@ void TestReactionFamilies()
     FakeReader empty;
     LoadConfigFamily(ReactionFamily, reaction, empty, warn);
     LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 690.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400 &&
-              reaction.ContextsText == "Arena,Battleground" &&
-              reaction.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "reaction: the defaults, the contexts mask from the text");
+    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400,
+          "reaction: the defaults");
     Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
                   1 &&
@@ -887,20 +884,11 @@ void TestReactionFamilies()
     reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
                      {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
                      {"Playerbots.Natural.Reaction.ServerTickMs", "-5"},
-                     {"Playerbots.Natural.Reaction.MinMs", "20000"},
-                     {"Playerbots.Natural.Reaction.Contexts", "World, Pve"}};
+                     {"Playerbots.Natural.Reaction.MinMs", "20000"}};
     uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(
-        warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
-            reaction.MinMs == 10000 &&
-            reaction.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
-        "reaction: Max raised to Min, two values clamped with a warning, the contexts parsed");
-    reader.values = {{"Playerbots.Natural.Reaction.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(ReactionFamily, reaction, reader, warn) == 1 &&
-              reaction.ContextsText == "Arena,Battleground" &&
-              reaction.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "reaction: a bad contexts text keeps the default text and mask with a warning");
+    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
+              reaction.MinMs == 10000,
+          "reaction: Max raised to Min, two values clamped with a warning");
 
     reader.values = {{"Playerbots.Natural.Reaction.Ease.CommonMsAtSkill1", "500"},
                      {"Playerbots.Natural.Reaction.Ease.RareMsAtSkill99", "5"},
@@ -934,6 +922,11 @@ void TestReactionFamilies()
               cadence.Contexts ==
                   (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
           "cadence: two values clamped, a bad contexts text keeps the default");
+    cadenceReader.values = {{"Playerbots.Natural.Cadence.Contexts", "World, Pve"}};
+    Check(
+        LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 0 &&
+            cadence.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
+        "cadence: the contexts parsed");
 }
 
 // CS22g: the natural facing, track, path and trace

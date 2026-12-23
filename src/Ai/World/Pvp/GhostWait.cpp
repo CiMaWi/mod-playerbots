@@ -123,7 +123,7 @@ GhostPlan PlanGhostFor(PlayerbotAI* botAI, Corpse const* corpse)
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp ghost") : nullptr);
     GhostValues const& values = GhostConfigValues();
-    time_t const now = time(nullptr);
+    time_t const now = GetEpochTime().count();
     time_t const released = corpse->GetGhostTime();
     uint32 const ghostMs =
         now > released ? static_cast<uint32>(std::min<time_t>(now - released, DAY)) * IN_MILLISECONDS : 0;

@@ -56,6 +56,7 @@
 #include "GroupPlaces.h"
 #include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
+#include "HiddenMemory.h"
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
@@ -446,6 +447,8 @@ public:
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
         Steering::NoteCastDone(player, spell);
+        // A cast that hides, before it takes effect: the bots that see it keep the place
+        HiddenMemory::NoteCast(player, spell);
     }
 
     void OnPlayerVictimRewardAfter(Player* player, Player* victim, uint32& /*killerTitle*/, int32& /*victimRank*/,
@@ -1180,6 +1183,21 @@ public:
         }
 
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
+    }
+
+    // Map thread (the harness's timeout: world thread), after the core revived the dead and before it refills the
+    // living: the end state of a counting bot (test bench VT6)
+    void OnBattlegroundEndReward(Battleground* bg, Player* player, TeamId /*winnerTeam*/) override
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+        if (!botAI)
+            return;
+
+        auto const score = bg->GetPlayerScores()->find(player->GetGUID().GetCounter());
+        if (score != bg->GetPlayerScores()->end())
+            botAI->AddPvpTestMissedDeath(score->second->GetDeaths());
+
+        botAI->ReadPvpTestEndState();
     }
 
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override

@@ -51,6 +51,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -66,6 +67,7 @@
 #include "QuestGiveUp.h"
 #include "QuestGroupBoard.h"
 #include "QuestLogRules.h"
+#include "QuestLogWalk.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
 #include "Random.h"
@@ -1403,8 +1405,7 @@ std::vector<uint32> NewRpgInternal::GivenUpQuests(Player* bot)
     // respawn time
     uint64 const nowMs = GameTime::GetGameTime().count() * 1000ULL;
     std::vector<uint32> const away =
-        Planner::QuestAway::Held(botAI->planner.goals->away, nowMs,
-                                 [bot](uint32 quest) { return bot->FindQuestSlot(quest) < MAX_QUEST_LOG_SIZE; });
+        Planner::QuestAway::Held(botAI->planner.goals->away, nowMs, [bot](uint32 quest) { return InLog(bot, quest); });
     std::vector<uint32> const spawn = Planner::QuestAside::Held(
         botAI->planner.goals->aside, nowMs, [bot](uint32 quest) { return QuestProgress(bot, quest); });
     std::vector<uint32> held;

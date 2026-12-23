@@ -35,6 +35,7 @@
 #include "SpellHistory.h"
 #include "Strategy.h"
 #include "TacticIds.h"
+#include "TestConstraintTypes.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "Util.h"
@@ -42,6 +43,7 @@
 
 class Action;
 class AiObjectContext;
+class BotSkill;
 class BotTactics;
 class BotTravel;
 class Creature;
@@ -52,6 +54,10 @@ enum class TurnSnapSite : uint8;  // NaturalTurn.h
 // PvpTestCounters.h
 enum class TacticCounter : uint8;
 struct PvpTestCounterBlock;
+namespace Tune
+{
+struct TuneSet;  // Tune.h
+}
 namespace CombatRecord
 {
 struct State;  // CombatRecord.h
@@ -131,6 +137,15 @@ namespace TargetPick
 {
 struct State;
 }
+
+namespace HiddenMemory
+{
+struct Store;  // closed: only HiddenMemory.cpp knows it
+struct Free
+{
+    void operator()(Store* store) const;
+};
+}  // namespace HiddenMemory
 
 namespace Steering
 {
@@ -431,6 +446,9 @@ enum : uint32
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
+    Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
+    TestCast = 1u << 15,    // a test's casts and hits wait or run (TestCaster::Update)
+    Last = TestCast,        // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -696,7 +714,10 @@ public:
     void SetPvpSkill(uint8 skill, uint8 firstRoll = 0);
     // The first roll SetPvpSkill was given (the skill when it had none), 0 before the first call
     uint8 GetPvpSkillFirstRoll() const { return pvpSkillFirstRoll; }
-    // The bot's tactics (BotTactics.h): its skill profile, natural timing, opponent memory and tactic states
+    // The bot's hidden skill and what it derives (BotSkill.h)
+    BotSkill& GetBotSkill() { return *botSkill; }
+    BotSkill const& GetBotSkill() const { return *botSkill; }
+    // The bot's tactics (BotTactics.h): natural timing, opponent memory and tactic states
     BotTactics& GetTactics() { return *tactics; }
     BotTactics const& GetTactics() const { return *tactics; }
     // The bot's travel block (BotTravel.h): passenger check, aboard placement, loot interaction, travel trace
@@ -719,6 +740,12 @@ public:
     // costs one flag test. The block stays until logout; a bot that never counted reads an empty one.
     void SetPvpTestCounting(bool on);
     bool IsPvpTestCounting() const { return pvpTestCounting; }
+    // VT6, while counting only: a death of the bot (spiritForm: it goes into Spirit of Redemption), and its health and
+    // mana at the arena's end
+    void AddPvpTestDeath(bool spiritForm = false);
+    // A death the core has counted (`deaths`, the score's) and no death hook has told yet is noted now
+    void AddPvpTestMissedDeath(uint32 deaths);
+    void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
     void CountPvpTestReceivedCc(uint32 drGroup);
     void CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune);
@@ -773,6 +800,9 @@ public:
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
+    // The next check, of both engines, no later than the earliest due time of what the bot has seen; after the delay
+    // was set
+    void WakeForDue();
     uint32 LastWokenBy() const { return lastWokenBy; }
     // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
     // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
@@ -834,7 +864,9 @@ public:
     // teleport or PlayerbotAI::Reset(true) keeps the knowledge and ends the visit (BankMail::AfterReset)
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
-    uint64 testConstraints{0};
+    TestConstraints::Set testConstraints{0};
+    // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved
+    std::shared_ptr<Tune::TuneSet const> testTune;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -874,6 +906,8 @@ public:
     std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
+    // The memory of hidden enemies (HiddenMemory.h), while an enemy that can hide is near; not saved
+    std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
@@ -894,6 +928,7 @@ public:
 private:
     // BotTactics steps the AI's own cadence in place: nextAICheckDelay, checkStaggerMs, currentState
     friend class BotTactics;
+    friend class BotSkill;  // reads checkStaggerMs
 
     // The miss switch's pre-gate half (Playerbots.Test.MissLog): a step's old guard that passes while its bit is clear
     void LogPreGateMisses() const;
@@ -901,6 +936,14 @@ private:
     static void _fillGearScoreData(Player* player, Item* item, std::vector<uint32>* gearScore, uint32& twoHandScore,
                                    bool mixed = false);
     bool IsTellAllowed(PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);
+    // UpdateAI's stages in their order; a bool stage returns true where the update ends in it
+    struct UpdateFrame;                                                 // what they share (PlayerbotAI.cpp)
+    bool TestWork(UpdateFrame const& frame);                            // a lab test's orders, item uses and walks
+    void Observe(uint32 elapsed, UpdateFrame& frame);                   // the records: position, episode, tallies
+    bool Gates(uint32 elapsed, bool minimal, UpdateFrame& frame);       // what holds the check back
+    bool CastWait(UpdateFrame& frame);                                  // the bot's own cast or channel
+    void Step(uint32 elapsed, bool minimal, UpdateFrame const& frame);  // the engine, the work chain, the sleep
+    void YieldQueued(uint32 nowMs, uint32 remainingMs);
     void UpdateAIGroupMaster();
     // The counts behind CountPvpTestOwnBreak, CountPvpTestPartnerDispel and CountTactic, once the flag is set
     // (PvpTestCounters.cpp)
@@ -956,6 +999,7 @@ protected:
     std::atomic<uint32> events{0};
     bool wasMoving = false;
     bool wasCasting = false;
+    uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
     // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
     ObjectGuid petSeen;
@@ -1012,6 +1056,7 @@ protected:
     std::atomic<uint32> tacticMask{0};
     std::atomic<uint8> tacticContext{static_cast<uint8>(TacticContext::Pve)};
     // Made by the constructors, never null (CS5 design 4.1)
+    std::unique_ptr<BotSkill> botSkill;  // before tactics, which holds a reference
     std::unique_ptr<BotTactics> tactics;
     std::unique_ptr<BotTravel> botTravel;
     // The work mask (CS5 design 6.2; BotWork's bits)

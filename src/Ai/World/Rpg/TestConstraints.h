@@ -14,6 +14,8 @@
 #include <string_view>
 #include <utility>
 
+#include "TestConstraintTypes.h"
+
 // A test's constraints on a bot (`playerbots route constraint|hold|release`, functional tests): named per-bot
 // switches, all rows of one table. A choice row is read where the bot already decides; a state row is applied on the
 // bot's map thread when it is set and undone when it is cleared (TravelOrders, TestOrders.cpp). Kept in
@@ -22,181 +24,179 @@
 // selftest line
 namespace TestConstraints
 {
-// A set of constraints, one bit per row: 64 bits since shared-tools ST27b (the 32 of a uint32 were all taken). Every
-// store of a set is a Set (PlayerbotAI::testConstraints, TravelOrder::on and off, TestConstraintStates.cpp asserts
-// both), never a 32-bit integer: MSVC truncates one without a warning in this build (C4244 is off)
-using Set = std::uint64_t;
-constexpr Set PLANNER = 1;      // planner goals and jobs
-constexpr Set STATUS = 2;       // the weighted random status pick
-constexpr Set ERRAND = 4;       // vendor errands and inn binds
-constexpr Set HEARTH = 8;       // hearth and class teleport legs, the off-mesh hearth and the planner's inn goal
-constexpr Set NOFIGHT = 16;     // starts no fight; creatures ignore the bot and its pets
-constexpr Set NODAMAGE = 32;    // takes no damage
-constexpr Set FLYFAIL = 64;     // a fly leg fails in the air past its middle (the way down, upkeep WU26b)
-constexpr Set FLYABORT = 128;   // as flyfail, as the trip's last failure: the trip ends once the bot is down
-constexpr Set NODESTROY = 256;  // destroys no bag item for space (bank-mail WB7d)
-constexpr Set NOTAXI = 512;     // plans no flight leg (travel WT55a: walk-only trips)
+// Every store of a set is a Set (TestConstraintTypes.h): PlayerbotAI::testConstraints, TravelOrder::on and off,
+// TestConstraintStates.cpp asserts both
+constexpr Set PLANNER = Bit(0);    // planner goals and jobs
+constexpr Set STATUS = Bit(1);     // the weighted random status pick
+constexpr Set ERRAND = Bit(2);     // vendor errands and inn binds
+constexpr Set HEARTH = Bit(3);     // hearth and class teleport legs, the off-mesh hearth and the planner's inn goal
+constexpr Set NOFIGHT = Bit(4);    // starts no fight; creatures ignore the bot and its pets
+constexpr Set NODAMAGE = Bit(5);   // takes no damage
+constexpr Set FLYFAIL = Bit(6);    // a fly leg fails in the air past its middle (the way down, upkeep WU26b)
+constexpr Set FLYABORT = Bit(7);   // as flyfail, as the trip's last failure: the trip ends once the bot is down
+constexpr Set NODESTROY = Bit(8);  // destroys no bag item for space (bank-mail WB7d)
+constexpr Set NOTAXI = Bit(9);     // plans no flight leg (travel WT55a: walk-only trips)
 // mounts on its own no more (living-conversation LC17a; 1024, not 512, which travel's notaxi takes)
-constexpr Set NOMOUNT = 1024;
-constexpr Set FLEE = 2048;     // in PvP combat it flees from the enemy players attacking it (world PvP)
-constexpr Set NOUSE = 4096;    // uses no item on its own; only the console's requests pass (item use WI2)
-constexpr Set NOSPEND = 8192;  // counts as a member of the item use control cohort (item use WI10)
+constexpr Set NOMOUNT = Bit(10);
+constexpr Set FLEE = Bit(11);     // in PvP combat it flees from the enemy players attacking it (world PvP)
+constexpr Set NOUSE = Bit(12);    // uses no item on its own; only the console's requests pass (item use WI2)
+constexpr Set NOSPEND = Bit(13);  // counts as a member of the item use control cohort (item use WI10)
 // world PvP's rules count its master, in a bot group its leader, as a game client (world-pvp WP37a)
-constexpr Set REALMASTER = 16384;
+constexpr Set REALMASTER = Bit(14);
 // a PvpTest fighter: world PvP's rules leave the bot out (today's attack on sight) and its engaged rows carry the
 // pvptest tag (world-pvp WP37b)
-constexpr Set ONSIGHT = 32768;
+constexpr Set ONSIGHT = Bit(15);
 // plans no own flying, it flies only on a taxi (travel WT61b; the first bit past 16, the set was 32 bits from
 // travel landing 6, 64 since shared-tools ST27b)
-constexpr Set NOFLY = 65536;
+constexpr Set NOFLY = Bit(16);
 // the bot's own AI starts no spell (living-conversation LC17c; the bridge's ordered cast is exempt)
-constexpr Set NOCAST = 131072;
+constexpr Set NOCAST = Bit(17);
 // a choice row past the state bits (questing WQ1): the bot accepts no quest and drops none by itself
-constexpr Set NOQUEST = 262144;
+constexpr Set NOQUEST = Bit(18);
 // a wander status's NPC stop sells, buys and repairs at no vendor it meets (planning WT63c; 262144 is questing's
 // noquest, landed with WQL1; 1048576 clashes with no other row)
-constexpr Set NOVENDOR = 1048576;
+constexpr Set NOVENDOR = Bit(20);
 // the planner's job answers are dropped as failed, so the idle step falls back (planning WT63e; 524288 is used by no
 // other plan's row)
-constexpr Set NOPLAN = 524288;
+constexpr Set NOPLAN = Bit(19);
 // every ride of a transport link costs the route no time, so a test's case rides (travel WT70c, WT.55;
 // 2097152 since travel landing 7: 262144 is questing's noquest)
-constexpr Set FREERIDE = 2097152;
+constexpr Set FREERIDE = Bit(21);
 // a quest order without progress is given up after PursuitRules.h's SHORT_LIMIT_MS (questing WT35c; 2097152 is
 // travel's freeride on the main line, so the next bit)
-constexpr Set SHORTGIVEUP = 4194304;
+constexpr Set SHORTGIVEUP = Bit(22);
 // its MeshMiss rows are written where a walk is ordered and where it ends, so a walk's rows are its own (travel
 // WT64b; 8388608: 4194304 is questing's shortgiveup)
-constexpr Set WALKFLUSH = 8388608;
+constexpr Set WALKFLUSH = Bit(23);
 // the combat engine writes the bot's combat actions, its idle ticks' rejected candidates and once its known abilities
 // as world-log decision rows (combat-foundation CF1; bit 24: 4194304 is questing's shortgiveup on the main line and
 // 8388608 travel planning's walkflush on its branch)
-constexpr Set CASTTRACE = 16777216;
+constexpr Set CASTTRACE = Bit(24);
 // the skill path weighs every learnable recipe and takes the fastest climb whatever its worth, so a test's craft has a
 // queue (professions WR14b; bit 25: 8388608 is travel's walkflush, 16777216 combat's casttrace)
-constexpr Set ANYPATH = 33554432;
+constexpr Set ANYPATH = Bit(25);
 // the record of failed attempts expires from a 20 s base instead of WorldTravel.StuckAvoidSeconds, the repeat rule and
 // its cap unchanged (travel WT64c; bit 26: 33554432 is professions' anypath)
-constexpr Set SHORTAVOID = 67108864;
+constexpr Set SHORTAVOID = Bit(26);
 constexpr std::uint32_t SHORT_AVOID_MS = 20 * 1000;
 // the ghost code reads the bot's death as 65 minutes older than it is, as the rotation's hour out of the world aged
 // the night's deaths (upkeep WU33b; the core sets no ghost time; bit 27: 33554432 is professions' anypath, 67108864
 // travel's shortavoid)
-constexpr Set AGEDEATH = 134217728;
+constexpr Set AGEDEATH = Bit(27);
 constexpr std::int64_t AGED_DEATH_SECONDS = 65 * 60;
 // the bot's own AI runs no action and it stays attackable: a test's patient or puller whose health and threat a script
 // drives (combat-foundation CFM4; bit 28: 67108864 is the main line's shortavoid, 134217728 upkeep's agedeath)
-constexpr Set PASSIVE = 268435456;
+constexpr Set PASSIVE = Bit(28);
 // the random-bot manager's randomize and refresh skip the bot: a case bot is held still between its setup and its
 // verdict (pathing PA64; bit 29)
-constexpr Set NOFACTORY = 536870912;
+constexpr Set NOFACTORY = Bit(29);
 // upstream's grind pick "attack anything" takes no mob, as for a bot the planner leads while its goal is no chosen
 // grind (WQ.45): a case that orders a quest with the planner held keeps the planner's no-grinding rule (questing-3
 // QT48, QT.47; bit 30, questing's circuit until QT6b). Attackers, the executor's targets and every other pick are
 // unchanged
-constexpr Set NOGRIND = Set{1} << 30;
+constexpr Set NOGRIND = Bit(30);
 // each walk leg of the bot's own route ends by one teleport to its last waypoint, its rows a walk's: a test skips the
 // walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's nogrind)
-constexpr Set FREEWALK = 2147483648u;
+constexpr Set FREEWALK = Bit(31);
 // the bot's `often` trigger fires at every check, with no random roll and no repeat delay: a timed case does not wait
 // for the roll of a held bot whose engine runs few ticks (shared-tools ST7; the first bit past 32)
-constexpr Set OFTEN = Set{1} << 32;
+constexpr Set OFTEN = Bit(32);
 // the bot's errand plan gets no profession offer and no tool shop offer: a held pool bot's inn trip is not replaced by
 // its profession's trainer or tool vendor (shared-tools ST27c)
-constexpr Set NOPROFESSION = Set{1} << 33;
+constexpr Set NOPROFESSION = Bit(33);
 // a walk of the dead (to the corpse, a point, the leader or the grave) is taken as under way and the ghost is stopped:
 // it stands, so the walk's progress test decides (awareness AW33b)
-constexpr Set GHOSTSTALL = Set{1} << 34;
+constexpr Set GHOSTSTALL = Bit(34);
 // the bot's planner jobs take SLOW_PLAN_MS longer on their worker: a test's plan comes late, after the idle step's
 // wait (GoalApply::PLAN_WAIT_MS) and after the 30 s a plan might once be old (planner-pool)
-constexpr Set SLOWPLAN = Set{1} << 35;
+constexpr Set SLOWPLAN = Bit(35);
 // the bot's errand plan gets no auctioneer stop: no stock, wanted-line or banked-stock offer, so a held bot of another
 // plan's case takes no auction detour (auction house 2, AH20)
-constexpr Set NOAUCTION = Set{1} << 36;
+constexpr Set NOAUCTION = Bit(36);
 // the bot takes every assembly offer it may take: the planner makes each a forced Join option (groups and guilds
 // WS12c; GoalBuilder::AddOffers), as no provider prices joining yet
-constexpr Set JOINS = Set{1} << 37;
+constexpr Set JOINS = Bit(37);
 // the bot's way to its party's meeting place is refused, as a trip with no way would be: DO_JOIN answers cannot_come
 // (groups and guilds WS12d; NewRpgDoJoinAction), so its slot is sought again
-constexpr Set NOMEET = Set{1} << 38;
+constexpr Set NOMEET = Bit(38);
 // the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
 // off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
-constexpr Set LEAVEHOLD = Set{1} << 39;
+constexpr Set LEAVEHOLD = Bit(39);
 // the bot holds auction stock in its bank whatever its money sense (AuctionRules::Holder): a case's holder is certain,
 // its keeps and sales stay drawn (auction house 2, AH11f)
-constexpr Set HOLDER = Set{1} << 40;
+constexpr Set HOLDER = Bit(40);
 // the bot bids as one kind of bidder whatever its traits (AuctionRules::BidderOf): the least raise, the worth less the
 // margin, or the worth only near a listing's end; a case's bid amounts and waits are its kind's (auction house 2, AH22)
-constexpr Set BIDLEAST = Set{1} << 41;
-constexpr Set BIDWORTH = Set{1} << 42;
-constexpr Set BIDEND = Set{1} << 43;
+constexpr Set BIDLEAST = Bit(41);
+constexpr Set BIDWORTH = Bit(42);
+constexpr Set BIDEND = Bit(43);
 // the bot is a flipper whatever its greed (AuctionRules::IsFlipper): it builds resale lines at the auctioneer (AH22)
-constexpr Set FLIPPER = Set{1} << 44;
+constexpr Set FLIPPER = Bit(44);
 // the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
 // arm of `aw-retreat`)
-constexpr Set NORETREAT = Set{1} << 45;
+constexpr Set NORETREAT = Bit(45);
 // the bot's followers read none of its travel and its leader rule is off: it is followed as a player is (pathing PA170
 // design §8; bit 46, kept free for it on the main line)
-constexpr Set ASPLAYER = Set{1} << 46;
+constexpr Set ASPLAYER = Bit(46);
 // the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
 // bit 47: 46 is taken on the awareness branch)
-constexpr Set REDIRECT = Set{1} << 47;
+constexpr Set REDIRECT = Bit(47);
 // The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
-constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
+constexpr Set CLIENTLOG = Bit(48);  // 46 is taken on an unlanded plan branch
 // the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
-constexpr Set STEER = Set{1} << 49;
-// the bot is in the questing draw's control group: its route draws nothing (questing-4 QU49; bit 50); its far taste
-// reads no zone balance draws either (groups-2 GR24e: the table has no free bit)
-constexpr Set NODRAW = Set{1} << 50;
+constexpr Set STEER = Bit(49);
+// the bot is in the questing draw's control group: its route draws nothing of its own (questing-4 QU49; bit 50)
+constexpr Set NODRAW = Bit(50);
 // the bot's field orders end a few times sooner: their stay, paid wait and look time are QuestFieldExec::QUICK_DIVISOR
 // times shorter, so a test's order ends `time` or `dry` in a minute or two (questing-4 QU55; bit 51)
-constexpr Set QUICKORDER = Set{1} << 51;
+constexpr Set QUICKORDER = Bit(51);
 // the bot is slowed (Hamstring's aura on it: half its speed for 15 s), renewed while no flight is under way, so a
 // flight begins held (awareness-2 AS12b, the cases of the flight's get-free tools; bit 52: 46 is another branch's)
-constexpr Set SLOW = Set{1} << 52;
+constexpr Set SLOW = Bit(52);
 constexpr std::uint32_t SLOW_SPELL = 1715;
 // groups and guilds WS13c (WS.31): a case bot forms and joins a questing group by itself only under it; a bot with any
 // other constraint and without it neither asks nor is asked (QuestGroupBoard's forming; bit 53: 46 is another branch's)
-constexpr Set QGROUPS = Set{1} << 53;
+constexpr Set QGROUPS = Bit(53);
 // a bot held by noquest still computes and takes its dungeon's quests (dungeons WD27-ii; bit 54): the dungeon take list
 // is the one quest choice it passes, every other quest choice stays held
-constexpr Set TAKEQUEST = Set{1} << 54;
+constexpr Set TAKEQUEST = Bit(54);
 // groups and guilds WS17c: a questing member's breaks ask the one rule no review (PlannerService SubmitGoals), so it
 // never leaves its group by that rule; its activity and interlude leaves stay (bit 55: 54 is another branch's)
-constexpr Set NOLEAVE = Set{1} << 55;
+constexpr Set NOLEAVE = Bit(55);
 // groups and guilds WS18h-c: the group's job reads the near route as spent (no near stop with quest work), so it
 // prices the far lane and takes its far stop: a live case of the group's far trip needs no empty area (bit 56)
-constexpr Set NEARSPENT = Set{1} << 56;
+constexpr Set NEARSPENT = Bit(56);
 // awareness-3 AT61b: the walk prices the bot's fight at the first fight's default, whatever fights it has won since
 // its login, so a case of the way past against the fight (AT60 rule 2) does not hang on a pool bot's history;
 // combat-foundation CF.209: item use's big cooldown rule (BurstsNow) reads no hard fight remembered (bit 57)
-constexpr Set FIRSTFIGHT = Set{1} << 57;
+constexpr Set FIRSTFIGHT = Bit(57);
 // combat-foundation CF19a, bit 58 (56 and 57 are other plans' rows): the pull's wait holds while the bot has the
 // strategy
-constexpr Set PULLWAIT = Set{1} << 58;
+constexpr Set PULLWAIT = Bit(58);
 // combat-foundation CF16b (CF.259), bit 59: the bot casts no row of kind Taunt (SpecRowTrigger), so a case's tank
 // leaves the enemy to the threat it holds
-constexpr Set NOTAUNT = Set{1} << 59;
+constexpr Set NOTAUNT = Bit(59);
 // test-tools-4 TV.8: a bot under any other constraint asks for a dungeon party (PlannerService DungeonsOf) only under
 // it, so no case bot asks where its case does not mean it to (bit 60: 58 and 59 are combat foundation's)
-constexpr Set ASKS = Set{1} << 60;
+constexpr Set ASKS = Bit(60);
 // economy EC4b: each money change closes the bot's open income hour with that change's copper in it, so a case
 // reads the hour's `decision earn roll` row at once instead of waiting an hour (bit 61)
-constexpr Set EARNHOUR = Set{1} << 61;
+constexpr Set EARNHOUR = Bit(61);
 // combat-foundation CF21c (CF.335): the bot's tactic mask is the order's set (TravelOrder::tactics, `route constraint
 // <bot> tactics=<name>+<name> on`) and the set's strategies are in its engines; off: the mask is empty and the
 // strategies leave, those of a base scope stay in an engine of that context (bit 62)
-constexpr Set TACTICS = Set{1} << 62;
+constexpr Set TACTICS = Bit(62);
 // planner-4 PW1b: the no-option bound's count and its fallback's clocks at seconds (PlannerService NoOptionBoundOf,
 // FallbackAskMsOf, FallbackStatusMsOf): the bound is SHORT_BOUND_ANSWERS unstarted answers, a fallback status asks
-// every SHORT_BOUND_ASK_MS and lasts SHORT_BOUND_FALLBACK_MS, so a case sees the stone home within a minute (bit 63,
-// the last: freed at planner-4's landing PWL1 by removing logic cost's value_shadow, whose compare had shown 0
-// differences)
-constexpr Set SHORTBOUND = Set{1} << 63;
+// every SHORT_BOUND_ASK_MS and lasts SHORT_BOUND_FALLBACK_MS, so a case sees the stone home within a minute (bit 63)
+constexpr Set SHORTBOUND = Bit(63);
 constexpr std::uint8_t SHORT_BOUND_ANSWERS = 2;
 constexpr std::uint32_t SHORT_BOUND_ASK_MS = 5 * 1000;
 constexpr std::uint32_t SHORT_BOUND_FALLBACK_MS = 10 * 1000;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
+// the far taste reads no zone balance draws (groups-2 GR24e), so a case's far choice does not hang on where the run's
+// other bots stand; the bot's own draw is nodraw's (bit 64)
+constexpr Set NOZONEDRAW = Bit(64);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -231,7 +231,9 @@ constexpr Row ROWS[] = {
     {"notaxi", Kind::Other, NOTAXI, "route request: no taxi known, the route and the bot take no taxi"},
     {"nomount", Kind::Other, NOMOUNT, "check mount state: the bot mounts on its own no more"},
     {"flee", Kind::Other, FLEE, "retreat trigger: in PvP combat it flees from the enemy players attacking it"},
-    {"nouse", Kind::Other, NOUSE, "use path: the bot uses no item on its own; only the console's requests pass"},
+    {"nouse", Kind::Other, NOUSE,
+     "use path: the bot uses no item on its own, plans no skill perk and keeps no gem for its sockets; only the "
+     "console's requests pass"},
     {"nospend", Kind::Other, NOSPEND, "spend rule and buff picker: the bot counts as a member of the control cohort"},
     {"realmaster", Kind::Other, REALMASTER, "world PvP rules: its master, in a bot group its leader, is a game client"},
     {"onsight", Kind::Other, ONSIGHT,
@@ -298,8 +300,7 @@ constexpr Row ROWS[] = {
     {"redirect", Kind::Other, REDIRECT,
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
     {"nodraw", Kind::Other, NODRAW,
-     "planner route build (GoalRoute::Build, QuestGroupBoard): the bot draws nothing among equal new starts, as the "
-     "control group, and its far taste reads no zone draws"},
+     "planner route build (GoalRoute::Build): the bot draws nothing among equal new starts, as the control group"},
     {"quickorder", Kind::Other, QUICKORDER,
      "quest executor (QuestFieldExec::End, BeginPaidWait): a field order's stay, paid wait and look time are a quarter "
      "as long"},
@@ -335,10 +336,13 @@ constexpr Row ROWS[] = {
      "income record (EarnFeed::OnMoney): each money change closes the open hour with its copper in it; nothing to "
      "apply"},
     {"tactics", Kind::Other, TACTICS,
-     "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines; off: empty mask"},
+     "applied: the mask is the order's set (tactics=<name>+<name>), its strategies in the engines, and its settings "
+     "(tune=<key>:<value>+..); off: empty mask, no settings"},
     {"shortbound", Kind::Other, SHORTBOUND,
      "no-option bound (PlannerService): 2 unstarted answers, a fallback asks every 5 s and lasts 10 s; nothing to "
      "apply"},
+    {"nozonedraw", Kind::Other, NOZONEDRAW,
+     "planner route build (DrawsFor, QuestGroupBoard): the bot's far taste reads no zone balance draws"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -358,8 +362,8 @@ constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW | TACT
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest
-constexpr int FREE_BITS = std::popcount(static_cast<Set>(~(CHOICES | STATES)));
-static_assert(FREE_BITS + static_cast<int>(std::size(ROWS)) == 64, "a row is one bit of the 64");
+constexpr int FREE_BITS = Count(~(CHOICES | STATES));
+static_assert(FREE_BITS + static_cast<int>(std::size(ROWS)) == SET_BITS, "a row is one bit of the set");
 
 inline char const* KindName(Kind kind) { return kind == Kind::Hold ? "hold" : "other"; }
 
@@ -535,8 +539,9 @@ inline bool ShortAvoid(Set set) { return (set & SHORTAVOID) != 0; }
 // nomount, read by the check mount state action (CheckMountStateAction::Mount; nothing to apply or undo): an idle
 // random bot mounts when it has no target, so a test that orders a fight to a bot on foot keeps it on foot
 inline bool MountsOnItsOwn(Set set) { return !(set & NOMOUNT); }
-// nouse, read by the item use gates (UseItemAction, UseItemFightAction, PlayerbotAI::ImbueItem; nothing to apply or
-// undo): the bot uses no item on its own, so a test's console request is the only use
+// nouse, read by the item use gates (UseItemAction, UseItemFightAction, PlayerbotAI::ImbueItem), the skill path's perks
+// and a gem's item usage (nothing to apply or undo): the bot uses no item on its own, so a test's console request is
+// the only use
 inline bool UsesItemsOnItsOwn(Set set) { return !(set & NOUSE); }
 // nospend, read by the item spend rule and the buff picker (nothing to apply or undo): true when the bot spends
 // normally; the control cohort reads !SpendsOnItsOwn
@@ -574,6 +579,8 @@ inline std::int64_t DeathAgeSeconds(std::int64_t seconds, Set set)
 inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
 // nodraw, read where the planner's situation is built (Goals::Situation::noDraw; nothing to apply or undo)
 inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
+// nozonedraw, read where the planner's situation is built (Goals::Situation::noZoneDraw; nothing to apply or undo)
+inline bool ZoneDrawHeld(Set set) { return (set & NOZONEDRAW) != 0; }
 // quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
 // undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
 inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }
@@ -618,7 +625,7 @@ inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
 }
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
-// shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerService.cpp;
+// shortbound, read where the planner counts the no-option bound and times a fallback status (PlannerRows.cpp;
 // nothing to apply or undo)
 inline bool BoundShortened(Set set) { return (set & SHORTBOUND) != 0; }
 // asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
@@ -695,8 +702,11 @@ bool NeedsNewRpg(Order const& order)
 template <typename Order>
 void Merge(Order& pending, Order&& incoming)
 {
-    if (incoming.on & TACTICS)  // the later set wins (CF.335)
+    if (incoming.on & TACTICS)  // the later set and its settings win (CF.335)
+    {
         pending.tactics = incoming.tactics;
+        pending.tune = std::move(incoming.tune);
+    }
     pending.on = Next(pending.on, incoming.on, incoming.off);
     pending.off = Next(pending.off, incoming.off, incoming.on);
     if (HasTrip(incoming))

@@ -752,12 +752,11 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
 // lane: LIVE_FAR_PLACES places by its own factors, the taste's first numbers and the zones it has seen
 constexpr std::size_t LIVE_FAR_PLACES = 4;  // QT.38
 
-// Groups-2 GR24e: the zone draws a far taste reads: none under the constraint nodraw (the bot's route draws nothing,
-// the zone balance's draws included, so a case's far choice does not hang on where the run's other bots stand), else
-// the last crowding pass's; none without a pass
-inline std::vector<FarTaste::ZoneDraw> DrawsFor(bool noDraw, std::vector<FarTaste::ZoneDraw> const* crowding)
+// Groups-2 GR24e: the zone draws a far taste reads: none under the constraint nozonedraw (so a case's far choice does
+// not hang on where the run's other bots stand), else the last crowding pass's; none without a pass
+inline std::vector<FarTaste::ZoneDraw> DrawsFor(bool noZoneDraw, std::vector<FarTaste::ZoneDraw> const* crowding)
 {
-    return noDraw || !crowding ? std::vector<FarTaste::ZoneDraw>{} : *crowding;
+    return noZoneDraw || !crowding ? std::vector<FarTaste::ZoneDraw>{} : *crowding;
 }
 
 inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
@@ -780,7 +779,7 @@ inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeT
         }
         // The user, 2026-12-14 (zone balance): the first numbers with the zone draws of the job's crowding snapshot
         FarTaste::Numbers numbers = FarTaste::FIRST_NUMBERS;
-        numbers.draws = DrawsFor(situation.noDraw, context.crowding ? &context.crowding->zoneDraws : nullptr);
+        numbers.draws = DrawsFor(situation.noZoneDraw, context.crowding ? &context.crowding->zoneDraws : nullptr);
         if (zones && situation.routeMoves)
         {
             depth.farPlaces = LIVE_FAR_PLACES;
