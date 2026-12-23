@@ -30,6 +30,7 @@ struct MapRules
     bool CarrierTools = true;   // Task::Tools
     uint8_t Muster = 0;         // so many wait for each other before they go for their flag (SideMuster.h); 0: nobody
     uint8_t MusterSeconds = 20;
+    bool MusterHunt = false;  // so do those who go after the carrier of our flag, once it has crossed the middle
     std::optional<Point> MusterAt;
     bool OneLane = false;       // who goes for their flag crosses the field on one way
     uint8_t Lane = ANY_LANE;    // that one

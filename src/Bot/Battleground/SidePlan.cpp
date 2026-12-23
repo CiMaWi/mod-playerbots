@@ -247,11 +247,20 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
 
 void SidePlan::GatherTakers(OneSide& side, SideState const& state, MapRules const& rules) const
 {
+    constexpr float acrossTheMiddle = 150.0f;
+    auto const gathers = [&](Task const& task)
+    {
+        if (!task.Together)
+            return false;
+        if (task.Key.Kind == TaskKind::Take)
+            return true;
+        return rules.MusterHunt && task.Key.Kind == TaskKind::Recover &&
+               Straight(task.At, state.Home) > Straight(*rules.MusterAt, state.Home) + acrossTheMiddle;
+    };
     std::vector<Muster::Goer> goers;
     Point goal;
     for (Member const& member : state.Members)
-        if (std::optional<Task> const& task = side.Holders[member.Id].Task;
-            task && task->Key.Kind == TaskKind::Take && task->Together && !member.Human)
+        if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
         {
             goers.push_back({member.Id, member.At, member.Alive});
             goal = task->At;
