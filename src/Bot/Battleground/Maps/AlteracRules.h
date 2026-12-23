@@ -65,6 +65,7 @@ struct Rules
     float BossShare = 0.5f;           // of the side, gathered before it goes in
     uint32_t CaptainWaitsMs = 90000;  // of the group for the rest of it, three waves
     float RecallMost = 0.334f;        // of the side, for one place of ours
+    bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
 };
@@ -290,6 +291,9 @@ private:
             if (!node.Burnt && node.Owner != Side::Us && node.Assault != Side::Us)
                 goals.push_back(node);
         }
+
+        if (_rules.TowersFirst)
+            std::ranges::stable_partition(goals, [](Node const& node) { return node.Tower; });
 
         return goals;
     }

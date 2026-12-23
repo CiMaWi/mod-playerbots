@@ -170,11 +170,12 @@ private:
         if (variant == 1)
             rules.CaptainHands = 40;
         // Whoever rides back goes in one strong group
-        else if (variant == 2)
+        else if (variant >= 2)
         {
             rules.RecallHands = 20;
             rules.RecallMost = 0.6f;
             rules.RecallsAsOne = true;
+            rules.TowersFirst = variant == 3;
         }
 
         return rules;

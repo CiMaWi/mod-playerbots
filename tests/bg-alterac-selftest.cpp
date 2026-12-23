@@ -125,6 +125,13 @@ void TestOpening()
     Check(Hands(usual) == 40, "by default too everybody has something to do");
     Check(Find(usual, TaskKind::Take, FIRST_TOWER) && !Find(usual, TaskKind::Take, FIRST_TOWER + 1),
           "by default one of their places at a time");
+    Alterac::Field graveyardFirst = Opening();
+    graveyardFirst.Theirs[0].Tower = false;
+    Alterac::Rules towers;
+    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER),
+          "in the order of the way");
+    towers.TowersFirst = true;
+    Check(Find(Tasks(Army(40, {0, 0}), graveyardFirst, towers), TaskKind::Take, FIRST_TOWER + 1), "or a tower first");
 }
 
 void TestTowers()
