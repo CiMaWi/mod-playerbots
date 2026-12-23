@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdlib>
+#include <fstream>
 #include <cmath>
 #include <span>
 #include <string_view>
@@ -153,6 +156,13 @@ void CcRefreshTable(Player* bot, CcBotState& state, uint32 nowMs)
 // would back the row off). The test holds for every such row: sap and cheap shot need stealth (PickCc's NeedsStealth
 // already asked for it; Shadow Dance's IGNORE_SHAPESHIFT is not honoured), hibernate is not ready in a feral form;
 // psychic scream and shackle undead carry ALLOW_WHILE_NOT_SHAPESHIFTED and stay ready
+// Trial x3: 1, a druid leaves any form for a control; 2, only the tree's
+bool CcLeavesForm(Player* bot)
+{
+    uint32 const mode = Tune::Value(GET_PLAYERBOT_AI(bot), Tune::Key::Try3, 0u);
+    return mode == 1 || (mode == 2 && bot->GetShapeshiftForm() == FORM_TREE);
+}
+
 CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)
 {
     comboMask = 0;
@@ -169,7 +179,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         if (!info || (info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK &&
-                      (info->Stances || !Tune::Value(GET_PLAYERBOT_AI(bot), Tune::Key::Try3, 0u))))
+                      (info->Stances || !CcLeavesForm(bot))))
             continue;
 
         if (info->NeedsComboPoints())
@@ -328,6 +338,59 @@ CcRowMask CcSavedRows(CcBotState const& state, float reserve, bool onHealer)
             ControlWindow::Precious(state, index) + (onHealer ? 0.3f : 0.0f) > 1.0f - reserve)
             saved |= CcOptionBit(index);
     return saved;
+}
+
+// Trial: why a bot with a ready control does not press it, counted by class, role and talent tree; written to the file
+// that LAB_CONTROL_WHY names. Never for a landing
+enum class CcIdle : uint8
+{
+    Busy,
+    NoneReady,
+    NoEnemy,
+    Taken,
+    Immune,
+    Hit,
+    Short,
+    Far,
+    Sight,
+    Held,
+    Waits,
+    Healing,
+    NoRow,
+    Chain,
+    Picked,
+    Gcd,
+    Moving,
+    Cannot,
+    Able,
+    Failed,
+    Cast,
+    Max
+};
+
+void CcNoteIdle(Player* bot, CcIdle why)
+{
+    static char const* const path = std::getenv("LAB_CONTROL_WHY");
+    if (!path || !bot->IsAlive() || !bot->InArena())
+        return;
+    static char const* const names[] = {"busy", "noneready", "noenemy", "taken",  "immune", "hit",    "short",
+                                        "far",  "sight",     "held",    "waits",  "healing", "norow", "chain",
+                                        "picked", "gcd",     "moving",  "cannot", "able",   "failed", "cast"};
+    static std::array<std::array<std::atomic<uint32>, static_cast<std::size_t>(CcIdle::Max)>, 48> counts{};
+    static std::atomic<uint32> writtenMs{0};
+    ++counts[bot->getClass() * 4 + std::min<uint8>(AiFactory::GetPlayerSpecTab(bot), 3)][static_cast<std::size_t>(why)];
+    uint32 last = writtenMs;
+    uint32 const nowMs = getMSTime();
+    if (nowMs - last < 20000 || !writtenMs.compare_exchange_strong(last, nowMs))
+        return;
+    std::ofstream file(path);
+    for (std::size_t spec = 0; spec < counts.size(); ++spec)
+    {
+        file << spec;
+        for (std::size_t word = 0; word < counts[spec].size(); ++word)
+            file << ' ' << names[word] << '=' << counts[spec][word];
+        file << '\n';
+    }
 }
 
 constexpr uint8 HURT_PCT = 70;            // [E] a heal on one below it is worth stopping
@@ -627,6 +690,16 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             return saved;
         return saved | CcSavedRows(state, reserve, enemies[index].healer);
     };
+    CcIdle idle = CcIdle::NoEnemy;
+    auto const say = [&](CcIdle why)
+    {
+        if (static_cast<uint8>(why) > static_cast<uint8>(idle))
+            idle = why;
+        return 0.0f;
+    };
+    for (ControlChoice::Enemy const& enemy : enemies)
+        if (ControlChoice::UseOf(enemy) == ControlChoice::Use::None)
+            say(CcIdle::Taken);
     auto const lands = [&](std::size_t index, ControlChoice::Use use) -> float
     {
         Unit* const unit = units[index];
@@ -634,7 +707,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask & ~savedOn(index), comboMask, unit), use),
                            state, unit);
         if (!rows || CcImmuneAll(unit))
-            return 0.0f;
+            return say(CcIdle::Immune);
 
         uint32 netMs = 0;
         CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
@@ -643,8 +716,17 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         input.DispelledMs = Tune::Value(botAI, Tune::Key::CcDispelled, 0u);
         input.LessCast = byTime;
         input.NetMs = &netMs;
-        if (PickCc(input, state.Spells, params) == CC_NO_ROW || !bot->IsWithinLOSInMap(unit))
-            return 0.0f;
+        if (PickCc(input, state.Spells, params) == CC_NO_ROW)
+        {
+            input.NetMs = nullptr;
+            input.DistanceYards = 0.0f;
+            if (PickCc(input, state.Spells, params) != CC_NO_ROW)
+                return say(CcIdle::Far);
+            input.TeamDotOn = false;
+            return say(PickCc(input, state.Spells, params) != CC_NO_ROW ? CcIdle::Hit : CcIdle::Short);
+        }
+        if (!bot->IsWithinLOSInMap(unit))
+            return say(CcIdle::Sight);
         return byTime ? std::max(static_cast<float>(netMs), 1.0f) / 1000.0f : 1.0f;
     };
     ControlChoice::Choice choice;
@@ -728,7 +810,10 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         }
     }
     if (choice.index == ControlChoice::Choice::NONE)
+    {
+        CcNoteIdle(bot, idle);
         return {};
+    }
     return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false,
                         dispelledOn(choice.index), false, savedOn(choice.index),
                         choice.purpose};
@@ -1283,6 +1368,7 @@ bool CcReadyTrigger::IsActive()
         }
 
         state.ReadySinceMs = 0;
+        CcNoteIdle(bot, CcIdle::Busy);
         return false;
     }
 
@@ -1290,6 +1376,8 @@ bool CcReadyTrigger::IsActive()
     CcRowMask comboMask = 0;
     CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
     state.ReadyMask = ready;
+    if (!ready)
+        CcNoteIdle(bot, CcIdle::NoneReady);
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
     bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
     CcParams params = state.Params;
@@ -1352,6 +1440,7 @@ bool CcReadyTrigger::IsActive()
         view.AuraOnTarget = chains && CcTeamControlAura(target, bot, view.RemainingMs, elapsedMs, activeGroup);
         if (!view.AuraOnTarget)
         {
+            CcNoteIdle(bot, CcIdle::Held);
             state.ReadySinceMs = 0;
             return false;
         }
@@ -1389,7 +1478,10 @@ bool CcReadyTrigger::IsActive()
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
     bool const holdable = !view.AuraOnTarget && !pick.chain && pick.use != ControlChoice::Use::Stay;
     if ((holdable && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot))
+    {
+        CcNoteIdle(bot, CcHealerNeeded(bot) ? CcIdle::Healing : CcIdle::Waits);
         return false;
+    }
 
     CcPickInput input = CcInputFor(bot, state, params, target, ready, nowMs);
     // A chain adds control only (G4c-a review NOTE 1: a root's damage would break the team's CC and control nothing)
@@ -1432,7 +1524,10 @@ bool CcReadyTrigger::IsActive()
         view.AfterMs = std::max<uint32>(view.AfterMs, CC_CHAIN_AFTER_MIN_MS);
     }
     if (row == CC_NO_ROW)
+    {
+        CcNoteIdle(bot, CcIdle::NoRow);
         return false;
+    }
 
     // G4c-d re-review NOTE 4: through the team's cyclone only when nothing else keeps the target immune to the row
     // (a cycloned warrior in berserker rage: no pick, so the busy guard does not hold the bot's casts for nothing)
@@ -1450,6 +1545,7 @@ bool CcReadyTrigger::IsActive()
     if (chains && !ChainDue(view, castMs, leadMs, true))
     {
         ++state.ChainWaits;
+        CcNoteIdle(bot, CcIdle::Chain);
         uint32 const waitMs = CcChainWaitMs(view, castMs, leadMs);
         if (waitMs && waitMs < CC_READY_REFRESH_MS)
             state.PickUntilMs = nowMs + waitMs;
@@ -1490,6 +1586,7 @@ bool CcReadyTrigger::IsActive()
             state.ChainImmuneEndMs = nowMs + view.RemainingMs + view.AfterMs;
     }
 
+    CcNoteIdle(bot, CcIdle::Picked);
     state.PickRow = row;
     state.PickIsChain = view.AuraOnTarget;
     state.PickPurpose = static_cast<uint8>(pick.purpose);
@@ -1552,7 +1649,12 @@ bool TeamCcAction::isPossible()
     if (!target || !spellId)
         return false;
     if (botAI->CanCastSpell(spellId, target, true))
+    {
+        CcNoteIdle(bot, CcIdle::Able);
         return true;
+    }
+    SpellInfo const* const refused = sSpellMgr->GetSpellInfo(spellId);
+    CcNoteIdle(bot, bot->GetSpellHistory()->HasGlobalCooldown(refused) ? CcIdle::Gcd : CcIdle::Cannot);
 
     // What cannot be cast now must not stand in the way of the bot's other controls
     if (!botAI->GetBot()->IsNonMeleeSpellCast(false) &&
@@ -1587,9 +1689,10 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = false;
     if (!cast)
     {
-        // Refused only because the bot walks (PlayerbotAI::CastSpell): the steering holds it, the next try goes out.
-        // Found by the positioning plan (ef8c4076f); trial x9
-        if (Tune::Value(botAI, Tune::Key::Try9, 0.0f) > 0.0f && bot->isMoving() && CcCastMsNow(bot, state, row))
+        CcNoteIdle(bot, bot->isMoving() ? CcIdle::Moving : CcIdle::Failed);
+        // Refused before the core saw it: the bot still walks or turns to the target. The next try goes out. Found by
+        // the positioning plan (ef8c4076f, 3c91af4e9); trial x9
+        if (Tune::Value(botAI, Tune::Key::Try9, 0.0f) > 0.0f && botAI->LastPrepareResult() < 0)
             return false;
 
         state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
@@ -1597,6 +1700,7 @@ bool TeamCcAction::Execute(Event /*event*/)
         return false;
     }
 
+    CcNoteIdle(bot, CcIdle::Cast);
     MatchTrace::OnPurpose(bot, state.PickPurpose, target->GetGUID(), state.KnownSpell[row]);
 
     // G4c-d F2/F3: the cast's aura (only its landing counts as the chain the bot picked: noted at the pick) and the
