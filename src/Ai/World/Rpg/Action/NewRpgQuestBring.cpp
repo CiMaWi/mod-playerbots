@@ -14,6 +14,7 @@
 
 #include "BotTravel.h"
 #include "Creature.h"
+#include "Event.h"
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "ItemUse.h"
@@ -103,8 +104,9 @@ void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 en
     Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
 }
 
-// Buys what the objective still lacks at the vendor the bot stands at. The word that ends the need, null when bought
-char const* BuyLacking(Player* bot, Creature* vendor, Planner::QuestObjective const& objective)
+// Buys what the objective still lacks at the vendor the bot stands at; full bags are sold empty there first, as on any
+// visit to a vendor. The word that ends the need, null when bought
+char const* BuyLacking(PlayerbotAI* botAI, Player* bot, Creature* vendor, Planner::QuestObjective const& objective)
 {
     uint32 const held = bot->GetItemCount(objective.target);
     ItemTemplate const* const item = sObjectMgr->GetItemTemplate(objective.target);
@@ -118,6 +120,9 @@ char const* BuyLacking(Player* bot, Creature* vendor, Planner::QuestObjective co
             continue;
         uint32 const lot = std::max<uint32>(item->BuyCount, 1);
         uint32 const lots = std::min<uint32>((objective.count - held + lot - 1) / lot, 255);
+        ItemPosCountVec room;
+        if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, room, objective.target, lots * lot) != EQUIP_ERR_OK)
+            botAI->DoSpecificAction("sell", Event("sell", vendor->GetGUID()), true);
         if (NewRpgInternal::BuyLots(bot, vendor, static_cast<uint32>(slot), objective.target, lots))
             return nullptr;
         return bot->HasEnoughMoney(static_cast<int32>(item->BuyPrice)) ? "not_bought" : "no_money";
@@ -255,7 +260,7 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         bot->SetFacingToObject(creature);
     if (buys)
     {
-        char const* const word = BuyLacking(bot, creature, *objective);
+        char const* const word = BuyLacking(botAI, bot, creature, *objective);
         Trace(bot, word ? "not_bought" : "bought", word ? word : "vendor",
               static_cast<float>(bot->GetItemCount(objective->target)), data.questId,
               {{"entry", static_cast<float>(entry)}, {"item", static_cast<float>(objective->target)}});
