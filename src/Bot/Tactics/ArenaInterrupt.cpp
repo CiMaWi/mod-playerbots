@@ -15,7 +15,7 @@
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "Log.h"
 #include "NaturalReaction.h"
 #include "PerfMonitor.h"
@@ -618,7 +618,7 @@ bool BotTactics::DecideInterrupt(Unit* enemy)
                   hold.FriendHpPct, hold.FriendLossPctPerS, decision.Hold.ProjectedHpPct, decision.Hold.HpHigh,
                   decision.Hold.Need, hold.RecentCastHeal ? 1 : 0, hold.InstantCover ? 1 : 0, hold.HealCastMs,
                   hold.ReactionMs, decision.Hold.Reachable ? 1 : 0, decision.Hold.Motivation, hold.HeldMs,
-                  hold.Expired ? 1 : 0, focusState && focusState->Target.Is(enemy->GetGUID()) ? 1 : 0);
+                  hold.Expired ? 1 : 0, focusTarget && focusTarget->Is(enemy->GetGUID()) ? 1 : 0);
     }
 
     slot->SeenMs = nowMs;

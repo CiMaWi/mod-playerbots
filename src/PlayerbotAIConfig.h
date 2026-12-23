@@ -463,7 +463,7 @@ public:
     // The check hook's follower table (TacticFollowers.h, CS5 design 6.4): per context, the followers whose guard can
     // pass, from the switches and scopes at load and reload
     std::array<uint8, TACTIC_CONTEXT_COUNT> TacticFollowersFor{};
-    // Playerbots.Tactics.Hold.* and .Focus.*: the numbers of the target hold and the team plan (ArenaFocus.h)
+    // Playerbots.Tactics.FocusTarget.*: the numbers of the focus target (ArenaFocusConfig.h)
     FocusConfig& TacticFocus;
     CcConfig& TacticCc;
     // Playerbots.Tactics.Interrupt.*: the Interrupt tactic's numbers (ArenaInterrupt.h, G5b)

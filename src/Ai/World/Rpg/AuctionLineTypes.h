@@ -30,8 +30,15 @@ enum class LineOwner : std::uint8_t
     Bag,  // a bag by its worth (ItemWorthRules.h BagWorth)
     Path,
     Gear,
-    Resale  // a flipper's lot to list again (AuctionImperfect.h ResaleLine)
+    Resale,     // a flipper's lot to list again (AuctionImperfect.h ResaleLine)
+    Upgrade,    // no line's owner: the buy row's `line` of a scroll or gem (a Gear line, EnchantPieces::IsUpgrade)
+    SaleInput,  // economy EC40b: an input of a product to make for sale (SaleInputRules.h PlanOrder)
+    Buff,       // economy EC59b: item use's buffs and coatings (ItemMarketRules.h PaidLate), decided after the resale
+                // lines and before the inputs, not at its place here
+    Glyph       // economy EC62c: a glyph one of the bot's talent groups lacks (GlyphRules.h), paid before the buffs
 };
+
+constexpr std::uint8_t NO_USE_SLOT = 0xFF;
 
 // One need line: units of an item, worth and getting per unit in the planner's value units (copper x factor)
 struct BuyLine
@@ -40,8 +47,9 @@ struct BuyLine
     LineOwner owner{LineOwner::Use};
     std::uint32_t units{0};
     CeilingInput ceiling;
-    std::uint64_t excessUnitWorth{0};  // copper: a unit beyond the line, its vendor payout or keep worth
-    std::uint32_t auctionId{0};        // the one auction the line takes; 0 = any offer of the entry
+    std::uint64_t excessUnitWorth{0};   // copper: a unit beyond the line, its vendor payout or keep worth
+    std::uint32_t auctionId{0};         // the one auction the line takes; 0 = any offer of the entry
+    std::uint8_t useSlot{NO_USE_SLOT};  // a use or buff line's slot (ItemUse::DemandSlot), for its row
 };
 }  // namespace AuctionRules
 

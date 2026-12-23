@@ -515,8 +515,9 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     // no family has it.
     auto const forEachFamily = [](auto&& visit)
     {
-        visit(HoldFamily, 13, "Hold");
-        visit(FocusFamily, 22, "Focus");
+        visit(RetiredHoldFamily, 18, "Hold, retired");
+        visit(RetiredPlanFamily, 5, "Plan, retired");
+        visit(RetiredFocusFamily, 22, "Focus, retired");
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
         visit(AvoidFamily, 17, "Avoid");
@@ -633,7 +634,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     Check(RowProblems(TypesFamily, twice).size() == 7, "fixture: a key read twice is a duplicate");
 }
 
-// Two families fill one struct (Hold and Focus fill FocusConfig); a Finish rule masks a value after the walk
+// Two families fill one struct (Cc and Avoid fill CcConfig); a Finish rule masks a value after the walk
 struct SharedConfig
 {
     uint32_t HoldMs = 100;
@@ -785,9 +786,9 @@ void TestTacticFamilies()
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Hold.Enable", "1"},
-                     {"Playerbots.Tactics.Hold.Scope", " pve, Arena "},
-                     {"Playerbots.Tactics.Plan.Scope", "Moon"},
+    reader.values = {{"Playerbots.Tactics.Trinket.Enable", "1"},
+                     {"Playerbots.Tactics.Trinket.Scope", " pve, Arena "},
+                     {"Playerbots.Tactics.Drink.Scope", "Moon"},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
     uint32 warned = 0;
@@ -806,6 +807,20 @@ void TestTacticFamilies()
     Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::Retired &&
               drink.Rows[1].Kind == ConfigKind::Retired && drink.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
+
+    // The keys of the removed tactics Hold and Plan: known, so an old config that sets one gets no warning; not read
+    std::vector<std::string> const old = {"Playerbots.Tactics.Hold.KnownFromSkill", "Playerbots.Tactics.Hold.LosLostMs",
+                                          "Playerbots.Tactics.Plan.KnownFromSkill",
+                                          "Playerbots.Tactics.Focus.MoonMode"};
+    FocusConfig focus;
+    reader.values = {{old[0], "150"}, {old[1], "999999"}, {old[2], "150"}, {old[3], "7"}};
+    Check(UnknownConfigKeys(RetiredHoldFamily, old).empty() && UnknownConfigKeys(RetiredPlanFamily, old).empty() &&
+              UnknownConfigKeys(RetiredFocusFamily, old).empty() &&
+              LoadConfigFamily(RetiredHoldFamily, focus, reader, warn) +
+                      LoadConfigFamily(RetiredPlanFamily, focus, reader, warn) +
+                      LoadConfigFamily(RetiredFocusFamily, focus, reader, warn) ==
+                  0,
+          "tactics: the keys of the removed tactics Hold and Plan are known and ignored");
 
     uint8 scope = 0;
     std::string error;

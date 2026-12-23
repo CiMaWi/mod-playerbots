@@ -134,6 +134,13 @@ inline std::string NeedLine(NeedsInput const& in, UpkeepNeeds::Need const& need)
         need.funded >= need.copper ? std::string(Lookups::NEEDS_ALL_SET_ASIDE)
         : need.funded > 0 ? Lookups::NEEDS_PART_OPENS + UpkeepNeeds::Money(need.funded) + Lookups::NEEDS_PART_SET_ASIDE
                           : std::string(Lookups::NEEDS_NONE_SET_ASIDE);
+    if (need.order == UpkeepNeeds::NeedOrder::Market)  // never due; copper is the total for the units
+    {
+        bool const each = need.units > 1;
+        return std::string(Lookups::NEEDS_MARKET_LEAD) + what + Lookups::NEEDS_MARKET_PAY +
+               UpkeepNeeds::Money(each ? need.copper / need.units : need.copper) +
+               (each ? Lookups::NEEDS_MARKET_EACH : "") + ", " + set + ".";
+    }
     return std::string(need.due ? Lookups::NEEDS_MUST_PAY : Lookups::NEEDS_WILL_PAY) + what +
            (need.due ? "" : Lookups::NEEDS_WHEN_PASSING) + ": " + UpkeepNeeds::Money(need.copper) + ", " + set +
            Lookups::NEEDS_GOING_WITHOUT + need.without + ".";

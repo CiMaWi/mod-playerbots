@@ -25,6 +25,7 @@ struct ItemMemory
     std::uint32_t expiredSteps{0};
     std::int64_t lastStepAt{0};  // game time of its last unsold step (a hold or an expiry): the way back's clock (AH28)
     std::uint32_t kept{0};       // the unsold steps after which the bot listed it the same again (AH28b)
+    std::uint32_t listedSteps{0};  // the unsold steps at its latest listing: one past the relist limit is spent (EC52)
 };
 
 struct Listing
@@ -33,6 +34,7 @@ struct Listing
     std::uint32_t entry{0};
     std::int64_t listedAt{0};  // game time, seconds
     std::int64_t endsAt{0};
+    std::uint32_t steps{0};  // the item's unsold steps when it was listed
 };
 
 // A product the seller made (AH11g, AH.17): its materials' cost per unit, and whether a craft for sale made it (the
@@ -62,7 +64,12 @@ struct SellerMemory
 
     void Listed(std::uint32_t auctionId, std::uint32_t entry, std::int64_t now, std::int64_t endsAt)
     {
-        listings.push_back({auctionId, entry, now, endsAt});
+        auto found =
+            std::find_if(items.begin(), items.end(), [entry](ItemMemory const& item) { return item.entry == entry; });
+        std::uint32_t steps = 0;
+        if (found != items.end())
+            steps = found->listedSteps = found->expiredSteps;
+        listings.push_back({auctionId, entry, now, endsAt, steps});
     }
 
     // A craft made units of the item: a newer cast replaces the item's cost, the oldest item goes first
@@ -93,10 +100,15 @@ struct SellerMemory
     // to the auctioneer at every plan
     void Held(std::uint32_t entry) { ++Item(entry).expiredSteps; }
 
-    // A listing sold: the steps start again
-    void Sold(std::uint32_t auctionId, std::uint32_t entry)
+    // A listing sold: the steps start again. But the sale of a listing made past the relist limit (a lot's last, at
+    // cost: EC52) keeps them: it earns nothing, so the item stays given up
+    void Sold(std::uint32_t auctionId, std::uint32_t entry, std::uint32_t relistLimit)
     {
+        bool const atCost = std::any_of(listings.begin(), listings.end(), [&](Listing const& open)
+                                        { return open.auctionId == auctionId && open.steps > relistLimit; });
         Drop(auctionId);
+        if (atCost)
+            return;
         items.erase(
             std::remove_if(items.begin(), items.end(), [entry](ItemMemory const& item) { return item.entry == entry; }),
             items.end());

@@ -147,6 +147,15 @@ class CastManaShieldAction : public CastBuffSpellAction
 {
 public:
     CastManaShieldAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "mana shield") {}
+    bool isUseful() override;
+};
+
+// Mana Shield burns the last mana, and Ice Block costs some (PvP survival VR18; its trigger "mana for ice block")
+class DropManaShieldAction : public Action
+{
+public:
+    DropManaShieldAction(PlayerbotAI* botAI) : Action(botAI, "drop mana shield") {}
+    bool Execute(Event event) override;
 };
 
 // Utility Actions

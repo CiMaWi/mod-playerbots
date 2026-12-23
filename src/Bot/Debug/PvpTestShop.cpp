@@ -13,6 +13,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "AmmoFit.h"
 #include "Battleground.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -467,6 +468,7 @@ PvpTestShop::Pick PvpTestShop::Best(Player* bot, StatsWeightCalculator& calc, ui
     for (size_t tier = minTier; tier < Catalogue().Tiers().size(); ++tier)
     {
         Pick best;
+        bool bestFires = false;
         for (CatalogueItem const& item : Catalogue().Tiers()[tier])
         {
             if (!(groupMask & Mask(GroupOf(item.InventoryType))))
@@ -480,8 +482,14 @@ PvpTestShop::Pick PvpTestShop::Best(Player* bot, StatsWeightCalculator& calc, ui
                 continue;
 
             float const score = calc.CalculateItem(item.Entry, 0, slot);
-            if (!best.Item || score > best.Score)
+            // Each season sells its bow, crossbow and gun with the same numbers: the one the bot has ammunition for
+            bool const fires =
+                slot != EQUIPMENT_SLOT_RANGED || !AmmoFit::Disarms(bot, sObjectMgr->GetItemTemplate(item.Entry));
+            if (!best.Item || (fires && !bestFires) || (fires == bestFires && score > best.Score))
+            {
                 best = {&item, score};
+                bestFires = fires;
+            }
         }
 
         if (best.Item)

@@ -17,6 +17,7 @@
 #include "LoadoutStoreRules.h"
 #include "ObjectGuid.h"
 
+class Item;
 class Player;
 
 // Loadouts WLO6a: the PvP item a bot buys next (LoadoutRules::PickBuys over the PvP gear catalogue), read from the game
@@ -28,6 +29,7 @@ struct SetEntry
 {
     uint32_t entry = 0;
     int32_t randomProperty = 0;
+    Item const* item = nullptr;  // the piece itself, where it exists: its gems and enchants count
 };
 // World thread: what the bot buys next with this purse for this set, largest gain first. atVendors false (a test
 // server's shop, Debug/PvpTestShop): the whole catalogue for honor and arena points alone, no vendor named. The refused
@@ -56,8 +58,8 @@ struct SetPiece
 };
 std::optional<std::vector<SetPiece>> HonorSetOf(uint32_t guid);
 
-// World thread, every world tick: every online random bot's pick refreshed once per 300 s, at most 4 bots a tick;
-// returns at once between rounds
+// World thread, every world tick: every online random bot's pick, and the glyphs its talent groups lack
+// (GlyphReader::Refresh), refreshed once per 300 s, at most 4 bots a tick; returns at once between rounds
 void UpdateBuyPicks(uint32_t diff);
 
 // The bot's logout: its picks dropped

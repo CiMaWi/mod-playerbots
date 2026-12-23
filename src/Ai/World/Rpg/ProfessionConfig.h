@@ -73,15 +73,17 @@ enum class Choice : std::uint8_t
     Keep,
     Skip,
     Disenchant,
-    Estimate,  // WR25a: a circuit's or fishing trip's plan, written beside its start row
-    TimedOut,  // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
-    Town,      // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
-    Reagent    // economy EC15b: a town run's reagents bought at its supply vendor
+    Estimate,   // WR25a: a circuit's or fishing trip's plan, written beside its start row
+    TimedOut,   // WPC8: the trace of a stop written off timed_out at a live node, written beside its stop row
+    Town,       // economy EC15b: a lagging line's town run planned, or why none is (a trip's plan, once per change)
+    Reagent,    // economy EC15b: a town run's reagents bought at its supply vendor
+    Kill,       // economy EC9b: a creature killed on the way for a material the skill path lacks
+    SaleInputs  // economy EC40b: a product's inputs weighed (SaleInputs::REASON_WORDS) or bought, to make for sale
 };
-constexpr std::size_t CHOICE_COUNT = 14;
+constexpr std::size_t CHOICE_COUNT = 16;
 constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
-    "learn", "rank", "recipe",     "tool",     "craft",     "gather", "fish",
-    "keep",  "skip", "disenchant", "estimate", "timed_out", "town",   "reagent"};
+    "learn", "rank",       "recipe",   "tool",      "craft", "gather",  "fish", "keep",
+    "skip",  "disenchant", "estimate", "timed_out", "town",  "reagent", "kill", "sale_inputs"};
 
 enum class Reason : std::uint8_t
 {
@@ -112,9 +114,18 @@ enum class Reason : std::uint8_t
     Bought,             // WPC18: a disenchant of a green the bot bought at auction for its skill path
     WithinReachByLine,  // economy EC2b: WithinReach's status split by gathering line (above skill, no room, untaken)
     Planned,            // economy EC15b: the town row of a run the trip makes
-    Taught              // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
+    Taught,             // economy EC17: a trainer taught the learn, rank or recipe (before it `access`, as a refusal)
+    Killed,       // economy EC9b: the creature taken on the way is dead by the bot (value: minutes since the pick)
+    Lost,         // economy EC9b: the pick ended without a kill (value: minutes; the last alternative names the cause)
+    Untaken,      // economy EC57: a target let through and never taken, one row per target as it is counted
+    PlacePaid,    // economy EC36b: a greedy bot's lap begins at a place it knows (value: the measured copper a minute)
+    PlaceTried,   // a lap begins at a place it does not know
+    PlaceUnsold,  // a lap begins at a place whose first haul is not sold yet
+    PlaceHaul,    // a greedy bot's lap ended (value: its minutes there)
+    PlaceSold,    // a sale or a use settled units of a place (value: copper)
+    PlaceStored   // the memory a login found (value: its places)
 };
-constexpr std::size_t REASON_COUNT = 28;
+constexpr std::size_t REASON_COUNT = 37;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -130,6 +141,11 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "not_ready",      "within_reach",
     "bought",         "within_reach_by_line",
     "planned",        "taught",
+    "killed",         "lost",
+    "untaken",        "place_paid",
+    "place_tried",    "place_unsold",
+    "place_haul",     "place_sold",
+    "place_stored",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

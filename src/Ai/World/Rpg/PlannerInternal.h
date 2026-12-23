@@ -220,6 +220,10 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
                                    Goals::Option const& option, std::size_t index, uint32 now, uint64 log,
                                    QuestTests const& tests, char const* word,
                                    std::optional<uint32> variationSeed = std::nullopt);
+// Outdoor-pvp-objectives WOP14: the outdoor PvP areas of the bot's map with what the bot knows of them; none while
+// world PvP is off, and none for a bot that raises no flag. Another map is no pastime's trip (a quest's way there is
+// the quest route's). O(areas), and O(group) once
+std::vector<Goals::ObjectiveCandidate> ObjectivesOf(PlayerbotAI* botAI, Player* bot);
 bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub);
 uint32 HubAt(PlannerIndexes const& indexes, Place const& at);
 Upkeep::SafeAreas SafeAreasAt(Player* bot, PlannerIndexes const& indexes, uint32 mapId, float x, float y, uint32 zoneId,

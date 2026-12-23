@@ -14,10 +14,12 @@
 #include <string>
 #include <unordered_map>
 
+#include "AmmoFit.h"
 #include "Bag.h"
 #include "BuyPriceRules.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GlyphReader.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "LoadoutGrantRules.h"
@@ -302,9 +304,12 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
     LoadoutRules::BuyBot state;
     for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
         if (ItemTemplate const* proto = set[slot].entry ? sObjectMgr->GetItemTemplate(set[slot].entry) : nullptr)
+        {
+            float const worth = set[slot].item ? calc.CalculatePiece(set[slot].item, slot)
+                                               : calc.CalculateItem(set[slot].entry, set[slot].randomProperty, slot);
             state.set[slot] = {set[slot].entry, uint8(proto->InventoryType),
-                               calc.CalculateItem(set[slot].entry, set[slot].randomProperty, slot),
-                               PvpCatalogue::BreaksControl(proto)};
+                               AmmoFit::Disarms(bot, proto) ? 0.0f : worth, PvpCatalogue::BreaksControl(proto)};
+        }
 
     // The vendors: the spawns that trade with the bot; without the index (before its build) the pick names none
     std::vector<LoadoutRules::VendorSpawn> spawns;
@@ -340,7 +345,7 @@ std::vector<LoadoutRules::BuyChoice> PicksFor(Player* bot, std::array<SetEntry, 
                 continue;
 
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
-            if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item))
+            if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item) || AmmoFit::Disarms(bot, proto))
                 continue;
 
             // The nearest vendor that sells it at this price and trades with the bot; none: not offered
@@ -427,7 +432,7 @@ void RefreshBuyPick(Player* bot)
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
             // What the bot wears there until the set has a piece for the slot
             if (Item* item = setItems[slot] ? setItems[slot] : bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-                set[slot] = {item->GetEntry(), item->GetItemRandomPropertyId()};
+                set[slot] = {item->GetEntry(), item->GetItemRandomPropertyId(), item};
 
         chosen = PicksFor(bot, set, purse, true);
     }
@@ -475,7 +480,10 @@ void UpdateBuyPicks(uint32 diff)
         Player* bot = ObjectAccessor::FindPlayer(pickQueue.front());
         pickQueue.pop_front();
         if (bot && bot->IsInWorld())
+        {
             RefreshBuyPick(bot);
+            GlyphReader::Refresh(bot);
+        }
     }
 }
 

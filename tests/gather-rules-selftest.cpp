@@ -23,7 +23,8 @@
 // another's; a span cut at once changes nothing; a span without a take raises the minutes per take; fading brings an
 // estimate back toward its prior. The readers (circuit, Gathered, DropCost) by hand; the night's
 // part 4 rows (tests/fixtures/gather-rate-night.tsv, args: the module root, `--night` prints every pair) fed through
-// the rule after 1, 3 and 6 hours. `--decisions` prints the step's decisions.
+// the rule after 1, 3 and 6 hours. `--decisions` prints the step's decisions. The memory of
+// places (economy EC36a) has its cases in place-memory-cases.h; `--places` prints its simulation.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -33,6 +34,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
 #include <sstream>
@@ -42,7 +44,10 @@
 #include "CatchUpRules.h"
 #include "GatherMemoryState.h"
 #include "GatherRules.h"
+#include "WayKillRules.h"
 #include "economy-cases.h"
+#include "place-live-cases.h"
+#include "place-memory-cases.h"
 
 using Gather::Circuit;
 using Gather::Gatherer;
@@ -442,6 +447,70 @@ void PassCases()
     kept.Judge(14, pays, 0.0f, Gather::SKINNING);
     Check(kept.Flush().lines[skinLine].Of(PassCause::None) == 2,
           "ring: control: both hides left as let through count untaken (EC7)");
+    // Economy EC57: each target counted untaken has one trace row: those the ring pushes out and those it holds at the
+    // flush are together causes[None]; a look keeps the first let-through and the nearest yards
+    Gather::Passes traced;
+    std::uint32_t rows = 0;
+    for (std::uint64_t target = 1; target <= Gather::PASS_RING + 5; ++target)
+        for (float const yards : {80.0f, 60.0f, 70.0f})
+        {
+            if (Gather::PassEntry const* out = traced.PushedOut(target); out && out->Untaken())
+                ++rows;
+            traced.Judge(target, target % 4 ? pays : pass, 10.0f, 0, 0, 0,
+                         {static_cast<std::uint32_t>(target), yards, Gather::PassStep::Queued});
+        }
+    traced.Take(Gather::PASS_RING + 5);
+    Gather::PassEntry const& seen = traced.ring[(traced.next + Gather::PASS_RING - 1) % Gather::PASS_RING];
+    Check(seen.firstLet.yards == 80.0f && seen.nearestYards == 60.0f && seen.last.yards == 70.0f,
+          "ring: a target keeps its first let-through, its nearest and its last look (EC57)");
+    for (Gather::PassEntry const& entry : traced.ring)
+        rows += entry.Untaken() ? 1 : 0;
+    Check(rows > 0 && rows == traced.Flush().Of(PassCause::None), "ring: one trace per untaken target (EC57)");
+    // Economy EC57: a node another took since it was let through, or that is gone, counts in its own cause; the bot's
+    // own stop counts nothing; one that stands is untaken
+    using Gather::PassFate;
+    Check(Gather::FateOf(7, 5, true) == PassFate::TakenOther && Gather::FateOf(5, 5, false) == PassFate::OwnTake &&
+              Gather::FateOf(0, 5, false) == PassFate::Gone && Gather::FateOf(0, 5, true) == PassFate::Stands,
+          "fate: another's cast, the bot's own, gone without a taker, still there (EC57)");
+    Check(Gather::FateOf(7, 5, false, 20000, 20000 + Gather::LEFT_MS) == PassFate::TakenOther &&
+              Gather::FateOf(7, 5, false, 20000, 20001 + Gather::LEFT_MS) == PassFate::Stands &&
+              Gather::FateOf(7, 5, true, 20000, 1000) == PassFate::TakenOther,
+          "fate: a target another took after the bot had left it stays untaken (EC57)");
+    Gather::Passes fates;
+    for (std::uint64_t target = 1; target <= 5; ++target)
+        fates.Judge(target, pays, 10.0f, Gather::HERBALISM);
+    fates.Take(5);
+    PassFate const fateOf[] = {PassFate::TakenOther, PassFate::Gone, PassFate::OwnTake, PassFate::Stands,
+                               PassFate::TakenOther};
+    for (std::size_t i = 0; i < std::size(fateOf); ++i)
+        fates.ring[i].Settle(fateOf[i]);
+    Gather::PassTally const settled = fates.Flush();
+    Check(settled.Of(PassCause::Gone) == 2 && settled.Of(PassCause::None) == 1 && settled.taken == 1 &&
+              settled.WithinReach() == 4 && settled.Passed() == 0,
+          "fate: taken by another and gone are no untaken targets; a take stays a take (EC57)");
+    // Economy EC57: a target in its approach at the status's end is counted once, by the status that ends with it
+    auto const lookAt = [&pays](Gather::Passes& ring, std::uint64_t target, std::uint32_t ms)
+    { ring.Judge(target, pays, 10.0f, Gather::MINING, 0, 0, {ms, 10.0f, Gather::PassStep::Fetched, 1}); };
+    Gather::Passes cut;
+    lookAt(cut, 1, 100000);
+    lookAt(cut, 2, 90000);
+    lookAt(cut, 3, 99000);
+    Gather::PassTally const ended = cut.Flush(102000);
+    Check(ended.Of(PassCause::None) == 1 && ended.WithinReach() == 1,
+          "carry: only the target left before the end counts in the ended status (EC57)");
+    Check(cut.Take(1) && !cut.Take(2), "carry: the target in its approach is taken in the next status (EC57)");
+    Gather::PassTally const after = cut.Flush(120000);
+    Check(after.taken == 1 && after.Of(PassCause::None) == 1 && after.WithinReach() == 2 &&
+              cut.Flush(120000).WithinReach() == 0,
+          "carry: each carried target counts once, taken or untaken (EC57)");
+    // Economy EC57: a hide let through stays known after a fight's refusing look, so it is fetched from farther off
+    Gather::Passes hides;
+    hides.Judge(1, pays, 0.0f, Gather::SKINNING, 0, 0, {1000, 3.0f, Gather::PassStep::New, 1});
+    hides.Judge(1, {false, PassCause::Fight, 0.0}, 0.0f, Gather::SKINNING, 0, 0, {2000, 3.0f});
+    hides.Judge(2, {false, PassCause::NotWorthIt, 0.0}, 0.0f, Gather::SKINNING, 0, 0, {2000, 3.0f});
+    Check(hides.LetIn(1) && !hides.LetIn(2) && !hides.LetIn(3), "hide: one let through is known until taken (EC57)");
+    hides.Judge(1, pays, 0.0f, Gather::SKINNING, 0, 0, {9000, 30.0f});
+    Check(hides.Take(1) && !hides.LetIn(1), "hide: after the fight it is taken, once (EC57)");
     Gather::Passes causes;
     causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
     causes.Judge(9, pass, 0.0f);
@@ -1617,13 +1686,11 @@ void SightCases()
           "sight: the yield counts what is left");
 }
 
-// WPC9: the bag limit, and the stops the record of failed attempts refuses. Written first: 81 % is over, 80 % is not;
+// WPC9: the bags, and the stops the record of failed attempts refuses. Written first:
 // a live place entry within 10 yd on the stop's map drops it whatever its cause, the next nearest is taken, and after
 // the entry's expiry the stop returns
 void RefusalCases()
 {
-    Check(!Gather::BagsTooFull(Gather::BagUsedPercent(100, 20)) && Gather::BagsTooFull(Gather::BagUsedPercent(100, 19)),
-          "bags: 80 % passes, 81 % ends gathering");
     Check(Gather::BagUsedPercent(16, 3) == 81 && Gather::BagUsedPercent(48, 10) == 79 &&
               Gather::BagUsedPercent(0, 0) == 0 && Gather::BagUsedPercent(16, 20) == 0,
           "bags: the percent is truncated as the bag space value's");
@@ -2139,6 +2206,40 @@ void GatherRateReaders()
     Check(mixedScaled.stops == mixedPlain.stops &&
               Near(mixedScaled.lapMinutes, mixedPlain.lapMinutes * (5.0 * factor + 3.0) / 8.0) && !mixedScaled.observed,
           "circuit: a mixed lap scales each way's share by its factor and is not observed");
+
+    // Economy EC57: the takes per stop bots show (4 of 40 stops against 1 planned) replace the plan's where it is off
+    // by more than twice; the minutes per take stay the estimate, so the lap's minutes shrink with its takes
+    Book few;
+    few.Observe({ZONE, Way::Herbalism, 40 * 60000, 4, 40});
+    bot.gatherRates = {few.Publish()};
+    Circuit const seldom = Gather::BuildCircuit(anchor, nodes, bot);
+    GatherRate::Tally const fewHerbs = few.tallies.at(GatherRate::KeyOf(ZONE, Way::Herbalism));
+    double const share = (GatherRate::PRIOR_STOPS + 4.0) / (GatherRate::PRIOR_STOPS + 40.0);
+    Check(seldom.stops == plain.stops && Near(seldom.takes[0], share) &&
+              Near(Gather::CircuitOption(seldom, nodes, bot, 0).takes / seldom.laps, takes * share) &&
+              Near(seldom.lapMinutes / (takes * share), GatherRate::EstimateOf(fewHerbs, prior).minutes) &&
+              seldom.worthPerLap < plain.worthPerLap,
+          "circuit: 4 takes of 40 stops lower a plan of one a stop, at the estimate's minutes per take (EC57)");
+    Check(
+        GatherRate::TakeScale({40.0, 15.0, 40.0}, 0.6) == 1.0 && GatherRate::TakeScale({40.0, 4.0, 0.0}, 1.0) == 1.0 &&
+            Near(GatherRate::TakeScale({40.0, 40.0, 40.0}, 0.1), 8.2),
+        "the take's scale: within twice of the plan, or without a resolved stop, the plan's; else the measured (EC57)");
+
+    // A measured share above twice the plan's: a stop's take ends at one, and the lap's worth follows the takes
+    std::vector<Node> rare = nodes;
+    for (std::size_t i = 1; i < rare.size(); ++i)
+        rare[i].share = 0.1f;
+    Book often;
+    often.Observe({ZONE, Way::Herbalism, 40 * 60000, 40, 40});
+    bot.gatherRates = {};
+    Circuit const planned = Gather::BuildCircuit(anchor, rare, bot);
+    bot.gatherRates = {often.Publish()};
+    Circuit const richer = Gather::BuildCircuit(anchor, rare, bot);
+    auto const takesOf = [](Circuit const& circuit)
+    { return std::accumulate(circuit.takes.begin(), circuit.takes.end(), 0.0); };
+    Check(richer.stops == planned.stops && takesOf(richer) > takesOf(planned) &&
+              std::abs(richer.worthPerLap / planned.worthPerLap - takesOf(richer) / takesOf(planned)) < 1e-3,
+          "circuit: a take capped at one adds no worth beyond it (EC57)");
 
     // The pruning by the same factor: at a slow enough observed rate no stop pays
     Book slow;
@@ -2674,11 +2775,32 @@ void RoomCases()
     Check(RefusesLesserTake(&Gather::TakeRoom), "room: a take worth less than every item held is refused");
     Check(!RefusesLesserTake(&PushesAnything), "room: control: a rule that pushes out anything takes the lesser take");
 
-    // One free slot is room at any bag fill: the fill limit is the lap's alone
+    // One free slot is room at any bag fill
     Check(Gather::TakeRoom(Slots(1), 0.0) == RoomFor::Slot, "room: one free slot takes even a worthless take");
+
+    // Economy EC56: the lap's room. Written first: with a free slot every stop stays at any bag fill; without one only
+    // a node whose main yield a held stack takes. The control is the old 80 % limit
+    auto const stopsLeft = [](auto const& keep, std::uint32_t free, std::vector<std::uint32_t> const& stacks)
+    {
+        Node node = NodeAt(20, MINING, 1, 30.0f, 0.0f, 300, 1.0f, 200);
+        node.yields = {{2770, 2.0, 0, 5, 0}, {2835, 0.2, 0, 1, 0}};
+        std::vector<Node> offered{node};
+        keep(offered, free, stacks);
+        return offered.size();
+    };
+    auto const lapRoom = [&stopsLeft](auto const& keep)
+    {
+        return stopsLeft(keep, 2, {}) == 1 && stopsLeft(keep, 0, {}) == 0 && stopsLeft(keep, 0, {2835}) == 0 &&
+               stopsLeft(keep, 0, {2770}) == 1;
+    };
+    Check(lapRoom(Gather::KeepRoomy), "room: a lap with a free slot or a held stack of the main yield keeps its stop");
+    auto const oldLimit = [](std::vector<Node>& nodes, std::uint32_t free, std::vector<std::uint32_t> const&)
+    {
+        if (Gather::BagUsedPercent(20, free) > 80)
+            nodes.clear();
+    };
+    Check(!lapRoom(oldLimit), "room: control: the old 80 % limit refuses a lap at 90 % with two free slots");
     Check(Gather::TakeRoom(Slots(0), 1.0e6) == RoomFor::None, "room: full bags that may push out nothing refuse");
-    Check(Gather::BagsTooFull(Gather::BagUsedPercent(16, 3)) && !Gather::NoSlotFree(Gather::BagUsedPercent(16, 3)),
-          "room: 81 % is above the lap's limit, yet a slot is free");
     Check(Gather::NoSlotFree(Gather::BagUsedPercent(96, 0)) && !Gather::NoSlotFree(Gather::BagUsedPercent(150, 1)),
           "room: no slot free reads 100 %, one free slot of 150 does not");
     Check(Gather::TakeRoom(FullBags(100, 50), 151.0) == RoomFor::PushOut &&
@@ -3545,6 +3667,194 @@ void WayKillSearch()
           "way control: a hide counted at any skill is caught");
 }
 
+// Economy EC9b: the pick a bot holds (WayKillRules.h). The lacks: a material the path holds enough of, or has no price
+// for, is none, and units taken since the plan count. Then a seeded walk over random facts for the invariants: a step
+// comes only for the held creature, never an attack while the bot may not fight or fights, on a dead creature, on one
+// another fights, or out of reach; a kill is reported once and only for a creature the bot tapped; every pick ends
+// within its bounds. Two controls (no gate, no clock) must be caught
+struct WayRunBreaks
+{
+    int attack{0};
+    int kill{0};
+    int unended{0};
+};
+
+template <typename Rule>
+WayRunBreaks WayRunSearch(Rule rule, std::array<int, Gather::WAY_ENDS>& ends)
+{
+    WayRunBreaks breaks;
+    std::mt19937 rng(WAY_SEED);
+    auto const chance = [&rng](int percent) { return static_cast<int>(rng() % 100) < percent; };
+    constexpr std::uint32_t TICK_MS = 1000;
+    for (int run = 0; run < 3000; ++run)
+    {
+        Gather::WayHold hold;
+        hold.target = 1 + rng() % 9;
+        std::uint32_t const start = rng();  // the clock may wrap during the run
+        hold.sinceMs = start;
+        int const quirk = static_cast<int>(rng() % 4);  // 0: nothing goes wrong, the creature is never reached
+        bool alive = true;
+        bool mine = false;
+        int kills = 0;
+        bool ended = false;
+        for (std::uint32_t now = start; now - start <= Gather::WAY_KILL_MS + Gather::WAY_LOOT_MS + 2 * TICK_MS;
+             now += TICK_MS)
+        {
+            Gather::WayFacts facts;
+            facts.mayFight = !quirk || !chance(3);
+            facts.inCombat = quirk && chance(20);
+            facts.exists = !quirk || !chance(2);
+            if (alive && quirk && chance(8))
+            {
+                alive = false;
+                mine = chance(70);
+            }
+            facts.alive = alive;
+            facts.mine = mine;
+            facts.others = alive && quirk && chance(3);
+            facts.lootable = !alive && chance(80);
+            facts.skinnable = !alive && chance(60);
+            facts.yards = quirk ? static_cast<float>(rng() % 100) : 90.0f;
+            facts.inSight = chance(70);
+            if (quirk == 1 && chance(20))
+                hold.refusals += 5;
+            Gather::WayAnswer const answer = rule(hold, facts, now);
+            if (answer.step == Gather::WayStep::Attack || answer.step == Gather::WayStep::Walk)
+                breaks.attack += !facts.mayFight || facts.inCombat || !facts.exists || !facts.alive || facts.others;
+            if (answer.step == Gather::WayStep::Attack)
+                breaks.attack += facts.yards > 30.0f || !facts.inSight;
+            if (answer.killed)
+                breaks.kill += ++kills > 1 || !mine || alive;
+            if (answer.step == Gather::WayStep::End)
+            {
+                breaks.kill += (answer.end == Gather::WayEnd::Done) != (kills == 1);
+                ++ends[static_cast<std::size_t>(answer.end)];
+                ended = true;
+                break;
+            }
+        }
+        // A fight has no bound of its own here: only a run whose last look was in a fight may go on
+        breaks.unended += !ended && !quirk;
+    }
+    return breaks;
+}
+
+// The pet of a pick: held from the pick to the bot's own hit and given back at every end. The seeded walk changes the
+// hold, the fight, the pet (away and back, passive or not) and the stance; the pet has its own state back once no pick
+// holds it and it is there, and is passive while held. The control (a hold that keeps no state) must be caught
+int WayPetSearch(bool keeps)
+{
+    constexpr std::uint8_t DEFENSIVE = 1;
+    int breaks = 0;
+    std::mt19937 rng(WAY_SEED);
+    auto const chance = [&rng](int percent) { return static_cast<int>(rng() % 100) < percent; };
+    for (int run = 0; run < 3000; ++run)
+    {
+        std::uint8_t own = static_cast<std::uint8_t>(rng() % 3);  // the state the bot or its player gave the pet
+        std::uint8_t react = own;
+        std::uint8_t saved = Gather::NO_PET_REACT;
+        bool pet = chance(80);
+        bool held = false;
+        for (int tick = 0; tick < 30; ++tick)
+        {
+            held = tick < 28 && (chance(30) ? !held : held);
+            pet = tick >= 28 || (chance(15) ? !pet : pet);
+            if (pet && chance(5))
+                react = own = DEFENSIVE;  // the stance action at a summon
+            std::uint8_t const order = Gather::PetOrder(held, pet, react, saved);
+            if (!keeps)
+                saved = Gather::NO_PET_REACT;
+            breaks += !pet && order != Gather::NO_PET_REACT;
+            if (order != Gather::NO_PET_REACT)
+                react = order;
+            breaks += pet && react != (held ? Gather::PET_PASSIVE : own);
+        }
+    }
+    return breaks;
+}
+
+void WayPetCases()
+{
+    Gather::WayHold fight;
+    Check(!Gather::HoldsPet(fight, false, 500), "way pet: no pick, no hold");
+    fight.target = 7;
+    fight.sinceMs = 500;
+    Check(Gather::HoldsPet(fight, false, 500) && Gather::HoldsPet(fight, false, 500 + Gather::WAY_KILL_MS - 1),
+          "way pet: held from the pick, on the walk too");
+    Check(!Gather::HoldsPet(fight, false, 500 + Gather::WAY_KILL_MS), "way pet: the hold ends with the pick's time");
+    Check(!Gather::HoldsPet(fight, true, 600), "way pet: free in a fight with something else");
+    fight.fightMs = 1000;
+    Check(Gather::HoldsPet(fight, false, 1500) && !Gather::HoldsPet(fight, false, 1000 + Gather::WAY_PET_WAIT_MS),
+          "way pet: in the fight the hold ends without a hit");
+    Gather::WayHold killed = fight;
+    killed.killedMs = 1400;
+    Check(!Gather::HoldsPet(killed, false, 1500), "way pet: free at the kill");
+    fight.hit = true;
+    Check(!Gather::HoldsPet(fight, false, 1500), "way pet: the bot's own hit ends the hold");
+    Check(WayPetSearch(true) == 0, "way pet: passive while held, its own state back at every end");
+    Check(WayPetSearch(false) > 0, "way pet control: a hold that keeps no state is caught");
+}
+
+void WayRunCases()
+{
+    std::vector<SkillPath::Material> materials(3);
+    materials[0] = {LINEN, 20, 6, 60};
+    materials[1] = {LIGHT_LEATHER, 10, 0, 40};  // held: the path uses it and lacks none
+    materials[2] = {GREY_LOOT, 5, 5, 0};        // no price
+    std::vector<Gather::WayLack> const lacks = Gather::LackedBy(materials, [](std::uint32_t) { return 4u; });
+    Check(lacks.size() == 1 && lacks[0].item == LINEN, "way pick: only a lacking material with a price is a lack");
+    Check(Gather::StillLacking(lacks[0], 4) == 6 && Gather::StillLacking(lacks[0], 9) == 1 &&
+              Gather::StillLacking(lacks[0], 10) == 0 && Gather::StillLacking(lacks[0], 0) == 6,
+          "way pick: units taken since the plan count, a sold unit lacks no more than the plan asked");
+    Gather::Yield const held = Gather::LackingYield(LIGHT_LEATHER, 1.0, lacks);
+    Gather::Yield const lacked = Gather::LackingYield(LINEN, 0.5, lacks);
+    Check(!held.pathCopper && !held.vendorCopper && !held.otherCopper && lacked.pathCopper == 60,
+          "way pick: a kill is priced by what the path lacks alone");
+
+    Gather::WayHold none;
+    Gather::WayFacts open;
+    open.mayFight = open.exists = open.alive = open.inSight = true;
+    Check(Gather::Next(none, open, 5).step == Gather::WayStep::None, "way pick: no pick, no step");
+
+    WayPetCases();
+
+    Gather::WayPassed passed;
+    passed.Note(7, 1000);
+    Check(passed.Has(7, 2000) && !passed.Has(8, 2000) && !passed.Has(0, 2000) &&
+              !passed.Has(7, 1000 + Gather::WAY_PASS_MS),
+          "way pick: a creature left without a kill is left for a while");
+
+    std::array<int, Gather::WAY_ENDS> ends{};
+    WayRunBreaks const real = WayRunSearch([](Gather::WayHold& hold, Gather::WayFacts const& facts, std::uint32_t now)
+                                           { return Gather::Next(hold, facts, now); }, ends);
+    Check(real.attack == 0, "way run: no step toward a creature the bot may not take now");
+    Check(real.kill == 0, "way run: a kill is the bot's own and reported once; only a killed pick is done");
+    Check(real.unended == 0, "way run: every pick ends");
+    bool everyEnd = ends[static_cast<std::size_t>(Gather::WayEnd::None)] == 0;
+    for (Gather::WayEnd const end : {Gather::WayEnd::Done, Gather::WayEnd::Taken, Gather::WayEnd::Gone,
+                                     Gather::WayEnd::TimedOut, Gather::WayEnd::Held, Gather::WayEnd::Refused})
+        everyEnd = everyEnd && ends[static_cast<std::size_t>(end)] > 0;
+    Check(everyEnd, "way run: every end is exercised");
+    std::array<int, Gather::WAY_ENDS> ignored{};
+    Check(WayRunSearch(
+              [](Gather::WayHold& hold, Gather::WayFacts facts, std::uint32_t now)
+              {
+                  facts.mayFight = true;
+                  return Gather::Next(hold, facts, now);
+              },
+              ignored)
+                  .attack > 0,
+          "way run control: the gate ignored is caught");
+    Check(WayRunSearch(
+              [](Gather::WayHold& hold, Gather::WayFacts const& facts, std::uint32_t now)
+              {
+                  hold.sinceMs = now;
+                  return Gather::Next(hold, facts, now);
+              },
+              ignored)
+                  .unended > 0,
+          "way run control: no clock is caught");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -3557,6 +3867,11 @@ int main(int argc, char** argv)
         if (arg == "--decisions")
         {
             PrintDecisions();
+            return 0;
+        }
+        if (arg == "--places")
+        {
+            PlaceCases::Print();
             return 0;
         }
         if (arg == "--trips" && at + 2 < argc)
@@ -3583,12 +3898,15 @@ int main(int argc, char** argv)
     CreatureSearch();
     WayKillCases();
     WayKillSearch();
+    WayRunCases();
     RateCases();
     MarketSearch();
     GatherRateSearch();
     GatherRateReaders();
     TripCases();
     TripSearch();
+    PlaceCases::Run(Check);
+    PlaceCases::RunLive(Check);
     NightTable(repo, everyPair);
     std::cout << "GATHER rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";
