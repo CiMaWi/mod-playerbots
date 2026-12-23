@@ -50,7 +50,6 @@
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
-#include "CastBreakRules.h"
 #include "CastWatch.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
