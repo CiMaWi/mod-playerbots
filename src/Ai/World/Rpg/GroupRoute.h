@@ -147,6 +147,9 @@ struct MemberShare
     // trip to the group's stop (Detail::FarShare), or none with no stop
     bool offMap{false};
     bool person{false};  // groups-2 GR13: the person's share, which has no order: nobody is asked to run it
+    // PY18a: every order of the share is the member's own safe visit (a sick member's listing and no help order), which
+    // its copy of the group's route carries so the sick gate passes it; a share that helps at a mate's stop is unsafe
+    bool safeVisits{false};
 };
 
 // The group's plan: its route (each order's needs marked with their members, QuestOrderNeed::members), the group's
@@ -898,8 +901,6 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
         result.route.party.maxLevel = std::max(result.route.party.maxLevel, member.bot->level);
         DungeonWish::AddPartyQuests(index, *member.bot, result.route.party.dungeonQuests);
     }
-    result.route.safeVisits = std::any_of(listings.begin(), listings.end(),
-                                          [](GoalRoute::Listing const& listing) { return listing.safeVisits; });
     result.route.deadlyFields = meter->deadlyNodes - deadlyBefore;
     if (alone)
         GoalRoute::PriceMoves(result.route.farRoutes, graph, targets, index,
@@ -1025,6 +1026,9 @@ inline Plan BuildOn(TravelGraph const& graph, NodeTargets const& targets, std::s
             nearShares[i].idle = true;
             result.members[i].person = true;
         }
+        std::vector<bool> const& help = nearShares[i].help;
+        result.members[i].safeVisits =
+            listings[i].safeVisits && std::find(help.begin(), help.end(), true) == help.end();  // PY18a
         result.members[i].route = std::move(nearShares[i]);
     }
     for (std::size_t f = 0; f < result.route.farRoutes.size(); ++f)

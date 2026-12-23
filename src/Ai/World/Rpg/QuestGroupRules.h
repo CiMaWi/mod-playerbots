@@ -744,6 +744,24 @@ inline bool PartyWaitOver(std::uint32_t sinceMs, std::uint32_t nowMs, Tuning con
     return sinceMs && nowMs - sinceMs >= std::min<std::uint32_t>(tuning.WaitSeconds, 86400) * 1000u;
 }
 
+// planner-5 PY15c (PY.12): the core lets only the recipient's current group loot, so no member leaves by the board's
+// verdict within this time of a kill of its group
+constexpr std::uint32_t KILL_LEAVE_WAIT_MS = 10000;
+
+// Whether a member's leave waits: `stampMs` is its group's last kill that began a wait (getMSTime's; 0: none)
+inline bool LeaveWaits(std::uint32_t stampMs, std::uint32_t nowMs)
+{
+    return stampMs && nowMs - stampMs < KILL_LEAVE_WAIT_MS;
+}
+
+// The stamp after a kill at `nowMs` (never 0): a kill inside the wait does not renew it, so the wait always ends
+inline std::uint32_t KillStamp(std::uint32_t stampMs, std::uint32_t nowMs)
+{
+    if (LeaveWaits(stampMs, nowMs))
+        return stampMs;
+    return nowMs ? nowMs : 1;
+}
+
 // Groups and guilds WS18h (plan 3.12 point 5): the rest hold. At the group's stop a member begins no pull while a
 // present mate within helpYards rests (out of combat and not full, Upkeep::RestGoesOn), for at most WaitSeconds per
 // wait. Once a wait ran out no new one begins until no mate in reach rests, so a mate that cannot get to full never

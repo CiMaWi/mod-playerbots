@@ -109,7 +109,6 @@ using Word = std::pair<std::string_view, std::string_view>;
 
 // Every goal reason of the goal model but the filters' (the selftest reads its files)
 constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
-                               {"cap", "too many dungeon parties already"},
                                {"sick_hearth", "sick, and the inn is safe"},
                                {"bound_hearth", "nothing to do here, home by the stone"},
                                {"training", "new training is due"},

@@ -185,8 +185,7 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Se
     DungeonCatalog::Team const team =
         bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
     uint32 const guid = bot->GetGUID().GetCounter();
-    // WD5e-ii: assembly's memory of the bot's failed requests and the party cap, from their published views
-    bool const atCap = DungeonAsk::AtCap();
+    // WD5e-ii: assembly's memory of the bot's failed requests, from its published view
     std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
     for (DungeonCatalog::Entry const& entry : catalogue->entries)
@@ -201,7 +200,6 @@ std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Se
         candidate.place = {meeting.mapId, meeting.x, meeting.y, meeting.z};
         candidate.firstVisit = !DungeonVisits::Finished(guid, entry.row.id);
         candidate.blocked = inbox->DungeonBlocked(guid, entry.row.id, now);
-        candidate.capped = atCap;
         candidates.push_back(std::move(candidate));
     }
     return candidates;

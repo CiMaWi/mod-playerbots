@@ -7,6 +7,7 @@
 #include "CombatTarget.h"
 
 #include "AttackersValue.h"
+#include "BotRpgState.h"
 #include "ControlRules.h"
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
@@ -210,6 +211,19 @@ CombatTarget::Cause CombatTarget::InvalidCause(PlayerbotAI* botAI, Unit* target)
     if (refusal == EngineRules::Refusal::None)
         return {};
     return {Clause::Predicate, refusal};
+}
+
+void CombatTarget::LeaveAlone(PlayerbotAI* botAI, Unit* unit, std::uint32_t lastMs)
+{
+    if (botAI && unit)
+        botAI->rpgState->engineDropMarks.Add(unit->GetGUID().GetRawValue(),
+                                             static_cast<uint64>(GameTime::GetGameTimeMS().count()), lastMs);
+}
+
+void CombatTarget::EndLeaveAlone(PlayerbotAI* botAI, Unit* unit)
+{
+    if (botAI && unit)
+        botAI->rpgState->engineDropMarks.End(unit->GetGUID().GetRawValue());
 }
 
 bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)

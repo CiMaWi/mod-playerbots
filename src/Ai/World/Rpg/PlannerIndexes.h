@@ -222,6 +222,7 @@ struct SpawnRecord
     bool hostileToHorde{false};
     std::uint32_t spawnId{0};  // NR9: its spawn in creature or gameobject data (the map's spawn id store finds it)
     bool civilian{false};      // a creature the core flags civilian: it does not attack
+    float pathFarYards{0.0f};  // PY19: the farthest point of its waypoint path from the spawn (2D), 0 = none
 };
 
 struct ZoneRecord
@@ -241,6 +242,29 @@ struct GatherInput
     // The user, 2026-12-14 (zone balance): each zone's size, its killable normal-mob spawns (FarTaste::ZoneDraws)
     std::unordered_map<std::uint32_t, std::uint32_t> zoneMobs;
 };
+
+// Planner-5 PY19: a service that walks farther than this from its spawn is not where the index would say it is
+constexpr float WALKER_FAR_YARDS = 200.0f;
+
+// A neutral service of a far walk is no errand stop for either side (PY.6): it keeps only its quest giving. Returns
+// the number of spawns that lost an errand role
+inline std::size_t LeaveOutFarWalkers(GatherInput& input)
+{
+    constexpr std::uint32_t ERRAND = NpcFlag::SERVICES & ~NpcFlag::QUESTGIVER;
+    std::size_t count = 0;
+    for (SpawnRecord& spawn : input.spawns)
+    {
+        if (spawn.pathFarYards <= WALKER_FAR_YARDS || !(spawn.npcFlags & ERRAND) ||
+            SideOfReactions(spawn.answered, spawn.hostileToAlliance, spawn.hostileToHorde) != PlaceSide::Neutral)
+            continue;
+        spawn.npcFlags &= ~ERRAND;
+        spawn.bagSlots = 0;
+        ++count;
+    }
+    std::erase_if(input.spawns,
+                  [](SpawnRecord const& spawn) { return spawn.pathFarYards > WALKER_FAR_YARDS && !spawn.npcFlags; });
+    return count;
+}
 
 struct GatherLeftOut
 {

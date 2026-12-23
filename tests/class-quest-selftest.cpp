@@ -146,8 +146,9 @@ std::string Show(Judgement const& judgement)
 }
 
 // WU22c: the final table. Only 1504 and 1471 (the undead path) were turned in by every bot of their matrix instance
-// (measurements/2026-11-22-wu-class-quests.md); the other tested value and objective quests are Cause::Matrix and
-// automatic until a fix and a rerun of their instance; the untested rows keep their causes
+// (measurements/2026-11-22-wu-class-quests.md); the other tested value and objective quests became Cause::Matrix and
+// automatic. PY12a (planner-5, PY.2, PY.14; measurements/2026-12-23-wu-class-quests.md) ran those again: eight were
+// finished by the bots and lost their grant, 24 stay; the untested rows keep their causes
 void FinalTable()
 {
     int matrix = 0;
@@ -160,7 +161,7 @@ void FinalTable()
             row.own = &entry;
             automatic = automatic && StateOf(row, noTrainer) == State::Automatic;
         }
-    Check(matrix == 32 && automatic, "WU22c: 32 matrix-failed class quests, automatic: " + std::to_string(matrix));
+    Check(matrix == 24 && automatic, "PY12b: 24 matrix-failed class quests, automatic: " + std::to_string(matrix));
     bool doable = true;
     for (std::uint32_t quest : {1504u, 1471u})
     {
@@ -170,6 +171,14 @@ void FinalTable()
         doable = doable && entry && entry->cause != Cause::Matrix && StateOf(row, noTrainer) == State::Doable;
     }
     Check(doable, "WU22c: 1504 and 1471, which every matrix bot turned in, stay doable");
+    bool rerun = true;
+    for (std::uint32_t quest : {1498u, 1683u, 9485u, 9582u, 9593u, 9619u, 9673u, 9675u})
+    {
+        Row row;
+        row.own = FindEntry(quest);
+        rerun = rerun && row.own && StateOf(row, noTrainer) == State::Doable;
+    }
+    Check(rerun, "PY12b: the eight quests the rerun's bots finished are doable");
 }
 
 void Table()
@@ -1667,13 +1676,13 @@ void Homes()
         }
     std::printf("info: home table: %d race and class pairs, %d spell rows changed; a doable class quest lost by: %s\n",
                 pairs, changed, lostDoable.empty() ? "none" : lostDoable.c_str());
-    // QU.2: a foreign version is not taken at all. These three had only Stormwind's 1665 (or Azuremyst's 10350) to do;
-    // their own (1678 Dun Morogh, 1683 Teldrassil) is matrix-failed, so the first level-up grants Defensive Stance
-    Check(
-        pairs == 62 && lostDoable == "dwarf warrior (spell 71), night elf warrior (spell 71), gnome warrior (spell 71)",
-        "QU5: every pair that had a doable class quest keeps one, but for the warriors whose own version is "
-        "automatic: " +
-            lostDoable);
+    // QU.2: a foreign version is not taken at all. Dwarf and gnome warriors had only Stormwind's 1665 (or Azuremyst's
+    // 10350) to do, undead warriors Durotar's and Mulgore's 1498 (PY12b); their own (1678 Dun Morogh, 1819 Tirisfal)
+    // is matrix-failed, so the first level-up grants Defensive Stance
+    Check(pairs == 62 && lostDoable == "dwarf warrior (spell 71), undead warrior (spell 71), gnome warrior (spell 71)",
+          "QU5: every pair that had a doable class quest keeps one, but for the warriors whose own version is "
+          "automatic: " +
+              lostDoable);
 }
 }  // namespace
 

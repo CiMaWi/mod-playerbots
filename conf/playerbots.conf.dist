@@ -1633,11 +1633,6 @@ Playerbots.Friends.FadeSeconds = 1209600
 # on there too: the request is handed over and the party quests on as a questing group; a grouped bot asks only from
 # its questing group, whose purpose assembles the slots into the group and quests on after the request, however it
 # ends.
-# DungeonParties (1..1000, dungeons WD5e-ii, WE4): the dungeon parties running at once (purposes at Ready or later; an
-# ask is not counted) never fall below this; a bot's own dungeon request at the limit is refused, and a dungeon option
-# at the limit is dropped as `cap`. A party that fills past the limit stays.
-# DungeonPartiesPerHundred (0..1000, dungeons WE4): the limit is the larger of DungeonParties and this many parties per
-# hundred online bots (0: only DungeonParties).
 # DungeonProvisionsWaitSeconds (1..3600, dungeons WD5f): a dungeon party at Ready waits at its provisions place (its
 # meeting place) until every online bot member is provisioned, members short of food or water buying at the vendor
 # there, at most this long; then it sets out (a `setout` row). A party without a provisions place sets out at once.
@@ -1660,8 +1655,6 @@ Playerbots.Assembly.MemorySeconds = 1800
 Playerbots.Assembly.DungeonRunSeconds = 14400
 Playerbots.Assembly.DungeonLeaveSeconds = 900
 Playerbots.Assembly.DungeonEntrySeconds = 1800
-Playerbots.Assembly.DungeonParties = 10
-Playerbots.Assembly.DungeonPartiesPerHundred = 1
 Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 Playerbots.Assembly.DungeonQuestBoundYards = 250
 

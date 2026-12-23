@@ -51,11 +51,8 @@ Planner::QuestGroupRules::Seat SeatSeenBy(Player* bot, Player const* reader);
 // Any thread (the travel manager's startup caches): the meeting place of the bot's party for the catalogue entry,
 // DungeonCatalog::MeetingOf with the capitals of the bot's faction (a finder row, dungeons WD6c) and the bot's place
 DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& entry);
-// Any thread: the published dungeon parties at Ready or later have reached the limit (WE4: the larger of
-// Playerbots.Assembly.DungeonParties and the online share)
-bool AtCap();
 // The bot's map thread: its request for the catalogue's dungeon, queued for the world thread's next assembly pass.
-// Empty when queued, else why not (no such dungeon, the cap); assembly's refusals come later, in the row
+// Empty when queued, else why not (no such dungeon); assembly's refusals come later, in the row
 std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figures const& figures);
 // World thread: a guild meeting's party. The asker's request for the dungeon, offered in guild chat to `only` (the
 // other members' guid counters) alone, asked at once, reason meeting. Empty when asked, else why not

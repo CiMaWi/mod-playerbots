@@ -19,7 +19,6 @@
 #include "DungeonCatalog.h"
 #include "DungeonCatalogRules.h"
 #include "DungeonWishRules.h"
-#include "GroupPurposeMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -97,17 +96,8 @@ DungeonCatalog::Meeting MeetingFor(Player* bot, DungeonCatalog::Entry const& ent
                                      {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()});
 }
 
-bool AtCap()
-{
-    GroupPurposeMgr const& purposes = GroupPurposeMgr::Instance();
-    return DungeonWish::AtLimit(purposes.CurrentView()->dungeons, purposes.DungeonPartyLimit());
-}
-
 std::string Request(Player* bot, uint32 dungeon, std::string const& reason, Figures const& figures)
 {
-    if (AtCap())
-        return "the running dungeon parties are at the cap";
-
     AssemblyMgr::QueuedWant want;
     want.asker = bot->GetGUID().GetCounter();
     std::string const wrong = OrderOf(bot, dungeon, want.order);

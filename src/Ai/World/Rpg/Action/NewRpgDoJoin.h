@@ -7,6 +7,7 @@
 #ifndef PLAYERBOT_NEWRPGDOJOIN_H
 #define PLAYERBOT_NEWRPGDOJOIN_H
 
+#include "GroupPurposeRules.h"
 #include "NewRpgBaseAction.h"
 
 // The goal Join (groups and guilds WS12c and WS12d, plan section 3.6). A taken assembly offer: the take went to the
@@ -38,9 +39,14 @@ public:
 
     // The status core's deadline of the wait (NewRpgStatus.cpp)
     static bool PastDeadline(PlayerbotAI* botAI);
-    // Dungeons-2 WE3 (GroupPurposeRules::HoldsNoTrip): a member standing on its run's map holds no join trip; the trip
-    // it kept through the finder's teleport ends here (the status stays). True when it ended one. One view read, O(1)
-    static bool EndTripInside(PlayerbotAI* botAI);
+    // Dungeons-3 WF13 (GroupPurposeRules::InsideMoveOf): a member standing on its run's map has the status join and no
+    // status's trip. Ends the trip and starts join where they are missing and answers what it did. One view read,
+    // O(1)
+    static GroupPurposeRules::InsideMove HoldInside(PlayerbotAI* botAI);
+    // HoldInside at each AI check (PlayerbotAI::Step) of a living member out of combat, so an entry on foot, the
+    // finder's teleport, a rise, a login and a restart inside all pass it (a far teleport without a trip resets the
+    // status). Not only in the status update: the run's driver acts ahead of that action nearly each tick
+    static void CheckInside(PlayerbotAI* botAI);
     // The time the world thread has after the step's end to seat the takers and join them
     static constexpr uint32 JOIN_GRACE_SECONDS = 30;
     // An asker's want (WS3b) reaches the world thread's next pass; past this its purpose never began (the want was

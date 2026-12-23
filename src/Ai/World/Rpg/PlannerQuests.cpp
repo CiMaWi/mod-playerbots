@@ -1201,6 +1201,9 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 UpkeepNeeds::NeedList needs;
                 path = NeedsWithPath(snapshot, *upkeep, rates, pathInputs, pathData, needs);
                 NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
+                // PY14: the stops of the wanted kind are only candidates; the vendor must sell the item
+                NeedBridge::DropUncoveredShops(filled,
+                                               UpkeepNeeds::VendorCover(*upkeep, snapshot, needs, filled.stockWanted));
                 // NQ7: a pressing training's trainer by the journey, on a search allowance of its own
                 TravelCost const trainerTravel =
                     filled.training.due ? JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES) : TravelCost{};
