@@ -15,10 +15,11 @@
 // of PvP combat or half as far again as EscapeYards from every one of them; as cornered when the nearest, within 10
 // yd, got no farther from it for CorneredSeconds (the best distance so far, in steps of 1 yd: a bot that cannot shake
 // a pursuer turns and fights; the time it cannot move, rooted or stunned, does not count, and the measure starts
-// again when it can move), or for as long no ground led on in any direction, however far off the nearest is; or by its
-// bound after BoundSeconds. After cornered or the bound it stands and fights and does not flee again in that PvP
-// combat. A persistent bot in the open world flees when it left its fight by its enthusiasm and an enemy player attacks
-// it (WorldPvpConfig.h).
+// again when it can move), or for as long no ground led on in any direction (blocked all round, or on the deck of a
+// lift or a ship), however far off the nearest is, or for as long the bot itself, free to move, stayed within 8 yd of
+// one place; or by its bound after BoundSeconds. After cornered or the bound it stands and fights and does not flee
+// again in that PvP combat. A persistent bot in the open world flees when it left its fight by its enthusiasm and an
+// enemy player attacks it (WorldPvpConfig.h).
 struct FleeConfig
 {
     uint32 EscapeYards = 40;     // 1-2000

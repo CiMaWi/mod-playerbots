@@ -265,7 +265,7 @@ bool FleeAttackersAction::Run(FleeRules::Flight& flight, std::vector<Unit*> cons
 
     SteeringRules::Point const at{bot->GetPositionX(), bot->GetPositionY()};
     // A way round under way is run to its end (Steering::SetFlightWay); else the bot looks for its way anew
-    if (!Steering::RunsFlightWay(botAI) && (!flight.way || nowMs - flight.lookMs >= FleeRules::LOOK_AGAIN_MS))
+    if (!flight.way || (!Steering::RunsFlightWay(botAI) && nowMs - flight.lookMs >= FleeRules::LOOK_AGAIN_MS))
     {
         PerfMonitorScope const scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Flee attackers")
                                                               : nullptr);
