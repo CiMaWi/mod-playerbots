@@ -468,9 +468,11 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         }
         else if (Without::LeavesAction(botAI, *actionNode))
         {
-            // VT17: a test's side plays without this action; its alternatives stand in as for an impossible one
+            // VT17: a test's side plays without this action; its alternatives stand in as for an impossible one, so
+            // only where the action was useful
             LogAction("A:%s - LEFT OUT", action->getName().c_str());
-            MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
+            if (action->isUseful())
+                MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
         }
         else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
                  ClearRefusal(botAI, castRead) && action->isUseful())
