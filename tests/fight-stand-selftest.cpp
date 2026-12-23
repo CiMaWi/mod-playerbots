@@ -1959,6 +1959,7 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::OutStays, OUT, "a step out goes on after its control"},
                                {FS::Mutant::OutForgetsWish, OUT, "a step out goes on without a wish"},
                                {FS::Mutant::OutPastPatient, OUT, "a step out goes on beside a patient"},
+                               {FS::Mutant::OutSoonNeeded, OUT, "a step out ends for a member hardly hurt"},
                                {FS::Mutant::OutStaysInCast, OUT, "a step out goes on in a cast"},
                                {FS::Mutant::OutStaysStruck, OUT, "a step out goes on beside a back step"},
                                {FS::Mutant::OutForever, OUT, "a step out has no end in time"},
@@ -3191,6 +3192,10 @@ void StepsOut()
     f.out.place = PlaceAt(Point{8.0f, 3.0f}, 8.5f);
     r = Go(f, r);
     expect(isOut(r, f.out.place.at) && !r.changed, "a new point for one that fails is no new step out");
+    f = facts();
+    r = begin(f);
+    f.servedPct = 70.0f;
+    expect(isOut(Go(f, r), f.out.place.at), "a member hardly hurt does not end it");
     f = facts();
     r = begin(f);
     f.ordered = true;

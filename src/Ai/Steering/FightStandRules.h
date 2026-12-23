@@ -119,7 +119,7 @@ constexpr std::uint32_t CIRCLE_MAX_MS = 20000;
 constexpr std::uint32_t AGAIN_MS = 8000;  // [E] no other circle for so long after one
 // StepOut (§1.20); it begins with every member over PATIENT_LINE_PCT ...
 constexpr float OUT_NEEDED_PCT = 55.0f;       // [E] ... and ends with one under this: the cast takes 1.5 s
-constexpr float OUT_WALK_YARDS = 14.0f;       // [E] the walk to the point at most: 2 s
+constexpr float OUT_WALK_YARDS = 6.0f;        // [E] the walk to the point at most (14 yd gained nothing)
 constexpr float OUT_SPARE_YARDS = 3.0f;       // [E] the point lies this far within the control's reach ...
 constexpr float OUT_THERE_YARDS = 1.0f;       // ... and the bot stands for the cast from this far within it on
 constexpr std::uint32_t OUT_MAX_MS = 5000;    // [E] so long it waits for its control to go out
@@ -203,6 +203,7 @@ enum class Mutant : std::uint8_t
     OutStays,          // OUT: it goes on after its control
     OutForgetsWish,    // OUT: ... without a wish, or for another enemy
     OutPastPatient,    // OUT: ... with a member under the line
+    OutSoonNeeded,     // OUT: it ends for a member hardly hurt
     OutStaysInCast,    // OUT: ... in a cast to hide from
     OutStaysStruck,    // OUT: ... beside a back step
     OutForever,        // OUT: ... for any time
@@ -1719,7 +1720,8 @@ struct Stepper
         Out const& out = f.out;
         if (out.cast && !Wrong(Mutant::OutStays))
             return f.casting ? End::None : End::Went;
-        if (f.servedPct < OUT_NEEDED_PCT && !Wrong(Mutant::OutPastPatient))
+        if (f.servedPct < (Wrong(Mutant::OutSoonNeeded) ? PATIENT_LINE_PCT : OUT_NEEDED_PCT) &&
+            !Wrong(Mutant::OutPastPatient))
             return End::Needed;
         if (f.mayHide && f.cast.caster && WorthHiding(f.cast) && !Answered(s, f.cast, f.nowMs) &&
             !Wrong(Mutant::OutStaysInCast))
