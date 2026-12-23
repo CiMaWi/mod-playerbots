@@ -59,7 +59,13 @@ struct Variant
     float selfHp = 0.0f;     // the bot at or below this health %: the player that beats it is controlled first, its own
                              // target too
     float selfAny = 0.0f;    // 1: a ranged enemy that has the bot as target counts too
-    float dheal = 0.0f;     // a healer with a member at or below this health % dispels only a lost control
+    float dheal = 0.0f;      // a healer with a member at or below this health % dispels only a lost control
+    float arms = 0.0f;       // an Arms warrior swaps the stance to pummel
+    float killStun = 0.0f;   // the own target at or below this health % is stunned (or horrified), never with a control
+                             // that damage breaks or that keeps damage out
+    float refit = 0.0f;      // 1: a control target is kept only while a ready control lands on it
+    float nodelay = 0.0f;    // 1: a control chosen needs no reaction of its own
+    float offgcd = 0.0f;     // 1: a probe, no way to play: controls ignore the global cooldown
     float ihold = 0.0f;      // 1: nothing below the highest rank while an enemy healer stands in the tool's range
 };
 
@@ -70,6 +76,40 @@ bool KillOpen(PlayerbotAI* botAI, Variant const& variant, Unit* besides);
 bool HealerInRange(PlayerbotAI* botAI, float range);
 // The enemy player that beats the bot while it is hurt, nullptr for none
 Unit* Beater(PlayerbotAI* botAI, Variant const& variant);
+// Why a bot with a control ready did not use it, summed by class into the file LAB_CONTROL_WHY
+enum class Why : uint8
+{
+    NoneReady,
+    Busy,
+    FarOnly,
+    Taken,
+    NoFit,
+    Floor,
+    Immune,
+    Held,
+    Waits,
+    Healing,
+    NoRow,
+    ChainWait,
+    Sight,
+    Picked,
+    Refused,
+    Able,
+    Skill,
+    OtherVeto,
+    Gcd,
+    Moving,
+    Power,
+    Cooldown,
+    Range,
+    Sees,
+    Target,
+    Impossible,
+    Failed,
+    Cast,
+    Max
+};
+void Note(Player* bot, Why why);
 bool HealsFirst(PlayerbotAI* botAI);
 bool MateTargets(Player* bot, Unit* unit);
 // The rows added for the trial act only where it says so

@@ -13,6 +13,7 @@
 #include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
+#include "ControlTrial.h"
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
@@ -345,6 +346,8 @@ float SkillMultiplier::GetValue(Action* action)
         return 1.0f;
 
     if (botAI->GetBotSkill().Full())
+        return 1.0f;
+    if (category == SkillNoticeCategory::CrowdControl && ControlTrial::Of(botAI).nodelay > 0.0f)
         return 1.0f;
 
     // Delay switching, never engaging: without a live target the assist actions are how a bot starts to fight

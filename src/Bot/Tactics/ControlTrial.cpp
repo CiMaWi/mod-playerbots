@@ -7,6 +7,7 @@
 #include "ControlTrial.h"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -54,7 +55,8 @@ Table Load()
             {"ihurt", &v.ihurt},       {"idr", &v.idr},           {"ihold", &v.ihold},       {"patient", &v.patient},
             {"irows", &v.irows},       {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},     {"bfree", &v.bfree},
             {"burst", &v.burst},       {"solid", &v.solid},       {"maxCast", &v.maxCast},   {"selfHp", &v.selfHp},
-            {"dheal", &v.dheal},       {"selfAny", &v.selfAny}};
+            {"dheal", &v.dheal},       {"arms", &v.arms},         {"killStun", &v.killStun}, {"refit", &v.refit},
+            {"nodelay", &v.nodelay},   {"offgcd", &v.offgcd},     {"selfAny", &v.selfAny}};
         std::string word;
         while (words >> word)
         {
@@ -185,6 +187,32 @@ Unit* ControlTrial::Beater(PlayerbotAI* botAI, Variant const& v)
     return best;
 }
 
+void ControlTrial::Note(Player* bot, Why why)
+{
+    static char const* const path = std::getenv("LAB_CONTROL_WHY");
+    if (!path)
+        return;
+    static char const* const names[] = {"none",     "busy",  "far",       "taken",     "nofit",      "floor",  "immune",
+                                        "held",     "waits", "healing",   "norow",     "chain",      "sight",  "picked",
+                                        "refused",  "able",  "skillveto", "otherveto", "gcd",        "moving", "power",
+                                        "cooldown", "range", "sees",      "target",    "impossible", "failed", "cast"};
+    static std::array<std::array<std::atomic<uint32>, static_cast<std::size_t>(Why::Max)>, 24> counts{};
+    static std::atomic<uint32> writtenMs{0};
+    ++counts[bot->getClass() + (PlayerbotAI::IsHeal(bot) ? 12 : 0)][static_cast<std::size_t>(why)];
+    uint32 last = writtenMs;
+    uint32 const nowMs = getMSTime();
+    if (nowMs - last < 20000 || !writtenMs.compare_exchange_strong(last, nowMs))
+        return;
+    std::ofstream file(path);
+    for (std::size_t c = 0; c < counts.size(); ++c)
+    {
+        file << c;
+        for (std::size_t w = 0; w < counts[c].size(); ++w)
+            file << ' ' << names[w] << '=' << counts[c][w];
+        file << '\n';
+    }
+}
+
 bool ControlTrial::HealsFirst(PlayerbotAI* botAI)
 {
     float const line = Of(botAI).dheal;
@@ -210,6 +238,8 @@ bool ControlTrial::RowOff(PlayerbotAI* botAI, std::string const& action)
     static std::set<std::string> const Added = {"silencing shot on enemy healer", "spell lock on enemy healer",
                                                 "mind freeze on enemy healer", "strangulate",
                                                 "strangulate on enemy healer"};
+    if (action.starts_with("pummel swap"))
+        return Of(botAI).arms <= 0.0f;
     return Added.contains(action) && Of(botAI).irows <= 0.0f;
 }
 

@@ -22,6 +22,7 @@
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "CombatTrace.h"
+#include "ControlTrial.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "GenericSpellActions.h"
@@ -503,6 +504,9 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             bool const possible = action->isPossible();
             if (vetoPmo)
                 vetoPmo->finish();
+            if (possible && vetoing && action->getName() == "team cc")
+                ControlTrial::Note(botAI->GetBot(), vetoing->getName() == "skill" ? ControlTrial::Why::Skill
+                                                                                  : ControlTrial::Why::OtherVeto);
             if (possible && relevance > 0)
             {
                 if (!skipPrerequisites)

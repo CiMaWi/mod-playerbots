@@ -22,6 +22,7 @@
 #include "CcState.h"
 #include "CombatTarget.h"
 #include "ControlAuras.h"
+#include "CombatTallyState.h"
 #include "ControlTrial.h"
 #include "FocusState.h"
 #include "GenericSpellActions.h"
@@ -300,6 +301,21 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
         CcToolFits(bot, state, params, beater, trial.dotGuard > 0.0f, nowMs))
         return beater;
 
+    Unit* const prey = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    if (trial.killStun > 0.0f && prey && prey->IsPlayer() && prey->IsAlive() &&
+        prey->GetHealthPct() <= trial.killStun && !CcUnitControlled(prey) &&
+        !GroupClaims::SeenControl(botAI, prey).claimed)
+    {
+        CcRowMask const all = state.ReadyMask;
+        for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+            if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
+                state.ReadyMask &= ~CcOptionBit(index);
+        bool const fits = state.ReadyMask && CcToolFits(bot, state, params, prey, false, nowMs);
+        state.ReadyMask = all;
+        if (fits)
+            return prey;
+    }
+
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     ObjectGuid const own = current ? current->GetGUID() : ObjectGuid::Empty;
@@ -307,13 +323,17 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
         state.CcTarget != skull)
     {
         Unit* const kept = botAI->GetUnit(state.CcTarget);
-        if (kept && kept->IsInMap(bot) && kept->IsAlive() && !taken(kept))
+        if (kept && kept->IsInMap(bot) && kept->IsAlive() && !taken(kept) &&
+            (trial.refit <= 0.0f || CcToolFits(bot, state, params, kept, trial.dotGuard > 0.0f, nowMs)))
             return kept;
     }
 
     state.CcTarget = ObjectGuid::Empty;
     Unit* best = nullptr;
     bool others = false;
+    bool sawTaken = false;
+    bool sawMisfit = false;
+    bool sawLow = false;
     bool const scored = trial.pick > 0.0f;
     float bestScore = 0.0f;
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
@@ -328,13 +348,20 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
 
         others = others || unit->IsPlayer();
         if (taken(unit))
+        {
+            sawTaken = true;
             continue;
+        }
 
         if (scored)
         {
             if (!unit->IsPlayer() || !CcToolFits(bot, state, params, unit, trial.dotGuard > 0.0f, nowMs))
+            {
+                sawMisfit = true;
                 continue;
+            }
             float const score = ControlTrial::Score(botAI, trial, unit, ControlTrial::KillOpen(botAI, trial, unit));
+            sawLow = sawLow || score < trial.floor;
             if (score >= trial.floor && (!best || score > bestScore))
             {
                 best = unit;
@@ -356,6 +383,11 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
         state.CcTarget = best->GetGUID();
         state.CcTargetUntilMs = nowMs + static_cast<uint32>(trial.keepMs);
     }
+    else
+        ControlTrial::Note(bot, sawLow      ? ControlTrial::Why::Floor
+                                : sawMisfit ? ControlTrial::Why::NoFit
+                                : sawTaken  ? ControlTrial::Why::Taken
+                                            : ControlTrial::Why::FarOnly);
 
     return best;
 }
@@ -870,6 +902,8 @@ bool CcReadyTrigger::IsActive()
         }
 
         state.ReadySinceMs = 0;
+        if (bot->IsAlive())
+            ControlTrial::Note(bot, ControlTrial::Why::Busy);
         return false;
     }
 
@@ -882,6 +916,8 @@ bool CcReadyTrigger::IsActive()
         ready ? CcFindTarget(botAI, bot, state, nowMs, CcLongestReach(state, ready), onMoon) : nullptr;
     if (!ccTarget)
     {
+        if (!ready)
+            ControlTrial::Note(bot, ControlTrial::Why::NoneReady);
         state.ReadySinceMs = 0;
         return false;
     }
@@ -907,6 +943,7 @@ bool CcReadyTrigger::IsActive()
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
     if (!ready || (immuneAll && !throughCyclone) || CcTeamBehind(bot, params))
     {
+        ControlTrial::Note(bot, ControlTrial::Why::Immune);
         state.ReadySinceMs = 0;
         return false;
     }
@@ -922,6 +959,7 @@ bool CcReadyTrigger::IsActive()
         view.AuraOnTarget = chains && CcTeamControlAura(target, bot, view.RemainingMs, elapsedMs, activeGroup);
         if (!view.AuraOnTarget)
         {
+            ControlTrial::Note(bot, ControlTrial::Why::Held);
             state.ReadySinceMs = 0;
             return false;
         }
@@ -957,7 +995,16 @@ bool CcReadyTrigger::IsActive()
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
     if (target != ControlTrial::Beater(botAI, trial) &&
         ((!view.AuraOnTarget && CcHolds(params, nowMs - state.ReadySinceMs, killWindow)) || CcHealerNeeded(bot)))
+    {
+        ControlTrial::Note(bot, CcHealerNeeded(bot) ? ControlTrial::Why::Healing : ControlTrial::Why::Waits);
         return false;
+    }
+
+    // trial: the own target gets only what keeps it in place and open to damage
+    if (target == current && trial.killStun > 0.0f)
+        for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+            if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
+                ready &= ~CcOptionBit(index);
 
     CcPickInput input;
     input.ReadyMask = ready;
@@ -1000,7 +1047,10 @@ bool CcReadyTrigger::IsActive()
     // A chaining bot whose memory leaves no group that lands (immune, too short) has no row and waits
     int8 const row = PickCc(input, state.Spells, params);
     if (row == CC_NO_ROW)
+    {
+        ControlTrial::Note(bot, ControlTrial::Why::NoRow);
         return false;
+    }
 
     // G4c-d re-review NOTE 4: through the team's cyclone only when nothing else keeps the target immune to the row
     // (a cycloned warrior in berserker rage: no pick, so the busy guard does not hold the bot's casts for nothing)
@@ -1017,6 +1067,7 @@ bool CcReadyTrigger::IsActive()
     if (chains && !ChainDue(view, castMs, params.ChainLeadMs, true))
     {
         ++state.ChainWaits;
+        ControlTrial::Note(bot, ControlTrial::Why::ChainWait);
         uint32 const waitMs = CcChainWaitMs(view, castMs, params.ChainLeadMs);
         if (waitMs && waitMs < CC_READY_REFRESH_MS)
             state.PickUntilMs = nowMs + waitMs;
@@ -1035,8 +1086,12 @@ bool CcReadyTrigger::IsActive()
     }
 
     if (!bot->IsWithinLOSInMap(target))
+    {
+        ControlTrial::Note(bot, ControlTrial::Why::Sight);
         return false;
+    }
 
+    ControlTrial::Note(bot, ControlTrial::Why::Picked);
     // G4c-d: a chain due now: the guard holds the bot's other casts until it goes, the moment is kept for the delay
     // the bot learns, and on the team's cyclone the cast waits until it lands after the end (TeamCcAction::isPossible)
     state.ChainImmuneEndMs = 0;
@@ -1088,7 +1143,30 @@ bool TeamCcAction::isPossible()
 
     Unit* const target = GetTarget();
     uint32 const spellId = state.KnownSpell[state.PickRow];
-    return target && spellId && botAI->CanCastSpell(spellId, target, true);
+    if (ControlTrial::Of(botAI).offgcd > 0.0f)
+        if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId))
+            bot->GetSpellHistory()->CancelGlobalCooldown(info);
+    bool const can = target && spellId && botAI->CanCastSpell(spellId, target, true);
+    if (!can)
+    {
+        using ControlTrial::Why;
+        using Refusal = CombatTally::CastRefusal;
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+        Refusal const refusal = botAI->castRefusal;
+        ControlTrial::Note(bot, !info                                              ? Why::Refused
+                                : bot->GetSpellHistory()->HasGlobalCooldown(info) ? Why::Gcd
+                                : info->CalcCastTime(bot) && bot->isMoving()       ? Why::Moving
+                                : refusal == Refusal::PowerGate                    ? Why::Power
+                                : refusal == Refusal::Cooldown                     ? Why::Cooldown
+                                : refusal == Refusal::Range                        ? Why::Range
+                                : refusal == Refusal::Sight                        ? Why::Sees
+                                : refusal == Refusal::Target                       ? Why::Target
+                                : refusal == Refusal::Impossible                   ? Why::Impossible
+                                                                                   : Why::Refused);
+    }
+    else
+        ControlTrial::Note(bot, ControlTrial::Why::Able);
+    return can;
 }
 
 bool TeamCcAction::Execute(Event /*event*/)
@@ -1108,6 +1186,7 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = true;
     bool const cast = botAI->CastSpell(state.KnownSpell[row], target);
     state.TeamCcCasting = false;
+    ControlTrial::Note(bot, cast ? ControlTrial::Why::Cast : ControlTrial::Why::Failed);
     if (!cast)
     {
         state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
