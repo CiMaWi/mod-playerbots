@@ -60,9 +60,10 @@ inline constexpr auto KillShotRows =
 // Against players, above the rest (class matchups VM7): Concussive Shot on a melee player that comes for the bot
 inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on enemy").When(spec::TargetToSnare()));
 
-// The stings against players, above Serpent Sting, which yields to it: Viper Sting on a healer with mana (VM8)
-inline constexpr auto DrainRows =
-    spec::Rows(spec::Renewal("viper sting on enemy", Subject::TargetMine).When(spec::TargetToDrain()));
+// The stings against players, above Serpent Sting, which yields to it: Viper Sting on a healer with mana (VM8);
+// no Renewal, whose family would keep the turn while Viper Sting cools
+inline constexpr auto DrainRows = spec::Rows(
+    spec::Spender("viper sting on enemy").When(spec::TargetToDrain(), spec::TargetLacks("viper sting", spec::Mine)));
 
 // Ammunition, the mark, Rapid Fire and the aspects; Survival's Explosive Shot follows them
 inline constexpr auto UpkeepRows = spec::Rows(

@@ -62,3 +62,18 @@ Unit* CastPowerWordShieldOnNotFullAction::GetTarget()
 }
 
 bool CastPowerWordShieldOnNotFullAction::isUseful() { return GetTarget(); }
+
+Unit* CastFearWardAction::GetTarget()
+{
+    Group* const group = PlayerbotAI::IsHeal(bot) ? nullptr : bot->GetGroup();
+    if (group)
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const mate = ref->GetSource();
+            if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->IsAlive() &&
+                PlayerbotAI::IsHeal(mate) && bot->IsWithinDistInMap(mate, sPlayerbotAIConfig.SpellDistance) &&
+                !botAI->HasAura(spell, mate))
+                return mate;
+        }
+    return bot;
+}

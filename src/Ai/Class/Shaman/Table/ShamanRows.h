@@ -117,8 +117,9 @@ inline constexpr auto CasterTotemRows = spec::Rows(
 // take. "no earth totem" and "no air totem" leave them standing
 inline constexpr auto AnswerTotemRows = spec::Rows(
     spec::Spender("grounding totem").When(spec::Trigger("cast to ground")),
-    spec::Spender("tremor totem").When(spec::EnemyReady(EnemyPictureRules::Fear)),
-    spec::Spender("earthbind totem").When(spec::NoEnemyReady(EnemyPictureRules::Fear), spec::TargetToSnare()));
+    spec::Spender("tremor totem").When(spec::EnemyReady(EnemyPictureRules::Fear), spec::Trigger("earth slot free")),
+    spec::Spender("earthbind totem")
+        .When(spec::NoEnemyReady(EnemyPictureRules::Fear), spec::TargetToSnare(), spec::Trigger("earth slot free")));
 
 // Rotation, right after them (VM7): Frost Shock keeps a melee player off a shaman who casts, and the melee shaman on
 // who fights from afar

@@ -1620,7 +1620,10 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
         case spec::Atom::EnemyReady:
             return (EnemyPicture::Around(botAI).ready & term.number) != 0;
         case spec::Atom::NoEnemyReady:
-            return (EnemyPicture::Around(botAI).ready & term.number) == 0;
+        {
+            EnemyPicture::Crowd const crowd = EnemyPicture::Around(botAI);
+            return crowd.may != 0 && (crowd.ready & term.number) == 0;
+        }
         case spec::Atom::FearableOnMe:
             return (EnemyPicture::Around(botAI).fearableOnMe & term.number) != 0;
         case spec::Atom::TargetToSnare:

@@ -635,13 +635,13 @@ constexpr bool ToCatch(Mover const& mover)
            (mover.moving || mover.yards > ESCAPES_YARDS);
 }
 
-constexpr float DRAIN_HEALTH = 40.0f;  // [E] below it the kill is nearer than an empty mana bar
+constexpr float KILL_HEALTH = 40.0f;   // [E] below it the kill is nearer than an empty mana bar
 constexpr float DRAIN_MANA = 15.0f;    // [E]
 
 // A healer whose mana is worth more than its health
 constexpr bool ToDrain(Style style, float healthPct, float manaPct)
 {
-    return style == Style::Healer && healthPct >= DRAIN_HEALTH && manaPct >= DRAIN_MANA;
+    return style == Style::Healer && healthPct >= KILL_HEALTH && manaPct >= DRAIN_MANA;
 }
 
 // Who lives by its casts

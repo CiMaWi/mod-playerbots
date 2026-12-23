@@ -237,6 +237,14 @@ public:
     bool IsActive() override;
 };
 
+// No Stoneclaw Totem stands, which an answer to an enemy player would replace
+class EarthSlotFreeTrigger : public Trigger
+{
+public:
+    EarthSlotFreeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "earth slot free") {}
+    bool IsActive() override;
+};
+
 // Set Strategy Assigned Totems
 
 class SetTotemTrigger : public Trigger

@@ -36,7 +36,9 @@ struct Place
 // The enemy players of the fight taken together
 struct Crowd
 {
-    uint32 ready = 0;         // the kinds of tool any of them may have ready
+    uint32 may = 0;           // the kinds of tool any of them has, spent or not; 0: no enemy player near
+    uint32 ready = 0;         // the kinds any of them may have ready
+    bool casters = false;     // one of them lives by its casts
     uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
 };
 

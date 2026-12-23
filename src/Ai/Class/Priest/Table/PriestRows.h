@@ -36,11 +36,10 @@ inline constexpr auto ShieldRows =
     spec::Rows(spec::Renewal("power word: shield", spec::Subject::Self)
                    .When(spec::Attackers(1), spec::Lacks("weakened soul"), spec::Trigger("damage mana")));
 
-// Rotation, right after ShieldRows, against players (class matchups): Fear Ward on the bot itself while an enemy may
-// have a fear, and Psychic Scream as soon as a melee player stands on it (VM5, VM6)
-inline constexpr auto DuelRows =
-    spec::Rows(spec::Renewal("fear ward", spec::Subject::Self).When(spec::EnemyReady(EnemyPictureRules::Fear)),
-               spec::Spender("psychic scream").When(spec::FearableOnMe(Style::Melee)));
+// Rotation, right after ShieldRows, against players (class matchups): Fear Ward on the group's healer, else the bot
+// itself, while an enemy may have a fear, and Psychic Scream as soon as a melee player stands on it (VM5, VM6)
+inline constexpr auto DuelRows = spec::Rows(spec::Spender("fear ward").When(spec::EnemyReady(EnemyPictureRules::Fear)),
+                                            spec::Spender("psychic scream").When(spec::FearableOnMe(Style::Melee)));
 
 // Rotation, above a healer's own damage and when it comes: Mana Burn on an enemy healer (VM8)
 inline constexpr auto HealerManaBurnRow =

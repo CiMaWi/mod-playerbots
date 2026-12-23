@@ -59,6 +59,7 @@ inline constexpr auto ShadowRows = spec::Rows(
         .Effect("vampiric touch")
         .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
+    spec::Spender("mana burn on enemy").When(spec::TargetToDrain()),  // class matchups VM8
     // Smite is Mind Flay's fall-back (INTERFACE 15.22), refused in Shadowform; Shadow Word: Death casts while moving
     spec::Spender("mind blast").When(spec::Trigger("damage mana")),
     spec::Spender("mind flay").When(spec::Trigger("damage mana")),

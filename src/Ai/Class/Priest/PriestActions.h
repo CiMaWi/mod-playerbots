@@ -30,7 +30,13 @@ public:
 BUFF_ACTION(CastPowerWordShieldAction, "power word: shield");
 
 BUFF_ACTION(CastInnerFireAction, "inner fire");
-BUFF_ACTION(CastFearWardAction, "fear ward");
+// On the group's healer in reach without one, else on the bot itself (class matchups VM6)
+class CastFearWardAction : public CastBuffSpellAction
+{
+public:
+    CastFearWardAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "fear ward") {}
+    Unit* GetTarget() override;
+};
 CURE_ACTION(CastDispelMagicAction, "dispel magic");
 CURE_PARTY_ACTION(CastDispelMagicOnPartyAction, "dispel magic", DISPEL_MAGIC);
 SPELL_ACTION(CastDispelMagicOnTargetAction, "dispel magic");

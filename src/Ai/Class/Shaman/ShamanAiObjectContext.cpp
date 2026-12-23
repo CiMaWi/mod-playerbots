@@ -165,6 +165,7 @@ public:
         creators["no earth totem"] = &ShamanATriggerFactoryInternal::no_earth_totem;
         creators["no fire totem"] = &ShamanATriggerFactoryInternal::no_fire_totem;
         creators["no water totem"] = &ShamanATriggerFactoryInternal::no_water_totem;
+        creators["earth slot free"] = &ShamanATriggerFactoryInternal::earth_slot_free;
         creators["cast to ground"] = &ShamanATriggerFactoryInternal::cast_to_ground;
         creators["no air totem"] = &ShamanATriggerFactoryInternal::no_air_totem;
         creators["set strength of earth totem"] = &ShamanATriggerFactoryInternal::set_strength_of_earth_totem;
@@ -209,6 +210,7 @@ private:
     static Trigger* no_earth_totem(PlayerbotAI* botAI) { return new NoEarthTotemTrigger(botAI); }
     static Trigger* no_fire_totem(PlayerbotAI* botAI) { return new NoFireTotemTrigger(botAI); }
     static Trigger* no_water_totem(PlayerbotAI* botAI) { return new NoWaterTotemTrigger(botAI); }
+    static Trigger* earth_slot_free(PlayerbotAI* botAI) { return new EarthSlotFreeTrigger(botAI); }
     static Trigger* cast_to_ground(PlayerbotAI* botAI) { return new CastToGroundTrigger(botAI); }
     static Trigger* no_air_totem(PlayerbotAI* botAI) { return new NoAirTotemTrigger(botAI); }
     static Trigger* set_strength_of_earth_totem(PlayerbotAI* botAI) { return new SetStrengthOfEarthTotemTrigger(botAI); }

@@ -269,19 +269,50 @@ bool StopsFear(Player const* enemy)
            enemy->HasAura(ANTI_MAGIC_SHELL) || enemy->HasUnitState(UNIT_STATE_LOST_CONTROL);
 }
 
+bool ShowsBurst(Unit const* unit)
+{
+    for (Rules::ToolRow const& row : Rules::TOOLS)
+        if (row.kinds & Rules::Burst)
+            for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
+                if (unit->HasAura(rank))
+                    return true;
+    return false;
+}
+
+// Whether a mate with a big damage buff has the enemy selected: its health falls faster than its mana could
+bool MateBurstsOn(Player* bot, Player const* enemy)
+{
+    Group* const group = bot->GetGroup();
+    if (!group)
+        return false;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const mate = ref->GetSource();
+        if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->GetTarget() == enemy->GetGUID() &&
+            ShowsBurst(mate))
+            return true;
+    }
+    return false;
+}
+
 Rules::Mover MoverOf(PlayerbotAI* botAI, Unit* target)
 {
     Player* const bot = botAI->GetBot();
     Player* const player = PlayerOf(target);
-    if (!player || !Shown(bot, player))
+    if (!player)
         return {};
-    return Rules::Mover{StyleOf(botAI, player),
-                        player->GetTarget() == bot->GetGUID(),
-                        player->isMoving(),
-                        player->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || player->HasRootAura() ||
-                            player->HasUnitState(UNIT_STATE_STUNNED),
-                        Sheds(botAI, player),
-                        bot->GetExactDist(player)};
+    // the cheap answers first: most of the time one of them ends it
+    Rules::Mover mover;
+    mover.slowed = player->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || player->HasRootAura() ||
+                   player->HasUnitState(UNIT_STATE_STUNNED);
+    if (mover.slowed || !Shown(bot, player))
+        return mover;
+    mover.style = StyleOf(botAI, player);
+    mover.onBot = player->GetTarget() == bot->GetGUID();
+    mover.moving = player->isMoving();
+    mover.sheds = Sheds(botAI, player);
+    mover.yards = bot->GetExactDist(player);
+    return mover;
 }
 }  // namespace
 
@@ -431,17 +462,7 @@ Cast RunningCast(PlayerbotAI* botAI, Unit* enemy)
     return Cast{bar.Info, bar.CastMs, bar.ElapsedMs, bar.Cast->m_targets.GetUnitTargetGUID()};
 }
 
-bool ShownBurst(PlayerbotAI* botAI, Unit* enemy)
-{
-    if (!Shown(botAI->GetBot(), enemy))
-        return false;
-    for (Rules::ToolRow const& row : Rules::TOOLS)
-        if (row.kinds & Rules::Burst)
-            for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
-                if (enemy->HasAura(rank))
-                    return true;
-    return false;
-}
+bool ShownBurst(PlayerbotAI* botAI, Unit* enemy) { return Shown(botAI->GetBot(), enemy) && ShowsBurst(enemy); }
 
 bool Sheds(PlayerbotAI* botAI, Unit* enemy)
 {
@@ -456,6 +477,8 @@ bool Sheds(PlayerbotAI* botAI, Unit* enemy)
 
 Crowd Around(PlayerbotAI* botAI)
 {
+    if (botAI->GetTacticContext() == TacticContext::Pve)
+        return {};
     uint32 const nowMs = getMSTime();
     Store& store = StoreOf(botAI);
     if (store.aroundKnown && getMSTimeDiff(store.aroundMs, nowMs) < KEEP_ANSWER_MS)
@@ -466,13 +489,22 @@ Crowd Around(PlayerbotAI* botAI)
     for (Player* const enemy : ShownEnemies(botAI))
     {
         Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
-        crowd.ready |= Rules::KindsOf(EnemyOf(enemy), record, nowMs).ready;
-        if (enemy->GetTarget() == bot->GetGUID() && bot->IsWithinDistInMap(enemy, ON_ME_YARDS) && !StopsFear(enemy))
-            crowd.fearableOnMe |= Rules::StyleBit(Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record));
+        Rules::Kinds const kinds = Rules::KindsOf(EnemyOf(enemy), record, nowMs);
+        Rules::Style const style = Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record);
+        crowd.may |= kinds.may;
+        crowd.ready |= kinds.ready;
+        crowd.casters = crowd.casters || style == Rules::Style::Healer || style == Rules::Style::Ranged;
+        // an area around the caster adds no combat reach for a player
+        if (enemy->GetTarget() == bot->GetGUID() && bot->GetExactDist(enemy) <= ON_ME_YARDS && !StopsFear(enemy))
+            crowd.fearableOnMe |= Rules::StyleBit(style);
     }
     for (Rules::Record const& record : store.memory.records)
         if (record.enemy.guid && Rules::Since(record.seenMs, nowMs) < AROUND_SEEN_MS)
-            crowd.ready |= Rules::KindsOf(record.enemy, &record, nowMs).ready;
+        {
+            Rules::Kinds const kinds = Rules::KindsOf(record.enemy, &record, nowMs);
+            crowd.may |= kinds.may;
+            crowd.ready |= kinds.ready;
+        }
     store.aroundKnown = true;
     store.aroundMs = nowMs;
     store.around = crowd;
@@ -487,22 +519,29 @@ bool ToDrain(PlayerbotAI* botAI, Unit* target)
 {
     Player* const player = PlayerOf(target);
     return player && Shown(botAI->GetBot(), player) &&
-           Rules::ToDrain(StyleOf(botAI, player), player->GetHealthPct(), player->GetPowerPct(POWER_MANA));
+           Rules::ToDrain(StyleOf(botAI, player), player->GetHealthPct(), player->GetPowerPct(POWER_MANA)) &&
+           !MateBurstsOn(botAI->GetBot(), player);
 }
 
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target)
 {
-    return PlayerOf(target) && Rules::LivesByCasts(StyleOf(botAI, target), HurtsOf(botAI, target));
+    Player* const player = PlayerOf(target);
+    return player && player->GetHealthPct() >= Rules::KILL_HEALTH &&
+           Rules::LivesByCasts(StyleOf(botAI, player), HurtsOf(botAI, player)) &&
+           !MateBurstsOn(botAI->GetBot(), player);
 }
 
 bool CastToGround(PlayerbotAI* botAI)
 {
+    if (!Around(botAI).casters)
+        return false;
     Player* const bot = botAI->GetBot();
     for (Player* const enemy : ShownEnemies(botAI))
     {
         Cast const cast = RunningCast(botAI, enemy);
         if (!cast.info || cast.info->IsChanneled() || cast.info->IsPositive() || cast.info->IsAffectingArea() ||
-            cast.info->HasAttribute(SPELL_ATTR1_NO_REDIRECTION) || cast.castMs < cast.elapsedMs + STANDS_AFTER_MS)
+            cast.info->DmgClass != SPELL_DAMAGE_CLASS_MAGIC || cast.info->HasAttribute(SPELL_ATTR1_NO_REDIRECTION) ||
+            cast.castMs < cast.elapsedMs + STANDS_AFTER_MS)
             continue;
         Player* const victim = ObjectAccessor::GetPlayer(*bot, cast.target);
         if (victim && (victim == bot || bot->IsInSameGroupWith(victim)) && bot->IsWithinDistInMap(victim, TOTEM_YARDS))

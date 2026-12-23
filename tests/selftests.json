@@ -1916,6 +1916,14 @@
             "success": "stage-file: \\d+ passed, 0 failed"
         },
         {
+            "file": "spec-picture-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "spec-picture: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enemy-picture-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
