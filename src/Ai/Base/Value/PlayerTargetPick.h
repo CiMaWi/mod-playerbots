@@ -42,6 +42,7 @@ struct Sight
     uint32 humanMs = 0;      // a person fights it since
     uint32 humanReadMs = 0;  // and still did then
     float healed = 0.0f;
+    TargetRules::Bar bar = TargetRules::Bar::None;
 };
 
 // What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)
@@ -106,9 +107,6 @@ void Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies);
 bool ActsOn(PlayerbotAI* botAI, Unit* unit);
 
 Press PressOn(PlayerbotAI* botAI, Unit* unit);
-
-// The same of a mate, a human too, as anyone beside it sees: free, near enough, the enemy not immune to its kind
-bool MateActsOn(Player* mate, Unit* unit);
 
 // The bot turned to `target`: the commitment, its row in the world log and the count of returns
 void NoteTarget(PlayerbotAI* botAI, Unit* target);

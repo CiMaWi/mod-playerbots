@@ -62,6 +62,8 @@ Facts AnyFacts(Random& random)
     facts.passes = Chance(random, 0.7f) ? 1.0f : Between(random, 0.0f, 1.3f);
     facts.healed = Chance(random, 0.5f) ? 0.0f : Between(random, 0.0f, 1.0f);
     facts.mates = Chance(random, 0.5f) ? 0 : Whole(random, 9);
+    facts.healer = Chance(random, 0.3f);
+    facts.tough = facts.health * Between(random, 0.5f, 3.0f);
     facts.burst = Chance(random, 0.3f);
     facts.human = Chance(random, 0.1f);
     facts.moon = Chance(random, 0.1f);
@@ -159,6 +161,7 @@ bool NoWayAcross(Weights const& weights)
         far.mates = Whole(random, 20);
         far.burst = Chance(random, 0.5f);
         far.human = Chance(random, 0.5f);
+        far.healer = Chance(random, 0.5f);
         for (int current : {NONE, 0, 1})
             if (PickOf({near, far}, current, weights) != 0)
                 return false;
@@ -232,6 +235,7 @@ bool LowerIsBetter(Weights const& weights)
         Facts const facts = Actable(random);
         Facts lower = facts;
         lower.health = Between(random, 0.0f, facts.health);
+        lower.tough = facts.tough * lower.health / facts.health;
         if (Score(lower, false, weights) < Score(facts, false, weights))
             return false;
     }
@@ -282,7 +286,13 @@ void Invariants()
     breaks([](Weights& w) { w.reach = 2.0f; }, NoWayAcross, "a cheap way");
     breaks([](Weights& w) { w.healed = 15.0f; }, NoiseChangesNothing, "healing above the current target");
     breaks([](Weights& w) { w.current = 0.0f; }, NoiseChangesNothing, "no bonus for the current target");
-    breaks([](Weights& w) { w.missing = -5.0f; }, LowerIsBetter, "health counts for the healthy");
+    breaks(
+        [](Weights& w)
+        {
+            w.missing = -5.0f;
+            w.tough = 0.0f;
+        },
+        LowerIsBetter, "health counts for the healthy");
     breaks([](Weights& w) { w.low = 0.0f; }, Finishes, "no bonus for a nearly dead enemy");
 
     Weights wrong;
@@ -321,6 +331,12 @@ void Examples()
     facts = {};
     facts.moon = true;
     wins(plain, facts, "the one not marked for control");
+    facts = {};
+    facts.healer = true;
+    wins(facts, plain, "the healer");
+    facts = {};
+    facts.tough = 0.8f;
+    wins(facts, plain, "the one with less health and armour to get through");
     facts = {};
     facts.extra = 1.0f;
     wins(facts, plain, "another plan's term");
@@ -439,6 +455,7 @@ void SmallFight()
                 {
                     enemies[enemy].unit = enemy + 1;
                     enemies[enemy].health = health[enemy];
+                    enemies[enemy].tough = health[enemy] * 1.5f;
                     enemies[enemy].reachS = way[bot][enemy];
                     enemies[enemy].healed = healed[enemy];
                     enemies[enemy].mates = target[1 - bot] == enemy ? 1 : 0;
@@ -472,6 +489,26 @@ void SmallFight()
     Check(early == 0, "none within the hold");
 }
 
+void Kinds()
+{
+    Check(!IsHealer({false, false, 9.0f, Bar::Heal}), "a class that cannot heal is no healer");
+    Check(IsHealer({true, false, HEALER_MANA, Bar::None}), "a healer's class with a caster's mana looks like one");
+    Check(!IsHealer({true, false, 1.5f, Bar::None}), "with a fighter's mana it does not");
+    Check(IsHealer({true, false, 1.5f, Bar::Heal}), "until it is seen healing");
+    Check(!IsHealer({true, false, 9.0f, Bar::Damage}), "nor one that casts damage");
+    Check(!IsHealer({true, true, 9.0f, Bar::Heal}), "nor one in a form that does not heal");
+
+    Check(ToughShare(20000.0f, 20000.0f, 1.0f, 0.0f) == 1.0f, "armour does not stop spells");
+    Check(ToughShare(20000.0f, 20000.0f, 1.0f, 1.0f) == 2.0f, "it stops physical damage");
+    Check(ToughShare(10000.0f, 20000.0f, 1.0f, 0.5f) == 0.75f, "a mixed team stands between");
+    Check(ToughShare(10000.0f, 0.0f, 1.0f, 0.5f) == 0.0f, "no enemy, no share");
+    Check(ArmourOf(Armour::Plate, false) > ArmourOf(Armour::Mail, false) &&
+              ArmourOf(Armour::Mail, false) > ArmourOf(Armour::Leather, false) &&
+              ArmourOf(Armour::Leather, false) > ArmourOf(Armour::Cloth, false) &&
+              ArmourOf(Armour::Mail, true) > ArmourOf(Armour::Mail, false),
+          "heavier armour and a shield stop more");
+}
+
 void Healing()
 {
     float share = 0.0f;
@@ -491,6 +528,7 @@ int main()
     Creatures();
     SmallFight();
     Healing();
+    Kinds();
     std::cout << "target-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
