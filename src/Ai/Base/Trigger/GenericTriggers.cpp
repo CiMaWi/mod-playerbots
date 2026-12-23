@@ -17,6 +17,7 @@
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
+#include "EstimatedLifetimeValue.h"
 #include "GenericBuffUtils.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
@@ -151,8 +152,7 @@ bool TargetWithComboPointsLowerHealTrigger::IsActive()
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
 
-    return ComboPointsAvailableTrigger::IsActive() &&
-           (target->GetHealth() / AI_VALUE(float, "estimated group dps")) <= lifeTime;
+    return ComboPointsAvailableTrigger::IsActive() && EstimatedLifeSeconds(botAI, target) <= lifeTime;
 }
 
 bool LoseAggroTrigger::IsActive()
@@ -250,8 +250,7 @@ bool DebuffTrigger::IsActive()
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
 
-    return BuffTrigger::IsActive() &&
-           (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
+    return BuffTrigger::IsActive() && EstimatedLifeSeconds(botAI, target) >= needLifeTime;
 }
 
 bool DebuffOnBossTrigger::IsActive()
