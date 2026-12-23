@@ -547,18 +547,25 @@ bool BeatenForEvent(uint32 creature, uint32 questId)
 
 // World thread, in GatherQuests (WQC1 `escort`): whether taking the quest at the creature may start a scene: its
 // SmartAI answers the accept, or a script of the core's own does (it tells nothing here; a quest whose event comes from
-// elsewhere stays on the list of the undoable, playerbots_quest_impossible)
-bool StartsScene(uint32 creature, uint32 questId)
+// elsewhere stays on the list of the undoable, playerbots_quest_impossible). `spawns`: the creature's spawns
+bool StartsScene(uint32 creature, uint32 questId, std::vector<uint32> const* spawns)
 {
     CreatureTemplate const* const info = sObjectMgr->GetCreatureTemplate(creature);
     if (info && info->ScriptID)
         return true;
-    for (SmartScriptHolder const& row :
-         sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE))
-        if (row.event.type == SMART_EVENT_ACCEPTED_QUEST &&
-            (!row.event.quest.quest || row.event.quest.quest == questId))
-            return true;
-    return false;
+    auto const answers = [questId](int32 script)
+    {
+        for (SmartScriptHolder const& row : sSmartScriptMgr->GetScript(script, SMART_SCRIPT_TYPE_CREATURE))
+            if (row.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                (!row.event.quest.quest || row.event.quest.quest == questId))
+                return true;
+        return false;
+    };
+    if (answers(static_cast<int32>(creature)))
+        return true;
+    // A spawn's own script stands in for its entry's
+    return spawns && std::any_of(spawns->begin(), spawns->end(),
+                                 [&answers](uint32 spawn) { return answers(-static_cast<int32>(spawn)); });
 }
 
 // World thread, in GatherQuests (WQC1): whether the giver's SmartAI brings the creature out when the quest is accepted,
@@ -700,7 +707,7 @@ struct TalkCredits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
     std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
-    std::unordered_set<uint32> spawned;             // every creature the world spawns
+    std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
 };
 
 // World thread, in GatherQuests (WT35f, WT35g, questing-coverage WQC1): how the SmartAI creatures give credits by
@@ -716,9 +723,9 @@ TalkCredits GatherTalkCredits()
         if (info.npcflag && info.AIName == "SmartAI")
             entries.push_back(entry);
     std::sort(entries.begin(), entries.end());
-    std::unordered_set<uint32>& spawned = found.spawned;
+    std::unordered_map<uint32, std::vector<uint32>>& spawned = found.spawned;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
-        spawned.insert(data.id);
+        spawned[data.id].push_back(guid);
     // A creature with a spawn before one a scene brings, then a hello before a select a page leads to
     auto const better = [&spawned](TalkCredit const& talk, TalkCredit const& held)
     {
@@ -917,6 +924,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         if (auto const [found, added] = givers.try_emplace(questId, entry); !added)
             found->second = std::min(found->second, entry);
     };
+    TalkCredits const talkCredits = GatherTalkCredits();
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
@@ -927,7 +935,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 escorts.insert(questId);
             else if (BeatenForEvent(entry, questId))
                 lowest(beaten, questId, entry);
-            if (StartsScene(entry, questId))
+            auto const spawns = talkCredits.spawned.find(entry);
+            if (StartsScene(entry, questId, spawns == talkCredits.spawned.end() ? nullptr : &spawns->second))
                 lowest(scenes, questId, entry);
             if (!escorts.count(questId) && !beaten.count(questId) && GivenByAccept(entry, questId))
                 accepted.insert(questId);
@@ -966,7 +975,6 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     };
     // WT35f: a kill objective's creature that gives its credit through its gossip, for the sides it is friendly to;
     // WQC1: another creature that gives it, for the sides it is not hostile to (a neutral town's has a talk too)
-    TalkCredits const talkCredits = GatherTalkCredits();
     auto const talkerSides = [](uint32 entry)
     {
         CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);

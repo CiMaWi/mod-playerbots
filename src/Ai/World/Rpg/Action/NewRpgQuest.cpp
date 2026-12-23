@@ -824,18 +824,18 @@ bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
         return false;
     // The take's own checks (the giver offers it, the bot may talk to it, Player::CanTakeQuest but its status check,
     // which the held quest fails), asked before the drop, so a take the game would refuse never empties the slot: the
-    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). No give-up:
-    // QuestLogRules' Abandon is untouched, and the stats count no drop
+    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). A timed
+    // quest skips the one-at-a-time check, which its own running clock fails (WQC1). No give-up: QuestLogRules'
+    // Abandon is untouched, and the stats count no drop
     Creature* const creature = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
     if (!creature || !creature->hasQuest(questId) || !bot->SatisfyQuestExclusiveGroup(quest, false) ||
         !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
         !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||
         !bot->SatisfyQuestReputation(quest, false) || !bot->SatisfyQuestPreviousQuest(quest, false) ||
-        !bot->SatisfyQuestTimed(quest, false) || !bot->SatisfyQuestNextChain(quest, false) ||
-        !bot->SatisfyQuestPrevChain(quest, false) || !bot->SatisfyQuestBreadcrumb(quest, false) ||
-        !bot->SatisfyQuestDay(quest, false) || !bot->SatisfyQuestWeek(quest, false) ||
-        !bot->SatisfyQuestMonth(quest, false) || !bot->SatisfyQuestSeasonal(quest, false) ||
-        !bot->SatisfyQuestConditions(quest, false))
+        !bot->SatisfyQuestNextChain(quest, false) || !bot->SatisfyQuestPrevChain(quest, false) ||
+        !bot->SatisfyQuestBreadcrumb(quest, false) || !bot->SatisfyQuestDay(quest, false) ||
+        !bot->SatisfyQuestWeek(quest, false) || !bot->SatisfyQuestMonth(quest, false) ||
+        !bot->SatisfyQuestSeasonal(quest, false) || !bot->SatisfyQuestConditions(quest, false))
         return false;
     DropQuestSlot(bot, slot, QUEST_RESTART_WORD);
     AcceptQuest(quest, giver);

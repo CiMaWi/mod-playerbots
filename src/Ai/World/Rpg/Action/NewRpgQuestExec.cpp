@@ -95,6 +95,7 @@ namespace
 // NewRpgQuestAttack.cpp)
 constexpr float QUEST_ARRIVE_YARDS = 10.0f;                   // at the place
 constexpr uint32 QUEST_PLACE_LOOK_MS = 60 * IN_MILLISECONDS;  // at a place this long without a target: it is tried
+constexpr uint32 QUEST_TALK_LOOK_MS = 90 * IN_MILLISECONDS;   // a talker's: its scene may credit a minute later (WQC1)
 constexpr uint32 QUEST_PLACE_STAY_MS = 5 * MINUTE * IN_MILLISECONDS;  // at a place this long: the next area
 // The pursuit and walk clocks are QuestExecRules.h's. Trace rows written once per hold or walk (DoQuest::traced)
 // The time a bot takes to choose its next target (questing WQ55)
@@ -334,8 +335,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     }
 
     // A place without a target for a look round: tried, so the step function takes the objective's next place
-    if (seeks && GetMSTimeDiffToNow(data.lastReachPOI) >= QUEST_PLACE_LOOK_MS &&
-        (!data.lastEngage || GetMSTimeDiffToNow(data.lastEngage) >= QUEST_PLACE_LOOK_MS))
+    uint32 const look = talk ? QUEST_TALK_LOOK_MS : QUEST_PLACE_LOOK_MS;
+    if (seeks && GetMSTimeDiffToNow(data.lastReachPOI) >= look &&
+        (!data.lastEngage || GetMSTimeDiffToNow(data.lastEngage) >= look))
     {
         LOG_DEBUG("playerbots", "[New RPG] {} quest {}: no target at place {}, next place", bot->GetName(), questId,
                   data.place);
