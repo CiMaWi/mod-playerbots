@@ -31,6 +31,7 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
+#include "BotKindRules.h"
 #include "BotStepRows.h"
 #include "EquipPushRecord.h"
 #include "BotRpgState.h"
@@ -137,6 +138,7 @@
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "TestPlayer.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
 #include "Transport.h"
@@ -5280,10 +5282,16 @@ bool IsRealPlayer(Player* player)
 
 bool IsPersonPlayer(Player* player)
 {
-    // A client's player, or the headless test player (no PlayerbotAI); never a bot
     WorldSession const* session = player ? player->GetSession() : nullptr;
-    PlayerbotAI* ai = session ? GET_PLAYERBOT_AI(player) : nullptr;
-    return session && !(ai && ai->IsBotAI());
+    if (!session)
+        return false;
+
+    PlayerbotAI const* ai = GET_PLAYERBOT_AI(player);
+    bool const botAI = ai && ai->IsBotAI();
+    bool const headless = session->IsHeadless();
+    // Asked only for a headless session without a bot's AI: the test player, or a bot that is still logging in
+    bool const testPlayer = headless && !botAI && TestPlayerMgr::Instance().IsTestPlayer(player);
+    return BotKindRules::IsPerson(headless, testPlayer, botAI);
 }
 
 bool IsSelfBot(Player* player)
