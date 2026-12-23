@@ -91,8 +91,15 @@ constexpr float WORTH_FAR = 50.0f;
 constexpr float WORTH_LINE = 40.0f;
 constexpr float NEAR_LINE = 150.0f;
 constexpr float NEAR_MUSTER = 60.0f;
-constexpr float PAST_MUSTER = 40.0f;
 constexpr float NEAR_TOWER = 200.0f;
+
+// On the way from the muster to where engines stand. One that comes to the muster from the side passes nearer to the
+// goal than the muster is
+inline bool IsPast(Point const& at, Point const& muster, Point const& goal)
+{
+    constexpr float part = 0.6f;
+    return Straight(at, goal) < part * Straight(muster, goal);
+}
 
 class Planner
 {
@@ -205,17 +212,16 @@ private:
     }
 
     // Engines are faster than those on foot, and one that comes alone is lost at the gate: they and their company
-    // gather before it. Once the first is on its way the others follow
+    // gather before it
     bool Gathers(int drivers) const
     {
         Line const& line = _field.Lines[_line];
-        if (_field.Lead && Straight(*_field.Lead, line.Before) + PAST_MUSTER < Straight(line.Muster, line.Before))
-            return false;
-
+        float const musterYards = Straight(line.Muster, line.Before);
         int engines = 0;
         int company = 0;
         for (Member const& member : _state.Members)
-            if (member.Alive && Straight(member.At, line.Muster) < NEAR_MUSTER)
+            if (member.Alive &&
+                (Straight(member.At, line.Muster) < NEAR_MUSTER || Straight(member.At, line.Before) < musterYards))
                 ++(member.Drives ? engines : company);
 
         int const together =
@@ -327,9 +333,10 @@ private:
 
         // Behind the engines: who stands before them stops their shots
         constexpr float behind = 15.0f;
-        Point const at = isSiege && Gathers(engines) ? line.Muster
-                         : engines && _field.Lead    ? Point{_field.Lead->X - behind, _field.Lead->Y}
-                                                     : line.Before;
+        bool const isAtWork = _field.Lead && IsPast(*_field.Lead, line.Muster, line.Before);
+        Point const at = isSiege && !isAtWork && Gathers(engines) ? line.Muster
+                         : engines && _field.Lead                 ? Point{_field.Lead->X - behind, _field.Lead->Y}
+                                                                  : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
     }

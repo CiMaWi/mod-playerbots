@@ -122,13 +122,13 @@ void TestCrews()
     field.EnginesLeft = 0;
     state.Members[10].Drives = true;
     Hold(state, 10, TaskKind::Crew, 0);
-    field.Lead = Point{5050, 2700};
+    field.Lead = Point{5080, 2780};
     tasks = Wintergrasp::Tasks(state, field);
     Task const* const company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
     Check(Find(tasks, TaskKind::Crew, 0)->Wanted == 1 && AssignTasks(state, tasks)[10] != NO_TASK &&
               tasks[AssignTasks(state, tasks)[10]].Key.Kind == TaskKind::Crew,
           "a driver keeps the engine");
-    Check(company && company->At.X < 5050 && company->At.X > 5000 && company->Wanted >= 15,
+    Check(company && company->At.X < 5080 && company->At.X > 5030 && company->Wanted >= 15,
           "the rest goes behind the engines");
     for (Wintergrasp::Workshop& workshop : field.Workshops)
         workshop.Owner = Side::Them;
@@ -188,8 +188,8 @@ void TestMuster()
         state.Members[i].Holds.reset();
         state.Members[i].At = state.Home;
     }
-    field.Lead = {muster.X + 60, muster.Y};
-    Check(!waits(), "the others follow the first");
+    state.Members[10].At = field.Lines[0].Before;
+    Check(!waits(), "those who are at the gate already count");
     state.Members[10].At = muster;
     field.Lead = muster;
     state.Members[2].Drives = false;

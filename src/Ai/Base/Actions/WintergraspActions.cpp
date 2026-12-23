@@ -212,8 +212,7 @@ bool WarTaskAction::Drive(Task const* task)
         return true;
 
     // Those that are past the muster go on
-    if (task->WaitsAt && Straight(At(*base), *task->DriveTo) + Wintergrasp::Detail::PAST_MUSTER >
-                             Straight(*task->WaitsAt, *task->DriveTo))
+    if (task->WaitsAt && !Wintergrasp::Detail::IsPast(At(*base), *task->WaitsAt, *task->DriveTo))
     {
         constexpr float stands = 25.0f;
         GoTo(*task->WaitsAt, stands);
