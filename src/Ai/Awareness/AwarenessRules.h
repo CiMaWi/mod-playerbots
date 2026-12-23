@@ -4120,6 +4120,28 @@ inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
     return facts;
 }
 
+// World PvP WP61: a ghost whose walk to the point it would wait at does not get there (a ledge) waits for the players
+// at its corpse as well where it stands, once the reclaim reaches from there; on the healer's way it would pay for a
+// few yards
+constexpr bool WaitsWhereItStands(DeadFacts const& facts, DeadStep const& last)
+{
+    return last == DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint} && facts.best.onlyPlayers &&
+           facts.reclaimHere;
+}
+
+// The facts such a ghost is asked again with: its own place is the kept point
+inline DeadFacts StandingAtPoint(DeadFacts facts, float x, float y, float z)
+{
+    facts.best.x = x;
+    facts.best.y = y;
+    facts.best.z = z;
+    facts.best.index = -1;
+    facts.best.answer = facts.own;
+    facts.best.clear = facts.own.clear && facts.own.inView;
+    facts.atBest = true;
+    return facts;
+}
+
 // AS33 (AS32 fault 6): MovementAction::MoveTo seeks its path only to the map's height under the target
 // (SearchForBestPath), and finds none at a corpse off the mesh (in a hole of it, as at the Kolkar pools: the corpse
 // half a yard above that height, every probe the same height), even where the walk's own path search reaches the

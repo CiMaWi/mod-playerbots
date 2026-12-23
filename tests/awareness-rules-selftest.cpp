@@ -4924,6 +4924,41 @@ void TestDeadLive()
         Check(walkFailed.corpseWalkFailed && !walkFailed.lookedAround,
               "dead named (Addendum 3): any other failed walk has failed");
     }
+    // World PvP WP61: the walk to the point beside players only ends short of it, within the reclaim's reach
+    {
+        DeadFacts facts = QuietGhost();
+        facts.corpseYards = 26.0f;
+        facts.reclaimHere = true;
+        facts.lookedAround = true;
+        facts.atBest = false;
+        facts.own = OneTakeable();
+        facts.own.players = 1;
+        facts.best.clear = false;
+        facts.best.x = 31.0f;
+        facts.best.answer = facts.own;
+        facts.best.playerReaches = facts.best.onlyPlayers = true;
+        DeadStep const walk = NextOfDead(facts);
+        DeadFacts const stands = StandingAtPoint(facts, 26.0f, 1.0f, 2.0f);
+        Check(walk == DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint} && WaitsWhereItStands(facts, walk) &&
+                  Is(stands, DeadAct::Wait, DeadReason::Player) && AtBest(stands.best, 26.0f, 1.0f),
+              "dead named (WP61): a ghost that players keep waits where its walk ended");
+        DeadFacts far = facts;
+        far.reclaimHere = false;
+        DeadFacts creatures = facts;
+        creatures.best.onlyPlayers = false;
+        Check(!WaitsWhereItStands(far, walk) && !WaitsWhereItStands(creatures, walk) &&
+                  !WaitsWhereItStands(facts, DeadStep{DeadAct::WalkPoint, DeadReason::Clear}),
+              "dead named (WP61): out of the reclaim's reach, beside creatures or on the way to rise the walk has "
+              "failed");
+        DeadFacts gone = stands;
+        gone.own = PointAnswer{};
+        gone.own.clear = gone.own.inView = true;
+        gone.own.clearance = COMFORT_YARDS;
+        gone.best.answer = gone.own;
+        gone.best.clear = true;
+        gone.best.onlyPlayers = gone.best.playerReaches = false;
+        Check(Is(gone, DeadAct::Rise, DeadReason::Clear), "dead named (WP61): and rises there once they are gone");
+    }
 }
 
 // AW9: the row of deaths (§3.5, P7), the recovery (§3.6, P8), the return's memo and the `death` rows. Each generated

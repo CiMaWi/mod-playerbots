@@ -29,7 +29,6 @@
 #include "PvpFlag.h"
 #include "PvpThreat.h"
 #include "PvpThreatRules.h"
-#include "Spell.h"
 #include "StatusEndRules.h"
 #include "Steering.h"
 #include "StringFormat.h"
@@ -66,8 +65,9 @@ bool MayLeave(PlayerbotAI* botAI, Player* bot)
     if (!bot->IsAlive() || !bot->IsInWorld() || bot->IsInCombat() || bot->IsInFlight() || bot->GetTransport() ||
         bot->GetVehicle() || !bot->GetCombatManager().GetPvPCombatRefs().empty())
         return false;
-    // A cast with a time of its own (the hearthstone) runs out first
-    if (bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
+    // A cast with a time of its own (the hearthstone) runs out first; an instant one keeps its slot until the next
+    // update, as at a rise, and holds nobody
+    if (bot->IsNonMeleeSpellCast(false, true, true) || bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
         return false;
     Group const* const group = bot->GetGroup();
     if (group && group->GetLeaderGUID() != bot->GetGUID())

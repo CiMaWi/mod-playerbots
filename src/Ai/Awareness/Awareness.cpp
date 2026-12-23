@@ -4334,6 +4334,16 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
 DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI)
 {
     DeadMemo& memo = OwnStore(botAI).dead;
+    if (AwarenessRules::WaitsWhereItStands(memo.facts, memo.last))
+    {
+        Player const* const bot = botAI->GetBot();
+        memo.facts =
+            AwarenessRules::StandingAtPoint(memo.facts, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        memo.point = memo.facts.best;
+        memo.pointMs = std::max<std::uint32_t>(getMSTime(), 1);
+        memo.walk = {};
+        return AskAndKeep(memo);
+    }
     // AW50, Addendum 3: line 8's walk to look from the corpse that cannot go on is the look; any other walk has failed
     memo.facts = AwarenessRules::AfterWalkFailed(memo.facts, memo.last);
     memo.lookedAround = memo.lookedAround || memo.facts.lookedAround;
