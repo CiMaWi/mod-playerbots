@@ -66,7 +66,7 @@
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"

@@ -49,7 +49,6 @@
 #include "EarnFeed.h"
 #include "EnemyPicture.h"
 #include "FlightMap.h"
-#include "FocusStrategy.h"
 #include "FriendMgr.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
@@ -1239,7 +1238,6 @@ public:
     {
         SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
-        FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
         PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)

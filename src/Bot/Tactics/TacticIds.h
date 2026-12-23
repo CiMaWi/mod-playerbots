@@ -17,12 +17,10 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+hold,-cc), the GM commands and the activation counters. Adding a tactic: one entry before Count and one
-// definition in the same place of TACTIC_DEFINITIONS.
+// (tacticsA=+trinket,-los), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
-    Hold,
-    Plan,
     Cc,
     OwnCc,
     Trinket,
@@ -121,8 +119,6 @@ struct TacticDefinition
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
-    {"hold", "Hold", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"plan", "Plan", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
     {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},

@@ -2442,8 +2442,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
-#   Hold        Arena,Battleground,World   target hold
-#   Plan        Arena,Battleground         team plan (kill and crowd-control marks)
 #   Cc          Arena,Battleground,World   crowd control use and chains
 #   OwnCc       All                        own crowd control kept
 #   Trinket     Arena,Battleground,World   trinket and racials on crowd control that matters
@@ -2459,19 +2457,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
 #   Jump        Arena                      tactical jumps
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
-
-# Target hold and team plan: the numbers of the Hold and Plan tactics (Playerbots.Tactics.Hold.*, .Focus.*) and of
-# the focus target (.FocusTarget.*) are config table rows, documented at FocusConfig
-# (src/Bot/Tactics/ArenaFocusConfig.h); ".playerbots config Playerbots.Tactics." prints them with their defaults and
-# bounds (a value out of bounds is capped with a warning). Only the moon mode is listed here: a hub test sets it.
-# The moon: MoonMode 1 marks one whenever the team has a class with a crowd-control option (G1b's rule); 0 never
-# marks one; 2 marks one only for a team that plays crowd control (the planner's Cc tactic enabled here) and keeps it
-# only while a CC lands on it or a teammate's cast bar shows one at it: MoonGraceMs after the mark or the last such
-# sight the planner clears it (the team's damage may go there again) and sets none for MoonRetryMs. In mode 2 the
-# target hold also lets a bot leave the skull for a moon that is not controlled. The mode is read at each match's
-# start (".reload config" takes a lab overlay's value).
-# Playerbots.Tactics.Focus.MoonMode = 1
-# (Range 0-2; a larger value is capped.)
 
 # Crowd control and its avoidance: the numbers of the Cc, OwnCc and Trinket tactics (all keys optional, the defaults
 # below; the Cc tactic reads them from G4b, OwnCc and Trinket in later steps). The defaults are proposals, not tuned

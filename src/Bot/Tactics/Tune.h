@@ -33,17 +33,16 @@
 //    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
 //  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
 //    by skill, Playerbots.Tactics.Defensive.HpPctAtSkill*); counter defSelf; tactic `defensive`
-//  focus.healer: what an enemy healer is worth more as the plan's kill target, in health points (default 25; below 0
-//    the plan turns from the healer); counter planSwitch; tactic `plan`
-//  focus.hold: how long a chosen target is kept (the default is by skill, *HoldMsAtSkill*); counters holdSwitch,
-//    planSwitch; tactics `focustarget`, `plan`
-#define TUNE_KEYS(X)                                        \
-    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)               \
-    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
-    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
-    X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
-    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)        \
-    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)        \
+//  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
+//    for the bench's opponents
+//  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
+#define TUNE_KEYS(X)                                            \
+    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
+    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
+    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \
+    X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
+    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \
+    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)            \
     X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
