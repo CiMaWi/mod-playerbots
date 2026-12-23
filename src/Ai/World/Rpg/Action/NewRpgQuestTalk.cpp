@@ -312,11 +312,11 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
         data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
                                        creature->GetPositionZ());
         // Questing-2 QS.28: within the core's own reach (the hello asks no sight) an approach that cannot end nearer
-        // (a floor the mesh does not join) leaves the hello to that reach; farther, a failed approach passes the
-        // creature over (WalkOn)
+        // (a floor the mesh does not join) or ends beside it without a sight (a bird in a cage, q11460) leaves the
+        // hello to that reach; farther, a failed approach passes the creature over (WalkOn)
         if (yards > INTERACTION_DISTANCE)
             return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
-        seen.shortReach = Approach(data.targetGuid, QUEST_TALK_REACH_YARDS) == ::GoTo::Answer::Failed;
+        seen.shortReach = Approach(data.targetGuid, QUEST_TALK_REACH_YARDS) != ::GoTo::Answer::Going;
         if (Planner::QuestExec::TalkVerdict(seen) == TalkAct::Walk)
             return true;
     }

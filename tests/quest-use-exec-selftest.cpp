@@ -610,6 +610,10 @@ void Causes(Impl const& impl)
     Check(UseReach(30.0f) == USE_REACH_MAX_YARDS && UseReach(5.0f) == USE_REACH_MIN_YARDS &&
               std::fabs(UseReach(10.0f) - 8.0f) < 0.01f,
           "the walk-in distance stays inside the range");
+    // A target over the floor (q10078's marker, 18 yd up)
+    Check(UseReach(30.0f, 1.0f) == USE_REACH_MAX_YARDS && UseReach(24.0f, 18.0f) == 22.0f &&
+              UseReach(30.0f, 18.0f) == 18.0f + USE_REACH_RISE_YARDS && UseReach(10.0f, 18.0f) == 8.0f,
+          "a target that hangs over the floor is used from farther, inside the range");
 }
 
 // One quest_use row per request, at the request: a timed use's row is written when it is asked (its end is the

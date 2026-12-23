@@ -116,7 +116,7 @@ void CensusCases()
     // Questing-coverage WQC1: one item for several objectives. The Flash Bomb-like 90301 is named for two creatures
     // that react to it and for a third the quest does not count (q9066); 90311 for two objects; the second item of
     // 90032 has the first item's further objective as its own
-    gather.spells.push_back(Spell(90301, UseTarget::UNIT, {{701, false, false}, {799, false, false}}));
+    gather.spells.push_back(Spell(90301, UseTarget::UNIT, {{701, false, false}, {799, false, false}}, 1467, {186464}));
     gather.items.push_back({90030, 90300, 90301, {}});
     gather.hits.push_back({702, 90301});
     quests.push_back(Quest(90030, {{UseGoalKind::Kill, 700}, {UseGoalKind::Kill, 701}, {UseGoalKind::Kill, 702}}));
@@ -145,6 +145,7 @@ void CensusCases()
     Check(targets(90030) == "1:90300/701 2:90300/702 ",
           "one item on two creatures: a rule per objective, none for the creature it is not named for, got " +
               targets(90030));
+    Check(RulesOf(table, 90030).front().rangeYards == 6.0f, "a target's spell with a focus is cast well inside it");
     Check(targets(90031) == "0:90310/711 1:90310/712 ", "one item on two objects, got " + targets(90031));
     Check(targets(90032) == "0:90320/721 1:90323/722 ",
           "an objective another item has as its own keeps that item, got " + targets(90032));
@@ -169,6 +170,7 @@ void CensusCases()
               rule.focusId == 43 && rule.objective == 0 && rule.rangeYards == 10.0f,
           "Runes of Summoning at the summoning circle (focus 43), for the summoned voidwalker");
     rule = one(9375, "ravager cage key");
+    Check(rule.rangeYards == 30.0f, "a spell without a focus keeps its range");
     Check(rule.kind == UseKind::Object && rule.entries == std::vector<std::uint32_t>{181849} && rule.itemId == 23925,
           "Ravager Cage Key at the cage it unlocks");
     rule = one(9685, "redemption");

@@ -816,7 +816,11 @@ private:
         rule.questId = questId;
         rule.itemId = itemId;
         rule.spellId = spell.spellId;
-        rule.rangeYards = spell.rangeYards;
+        // A spell that needs a focus object is cast on its target from well inside the object's radius (q11232's
+        // cannons)
+        rule.rangeYards = spell.focusId && spell.focusYards > 0.0f
+                              ? std::min(spell.rangeYards, spell.focusYards * 3.0f / 5.0f)
+                              : spell.rangeYards;
         return rule;
     }
 

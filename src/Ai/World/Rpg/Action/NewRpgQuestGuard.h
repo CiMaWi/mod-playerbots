@@ -29,7 +29,7 @@ public:
     bool IsActive() override;
 };
 
-// Follows the scene's giver and attacks what attacks it
+// Follows the scene's giver, or leads one that follows the bot, and attacks what attacks it
 class GuardQuestSceneAction : public AttackAction
 {
 public:
@@ -39,6 +39,9 @@ public:
 private:
     Unit* FoeOf(Creature* giver) const;
     void Beside(Creature* giver);
+    // False: the bot finds no way to where the quest ends
+    bool Lead();
+    void Rouse(Creature* giver);
     void End(char const* reason, float yards);
 };
 
