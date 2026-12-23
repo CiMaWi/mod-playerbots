@@ -248,7 +248,7 @@ std::vector<std::string> UnknownConfigKeys(ConfigFamily<Struct> const& family, s
 // Reads every row into out, the member's initializer (or the family's Defaults) as the default: read(key,
 // defaultValue, warnIfMissing) returns the value of defaultValue's type (uint32_t, int32_t, float, bool or
 // std::string: ConfigReadType), warn(text) takes one warning. Only the family's own members are set, so several
-// families (Hold, Focus, FocusTarget) may fill one struct; then the family's Finish runs. Returns the number of
+// families (Cc and Avoid) may fill one struct; then the family's Finish runs. Returns the number of
 // warnings.
 template <typename Struct, typename Reader, typename Warn>
 uint32_t LoadConfigFamily(ConfigFamily<Struct> const& family, Struct& out, Reader&& read, Warn&& warn)

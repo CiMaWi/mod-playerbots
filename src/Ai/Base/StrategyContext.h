@@ -24,7 +24,6 @@
 #include "DrinkTacticStrategy.h"
 #include "DuelStrategy.h"
 #include "EmoteStrategy.h"
-#include "FocusStrategy.h"
 #include "FocusTargetStrategy.h"
 #include "FollowMasterStrategy.h"
 #include "ForceRebuff.h"
@@ -90,8 +89,6 @@ public:
         creators["start duel"] = &StrategyContext::start_duel;
         creators["react"] = &StrategyContext::react;
         creators["skill"] = &StrategyContext::skill;
-        creators["pvp hold"] = &StrategyContext::pvp_hold;
-        creators["arena focus"] = &StrategyContext::arena_focus;
         creators["tactic cc"] = &StrategyContext::tactic_cc;
         creators["pvp cc"] = &StrategyContext::pvp_cc;
         creators["tactic trinket"] = &StrategyContext::tactic_trinket;
@@ -167,8 +164,6 @@ private:
     static Strategy* threat(PlayerbotAI* botAI) { return new ThreatStrategy(botAI); }
     static Strategy* focus(PlayerbotAI* botAI) { return new FocusStrategy(botAI); }
     static Strategy* skill(PlayerbotAI* botAI) { return new SkillStrategy(botAI); }
-    static Strategy* pvp_hold(PlayerbotAI* botAI) { return new PvpHoldStrategy(botAI); }
-    static Strategy* arena_focus(PlayerbotAI* botAI) { return new ArenaFocusStrategy(botAI); }
     static Strategy* tactic_cc(PlayerbotAI* botAI) { return new TacticCcStrategy(botAI); }
     static Strategy* pvp_cc(PlayerbotAI* botAI) { return new PvpCcStrategy(botAI); }
     static Strategy* tactic_trinket(PlayerbotAI* botAI) { return new TacticTrinketStrategy(botAI); }

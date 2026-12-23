@@ -22,7 +22,7 @@
 #include "CcState.h"
 #include "CombatTarget.h"
 #include "ControlAuras.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "Pet.h"

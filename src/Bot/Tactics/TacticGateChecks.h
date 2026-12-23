@@ -92,17 +92,17 @@ void RunGateChecks(Check&& check, Say&& say)
     uint32 baseZero = 0;
     for (uint64 guid = FirstGuid; guid < FirstGuid + Guids; ++guid)
     {
-        int32 const jitter = static_cast<int32>(TacticKnownFrom(50, 15, guid, TacticId::Hold)) - 50;
+        int32 const jitter = static_cast<int32>(TacticKnownFrom(50, 15, guid, TacticId::Trinket)) - 50;
         minJitter = std::min(minJitter, jitter);
         maxJitter = std::max(maxJitter, jitter);
         jitterSum += jitter;
-        if (TacticKnownFrom(50, 15, guid, TacticId::Kite) != TacticKnownFrom(50, 15, guid, TacticId::Hold))
+        if (TacticKnownFrom(50, 15, guid, TacticId::Kite) != TacticKnownFrom(50, 15, guid, TacticId::Trinket))
             ++patchy;
 
-        if (TacticKnownFrom(50, 0, guid, TacticId::Hold) != 50)
+        if (TacticKnownFrom(50, 0, guid, TacticId::Trinket) != 50)
             ++spreadZero;
 
-        if (TacticKnownFrom(0, 15, guid, TacticId::Hold) != 0)
+        if (TacticKnownFrom(0, 15, guid, TacticId::Trinket) != 0)
             ++baseZero;
     }
 
@@ -128,7 +128,7 @@ void RunGateChecks(Check&& check, Say&& say)
         uint64 const guid = FirstGuid + chance;
         uint32 used = 0;
         for (uint32 window = 0; window < 10000; ++window)
-            if (TacticUsedInWindow(guid, TacticId::Hold, chance, WindowMs, 12345 + window * WindowMs))
+            if (TacticUsedInWindow(guid, TacticId::Trinket, chance, WindowMs, 12345 + window * WindowMs))
                 ++used;
 
         double const rate = used / 100.0;
@@ -165,8 +165,8 @@ void RunGateChecks(Check&& check, Say&& say)
     check(unstable == 0, std::format("{} answers changed inside a window", unstable));
     check(windows >= 390 && usedWindows > 0 && usedWindows < windows,
           std::format("{} windows, {} used: the answer does not change between windows", windows, usedWindows));
-    check(!TacticUsedInWindow(FirstGuid, TacticId::Hold, 0, WindowMs, 0) &&
-              TacticUsedInWindow(FirstGuid, TacticId::Hold, 100, WindowMs, 0),
+    check(!TacticUsedInWindow(FirstGuid, TacticId::Trinket, 0, WindowMs, 0) &&
+              TacticUsedInWindow(FirstGuid, TacticId::Trinket, 100, WindowMs, 0),
           "chance 0 used or chance 100 not used");
 
     // Effort: defaults are full effort at every skill; a range lerps and jitters within its spread, clamped
@@ -251,33 +251,34 @@ void RunGateChecks(Check&& check, Say&& say)
     params = TacticGateParams();
     TacticGateState const defaults = ComputeTacticGate(params, tactics, 1, FirstGuid);
     check(defaults.KnownMask == TACTIC_ALL_MASK && defaults.Effort == SKILL_GATE_FULL &&
-              TacticGatePasses(defaults, TacticId::Hold, false, FirstGuid, WindowMs, 4242),
+              TacticGatePasses(defaults, TacticId::Trinket, false, FirstGuid, WindowMs, 4242),
           "the default gate at skill 1 does not let every tactic act");
-    std::array<TacticSettings, TACTIC_COUNT> holdTactics{};
-    TacticSettings& hold = holdTactics[static_cast<uint32>(TacticId::Hold)];
-    hold.KnownFromSkill = 40;
-    hold.UseChanceAtSkill1 = 0;
-    hold.UseChanceAtSkill99 = 0;
-    TacticGateState const off = ComputeTacticGate(params, holdTactics, 0, FirstGuid);
-    check(off.KnownMask == TACTIC_ALL_MASK && off.UseChance[0] == SKILL_GATE_FULL && off.Effort == SKILL_GATE_FULL &&
-              off.Style[0] == SKILL_STYLE_NEUTRAL,
+    std::array<TacticSettings, TACTIC_COUNT> trinketTactics{};
+    TacticSettings& trinket = trinketTactics[static_cast<uint32>(TacticId::Trinket)];
+    trinket.KnownFromSkill = 40;
+    trinket.UseChanceAtSkill1 = 0;
+    trinket.UseChanceAtSkill99 = 0;
+    TacticGateState const off = ComputeTacticGate(params, trinketTactics, 0, FirstGuid);
+    check(off.KnownMask == TACTIC_ALL_MASK &&
+              off.UseChance[static_cast<uint32>(TacticId::Trinket)] == SKILL_GATE_FULL &&
+              off.Effort == SKILL_GATE_FULL && off.Style[0] == SKILL_STYLE_NEUTRAL,
           "skill 0 is not full ability");
     uint32 lowKnows = 0;
     uint32 highMisses = 0;
     for (uint64 guid = FirstGuid; guid < FirstGuid + Guids; ++guid)
     {
-        if (ComputeTacticGate(params, holdTactics, 20, guid).KnownMask & TacticBit(TacticId::Hold))
+        if (ComputeTacticGate(params, trinketTactics, 20, guid).KnownMask & TacticBit(TacticId::Trinket))
             ++lowKnows;
 
-        if (!(ComputeTacticGate(params, holdTactics, 60, guid).KnownMask & TacticBit(TacticId::Hold)))
+        if (!(ComputeTacticGate(params, trinketTactics, 60, guid).KnownMask & TacticBit(TacticId::Trinket)))
             ++highMisses;
     }
 
     check(lowKnows == 0 && highMisses == 0,
           std::format("threshold 40 +- 15: {} bots at skill 20 know it, {} at 60 do not", lowKnows, highMisses));
-    TacticGateState const known = ComputeTacticGate(params, holdTactics, 99, FirstGuid);
-    check(!TacticGatePasses(known, TacticId::Hold, false, FirstGuid, WindowMs, 4242) &&
-              TacticGatePasses(known, TacticId::Hold, true, FirstGuid, WindowMs, 4242),
+    TacticGateState const known = ComputeTacticGate(params, trinketTactics, 99, FirstGuid);
+    check(!TacticGatePasses(known, TacticId::Trinket, false, FirstGuid, WindowMs, 4242) &&
+              TacticGatePasses(known, TacticId::Trinket, true, FirstGuid, WindowMs, 4242),
           "use chance 0 passes, or full ability does not");
     check(SkillExemptFor(true, true) && !SkillExemptFor(false, true) && !SkillExemptFor(true, false) &&
               !SkillExemptFor(false, false),
