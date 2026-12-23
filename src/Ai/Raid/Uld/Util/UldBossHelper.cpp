@@ -12,6 +12,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ScriptedCreature.h"
+#include "Timer.h"
 #include "World.h"
 
 #include <mutex>
@@ -114,7 +115,7 @@ bool RazorscaleBossHelper::IsHarpoonReady(GameObject* harpoonGO)
         auto it = _harpoonCooldowns.find(harpoonGO->GetGUID());
         if (it != _harpoonCooldowns.end())
         {
-            time_t currentTime = std::time(nullptr);
+            time_t currentTime = GetEpochTime().count();
             time_t elapsedTime = currentTime - it->second;
             if (elapsedTime < HARPOON_COOLDOWN_DURATION)
                 return false;
@@ -129,7 +130,7 @@ void RazorscaleBossHelper::SetHarpoonOnCooldown(GameObject* harpoonGO)
     if (!harpoonGO)
         return;
 
-    time_t currentTime = std::time(nullptr);
+    time_t currentTime = GetEpochTime().count();
     std::lock_guard<std::mutex> const guard(razorscaleLock);
     _harpoonCooldowns[harpoonGO->GetGUID()] = currentTime;
 }
@@ -209,7 +210,7 @@ bool RazorscaleBossHelper::CanSwapRoles() const
     }
 
     // Compare the current time against the stored time
-    std::time_t currentTime = std::time(nullptr);
+    std::time_t currentTime = GetEpochTime().count();
     std::time_t lastSwapTime = it->second;
 
     return (currentTime - lastSwapTime) >= _roleSwapCooldown;
@@ -279,5 +280,5 @@ void RazorscaleBossHelper::AssignRolesBasedOnHealth()
 
     // Set current time in the cooldown map for this bot to start cooldown
     std::lock_guard<std::mutex> const guard(razorscaleLock);
-    _lastRoleSwapTime[botGuid] = std::time(nullptr);
+    _lastRoleSwapTime[botGuid] = GetEpochTime().count();
 }

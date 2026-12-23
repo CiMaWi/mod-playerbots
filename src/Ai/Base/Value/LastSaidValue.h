@@ -8,6 +8,7 @@
 #define PLAYERBOTS_LASTSAIDVALUE_H
 
 #include "NamedObjectContext.h"
+#include "Timer.h"
 #include "Value.h"
 
 class PlayerbotAI;
@@ -15,13 +16,13 @@ class PlayerbotAI;
 class LastSaidValue : public ManualSetValue<time_t>, public Qualified
 {
 public:
-    LastSaidValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, time(nullptr) - 120, "last said") {}
+    LastSaidValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, GetEpochTime().count() - 120, "last said") {}
 };
 
 class LastEmoteValue : public ManualSetValue<time_t>, public Qualified
 {
 public:
-    LastEmoteValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, time(nullptr) - 120, "last emote") {}
+    LastEmoteValue(PlayerbotAI* botAI) : ManualSetValue<time_t>(botAI, GetEpochTime().count() - 120, "last emote") {}
 };
 
 #endif

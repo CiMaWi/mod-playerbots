@@ -14,6 +14,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "Timer.h"
 #include <functional>
 #include <mutex>
 
@@ -49,7 +50,7 @@ bool SuggestWhatToDoAction::isUseful()
 
     std::string qualifier = "suggest what to do";
     time_t lastSaid = AI_VALUE2(time_t, "last said", qualifier);
-    return (time(0) - lastSaid) > 30;
+    return (GetEpochTime().count() - lastSaid) > 30;
 }
 
 bool SuggestWhatToDoAction::Execute(Event /*event*/)
@@ -59,7 +60,7 @@ bool SuggestWhatToDoAction::Execute(Event /*event*/)
     fnct_ptr();
 
     std::string const qualifier = "suggest what to do";
-    botAI->GetAiObjectContext()->GetValue<time_t>("last said", qualifier)->Set(time(nullptr) + urand(1, 60));
+    botAI->GetAiObjectContext()->GetValue<time_t>("last said", qualifier)->Set(GetEpochTime().count() + urand(1, 60));
 
     return true;
 }
