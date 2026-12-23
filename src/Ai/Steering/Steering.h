@@ -453,6 +453,9 @@ void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
 // FP4 (CF13f): the bot sees the unit, asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);
+// The floor walked straight from a place, up to `yards` (SteeringRules::GroundAgain): the one way the layer and the
+// search for places ask it
+SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // CF.330: the bot would see the target from a path point: the map's sight from the point at the bot's eye height to
 // the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
 // tactic's); else as Sees (the full sight, an enemy's)

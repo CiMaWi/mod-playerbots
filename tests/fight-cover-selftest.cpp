@@ -753,6 +753,46 @@ void Hand(Tally& tally)
     tally.Check(0, FC::Judge(floor, nullptr, wall.At(bot), true, wish).cost > here.cost, "without cover it costs more");
 }
 
+// Something thin between the bot and its nearest cell: the way begins at another one
+struct Screen
+{
+    World const& world;
+    Point a;
+    Point b;
+    bool Straight(Cell from, Cell to) const
+    {
+        return World::Between(FC::Flat(from), FC::Flat(to), a, b) > 0.0f &&
+               world.Straight(FC::Flat(from), FC::Flat(to));
+    }
+};
+
+void BeginsElsewhere(Tally& tally)
+{
+    World const world;
+    Screen const screen{world, {0.15f, -0.1f}, {0.15f, 0.1f}};
+    Cell const bot{0.3f, 0.0f, 0.0f};
+    FC::Floor floor;
+    FC::Walks walks;
+    BuildFloor(world, FC::Flat(bot), floor);
+    std::uint16_t const nearest = FC::CellNear(floor, bot);
+    std::uint16_t const end = FC::CellNear(floor, {-2.0f, 0.0f, 0.0f});
+    tally.Check(0, !screen.Straight(bot, floor.cells[nearest]), "the screen stands before the nearest cell");
+    FC::Place place;
+    std::size_t ground = 0;
+    FC::Drawn drawn = FC::Drawn::Closed;
+    for (std::size_t tries = 0; tries < FC::TRIES_MAX && drawn == FC::Drawn::Closed; ++tries)
+    {
+        FC::WalkFrom(floor, bot, {}, walks);
+        drawn = FC::Draw(floor, walks, end, {}, screen, ground, place);
+    }
+    tally.Check(0, drawn == FC::Drawn::Yes && place.cornerCount > 0, "a way whose first cell is blocked is given up");
+    tally.Check(0, !place.cornerCount || screen.Straight(bot, {place.corners[0].x, place.corners[0].y, 0.0f}),
+                "a way begins through something");
+    // It is barred from there alone
+    FC::WalkFrom(floor, {-0.3f, 0.0f, 0.0f}, {}, walks);
+    tally.Check(0, walks.yards[nearest] < 0.5f, "a cell stays barred for a bot that has moved");
+}
+
 // VP16's `healer-reach`: the bot between two walls across the enemy's view, each an exit as good as the other; the
 // healer sees one side only. `nearer`: how much nearer the side it does not see lies
 void HealerReach(Tally& tally, float nearer)
@@ -1432,6 +1472,8 @@ bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
     tally.quiet = true;
     std::array<Count, 6> counts;
     Hand(tally);
+    if (mutant == FC::Mutant::GivesUpAtFirst)
+        BeginsElsewhere(tally);
     HealerReach(tally, 0.0f);
     HealerReach(tally, 1.0f);
     for (std::size_t k = 0; k < counts.size(); ++k)
@@ -1458,6 +1500,7 @@ int main(int argc, char** argv)
     int const seeds = argc > 1 ? std::atoi(argv[1]) : 1500;
     Tally tally;
     Hand(tally);
+    BeginsElsewhere(tally);
     HealerReach(tally, 0.0f);
     HealerReach(tally, 1.0f);
     std::array<Count, 6> counts;
@@ -1530,6 +1573,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::ForgetsThreats, OFF, "ForgetsThreats", 0);
     missed += !Caught(FC::Mutant::FearsMelee, OFF, "FearsMelee", 0);
     missed += !Caught(FC::Mutant::ReadsSweep, OFF, "ReadsSweep", 0);
+    missed += !Caught(FC::Mutant::GivesUpAtFirst, 0, "GivesUpAtFirst", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;

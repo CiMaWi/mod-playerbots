@@ -63,10 +63,10 @@ struct Ground
         float const yards = FightCoverRules::Apart(FightCoverRules::Flat(from), FightCoverRules::Flat(to));
         if (yards < STRAIGHT_SLACK_YARDS)
             return true;
-        PathGenerator::StraightLine const line = PathGenerator::StraightStep(
-            bot, G3D::Vector3(from.x, from.y, from.z), std::atan2(to.y - from.y, to.x - from.x), yards);
-        return line.ground == Acore::Straight::Ground::FLOOR && line.yards >= yards - STRAIGHT_SLACK_YARDS &&
-               std::fabs(line.end.z - to.z) <= FightCoverRules::START_HEIGHT;
+        SteeringRules::GroundAnswer const ground =
+            Steering::GroundFrom(bot, from.x, from.y, from.z, std::atan2(to.y - from.y, to.x - from.x), yards);
+        return ground.status == SteeringRules::Ground::Floor && ground.reached >= yards - STRAIGHT_SLACK_YARDS &&
+               std::fabs(ground.endZ - to.z) <= FightCoverRules::START_HEIGHT;
     }
 };
 
@@ -260,15 +260,15 @@ std::size_t Unseen(Player* bot, Cell const& at, Unit const* anchor, std::size_t&
     std::size_t unseen = 0;
     for (Point const side : FightCoverRules::SidesOf(FightCoverRules::Flat(at), FightCoverRules::Flat(from)))
     {
-        PathGenerator::StraightLine const line = PathGenerator::StraightStep(
-            bot, G3D::Vector3(from.x, from.y, from.z), std::atan2(side.y, side.x), FightCoverRules::SIDE_YARDS);
-        if (line.ground != Acore::Straight::Ground::FLOOR || line.yards < BESIDE_YARDS)
+        SteeringRules::GroundAnswer const ground =
+            Steering::GroundFrom(bot, from.x, from.y, from.z, std::atan2(side.y, side.x), FightCoverRules::SIDE_YARDS);
+        if (ground.status != SteeringRules::Ground::Floor || ground.reached < BESIDE_YARDS)
             continue;
         ++rays;
         // The flags of the anchor's own sight (SeesAnchor)
         unseen += !bot->GetMap()->isInLineOfSight(
-            at.x, at.y, at.z + bot->GetCollisionHeight(), line.end.x, line.end.y,
-            line.end.z + anchor->GetCollisionHeight(), bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+            at.x, at.y, at.z + bot->GetCollisionHeight(), ground.endX, ground.endY,
+            ground.endZ + anchor->GetCollisionHeight(), bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
             bot->IsFriendlyTo(anchor) ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
     }
     return unseen;
