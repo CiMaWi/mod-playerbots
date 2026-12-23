@@ -64,14 +64,17 @@ class StrandSide : public BattlegroundSide
 public:
     StrandSide() : BattlegroundSide(MapRules()) {}
 
-    bool Watch(Battleground const& bg, uint32 /*nowMs*/) override
+    bool Watch(Battleground const& bg, uint32 nowMs) override
     {
         BattlegroundSA const& match = *bg.ToBattlegroundSA();
         bool const isNew = _attackers != match.GetAttackers() || _runs != match.IsRoundRunning();
         _attackers = match.GetAttackers();
         _runs = match.IsRoundRunning();
         if (isNew)
+        {
             _gatherings = {};
+            _sinceMs = nowMs;
+        }
 
         return isNew;
     }
@@ -103,11 +106,20 @@ public:
                 Count(bg, engine, field.Attack, field.Parks[number], field.TheirEngines);
         }
 
+        // A hard start for a test: as if the first engines were lost at once
+        uint8 const variant = _rules[team].Variant;
+        constexpr uint32 enginesBackMs = 75000;
+        if (variant >= HARD_START && state.NowMs - _sinceMs < enginesBackMs)
+        {
+            for (Strand::Park& park : field.Parks)
+                park.Waiting = 0;
+        }
+
         field.Relic = Strand::ObjectAt(BG_SA_TITAN_RELIC);
         state.Named.push_back({Strand::RELIC, field.Relic, field.Attack ? Side::Them : Side::Us});
         // The defenders are let out before the attackers land
         if (field.Runs || !field.Attack)
-            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant), _gatherings[team]);
+            state.Extra = Strand::Tasks(state, field, NumbersOf(variant % HARD_START), _gatherings[team]);
 
         return {};
     }
@@ -123,6 +135,8 @@ public:
     }
 
 private:
+    static constexpr uint8 HARD_START = 100;
+
     // The last digit changes the defence, the one before it the attack
     static Strand::Rules NumbersOf(uint8 variant)
     {
@@ -181,6 +195,7 @@ private:
 
     TeamId _attackers = TEAM_NEUTRAL;
     bool _runs = false;
+    uint32 _sinceMs = 0;  // the round runs, or waits for its start
     mutable std::array<Strand::Gatherings, PVP_TEAMS_COUNT> _gatherings;
 };
 }  // namespace
