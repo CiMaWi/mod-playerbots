@@ -269,7 +269,9 @@ Unit* PartyMemberToHeal::Calculate()
     std::string_view formerEnd = DRAW_GONE;
     auto const consider = [&](Unit* unit, bool pet)
     {
-        if (!unit || !unit->IsAlive() || !unit->IsInMap(bot))
+        // a priest in the spirit form counts as alive at no health, and no heal gives it any: a holy priest would spend
+        // the form on itself
+        if (!unit || !unit->IsAlive() || unit->HasSpiritOfRedemptionAura() || !unit->IsInMap(bot))
             return;
         uint32 const incoming = heals.At(unit->GetGUID());
         if (HealRules::PredictedPct(unit->GetHealth(), incoming, unit->GetMaxHealth()) >= 100.0f)

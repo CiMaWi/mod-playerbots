@@ -335,6 +335,17 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
+    // The spirit form takes no spell, neither the priest's own nor a mate's; an area around the priest reaches others
+    if (target->HasSpiritOfRedemptionAura())
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellid);
+        if (!info || !info->IsAffectingArea())
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
+        }
+    }
+
     // A spell the pet has is the pet's cast (CF.90): one the bot presses on the pet bar is asked as the core's pet
     // action asks it, from where the pet stands (a table row sends it nowhere); the others are an autocast toggle
     if (PetCasts(bot, spellid))
