@@ -11,12 +11,14 @@
 #include <vector>
 
 #include "GameObject.h"
+#include "GossipDef.h"
 #include "ItemUse.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "ObjectUse.h"
@@ -92,6 +94,35 @@ uint16 CountOf(Player* bot, uint32 questId, uint32 entry)
                : bot->GetReqKillOrCastCurrentCount(questId, -static_cast<int32>(entry));
 }
 
+// The worked objective's record in the index, null without one
+Planner::QuestObjective const* WorkedObjective(Planner::QuestIndex const* index, NewRpgInfo::DoQuest const& data)
+{
+    Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
+    uint32 const at = Planner::QuestExec::ObjectiveOf(data.place);
+    return record && at < Planner::QuestExec::ObjectiveCount(*record) ? &Planner::QuestExec::ObjectiveAt(*record, at)
+                                                                      : nullptr;
+}
+
+// The object's own talk (an act of QuestActRules.h): the menu that its use opened shows the option that the script
+// credits. True when the option was picked
+bool TalksToObject(Player* bot, NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestObjective const* objective = WorkedObjective(index.get(), data);
+    if (!objective || objective->act.how != Planner::ActHow::Click || objective->talk.how != Planner::TalkHow::Select)
+        return false;
+    Planner::TalkCredit const& talk = objective->talk;
+    GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
+    if (menu.GetSenderGUID() != data.targetGuid || menu.GetMenuId() != talk.menu || !menu.GetItem(talk.option))
+        return false;
+    NewRpgInternal::SelectOption(bot, data.targetGuid, talk.menu, talk.option);
+    Trace(bot, "object_talk", "select", 0.0f, data.questId,
+          {{"entry", static_cast<float>(data.targetGuid.GetEntry())},
+           {"menu", static_cast<float>(talk.menu)},
+           {"option", static_cast<float>(talk.option)}});
+    return true;
+}
+
 char const* WordOf(Planner::QuestExec::ObjectWay way)
 {
     switch (way)
@@ -113,12 +144,15 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     std::vector<uint32> entries;
     // An object objective names its gameobject (negative in the quest's slot); a chest objective's containers are its
     // item's object sources (QuestIndex.h SeekObjects)
-    if (quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] < 0)
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (Planner::QuestObjective const* work = WorkedObjective(index.get(), data);
+        work && work->act.how == Planner::ActHow::Click)
+        entries = work->act.entries;
+    else if (quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] < 0)
         entries.push_back(static_cast<uint32>(-quest->RequiredNpcOrGo[slot]));
     else if (data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest) ||
              data.work == static_cast<uint8>(Planner::QuestExec::Work::Bring))
     {
-        std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
         Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
         uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
         if (record && objective < record->objectives.size())
@@ -162,6 +196,7 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     data.engagedMs = 0;
     data.ticking = false;
     data.actedAt = 0;
+    data.selected = false;
     ResetWalk(data);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest object {} ({} yd) for quest {} objective {}", bot->GetName(),
               data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
@@ -208,6 +243,12 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         if (chest ? since < QUEST_OBJECT_LOOT_HOLD_MS && !LootObject(bot, data.targetGuid).IsEmpty()
                   : since < QUEST_OBJECT_USE_HOLD_MS)
             return true;
+        if (!data.selected && TalksToObject(bot, data))
+        {
+            data.selected = true;
+            data.actedAt = getMSTime();
+            return true;
+        }
         uint32 const entry = data.targetGuid.GetEntry();
         if (chest)
             Trace(bot, "object_done", "loot", since / 1000.0f, data.questId, {{"entry", static_cast<float>(entry)}});

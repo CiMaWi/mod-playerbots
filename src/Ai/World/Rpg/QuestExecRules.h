@@ -131,6 +131,23 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     std::uint8_t const sides = team < ANY_TEAM ? static_cast<std::uint8_t>(1u << team) : std::uint8_t{3};
     if (objective.bring.how != BringHow::None)
         return Work::Bring;
+    switch (objective.act.how)  // a script's credit for an act of its own (QuestActRules.h)
+    {
+        case ActHow::Fight:
+            return Work::Kill;
+        case ActHow::Trigger:
+            return Work::Explore;
+        case ActHow::Near:
+        case ActHow::Emote:
+        case ActHow::Talk:
+            return Work::Talk;
+        case ActHow::Click:
+            return Work::Object;
+        case ActHow::Beat:
+            return Work::Beat;
+        default:
+            break;
+    }
     // WT35b: a use rule wins over the objective's kind (QuestUseRules.h is the one source); the object itself used
     // (a rule without a spell) is WT35g's
     if (objective.use == UseHow::Item)
@@ -186,6 +203,21 @@ inline bool KillsAfterUse(QuestObjective const& objective)
 inline std::vector<std::uint32_t> KillEntries(QuestObjective const& objective)
 {
     std::vector<std::uint32_t> entries;
+    // A script's act: what it is fought for, or the foes it brings
+    if (objective.act.how != ActHow::None)
+    {
+        if (objective.act.how == ActHow::Fight)
+            entries = objective.act.entries;
+        entries.insert(entries.end(), objective.act.foes.begin(), objective.act.foes.end());
+        // The creatures whose own kill credits the objective stay targets
+        if (objective.act.how == ActHow::Fight && objective.kind == ObjectiveKind::Kill)
+        {
+            QuestActs::AddEntry(entries, objective.target);
+            for (std::uint32_t const entry : objective.seek)
+                QuestActs::AddEntry(entries, entry);
+        }
+        return entries;
+    }
     if (objective.kind == ObjectiveKind::Kill)
         entries.push_back(objective.target);
     if (objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Turnin)
@@ -207,7 +239,37 @@ inline std::vector<std::uint32_t> SeekContainers(QuestObjective const& objective
 {
     if (work == Work::Bring && acting)
         return objective.bring.how == BringHow::Object ? objective.bring.entries : std::vector<std::uint32_t>{};
-    return objective.seekObjects;
+    return objective.act.how == ActHow::Click ? objective.act.entries : objective.seekObjects;
+}
+
+// Whether the act brings foes the credit asks for: one there that can be fought comes before the act
+inline bool FightsAfterAct(QuestObjective const& objective)
+{
+    return objective.act.how != ActHow::None && objective.act.how != ActHow::Fight && !objective.act.foes.empty();
+}
+
+// How near the bot comes for the act at a creature: where a script answers a player in its sight, well inside its range
+inline float ActReach(QuestAct const& act, float talkYards)
+{
+    constexpr float RANGE_SHARE = 0.6f;
+    constexpr float FARTHEST = 15.0f;
+    return act.how == ActHow::Near ? std::clamp(act.yards * RANGE_SHARE, talkYards, FARTHEST) : talkYards;
+}
+
+// The area trigger of an exploring objective's place: its own, or the one of the area nearest to x, y
+inline std::uint32_t TriggerAt(QuestObjective const& objective, float x, float y)
+{
+    if (objective.act.how != ActHow::Trigger)
+        return objective.target;
+    std::uint32_t trigger = 0;
+    float best = 0.0f;
+    for (AreaPoint const& area : objective.areas)
+        if (float const yards = std::hypot(area.x - x, area.y - y); !trigger || yards < best)
+        {
+            trigger = area.trigger;
+            best = yards;
+        }
+    return trigger;
 }
 
 // WT35g: the chain's last link "talk" of an event's use: the creature whose gossip gives the quest's event (q6001's
@@ -234,8 +296,8 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
 // questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat); WQC1: or when a talk gives it
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    bool const worked =
-        quest.eventUse.use != UseHow::None || AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
+    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.act.how != ActHow::None ||
+                        AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
     return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 

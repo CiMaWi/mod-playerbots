@@ -194,7 +194,7 @@ UseChain ChainOf(NewRpgInfo::DoQuest const& data)
     if (!record || objective >= Planner::QuestExec::ObjectiveCount(*record))
         return chain;
     Planner::QuestObjective const& work = Planner::QuestExec::ObjectiveAt(*record, objective);
-    if (Planner::QuestExec::KillsAfterUse(work))
+    if (Planner::QuestExec::KillsAfterUse(work) || Planner::QuestExec::FightsAfterAct(work))
         chain.foes = Planner::QuestExec::KillEntries(work);
     if (Planner::QuestExec::TalksAfterUse(work))
         chain.talker = work.talk.creature;
@@ -387,14 +387,16 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
     // WT35g: use, then kill what the use brought forth, then talk to what the kill brought forth: a held creature
     // of the chain is its step's (the current entry: a transformed target keeps its guid)
-    UseChain const chain = uses ? ChainOf(data) : UseChain{};
+    UseChain const chain = uses || talk || objects ? ChainOf(data) : UseChain{};
     if ((chain.talker || !chain.foes.empty()) && data.targetGuid.IsCreatureOrVehicle())
     {
         Unit const* held = botAI->GetUnit(data.targetGuid);
         uint32 const entry = held ? held->GetEntry() : data.targetGuid.GetEntry();
         if (chain.talker && entry == chain.talker)
             return HeldWork::Talk;
-        if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
+        // A creature whose talk turns it on the bot is a foe only from then on (QuestActRules.h)
+        if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end() &&
+            (uses || (held && bot->IsHostileTo(held))))
             return HeldWork::Target;
     }
     if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
@@ -464,10 +466,15 @@ bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
     data.bringing = false;  // the look of a bring's act sets it (SeekBring)
     if (data.work == static_cast<uint8>(Work::Bring))
         return SeekBring(data, QUEST_SCAN_YARDS, only);
-    if (objects)
-        return SeekObject(data, QUEST_SCAN_YARDS, only);
-    if (talk)
-        return SeekTalk(data, QUEST_SCAN_YARDS);
+    if (objects || talk)
+    {
+        // What a script's act turned on the bot or brought out goes before the act (QuestActRules.h)
+        std::vector<uint32> const foes = ChainOf(data).foes;
+        bool const named = std::find(foes.begin(), foes.end(), only) != foes.end();
+        if (!foes.empty() && SeekTarget(data, QUEST_SCAN_YARDS, named ? only : 0))
+            return true;
+        return objects ? SeekObject(data, QUEST_SCAN_YARDS, named ? 0 : only) : SeekTalk(data, QUEST_SCAN_YARDS);
+    }
     if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
         return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
@@ -633,9 +640,17 @@ std::vector<Planner::QuestFieldExec::TriggerSpot> TriggerSpots(Player* bot, Plan
             open.objective >= Planner::QuestExec::ObjectiveCount(*record))
             continue;
         Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
+        bool const scripted = objective.act.how == Planner::ActHow::Trigger;
         if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore ||
-            !Planner::LogSlotOpen(bot, quest, status->second, Planner::POI_NONE))
+            !Planner::LogSlotOpen(bot, quest, status->second, scripted ? objective.poiIndex : Planner::POI_NONE))
             continue;
+        if (scripted)
+        {
+            for (Planner::AreaPoint const& area : objective.areas)
+                if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(area.trigger))
+                    spots.push_back({static_cast<uint32>(need), area.trigger, trigger->map, trigger->x, trigger->y});
+            continue;
+        }
         if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target))
             spots.push_back({static_cast<uint32>(need), objective.target, trigger->map, trigger->x, trigger->y});
     }

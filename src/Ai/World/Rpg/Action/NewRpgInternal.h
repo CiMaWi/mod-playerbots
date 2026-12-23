@@ -18,6 +18,7 @@
 #include "FollowRules.h"
 #include "HeldTrip.h"
 #include "NewRpgInfo.h"
+#include "ObjectGuid.h"
 #include "PathGenerator.h"
 #include "StandRules.h"
 #include "TravelCrossingTypes.h"
@@ -47,6 +48,10 @@ using TravelLifecycle::Outcome;
 using TravelLifecycle::PassengerMotion;
 using TravelLifecycle::Point;
 namespace TransportGeometry = TravelTransportGeometry;
+
+// The client's select of a gossip option (NewRpgQuestTalk.cpp): the talker (a creature or an object), the open menu and
+// the option's list id; no code (a coded option leads nowhere)
+void SelectOption(Player* bot, ObjectGuid const& talker, uint32 menu, uint32 option);
 
 // Transport legs, called by the test orders (`route aboard`; at: the named offset on the deck, null: by the first row)
 void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::Spot const* at = nullptr);

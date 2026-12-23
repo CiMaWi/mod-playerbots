@@ -48,6 +48,7 @@
 #include "PlannerRecipes.h"
 #include "PlannerRouteCost.h"
 #include "PlannerService.h"
+#include "PlannerSmartWalk.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -511,37 +512,6 @@ void GatherUses(QuestGather& input)
     GatherUseCredits(uses, kills);
 }
 
-// Whether a SmartAI row leads to an action `leads` names: the row itself, the rows it links or their timed action lists
-template <typename Leads>
-bool LeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Leads leads)
-{
-    constexpr uint32 LINK_DEPTH = 4;  // links followed from the start row
-    SmartScriptHolder const* row = &start;
-    for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
-    {
-        if (leads(*row))
-            return true;
-        std::vector<uint32> lists;
-        if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
-            lists.push_back(row->action.timedActionList.id);
-        else if (row->action.type == SMART_ACTION_CALL_RANDOM_TIMED_ACTIONLIST)
-            for (uint32 const list : row->action.randTimedActionList.actionLists)
-                if (list)
-                    lists.push_back(list);
-        for (uint32 const list : lists)
-            for (SmartScriptHolder const& step :
-                 sSmartScriptMgr->GetScript(static_cast<int32>(list), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
-                if (leads(step))
-                    return true;
-        uint32 const link = row->link;
-        row = nullptr;
-        for (SmartScriptHolder const& next : script)
-            if (link && next.event_id == link)
-                row = &next;
-    }
-    return false;
-}
-
 // World thread, in GatherQuests (WT35a): whether the creature's SmartAI starts a path or a follow when a player
 // accepts the quest, in the accept row itself, the rows it links or its timed action list
 bool StartsEscort(uint32 creature, uint32 questId)
@@ -636,6 +606,8 @@ bool SummonsAtAccept(uint32 giver, uint32 questId, uint32 creature)
                        });
 }
 
+}  // namespace
+
 // The choices that lead through a creature's gossip pages to its menu `goal` (QuestTalkWay.h): the talk opens with the
 // template's menu or one a hello row sends, an option opens its own next menu or the one its select row sends. Nothing
 // when no page leads to `goal`
@@ -680,36 +652,8 @@ std::optional<std::vector<TalkWay::Choice>> WayTo(CreatureTemplate const& info, 
     return TalkWay::Find(first, goal, opensOf);
 }
 
-// What a SmartAI row credits the player with: a creature's kill or a quest's event, by its own action or by a spell it
-// casts. `credit(entry, isQuest)` is called for each
-template <typename Credit>
-void CreditsOf(SmartScriptHolder const& row, Credit credit)
+namespace
 {
-    switch (row.action.type)
-    {
-        case SMART_ACTION_CALL_KILLEDMONSTER:
-            credit(row.action.killedMonster.creature, false);
-            break;
-        case SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS:
-        case SMART_ACTION_CALL_GROUPEVENTHAPPENS:
-            credit(row.action.quest.quest, true);
-            break;
-        case SMART_ACTION_CAST:
-        case SMART_ACTION_SELF_CAST:
-        case SMART_ACTION_CROSS_CAST:
-        case SMART_ACTION_INVOKER_CAST:
-            if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell))
-                for (SpellEffectInfo const& effect : spell->GetEffects())
-                    if (effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2)
-                        credit(static_cast<uint32>(std::max(effect.MiscValue, 0)), false);
-                    else if (effect.Effect == SPELL_EFFECT_QUEST_COMPLETE)
-                        credit(static_cast<uint32>(std::max(effect.MiscValue, 0)), true);
-            break;
-        default:
-            break;
-    }
-}
-
 // World thread, in GatherQuests (questing-coverage WQC1): whether taking the quest at the creature gives its event with
 // nothing for the bot to do: an accept row leads to the event's credit and summons no one to fight or guard. The event
 // is then no work: the quest turns complete by itself and is handed in
@@ -747,7 +691,7 @@ struct TalkCredits
     std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
-    std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
+    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
     std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
 };
 
@@ -1150,6 +1094,15 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (BringFact const& fact : input.brings)
         if (BringsAtTarget(fact.how))
             targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
+    // The acts a script credits, and the spawns they are done at
+    GatherActs(input);
+    for (QuestActFact const& fact : input.acts)
+    {
+        if (fact.row.creature)
+            targets.insert(Detail::EntryKey(fact.row.creature, false));
+        for (uint32 const entry : fact.row.act.entries)
+            targets.insert(Detail::EntryKey(entry, fact.row.act.how == ActHow::Click));
+    }
     for (HitCredit const& hit : input.uses.hitCredits)
         targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
     for (HandUse const& use : input.uses.handUses)

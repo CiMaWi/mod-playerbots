@@ -100,6 +100,8 @@ void SendQuestStats(ChatHandler* handler, uint32 questId);
 // PlannerQuestBrings.cpp: adds the acts that bring a hidden source of a quest item out (QuestGather::brings). World
 // thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
+// PlannerQuestActs.cpp: adds the acts that a script credits (QuestGather::acts). World thread, in GatherQuests
+void GatherActs(QuestGather& input);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 

@@ -75,7 +75,9 @@ void NewRpgDoQuestAction::CreditTriggersHere(NewRpgInfo::DoQuest& data)
             for (std::uint32_t i = 0; i < Planner::QuestExec::ObjectiveCount(*record); ++i)
             {
                 Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, i);
-                if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore)
+                // A script's trigger (QuestActRules.h) is entered as its own work, at its place
+                if (objective.act.how != Planner::ActHow::None ||
+                    Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore)
                     continue;
                 AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target);
                 if (!trigger || !Planner::QuestExec::CreditsTrigger(false, bot->GetMapId() == trigger->map,
@@ -105,7 +107,10 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
     uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
-    uint32 const triggerId = record && objective < record->objectives.size() ? record->objectives[objective].target : 0;
+    uint32 const triggerId = record && objective < Planner::QuestExec::ObjectiveCount(*record)
+                                 ? Planner::QuestExec::TriggerAt(Planner::QuestExec::ObjectiveAt(*record, objective),
+                                                                 centre.GetPositionX(), centre.GetPositionY())
+                                 : 0;
     AreaTrigger const* trigger = triggerId ? sObjectMgr->GetAreaTrigger(triggerId) : nullptr;
 
     float const yards = bot->GetDistance(centre);

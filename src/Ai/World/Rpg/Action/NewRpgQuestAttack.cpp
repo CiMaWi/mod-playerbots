@@ -162,8 +162,10 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest& data, Creature* creat
     if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
         return false;
     // WT35g: what a use brought forth is killed when it is hostile; a neutral one the use made (a cured beast) is left
-    if ((data.work == static_cast<uint8>(Planner::QuestExec::Work::Use) ||
-         data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
+    // The same for what a script's act brings out or turns on the bot (QuestActRules.h)
+    using Planner::QuestExec::Work;
+    Work const work = static_cast<Work>(data.work);
+    if ((work == Work::Use || work == Work::Cast || work == Work::Talk || work == Work::Object) &&
         !bot->IsHostileTo(creature))
         return false;
     if (SkipListed(data, creature))

@@ -24,6 +24,7 @@
 
 #include "ClassQuestRules.h"
 #include "PlannerIndexes.h"
+#include "QuestActRules.h"
 #include "QuestBringRules.h"
 #include "QuestSources.h"
 #include "QuestTalkWay.h"
@@ -246,6 +247,8 @@ enum class TalkHow : std::uint8_t
     Guard
 };
 
+constexpr std::uint8_t ANY_SIDE = 3;  // TalkCredit::friendlyTo: both
+
 // An event worked at its giver, by taking the quest there
 constexpr bool AtGiver(TalkHow how) { return how == TalkHow::Beat || how == TalkHow::Guard; }
 
@@ -257,6 +260,13 @@ struct TalkCredit
     std::uint8_t friendlyTo{0};  // 1 << team for each side the creature is friendly to (no talk with a foe)
     std::uint32_t creature{0};   // WT35g: the creature talked to when it is not the objective's (an event's talker)
     std::vector<TalkWay::Choice> way{};  // WQC1: the choices that lead through the talk's pages to `menu`
+};
+
+// An act a script credits (QuestActRules.h), with the talk that is part of it
+struct QuestActFact
+{
+    ActRow row{};
+    TalkCredit talk{};
 };
 
 struct QuestObjective
@@ -282,6 +292,7 @@ struct QuestObjective
     // An item objective's whose sources no spawn holds: the act that brings them out; its `seek` and `seekObjects` are
     // those sources, its areas the act's places
     QuestBring bring{};
+    QuestAct act{};                // a script credits this act; its places are the areas, its creature the talk's
     std::int32_t needs{POI_NONE};  // a use: the slot of its item where the world gives it (QuestFetchRules.h)
 };
 
@@ -430,6 +441,7 @@ struct QuestGather
     std::uint32_t unresolved{0};  // places without a zone
     // the acts that bring a hidden source of a quest item out
     std::vector<BringFact> brings;
+    std::vector<QuestActFact> acts;  // the acts that a script credits
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -468,8 +480,7 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
     {
         auto const inArea =
             std::remove_if(input.pois.begin(), input.pois.end(),
-                           [&locks](PoiInput const& poi)
-                           {
+                           [&locks](PoiInput const& poi) {
                                return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
                                                                                 poi.points.front().second);
                            });
@@ -609,6 +620,23 @@ inline void KeepLargest(std::vector<AreaPoint>& areas)
     areas.shrink_to_fit();
 }
 
+// The acts of a quest among all of them, ascending by quest
+struct ActOfQuest
+{
+    bool operator()(QuestActFact const& fact, std::uint32_t quest) const { return fact.row.questId < quest; }
+    bool operator()(std::uint32_t quest, QuestActFact const& fact) const { return quest < fact.row.questId; }
+};
+
+// Whether nothing found for the objective so far works it: no use, no act, no talk that credits, no creature to kill
+inline bool FreeForAct(QuestObjective const& objective)
+{
+    return objective.use == UseHow::None && objective.bring.how == BringHow::None &&
+           objective.act.how == ActHow::None &&
+           (objective.talk.how == TalkHow::None || objective.talk.how == TalkHow::Unknown) &&
+           (objective.kind == ObjectiveKind::Turnin || objective.talk.how == TalkHow::Unknown ||
+            (objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources));
+}
+
 inline std::vector<Nearby> NearestFirst(std::vector<Nearby> found, std::size_t k)
 {
     std::sort(found.begin(), found.end(), [](Nearby const& a, Nearby const& b)
@@ -698,7 +726,8 @@ public:
         index.sources = SourceTable::Build(std::move(input.sources));  // before the objectives, which read it
         index.BuildPlaces(std::move(input.places), input.relations);
         index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
-        index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings);
+        index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings,
+                              input.acts);
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
@@ -897,7 +926,8 @@ private:
     // Kill and object targets get their spawn areas (computed once per target), the rest and targets without spawns
     // their POIs; area triggers make Explore objectives and the turn-in POI a Turnin objective
     void BuildObjectives(std::vector<TargetSpawn> targets, std::vector<PoiInput> pois,
-                         std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings)
+                         std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings,
+                         std::vector<QuestActFact> const& acts)
     {
         auto const targetLess = [](TargetSpawn const& a, TargetSpawn const& b)
         {
@@ -1165,6 +1195,52 @@ private:
             quest.objectives.insert(quest.objectives.end(), fetches.begin(), fetches.end());
         };
 
+        // Questing-coverage: the act a script credits (QuestActRules.h), at the places of what it is done at. One the
+        // gather found serves only an objective nothing else works; a row by hand wins
+        auto const attachAct = [&areasOfTarget](QuestRecord& quest, QuestActFact const& fact)
+        {
+            ActRow const& row = fact.row;
+            QuestObjective* objective = row.goal ? nullptr : &quest.eventUse;
+            for (QuestObjective& own : quest.objectives)
+                if (row.goal && own.kind == ObjectiveKind::Kill && own.target == row.goal)
+                    objective = &own;
+            if (!objective || (!row.goal && quest.event == QuestEvent::None) ||
+                (!row.byHand && ((!row.goal && quest.event != QuestEvent::Script) || !Detail::FreeForAct(*objective))))
+                return;
+            std::vector<AreaPoint> areas;
+            for (ActPlace const& place : row.places)
+            {
+                areas.push_back({place.mapId, place.x, place.y, place.z, place.radius, 1});
+                areas.back().trigger = place.trigger;
+            }
+            auto const add = [&areas, &areasOfTarget](std::uint32_t entry, bool isObject)
+            {
+                std::vector<AreaPoint> const& found = areasOfTarget(entry, isObject);
+                areas.insert(areas.end(), found.begin(), found.end());
+            };
+            if (areas.empty() && row.creature)
+                add(row.creature, false);
+            else if (areas.empty())
+                for (std::uint32_t const entry : row.act.entries)
+                    add(entry, row.act.how == ActHow::Click);
+            // A foe that a script brings out stands at no spawn: the quest's own points are its places
+            if (areas.empty() && row.act.how == ActHow::Fight)
+                areas = objective->areas;
+            if (areas.empty())
+                return;
+            Detail::KeepLargest(areas);
+            objective->use = UseHow::None;
+            objective->brings = UseBrings::Credit;
+            objective->bring = {};
+            objective->needs = POI_NONE;
+            objective->act = row.act;
+            objective->talk = fact.talk;
+            objective->areas = std::move(areas);
+            objective->placeFrom = row.act.how == ActHow::Trigger ? PlaceFrom::Trigger : PlaceFrom::Target;
+            if (!row.goal)
+                quest.event = QuestEvent::Script;
+        };
+
         for (QuestRecord& quest : quests)
         {
             for (QuestObjective& objective : quest.objectives)
@@ -1303,6 +1379,9 @@ private:
                     placeAtGiver(objective);
             if (quest.event == QuestEvent::Script && AtGiver(quest.eventUse.talk.how) && quest.eventUse.areas.empty())
                 placeAtGiver(quest.eventUse);
+            for (auto [fact, last] = std::equal_range(acts.begin(), acts.end(), quest.id, Detail::ActOfQuest{});
+                 fact != last; ++fact)
+                attachAct(quest, *fact);
             // WT33b: the turn-in is at its enders' spawns, one area each (an ender stands where it is: no centroid);
             // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1). WT35h: a spawn
             // outside the default phase is no ender; an area keeps its ender and the sides it is hostile to

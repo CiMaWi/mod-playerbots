@@ -396,6 +396,8 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
             if (objective.talk.creature)
             {
                 AddSource(sources, FieldKind::Creature, objective.talk.creature, 1.0f);
+                for (std::uint32_t const entry : objective.act.foes)
+                    AddSource(sources, FieldKind::Creature, entry, 1.0f);
                 break;
             }
             [[fallthrough]];
@@ -408,7 +410,15 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
             sources = ItemSources(index, objective.target, kind == NeedKind::Chest);
             break;
         case NeedKind::Object:
-            AddSource(sources, FieldKind::Object, objective.target, 1.0f);
+            if (objective.act.how == ActHow::Click)
+            {
+                for (std::uint32_t const entry : objective.act.entries)
+                    AddSource(sources, FieldKind::Object, entry, 1.0f);
+                for (std::uint32_t const entry : objective.act.foes)
+                    AddSource(sources, FieldKind::Creature, entry, 1.0f);
+            }
+            else
+                AddSource(sources, FieldKind::Object, objective.target, 1.0f);
             break;
         case NeedKind::Use:
         case NeedKind::Cast:
