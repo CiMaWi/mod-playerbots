@@ -394,10 +394,12 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     ResetWalk(data);
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
+    // Off the mount and on with the use in the same step, as at an object: the mount action would mount the bot again
+    // before the next one
     if (bot->IsMounted())
     {
-        bot->Dismount();
-        return true;
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        Trace(bot, "dismount", "use", yards, data.questId);
     }
     if (NewRpgHelpers::RealShapeshift(bot))
     {

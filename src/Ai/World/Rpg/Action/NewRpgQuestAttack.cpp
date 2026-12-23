@@ -136,11 +136,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
         }
     }
 
+    // Off the mount and on with the attack in the same step: the mount action would mount the bot again before the
+    // next one (the executor writes the dismount row)
     if (bot->IsMounted())
-    {
-        bot->Dismount();
-        return true;
-    }
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
     bool result = Attack(target);
     // Awareness AS18c: a refused attack names the door's first test that refused it
@@ -394,11 +393,13 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return true;
     }
     ResetWalk(data);
-    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
+    bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    if (mounted && !bot->IsMounted())
+        Trace(bot, "dismount", "attack", yards, data.questId);
     if (attacked)
         StandWorked(data);
-    if (attacked && !dismounts && data.attackCalls < ATTACK_ROWS)
+    if (attacked && data.attackCalls < ATTACK_ROWS)
     {
         if (!data.attackedAt)
             data.attackedAt = std::max<uint32>(getMSTime(), 1);
