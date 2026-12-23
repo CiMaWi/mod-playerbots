@@ -74,7 +74,7 @@ struct Rules
     float OnFootSeconds = 45.0f;
     int SecondLaneHands = 0;  // so many keep the other lane busy; 0: nobody
     int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
-    int SallyHands = 0;       // so many gather behind the gate before they go out; 0: each goes at once
+    int SallyHands = 0;       // at most so many gather behind the gate before they go out; 0: each goes at once
     bool SalliesOut = false;  // the guards of a gate meet who shoots at it instead of waiting behind it
 };
 
@@ -236,10 +236,13 @@ private:
         if (!_rules.SallyHands || gate.State == GateState::Damaged || Near(goal) >= out)
             return std::nullopt;
 
+        // One more than those seen before it, and never a lone two
+        constexpr int few = 3;
         int const alive =
             static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
                                            { return member.Alive && !member.Led && !member.Drives; }));
-        return Near(gate.Behind) >= std::min(_rules.SallyHands, alive) ? std::nullopt : std::optional(gate.Behind);
+        int const enough = std::min({_rules.SallyHands, alive, std::max(Foes(gate.Before) + 1, few)});
+        return Near(gate.Behind) >= enough ? std::nullopt : std::optional(gate.Behind);
     }
 
     // Ours on foot

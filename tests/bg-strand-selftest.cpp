@@ -156,6 +156,7 @@ void TestDefence()
     sally.HunterShare = 3;
     Check(Find(Strand::Tasks(state, field, sally), TaskKind::Guard, 1)->At.Y == -90, "or the guards meet it");
     sally.SallyHands = 9;
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X == 1040 ? 8 : 0), 0, 0, 0}; };
     tasks = Strand::Tasks(state, field, sally);
     Check(Find(tasks, TaskKind::HuntEngine, 1)->WaitsAt && Find(tasks, TaskKind::Guard, 1)->WaitsAt,
           "they gather behind the gate first");
@@ -163,6 +164,10 @@ void TestDefence()
         state.Members[i].At = field.Gates[1].Behind;
 
     Check(!Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt, "and go when enough are there");
+    state.Members[0].At = {800, 0};
+    Check(Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt.has_value(), "one more than they");
+    state.Enemies = [](Point const&) { return Crowd(); };
+    Check(!Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt, "few when few are seen");
     for (Member& member : state.Members)
         member.At = {800, 0};
 
