@@ -802,6 +802,7 @@
         {
             "file": "glyph-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
