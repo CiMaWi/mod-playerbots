@@ -515,9 +515,9 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
         }
 
         Meeting meeting;
-        meeting.Ours = static_cast<int>(
-            std::count_if(members.begin(), members.end(), [&](Member const& other)
-                          { return other.Alive && Straight(other.At, member.At) <= MEETING_OURS; }));
+        meeting.Ours =
+            static_cast<int>(std::count_if(members.begin(), members.end(), [&](Member const& other)
+                                           { return other.Alive && Straight(other.At, member.At) <= MEETING_OURS; }));
         meeting.Theirs = known(member.At).Number;
         meeting.Fights = member.Fights;
         bool const before = holder.GivesWaySinceMs != 0;
@@ -527,7 +527,7 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
             if (!before)
             {
                 holder.GivesWaySinceMs = nowMs;
-                WorldLog::Decision(member.Id, WorldLogFormat::DecisionKind::SideTask, "gives_way",
+                WorldLog::Decision(member.Id, WorldLogFormat::DecisionKind::SideTurn, "gives_way",
                                    WordOf(holder.Task->Key.Kind), static_cast<float>(meeting.Theirs),
                                    {{"ours", static_cast<float>(meeting.Ours)}}, _match);
             }
