@@ -70,7 +70,7 @@ bool FinishingStunTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
     return target && target->IsPlayer() && AI_VALUE2(uint8, "combo", "current target") >= rogue::STUN_POINTS &&
-           !target->HasUnitState(UNIT_STATE_STUNNED) &&
+           !target->HasUnitState(UNIT_STATE_CONTROLLED) &&
            target->GetDiminishing(DIMINISHING_CONTROLLED_STUN) < DIMINISHING_LEVEL_3;
 }
 

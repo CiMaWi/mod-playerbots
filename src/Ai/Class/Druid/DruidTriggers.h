@@ -187,7 +187,7 @@ private:
 class CatGatesOpenSoonTrigger : public GatesOpenSoonTrigger
 {
 public:
-    CatGatesOpenSoonTrigger(PlayerbotAI* botAI) : GatesOpenSoonTrigger(botAI) {}
+    CatGatesOpenSoonTrigger(PlayerbotAI* botAI) : GatesOpenSoonTrigger(botAI, "cat gates open soon") {}
     bool IsActive() override;
 };
 
