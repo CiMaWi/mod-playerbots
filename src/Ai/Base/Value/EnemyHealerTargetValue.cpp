@@ -8,9 +8,10 @@
 
 #include <algorithm>
 
+#include "ArenaFocusConfig.h"
 #include "ArenaInterrupt.h"
 #include "ArenaInterruptSpells.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "GroupClaimsBot.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"

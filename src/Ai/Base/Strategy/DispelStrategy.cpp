@@ -12,7 +12,7 @@
 #include "BotTactics.h"
 #include "CcState.h"
 #include "ControlAuras.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
 #include "Group.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

@@ -5,7 +5,6 @@
  */
 
 #include "ReachTargetActions.h"
-#include <cstdlib>
 #include "CombatRecord.h"
 #include "Event.h"
 #include "HealRules.h"
@@ -123,12 +122,6 @@ bool ReachTargetAction::Execute(Event /*event*/)
     refusal = Refusal::None;
     Unit* target = AI_VALUE(Unit*, GetTargetName());
     bool const done = Reach(target);
-    static bool const debugTargets = std::getenv("TARGET_DEBUG") != nullptr;
-    if (debugTargets && bot->InArena() && target)
-        LOG_INFO("playerbots", "[TD] reach {} sel {} target {} at {} {} done {} granted {} refusal {} detail {} why {} dist {}",
-                 bot->GetName(), bot->GetTarget().GetCounter(), target->GetGUID().GetCounter(), getMSTime(),
-                 getName(), done, granted, static_cast<int>(refusal), refusalDetail,
-                 LayerWhyOf(botAI, target->GetGUID().GetRawValue()), bot->GetExactDist2d(target));
     if (traceBranches && target && CombatRecord::Any() && botAI->combatRecord)
         TraceBranch(target, done);
     return done;

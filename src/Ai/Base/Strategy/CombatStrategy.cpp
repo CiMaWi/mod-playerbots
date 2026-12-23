@@ -84,11 +84,12 @@ void CombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
+    // PvP targets VG24: an enemy's totem, while the bot can do nothing to its own target
+    triggers.push_back(new TriggerNode("totem to strike", {NextAction("strike totem", ACTION_HIGH + 9)}));
     // CF.306: the pet follows the bot's attack, never against a stay, a passive stance or a follow on its way
     // (PetRules::Orders); CF.307 (3): its autocasts follow the rule's inputs. Above the rotation, or it never runs.
     // Not "pet attack": the chat command's trigger and action of that name replace these in the shared tables
     triggers.push_back(new TriggerNode("pet should attack", {NextAction("pet attack target", ACTION_HIGH + 5)}));
-    triggers.push_back(new TriggerNode("totem to strike", {NextAction("strike totem", ACTION_HIGH + 9)}));
     triggers.push_back(new TriggerNode("pet autocast", {NextAction("toggle pet spell", ACTION_HIGH + 5)}));
 }
 

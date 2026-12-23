@@ -19,7 +19,6 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "TargetTrial.h"
 #include "Timer.h"
 
 static_assert(CombatKinds::EFFECTS == MAX_SPELL_EFFECTS);
@@ -125,10 +124,9 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     DispelRules::UnitFacts unitFacts = UnitOf(bot, unit);
     DispelRules::Removed const& removed = RemovedBy(botAI);
     uint32 const nowMs = getMSTime();
-    bool const worth = TargetTrial::Worth(botAI);
     unitFacts.pause = removed.Pauses(nowMs);
     uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
-    bool const restAllowed = RestAllowed(bot) && !TargetTrial::Quiet(botAI);
+    bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
     for (auto const& [slot, application] : *visible)
     {
@@ -147,7 +145,7 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
         facts.spellMechanic = info->Mechanic;
         facts.positive = application->IsPositive();
         facts.owned = aura->GetOwner() == unit;
-        facts.byPlayer = worth && OfEnemyPlayer(bot, unitFacts.friendly ? aura->GetCaster() : unit);
+        facts.byPlayer = OfEnemyPlayer(bot, unitFacts.friendly ? aura->GetCaster() : unit);
         facts.cameBack =
             facts.byPlayer && removed.CameBack(unit->GetGUID().GetRawValue(), info->Id, AgeMs(aura), nowMs);
         for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)

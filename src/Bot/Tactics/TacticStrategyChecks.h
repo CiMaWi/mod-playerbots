@@ -31,14 +31,13 @@ void RunStrategyChecks(Check const& check, Say const& say)
 
         return rows;
     };
-    auto const rowBits = [](uint32 tactics, TacticEngine engine, bool arena, bool cleanser)
+    auto const rowBits = [](uint32 tactics, TacticEngine engine, bool cleanser)
     {
         uint32 rows = 0;
         for (uint32 index = 0; index < TACTIC_STRATEGY_ROWS.size(); ++index)
         {
             TacticStrategyRow const& row = TACTIC_STRATEGY_ROWS[index];
-            if (row.Engine == engine && (row.Tactics & tactics) && (arena || !row.ArenaOnly) &&
-                (cleanser || !row.Cleanser))
+            if (row.Engine == engine && (row.Tactics & tactics) && (cleanser || !row.Cleanser))
                 rows |= 1u << index;
         }
 
@@ -53,7 +52,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
         for (bool const cleanser : {false, true})
         {
             bool const arena = built == TacticContext::Arena;
-            uint32 const expected = arena ? rowBits(TACTICS_CC, TacticEngine::Combat, true, cleanser) : 0;
+            uint32 const expected = arena ? rowBits(TACTICS_CC, TacticEngine::Combat, cleanser) : 0;
             if ((rowsOf(0, built, cleanser, TacticEngine::Combat) != expected ||
                  rowsOf(0, built, cleanser, TacticEngine::BattlegroundNonCombat) != 0) &&
                 firstEmptyWrong.empty())
@@ -64,14 +63,14 @@ void RunStrategyChecks(Check const& check, Say const& say)
     check(firstEmptyWrong.empty(),
           "an empty mask adds the control rows in an arena and nothing elsewhere " + firstEmptyWrong);
 
-    // One tactic in the mask: exactly its rows (with the base's in an arena), the cleanser row only for a cleanser,
-    // arena focus only in an arena; the ids without a strategy add none
+    // One tactic in the mask: exactly its rows (with the base's in an arena), the cleanser row only for a cleanser;
+    // the ids without a strategy add none
     std::string firstOneWrong;
     uint32 withRows = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {
         uint32 const bit = TacticBit(static_cast<TacticId>(index));
-        withRows += rowBits(bit, TacticEngine::Combat, true, true) != 0 ? 1 : 0;
+        withRows += rowBits(bit, TacticEngine::Combat, true) != 0 ? 1 : 0;
         for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
         {
             TacticContext const built = static_cast<TacticContext>(context);
@@ -81,7 +80,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
                 uint32 const base = arena ? TACTICS_CC : 0;
                 for (TacticEngine const engine : {TacticEngine::Combat, TacticEngine::BattlegroundNonCombat})
                 {
-                    if (rowsOf(bit, built, cleanser, engine) != rowBits(bit | base, engine, arena, cleanser) &&
+                    if (rowsOf(bit, built, cleanser, engine) != rowBits(bit | base, engine, cleanser) &&
                         firstOneWrong.empty())
                         firstOneWrong = std::format("{} context {} cleanser {}", TACTIC_DEFINITIONS[index].Name,
                                                     TACTIC_CONTEXT_NAMES[context], cleanser);
@@ -91,14 +90,14 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(firstOneWrong.empty(), "a mask of one tactic adds that tactic's rows " + firstOneWrong);
-    check(withRows == 12, std::format("12 ids have strategies (hold, plan, cc, owncc, trinket, dispel, interrupt, "
+    check(withRows == 10, std::format("10 ids have strategies (cc, owncc, trinket, dispel, interrupt, "
                                       "defensive, los, pillar, kite, drink), {} found",
                                       withRows));
 
     // The row's undo (CF.342): back to the empty mask, the control rows stay in an arena's engine
     uint32 const arenaAll = rowsOf(TACTIC_ALL_MASK, TacticContext::Arena, true, TacticEngine::Combat);
     uint32 const arenaNone = rowsOf(0, TacticContext::Arena, true, TacticEngine::Combat);
-    check((arenaAll & arenaNone) == arenaNone && arenaNone == rowBits(TACTICS_CC, TacticEngine::Combat, true, true) &&
+    check((arenaAll & arenaNone) == arenaNone && arenaNone == rowBits(TACTICS_CC, TacticEngine::Combat, true) &&
               rowsOf(0, TacticContext::Battleground, true, TacticEngine::Combat) == 0,
           "the undo leaves the control rows in an arena's engine and none in a battleground's");
 

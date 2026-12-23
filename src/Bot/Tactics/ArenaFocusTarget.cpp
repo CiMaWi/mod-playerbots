@@ -7,11 +7,13 @@
 #include "ArenaFocusTarget.h"
 
 #include "AiObjectContext.h"
+#include "ArenaFocusConfig.h"
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
-#include "FocusState.h"
+#include "FocusBasics.h"
+#include "FocusTargetState.h"
 #include "Group.h"
 #include "Log.h"
 #include "NaturalReaction.h"
@@ -59,7 +61,7 @@ void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
     // Every call (the change check too; the picks are tactics show's `picks` and the `focus pick` lines)
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "FocusTarget::Pick")
                                                     : nullptr);
-    FocusTargetState& focus = botAI->GetTactics().GetFocusState().Target;
+    FocusTargetState& focus = botAI->GetTactics().GetFocusTarget();
     Battleground* const battleground = bot->GetBattleground();
     uint32 const matchId =
         battleground && battleground->GetStatus() == STATUS_IN_PROGRESS ? battleground->GetInstanceID() : 0;
@@ -129,7 +131,7 @@ void FollowFocusTarget(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
     input.Cc = FocusCandidate(bot, ccUnit, own);
     if (input.Moon && input.Healer)
     {
-        // Teamwork: the plan's moon over the healer, one draw per match and moon (skill 0: Teamwork 99)
+        // Teamwork: the group's moon over the healer, one draw per match and moon (skill 0: Teamwork 99)
         uint8 const teamwork = skill == 0 ? 99 : botAI->GetTactics().GetAttribute(BotAttribute::Teamwork);
         uint64 const hash =
             SplitMix64(bot->GetGUID().GetCounter()) ^ (static_cast<uint64>(matchId) << 32) ^ moon.GetCounter();
@@ -170,7 +172,7 @@ void NoteFocusAct(PlayerbotAI* botAI, Player* bot, SpellInfo const* spellInfo, U
 
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     ObjectGuid const ownAfter = current ? current->GetGUID() : ObjectGuid::Empty;
-    FocusTargetState& focus = botAI->GetTactics().GetFocusState().Target;
+    FocusTargetState& focus = botAI->GetTactics().GetFocusTarget();
     FocusAct const act = ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(), focus.Pick.Guid);
     if (act == FocusAct::None || (act == FocusAct::Switch && !kick))
         return;

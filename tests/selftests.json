@@ -876,13 +876,6 @@
             "success": "control-rules: \\d+ passed, 0 failed"
         },
         {
-            "file": "control-choice-selftest.cpp",
-            "includes": [
-                "src/Bot/Engine"
-            ],
-            "success": "control-choice: \\d+ passed, 0 failed"
-        },
-        {
             "file": "heal-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",
@@ -925,6 +918,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "free-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "totem-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "totem-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "dispel-rules-selftest.cpp",

@@ -20,7 +20,6 @@
 #include "FightListRules.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
-#include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -32,9 +31,9 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Steering.h"
-#include "TargetTrial.h"
 #include "TargetValue.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -316,13 +315,8 @@ struct Sides
 Sides SidesOf(Player* bot, std::span<Unit* const> enemies)
 {
     Sides sides;
-    uint32 players = 0;
     for (Unit const* enemy : enemies)
-    {
-        players += enemy->IsPlayer() ? 1 : 0;
-        sides.averageHealth += enemy->IsPlayer() ? static_cast<float>(enemy->GetMaxHealth()) : 0.0f;
-    }
-    sides.averageHealth /= static_cast<float>(std::max<uint32>(players, 1));
+        sides.averageHealth += static_cast<float>(enemy->GetMaxHealth()) / static_cast<float>(enemies.size());
 
     uint32 dealers = 0;
     uint32 physical = 0;
@@ -367,8 +361,6 @@ float ReachSeconds(Player* bot, Unit* unit)
         gap = std::max(0.0f, bot->GetDistance(unit) - sPlayerbotAIConfig.SpellDistance);
     return gap / std::max(1.0f, bot->GetSpeed(MOVE_RUN));
 }
-
-TargetRules::Weights const& WeightsOf(PlayerbotAI* botAI) { return TargetTrial::Of(botAI).weights; }
 
 // What the group's icon asks for
 ObjectGuid MarkOf(PlayerbotAI* botAI)
@@ -457,7 +449,6 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
                                           player ? ArmourSeen(player) : 0.0f, sides.physical);
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
-    facts.extra = TargetTrial::Extra(botAI, TargetTrial::Of(botAI), unit, facts.healer);
     facts.onBot = AttacksBot(bot, unit);
     return facts;
 }
@@ -492,13 +483,6 @@ struct Candidates
 
 // The enemy players this bot may choose from. The one place that names the list: "attackers", in the open world also
 // the players of its own fight
-// A trial: an enemy player's pet is weighed beside the players in an arena
-bool WeighedPet(PlayerbotAI* botAI, Unit const* unit)
-{
-    return TargetTrial::Of(botAI).pet > -1000.0f && unit->IsPet() && unit->GetOwnerGUID().IsPlayer() &&
-           botAI->GetBot()->InArena();
-}
-
 Candidates PlayerTargets(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
@@ -506,13 +490,12 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     Candidates candidates;
     Unit* const current = context->GetValue<Unit*>("current target")->Get();
     // A player the attack door refuses is none, the bot would stand before it; only a held one may be out of sight
-    if (current && (current->IsPlayer() || WeighedPet(botAI, current)) &&
-        !CombatTarget::DropsHeld(CombatTarget::InvalidCause(botAI, current), false))
+    if (current && current->IsPlayer() && !CombatTarget::DropsHeld(CombatTarget::InvalidCause(botAI, current), false))
         candidates.currentUnit = current;
     if (current && current->IsAlive())
         candidates.heldGuid = current->GetGUID();
 
-    bool any = candidates.currentUnit && candidates.currentUnit->IsPlayer();
+    bool any = candidates.currentUnit != nullptr;
     GuidVector attackers = context->GetValue<GuidVector>("attackers")->Get();
     GuidVector const players = OpenWorldPlayers(botAI);
     attackers.insert(attackers.end(), players.begin(), players.end());
@@ -528,19 +511,13 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     }
     if (!any)
         return candidates;
-    // A pet has no threat list its owner's enemies are on: it is found by its owner
-    for (std::size_t i = 0, count = units.size(); i < count; ++i)
-        if (Player* const owner = units[i]->ToPlayer())
-            if (Pet* const pet = owner->GetPet(); pet && pet->IsInWorld() && pet->IsAlive() && WeighedPet(botAI, pet) &&
-                                                  std::find(units.begin(), units.end(), pet) == units.end())
-                units.push_back(pet);
 
     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
     for (Unit* unit : units)
     {
         if (exclusions.count(unit->GetGUID()))
             continue;
-        if (!unit->IsPlayer() && !WeighedPet(botAI, unit))
+        if (!unit->IsPlayer())
         {
             candidates.creatures = true;
             Unit const* const victim = unit->GetVictim();
@@ -601,6 +578,14 @@ bool LeftAside(PlayerbotAI* botAI, State& state, Facts const& facts, bool curren
     return TargetRules::OutOfReach(SightOf(state, ObjectGuid(facts.unit), nowMs).chase, facts.reachS, current, nowMs);
 }
 
+TargetRules::Weights WeightsOf(PlayerbotAI* botAI)
+{
+    TargetRules::Weights weights;
+    weights.healer = Tune::Value(botAI, Tune::Key::TargetHealer, weights.healer);
+    weights.current = Tune::Value(botAI, Tune::Key::TargetKeep, weights.current);
+    return weights;
+}
+
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
     state.players = false;
@@ -612,8 +597,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (candidates.players.empty())
         return;
 
-    uint32 const changedMs =
-        state.sinceMs ? TargetTrial::Held(botAI, getMSTimeDiff(state.sinceMs, nowMs)) : TargetRules::HOLD_MS;
+    uint32 const changedMs = state.sinceMs ? getMSTimeDiff(state.sinceMs, nowMs) : TargetRules::HOLD_MS;
     // The step from a player to a creature or back has its own hold: changes among creatures do not renew it
     bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::STEP_HOLD_MS &&
                       candidates.heldGuid && state.target == candidates.heldGuid;
@@ -665,12 +649,6 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
                                                          weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
     state.players = true;
     state.answer = units[choice.index]->GetGUID();
-    if (!units[choice.index]->IsPlayer() && choice.index != weighedCurrent)
-        LOG_INFO("playerbots", "TRIAL pet {} class {} takes {} of class {} health {} of {}, reason {} margin {}",
-                 botAI->GetBot()->GetName(), botAI->GetBot()->getClass(), units[choice.index]->GetName(),
-                 units[choice.index]->GetOwner() ? units[choice.index]->GetOwner()->getClass() : 0,
-                 units[choice.index]->GetHealth(), units[choice.index]->GetMaxHealth(), static_cast<int>(choice.reason),
-                 choice.margin);
     state.reason = choice.reason;
     state.margin = choice.margin;
 }
@@ -703,8 +681,6 @@ void NoteCreature(PlayerbotAI* botAI, State& state, Unit* creature, uint32 nowMs
 
 TargetPick::Answer TargetPick::Pick(PlayerbotAI* botAI, GuidSet* exclusions)
 {
-    if (!botAI->TacticEnabledHere(TacticId::TargetRule))
-        return {};
     State* state = botAI->targetPick.get();
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const current = context->GetValue<Unit*>("current target")->Get();
@@ -758,9 +734,6 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     std::sort(enemies.begin(), enemies.end(), [bot](Unit const* left, Unit const* right)
               { return bot->GetExactDistSq(left) < bot->GetExactDistSq(right); });
 
-    if (!botAI->TacticEnabledHere(TacticId::TargetRule))
-        return;
-
     // The nearest are weighed, farther ones keep their place behind them
     std::size_t const count = std::min(enemies.size(), ENEMIES_MAX);
     std::vector<Facts> facts;
@@ -775,8 +748,9 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     weighed.reserve(count);
     for (std::size_t i = 0; i < count; ++i)
         weighed.emplace_back(facts[i], enemies[i]);
-    std::sort(weighed.begin(), weighed.end(), [botAI](auto const& left, auto const& right)
-              { return TargetRules::Before(left.first, false, right.first, false, WeightsOf(botAI)); });
+    TargetRules::Weights const weights = WeightsOf(botAI);
+    std::sort(weighed.begin(), weighed.end(), [&weights](auto const& left, auto const& right)
+              { return TargetRules::Before(left.first, false, right.first, false, weights); });
     for (std::size_t i = 0; i < count; ++i)
         enemies[i] = weighed[i].second;
     // Whom the attack door refuses goes behind: the bot would stand before it. Asked only until one passes
@@ -807,7 +781,7 @@ TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
     state.pressMs = nowMs;
     state.press.passes = facts.passes;
     state.press.reachS = facts.reachS;
-    state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetTrial::Press(botAI) &&
+    state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetRules::NEAR_S &&
                           (TargetRules::InReach(facts) || !facts.stuck);
     return state.press;
 }

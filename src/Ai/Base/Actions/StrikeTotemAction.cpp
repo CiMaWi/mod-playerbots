@@ -15,14 +15,13 @@
 #include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "TargetTrial.h"
 #include "TotemRules.h"
 
 namespace
 {
 using TotemRules::Sides;
 
-Sides SidesOf(PlayerbotAI* botAI, Player* bot, GuidVector const& attackers)
+Sides SidesOf(PlayerbotAI* botAI, Player* bot, GuidVector const& enemies)
 {
     Sides sides;
     auto const own = [&sides](Player* member)
@@ -38,7 +37,7 @@ Sides SidesOf(PlayerbotAI* botAI, Player* bot, GuidVector const& attackers)
         if (member->IsAlive())
             own(member);
     // Whom these totems serve, by the class a player sees
-    for (ObjectGuid const guid : attackers)
+    for (ObjectGuid const guid : enemies)
     {
         Unit* const unit = guid.IsPlayer() ? botAI->GetUnit(guid) : nullptr;
         if (!unit)
@@ -124,18 +123,22 @@ uint32 StrikeFor(PlayerbotAI* botAI, Unit* totem)
 }
 
 // A totem of a player the bot or its group fights; in an arena there are no others
-bool OfFight(Player* bot, Unit* totem, GuidVector const& attackers)
+bool OfFight(Player* bot, Unit* totem, GuidVector const& enemies)
 {
     ObjectGuid const owner = totem->GetOwnerGUID();
     return owner.IsPlayer() && (bot->InArena() || owner == bot->GetTarget() ||
-                                std::find(attackers.begin(), attackers.end(), owner) != attackers.end());
+                                std::find(enemies.begin(), enemies.end(), owner) != enemies.end());
+}
+
+// What reaches the own target goes there
+bool ReachesTarget(PlayerbotAI* botAI, Unit* target)
+{
+    return target && target->IsAlive() && botAI->GetBot()->IsWithinLOSInMap(target) && StrikeFor(botAI, target);
 }
 }  // namespace
 
 ObjectGuid TotemToStrikeValue::Calculate()
 {
-    if (TargetTrial::Of(botAI).totem <= 0.0f)
-        return ObjectGuid::Empty;
     Unit* const target = AI_VALUE(Unit*, "current target");
     bool const fights = target && target->IsAlive();
     if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || (fights ? !target->IsPlayer() : !bot->InBattleground()))
@@ -149,15 +152,15 @@ ObjectGuid TotemToStrikeValue::Calculate()
     if (totems.empty())
         return ObjectGuid::Empty;
 
-    GuidVector const attackers = AI_VALUE(GuidVector, "attackers");
-    Sides const sides = SidesOf(botAI, bot, attackers);
+    GuidVector const enemies = AI_VALUE(GuidVector, "fight enemies");
+    Sides const sides = SidesOf(botAI, bot, enemies);
     ObjectGuid best;
     TotemRules::Worth most = TotemRules::Worth::None;
     for (ObjectGuid const guid : totems)
     {
         Unit* const totem = botAI->GetUnit(guid);
         if (!totem || !totem->IsAlive() || totem->GetHealth() > TotemRules::ONE_HIT_HEALTH ||
-            !OfFight(bot, totem, attackers) || !bot->IsValidAttackTarget(totem))
+            !OfFight(bot, totem, enemies) || !bot->IsValidAttackTarget(totem))
             continue;
         uint32 const firstRank = sSpellMgr->GetFirstSpellInChain(totem->GetUInt32Value(UNIT_CREATED_BY_SPELL));
         TotemRules::Worth const worth = TotemRules::WorthOf(firstRank, sides, bot->GetExactDist(totem));
@@ -169,8 +172,7 @@ ObjectGuid TotemToStrikeValue::Calculate()
             most = worth;
         }
     }
-    // What reaches the own target goes there
-    if (best && inSight && StrikeFor(botAI, target))
+    if (best && ReachesTarget(botAI, target))
         return ObjectGuid::Empty;
     return best;
 }
@@ -179,12 +181,10 @@ bool TotemToStrikeTrigger::IsActive() { return !AI_VALUE(ObjectGuid, "totem to s
 
 bool StrikeTotemAction::Execute(Event /*event*/)
 {
-    // The totem may be gone since the value found it
+    // Since the value found it the totem may be gone, or the own target back in reach
+    if (ReachesTarget(botAI, AI_VALUE(Unit*, "current target")))
+        return false;
     Unit* const totem = botAI->GetUnit(AI_VALUE(ObjectGuid, "totem to strike"));
     uint32 const id = totem && totem->IsAlive() ? StrikeFor(botAI, totem) : 0;
-    bool const cast = id && botAI->CastSpell(id, totem);
-    if (id)
-        LOG_INFO("playerbots", "TRIAL totem {} class {} spell {} at {} {}", bot->GetName(), bot->getClass(), id,
-                 totem->GetName(), cast ? "cast" : "refused");
-    return cast;
+    return id && botAI->CastSpell(id, totem);
 }

@@ -17,12 +17,10 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+hold,-cc), the GM commands and the activation counters. Adding a tactic: one entry before Count and one
-// definition in the same place of TACTIC_DEFINITIONS.
+// (tacticsA=+trinket,-los), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
-    Hold,
-    Plan,
     Cc,
     OwnCc,
     Trinket,
@@ -57,11 +55,6 @@ enum class TacticId : uint8
     // TEMPORARY (positioning VP19): a melee bot does not run after an enemy player that circles out of its healer's
     // sight; goes when a value is chosen
     NoChase,
-    // Trials of the plan pvp/targets, a switch per side until the test bench has its keys; not for a landing
-    TargetRule,
-    TargetV1,
-    TargetV2,
-    TargetV4,
     // TEMPORARY (positioning VP14a, round 2): Far14's and Far20's third value, up to 28 yd; and with Stand or
     // StandRanged a place is worth more if it also sees the ground beside whom the bot watches. They go when a value is
     // chosen
@@ -121,8 +114,6 @@ struct TacticDefinition
 
 // Default scopes per DT.9. Natural acts in PvE only in sight of a real player (the tactic tests that itself).
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
-    {"hold", "Hold", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"plan", "Plan", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
     {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
@@ -145,10 +136,6 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"far14", "Far14", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"far20", "Far20", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"nochase", "NoChase", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"trule", "TargetRule", TACTIC_SCOPE_ALL, 0},
-    {"tv1", "TargetV1", TACTIC_SCOPE_ALL, 0},
-    {"tv2", "TargetV2", TACTIC_SCOPE_ALL, 0},
-    {"tv4", "TargetV4", TACTIC_SCOPE_ALL, 0},
     {"far28", "Far28", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"wide", "Wide", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"circle", "Circle", TACTIC_SCOPE_ARENA, 0},

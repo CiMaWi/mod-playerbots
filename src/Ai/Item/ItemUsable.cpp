@@ -57,7 +57,6 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "TargetTrial.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TrinketStrategy.h"
@@ -734,8 +733,6 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
 
     Player* bot = botAI->GetBot();
     bool const onPlayer = target && target->ToPlayer();
-    if (onPlayer && !botAI->TacticEnabledHere(TacticId::TargetRule))
-        return true;
     if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
         return false;  // nothing to press: no reading, no row
     // The team's haste lands on nobody who had one lately

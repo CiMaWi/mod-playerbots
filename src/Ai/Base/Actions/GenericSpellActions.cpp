@@ -28,7 +28,6 @@
 #include "SpellMgr.h"
 #include "SurvivalPick.h"
 #include "TacticHooks.h"
-#include "TargetTrial.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -156,8 +155,7 @@ bool CastAuraSpellAction::isUseful()
     Unit* const target = GetTarget();
     Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
     // PvP targets VG23: a mark that would not stay on an enemy player
-    if (!aura && target && TargetTrial::Worth(botAI) &&
-        DispelFacts::MarkWaits(botAI, AI_VALUE2(uint32, "spell id", spell), target))
+    if (!aura && target && DispelFacts::MarkWaits(botAI, AI_VALUE2(uint32, "spell id", spell), target))
         return false;
     return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
            ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));

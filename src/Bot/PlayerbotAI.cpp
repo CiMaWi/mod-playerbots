@@ -31,10 +31,9 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
+#include "BotRpgState.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
-#include "EquipPushRecord.h"
-#include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "EnemyPicture.h"
@@ -42,6 +41,7 @@
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
+#include "CastBreakRules.h"
 #include "CcState.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
@@ -50,7 +50,6 @@
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
-#include "CastBreakRules.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
@@ -60,13 +59,14 @@
 #include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
-#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
+#include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GhostWait.h"
@@ -146,7 +146,6 @@
 #include "StallLog.h"
 #include "Steering.h"
 #include "SurvivalWatch.h"
-#include "TargetTrial.h"
 #include "TacticHooks.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
@@ -4711,7 +4710,6 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
-    TargetTrial::NoteCast(this, spellInfo);
     DispelFacts::Remember(this, dispels, target);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
