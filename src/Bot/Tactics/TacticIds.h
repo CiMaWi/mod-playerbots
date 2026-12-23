@@ -72,6 +72,9 @@ enum class TacticId : uint8
     // judged them
     KeepOff,
     KeepOffRanged,
+    // TEMPORARY (positioning VP18b): a healer steps out of its place to a point in reach and in sight of whom it would
+    // control, casts and goes back. It goes when a comparison has judged it
+    StepOut,
     Count
 };
 
@@ -151,6 +154,7 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"circleall", "CircleAll", TACTIC_SCOPE_ARENA, 0},
     {"keepoff", "KeepOff", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"keepoffranged", "KeepOffRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"stepout", "StepOut", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

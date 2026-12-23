@@ -121,6 +121,13 @@ bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span
 FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to,
                              std::span<FightCoverRules::Circle const> shut, std::uint32_t nowMs);
 
+// The nearest point from which the bot reaches and sees `target` (FightCoverRules::Nearest, INTERFACE.md section 1.20),
+// with the way there; `mate`: whom it serves, or nullptr. At most `rays` rays, counted in `asked`
+FightCoverRules::Place TowardEnemy(Player* bot, Store& store, FightCoverRules::Toward const& wish, Unit const* target,
+                                   Unit const* mate, FightCoverRules::Refused& refused,
+                                   std::span<FightCoverRules::Circle const> shut, std::size_t rays, std::size_t& asked,
+                                   std::uint32_t nowMs);
+
 // ---- The nearest place out of the sight of all (positioning INTERFACE.md section 1.11, `HiddenPlace`) ----
 
 constexpr std::size_t HIDDEN_ENEMIES = 5;  // the nearest so many

@@ -87,6 +87,20 @@ public:
     bool IsActive() override;
 };
 
+// The control "cc ready" would pick if only its target were in reach and in sight (positioning VP18b). SpellId 0: none
+struct CcWished
+{
+    ObjectGuid Target;
+    uint32 SpellId = 0;
+    float ReachYards = 0.0f;  // between the centres
+};
+
+// Read-only: nothing the trigger keeps changes. A target up to `farther` yards beyond the reach counts where no moon
+// names one. `underway`: the bot walks for it already, so neither the patient hold nor a refused cast's wait ends the
+// wish. Rows that need stealth, combo points or a form are left out, and so is a chain. Not cached: the caller asks at
+// most every CC_READY_REFRESH_MS
+CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway);
+
 // Casts the picked row's highest known rank on the trigger's target (a CrowdControl action of the skill strategy's
 // table: the notice and reaction model applies, DT.11)
 class TeamCcAction : public Action

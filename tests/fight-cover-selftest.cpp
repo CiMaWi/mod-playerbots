@@ -50,6 +50,7 @@ constexpr float CLIMB_YARDS = 0.4f;  // over 0.1 yd of way: more is an edge
 constexpr int HEALER = 24;  // the own healer's sight (positioning VP16), beside the invariants' numbers
 constexpr int FAR = 25;     // stands farther away than STAND_WALK_YARDS
 constexpr int OFF = 28;     // stands that keep off enemies
+constexpr int OUT = 29;     // the point a healer steps out to
 constexpr int WIDE = 27;    // stands that also see where their anchor may go
 constexpr int HIDDEN = 26;  // a place out of the sight of all: how far, from whom, whether it still serves
 
@@ -1465,6 +1466,126 @@ void KeepsOff(Tally& tally)
     tally.Check(OFF, anew.off == 0.0f && anew.cost == 0.0f, "an old answer keeps the cost of an enemy that left");
 }
 
+// The nearest point that reaches and sees an enemy (section 1.20), against a ray to each cell. The looks go on where
+// the last one stopped, 10 rays each
+void Outward(Tally& tally, int seeds, bool prints)
+{
+    struct Rays
+    {
+        World const& world;
+        FC::Floor const& floor;
+        Point target;
+        Point mate;
+        long& rays;
+
+        bool Sees(std::uint16_t cell, Point to) const
+        {
+            ++rays;
+            return world.Sees(FC::Flat(floor.cells[cell]), to);
+        }
+        bool SeesTarget(std::uint16_t cell) const { return Sees(cell, target); }
+        bool SeesMate(std::uint16_t cell) const { return Sees(cell, mate); }
+    };
+    constexpr std::size_t LOOK_RAYS = 10;
+    long exist = 0;
+    long found = 0;
+    long looks = 0;
+    long first = 0;
+    long near = 0;
+    long mateSeen = 0;
+    long mateCould = 0;
+    for (int seed = 0; seed < seeds; ++seed)
+    {
+        Random random{std::mt19937(static_cast<std::uint32_t>(seed) * 7919u + 11u)};
+        World const world = Draw(static_cast<Kind>(seed % static_cast<int>(Kind::Count)), random);
+        Point const bot{random.In(-3.0f, 3.0f), random.In(-3.0f, 3.0f)};
+        float const turn = random.In(0.0f, SR::TWO_PI);
+        float const yards = random.In(12.0f, 32.0f);
+        FC::Toward wish;
+        wish.target = SR::Add(bot, {yards * std::cos(turn), yards * std::sin(turn)});
+        wish.most = seed % 2 ? 17.0f : 27.0f;
+        wish.walk = 14.0f;
+        wish.from = bot;
+        wish.hasMate = true;
+        wish.mate = SR::Add(bot, {random.In(-15.0f, 15.0f), random.In(-15.0f, 15.0f)});
+        wish.mateMost = 18.0f;
+        if (!world.Free(bot) || !world.Free(wish.target) || !world.Free(wish.mate))
+            continue;
+        FC::Floor floor;
+        BuildFloor(world, bot, floor);
+        FC::Walks walks;
+        std::vector<FC::Circle> const shut{{SR::Add(bot, {6.0f, 6.0f}), 3.0f}};
+        FC::WalkFrom(floor, world.At(bot), shut, walks, FC::SEARCH_WALK_YARDS + 4.0f);
+
+        float best = FC::NO_WAY;
+        bool both = false;
+        for (std::size_t c = 0; c < floor.cells.size(); ++c)
+        {
+            Point const at = FC::Flat(floor.cells[c]);
+            if (walks.yards[c] > wish.walk || FC::Apart(at, wish.target) > wish.most ||
+                FC::Apart(at, wish.mate) > wish.mateMost || !world.Sees(at, wish.target))
+                continue;
+            best = std::min(best, walks.yards[c]);
+            both = both || world.Sees(at, wish.mate);
+        }
+        exist += best < FC::NO_WAY;
+        FC::Refused refused;
+        std::uint16_t cell = FC::NO_CELL;
+        for (int look = 0; look < 5 && cell == FC::NO_CELL; ++look)
+        {
+            long rays = 0;
+            cell =
+                FC::Nearest(floor, walks, wish, refused, LOOK_RAYS, Rays{world, floor, wish.target, wish.mate, rays});
+            tally.Check(OUT, rays <= static_cast<long>(LOOK_RAYS), "a look asks more rays than it has");
+            looks += best < FC::NO_WAY;
+            first += best < FC::NO_WAY && !look && cell != FC::NO_CELL;
+        }
+        if (cell == FC::NO_CELL)
+            continue;
+        Point const at = FC::Flat(floor.cells[cell]);
+        tally.Check(OUT, world.Sees(at, wish.target), "the point does not see its enemy");
+        tally.Check(OUT, FC::Apart(at, wish.target) <= wish.most, "the point does not reach its enemy");
+        tally.Check(OUT, walks.yards[cell] <= wish.walk, "the point lies farther than the walk");
+        tally.Check(OUT, FC::Apart(at, wish.mate) <= wish.mateMost, "the point leaves the mate");
+        tally.Check(OUT, !FC::Shut(at, shut), "the point lies in shut ground");
+        ++found;
+        near += walks.yards[cell] <= best + 3.0f;
+        mateCould += both;
+        mateSeen += both && world.Sees(at, wish.mate);
+    }
+    tally.Check(OUT, exist > 0 && found * 100 >= exist * 90, "the looks find too few of the points");
+    tally.Check(OUT, near * 100 >= found * 75, "the points found are not the near ones");
+    if (prints)
+        std::printf(
+            "toward an enemy: %ld have a point, found %.0f %%, in the first look %.0f %%, %.2f looks; within 3 yd of "
+            "the "
+            "nearest %.0f %%; the mate in sight %.0f %% of those where it can be\n",
+            exist, 100.0 * static_cast<double>(found) / static_cast<double>(std::max(1L, exist)),
+            100.0 * static_cast<double>(first) / static_cast<double>(std::max(1L, exist)),
+            static_cast<double>(looks) / static_cast<double>(std::max(1L, exist)),
+            100.0 * static_cast<double>(near) / static_cast<double>(std::max(1L, found)),
+            100.0 * static_cast<double>(mateSeen) / static_cast<double>(std::max(1L, mateCould)));
+
+    // A wall between them hides every point the first look asks: the next one goes on from there
+    World wall;
+    wall.blocks.push_back({{8.0f, -5.0f}, {8.0f, 5.0f}, 0.5f});
+    FC::Toward wish;
+    wish.target = {16.0f, 0.0f};
+    wish.most = 27.0f;
+    wish.walk = 14.0f;
+    FC::Floor floor;
+    BuildFloor(wall, {}, floor);
+    FC::Walks walks;
+    FC::WalkFrom(floor, {}, {}, walks);
+    FC::Refused refused;
+    long rays = 0;
+    Rays const asks{wall, floor, wish.target, {}, rays};
+    int count = 1;
+    while (FC::Nearest(floor, walks, wish, refused, LOOK_RAYS, asks) == FC::NO_CELL && count < 8)
+        ++count;
+    tally.Check(OUT, count > 1 && count < 7, "the looks do not go on where the last one stopped");
+}
+
 bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
 {
     FC::mutant = mutant;
@@ -1486,6 +1607,8 @@ bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
         KeepsOff(tally);
     if (invariant == HIDDEN)
         Hidden(tally, 0, false);
+    if (invariant == OUT)
+        Outward(tally, 600, false);
     if (invariant == WIDE || mutant == FC::Mutant::SolvesAtOnce)
         Wide(tally, 300, false);
     FC::mutant = FC::Mutant::None;
@@ -1512,6 +1635,7 @@ int main(int argc, char** argv)
     Wide(tally, seeds, true);
     Hidden(tally, seeds, true);
     KeepsOff(tally);
+    Outward(tally, 6000, true);
 
     std::printf("%-8s %6s %6s %6s %6s %6s %6s | %5s %4s %5s %6s %4s | %6s | %5s %6s %6s %6s\n", "floor", "pairs",
                 "exits", "found", "near%", "extra", "stands", "rays", "most", "solve", "ground", "most", "corner",
@@ -1574,6 +1698,10 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::FearsMelee, OFF, "FearsMelee", 0);
     missed += !Caught(FC::Mutant::ReadsSweep, OFF, "ReadsSweep", 0);
     missed += !Caught(FC::Mutant::GivesUpAtFirst, 0, "GivesUpAtFirst", 0);
+    missed += !Caught(FC::Mutant::TowardBlind, OUT, "TowardBlind", 0);
+    missed += !Caught(FC::Mutant::TowardFar, OUT, "TowardFar", 0);
+    missed += !Caught(FC::Mutant::TowardLeavesMate, OUT, "TowardLeavesMate", 0);
+    missed += !Caught(FC::Mutant::TowardForgets, OUT, "TowardForgets", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;

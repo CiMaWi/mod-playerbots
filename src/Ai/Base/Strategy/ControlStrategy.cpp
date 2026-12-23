@@ -968,6 +968,92 @@ bool CcReadyTrigger::IsActive()
     return true;
 }
 
+// The trigger's tests in its order, without reach and sight; a change there belongs here too
+CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
+{
+    BotTactics& tactics = botAI->GetTactics();
+    CcBotState const& kept = tactics.GetCcState();
+    Player* const bot = botAI->GetBot();
+    if (!kept.TableBuilt || !kept.KnownMask || !bot->IsAlive() || !tactics.TacticActive(TacticId::Cc))
+        return {};
+
+    // The shared helpers note what they find in the state: here in a copy
+    CcBotState state = kept;
+    uint32 const nowMs = getMSTime();
+    if (underway)
+        state.FailedMask = 0;
+
+    CcRowMask comboMask = 0;
+    CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
+    ready &= ~comboMask;
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+    {
+        CcRowMask const bit = CcOptionBit(index);
+        if (!(ready & bit))
+            continue;
+
+        // The last test is not the trigger's: without the mana the walk would be for nothing
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
+        bool const needsForm = info->Stances && !info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);
+        if (CC_OPTIONS[index].NeedsStealth || needsForm || botAI->LeftOutSpell(info->Id) ||
+            (info->PowerType == POWER_MANA &&
+             info->CalcPowerCost(bot, info->GetSchoolMask()) > static_cast<int32>(bot->GetPower(POWER_MANA))))
+            ready &= ~bit;
+    }
+
+    if (!ready)
+        return {};
+
+    bool onMoon = false;
+    float const reach = CcLongestReach(state, ready);
+    Unit* target = CcFindTarget(botAI, bot, state, nowMs, reach, onMoon);
+    if (!target)
+        target = CcFindTarget(botAI, bot, state, nowMs, reach + farther, onMoon);
+    CcParams const& params = state.Params;
+    if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
+        CcUnitControlled(target) || CcTeamBehind(bot, params) || CcHealerNeeded(bot))
+        return {};
+
+    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
+    if (params.Chains && config.CcChainEnable && CcTeamCastingCcAt(bot, target->GetGUID()))
+        return {};
+
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    bool const killWindow =
+        current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
+    if (!underway && CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
+        return {};
+
+    CcPickInput input;
+    input.ReadyMask = ready;
+    input.TargetIsPlayer = target->IsPlayer();
+    input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+    input.CreatureType = static_cast<uint8>(target->GetCreatureType());
+    input.DistanceYards = bot->GetDistance(target);
+    input.TargetInCombat = target->IsInCombat();
+    input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
+    input.ControlOnly = onMoon;
+    input.TeamDotOn =
+        config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
+        botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
+    if (params.DrAware)
+        input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
+
+    // A row that reaches the target already is the one the trigger would pick
+    int8 row = PickCc(input, state.Spells, params);
+    float const between = bot->GetExactDist(target) - input.DistanceYards;
+    if (row == CC_NO_ROW)
+    {
+        input.DistanceYards = 0.0f;
+        row = PickCc(input, state.Spells, params);
+    }
+
+    if (row == CC_NO_ROW)
+        return {};
+
+    return {target->GetGUID(), state.KnownSpell[row], CcLongestReach(state, CcOptionBit(row)) + between};
+}
+
 Unit* TeamCcAction::GetTarget()
 {
     CcBotState& state = botAI->GetTactics().GetCcState();

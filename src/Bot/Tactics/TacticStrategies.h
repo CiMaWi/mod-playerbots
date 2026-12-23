@@ -16,8 +16,8 @@
 // row is wanted when the bot's mask holds one of its tactics or the engine's build context lies in a base scope of one
 // (CF.338: cc and owncc in an arena's engine); its triggers and multipliers test the tactic's gate at run time.
 // Protect, Fake, Natural, Jump, FocusTarget, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28,
-// Wide, Circle, CircleAll, KeepOff and KeepOffRanged have no strategy of their own: their hooks and followers test the
-// gate.
+// Wide, Circle, CircleAll, KeepOff, KeepOffRanged and StepOut have no strategy of their own: their hooks and followers
+// test the gate.
 enum class TacticEngine : uint8
 {
     Combat,

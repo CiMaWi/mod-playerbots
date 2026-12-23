@@ -470,6 +470,49 @@ FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to
     return place;
 }
 
+FightCoverRules::Place TowardEnemy(Player* bot, Store& store, FightCoverRules::Toward const& wish, Unit const* target,
+                                   Unit const* mate, FightCoverRules::Refused& refused,
+                                   std::span<FightCoverRules::Circle const> shut, std::size_t rays, std::size_t& asked,
+                                   std::uint32_t nowMs)
+{
+    struct Rays
+    {
+        Player* bot;
+        FightCoverRules::Floor const& floor;
+        Unit const* target;
+        Unit const* mate;
+        std::size_t& asked;
+
+        bool Sees(std::uint16_t cell, Unit const* unit, bool castSight) const
+        {
+            ++asked;
+            Cell const& at = floor.cells[cell];
+            return Steering::SeesFromPoint(bot, at.x, at.y, at.z, unit, castSight);
+        }
+        // "cc ready" asks for a sight no tree stands in
+        bool SeesTarget(std::uint16_t cell) const { return Sees(cell, target, false); }
+        bool SeesMate(std::uint16_t cell) const { return Sees(cell, mate, true); }
+    };
+    KeepFloor(bot, store, nowMs);
+    FightCoverRules::Place place;
+    if (!store.hasFloor)
+        return place;
+    PerfMonitorScope const scope(RowOf("steering cover"));
+    FightCoverRules::Walks walks;
+    FightCoverRules::WalkFrom(store.floor, CellOf(bot), shut, walks, wish.walk);
+    std::uint16_t const cell =
+        FightCoverRules::Nearest(store.floor, walks, wish, refused, rays, Rays{bot, store.floor, target, mate, asked});
+    if (cell == FightCoverRules::NO_CELL)
+        return place;
+    place.at = FightCoverRules::Flat(store.floor.cells[cell]);
+    place.z = store.floor.cells[cell].z;
+    place.found = DrawAgain(bot, store, place, shut, false);
+    // No walk leads there after all
+    if (!place.found && refused.count < FightCoverRules::REFUSED_MAX)
+        refused.at[refused.count++] = place.at;
+    return place;
+}
+
 bool Over(Player* bot, Query const& query, float walk, bool healers, std::uint32_t nowMs)
 {
     return !query.live || query.walk != walk || query.healers != healers ||
