@@ -65,7 +65,6 @@
 #include "FocusState.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
-#include "GatherPassBy.h"
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -581,8 +580,6 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The scene's frame of a watched bot (Scene.h, awareness-3 AT3a): one relaxed load while no bot is watched
     if (Scene::Any())
         Scene::Sample(this, bot);
-    // Economy EC9b: the pet held at a kill on the way, and given back however the pick ended
-    GatherPassBy::KeepWayPet(this);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)
     uint32 const early = GetWork();
