@@ -14,21 +14,26 @@
 #include "ReachRule.h"
 #include "Steering.h"
 
-// The victim condition of a ranged bot's step out of its target's reach (the flee action, FightBack): the target is
-// after another unit or held, as before, or (AU60a) it casts (a caster that casts stands, F7) or an interrupt of the
-// bot's needs distance, or (AU60c) it is slower than the bot; FightPlaceRules' FightBack then decides whether a step
-// gains and how far it goes
-static bool StepMayGain(PlayerbotAI* botAI, Player* bot, Unit* target)
+// The victim condition of a ranged bot's step out of an enemy's reach (Steering::BackEnemy, the flee action,
+// FightBack): the enemy is after another unit or held, as before, or (AU60a) it casts (a caster that casts stands, F7)
+// or an interrupt of the bot's needs distance, or (AU60c) it is slower than the bot; FightPlaceRules' FightBack then
+// decides whether a step gains and how far it goes. Held is what its facts call so: rooted, stunned, confused or
+// fleeing
+static bool StepMayGain(PlayerbotAI* botAI, Player* bot, Unit* enemy)
 {
-    return target->GetVictim() != bot || target->isFrozen() || target->HasRootAura() || Steering::EnemyCasts(target) ||
-           Steering::NeedsDistance(botAI, getMSTime()) || target->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN);
+    return enemy->GetVictim() != bot || enemy->isFrozen() || enemy->HasRootAura() ||
+           enemy->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT) || Steering::EnemyCasts(enemy) ||
+           Steering::NeedsDistance(botAI, getMSTime()) || enemy->GetSpeed(MOVE_RUN) < bot->GetSpeed(MOVE_RUN);
 }
 
 bool EnemyTooCloseForSpellTrigger::IsActive()
 {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    return target && StepMayGain(botAI, bot, target) && target->GetObjectSize() <= 10.0f &&
-           target->IsWithinCombatRange(bot, MIN_MELEE_REACH);
+    Unit* enemy = Steering::BackEnemy(botAI);
+    if (Steering::HeldNear(bot, enemy))
+        return true;
+
+    return enemy && StepMayGain(botAI, bot, enemy) && enemy->GetObjectSize() <= 10.0f &&
+           enemy->IsWithinCombatRange(bot, MIN_MELEE_REACH);
     //     Unit* target = AI_VALUE(Unit*, "current target");
     //     if (!target)
     //     {
@@ -63,22 +68,31 @@ bool EnemyTooCloseForSpellTrigger::IsActive()
     //     combatReach / 2));
 }
 
-bool EnemyTooCloseForAutoShotTrigger::IsActive()
+// A hunter lays its Immolation Trap before it steps away. The trap's row asks for the current target in melee
+// ("enemy within melee"), so for any other enemy, or without the mana, no trap comes and nothing waits for it
+static bool TrapToCast(PlayerbotAI* botAI, Player* bot, Unit* enemy)
 {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
+    if (bot->getClass() != CLASS_HUNTER)
         return false;
 
-    // hunter move away after casting immolation/explosive trap
-    bool trapToCast = bot->getClass() == CLASS_HUNTER;
-    uint32 spellId = AI_VALUE2(uint32, "spell id", "immolation trap");
-    if (!spellId)
-        trapToCast = false;
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    if (enemy != AI_VALUE(Unit*, "current target"))
+        return false;
 
-    if (spellId && bot->GetSpellHistory()->HasCooldown(spellId))
-        trapToCast = false;
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", "immolation trap");
+    SpellInfo const* const trap = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return trap && !bot->GetSpellHistory()->HasCooldown(spellId) &&
+           static_cast<int32>(bot->GetPower(POWER_MANA)) >= trap->CalcPowerCost(bot, trap->GetSchoolMask());
+}
 
-    return !trapToCast && StepMayGain(botAI, bot, target) && bot->IsWithinMeleeRange(target);
+bool EnemyTooCloseForAutoShotTrigger::IsActive()
+{
+    Unit* enemy = Steering::BackEnemy(botAI);
+    if (!enemy)
+        return false;
+
+    return !TrapToCast(botAI, bot, enemy) &&
+           (Steering::HeldNear(bot, enemy) || (StepMayGain(botAI, bot, enemy) && bot->IsWithinMeleeRange(enemy)));
 
     // if (target->GetTarget() == bot->GetGUID() && !bot->GetGroup() && !target->HasUnitState(UNIT_STATE_ROOT) &&
     // GetSpeedInMotion(target) > GetSpeedInMotion(bot) * 0.65f)
@@ -105,11 +119,10 @@ bool EnemyTooCloseForAutoShotTrigger::IsActive()
 
 bool EnemyTooCloseForShootTrigger::IsActive()
 {
-    Unit* target = AI_VALUE(Unit*, "current target");
-    // target->IsWithinCombatRange()
+    Unit* enemy = Steering::BackEnemy(botAI);
 
-    return target && (target->GetVictim() != bot || target->isFrozen() || target->HasRootAura()) &&
-           target->IsWithinCombatRange(bot, MIN_MELEE_REACH);
+    return enemy && (enemy->GetVictim() != bot || enemy->isFrozen() || enemy->HasRootAura()) &&
+           enemy->IsWithinCombatRange(bot, MIN_MELEE_REACH);
 
     //     Unit* target = AI_VALUE(Unit*, "current target");
     //     if (!target)

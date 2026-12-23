@@ -12,6 +12,7 @@
 
 #include "Common.h"
 #include "ObjectGuid.h"
+#include "PvpTestText.h"
 
 class ChatHandler;
 class Player;
@@ -57,18 +58,23 @@ constexpr uint32 SecondsPerMinute = 60;
 
 bool CommandFail(ChatHandler* handler, std::string const& text);
 bool CheckEnabled(ChatHandler* handler);
-std::string ToLower(std::string text);
-std::string Trim(std::string const& text);
 // Splits at blanks outside double quotes, so a team name with spaces can be quoted
 std::vector<std::string> Tokenize(std::string const& text);
-// Splits at a separator; the parts are trimmed and empty ones dropped
-std::vector<std::string> Split(std::string const& text, char separator);
 std::string FormatDuration(uint32 ms);
 // One status line per bot: where it is and whether it is still in a group, a battleground or a queue
 std::string DescribeMember(ObjectGuid const& guid);
 void LeaveQueues(Player* player);
-// The harness takes random bots at the maximum level only
-bool CheckBot(ObjectGuid const& guid, std::string& error);
+// Ammunition, reagents and poisons filled up as at the bot's creation: a lab bot fights hundreds of times and nothing
+// else gives it any
+void Restock(Player* player);
+// The levels asked for, or the server's level cap when none were
+PvpTestLevels LevelsOrCap(PvpTestLevels const& levels);
+// The harness takes random bots of the levels asked for (none asked: at the level cap)
+bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error);
+// A logged-in test player, which stands in for a person (test bench VT16); nullptr for anyone else
+Player* FindTestPlayer(ObjectGuid const& guid);
+// A named member of an arena or battleground side: a random bot or a logged-in test player, of those levels
+bool CheckMember(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error);
 }  // namespace PvpTestUtil
 
 #endif

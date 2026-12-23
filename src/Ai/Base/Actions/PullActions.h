@@ -98,6 +98,7 @@ class ReturnToPullPositionAction : public MovementAction
 public:
     ReturnToPullPositionAction(PlayerbotAI* botAI) : MovementAction(botAI, "return to pull position") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 };

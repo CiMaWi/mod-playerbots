@@ -18,6 +18,7 @@
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
+#include "PlaceFeed.h"
 #include "PlannerService.h"
 #include "Playerbots.h"
 #include "ProfessionRules.h"
@@ -304,7 +305,10 @@ void SellAction::Sell(Item* item, bool force)
         nicePacket.Read();
         bot->GetSession()->HandleSellItemOpcode(nicePacket);
         if (bot->GetMoney() > botMoney)
+        {
             Planner::NoteSold(botAI);
+            PlaceFeed::NoteSale(bot, itemId, countToSell, bot->GetMoney() - botMoney);  // economy EC36b
+        }
 
         if (botAI->HasCheat(BotCheatMask::gold))
         {

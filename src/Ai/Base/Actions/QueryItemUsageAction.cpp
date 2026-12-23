@@ -5,6 +5,7 @@
  */
 
 #include "QueryItemUsageAction.h"
+
 #include "ChatHelper.h"
 #include "Event.h"
 #include "ItemUsageValue.h"

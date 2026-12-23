@@ -27,7 +27,7 @@ inline constexpr auto DemonologyRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
     race::RaceRows, DrainLifeLowRow, HealthFunnelRow, FleeHinderRows,
     // Rotation: a lost pet under Fel Domination, Demonic Empowerment on the pet, then the mana and shard upkeep
-    PetRows, spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow,
+    PetRows, DuelRows, spec::Renewal("demonic empowerment", Subject::Pet), TapRow, ShardRows, CcRows, GlyphTapRow,
     race::RaceCooldownRows, spec::Cooldown("metamorphosis", spec::CooldownUse::Damage), WardRow, TankRows,
     ImmolationAuraRow,
     // Shadow Cleave, Metamorphosis' area strike, on the target and one more enemy beside it (KC.39)

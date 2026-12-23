@@ -16,8 +16,9 @@ class Unit;
 
 // The enemies of the bot's current fight for the tactics (Tactics.h), nearest first, at most TACTIC_FIGHT_ENEMIES_MAX:
 // arena: the other team's players the bot can see; battleground: the players among "attackers" (within 40 yd);
-// open-world PvP: the attacker a helper would take, the PvP combat references, the duel opponent and "enemy player
-// target"; PvE: "attackers". Empty while the bot is not active.
+// open-world PvP: the players and pets of "fight list" (FightListRules.h); a fight with a player in an instance: its
+// players and pets; PvE: "attackers". Empty while the bot is not
+// active.
 class FightEnemiesValue : public ObjectGuidListCalculatedValue
 {
 public:
@@ -29,9 +30,10 @@ public:
     GuidVector Calculate() override;
 
 private:
+    GuidVector OpenWorldView();
     void AddArenaEnemies(std::vector<Unit*>& candidates);
+    void AddInstancePlayers(std::vector<Unit*>& candidates);
     void AddAttackers(std::vector<Unit*>& candidates, bool playersOnly);
-    void AddOpenWorldEnemies(std::vector<Unit*>& candidates);
 };
 
 #endif

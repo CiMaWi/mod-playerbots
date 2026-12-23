@@ -40,6 +40,11 @@
 // A goal has a source: the planner's own, or an external one (the bridge, WT18). An external goal outranks
 // the planner's until it is done or cancelled. The planner leads every bot that keeps its possessions and whose
 // planner no test holds (Owns; questing WQ.39); any other bot keeps upstream's pick, accept and drop.
+namespace Gather
+{
+struct WayKills;  // WayKillRules.h
+}
+
 namespace Planner::GoalApply
 {
 constexpr std::uint32_t PLAN_WAIT_MS = 10000;    // an idle planner bot waits this long for a late plan, then falls back
@@ -181,6 +186,14 @@ public:
         return (_current.Is() && _current.kind == kind) || (_previous && _previous->kind == kind);
     }
 
+    // That goal; null: none of the kind
+    Active const* Holding(Goals::GoalKind kind) const
+    {
+        if (_current.Is() && _current.kind == kind)
+            return &_current;
+        return _previous && _previous->kind == kind ? &*_previous : nullptr;
+    }
+
     // Minutes since the goal started, 0 without one
     float MinutesSince(std::uint32_t nowMs) const
     {
@@ -271,14 +284,15 @@ enum class Executor : std::uint8_t
     Grind,
     Gather,
     Travel,
-    Wait,    // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
-    Errand,  // the errand entry (an errand or a bag): the trip around the vendor, an interlude
-    Bind,    // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
-    Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
-    Route,   // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
-    Join,    // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
-    Ask,     // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
-    Dungeon  // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
+    Wait,      // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
+    Errand,    // the errand entry (an errand or a bag): the trip around the vendor, an interlude
+    Bind,      // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
+    Fish,      // a fishing trip (professions WR16b): DO_FISH at the goal's water
+    Route,     // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Join,      // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Ask,       // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
+    Dungeon,   // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
+    Objective  // an outdoor PvP area (outdoor-pvp-objectives WOP14): OUTDOOR_PVP there
 };
 
 // Planner-4 PW1 (PW.1): which call refused a planner start (StartResult::Refused): the SwitchNotStarted row's word
@@ -382,6 +396,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Ask;
         case Goals::GoalKind::Dungeon:
             return Executor::Dungeon;
+        case Goals::GoalKind::Objective:
+            return Executor::Objective;
         default:
             return Executor::None;
     }
@@ -419,6 +435,15 @@ inline GrindPick GrindPickOf(bool led, bool openWorld, Active const& goal, bool 
     if (!led || !openWorld)
         return GrindPick::Upstream;
     return GrindChosen(goal) ? GrindPick::Allow : GrindPick::Drop;
+}
+
+// Economy EC9b (DECISIONS EC.18, WQ.45 point 4): the one named pick beside a chosen grind. The gate above stays shut
+// for "attack anything"; the action "kill on the way" attacks the one creature the pass-by's look offered. Allowed for
+// a bot whose own plan brought gather rates (`led`; no follower), in the open world, not under nofight (testAllows:
+// TestConstraints::StartsFights) and not sick. On a trip too, as a node on the way is
+constexpr bool WayPickAllowed(bool led, bool openWorld, bool testAllows, bool sick)
+{
+    return led && openWorld && testAllows && !sick;
 }
 
 // What an idle bot does
@@ -468,14 +493,15 @@ inline Fallback NotStartedReason(std::size_t options, bool anyStalled)
 
 // The idle pick's statuses (3.19 (5); (2) rows 8, 18, 19): a planner bot's fallback takes a short local status, never
 // a flight, outdoor PvP, a grind or camp walk, a quest or a gather; the weighted pick (a bot that keeps no
-// possessions, a bot whose planner a test holds) keeps upstream's full list. With none of them available the pick
+// possessions, a bot whose planner a test holds) keeps upstream's list but outdoor PvP, which no chance starts
+// (outdoor-pvp-objectives WOP13). With none of them available the pick
 // rests (RandomChangeStatus)
 constexpr std::array<std::uint32_t, 3> FALLBACK_STATUSES = {StatusEnd::STATUS_WANDER_RANDOM,
                                                             StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_REST};
-constexpr std::array<std::uint32_t, 9> WEIGHTED_STATUSES = {
-    StatusEnd::STATUS_GO_CAMP,    StatusEnd::STATUS_GO_GRIND,    StatusEnd::STATUS_WANDER_RANDOM,
-    StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_DO_QUEST,    StatusEnd::STATUS_TRAVEL_FLIGHT,
-    StatusEnd::STATUS_REST,       StatusEnd::STATUS_OUTDOOR_PVP, StatusEnd::STATUS_DO_GATHER};
+constexpr std::array<std::uint32_t, 8> WEIGHTED_STATUSES = {
+    StatusEnd::STATUS_GO_CAMP,    StatusEnd::STATUS_GO_GRIND, StatusEnd::STATUS_WANDER_RANDOM,
+    StatusEnd::STATUS_WANDER_NPC, StatusEnd::STATUS_DO_QUEST, StatusEnd::STATUS_TRAVEL_FLIGHT,
+    StatusEnd::STATUS_REST,       StatusEnd::STATUS_DO_GATHER};
 
 // The fallback list; past the no-option bound (moving, WN4) without rest, so the bot walks on instead of resting at
 // the same spot again. With the questing test's setting (questing WQ37) a planner bot's fallback is a rest, past the
@@ -632,7 +658,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 // 56 to 63 (below 128: never bit 63)
 constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
 constexpr std::uint64_t NODE_KEY = 1ULL << 62;
-static_assert(static_cast<std::uint64_t>(Executor::Dungeon) < 128);
+static_assert(static_cast<std::uint64_t>(Executor::Objective) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
@@ -737,10 +763,10 @@ inline bool XpIsProgress(Goals::GoalKind kind)
 }
 
 // The goals judged by what they took (professions WR20c): a gather or a money goal that gained items or copper made
-// progress, whether or not its kills gave XP
+// progress, whether or not its kills gave XP; an objective by the points taken and the loads delivered (WOP14)
 inline bool GainIsProgress(Goals::GoalKind kind)
 {
-    return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Money;
+    return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Money || kind == Goals::GoalKind::Objective;
 }
 
 // Questing-4 QU35: the stall net watches the kinds without a hard end of their own while the status that carries the
@@ -1020,6 +1046,8 @@ struct BotGoals
     // hides the pass-by gate judged in the running status (GatherPassBy.h)
     std::shared_ptr<Materials::Rates const> gatherRates;
     Gather::Passes passes;
+    // Economy EC9b: the kill on the way it holds (WayKillRules.h), made at its first look for one
+    std::shared_ptr<Gather::WayKills> wayKills;
 };
 
 // The bag capacity now (Planner::NoteBagSlots): true when it changed since the last look; the first look records it
@@ -2950,10 +2978,10 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
 
 // Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
 // quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
-// a trip and an errand's walk only for an offer's Join that leads the plan (Goals::OfferJoinLeads), and not while the
-// bot is aboard a ship, zeppelin or tram or holds the errand's vendor or trainer: the Join waits, declined `target`
-// (Goals::UntakenWord). Idle (the idle step applies the plan), a flight master's trip, outdoor PvP and a join under
-// way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+// a trip, an objective's visit and an errand's walk only for an offer's Join that leads the plan
+// (Goals::OfferJoinLeads), and not while the bot is aboard a ship, zeppelin or tram or holds the errand's vendor or
+// trainer: the Join waits, declined `target` (Goals::UntakenWord). Idle (the idle step applies the plan), a flight
+// master's trip and a join under way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
 enum class StatusYield : std::uint8_t
 {
     Breaks,
@@ -2987,7 +3015,7 @@ constexpr StatusBreak STATUS_BREAKS[] = {
     StatusBreak::Any,    // do quest
     StatusBreak::Never,  // travel flight
     StatusBreak::Any,    // rest
-    StatusBreak::Never,  // outdoor pvp
+    StatusBreak::Join,   // outdoor pvp: its way crosses zones and it dies there, so no change of situation ends it
     StatusBreak::Any,    // do gather
     StatusBreak::Join,   // travel
     StatusBreak::Join,   // errands

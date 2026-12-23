@@ -18,6 +18,7 @@
 #include "BuyPriceRules.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "GlyphReader.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "LoadoutGrantRules.h"
@@ -43,6 +44,7 @@ namespace
 {
 std::mutex picksLock;
 std::unordered_map<uint32, std::vector<LoadoutRules::BuyChoice>> picks;
+std::unordered_map<uint32, std::vector<SetPiece>> honorSets;  // HonorSetOf
 
 // WLO6b: every online random bot's pick refreshed once per period, a few per world tick (world thread)
 constexpr uint32 PICK_REFRESH_MS = 300 * 1000;
@@ -295,14 +297,19 @@ void RefreshBuyPick(Player* bot)
     bool hasSet = false;
     // Loadouts WLO7: where the ladder grants, a ladder bot's PvP set is the ladder's: no vendor pick
     bool const vendorBuys = LoadoutGrantRules::BuysAtVendor(mgr.GrantsPvpSet(), PvpGearMgr::IsLadderBot(bot));
-    if (vendorBuys && mgr.IsLoaded() && mgr.TierCount() && (bot->GetHonorPoints() || bot->GetArenaPoints()))
+    if (vendorBuys && mgr.IsLoaded() && mgr.TierCount())
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
         {
             setItems[slot] = SetItemOf(bot, slot);
             hasSet = hasSet || setItems[slot];
         }
 
-    if (hasSet)
+    std::vector<SetPiece> pieces;
+    for (Item* item : setItems)
+        if (item)
+            pieces.push_back({item->GetTemplate()->InventoryType, item->GetTemplate()->ItemLevel});
+
+    if (hasSet && (bot->GetHonorPoints() || bot->GetArenaPoints()))
     {
         StatsWeightCalculator calc(bot);
         calc.SetUpForEquipCompare();
@@ -311,7 +318,7 @@ void RefreshBuyPick(Player* bot)
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
             if (Item* item = setItems[slot])
                 state.set[slot] = {item->GetEntry(), uint8(item->GetTemplate()->InventoryType),
-                                   calc.CalculateItem(item->GetEntry(), item->GetItemRandomPropertyId(), slot)};
+                                   calc.CalculatePiece(item, slot)};
 
         // The vendors: the spawns that trade with the bot; without the index (before its build) the pick names none
         std::vector<LoadoutRules::VendorSpawn> spawns;
@@ -397,6 +404,17 @@ void RefreshBuyPick(Player* bot)
         picks.erase(guid);
     else
         picks[guid] = std::move(chosen);
+    if (hasSet)
+        honorSets[guid] = std::move(pieces);
+    else
+        honorSets.erase(guid);
+}
+
+std::optional<std::vector<SetPiece>> HonorSetOf(uint32_t guid)
+{
+    std::lock_guard<std::mutex> lock(picksLock);
+    auto const found = honorSets.find(guid);
+    return found == honorSets.end() ? std::nullopt : std::optional<std::vector<SetPiece>>(found->second);
 }
 
 std::vector<LoadoutRules::BuyChoice> BuyPickOf(uint32_t guid)
@@ -411,7 +429,7 @@ void UpdateBuyPicks(uint32 diff)
     sinceFill += diff;
     if (pickQueue.empty())
     {
-        if (sinceFill < PICK_REFRESH_MS || !PvpGearMgr::Instance().IsLoaded())
+        if (sinceFill < PICK_REFRESH_MS)
             return;
 
         sinceFill = 0;
@@ -424,7 +442,10 @@ void UpdateBuyPicks(uint32 diff)
         Player* bot = ObjectAccessor::FindPlayer(pickQueue.front());
         pickQueue.pop_front();
         if (bot && bot->IsInWorld())
+        {
             RefreshBuyPick(bot);
+            GlyphReader::Refresh(bot);
+        }
     }
 }
 

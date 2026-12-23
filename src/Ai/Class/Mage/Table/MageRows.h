@@ -80,6 +80,9 @@ inline constexpr auto ManaRows =
 // The hold: Polymorph on the hold's target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
+// Rotation, after the hold: Slow on a melee player that comes for the bot (class matchups VM7)
+inline constexpr auto SlowRow = spec::Rows(spec::Renewal("slow", Subject::Target).When(spec::TargetToSnare()));
+
 // Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Blizzard on a
 // pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the
 // bot (a pack on the bot is Arcane Explosion's, and a hit pushes the channel back; a pack the tank holds is the
@@ -121,10 +124,12 @@ inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot str
 inline constexpr auto BombAttackersRow =
     spec::Rows(spec::Renewal("living bomb on attackers", Subject::Attacker).Option("aoe"));
 
-// Scorch while the target lacks Improved Scorch, anyone's, and a crit debuff that covers it (spell_group, KC.21), then
-// the bot's Living Bomb
-inline constexpr auto FireDebuffRows = spec::Rows(spec::Renewal("scorch", Subject::Target).Effect("improved scorch"),
-                                                  spec::Renewal("living bomb", Subject::TargetMine));
+// Scorch while the target lacks Improved Scorch, anyone's, and a crit debuff that covers it (spell_group, KC.21), only
+// with the talent that leaves it (without it the row would be due for ever, above every nuke); then the bot's Living
+// Bomb
+inline constexpr auto FireDebuffRows = spec::Rows(
+    spec::Renewal("scorch", Subject::Target).Effect("improved scorch").When(spec::Trigger("improved scorch talent")),
+    spec::Renewal("living bomb", Subject::TargetMine));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =

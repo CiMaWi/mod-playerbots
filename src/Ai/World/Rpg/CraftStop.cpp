@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 #include "BankMailState.h"
@@ -16,6 +17,7 @@
 #include "CraftRules.h"
 #include "CraftVisit.h"
 #include "EnchantPieces.h"
+#include "ErrandRules.h"
 #include "GoalInterface.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
@@ -27,6 +29,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "SaleInputRules.h"
 #include "SkillPathLive.h"
 #include "SkillPathTypes.h"
 #include "WorldLog.h"
@@ -45,8 +48,8 @@ constexpr std::size_t STOP_PROCESSES = 4;
 constexpr uint32 STOP_PROCESS_CASTS = 10;
 constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
 
-// The station of an order with a focus within reach yards; a cook that lights its own fire (WR15) uses a fire within
-// the visit's search reach and lights one where it stands otherwise (spot empty, the order's fire set). False: none
+// The station of an order with a focus within reach yards (CraftRules::ChooseStation): a spawned one (spot), a burning
+// fire or the bot's own (WR15; spot empty, the order says which). False: none
 bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot)
 {
     spot.reset();
@@ -54,35 +57,71 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
         return true;
     char const* refusal = nullptr;
     spot = FindStationSpot(bot, order.focus, refusal);
+    // Players light cooking fires only: the other foci have their spawned stations
     uint32 const fire = CraftRules::OwnStationSpell(order.focus);
-    if (CanLightOwnStation(bot, fire) && (!spot || spot->distance > STATION_SEARCH_YARDS))
-    {
-        spot.reset();  // WR15: no fire this close, the cook lights its own where it stands
-        order.fire = fire;
-        return true;
-    }
-    return spot && spot->distance <= reach;
+    CraftRules::StationChoice const choice = CraftRules::ChooseStation(
+        spot ? spot->distance : -1.0f, [&] { return fire && FireBurnsNear(bot, order.focus); },
+        OwnFireOf(bot, order.focus), STATION_SEARCH_YARDS, reach);
+    order.burning = choice == CraftRules::StationChoice::Burning;
+    order.fire = choice == CraftRules::StationChoice::Own ? fire : 0;
+    if (choice != CraftRules::StationChoice::Spawned)
+        spot.reset();
+    return choice != CraftRules::StationChoice::None;
 }
 
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
 // recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
-// allowed at its compute, so a craft from the run's purchases is not in it. Null: none
-std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun const& run)
+// allowed at its compute, so a craft from the run's purchases is not in it. Null: none, and why (economy EC61)
+std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun const& run, char const*& why)
 {
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
+    why = "no_recipe";
     if (!recipe || !bot->HasSpell(Recipes::CastSpell(run.recipe)))
         return std::nullopt;
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
         if (reagent.count)
             casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
-    if (!casts || RecordRefuses(botAI, bot, run.recipe, 0, recipe) ||
-        (recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe)))
+    why = !casts                                                                          ? "no_materials"
+          : RecordRefuses(botAI, bot, run.recipe, 0, recipe)                              ? "tried"
+          : recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe) ? "no_piece"
+                                                                                          : nullptr;
+    if (why)
         return std::nullopt;
     return CraftOrder{run.recipe, 0, recipe->focus, casts};
 }
+
+// Economy EC40b: a sale order's craft (SaleInputs::Run) as the units it bought and its spare ones allow, at most what
+// the bags hold now (the purchases came by mail), marked for sale at what the inputs cost. Null: none
+std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleInputs::Order const& order)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(order.spell) : nullptr;
+    if (!recipe || !bot->HasSpell(Recipes::CastSpell(order.spell)))
+        return std::nullopt;
+    uint32 casts = SaleInputs::CastsOf(order);
+    for (SaleInputs::OrderInput const& input : order.inputs)
+        casts = std::min(casts, bot->GetItemCount(input.item, false) / input.perCast);
+    if (!casts || RecordRefuses(botAI, bot, order.spell, 0, recipe))
+        return std::nullopt;
+    return CraftOrder{order.spell, 0, recipe->focus, casts, 0, SaleInputs::MadeCopperEach(order, casts)};
+}
 }  // namespace
+
+bool CanCraftHere(PlayerbotAI* botAI, Recipes::Recipe const& recipe, float reach)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->HasSpell(Recipes::CastSpell(recipe.spell)) ||
+        !std::all_of(recipe.tools.begin(), recipe.tools.end(),
+                     [bot](uint32 tool) { return bot->HasItemCount(tool, 1); }) ||
+        !std::all_of(recipe.toolCategories.begin(), recipe.toolCategories.end(),
+                     [bot](uint32 category) { return bot->HasItemTotemCategory(category); }))
+        return false;
+    CraftOrder order{recipe.spell, 0, recipe.focus, 1};
+    std::optional<StationSpot> spot;
+    return StationFor(bot, order, reach, spot);
+}
 
 std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std::size_t& at, float& queueWorthCopper)
 {
@@ -132,9 +171,11 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
 
 std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper)
 {
+    // Economy EC60: no trip for a craft at the bot's own fire while its spell cools
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
     std::size_t at = 0;
     std::optional<CraftOrder> order = QueuedCraft(botAI, 0, at, queueWorthCopper);
-    while (order && !order->focus)
+    while (order && (!order->focus || OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling))
         order = QueuedCraft(botAI, at + 1, at, queueWorthCopper);
     return order;
 }
@@ -153,13 +194,33 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     TownRun& run = botAI->bankMail.townRun;
     std::optional<StationSpot> spot;
     // Economy EC15b: the town run's own craft first, once
+    char const* runRefusal = nullptr;
     if (first && run.recipe && !run.crafted)
     {
-        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run);
+        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run, runRefusal);
+        if (order && !StationFor(bot, *order, reach, spot))
+            runRefusal = OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling ? "fire_cooling" : "no_station";
+        else if (order && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
+        {
+            run.crafted = run.began = run.open = true;
+            run.postDue = run.postDue || run.post;
+            return true;
+        }
+        else if (order)
+            runRefusal = "busy";
+        // Economy EC61: the run made nothing. A running visit and the own fire's cooldown are no answers: both pass
+        // without a change of the line, which a record would then hold back for good
+        std::string_view const answer = runRefusal;
+        if (answer != "busy" && answer != "fire_cooling")
+            WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, false, false, run.cut);
+    }
+    // Economy EC40b: then the products the trip bought inputs for, each once
+    for (SaleInputs::Order& sale : botAI->bankMail.saleRun.orders)
+    {
+        std::optional<CraftOrder> order = sale.crafted ? std::nullopt : SaleOrderCraft(botAI, bot, sale);
         if (order && StationFor(bot, *order, reach, spot) && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            run.crafted = run.began = true;
-            run.postDue = run.postDue || run.post;
+            sale.crafted = run.began = true;
             return true;
         }
     }
@@ -203,7 +264,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     tried = static_cast<uint8>(CRAFT_STOP_QUEUE + STOP_PROCESSES);
     // Only the stop's first look writes its row: a later one ends the crafts the stop did (the town run's too)
     if (first && !run.crafted)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", reason, 0.0f);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", runRefusal ? runRefusal : reason, 0.0f);
     return false;
 }
 

@@ -14,11 +14,14 @@
 #include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
+#include "PlaceHoldValue.h"
 #include "PlannerBotState.h"
+#include "PlayerTargetPick.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "PvpTriggers.h"
 #include "PvpValues.h"
+#include "ReachTargetActions.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -43,6 +46,11 @@ bool AttackEnemyPlayerAction::isUseful()
     if (PlayerHasFlag::IsCapturingFlag(bot))
         return false;
 
+    // A guard is not drawn away from its place
+    if (!PlaceHold::MayFollow(botAI, GetTarget()) ||
+        (PlaceHold::RidesOn(botAI) && PlaceHold::IsOnTheWay(botAI, GetTarget())))
+        return false;
+
     return !sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
 }
 
@@ -53,7 +61,7 @@ bool AttackEnemyPlayerAction::NoteStart(Unit* target)
         return false;
 
     // World PvP (WP39): a rule bot makes its pick here, after every refusal, on an enemy it is not in combat with
-    // (being attacked costs nothing): the entering row and, in the start-cost share, the cost. A refused note is no
+    // (being attacked costs nothing): the entering row and, for a start, its cost. A refused note is no
     // attack
     Player* const enemy = target->ToPlayer();
     return !enemy || bot->IsInCombatWith(enemy) || !WorldPvp::StartsByRules(botAI) ||
@@ -68,12 +76,14 @@ bool AttackEnemyFlagCarrierAction::isUseful()
     {
         if (botAI->GetState() == BOT_STATE_COMBAT && AI_VALUE(Unit*, "current target") == target)
             return false;
-        // A queued action can outlive the trigger that selected the carrier.
-        return CanRespondToWsgCarrier(botAI, target);
+        // A queued action can outlive the trigger that selected the carrier. One the bot cannot act on is left to the
+        // target pick, or the two would pull in turn (PlayerTargetPick.cpp, CarrierFirst)
+        return CanRespondToWsgCarrier(botAI, target) && TargetPick::ActsOn(botAI, target);
     }
 
-    if (!target || !ServerFacade::instance().IsDistanceLessOrEqualThan(
-                       ServerFacade::instance().GetDistance2d(bot, target), 100.0f))
+    if (!target || !bot->CanSeeOrDetect(target) ||
+        !ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
+                                                            100.0f))
         return false;
 
     return PlayerHasFlag::IsCapturingFlag(bot);
@@ -109,6 +119,10 @@ bool DropTargetAction::Execute(Event /*event*/)
     // {
     //     context->GetValue<ObjectGuid>("pull target")->Set(ObjectGuid::Empty);
     // }
+
+    // Before the engine's change, which forgets the fight's path
+    if (IsHiddenEnemyPlayer(bot, target))
+        StopReachPath(botAI);
 
     context->GetValue<Unit*>("current target")->Set(nullptr);
 
@@ -246,7 +260,12 @@ bool DpsAssistAction::isUseful()
     if (PlayerHasFlag::IsCapturingFlag(bot))
         return false;
 
-    return true;
+    return !PlaceHold::RidesOn(botAI, true) || !PlaceHold::IsOnTheWay(botAI, GetTarget());
+}
+
+bool TankAssistAction::isUseful()
+{
+    return AttackAction::isUseful() && (!PlaceHold::RidesOn(botAI, true) || !PlaceHold::IsOnTheWay(botAI, GetTarget()));
 }
 
 bool AttackRtiTargetAction::Execute(Event /*event*/)
@@ -274,6 +293,8 @@ bool AttackRtiTargetAction::Execute(Event /*event*/)
     {
         botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({rtiTarget->GetGUID()});
         // The marked unit is an explicit order (CF.88): exempt from the control clause and the drop's mark
+        if (AI_VALUE(ObjectGuid, "ordered target") != rtiTarget->GetGUID())
+            Steering::NoteOrder(botAI, getName());
         context->GetValue<ObjectGuid>("ordered target")->Set(rtiTarget->GetGUID());
         bool result = Attack(botAI->GetUnit(rtiTarget->GetGUID()));
         if (result)

@@ -5,6 +5,10 @@
  */
 
 #include "ICCScripts.h"
+
+#include <algorithm>
+#include <mutex>
+
 #include "Creature.h"
 #include "ICCTriggers.h"
 #include "ObjectAccessor.h"
@@ -13,8 +17,6 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
-#include <algorithm>
-#include <mutex>
 
 namespace
 {

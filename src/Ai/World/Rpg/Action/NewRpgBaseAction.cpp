@@ -27,6 +27,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "Object.h"
@@ -162,6 +163,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
     state.mounted = bot->IsMounted();
     state.flightForm = bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC;
     state.moving = bot->isMoving();
+    state.carrying = NewRpgOutdoorPvpAction::Carries(bot);
     state.cooldown = bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_CAST_SPELL);
     refusal = WorldTravel::HearthRefusalWord(state);
     // Only for a refusal nothing above explains: the core's own check names it (as PlayerbotAI::CanCastSpell asks it)

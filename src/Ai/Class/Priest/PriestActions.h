@@ -30,6 +30,13 @@ public:
 BUFF_ACTION(CastPowerWordShieldAction, "power word: shield");
 
 BUFF_ACTION(CastInnerFireAction, "inner fire");
+// On the group's healer in reach without one, else on the bot itself (class matchups VM6)
+class CastFearWardAction : public CastBuffSpellAction
+{
+public:
+    CastFearWardAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "fear ward") {}
+    Unit* GetTarget() override;
+};
 CURE_ACTION(CastDispelMagicAction, "dispel magic");
 CURE_PARTY_ACTION(CastDispelMagicOnPartyAction, "dispel magic", DISPEL_MAGIC);
 SPELL_ACTION(CastDispelMagicOnTargetAction, "dispel magic");
@@ -150,7 +157,13 @@ SPELL_ACTION(CastShadowWordDeathAction, "shadow word: death");
 DEBUFF_CHECKISOWNER_ACTION(CastShadowWordPainAction, "shadow word: pain");
 DEBUFF_ENEMY_ACTION(CastShadowWordPainOnAttackerAction, "shadow word: pain");
 SPELL_ACTION(CastMindBlastAction, "mind blast");
-SPELL_ACTION(CastPsychicScreamAction, "psychic scream");
+class CastPsychicScreamAction : public CastSpellAction
+{
+public:
+    CastPsychicScreamAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "psychic scream") {}
+    bool isUseful() override;
+};
+
 DEBUFF_ACTION(CastMindSootheAction, "mind soothe");
 class CastFadeAction : public CastBuffSpellAction
 {
@@ -287,6 +300,10 @@ public:
         : HealPartyMemberAction(botAI, "guardian spirit", 40.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    // VR6: in fights with players one bot answers a mate's danger
+    bool isUseful() override;
+    bool Execute(Event event) override;
 };
 
 #endif

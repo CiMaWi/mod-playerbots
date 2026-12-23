@@ -46,8 +46,7 @@ inline constexpr auto EscapeRows =
 
 // The pet's row, a heal right above every hunter table's Rotation: Mend Pet below the medium line (KC.19; the low line
 // it had too lies under it); feeding, reviving and the pet's spells stay with the non-combat "pet" list
-inline constexpr auto PetRows =
-    spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
+inline constexpr auto PetRows = spec::Rows(spec::Heal("mend pet", spec::HealthTier::Medium, spec::HealScope::Pet));
 
 // The head of every hunter table's Rotation: a pet that is not out is called in the fight too (KC.76)
 inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUse::Summon));
@@ -56,6 +55,14 @@ inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUs
 // critical (KC.80)
 inline constexpr auto KillShotRows =
     spec::Rows(spec::Spender("kill shot").When(spec::Trigger("target critical health")));
+
+// Against players, above the rest (class matchups VM7): Concussive Shot on a melee player that comes for the bot
+inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on enemy").When(spec::TargetToSnare()));
+
+// The stings against players, above Serpent Sting, which yields to it: Viper Sting on a healer with mana (VM8);
+// no Renewal, whose family would keep the turn while Viper Sting cools
+inline constexpr auto DrainRows = spec::Rows(
+    spec::Spender("viper sting on enemy").When(spec::TargetToDrain(), spec::TargetLacks("viper sting", spec::Mine)));
 
 // Ammunition, the mark, Rapid Fire and the aspects; Survival's Explosive Shot follows them
 inline constexpr auto UpkeepRows = spec::Rows(

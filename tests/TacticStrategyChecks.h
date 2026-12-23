@@ -139,6 +139,39 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(firstGateWrong.empty(), "CF.338 gate: cc and owncc every bot's rule in arenas only " + firstGateWrong);
+
+    // BotTactics::AnyOn: true exactly while one tactic's gate is open, for every context and every mask of no, one or
+    // two tactics, their complements and the full mask
+    std::string anyWrong;
+    auto const anyRight = [&](uint32 mask, TacticContext context)
+    {
+        bool any = false;
+        for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+            any = any || here(static_cast<TacticId>(index), mask, context);
+
+        if (AnyTacticOnHere(mask, context) != any && anyWrong.empty())
+            anyWrong = std::format("(mask {:#x}, {})", mask, TACTIC_CONTEXT_NAMES[static_cast<uint32>(context)]);
+    };
+    for (uint32 index = 0; index < TACTIC_CONTEXT_COUNT; ++index)
+    {
+        TacticContext const context = static_cast<TacticContext>(index);
+        anyRight(0, context);
+        anyRight(TACTIC_ALL_MASK, context);
+        for (uint32 first = 0; first < TACTIC_COUNT; ++first)
+        {
+            for (uint32 second = first; second < TACTIC_COUNT; ++second)
+            {
+                uint32 const pair = TacticBit(static_cast<TacticId>(first)) | TacticBit(static_cast<TacticId>(second));
+                anyRight(pair, context);
+                anyRight(TACTIC_ALL_MASK & ~pair, context);
+            }
+        }
+    }
+
+    check(anyWrong.empty() && AnyTacticOnHere(0, TacticContext::Arena) &&
+              !AnyTacticOnHere(0, TacticContext::Battleground) && !AnyTacticOnHere(0, TacticContext::OpenWorldPvp) &&
+              !AnyTacticOnHere(0, TacticContext::Pve),
+          "the one test of the hooks agrees with every tactic's gate " + anyWrong);
     say(std::format("{} strategy rows, {} ids with strategies; the mask and the base scopes decide them",
                     TACTIC_STRATEGY_ROWS.size(), withRows));
 }

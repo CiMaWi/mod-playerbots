@@ -17,9 +17,10 @@
 namespace
 {
 // BotWork's bits in their order (PlayerbotAI.h)
-constexpr std::array<char const*, 10> BIT_NAMES = {"Order",    "Constraints", "Visit",    "TimingRow", "PreGateStep",
-                                                   "JumpTest", "Aboard",      "Dismount", "Loot",      "MountTrace"};
-static_assert(BotWork::MountTrace == 1u << (BIT_NAMES.size() - 1), "one name per BotWork bit");
+constexpr std::array<char const*, 16> BIT_NAMES = {
+    "Order", "Constraints", "Visit",     "TimingRow", "PreGateStep", "JumpTest", "Aboard", "Dismount",
+    "Loot",  "MountTrace",  "ItemOrder", "ItemTimed", "ItemUsable",  "Steer",    "Hidden", "TestCast"};
+static_assert(BotWork::Last == 1u << (BIT_NAMES.size() - 1), "one name per BotWork bit");
 
 constexpr uint64 TALLY_PERIOD = uint64(1) << 20;
 
