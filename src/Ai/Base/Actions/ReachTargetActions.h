@@ -39,8 +39,9 @@ protected:
     bool traceBranches = false;
     char const* traceLabel = "heal reach";
 
-private:
     bool Reach(Unit* target);
+
+private:
     void TraceBranch(Unit* target, bool done);
 
     uint32 traceMs = 0;  // the next time a branch row may be written, at most one a second

@@ -33,6 +33,7 @@
 //    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
 //  cc.choice: 1 and the enemy to control is chosen by ControlChoice.h, 0 the one with the highest maximum health
 //  cc.stun: 1 and the bot's own target gets a stun too, for cc.choice 1; both count in the counters of cc.cast
+//  cc.walk: a bot with a control ready walks up to this many yards more to reach a free enemy healer (default 0)
 //  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
 //    by skill, Playerbots.Tactics.Defensive.HpPctAtSkill*); counter defSelf; tactic `defensive`
 //  focus.healer: what an enemy healer is worth more as the plan's kill target, in health points (default 25; below 0
@@ -44,6 +45,7 @@
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
     X(CcChoice, "cc.choice", Tune::ON_OFF, 0.0f, 1.0f)      \
     X(CcStun, "cc.stun", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(CcWalk, "cc.walk", "yd", 0.0f, 40.0f)                 \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
     X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
     X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)

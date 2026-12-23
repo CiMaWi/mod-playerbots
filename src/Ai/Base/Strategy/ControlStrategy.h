@@ -16,6 +16,7 @@
 #include "ArenaCc.h"
 #include "Multiplier.h"
 #include "ObjectGuid.h"
+#include "ReachTargetActions.h"
 #include "Strategy.h"
 #include "Trigger.h"
 
@@ -84,6 +85,25 @@ public:
     CcReadyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "cc ready") {}
 
     bool IsActive() override;
+};
+
+// cc.walk: a free enemy healer stands a few yards beyond a ready control ("cc ready" finds it)
+class CcFarTrigger : public Trigger
+{
+public:
+    CcFarTrigger(PlayerbotAI* botAI) : Trigger(botAI, "cc far") {}
+
+    bool IsActive() override;
+};
+
+class ReachCcTargetAction : public ReachTargetAction
+{
+public:
+    ReachCcTargetAction(PlayerbotAI* botAI) : ReachTargetAction(botAI, "reach cc target", 0.0f) {}
+
+    bool Execute(Event event) override;
+    bool isUseful() override;
+    Unit* GetTarget() override;
 };
 
 // Casts the picked row's highest known rank on the trigger's target (a CrowdControl action of the skill strategy's
