@@ -566,6 +566,21 @@ public:
         return !company || Reseat(asker, request.asker);
     }
 
+    // Groups-3 GC9: a company's person walked into a catalogue dungeon: its purpose becomes the dungeon's under the
+    // request's asker (Reopen), and since its party exists and stands at the entrance it is Ready and set out at once.
+    // False when the purpose is no company's or Reopen refuses it
+    bool WalkIn(uint32_t owner, Purpose const& request, uint32_t now)
+    {
+        Purpose const* held = ByAsker(owner);
+        if (!held || held->kind != Kind::Company || request.kind != Kind::Dungeon || !Reopen(owner, request, now))
+            return false;
+
+        Purpose& dungeon = _byAsker.find(request.asker)->second;
+        dungeon.state = State::Ready;
+        dungeon.step = SET_OUT_STEP;
+        return true;
+    }
+
     // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c, WS3b): it takes the
     // kind it goes on as (AfterReady), its needs and step are cleared, so a restart loads no request for it, and its
     // deadline becomes the owner's (0 for a kind without one); a kind without assembly forgets its origin (it is back),

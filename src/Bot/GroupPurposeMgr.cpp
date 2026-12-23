@@ -6,6 +6,8 @@
 
 #include "GroupPurposeMgr.h"
 
+#include <algorithm>
+#include <array>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -17,8 +19,10 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "DisableMgr.h"
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
+#include "DungeonCompanyRules.h"
 #include "DungeonQuests.h"
 #include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
@@ -34,14 +38,17 @@
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QuestGroupBoard.h"
 #include "QuestGroupRules.h"
+#include "QuestIndex.h"
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
@@ -152,6 +159,118 @@ constexpr char const* QUESTING_FULL_WORD = "full";
 // its lead to the person
 constexpr char const* PERSON_WORD = "person";
 constexpr char const* PERSON_LEAD_WORD = "leader";
+
+// Groups-3 GC9: the `DungeonRun` row of a company's member that stays outside its dungeon and what it says, by Answer.
+// A line names the place's kind, never what is inside (GC.11)
+struct StayWords
+{
+    char const* row;
+    char const* text;
+    char const* fallback;
+};
+constexpr std::array<StayWords, 4> STAY_WORDS = {{
+    {"", "", ""},
+    {"answer level", "dungeon_company_level", "That one is not for my level. I'll wait outside."},
+    {"answer no_way", "dungeon_company_no_way", "I don't find a way in there on foot. I'll wait outside."},
+    {"answer not_there", "dungeon_company_not_there", "We can't take that place on. I'll wait outside."},
+}};
+
+// World thread: the member's row, and its line to the person in the party's chat when it speaks
+void SayStays(Player* member, uint32 map, uint32 dungeon, DungeonCompanyRules::Answer answer, bool speaks)
+{
+    StayWords const& words = STAY_WORDS[static_cast<size_t>(answer)];
+    EventLog::DungeonRun(member, map, words.row, dungeon);
+    if (speaks)
+        GET_PLAYERBOT_AI(member)->SayToParty(
+            PlayerbotTextMgr::instance().GetBotTextOrDefault(words.text, words.fallback, {}));
+}
+
+DungeonCatalog::Team TeamOf(Player const* member)
+{
+    return member->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+}
+
+// The member's answer to the dungeon (DungeonCompanyRules::Judge). The way is the catalogue's: straight at the member's
+// speed on the entrance's map, 0 from another map; the trip itself may still find none (QueueNoWay)
+DungeonCompanyRules::Answer AnswerOf(Player const* member, DungeonCatalog::Entry const& entry)
+{
+    float walkMinutes = -1.0f;
+    if (entry.ReachOf(TeamOf(member)) != DungeonCatalog::Reach::Finder)
+        walkMinutes = member->GetMapId() == entry.outsideMapId ? member->GetExactDist2d(entry.x, entry.y) /
+                                                                     std::max(member->GetSpeed(MOVE_RUN), 1.0f) / 60.0f
+                                                               : 0.0f;
+    bool const tierOpen = !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr);
+    DungeonWish::Dungeon const dungeon = DungeonCatalog::ToWish(entry, TeamOf(member), tierOpen, walkMinutes);
+    // A normal five-player dungeon binds nobody beyond its run (DungeonOffer)
+    return DungeonCompanyRules::Judge(&dungeon, member->GetLevel(), false, DungeonWish::Tuning());
+}
+
+// The dungeon's worth to a member that goes (DungeonWish::JoinerWorth), which picks the asker only: a first visit and
+// the dungeon's quests in its log. The planner's snapshot, with its gear and takeable quests, is not on this thread
+float WorthOf(Player* member, DungeonCatalog::Entry const& entry)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    std::vector<DungeonWish::DungeonQuest> quests;
+    if (index)
+        for (uint32 const id : entry.quests)
+            if (QuestStatus const status = member->GetQuestStatus(id);
+                status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE)
+                if (Planner::QuestRecord const* record = index->Find(id))
+                    quests.push_back({record, 0, 0.0f});
+
+    DungeonWish::Bot facts;
+    facts.level = member->GetLevel();
+    facts.firstVisit = !DungeonVisits::Finished(member->GetGUID().GetCounter(), entry.row.id);
+    facts.quests = quests;
+    DungeonWish::Dungeon const dungeon = DungeonCatalog::ToWish(entry, TeamOf(member), true, 0.0f);
+    return DungeonWish::JoinerWorth(dungeon, facts, false, DungeonWish::Tuning());
+}
+
+// The dungeon of the map; of several wings the one whose entrance puts a player nearest to the place
+DungeonCatalog::Entry const* WingAt(DungeonCatalog::Catalogue const& catalogue, Player const* person)
+{
+    DungeonCatalog::Entry const* wing = nullptr;
+    float nearest = 0.0f;
+    for (DungeonCatalog::Entry const& entry : catalogue.entries)
+    {
+        if (entry.mapId != person->GetMapId())
+            continue;
+        float const yards = person->GetExactDist(entry.insideX, entry.insideY, entry.insideZ);
+        if (!wing || yards < nearest)
+        {
+            wing = &entry;
+            nearest = yards;
+        }
+    }
+    return wing;
+}
+
+// World thread: a person of the group stands on the map
+bool PersonOnMap(Group const* group, uint32 map)
+{
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+            member && member->IsInWorld() && !member->IsBeingTeleported() && member->GetMapId() == map &&
+            GroupPurposeMgr::WhoIs(member) == CompanyRules::Who::Person)
+            return true;
+    return false;
+}
+
+DungeonCompanyRules::Entry EntryFactsOf(GroupPurposeMgr::ViewEntry const& purpose, Player const* bot)
+{
+    DungeonCompanyRules::Entry entry;
+    entry.withPerson = purpose.withPerson;
+    entry.kind = purpose.kind;
+    entry.state = purpose.state;
+    entry.step = purpose.step;
+    entry.dungeonMap = GroupPurposeMgr::DungeonMapOf(purpose);
+    entry.botMap = bot->GetMapId();
+    entry.personInside = purpose.personInside;
+    entry.goes =
+        std::find(purpose.stays.begin(), purpose.stays.end(), bot->GetGUID().GetCounter()) == purpose.stays.end();
+    entry.ending = purpose.ending;
+    return entry;
+}
 
 // A person's own join or leave row (the group's id), the row only: a person has no bot record. A logged-out member is
 // a person unless its account is a random bot's
@@ -312,6 +431,7 @@ void GroupPurposeMgr::Update(uint32 diff)
         // The first pass after the start: a stored purpose whose group did not survive ends, before a reused id
         // could inherit it (groups are loaded by now)
         _checkGroups = false;
+        std::vector<uint32> persons;
         for (Purpose const* purpose : _book.All())
         {
             if (!purpose->group)
@@ -321,11 +441,16 @@ void GroupPurposeMgr::Update(uint32 diff)
                 askers.push_back(purpose->asker);
             else if (purpose->kind == Kind::Questing)
                 LootFreeForAll(party);
+            else if (purpose->kind == Kind::Dungeon && CompanyRules::FirstPerson(RosterOf(party)))
+                persons.push_back(purpose->group);
         }
         for (uint32 const asker : askers)
             EndPurpose(asker, EndReason::Cancelled, 0, false);
+        for (uint32 const group : persons)
+            ApplyDungeon(group);
     }
 
+    WatchPersons(Now());
     EndHeldRuns(Now());
     SetOutParties(Now());
     JoinFinderParties();
@@ -647,7 +772,12 @@ uint32 GroupPurposeMgr::DungeonMapOf(ViewEntry const& purpose)
 
 bool GroupPurposeMgr::GoesIn(ViewEntry const& purpose, Player const* bot)
 {
-    return GroupPurposeRules::GoesIn(purpose.kind, purpose.state, purpose.step, DungeonMapOf(purpose), bot->GetMapId());
+    return DungeonCompanyRules::GoesInWithPerson(EntryFactsOf(purpose, bot));
+}
+
+WayIn GroupPurposeMgr::WayInOf(ViewEntry const& purpose, Player const* bot, bool finder)
+{
+    return DungeonCompanyRules::WayInOf(EntryFactsOf(purpose, bot), finder);
 }
 
 void GroupPurposeMgr::QueueJoin(uint32 group, uint32 member, bool leader)
@@ -666,6 +796,21 @@ void GroupPurposeMgr::QueueRunEnd(uint32 group, bool done)
     if (group)
         Push({done ? HookKind::RunDone : HookKind::RunFailed, group, 0});
 }
+
+void GroupPurposeMgr::NotePersonArrived(Player* player)
+{
+    Group const* group = player->GetGroup();
+    Map const* map = player->FindMap();
+    if (!group || !map || !map->IsDungeon())
+        return;
+    std::optional<ViewEntry> const purpose = PurposeOf(player);
+    if (!purpose || purpose->kind != Kind::Company || WhoIs(player) != CompanyRules::Who::Person)
+        return;
+
+    Push({HookKind::PersonArrived, group->GetGUID().GetCounter(), player->GetGUID().GetCounter(), map->GetId()});
+}
+
+void GroupPurposeMgr::QueueNoWay(uint32 group, uint32 member) { Push({HookKind::NoWay, group, member}); }
 
 void GroupPurposeMgr::Push(HookEvent const& event)
 {
@@ -757,6 +902,31 @@ void GroupPurposeMgr::Drain()
                 // A done run is each bot member's finished dungeon (WD5d): a first visit is no reason to come again
                 if (reason == EndReason::Done)
                     NoteVisits(purpose->group, purpose->target);
+                // Nobody goes in behind its person any more
+                if (_personParties.count(purpose->group))
+                    Publish();
+                break;
+            }
+            case HookKind::PersonArrived:
+                WalkIn(event.group, event.member, event.map);
+                break;
+            case HookKind::NoWay:
+            {
+                // Only a company's member may stay outside; a party bots made ends at its entry bound as before
+                auto const party = _personParties.find(event.group);
+                if (party == _personParties.end())
+                    break;
+                auto const answer = party->second.answers.find(event.member);
+                if (answer == party->second.answers.end() || answer->second != DungeonCompanyRules::Answer::Goes)
+                    break;
+                answer->second = DungeonCompanyRules::Answer::NoWay;
+                Purpose const* purpose = _book.ByGroup(event.group);
+                std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+                DungeonCatalog::Entry const* entry = purpose && catalogue ? catalogue->Find(purpose->target) : nullptr;
+                if (Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
+                    entry && IsBot(member))
+                    SayStays(member, entry->mapId, entry->row.id, answer->second, true);
+                ApplyDungeon(event.group);
                 break;
             }
         }
@@ -785,16 +955,31 @@ void GroupPurposeMgr::Save(Purpose const& purpose) const
     PlayerbotsDatabase.Execute(stmt);
 }
 
+void GroupPurposeMgr::DeleteRow(uint32 asker)
+{
+    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
+    stmt->SetData(0, asker);
+    PlayerbotsDatabase.Execute(stmt);
+}
+
 void GroupPurposeMgr::Publish()
 {
     auto view = std::make_shared<View>();
     for (Purpose const* purpose : _book.All())
     {
-        bool const withPerson = purpose->kind == Kind::Dungeon && purpose->group &&
-                                CompanyRules::IsCompany(RosterOf(sGroupMgr->GetGroupByGUID(purpose->group)));
-        ViewEntry const entry{purpose->asker,    purpose->group, purpose->kind,   purpose->state,
-                              purpose->deadline, purpose->map,   purpose->x,      purpose->y,
-                              purpose->z,        purpose->step,  purpose->target, withPerson};
+        ViewEntry entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline, purpose->map,
+                        purpose->x,     purpose->y,     purpose->z,    purpose->step,  purpose->target};
+        auto const party = purpose->kind == Kind::Dungeon ? _personParties.find(purpose->group) : _personParties.end();
+        if (party != _personParties.end())
+        {
+            entry.withPerson = true;
+            entry.personInside = party->second.inside;
+            entry.ending = _heldEnds.count(purpose->asker) != 0;
+            size_t stays = 0;
+            for (auto const& [member, answer] : party->second.answers)
+                if (answer != DungeonCompanyRules::Answer::Goes && stays < entry.stays.size())
+                    entry.stays[stays++] = member;
+        }
         view->byAsker.emplace(purpose->asker, entry);
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);
@@ -851,12 +1036,12 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     _entries.erase(asker);
     _finderJoins.erase(asker);
     _setOutAt.erase(asker);
+    if (ended->group)
+        _personParties.erase(ended->group);
     // The purpose's dungeon run goes with it, and its saved row (WD9c)
     DungeonRunMgr::Instance().NotePurposeEnded(asker);
 
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
-    stmt->SetData(0, asker);
-    PlayerbotsDatabase.Execute(stmt);
+    DeleteRow(asker);
     Publish();
     Emit(*ended, "ended", EndCode(reason, ended->step));
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) ended {}", KindWord(ended->kind), NameOf(asker),
@@ -985,16 +1170,23 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
 // member between maps is looked at in a later pass. Walks the set-out parties with a catalogue target only, and moves
 // a party whose members all stand inside to ALL_IN_STEP (WD6b). Dungeons-2 WE5: a party not all inside
 // Playerbots.Assembly.DungeonEntrySeconds after its set-out ends failed, never_in (EntryBoundPassed)
+// Groups-3 GC9: with a person, all in counts the persons and the members that go, and the bound runs from the person's
+// own entry (DungeonCompanyRules::AllIn, EntryBoundEnds); a member that comes later still writes its row
 void GroupPurposeMgr::NoteEntries(uint32 now)
 {
     std::vector<uint32> const out = _book.SetOutDungeons();
-    if (out.empty())
+    if (out.empty() && _personParties.empty())
         return;
     std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
     if (!catalogue)
         return;
 
-    uint32 const runSeconds = sPlayerbotAIConfig.Assembly.DungeonRunSeconds;
+    for (auto const& [group, party] : _personParties)
+        if (Purpose const* purpose = _book.ByGroup(group);
+            purpose && purpose->state == State::Ready && purpose->step > SET_OUT_STEP)
+            if (DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr)
+                NoteEntryRows(*purpose, *entry, now);
+
     uint32 const entryBound = sPlayerbotAIConfig.Assembly.DungeonEntrySeconds;
     std::vector<uint32> neverIn;
     for (uint32 const asker : out)
@@ -1003,26 +1195,15 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         DungeonCatalog::Entry const* entry = purpose->target ? catalogue->Find(purpose->target) : nullptr;
         if (!entry)
             continue;
-        std::unordered_map<uint32, EntrySeen>& seen = _entries[asker];
-        for (Player* member : BotMembers(*purpose))
-        {
-            if (!member->IsInWorld() || member->IsBeingTeleported())
-                continue;
-            EntrySeen& state = seen[member->GetGUID().GetCounter()];
-            EntryLook const look = LookAtEntry(state, member->GetMapId() == entry->mapId);
-            state = look.next;
-            if (!look.row)
-                continue;
-            DungeonCatalog::Team const team =
-                member->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
-            EventLog::DungeonRun(member, entry->mapId,
-                                 entry->ReachOf(team) == DungeonCatalog::Reach::Finder ? "enter finder" : "enter walk",
-                                 member->GetInstanceId(), MinutesSinceReady(purpose->deadline, runSeconds, now));
-        }
+        NoteEntryRows(*purpose, *entry, now);
+        auto const party = _personParties.find(purpose->group);
+        bool const withPerson = party != _personParties.end();
+        uint32 const personInAt = withPerson ? party->second.personInAt : 0;
         // Dungeons WD6b: once every member of the group stands in one instance of the dungeon, the party is all in,
         // the driver's cue (mod-dungeon-clear starts the run and calls NoteRunStarted). Read from the members' current
         // places, not from _entries, whose Inside stays after a member left
-        if (AllInside(purpose->group, entry->mapId, MemberPlaces(purpose->group)) && _book.AllIn(asker))
+        if (DungeonCompanyRules::AllIn(withPerson, purpose->group, entry->mapId, MemberPlaces(purpose->group)) &&
+            _book.AllIn(asker))
         {
             _setOutAt.erase(asker);
             Save(*purpose);
@@ -1030,7 +1211,9 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
             LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) is all in map {}", NameOf(asker),
                      purpose->group, entry->mapId);
         }
-        else if (EntryBoundPassed(purpose->step, _setOutAt.try_emplace(asker, now).first->second, now, entryBound))
+        else if (DungeonCompanyRules::EntryBoundEnds(withPerson, purpose->step,
+                                                     _setOutAt.try_emplace(asker, now).first->second, personInAt, now,
+                                                     entryBound))
             neverIn.push_back(asker);
     }
     // After the walk: an end drops the asker's entries
@@ -1039,6 +1222,25 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
         LOG_INFO("playerbots", "Group purpose: the dungeon party of {} is not all inside {} s after its set-out",
                  NameOf(asker), entryBound);
         EndPurpose(asker, EndReason::NeverIn, 0, true);
+    }
+}
+
+void GroupPurposeMgr::NoteEntryRows(Purpose const& purpose, DungeonCatalog::Entry const& entry, uint32 now)
+{
+    std::unordered_map<uint32, EntrySeen>& seen = _entries[purpose.asker];
+    for (Player* member : BotMembers(purpose))
+    {
+        if (!member->IsInWorld() || member->IsBeingTeleported())
+            continue;
+        EntrySeen& state = seen[member->GetGUID().GetCounter()];
+        EntryLook const look = LookAtEntry(state, member->GetMapId() == entry.mapId);
+        state = look.next;
+        if (look.row)
+            EventLog::DungeonRun(
+                member, entry.mapId,
+                entry.ReachOf(TeamOf(member)) == DungeonCatalog::Reach::Finder ? "enter finder" : "enter walk",
+                member->GetInstanceId(),
+                MinutesSinceReady(purpose.deadline, sPlayerbotAIConfig.Assembly.DungeonRunSeconds, now));
     }
 }
 
@@ -1186,25 +1388,33 @@ void GroupPurposeMgr::JoinFinderParties()
     }
 }
 
-// World thread, between map updates (dungeons WD6b): every member of the group as AllInside reads it; empty without
-// a group
-std::vector<MemberPlace> GroupPurposeMgr::MemberPlaces(uint32 groupId)
+// World thread, between map updates (dungeons WD6b): every member of the group as AllInside reads it, with a person's
+// party what AllIn asks besides (groups-3 GC9); empty without a group
+std::vector<DungeonCompanyRules::Place> GroupPurposeMgr::MemberPlaces(uint32 groupId) const
 {
-    std::vector<MemberPlace> places;
+    std::vector<DungeonCompanyRules::Place> places;
     Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
     if (!group)
         return places;
 
+    auto const party = _personParties.find(groupId);
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
         Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
-        MemberPlace place;
-        place.bot = IsBot(member);
-        if (place.bot)
+        DungeonCompanyRules::Place place;
+        place.online = member != nullptr;
+        place.at.bot = IsBot(member);
+        if (member)
         {
-            place.settled = member->IsInWorld() && !member->IsBeingTeleported();
-            place.map = member->GetMapId();
-            place.instance = member->GetInstanceId();
+            place.person = WhoIs(member) == CompanyRules::Who::Person;
+            place.at.settled = member->IsInWorld() && !member->IsBeingTeleported();
+            place.at.map = member->GetMapId();
+            place.at.instance = member->GetInstanceId();
+        }
+        if (party != _personParties.end())
+        {
+            auto const answer = party->second.answers.find(slot.guid.GetCounter());
+            place.goes = answer == party->second.answers.end() || answer->second == DungeonCompanyRules::Answer::Goes;
         }
         places.push_back(place);
     }
@@ -1240,6 +1450,8 @@ bool GroupPurposeMgr::HoldRunEnd(uint32 asker, EndReason reason)
         return false;
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) restore ended {}, held until all are out",
              KindWord(purpose->kind), NameOf(asker), purpose->group, EndWord(reason));
+    if (_personParties.count(purpose->group))
+        Publish();
     return true;
 }
 
@@ -1299,6 +1511,7 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
         _entries.erase(asker);
         _finderJoins.erase(asker);
         _setOutAt.erase(asker);
+        _personParties.erase(purpose.group);
         DungeonRunMgr::Instance().NotePurposeEnded(asker);
         // A finished dungeon is reset, so the group's next run of it is a fresh one (WF3)
         if (reason == EndReason::Done)
@@ -1387,9 +1600,7 @@ void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)
         return;
     }
 
-    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
-    stmt->SetData(0, asker);
-    PlayerbotsDatabase.Execute(stmt);
+    DeleteRow(asker);
     Save(*_book.ByAsker(to));
     Publish();
     LOG_INFO("playerbots", "Group purpose: questing of group {} passes from {} to {}", groupId, NameOf(asker),
@@ -1401,7 +1612,7 @@ void GroupPurposeMgr::Reseat(uint32 groupId, uint32 asker)
 // (Book::Reseat)
 void GroupPurposeMgr::ApplyCompany(uint32 groupId, CompanyRules::Event event)
 {
-    if (!groupId)
+    if (!groupId || ApplyDungeon(groupId))
         return;
 
     Group const* group = sGroupMgr->GetGroupByGUID(groupId);
@@ -1427,10 +1638,7 @@ void GroupPurposeMgr::ApplyCompany(uint32 groupId, CompanyRules::Event event)
                          NameOf(from), NameOf(outcome.owner));
                 break;
             }
-            PlayerbotsDatabasePreparedStatement* stmt =
-                PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
-            stmt->SetData(0, from);
-            PlayerbotsDatabase.Execute(stmt);
+            DeleteRow(from);
             Save(*_book.ByAsker(outcome.owner));
             Publish();
             LOG_INFO("playerbots", "Group purpose: company of group {} passes from {} to {}", groupId, NameOf(from),
@@ -1452,19 +1660,259 @@ void GroupPurposeMgr::ApplyCompany(uint32 groupId, CompanyRules::Event event)
         return;
     Purpose const* company = _book.ByGroup(groupId);
     uint32 const lead = CompanyRules::LeadTo(roster);
-    Group* led = sGroupMgr->GetGroupByGUID(groupId);
-    if (!company || company->kind != Kind::Company || !lead || !led)
-        return;
-    ObjectGuid const person = PlayerGuid(lead);
+    if (company && company->kind == Kind::Company)
+        PassLead(groupId, lead);
+}
+
+bool GroupPurposeMgr::PassLead(uint32 groupId, uint32 person)
+{
+    Group* group = person ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    ObjectGuid const guid = PlayerGuid(person);
     // ChangeLeader refuses an offline member and sends no update itself
-    if (!led->IsMember(person) || led->GetLeaderGUID() == person || !ObjectAccessor::FindConnectedPlayer(person))
-        return;
-    uint32 const from = led->GetLeaderGUID().GetCounter();
-    led->ChangeLeader(person);
-    led->SendUpdate();
-    EmitPerson(lead, EventLog::EventType::GroupJoin, groupId, PERSON_LEAD_WORD);
-    LOG_INFO("playerbots", "Group purpose: company of group {} is led by {} (was {})", groupId, NameOf(lead),
+    if (!group || !group->IsMember(guid) || group->GetLeaderGUID() == guid ||
+        !ObjectAccessor::FindConnectedPlayer(guid))
+        return false;
+
+    uint32 const from = group->GetLeaderGUID().GetCounter();
+    group->ChangeLeader(guid);
+    group->SendUpdate();
+    EmitPerson(person, EventLog::EventType::GroupJoin, groupId, PERSON_LEAD_WORD);
+    LOG_INFO("playerbots", "Group purpose: company of group {} is led by {} (was {})", groupId, NameOf(person),
              NameOf(from));
+    return true;
+}
+
+void GroupPurposeMgr::JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry,
+                                   PersonParty& party)
+{
+    // Outside the catalogue one bot speaks for all, whose answer is the same
+    bool said = false;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        uint32 const guid = slot.guid.GetCounter();
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (!IsBot(member) || WhoIs(member) != CompanyRules::Who::RandomBot || party.answers.count(guid))
+            continue;
+        DungeonCompanyRules::Answer const answer =
+            entry ? AnswerOf(member, *entry) : DungeonCompanyRules::Answer::NotThere;
+        party.answers.emplace(guid, answer);
+        if (answer == DungeonCompanyRules::Answer::Goes)
+            continue;
+        SayStays(member, map, entry ? entry->row.id : 0, answer, entry || !said);
+        said = true;
+    }
+}
+
+DungeonCompanyRules::Party GroupPurposeMgr::PartyOf(Group const* group, DungeonCatalog::Entry const* entry,
+                                                    PersonParty const& party)
+{
+    DungeonCompanyRules::Party members;
+    for (CompanyRules::Member const& slot : RosterOf(group))
+    {
+        DungeonCompanyRules::Member member;
+        member.guid = slot.guid;
+        member.who = slot.who;
+        member.leader = slot.leader;
+        Player* player = ObjectAccessor::FindConnectedPlayer(PlayerGuid(slot.guid));
+        member.online = player != nullptr;
+        auto const answer = party.answers.find(slot.guid);
+        member.goes = answer == party.answers.end() || answer->second == DungeonCompanyRules::Answer::Goes;
+        if (player)
+        {
+            member.alive = player->IsAlive();
+            member.tank = PlayerbotAI::IsTank(player, true);
+            if (entry && member.goes && slot.who == CompanyRules::Who::RandomBot)
+                member.worth = WorthOf(player, *entry);
+        }
+        members.push_back(member);
+    }
+    return members;
+}
+
+// World thread, from Drain (groups-3 GC9): the company's person stands in an instance. The purpose becomes the
+// dungeon's under a bot as its asker, set out at once, and the bots that go follow through the entrance; one that does
+// not says why, and with none the group stays a company. A raid, and a group above a dungeon's five, go as a company
+void GroupPurposeMgr::WalkIn(uint32 groupId, uint32 personGuid, uint32 map)
+{
+    Group* group = sGroupMgr->GetGroupByGUID(groupId);
+    Player* person = ObjectAccessor::FindConnectedPlayer(PlayerGuid(personGuid));
+    Purpose const* company = _book.ByGroup(groupId);
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!group || !person || !company || company->kind != Kind::Company || !catalogue ||
+        !group->IsMember(person->GetGUID()))
+        return;
+    // Out again by now, or on its way
+    if (!person->IsInWorld() || person->IsBeingTeleported() || person->GetMapId() != map)
+        return;
+    if (group->isRaidGroup() || group->GetMembersCount() > MAXGROUPSIZE)
+        return;
+
+    DungeonCatalog::Entry const* entry = WingAt(*catalogue, person);
+    PersonParty party;
+    JudgeMembers(group, map, entry, party);
+    DungeonCompanyRules::Outcome const outcome =
+        DungeonCompanyRules::Transition(company, DungeonCompanyRules::Event::Asked, PartyOf(group, entry, party));
+    if (!entry || outcome.move != DungeonCompanyRules::Move::Reopen)
+    {
+        LOG_INFO("playerbots", "Group purpose: company of group {} stays one in map {} (dungeon {}): no bot goes in",
+                 groupId, map, entry ? entry->row.id : 0);
+        return;
+    }
+
+    uint32 const now = Now();
+    uint32 const owner = company->asker;
+    Purpose request;
+    request.asker = outcome.asker;
+    request.kind = Kind::Dungeon;
+    request.map = entry->outsideMapId;
+    request.x = entry->x;
+    request.y = entry->y;
+    request.z = entry->z;
+    request.target = entry->row.id;
+    request.deadline = now + sPlayerbotAIConfig.Assembly.DungeonRunSeconds;
+    if (!_book.WalkIn(owner, request, now))
+    {
+        LOG_ERROR("playerbots", "Group purpose: company of group {} could not become the dungeon party of {}", groupId,
+                  NameOf(outcome.asker));
+        return;
+    }
+
+    party.inside = true;
+    party.personInAt = now;
+    _personParties[groupId] = std::move(party);
+    Purpose const purpose = *_book.ByAsker(outcome.asker);
+    DeleteRow(owner);
+    Save(purpose);
+    Publish();
+    LootAsParty(group);
+    Emit(purpose, "set", SecondsLeft(purpose, now));
+    LOG_INFO("playerbots", "Group purpose: company of group {} is the dungeon party of {} (dungeon {}, map {}), {} s",
+             groupId, NameOf(outcome.asker), entry->row.id, map, SecondsLeft(purpose, now));
+    PassLead(groupId, outcome.leadTo);
+    // Where each member stands now, so that its entry is seen as one (LookAtEntry)
+    NoteEntryRows(purpose, *entry, now);
+}
+
+// World thread, from ApplyCompany and Drain (groups-3 GC9): the purpose, the asker and the lead follow the group
+// (DungeonCompanyRules::Transition). Bots their person left behind go on as a party of bots, without the members that
+// stay outside: such a party goes in as a whole
+bool GroupPurposeMgr::ApplyDungeon(uint32 groupId)
+{
+    Purpose const* held = _book.ByGroup(groupId);
+    Group const* group = held && held->kind == Kind::Dungeon ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return false;
+    bool const withPerson = CompanyRules::FirstPerson(RosterOf(group)) != 0;
+    if (!withPerson && !_personParties.count(groupId))
+        return false;
+
+    PersonParty& party = _personParties[groupId];
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* entry = catalogue && held->target ? catalogue->Find(held->target) : nullptr;
+    if (entry && withPerson)
+        party.inside = PersonOnMap(group, entry->mapId);
+    // One that left and comes back is asked again
+    std::erase_if(party.answers, [group](auto const& answer) { return !group->IsMember(PlayerGuid(answer.first)); });
+    if (entry && withPerson && held->origin == Kind::Company)
+        JudgeMembers(group, entry->mapId, entry, party);
+    // A party that still gathers is assembly's, which seeks a lost member's successor itself
+    DungeonCompanyRules::Outcome outcome;
+    if (held->state == State::Ready)
+        outcome = DungeonCompanyRules::Transition(
+            held, withPerson ? DungeonCompanyRules::Event::Changed : DungeonCompanyRules::Event::PersonLeft,
+            PartyOf(group, entry, party));
+    if (outcome.move == DungeonCompanyRules::Move::End)
+    {
+        EndPurpose(held->asker, outcome.reason, 0, true);
+        return true;
+    }
+    if (outcome.move == DungeonCompanyRules::Move::Reseat)
+        PassDungeon(held->asker, outcome.asker);
+
+    std::vector<uint32> stays;
+    if (!withPerson)
+    {
+        for (auto const& [member, answer] : party.answers)
+            if (answer != DungeonCompanyRules::Answer::Goes)
+                stays.push_back(member);
+        _personParties.erase(groupId);
+        LOG_INFO("playerbots", "Group purpose: the dungeon party of group {} goes on without its person", groupId);
+    }
+    Publish();
+    PassLead(groupId, outcome.leadTo);
+    // A bot that joins is built as a member (ApplyCompany)
+    if (withPerson)
+        RebuildMembers(groupId);
+    if (!stays.empty())
+        Release(groupId, &stays);
+    return true;
+}
+
+void GroupPurposeMgr::WatchPersons(uint32 now)
+{
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue =
+        _personParties.empty() ? nullptr : DungeonCatalog::Current();
+    if (!catalogue)
+        return;
+
+    bool changed = false;
+    std::vector<uint32> judged;
+    for (auto& [groupId, party] : _personParties)
+    {
+        Purpose const* purpose = _book.ByGroup(groupId);
+        Group const* group = purpose ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+        DungeonCatalog::Entry const* entry = group ? catalogue->Find(purpose->target) : nullptr;
+        bool const inside = entry && PersonOnMap(group, entry->mapId);
+        changed = changed || inside != party.inside;
+        party.inside = inside;
+        if (!inside)
+            party.personInAt = 0;
+        else if (!party.personInAt)
+            party.personInAt = now;
+        // A member that was logged out at its question (a restart's too) answers now
+        size_t const answers = party.answers.size();
+        if (entry && purpose->origin == Kind::Company)
+            JudgeMembers(group, entry->mapId, entry, party);
+        if (party.answers.size() != answers)
+            judged.push_back(groupId);
+    }
+    if (changed)
+        Publish();
+    for (uint32 const groupId : judged)
+        ApplyDungeon(groupId);
+}
+
+void GroupPurposeMgr::PassDungeon(uint32 from, uint32 to)
+{
+    if (!_book.Reseat(from, to))
+    {
+        LOG_ERROR("playerbots", "Group purpose: the dungeon party of {} could not pass to {}", NameOf(from),
+                  NameOf(to));
+        return;
+    }
+
+    auto const pass = [from, to](auto& byAsker)
+    {
+        if (auto node = byAsker.extract(from))
+        {
+            node.key() = to;
+            byAsker.insert(std::move(node));
+        }
+    };
+    pass(_heldEnds);
+    pass(_setOutWaits);
+    pass(_entries);
+    pass(_finderJoins);
+    pass(_setOutAt);
+    DungeonQuests::Forget(from);
+    Purpose const& purpose = *_book.ByAsker(to);
+    DungeonRunMgr::Instance().NotePurposeEnded(from);
+    if (purpose.step == RUN_STEP)
+        DungeonRunMgr::Instance().NoteRunStarted(to, purpose.group);
+    DeleteRow(from);
+    Save(purpose);
+    LOG_INFO("playerbots", "Group purpose: the dungeon party of group {} passes from {} to {}", purpose.group,
+             NameOf(from), NameOf(to));
 }
 
 void GroupPurposeMgr::SetCompany(uint32 groupId, uint32 owner, CompanyRules::Aim const& aim)
@@ -1523,7 +1971,7 @@ void GroupPurposeMgr::RebuildMembers(uint32 groupId)
     }
 }
 
-void GroupPurposeMgr::Release(uint32 groupId)
+void GroupPurposeMgr::Release(uint32 groupId, std::vector<uint32> const* only)
 {
     Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
     if (!group)
@@ -1535,6 +1983,8 @@ void GroupPurposeMgr::Release(uint32 groupId)
     std::vector<ObjectGuid> offline;
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
+        if (only && std::find(only->begin(), only->end(), slot.guid.GetCounter()) == only->end())
+            continue;
         if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
         {
             if (IsBot(member))

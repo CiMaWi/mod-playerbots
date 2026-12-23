@@ -18,6 +18,7 @@
 #include "BotTravel.h"
 #include "DungeonCatalog.h"
 #include "DungeonQuests.h"
+#include "FollowRules.h"
 #include "GameTime.h"
 #include "GossipDef.h"
 #include "Group.h"
@@ -110,7 +111,9 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         // The purpose's deadline, read again: a hand-over (dungeons WD5c) moves it, and the trip in (WD6a) runs to it
         data->joined = true;
         data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
-        bool const held = GroupPurposeRules::WaitsToSetOut(purpose->kind, purpose->state, purpose->step);
+        // Groups-3 GC9: a person that goes in ends the wait at the meeting place
+        bool const held = GroupPurposeRules::WaitsToSetOut(purpose->kind, purpose->state, purpose->step) &&
+                          !GroupPurposeMgr::GoesIn(*purpose, bot);
         if (purpose->state == GroupPurposeRules::State::Ready && !held)
         {
             // Dungeons WD6a: a set-out party with a catalogue dungeon goes in (GroupPurposeRules::GoesIn); inside, the
@@ -124,9 +127,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             {
                 DungeonCatalog::Team const team =
                     bot->GetTeamId() == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
-                switch (GroupPurposeRules::WayInOf(purpose->kind, purpose->state, purpose->step, entry->mapId,
-                                                   bot->GetMapId(),
-                                                   entry->ReachOf(team) == DungeonCatalog::Reach::Finder))
+                switch (GroupPurposeMgr::WayInOf(*purpose, bot, entry->ReachOf(team) == DungeonCatalog::Reach::Finder))
                 {
                     case GroupPurposeRules::WayIn::Walk:
                         return GoIn(entry->mapId, entry->insideX, entry->insideY, entry->insideZ);
@@ -336,8 +337,11 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
 {
     // The cross-map walk goes by trip: the route's Portal link is its portal leg, which walks into the entrance's
     // trigger (UsePortal), and the far teleport keeps the status that holds the trip. A refused or failed trip ends the
-    // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again
-    GoTo(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS);
+    // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again. Groups-3 GC9: a member
+    // of a person's party that no way leads in stays outside instead, and says so
+    if (GoTo(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS) == ::GoTo::Answer::Failed &&
+        FollowFar::NoTripReaches(::GoTo::CauseOf(LostWayWord())) && bot->GetGroup())
+        GroupPurposeMgr::Instance().QueueNoWay(bot->GetGroup()->GetGUID().GetCounter(), bot->GetGUID().GetCounter());
     return true;
 }
 

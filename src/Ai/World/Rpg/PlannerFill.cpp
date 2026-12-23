@@ -149,11 +149,15 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
     state.purposeBits = 0;
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = purposes.PurposeOf(bot))
     {
-        state.purposeBits =
-            STATE_PURPOSE_BIT |
-            ((static_cast<uint32>(purpose->state) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
-            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
-            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
+        // Groups-3 GC9: a person's party goes in and out with its person at one state: a member on its way in plans as
+        // one that gathers (FillSnapshot)
+        GroupPurposeRules::State const planned = purpose->withPerson && GroupPurposeMgr::GoesIn(*purpose, bot)
+                                                     ? GroupPurposeRules::State::Gathering
+                                                     : purpose->state;
+        state.purposeBits = STATE_PURPOSE_BIT |
+                            ((static_cast<uint32>(planned) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
+                            (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
+                            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
     }
     return state.purposeBits;
 }
@@ -1077,7 +1081,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
+            {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };

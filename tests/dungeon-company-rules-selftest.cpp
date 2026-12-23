@@ -660,6 +660,14 @@ void Changes()
     Check(restarted.Admit(dungeon) == Book::Result::Ok, "a company's dungeon may be stored");
     Check(GroupPurposeRules::ReturnsAs(dungeon) == Kind::Dungeon && !book.Return(4),
           "it ends as itself: no company is left to a bot");
+    Book walked;
+    Check(walked.Set(company, 1) == Book::Result::Ok && walked.WalkIn(1, request, 1), "the person walked in");
+    Purpose const* party = walked.ByGroup(GROUP);
+    Check(party && party->asker == 4 && party->state == State::Ready &&
+              party->step == GroupPurposeRules::SET_OUT_STEP && party->deadline == request.deadline &&
+              party->origin == Kind::Company && walked.Holds(),
+          "its party is Ready and set out at once, under its bot");
+    Check(!walked.WalkIn(4, request, 1), "a dungeon party does not walk in again");
     Check(CompanyRules::StandsWithPerson(false, Kind::Dungeon, true) &&
               !CompanyRules::StandsWithPerson(false, std::nullopt, true),
           "its members stand with the person");
@@ -728,6 +736,9 @@ void Inside()
 
     Entry entry{true, Kind::Dungeon, State::Ready, GroupPurposeRules::RUN_STEP, DUNGEON_MAP, 0, true, true, false};
     Check(GoesInWithPerson(entry), "a late bot goes in while the run goes");
+    Check(WayInOf(entry, false) == GroupPurposeRules::WayIn::Walk &&
+              WayInOf(entry, true) == GroupPurposeRules::WayIn::Finder,
+          "on foot, or by the finder where the catalogue says so");
     entry.ending = true;
     Check(!GoesInWithPerson(entry), "not once the run ended");
 

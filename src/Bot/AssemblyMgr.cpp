@@ -618,7 +618,9 @@ void AssemblyMgr::HandOver(uint32 asker)
     Group* group = purpose && purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr;
     auto const tankSlot = std::find_if(handed->slots.begin(), handed->slots.end(),
                                        [](Slot const& slot) { return slot.role == Role::Tank && slot.member; });
-    if (dungeon && group && tankSlot != handed->slots.end())
+    // Groups-3 GC9 (GC.4): a person in the group leads, never the tank
+    bool const personLeads = group && CompanyRules::FirstPerson(GroupPurposeMgr::RosterOf(group));
+    if (dungeon && group && !personLeads && tankSlot != handed->slots.end())
     {
         ObjectGuid const tank = PlayerGuid(tankSlot->member);
         // ChangeLeader refuses an offline member and sends no update itself

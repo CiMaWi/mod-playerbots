@@ -653,6 +653,8 @@ public:
         // A bot whose active talent group is not its place's queues the context swap (loadouts WLO3; the carrier of the
         // leave's teleport and of a deferral)
         Loadout::OnMapChanged(player);
+        // Groups-3 GC9: a person that walks into a dungeon with its company (one pointer check ungrouped)
+        GroupPurposeMgr::Instance().NotePersonArrived(player);
 
         if (!IsSelfBot(player))
             return;

@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_GROUPPURPOSEMGR_H
 #define _PLAYERBOT_GROUPPURPOSEMGR_H
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,17 @@
 #include "CompanyRules.h"
 #include "Define.h"
 #include "GroupPurposeRules.h"
+
+namespace DungeonCatalog
+{
+struct Entry;
+}
+namespace DungeonCompanyRules
+{
+enum class Answer : uint8_t;
+struct Member;
+struct Place;
+}  // namespace DungeonCompanyRules
 
 class ChatHandler;
 class Group;
@@ -47,6 +59,11 @@ public:
         uint8 step = 0;           // assembly's current step (WS12e: city sends the asker to a capital)
         uint32 target = 0;        // the kind's target (a dungeon's catalogue id, dungeons WD6a), 0 for none
         bool withPerson = false;  // a dungeon's party that holds a person (groups-3 GC8), as of the last publish
+        // Groups-3 GC9, of such a party: a person stands on the dungeon's map; its run ended; the members that stay
+        // outside (DungeonCompanyRules::Judge), 0 for none
+        bool personInside = false;
+        bool ending = false;
+        std::array<uint32, CompanyRules::MAX_BOTS> stays{};
     };
     struct View
     {
@@ -133,9 +150,12 @@ public:
     static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
     // Any thread (dungeons WD6a): the purpose's dungeon map, from its target's catalogue entry; 0 when it names none
     static uint32 DungeonMapOf(ViewEntry const& purpose);
-    // The bot's own thread (dungeons WD6a, GroupPurposeRules::GoesIn): the bot is a member of a set-out dungeon party
-    // and not on the dungeon's map yet
+    // The bot's own thread (dungeons WD6a; groups-3 GC9: DungeonCompanyRules::GoesInWithPerson): the bot is a member of
+    // a set-out dungeon party and not on the dungeon's map yet; with a person in the party, it goes and a person stands
+    // inside
     static bool GoesIn(ViewEntry const& purpose, Player const* bot);
+    // The bot's own thread: how it goes in, none while GoesIn is false (DungeonCompanyRules::WayInOf)
+    static GroupPurposeRules::WayIn WayInOf(ViewEntry const& purpose, Player const* bot, bool finder);
     // Any thread, O(1) (WS13b, WS.33): whether the bot's group keeps it from its errands (NQ.15): every group but one
     // whose purpose lets its members play free (a Questing group: its member runs its errand and the group waits for
     // it); false for a lone bot. The bot's group is read: the bot's own thread
@@ -162,6 +182,12 @@ public:
     // its deadline
     void QueueRunEnd(uint32 group, bool done);
 
+    // Groups-3 GC9. The player's map thread, every map arrival: a person whose group is a company arrived in an
+    // instance; queue only, the world thread makes the company a dungeon party (WalkIn)
+    void NotePersonArrived(Player* player);
+    // Any thread: no way leads the member into its dungeon (its trip's answer); queue only. It stays outside
+    void QueueNoWay(uint32 group, uint32 member);
+
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds> [<target>]] | purpose end <bot> |
     // check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
@@ -178,7 +204,9 @@ private:
         Leave,  // any other removal (WS12d: assembly loses the member)
         Disband,
         RunDone,  // dungeons WD5c: the driver's run end
-        RunFailed
+        RunFailed,
+        PersonArrived,  // groups-3 GC9: a company's person stands in an instance
+        NoWay           // groups-3 GC9: no way leads the member into its dungeon
     };
     // A run end held until the members are out (dungeons WD5c)
     struct HeldEnd
@@ -191,6 +219,16 @@ private:
         HookKind kind;
         uint32 group;
         uint32 member;
+        uint32 map = 0;
+    };
+    // Groups-3 GC9: a dungeon purpose whose group holds a person
+    struct PersonParty
+    {
+        bool inside = false;    // a person stands on the dungeon's map, as of the last pass
+        uint32 personInAt = 0;  // since when (game seconds), the entry bound's start; 0: none inside
+        // A company's members' answers to the dungeon (Judge, the trip's), by guid; empty for a party bots made, whose
+        // members agreed when they took its offer
+        std::unordered_map<uint32, DungeonCompanyRules::Answer> answers;
     };
 
     GroupPurposeMgr() = default;
@@ -205,8 +243,9 @@ private:
     void SetOutParties(uint32 now);
     void JoinFinderParties();
     void NoteEntries(uint32 now);
+    void NoteEntryRows(GroupPurposeRules::Purpose const& purpose, DungeonCatalog::Entry const& entry, uint32 now);
     static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
-    static std::vector<GroupPurposeRules::MemberPlace> MemberPlaces(uint32 group);
+    std::vector<DungeonCompanyRules::Place> MemberPlaces(uint32 group) const;
     static bool AnyBotInDungeon(uint32 group);
     // WS3b: an elite request's purpose that holds a living group quests on instead of ending (Book::Return), and a
     // questing group's dungeon at its end (dungeons WD26) once no bot member stands in a dungeon; the request ends with
@@ -221,7 +260,27 @@ private:
     // held, pass to the next person, or end
     void ApplyCompany(uint32 group, CompanyRules::Event event);
     void SetCompany(uint32 group, uint32 owner, CompanyRules::Aim const& aim);
-    static void Release(uint32 group);
+    // Groups-3 GC9: the company's person stands in an instance: its purpose becomes the dungeon's
+    // (DungeonCompanyRules::Transition), or its bots say why none goes
+    void WalkIn(uint32 group, uint32 person, uint32 map);
+    // Groups-3 GC9: a member or an answer changed in a group that holds a dungeon purpose. False when it holds none
+    // or bots alone
+    bool ApplyDungeon(uint32 group);
+    // The once-a-second look at the dungeon parties with a person: whether one stands inside
+    void WatchPersons(uint32 now);
+    // The answers of the group's bots that have none yet; one that stays outside says why. entry null: the place is not
+    // in the catalogue
+    static void JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry, PersonParty& party);
+    static std::vector<DungeonCompanyRules::Member> PartyOf(Group const* group, DungeonCatalog::Entry const* entry,
+                                                            PersonParty const& party);
+    // The dungeon purpose passes from its asker to another member, with all that is kept by asker
+    void PassDungeon(uint32 from, uint32 to);
+    // Deletes the asker's stored row
+    static void DeleteRow(uint32 asker);
+    // The person takes the group's lead; false when it leads already or cannot
+    static bool PassLead(uint32 group, uint32 person);
+    // The group's bots leave it, or of them those in `only`
+    static void Release(uint32 group, std::vector<uint32> const* only = nullptr);
     static void RebuildMembers(uint32 group);
 
     // Shared with the hooks
@@ -246,6 +305,9 @@ private:
     // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
     // start; a restart starts it again; dropped at all in and by EndPurpose
     std::unordered_map<uint32, uint32> _setOutAt;
+    // Groups-3 GC9: the dungeon purposes with a person, by group; set at the change that makes one (a restart: at the
+    // first pass), dropped when the last person leaves and at the purpose's end
+    std::unordered_map<uint32, PersonParty> _personParties;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

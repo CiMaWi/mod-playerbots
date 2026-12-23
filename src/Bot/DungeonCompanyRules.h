@@ -207,6 +207,17 @@ inline bool GoesInWithPerson(Entry const& entry)
            entry.botMap != entry.dungeonMap && entry.personInside && entry.goes && !entry.ending;
 }
 
+// How a member that goes in gets there (GroupPurposeRules::WayInOf). finder: the catalogue names the finder for its
+// faction, which no company's member goes by (Judge); one of a bots' party that a person joined stands at the meeting
+// place
+inline GroupPurposeRules::WayIn WayInOf(Entry const& entry, bool finder)
+{
+    if (!GoesInWithPerson(entry))
+        return GroupPurposeRules::WayIn::None;
+
+    return finder ? GroupPurposeRules::WayIn::Finder : GroupPurposeRules::WayIn::Walk;
+}
+
 struct Place
 {
     GroupPurposeRules::MemberPlace at;
