@@ -44,6 +44,11 @@ bool ImprovedScorchTalentTrigger::IsActive()
            bot->HasAura(SPELL_IMPROVED_SCORCH_R1);
 }
 
+bool ManaForIceBlockTrigger::IsActive()
+{
+    return KeepsManaForIceBlock(botAI) && botAI->HasAura("mana shield", bot);
+}
+
 bool NoManaGemTrigger::IsActive()
 {
     static const std::vector<uint32> gemIds = {
