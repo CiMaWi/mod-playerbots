@@ -186,6 +186,17 @@ private:
                 rules.Window = 2;
                 rules.FirmYards = 0.0f;
                 break;
+            case 5:  // two of their places at a time, wherever they are, instead of one after the other
+                rules.Window = 2;
+                rules.FirmYards = 0.0f;
+                break;
+            case 6:  // both: two places at a time, and one strong group rides back
+                rules.Window = 2;
+                rules.FirmYards = 0.0f;
+                rules.RecallHands = 20;
+                rules.RecallMost = 0.6f;
+                rules.RecallsAsOne = true;
+                break;
             default:
                 break;
         }
