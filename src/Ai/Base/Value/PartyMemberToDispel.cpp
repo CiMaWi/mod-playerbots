@@ -18,6 +18,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "ReactionKeys.h"
 #include "SpellMgr.h"
 
 namespace
@@ -29,6 +30,9 @@ struct Range
     float hostile;
 };
 
+// Asked again this soon it is the same check: the trigger, its row and the action read one pick
+constexpr uint32 SAME_CHECK_MS = 10;
+
 DispelRules::Role RoleOf(Player* player)
 {
     if (PlayerbotAI::IsHeal(player))
@@ -39,10 +43,14 @@ DispelRules::Role RoleOf(Player* player)
 
 Unit* PartyMemberToDispel::Get()
 {
-    // A cached value older than the cadence's interval is computed again; without the cadence nothing changes
-    if (lastCheckTime && botAI->GetTactics().IsNaturalCadenceActive() &&
-        getMSTime() - lastCheckTime >=
-            ReactionCheckIntervalMs(checkInterval, true, sPlayerbotAIConfig.NaturalCadence.CheckMs))
+    // A cached value older than the cadence's interval is computed again, and one of an earlier update once the answer
+    // to an aura is due
+    uint32 const now = getMSTime();
+    uint32 const ageMs = now - lastCheckTime;
+    bool const cadence = botAI->GetTactics().IsNaturalCadenceActive();
+    uint32 const cadenceMs = ReactionCheckIntervalMs(checkInterval, true, sPlayerbotAIConfig.NaturalCadence.CheckMs);
+    if (lastCheckTime &&
+        ((cadence && ageMs >= cadenceMs) || (ageMs >= SAME_CHECK_MS && ReactionKeys::AuraDue(botAI, now))))
         lastCheckTime = 0;
 
     return PartyMemberValue::Get();

@@ -137,6 +137,9 @@ constexpr uint32 PushbackReachMs = 1000;
 // combat (BotEvents::FALLBACK_COMBAT_MS at skill 1's stretch of 3, the stagger and a tick), or a slow bot's event would
 // begin anew at each look and its answer never be due
 constexpr uint32 QuietGapMs = 3500;
+// Away: a wait longer than any cast or channel of the bot ends what it had in view; and what an unasked event loses
+constexpr uint32 AwayMaxMs = 12000;
+constexpr uint32 AwayUnseenMs = 2000;
 // The second look at a missed event comes a second draw later, this many times as long: attention has to come back
 // to it (about 3 s at skill 1, under 1 s at 99)
 constexpr uint32 MissStretch = 3;
@@ -217,10 +220,11 @@ inline bool CanPass(Event const& event, uint32 nowMs)
 
 inline bool Ready(Event const& event, uint32 nowMs) { return CanPass(event, nowMs) && !Before(nowMs, event.DueMs); }
 
-// It waits for its answer and occupies the bot
+// The bot's reaction to it runs and occupies the bot: until the answer is due, whether one can be given then or not
 inline bool IsOpen(Event const& event, uint32 nowMs)
 {
-    return !event.Answered && !event.BarGone && CanPass(event, nowMs) && nowMs - event.LastLookMs <= QuietGapMs;
+    return Before(nowMs, event.DueMs) && !event.Answered && !event.BarGone && CanPass(event, nowMs) &&
+           nowMs - event.LastLookMs <= QuietGapMs;
 }
 
 inline uint32 OpenEvents(Ring const& ring, uint32 nowMs, Event const* except = nullptr)
@@ -443,14 +447,23 @@ inline void Ended(Event& event, Bot const& bot, ReactionParams const& params, ui
 // The bot still has it in view, whatever it would be keyed by now
 inline void Look(Event& event, uint32 nowMs) { event.LastLookMs = nowMs; }
 
-// The bot's own cast from fromMs to toMs kept it from looking: that is no quiet gap for what it looked at until then.
-// Only for what has no visible start, which nothing else keeps
+// Between two of its checks, at fromMs and toMs, the bot could not look (its own cast or channel, a wait an action
+// asked for, a slow regular check): no quiet gap for what it looked at in the first one. What it did not look at then
+// was perhaps only outranked by the action that made it wait, so it lasts through one such wait and not through a
+// second. Only for what has no visible start, which nothing else keeps
 inline void Away(Ring& ring, uint32 fromMs, uint32 toMs)
 {
+    if (toMs - fromMs > AwayMaxMs)
+        return;
+
     for (Event& event : ring.Events)
-        if (event.Used && !HasVisibleStart(event.What.Type) && Before(event.LastLookMs, toMs) &&
-            !Before(event.LastLookMs + QuietGapMs, fromMs))
-            event.LastLookMs = toMs;
+    {
+        if (!event.Used || HasVisibleStart(event.What.Type) || Before(event.LastLookMs + QuietGapMs, fromMs))
+            continue;
+
+        uint32 const idleMs = Before(event.LastLookMs, fromMs) ? fromMs - event.LastLookMs + AwayUnseenMs : 1;
+        event.LastLookMs = Later(event.LastLookMs, toMs - idleMs);
+    }
 }
 
 // The answer is out: after the bar's end there is no second one. While it runs, another button needs no new reaction.
@@ -473,26 +486,40 @@ inline void MakeDue(Event& event, uint32 nowMs)
 }
 
 // From now to the earliest due time ahead, UINT32_MAX without one: a timer of the bot. One that is over is not named,
-// or the timer would never rest
+// or the timer would never rest. What has no visible start is over once the bot has not looked for QuietGapMs, so where
+// its due time lies beyond that the timer comes for a look before
 inline uint32 NextDue(Ring const& ring, uint32 nowMs)
 {
     uint32 next = UINT32_MAX;
     for (Event const& event : ring.Events)
-        if (Before(nowMs, event.DueMs) && CanPass(event, nowMs))
-            next = std::min(next, event.DueMs - nowMs);
+    {
+        if (!Before(nowMs, event.DueMs) || !CanPass(event, nowMs))
+            continue;
+
+        uint32 wakeMs = event.DueMs;
+        if (!HasVisibleStart(event.What.Type) && Before(event.LastLookMs + QuietGapMs, event.DueMs))
+        {
+            wakeMs = event.LastLookMs + QuietGapMs - LateLookMs;
+            if (!Before(nowMs, wakeMs))
+                continue;
+        }
+
+        next = std::min(next, wakeMs - nowMs);
+    }
 
     return next;
 }
 
-// An event of the kind waits and is due: a question asked at intervals is asked now. It goes quiet by itself when the
-// question no longer finds the event (QuietGapMs), at once with Ended
-inline bool AnyDue(Ring const& ring, Kind kind, uint32 nowMs)
+// The event of the kind whose answer became due within the last QuietGapMs: a question asked at intervals is asked now,
+// however long ago the bot last looked, and goes on being asked while the answer that may go waits for the global
+// cooldown. nullptr for none; Ended takes one out whose cause is gone
+inline Event* DueEvent(Ring& ring, Kind kind, uint32 nowMs)
 {
-    for (Event const& event : ring.Events)
-        if (event.What.Type == kind && IsOpen(event, nowMs) && Ready(event, nowMs))
-            return true;
+    for (Event& event : ring.Events)
+        if (event.What.Type == kind && Ready(event, nowMs) && nowMs - event.DueMs <= QuietGapMs)
+            return &event;
 
-    return false;
+    return nullptr;
 }
 
 // The last the bot saw of the kind about the unit, its bar gone or not, the running one first (a bar lost from view

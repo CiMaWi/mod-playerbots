@@ -29,11 +29,14 @@ public:
     bool Passes(SkillReaction::Event& event, uint32 nowMs) { return SkillReaction::Passes(ring, event, nowMs); }
     // The bar the event is about was gone at goneMs; it would have run to barEndMs (an aura: goneMs)
     void Ended(SkillReaction::Event& event, uint32 goneMs, uint32 barEndMs);
-    // The bot's own cast from fromMs to toMs: it could not look meanwhile. Asked before each Open; one pass per cast
-    void Away(uint32 fromMs, uint32 toMs);
+    // The bot's checks at fromMs and toMs had none between them: it could not look meanwhile. Before the second one
+    void Away(uint32 fromMs, uint32 toMs) { SkillReaction::Away(ring, fromMs, toMs); }
 
     uint32 NextDue(uint32 nowMs) const { return SkillReaction::NextDue(ring, nowMs); }
-    bool AnyDue(SkillReaction::Kind kind, uint32 nowMs) const { return SkillReaction::AnyDue(ring, kind, nowMs); }
+    SkillReaction::Event* DueEvent(SkillReaction::Kind kind, uint32 nowMs)
+    {
+        return SkillReaction::DueEvent(ring, kind, nowMs);
+    }
     SkillReaction::Event* Latest(SkillReaction::Kind kind, uint64 unit)
     {
         return SkillReaction::Latest(ring, kind, unit);
@@ -48,7 +51,6 @@ public:
 private:
     SkillReaction::Ring ring;
     SkillReaction::Bot bot;
-    uint32 awayToMs = 0;  // the end of the own cast Away has counted
 };
 
 #endif

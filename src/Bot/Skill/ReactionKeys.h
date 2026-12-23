@@ -27,6 +27,9 @@ std::optional<SkillReaction::Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint3
 // What another unit put on this one to hold it: a loss of control before a root, a root before a silence, that before a
 // slow, the oldest of its kind. movementOnly: roots and slows alone
 std::optional<SkillReaction::Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs);
+// The answer to an aura the bot saw is due and the aura is still there: whoever asks for it at intervals asks now
+// (Trigger::CheckIntervalMs, PartyMemberToDispel). Ends the due events of auras that are gone
+bool AuraDue(PlayerbotAI* botAI, uint32 nowMs);
 // The ground effect that has hurt the bot the longest (a trap or a trigger creature has no visible start)
 std::optional<SkillReaction::Key> OnGround(Player const* bot, uint32 nowMs);
 }  // namespace ReactionKeys

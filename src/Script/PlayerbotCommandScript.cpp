@@ -111,6 +111,7 @@
 #include "StrengthRead.h"
 #include "StringConvert.h"
 #include "Tactics.h"
+#include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrderStatus.h"
@@ -549,6 +550,9 @@ public:
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
             // Awareness-4 AU41: a player put into a recorded scene's moment (it changes the player: a cheat)
             {"stage", Stage::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            // Tests: a bot or a creature casts on order, a bot is hurt (they change the world: cheats)
+            {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
+            {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
             {"bridge", playerbotsBridgeCommandTable},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},

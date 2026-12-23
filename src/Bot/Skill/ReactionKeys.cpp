@@ -9,10 +9,14 @@
 #include <algorithm>
 #include <initializer_list>
 
+#include "BotSkill.h"
 #include "DispelFacts.h"
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
+#include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -85,6 +89,7 @@ std::optional<Key> OnCast(Unit const* caster, uint32 nowMs)
 
 std::optional<Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint32 nowMs)
 {
+    PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::DispelWalk"));
     Aura const* const aura = unit ? DispelFacts::WorstAura(botAI, unit, dispelMask) : nullptr;
     if (!aura)
         return std::nullopt;
@@ -111,6 +116,25 @@ std::optional<Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs)
         return std::nullopt;
 
     return AuraKey(Kind::Aura, unit->GetGUID().GetRawValue(), aura, nowMs);
+}
+
+bool AuraDue(PlayerbotAI* botAI, uint32 nowMs)
+{
+    BotReactions& reactions = botAI->GetBotSkill().Reactions();
+    for (size_t i = 0; i < SkillReaction::RingSize; ++i)
+    {
+        SkillReaction::Event* const event = reactions.DueEvent(Kind::Aura, nowMs);
+        if (!event)
+            return false;
+
+        Unit const* const unit = ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(event->What.Unit));
+        if (unit && unit->HasAura(event->What.Id))
+            return true;
+
+        reactions.Ended(*event, nowMs, nowMs);
+    }
+
+    return false;
 }
 
 std::optional<Key> OnGround(Player const* bot, uint32 nowMs)

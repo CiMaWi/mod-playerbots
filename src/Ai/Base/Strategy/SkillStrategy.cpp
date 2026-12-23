@@ -545,17 +545,21 @@ SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass
 
 namespace
 {
+// cast and gcd: when the bot's last own cast and, in a match, its last global cooldown ended or will: a pass later than
+// its due time waited for them
 void TraceEvent(char const* stage, PlayerbotAI* botAI, SkillNoticeCategory category, SkillReaction::Event const& event,
                 ReactionBusyAnswer busy, uint32 ownMs, uint32 nowMs)
 {
+    ReactionBusyState const& own = botAI->GetTactics().GetReactionBusy();
     LOG_TRACE("playerbots.reaction",
               "reaction {} bot {} cat {} skill {} kind {} unit {} id {} at {} due {} draw {} missed {} type {} "
-              "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} now {}",
+              "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} cast {} gcd {} now {}",
               stage, botAI->GetBot()->GetGUID().GetCounter(), static_cast<uint32>(category), botAI->GetPvpSkill(),
               static_cast<uint32>(event.What.Type), event.What.Unit, event.What.Id, event.AtMs, event.DueMs,
               event.DrawMs, event.Missed ? 1 : 0, static_cast<uint32>(event.Type), static_cast<uint32>(event.Options),
               static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs,
-              event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, nowMs);
+              event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, own.CastEndMs,
+              own.GcdEndMs, nowMs);
 }
 
 // The enemy's bar a kick must come in time for, its time left; 0 without one (a channel is worth cutting late)
@@ -585,9 +589,6 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
         if (SkillReaction::Event* const late = reactions.LatePick(now);
             late && late->What.Unit == target->GetGUID().GetRawValue())
             return reactions.Passes(*late, now);
-
-    if (busy.CastEndMs != 0)
-        reactions.Away(busy.CastStartMs, SkillReaction::Before(now, busy.CastEndMs) ? now : busy.CastEndMs);
 
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     if (!event)

@@ -426,6 +426,7 @@ enum : uint32
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
+    TestCast = 1u << 14,    // a test's casts and hits wait or run (TestCaster::Update)
 };
 }  // namespace BotWork
 
@@ -771,6 +772,9 @@ public:
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
+    // The next check, of both engines, no later than the earliest due time of what the bot has seen; after the delay
+    // was set
+    void WakeForDue();
     uint32 LastWokenBy() const { return lastWokenBy; }
     // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
     // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
@@ -951,6 +955,7 @@ protected:
     std::atomic<uint32> events{0};
     bool wasMoving = false;
     bool wasCasting = false;
+    uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
     // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
     ObjectGuid petSeen;

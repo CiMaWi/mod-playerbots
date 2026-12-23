@@ -12,7 +12,6 @@
 void BotReactions::SetSkill(BotSkillProfile const& profile, uint64 guid)
 {
     ring = SkillReaction::Ring();
-    awayToMs = 0;
     bot.Guid = guid;
     bot.State = profile.reactionState;
     bot.Types = profile.reactionTypes;
@@ -34,13 +33,4 @@ void BotReactions::Add(SkillReaction::Event& event, SkillReaction::Additions con
 void BotReactions::Ended(SkillReaction::Event& event, uint32 goneMs, uint32 barEndMs)
 {
     SkillReaction::Ended(event, bot, sPlayerbotAIConfig.NaturalReaction, goneMs, barEndMs);
-}
-
-void BotReactions::Away(uint32 fromMs, uint32 toMs)
-{
-    if (toMs == awayToMs)
-        return;
-
-    awayToMs = toMs;
-    SkillReaction::Away(ring, fromMs, toMs);
 }

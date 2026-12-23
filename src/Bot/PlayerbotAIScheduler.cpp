@@ -26,6 +26,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "QuestGroupBoard.h"
+#include "ReactionEngine.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -220,6 +221,24 @@ void PlayerbotAI::Sleep()
 {
     // Where the natural cadence sets the check its interval is the sleep (the tactics' timing is built on it)
     SleepUntil(tactics->cadenceCombat ? std::numeric_limits<uint32>::max() : NextTimerMs());
+    WakeForDue();
+}
+
+// The earliest due time of what the bot has seen (Reaction.h) is a timer of both its clocks, the cadence's check
+// included and never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A wait an action asked for goes
+// on. During the bot's own cast only its reaction engine can answer; the cast's end wakes the main check
+void PlayerbotAI::WakeForDue()
+{
+    uint32 const dueMs = botSkill->Reactions().NextDue(getMSTime());
+    if (dueMs == std::numeric_limits<uint32>::max())
+        return;
+
+    Spell const* const own = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!(own && own->getState() == SPELL_STATE_PREPARING) && WakeIn(dueMs))
+        sleepCause = BotEvents::Cause::Timer;
+
+    if (reactionEngine)
+        reactionEngine->ReactBy(dueMs);
 }
 
 void PlayerbotAI::SleepUntil(uint32 timerMs)
