@@ -10,6 +10,7 @@
 #include "NewRpgHelpers.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "WorldLog.h"
 
 bool AcceptAllQuestsAction::ProcessQuest(Quest const* quest, Object* questGiver)
@@ -161,7 +162,7 @@ bool AcceptQuestShareAction::Execute(Event event)
 
     // A timed quest runs on from its sharer's clock (Player::AddQuest reads only that of the giver)
     if (!coreAdded)
-        bot->AddQuest(qInfo, sharer && sharer->HasQuest(quest) ? sharer : nullptr);
+        bot->AddQuest(qInfo, sharer && ReachRule::InReach(bot, sharer) && sharer->HasQuest(quest) ? sharer : nullptr);
     // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
     EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
@@ -211,7 +212,8 @@ bool ConfirmQuestAction::Execute(Event event)
 
     if (bot->CanAddQuest(qInfo, false))
     {
-        bot->AddQuest(qInfo, starter && starter->HasQuest(quest) ? starter : nullptr);
+        bool const readable = starter && ReachRule::InReach(bot, starter) && starter->HasQuest(quest);
+        bot->AddQuest(qInfo, readable ? starter : nullptr);
         EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
         if (bot->CanCompleteQuest(quest))
