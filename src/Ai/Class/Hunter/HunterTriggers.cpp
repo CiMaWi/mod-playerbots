@@ -39,6 +39,9 @@ bool HunterAspectOfTheDragonhawkTrigger::IsActive()
 
 bool MastersCallOnPartyTrigger::IsActive()
 {
+    // the member search is a scan of the group with line of sight: not every tick of a PvE fight
+    if (!bot->InBattleground() && !Live::FightsPlayers(bot))
+        return false;
     Unit* const target = GetTarget();
     Player* const mate = target ? target->ToPlayer() : nullptr;
     if (!mate || !Live::FightsPlayers(mate) || !bot->IsWithinDistInMap(mate, YARDS) ||

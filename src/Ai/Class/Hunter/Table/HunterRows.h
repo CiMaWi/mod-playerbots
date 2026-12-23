@@ -35,7 +35,7 @@ inline constexpr auto DefenceRows =
     spec::Rows(spec::Defensive("feign death", spec::HealthTier::Low).When(spec::Trigger("has pet"), spec::Attackers(1)),
                spec::Defensive("feign death", spec::HealthTier::Critical).When(spec::Attackers(1)),
                spec::Defensive("deterrence", spec::HealthTier::Low).When(spec::Attackers(1)), spec::Shed("feign death"),
-               // against players the pet frees a member that can not walk (PvP survival VR17)
+               // against players the pet frees a rooted or slowed member (PvP survival VR17)
                spec::Dispel("master's call on party", DispelOn::Party, DispelType::Magic)
                    .Instead("master's call on party"),
                spec::Dispel("tranquilizing shot", DispelOn::Enemy, DispelType::Enrage),

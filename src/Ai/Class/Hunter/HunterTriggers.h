@@ -24,7 +24,8 @@ public:
     bool IsActive() override;
 };
 
-// PvP survival VR17: a member who fights players can not walk, and an enemy is on it or its own target is out of reach
+// PvP survival VR17: a member who fights players is rooted or slowed, and an enemy is on it or its own target is out
+// of reach
 class MastersCallOnPartyTrigger : public Trigger
 {
 public:
