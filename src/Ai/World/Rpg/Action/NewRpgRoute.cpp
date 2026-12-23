@@ -1101,10 +1101,9 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         case TravelLegs::Act::Mount:
             return MountToFly(bot, botAI, data->trip, seen.nowMs);
         case TravelLegs::Act::Fly:
-            // On the flying mount MoveTo gives the bot the flying flags and a straight line to the point, no path;
+            // On the flying mount FlyTo gives the bot the flying flags and a straight line to the point, no path;
             // a move still running keeps the follower in charge
-            MoveTo(next.target.mapId, next.target.x, next.target.y, next.target.z, false, false, false, true,
-                   MovementPriority::MOVEMENT_NORMAL, true);
+            FlyTo(next.target.mapId, next.target.x, next.target.y, next.target.z);
             return true;
         case TravelLegs::Act::Ride:
             // As the random flight status does: nothing else to do in the air
@@ -1298,8 +1297,7 @@ bool NewRpgTravelAction::FlyDown(HeldTrip& data, TravelLegs::Decision const& dow
     {
         case TravelLegs::Act::Descend:
             // Straight down on the flying mount, as the fly leg's follower moves (no path generation in the air)
-            MoveTo(down.target.mapId, down.target.x, down.target.y, down.target.z, false, false, false, true,
-                   MovementPriority::MOVEMENT_NORMAL, true);
+            FlyTo(down.target.mapId, down.target.x, down.target.y, down.target.z);
             return true;
         case TravelLegs::Act::Done:
             LOG_INFO("playerbots", "[Route] {} flew down to the floor in {} s, area {} at ({:.0f}, {:.0f}, {:.0f})",

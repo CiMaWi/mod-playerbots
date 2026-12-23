@@ -231,7 +231,7 @@ bool CheckMountStateAction::Execute(Event event)
         if (Steering::Refuses(botAI))
             return false;
         motion->Clear();
-        motion->MovePoint(0, x, y, floorZ, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
+        OrderAirLine(bot, x, y, floorZ);
         return true;
     }
 
@@ -478,6 +478,18 @@ void CheckMountStateAction::CompleteDismount(Player* bot)
     FallToFloor(bot, "dismount");
     // A completed dismount leaves no flight flags: the core clears only CAN_FLY, and IsFlying() blocks every cast.
     ClearStaleFlightFlagsOf(bot);
+}
+
+void CheckMountStateAction::OrderAirLine(Player* bot, float x, float y, float z)
+{
+    // The core's point generator asks the mesh even for a move that wants no path (its _generatePath), and a bot's
+    // search has no way to or from a point off the floor: nothing was ordered, and the flyer hung where it mounted
+    bool const asked = !bot->HasUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+    if (asked)
+        bot->AddUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+    bot->GetMotionMaster()->MovePoint(0, x, y, z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
+    if (asked)
+        bot->ClearUnitState(UNIT_STATE_IGNORE_PATHFINDING);
 }
 
 void CheckMountStateAction::FallToFloor(Player* bot, char const* caller)

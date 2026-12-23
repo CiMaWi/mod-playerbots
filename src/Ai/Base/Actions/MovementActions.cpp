@@ -18,6 +18,7 @@
 #include "BattlegroundDS.h"
 #include "BotTactics.h"
 #include "BotTravel.h"
+#include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -760,6 +761,14 @@ bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMo
     bool const moved =
         MoveCounted(mapId, x, y, z, kind, path.GetPathType(), MeshMove::LastStep(path.GetPath()), counted, priority);
     ownWay = nullptr;
+    return moved;
+}
+
+bool MovementAction::FlyTo(uint32 mapId, float x, float y, float z)
+{
+    airLine = true;
+    bool const moved = MoveTo(mapId, x, y, z, false, false, false, true, MovementPriority::MOVEMENT_NORMAL, true);
+    airLine = false;
     return moved;
 }
 
@@ -1759,6 +1768,8 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
     else if (generatePath && unit == bot)
         OrderGroundPoint(*mm, *bot, x, y, z, FORCED_MOVEMENT_NONE, way);
+    else if (airLine && unit == bot)
+        CheckMountStateAction::OrderAirLine(bot, x, y, z);
     else
     {
         mm->MovePoint(
