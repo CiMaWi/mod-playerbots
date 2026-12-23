@@ -233,9 +233,17 @@ bool Tallies(Player* bot)
 
 void NoteLoot(Player* bot, uint32 item, uint32 units)
 {
-    if (!units || !Tallies(bot) || !IsGoods(sObjectMgr->GetItemTemplate(item)))
+    ItemTemplate const* const proto = units && Tallies(bot) ? sObjectMgr->GetItemTemplate(item) : nullptr;
+    if (!IsGoods(proto))
         return;
-    std::vector<GatherPlaces::Haul>& haul = GatherOf(GET_PLAYERBOT_AI(bot))->visit.haul;
+    GatherPlaces::Visit& visit = GatherOf(GET_PLAYERBOT_AI(bot))->visit;
+    // mod-junk-to-gold sells a grey item in its own loot hook, which runs before this one: no sale settles it later
+    if (proto->Quality == ITEM_QUALITY_POOR && !bot->HasItemCount(item))
+    {
+        visit.coins += static_cast<double>(proto->SellPrice) * units;
+        return;
+    }
+    std::vector<GatherPlaces::Haul>& haul = visit.haul;
     auto const held =
         std::find_if(haul.begin(), haul.end(), [item](GatherPlaces::Haul const& entry) { return entry.item == item; });
     if (held == haul.end())

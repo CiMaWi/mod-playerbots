@@ -48,7 +48,7 @@ struct Place
 {
     Key key;
     double minutes{0.0};
-    double coins{0.0};    // the kills' money, received at once
+    double coins{0.0};    // the kills' money and the goods sold as looted, received at once
     double copper{0.0};   // what the settled units fetched
     double units{0.0};    // the units taken
     double settled{0.0};  // of those, sold or given up
@@ -85,7 +85,7 @@ struct Visit
     bool kept{false};
     Key key;                 // way None: a lap of mixed ways, which no memory holds
     std::uint32_t atMs{0};   // the bot came to its first stop; 0: still on the way there
-    double coins{0.0};       // the money of the kills
+    double coins{0.0};       // the money of the kills and of goods sold as looted
     bool remembered{false};  // the place had a measured rate as the status began
     std::vector<Haul> haul;
 };

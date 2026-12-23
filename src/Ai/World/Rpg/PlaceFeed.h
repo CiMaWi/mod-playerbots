@@ -38,6 +38,7 @@ void NoteArrival(PlayerbotAI* botAI);
 
 // Whether an item the bot loots now is part of a haul
 bool Tallies(Player* bot);
+// The looted units wait for their sale; a grey item sold as it was looted (mod-junk-to-gold) counts as money at once
 void NoteLoot(Player* bot, uint32 item, uint32 units);
 void NoteCoins(PlayerbotAI* botAI, uint32 copper);
 
