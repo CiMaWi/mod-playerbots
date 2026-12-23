@@ -39,6 +39,9 @@ struct MapRules
     // out
     uint8_t MusterHunt = 0;
     std::optional<Point> MusterAt;
+    // Who goes for a flag and is not in a fight yet turns back to the muster point before so many enemies more than
+    // ours (SideMuster.h). 0: never
+    uint8_t Shuns = 0;
     bool OneLane = false;       // who goes for their flag crosses the field on one way
     uint8_t Lane = ANY_LANE;    // that one
     bool QuietLane = false;     // our carrier takes the way with the fewest enemies the side knows of

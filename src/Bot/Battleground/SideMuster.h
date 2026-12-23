@@ -20,6 +20,26 @@ constexpr float MUSTER_NEAR_GOAL = 150.0f;  // from here on nobody turns back
 constexpr int MUSTER_FEWEST = 3;            // who go on without the others
 constexpr uint32_t MUSTER_PATIENCE = 3;     // times longestMs: then fewer go, too
 
+// What somebody on the way knows of the next fight
+struct Meeting
+{
+    int Ours = 1;  // with itself
+    int Theirs = 0;
+    bool Fights = false;  // already
+};
+
+constexpr float MEETING_OURS = 50.0f;    // who is this near takes part from the start
+constexpr float MEETING_THEIRS = 70.0f;  // seen in time to turn round
+
+// Whether it turns back to its people. Who does goes on turning back until they are as many as the enemies; who fights
+// already fights on.
+inline bool GivesWay(Meeting const& meeting, uint8_t margin, bool before)
+{
+    if (!margin || meeting.Fights)
+        return false;
+    return meeting.Theirs >= meeting.Ours + (before ? 1 : margin);
+}
+
 class Muster
 {
 public:

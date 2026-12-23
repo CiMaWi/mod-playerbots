@@ -49,6 +49,7 @@ constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGua
                                     HeadsRule{"muster", &MapRules::Muster},
                                     HeadsRule{"musterseconds", &MapRules::MusterSeconds},
                                     HeadsRule{"musterhunt", &MapRules::MusterHunt},
+                                    HeadsRule{"shuns", &MapRules::Shuns},
                                     HeadsRule{"runners", &MapRules::Runners},
                                     HeadsRule{"escorts", &MapRules::Escorts},
                                     HeadsRule{"takespare", &MapRules::TakeSpare},

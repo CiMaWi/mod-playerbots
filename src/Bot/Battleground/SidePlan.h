@@ -80,6 +80,7 @@ private:
         BgSide::PlaceId ClosesUpAt = BgSide::NO_PLACE;
         uint32 ClosesUpSinceMs = 0;
         std::optional<BgSide::Point> WaitsAt;
+        uint32 GivesWaySinceMs = 0;  // 0: it does not
         BgSide::PersonWatch Person;  // of a person only
     };
 
@@ -90,6 +91,8 @@ private:
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
         BgSide::Muster Muster;
+        std::optional<BgSide::Point> TurnsBackTo;  // where who gives way goes; nothing when nobody does
+        uint8 Shuns = 0;
         BgSide::Company Company;
         BgSide::CallBook Calls;
         BgSide::OrderBook Orders;
@@ -102,6 +105,8 @@ private:
     void Pass(SideMatch const& match, TeamId team, uint32 nowMs);
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
     void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
+    // Between the passes too: who meets more than it can take on is told within a second
+    void TurnBack(SideMatch const& match, TeamId team, uint32 nowMs);
     void SetOutTogether(OneSide& side, BgSide::SideState const& state, int least) const;
     void CloseUp(OneSide& side, BgSide::SideState const& state) const;
     // In battleground chat when a person on the side can read it; into the world log always

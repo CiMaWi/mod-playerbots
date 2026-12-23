@@ -138,6 +138,7 @@ Member MemberOf(SideMatch const& match, Player* player, uint32 nowMs)
     member.Human = IsPersonPlayer(player);
     member.Led = FollowsItsPlayer(match, player);
     member.Drives = player->GetVehicle() && player->GetVehicleBase()->GetEntry() != NPC_KEEP_CANNON;
+    member.Fights = player->IsInCombat();
     member.Speed = SpeedOf(player);
     if (member.Alive)
         return member;
@@ -224,13 +225,18 @@ void SidePlan::Update(SideMatch const& match)
         _map->Read(match, TEAM_ALLIANCE, state);
         NotePlaces(state);
     }
-    if (!watched && !moved && static_cast<int32>(nowMs - _nextPassMs) < 0)
-        return;
-
-    _nextPassMs = nowMs + PASS_MS;
+    bool const passes = watched || moved || static_cast<int32>(nowMs - _nextPassMs) >= 0;
+    if (passes)
+        _nextPassMs = nowMs + PASS_MS;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
-        if (!_sides[team].Off)
+    {
+        if (_sides[team].Off)
+            continue;
+        if (passes)
             Pass(match, team, nowMs);
+        if (_sides[team].TurnsBackTo)
+            TurnBack(match, team, nowMs);
+    }
 }
 
 bool SidePlan::Order(TeamId team, std::string const& order)
@@ -325,6 +331,8 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
                 member.Speed = RUN_SPEED;
 
     MapRules const rules = _map->Decide(team, aim, state);
+    side.Shuns = rules.Shuns;
+    side.TurnsBackTo = rules.Shuns && aim.Kind != AimKind::MustScore ? rules.MusterAt : std::nullopt;
     side.Tasks = ListTasks(state, rules, aim);
     side.Orders.Write(state, side.Tasks);
     std::vector<int> const given = AssignTasks(state, side.Tasks);
@@ -484,6 +492,57 @@ void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rul
     for (MemberId const id :
          side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
         side.Holders[id].Task->WaitsAt = rules.MusterAt;
+}
+
+void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
+{
+    OneSide& side = _sides[team];
+    std::vector<Member> members;
+    for (Player* const player : match.Players())
+        if (player->GetBgTeamId() == team)
+            members.push_back(MemberOf(match, player, nowMs));
+
+    auto const known = side.Sightings.Known(nowMs, MEETING_THEIRS);
+    for (Member const& member : members)
+    {
+        Holder& holder = side.Holders[member.Id];
+        bool const isGoer = holder.Task && holder.Task->Key.AboutFlag &&
+                            (holder.Task->Key.Kind == TaskKind::Take || holder.Task->Key.Kind == TaskKind::Recover);
+        if (!isGoer || !member.Alive || member.Human || member.Led)
+        {
+            holder.GivesWaySinceMs = 0;
+            continue;
+        }
+
+        Meeting meeting;
+        meeting.Ours = static_cast<int>(
+            std::count_if(members.begin(), members.end(), [&](Member const& other)
+                          { return other.Alive && Straight(other.At, member.At) <= MEETING_OURS; }));
+        meeting.Theirs = known(member.At).Number;
+        meeting.Fights = member.Fights;
+        bool const before = holder.GivesWaySinceMs != 0;
+        bool const stands = before && !member.Fights && nowMs - holder.GivesWaySinceMs < VERDICT_MS;
+        if (stands || GivesWay(meeting, side.Shuns, before))
+        {
+            if (!before)
+            {
+                holder.GivesWaySinceMs = nowMs;
+                WorldLog::Decision(member.Id, WorldLogFormat::DecisionKind::SideTask, "gives_way",
+                                   WordOf(holder.Task->Key.Kind), static_cast<float>(meeting.Theirs),
+                                   {{"ours", static_cast<float>(meeting.Ours)}}, _match);
+            }
+            holder.Task->GivesWay = true;
+            holder.Task->WaitsAt = side.TurnsBackTo;
+            continue;
+        }
+
+        holder.GivesWaySinceMs = 0;
+        if (holder.Task->GivesWay)
+        {
+            holder.Task->GivesWay = false;
+            holder.Task->WaitsAt.reset();
+        }
+    }
 }
 
 void SidePlan::Give(Member const& member, Holder& holder, Task const* task, uint32 nowMs)
