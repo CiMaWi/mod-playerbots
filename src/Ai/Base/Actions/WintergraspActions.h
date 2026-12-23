@@ -21,6 +21,7 @@ public:
 
 private:
     bool Drive(BgSide::Task const* task);
+    bool LeavesPlatform(Unit& engine);
     bool FireGun(BgSide::Task const* task);
     bool Build();
     bool Man(BgSide::Point const& guns);

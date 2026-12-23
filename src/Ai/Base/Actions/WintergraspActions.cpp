@@ -107,7 +107,8 @@ bool WarTaskAction::Execute(Event /*event*/)
         return Click(bot->FindNearestGameObject(GO_WINTERGRASP_TITAN_S_RELIC, AT_SPOT), OPENS) ||
                GoTo(task->At, CONTACT_DISTANCE);
 
-    if (bot->IsInCombat())
+    // The core may call a bot fighting that has nobody left to fight
+    if (bot->IsInCombat() && AI_VALUE(Unit*, "current target"))
         return false;
 
     if (task->WaitsAt)
@@ -177,6 +178,9 @@ bool WarTaskAction::Drive(Task const* task)
         return true;
     }
 
+    if (LeavesPlatform(*base))
+        return true;
+
     GameObject const* const building = BuildingNear(*base, Defends(*bot));
     if (building && base->GetExactDist2d(building) <= shot->Yards + AT_SPOT / 2)
     {
@@ -190,6 +194,27 @@ bool WarTaskAction::Drive(Task const* task)
         return GoTo(At(*building), shot->Yards);
 
     return GoTo(*task->DriveTo, AT_SPOT / 2);
+}
+
+// An engine is built on a floor of the workshop's own, above the ground the walking map knows, and faces the way out
+bool WarTaskAction::LeavesPlatform(Unit& engine)
+{
+    constexpr float raised = 2.0f;
+    constexpr float highest = 6.0f;
+    constexpr float wayOut = 25.0f;
+    Map const& map = *bot->GetMap();
+    float const height = engine.GetPositionZ() - Wintergrasp::FloorAt(map, At(engine));
+    if (height < raised || height > highest)
+        return false;
+
+    if (engine.isMoving())
+        return true;
+
+    Point const out = {engine.GetPositionX() + wayOut * std::cos(engine.GetOrientation()),
+                       engine.GetPositionY() + wayOut * std::sin(engine.GetOrientation())};
+    engine.GetMotionMaster()->MovePoint(0, out.X, out.Y, Wintergrasp::FloorAt(map, out), FORCED_MOVEMENT_NONE, 0.0f,
+                                        0.0f, false, false);
+    return true;
 }
 
 bool WarTaskAction::FireGun(Task const* task)
