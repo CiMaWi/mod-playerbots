@@ -25,6 +25,7 @@ constexpr std::size_t MAX_OCCASION_NAME = 32;
 constexpr std::size_t OCCASION_BYTES = 56 + MAX_OCCASION_NAME;
 constexpr std::size_t CLAIM_BYTES = 96;
 constexpr std::size_t INTERRUPT_BYTES = 88;
+constexpr std::size_t TEAM_BYTES = 120;
 
 // What a claim row says: the claims of presses (GroupClaims::Kind without None), then the goals (GroupClaims::Intent)
 constexpr std::array<char const*, 8> CLAIM_NAMES = {"interrupt", "control", "dispel",  "taunt",
@@ -63,6 +64,24 @@ inline std::string InterruptJson(std::uint32_t ms, std::uint64_t unit, std::uint
 {
     return RowStart(ms, "interrupt", unit) + ",\"by\":" + std::to_string(by) + ",\"spell\":" + std::to_string(spell) +
            ",\"with\":" + std::to_string(with) + "}";
+}
+
+// The unit reads a new phase of its team's fight (arena team play VA3) about the player `tgt`, 0 for none; own and
+// enemy: tenths of a second until each side loses its next member, -1 unknown
+inline std::string TeamJson(std::uint32_t ms, std::uint64_t unit, std::string_view phase, std::uint64_t target,
+                            std::int32_t own, std::int32_t enemy)
+{
+    return RowStart(ms, "team", unit) + ",\"phase\":\"" + std::string(phase) + "\",\"tgt\":" + std::to_string(target) +
+           ",\"own\":" + std::to_string(own) + ",\"enemy\":" + std::to_string(enemy) + "}";
+}
+
+// The unit reads a chance to kill the player `tgt` (WindowRules.h), or its end; points in tenths, why a mask
+inline std::string WindowJson(std::uint32_t ms, std::uint64_t unit, bool open, std::uint64_t target,
+                              std::int32_t points, std::uint32_t why)
+{
+    return RowStart(ms, "window", unit) + ",\"open\":" + (open ? "true" : "false") +
+           ",\"tgt\":" + std::to_string(target) + ",\"points\":" + std::to_string(points) +
+           ",\"why\":" + std::to_string(why) + "}";
 }
 
 // The casts that ended on this thread and not by their caster, until the spell that ended them names itself. The core
