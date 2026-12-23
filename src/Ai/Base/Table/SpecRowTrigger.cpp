@@ -23,6 +23,7 @@
 #include "Awareness.h"
 #include "BotTactics.h"
 #include "CastAtMeRowRules.h"
+#include "CastSource.h"
 #include "CcTargetValue.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -1490,6 +1491,8 @@ bool SpecRowTrigger::Live()
     if (!Resolved())
         return false;
 
+    // a control's rule asks the cast test at its pick (CcTargetValue)
+    CastSourceScope const castSource(botAI, displayName);
     uint32 const now = getMSTime();
     return spec::IsLive(
         *row, strategy->StandingAt(index, now), [this, now]() { return RuleHolds(now); },

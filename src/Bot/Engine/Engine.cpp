@@ -16,9 +16,9 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Awareness.h"
-#include "BotRpgState.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
+#include "CastSource.h"
 #include "CombatNames.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -88,31 +88,6 @@ bool ClearRefusal(PlayerbotAI* botAI, bool watched)
         botAI->castRefusal = CombatTally::CastRefusal::None;
     return true;
 }
-
-// Event::GetSource() returns a copy; the world log's recorder reads the trigger name without one
-struct EventSourceAccess : Event
-{
-    static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
-};
-
-// BotRpgState::castSource while the event's action is tested and run; an event without a source keeps the outer one (an
-// action another action runs)
-class CastSourceScope
-{
-public:
-    CastSourceScope(PlayerbotAI* botAI, Event const& event) : held(botAI->rpgState->castSource), outer(held)
-    {
-        if (std::string const& source = EventSourceAccess::Of(event); !source.empty())
-            held = &source;
-    }
-    ~CastSourceScope() { held = outer; }
-    CastSourceScope(CastSourceScope const&) = delete;
-    CastSourceScope& operator=(CastSourceScope const&) = delete;
-
-private:
-    std::string const*& held;
-    std::string const* outer;
-};
 
 // PA58a trace (debug log, G183): a held trip on a walk leg whose follower has not acted for 20 s, at most once per
 // 10 s; the tick's line names the action it ran instead and the follower's own fate in it

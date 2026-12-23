@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "AiObjectContext.h"
+#include "CastSource.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "FleeConfig.h"
@@ -156,6 +157,7 @@ bool FleeAttackersAction::Guard(FleeRules::Flight const& flight, uint32 nowMs)
     Survival::Pick const pick = Survival::PickFor(botAI, Survival::Use::Flight);
     if (!pick.spellId)
         return false;
+    CastSourceScope const castSource(botAI, pick.source);
     Unit* const target = ObjectAccessor::GetUnit(*bot, pick.target);
     if (!target || !botAI->CanCastSpell(pick.spellId, target) || !botAI->CastSpell(pick.spellId, target))
         return false;
