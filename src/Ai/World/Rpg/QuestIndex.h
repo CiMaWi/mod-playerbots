@@ -237,8 +237,14 @@ enum class TalkHow : std::uint8_t
     Unknown,
     // Questing-4 QU25 (QU.10): an event's giver that turns on the player taking the quest and credits the event when
     // beaten down (QuestRecord::eventUse; creature is the giver): taken, fought, handed in
-    Beat
+    Beat,
+    // WQC1 `escort`: an event's giver that starts a scene at the accept (creature is the giver): taken, guarded
+    // (QuestGuardRules.h), handed in
+    Guard
 };
+
+// An event worked at its giver, by taking the quest there
+constexpr bool AtGiver(TalkHow how) { return how == TalkHow::Beat || how == TalkHow::Guard; }
 
 struct TalkCredit
 {
@@ -1147,7 +1153,7 @@ private:
             // scene's creature) there is no talk to go to, and an event stays refused
             auto const placeTalk = [&](QuestObjective& objective)
             {
-                if (objective.use != UseHow::None || !objective.talk.creature || objective.talk.how == TalkHow::Beat)
+                if (objective.use != UseHow::None || !objective.talk.creature || AtGiver(objective.talk.how))
                     return;
                 std::vector<AreaPoint> const& areas = areasOfTarget(objective.talk.creature, false);
                 if (areas.empty())
@@ -1159,8 +1165,7 @@ private:
                 placeTalk(objective);
             placeTalk(quest.eventUse);
             // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
-            if (quest.event == QuestEvent::Script && quest.eventUse.talk.how == TalkHow::Beat &&
-                quest.eventUse.areas.empty())
+            if (quest.event == QuestEvent::Script && AtGiver(quest.eventUse.talk.how) && quest.eventUse.areas.empty())
             {
                 for (std::uint32_t const giver : quest.givers)
                 {

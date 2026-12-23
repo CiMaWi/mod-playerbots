@@ -25,6 +25,7 @@
 #include "LootTriggers.h"
 #include "LosTacticStrategy.h"
 #include "NamedObjectContext.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStrategy.h"
 #include "NewRpgTriggers.h"
 #include "PullTriggers.h"
@@ -295,6 +296,7 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
+        creators["quest scene"] = &TriggerContext::quest_scene;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
@@ -543,6 +545,7 @@ private:
     static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
     static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
+    static Trigger* quest_scene(PlayerbotAI* botAI) { return new QuestSceneTrigger(botAI); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }

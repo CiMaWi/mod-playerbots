@@ -298,7 +298,8 @@ inline NeedKind KindOf(QuestExec::Work work)
         case QuestExec::Work::Explore:
             return NeedKind::Explore;
         case QuestExec::Work::Talk:
-        case QuestExec::Work::Beat:  // questing-4 QU25: the giver beaten down
+        case QuestExec::Work::Beat:    // questing-4 QU25: the giver beaten down
+        case QuestExec::Work::Escort:  // WQC1: its scene guarded
             return NeedKind::Talk;
         default:
             return NeedKind::Other;

@@ -5,7 +5,9 @@
  */
 
 #include "NewRpgStrategy.h"
+
 #include "NewRpgMultipliers.h"
+#include "NewRpgQuestGuard.h"
 
 NewRpgStrategy::NewRpgStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
@@ -135,9 +137,12 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
+    // Below the loot (6 to 8), above the meals (4), which it leaves the bot while the giver is near
+    triggers.push_back(new TriggerNode("quest scene", {NextAction("guard quest scene", 5.5f)}));
 }
 
 void NewRpgStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
     multipliers.push_back(new NewRpgGrindMultiplier(botAI));
+    multipliers.push_back(new QuestSceneMultiplier(botAI));
 }

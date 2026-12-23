@@ -39,6 +39,7 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStatusEnd.h"
 #include "NodeOffers.h"
 #include "ObjectAccessor.h"
@@ -848,6 +849,7 @@ bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
     p << guid << quest->GetQuestId() << unk1;
     p.rpos(0);
     bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(p);
+    QuestGuard::Begin(botAI, quest, guid);
 
     return true;
 }

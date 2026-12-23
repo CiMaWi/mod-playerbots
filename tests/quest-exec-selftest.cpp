@@ -327,6 +327,14 @@ void Dispatch(Maker const& make)
     unmarked.quest.eventUse.talk = {};
     Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
 
+    // Questing-coverage WQC1: an event of a scene its giver starts is worked at the giver
+    Situation scene = beat;
+    scene.quest.eventUse.talk.how = TalkHow::Guard;
+    Check(ObjectiveCount(scene.quest) == 1 && IsWork(step(scene), Work::Escort, 0, 0),
+          "a giver's scene is worked by escort at the giver");
+    scene.quest.eventUse.talk.creature = 0;
+    Check(step(scene).act == Act::Refused, "a scene without its giver stays refused");
+
     // Questing-coverage WQC1: an event a talk gives is worked by talk at the talker, for a side it is no foe of
     Situation told = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
     told.quest.event = QuestEvent::Script;
@@ -363,8 +371,9 @@ void Dispatch(Maker const& make)
 
     Check(std::string(CapabilityOf(Work::Escort).name) == "escort" &&
               std::string(CapabilityOf(Work::Escort).refusal) == "unsupported:escort" &&
-              !CapabilityOf(Work::Escort).done,
-          "escort is a row refused by name");
+              CapabilityOf(Work::Escort).done && RetakesAtGiver(Work::Escort) && RetakesAtGiver(Work::Beat) &&
+              !RetakesAtGiver(Work::Talk),
+          "escort is a row the executor does, begun at the giver as a beat (WQC1)");
     Check(CapabilityOf(Work::Kill).done && CapabilityOf(Work::Loot).done, "kill and loot are rows the executor does");
     Check(CapabilityOf(Work::Beat).done && std::string(CapabilityOf(Work::Beat).name) == "beat" &&
               std::string(CapabilityOf(Work::Beat).refusal) == "unsupported:beat",

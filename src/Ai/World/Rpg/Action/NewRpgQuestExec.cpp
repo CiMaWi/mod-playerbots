@@ -295,7 +295,8 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     // WT35b: a quest item at a use rule's target, or a class spell cast on it
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
     // Questing-4 QU25: an event's giver beaten down for it
-    bool const beat = data.work == static_cast<uint8>(Work::Beat);
+    // WQC1: or of a scene, which the guard follows once the quest is taken again there (NewRpgQuestGuard.cpp)
+    bool const beat = Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work));
     bool const seeks = objects || talk || uses || beat || data.work == static_cast<uint8>(Work::Kill) ||
                        data.work == static_cast<uint8>(Work::Loot);
     if (seeks)
@@ -370,7 +371,7 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
         if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
             return HeldWork::Target;
     }
-    if (data.work == static_cast<uint8>(Work::Beat))
+    if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
         return HeldWork::Beat;  // questing-4 QU25
     return objects ? HeldWork::Object : (talk ? HeldWork::Talk : (uses ? HeldWork::Use : HeldWork::Target));
 }
@@ -436,7 +437,7 @@ bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
         return SeekObject(data, QUEST_SCAN_YARDS, only);
     if (talk)
         return SeekTalk(data, QUEST_SCAN_YARDS);
-    if (data.work == static_cast<uint8>(Work::Beat))
+    if (Planner::QuestExec::RetakesAtGiver(static_cast<Work>(data.work)))
         return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
     {

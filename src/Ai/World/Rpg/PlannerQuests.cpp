@@ -538,6 +538,22 @@ bool BeatenForEvent(uint32 creature, uint32 questId)
     return false;
 }
 
+// World thread, in GatherQuests (WQC1 `escort`): whether taking the quest at the creature may start a scene: its
+// SmartAI answers the accept, or a script of the core's own does (it tells nothing here; a quest whose event comes from
+// elsewhere stays on the list of the undoable, playerbots_quest_impossible)
+bool StartsScene(uint32 creature, uint32 questId)
+{
+    CreatureTemplate const* const info = sObjectMgr->GetCreatureTemplate(creature);
+    if (info && info->ScriptID)
+        return true;
+    for (SmartScriptHolder const& row :
+         sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE))
+        if (row.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+            (!row.event.quest.quest || row.event.quest.quest == questId))
+            return true;
+    return false;
+}
+
 // The choices that lead through a creature's gossip pages to its menu `goal` (QuestTalkWay.h): the talk opens with the
 // template's menu or one a hello row sends, an option opens its own next menu or the one its select row sends. Nothing
 // when no page leads to `goal`
@@ -860,6 +876,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     std::unordered_set<uint32> escorts;
     std::unordered_map<uint32, uint32> beaten;  // quest -> giver
     std::unordered_set<uint32> accepted;        // WQC1: given by the accept alone (GivenByAccept)
+    std::unordered_map<uint32, uint32> scenes;  // WQC1: quest -> the giver whose scene gives its event
+    auto const lowest = [](std::unordered_map<uint32, uint32>& givers, uint32 questId, uint32 entry)
+    {
+        if (auto const [found, added] = givers.try_emplace(questId, entry); !added)
+            found->second = std::min(found->second, entry);
+    };
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
@@ -869,8 +891,9 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             if (StartsEscort(entry, questId))
                 escorts.insert(questId);
             else if (BeatenForEvent(entry, questId))
-                if (auto const [found, added] = beaten.try_emplace(questId, entry); !added)
-                    found->second = std::min(found->second, entry);
+                lowest(beaten, questId, entry);
+            if (StartsScene(entry, questId))
+                lowest(scenes, questId, entry);
             if (!escorts.count(questId) && !beaten.count(questId) && GivenByAccept(entry, questId))
                 accepted.insert(questId);
         }
@@ -932,7 +955,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             }
     // WT35g: an event quest's talker, the chain's last link after its use; WQC1: or the event's own work
     for (QuestRecord& record : input.quests)
-        if (record.event == QuestEvent::Script)
+        if (auto const scene = scenes.find(record.id); record.event == QuestEvent::Escort && scene != scenes.end())
+        {
+            record.event = QuestEvent::Script;
+            record.eventUse.talk = {TalkHow::Guard, 0, 0, factsOf(scene->second).second, scene->second};
+        }
+        else if (record.event == QuestEvent::Script)
             if (auto const it = talkCredits.events.find(record.id); it != talkCredits.events.end())
             {
                 record.eventUse.talk = it->second;
@@ -945,6 +973,8 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 record.eventUse.talk = {TalkHow::Beat, 0, 0, factsOf(giver->second).second, giver->second};
                 record.eventUse.seek = {giver->second};
             }
+            else if (scene != scenes.end())
+                record.eventUse.talk = {TalkHow::Guard, 0, 0, factsOf(scene->second).second, scene->second};
 
     // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
     // a faction with reputation too, by the sides' base standings, so the other side's city givers are hostile to a

@@ -98,7 +98,7 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"object", "unsupported:object", true},     // uses the objective's object once through its handler (WT35e)
     {"chest", "unsupported:chest", true},       // walks to a container of the item and hands it to the loot path
     {"explore", "unsupported:explore", true},   // walks into the area trigger, its message through its handler
-    {"escort", "unsupported:escort", false},    // unsupported by name (PLAN 3.2)
+    {"escort", "unsupported:escort", true},     // takes the quest again at the giver and guards its scene (WQC1)
     {"event", "unsupported:event", false},      // unsupported by name (PLAN 3.2: script events)
     {"item", "unsupported:item", false},        // unsupported by name (PLAN 3.2); made and used items WT35g/WT35b
     {"talk", "unsupported:talk_option", true},  // opens the gossip and picks the option the gather ties to the credit
@@ -106,6 +106,9 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
     {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
 }};
+
+// Whether the work begins with the quest taken again at its giver (BeatVerdict)
+inline bool RetakesAtGiver(Work work) { return work == Work::Beat || work == Work::Escort; }
 
 inline Capability const& CapabilityOf(Work work) { return CAPABILITIES[static_cast<std::size_t>(work)]; }
 
@@ -145,6 +148,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
         case ObjectiveKind::Turnin:  // questing-4 QU25: an event's giver beaten down for it (QuestRecord::eventUse)
             if (objective.talk.how == TalkHow::Beat)
                 return Work::Beat;
+            if (objective.talk.how == TalkHow::Guard && objective.talk.creature)
+                return Work::Escort;
             // WQC1: an event a talk gives, with a creature that is no foe of the side
             return TalksForEvent(objective) && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Count;
         default:
@@ -207,7 +212,7 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
     bool const worked =
-        quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat || TalksForEvent(quest.eventUse);
+        quest.eventUse.use != UseHow::None || AtGiver(quest.eventUse.talk.how) || TalksForEvent(quest.eventUse);
     return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 

@@ -13,9 +13,20 @@
 
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "QuestGuardRules.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "WorldTravelTypes.h"
+
+// The scene of a quest's giver the bot guards (NewRpgQuestGuard.h); no quest: none runs
+struct QuestSceneMemo
+{
+    uint32 quest{0};
+    ObjectGuid giver;
+    Planner::QuestGuard::Run run;
+    float x{0.0f};  // where the giver stood at the last look
+    float y{0.0f};
+};
 
 // The RPG actions' memos of the bot (PlayerbotAI::rpgMemos): the ghost's searches, the quest giver
 // talked to. A reset starts them fresh (StatusEnd::ResetOf); failed attempts are travel's record (BotTravel::Failures)
@@ -38,6 +49,8 @@ struct RpgMemos
     // Givers skipped -> when: until their time ran out (QuestExec::GiverSkipped) or the next IDLE
     std::unordered_map<ObjectGuid, uint32> skippedQuestGivers;
     // END QUEST GIVER
+
+    QuestSceneMemo scene;
 };
 
 #endif

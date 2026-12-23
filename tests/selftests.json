@@ -1314,6 +1314,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "quest-guard-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-talk-way-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
