@@ -18,6 +18,7 @@
 #include "FoodActions.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
+#include "ItemUseIndex.h"
 #include "LootObjectStack.h"
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
@@ -274,9 +275,15 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     {
         if (ObjectGuid masterSelection = master->GetTarget())
         {
-            if (Unit* unit = botAI->GetUnit(masterSelection))
+            // The master's unit only for a spell that takes one: any other ignores it, as the core does
+            // (Spell::InitExplicitTargets), and one that takes a spot goes where the unit stands
+            ItemUse::Record const* const record =
+                ItemUse::SelectRecord(ItemUseIndex::Get().OfItem(item->GetEntry()), 0);
+            bool const atSpot = record && record->shape == ItemUse::Shape::Ground;
+            bool const onUnit = record && ItemUse::Detail::IsUnitShape(record->shape);
+            if (Unit* unit = atSpot || onUnit ? botAI->GetUnit(masterSelection) : nullptr)
             {
-                request = ItemUse::OnUnit(item, unit, caller);
+                request = atSpot ? ItemUse::AtSpot(item, *unit, caller) : ItemUse::OnUnit(item, unit, caller);
                 targetText = unit->GetName();
                 targetSelected = true;
             }

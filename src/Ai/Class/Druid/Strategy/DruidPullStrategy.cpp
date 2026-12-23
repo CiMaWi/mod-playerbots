@@ -28,6 +28,14 @@ std::string DruidPullStrategy::GetPullActionName() const
 
 std::string DruidPullStrategy::GetPreActionName() const
 {
+    // The step is run by name, without its action's alternatives: Bear Form until Dire Bear Form is known
+    if (!botAI->HasSpell("dire bear form"))
+    {
+        bool const shifts = botAI->HasStrategy("bear", BOT_STATE_COMBAT) && botAI->HasSpell("bear form") &&
+                            !botAI->HasAura("bear form", botAI->GetBot());
+        return shifts ? "bear form" : "";
+    }
+
     if (GetPullActionName() == "faerie fire")
         return "";
 

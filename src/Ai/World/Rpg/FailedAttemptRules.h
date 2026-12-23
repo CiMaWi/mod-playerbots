@@ -270,6 +270,8 @@ struct Rules
         switch (stored.kind)
         {
             case Kind::Place:
+                // A goal and a spot no trip starts at are two entries: only the spot refuses a start (RefusesStart)
+                return stored.spot == asked.spot && Near(stored.from, asked.from);
             case Kind::Start:
                 return Near(stored.from, asked.from);
             case Kind::Link:
@@ -484,12 +486,11 @@ bool IsRefused(Record const& record, Key const& key, std::uint32_t nowMs)
 template <typename R = Rules>
 std::string_view IsPlaceRefused(Record const& record, SightPoint const& place, std::uint32_t nowMs)
 {
-    Key asked;
-    asked.from = place;
     for (std::size_t i = 0; i < record.count; ++i)
     {
         Entry const& entry = record.entries[i];
-        if (R::SameKey(entry.key, asked) && R::PhaseOf(entry, nowMs) == Phase::Live)
+        // Spots too: no goal beside a spot where no trip starts
+        if (entry.key.kind == Kind::Place && R::Near(entry.key.from, place) && R::PhaseOf(entry, nowMs) == Phase::Live)
             return entry.cause;
     }
     return {};

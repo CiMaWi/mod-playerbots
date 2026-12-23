@@ -160,12 +160,20 @@ Unit* UnitCalculatedValue::Get()
                     ? sPerfMonitor.start(PERF_MON_VALUE, this->getName(),
                                          this->context ? &this->context->performanceStack : nullptr)
                     : nullptr;
-            value = Calculate();
+            Set(Calculate());
             if (pmo)
                 pmo->finish();
         }
+        else  // GetUnit asserts for a bot without a map
+            value = botAI && botAI->GetBot()->FindMap() ? botAI->GetUnit(kept) : nullptr;
     }
     return ReadInReach(botAI, value);
+}
+
+void UnitCalculatedValue::Set(Unit* val)
+{
+    value = val;
+    kept = val ? val->GetGUID() : ObjectGuid::Empty;
 }
 
 Unit* UnitManualSetValue::Get() { return ReadInReach(botAI, value); }

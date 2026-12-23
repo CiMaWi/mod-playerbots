@@ -51,12 +51,11 @@ Player* GuidManageAction::GetPlayer(Event event)
     if (player)
         return player;
 
-    player = event.getOwner();
+    // Without a name or a selected player: invite and promote mean the sender, demote and remove mean nobody
+    if (opcode == CMSG_GUILD_DEMOTE || opcode == CMSG_GUILD_REMOVE)
+        return nullptr;
 
-    if (player)
-        return player;
-
-    return nullptr;
+    return event.getOwner();
 }
 
 void GuidManageAction::SendPacket(WorldPacket const& packet)
@@ -296,6 +295,9 @@ bool GuildManageNearbyAction::isUseful()
 
 bool GuildLeaveAction::Execute(Event event)
 {
+    if (event.OwnerGone())
+        return false;
+
     Player* owner = event.getOwner();
     if (owner && !botAI->GetSecurity()->CheckLevelFor(PLAYERBOT_SECURITY_INVITE, false, owner, true))
     {

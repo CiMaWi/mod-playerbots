@@ -10,6 +10,7 @@
 #include "Playerbots.h"
 #include "SpellMgr.h"
 #include "World.h"
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 
@@ -22,39 +23,41 @@ namespace
 
     void BuildGlyphItemCache()
     {
-        if (!s_GlyphItemCache.empty())
-            return;
-
-        ItemTemplateContainer const* store = sObjectMgr->GetItemTemplateStore();
-
-        for (auto const& kv : *store)                       // C++17 : range-for sur map
+        // Filled once and then only read: bots on several map threads can run this at the same time
+        static std::once_flag once;
+        std::call_once(once, []()
         {
-            ItemTemplate const* proto = &kv.second;
+            ItemTemplateContainer const* store = sObjectMgr->GetItemTemplateStore();
 
-            if (!proto || proto->Class != ITEM_CLASS_GLYPH)
-                continue;
-
-            for (uint32 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            for (auto const& kv : *store)                       // C++17 : range-for sur map
             {
-                uint32 spellId = proto->Spells[i].SpellId;
-                if (!spellId)
+                ItemTemplate const* proto = &kv.second;
+
+                if (!proto || proto->Class != ITEM_CLASS_GLYPH)
                     continue;
 
-                SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
-                if (!spell)
-                    continue;
-
-                for (uint32 eff = 0; eff <= EFFECT_2; ++eff)
+                for (uint32 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
                 {
-                    if (spell->Effects[eff].Effect != SPELL_EFFECT_APPLY_GLYPH)
+                    uint32 spellId = proto->Spells[i].SpellId;
+                    if (!spellId)
                         continue;
 
-                    uint32 glyphId = spell->Effects[eff].MiscValue;
-                    if (glyphId)
-                        s_GlyphItemCache[glyphId] = proto;
+                    SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
+                    if (!spell)
+                        continue;
+
+                    for (uint32 eff = 0; eff <= EFFECT_2; ++eff)
+                    {
+                        if (spell->Effects[eff].Effect != SPELL_EFFECT_APPLY_GLYPH)
+                            continue;
+
+                        uint32 glyphId = spell->Effects[eff].MiscValue;
+                        if (glyphId)
+                            s_GlyphItemCache[glyphId] = proto;
+                    }
                 }
             }
-        }
+        });
     }
 } // namespace
 
