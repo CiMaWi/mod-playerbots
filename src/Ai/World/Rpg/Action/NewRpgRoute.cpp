@@ -634,7 +634,8 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
         ((walkFailure && PassengerOwnsTravel(*bot, *data)) || !TransportGeometry::ReadMembership(*bot).Available))
         return false;
 
-    bool const canMove = bot->IsAlive() && !bot->IsInCombat() && botAI->CanMove();
+    bool const canMove = StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()) &&
+                         !bot->IsInCombat() && botAI->CanMove();
     Work const work =
         TravelProgress::ScheduledWork(canMove, reason, botAI->GetTravel().HasLootInteraction(), lootExpired);
     if (work == Work::Recover)
@@ -645,8 +646,14 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
 bool NewRpgTravelAction::Execute(Event /*event*/)
 {
     auto* data = botAI->GetTravel().Trip();
-    if (!data || !bot->IsAlive() || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
+    if (!data || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
         return false;
+    // A dead bot steps its ghost's own trip only (PI8); a revived one whose engine has not changed yet ends that trip
+    if (!StatusEnd::FollowerSteps(botAI->GetTravel().TripHolder(), bot->IsAlive()))
+    {
+        RpgStatus::GhostRevived(botAI);
+        return false;
+    }
     if (ConsumeScheduledWork(botAI))
         return true;
     if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(*bot, *data))
