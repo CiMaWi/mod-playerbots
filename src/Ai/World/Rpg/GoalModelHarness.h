@@ -5026,6 +5026,11 @@ inline void TownRunErrand(std::vector<Check>& checks)
             crafts(heldRanked) && !crafts(farRanked),
         said("lag", lagRanked, lag) + ", " + said("none", noneRanked, none) + ", " + said("nolag", noLagRanked, noLag) +
             ", " + said("held", heldRanked, held) + ", " + said("far", farRanked, distant) + "; " + Summary(lagRanked));
+    WorldTravel::ErrandSnapshot tried = lag;
+    tried.Tried = WorldTravel::CraftTriedOf(lag);
+    Ranked const triedRanked = ranked(tried);
+    Add(checks, "town run (EC61): the line of the last run that made nothing gets no craft errand",
+        crafts(lagRanked) && !crafts(triedRanked), said("tried", triedRanked, tried));
     Add(checks, "town run (EC42): the run's walk is to its farthest stop (the supply vendor beyond the town)",
         vendorRun.worthCopper > 0.0f && std::abs(vendorRun.walkMinutes - vendorWalk) < 0.01f,
         "walk " + std::to_string(vendorRun.walkMinutes) + " of " + std::to_string(vendorWalk));

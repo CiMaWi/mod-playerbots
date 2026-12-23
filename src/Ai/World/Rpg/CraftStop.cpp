@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 #include "BankMailState.h"
@@ -16,6 +17,7 @@
 #include "CraftRules.h"
 #include "CraftVisit.h"
 #include "EnchantPieces.h"
+#include "ErrandRules.h"
 #include "GoalInterface.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
@@ -69,19 +71,23 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
 
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
 // recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
-// allowed at its compute, so a craft from the run's purchases is not in it. Null: none
-std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun const& run)
+// allowed at its compute, so a craft from the run's purchases is not in it. Null: none, and why (economy EC61)
+std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun const& run, char const*& why)
 {
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     Recipes::Recipe const* recipe = index ? index->RecipeOf(run.recipe) : nullptr;
+    why = "no_recipe";
     if (!recipe || !bot->HasSpell(Recipes::CastSpell(run.recipe)))
         return std::nullopt;
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
         if (reagent.count)
             casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
-    if (!casts || RecordRefuses(botAI, bot, run.recipe, 0, recipe) ||
-        (recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe)))
+    why = !casts                                                                          ? "no_materials"
+          : RecordRefuses(botAI, bot, run.recipe, 0, recipe)                              ? "tried"
+          : recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe) ? "no_piece"
+                                                                                          : nullptr;
+    if (why)
         return std::nullopt;
     return CraftOrder{run.recipe, 0, recipe->focus, casts};
 }
@@ -188,15 +194,23 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     TownRun& run = botAI->bankMail.townRun;
     std::optional<StationSpot> spot;
     // Economy EC15b: the town run's own craft first, once
+    char const* runRefusal = nullptr;
     if (first && run.recipe && !run.crafted)
     {
-        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run);
-        if (order && StationFor(bot, *order, reach, spot) && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
+        std::optional<CraftOrder> order = TownRunCraft(botAI, bot, run, runRefusal);
+        if (order && !StationFor(bot, *order, reach, spot))
+            runRefusal = "no_station";
+        else if (order && BeginCraftVisit(botAI, *order, spot ? &*spot : nullptr))
         {
-            run.crafted = run.began = true;
+            run.crafted = run.began = run.open = true;
             run.postDue = run.postDue || run.post;
             return true;
         }
+        else if (order)
+            runRefusal = "busy";
+        // Economy EC61: the run made nothing (a running visit is no answer: the stop's next look tries again)
+        if (!order || runRefusal != std::string_view("busy"))
+            WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, false, false, run.cut);
     }
     // Economy EC40b: then the products the trip bought inputs for, each once
     for (SaleInputs::Order& sale : botAI->bankMail.saleRun.orders)
@@ -248,7 +262,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     tried = static_cast<uint8>(CRAFT_STOP_QUEUE + STOP_PROCESSES);
     // Only the stop's first look writes its row: a later one ends the crafts the stop did (the town run's too)
     if (first && !run.crafted)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", reason, 0.0f);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", runRefusal ? runRefusal : reason, 0.0f);
     return false;
 }
 

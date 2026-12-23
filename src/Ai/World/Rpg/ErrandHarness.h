@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -2941,6 +2942,125 @@ inline void TownVisitAfter(std::vector<Check>& checks)
         }
 }
 
+// Economy EC61: a town run that made nothing is not planned again from the same line
+inline void TownTried(std::vector<Check>& checks)
+{
+    TownCrafter const& tailor = TownCrafters()[0];
+    // Bot 36: the materials are in the bags and the craft is refused
+    ErrandSnapshot held = TownAfter(tailor, TOWN_POINTS_LARGE);
+    for (CraftReagent& reagent : held.Craft.Line.Reagents)
+        reagent.Bags = TOWN_POINTS_LARGE * reagent.PerCast;
+    held.Craft.Line.Skill = 100;
+    auto const refused = [](ErrandSnapshot snapshot, bool made, bool bagsFull, bool interrupted)
+    {
+        CraftTried record = snapshot.Tried;
+        NoteRunEnd(record, CraftTriedOf(snapshot), made, bagsFull, interrupted);
+        snapshot.Tried = record;
+        return snapshot;
+    };
+    ErrandSnapshot const tried = refused(held, false, false, false);
+    CraftTown const first = CraftTownOf(held);
+    CraftTown const second = CraftTownOf(tried);
+    TripPlan const secondTrip = Plan(tried, Request(tried), TripProviders());
+    Add(checks, "town (EC61): a run that made nothing is planned once from its line, then tried",
+        first.Casts > 0 && second.Cause == CraftCause::Tried && !second.Casts &&
+            !PlanHasKind(secondTrip, ErrandKind::Craft),
+        std::string("first: ") + std::to_string(first.Casts) + " casts; second: " + CraftCauseWord(second.Cause));
+
+    std::string kept;
+    auto const lifts = [&kept](char const* name, ErrandSnapshot const& changed)
+    {
+        bool const lifted = CraftTownOf(changed).Cause != CraftCause::Tried;
+        if (!lifted)
+            kept += std::string(" ") + name;
+        return lifted;
+    };
+    ErrandSnapshot skill = tried;
+    ++skill.Craft.Line.Skill;
+    ErrandSnapshot unit = tried;
+    ++unit.Craft.Line.Reagents[0].Bags;
+    ErrandSnapshot bank = tried;
+    ++bank.Craft.Line.Reagents[0].Bank;
+    ErrandSnapshot lot = tried;
+    ++lot.Craft.Line.Reagents[0].Mail;
+    ErrandSnapshot offer = tried;
+    ++offer.Craft.Line.Reagents[0].HouseUnits;
+    ErrandSnapshot seller = tried;
+    seller.Craft.Line.Reagents[0].VendorCopper = seller.Craft.Line.Reagents[0].VendorCopper ? 0 : 1;
+    ErrandSnapshot station = tried;
+    station.Craft.Line.Carried = !station.Craft.Line.Carried;
+    bool const all = lifts("skill", skill) && lifts("unit", unit) && lifts("bank", bank) && lifts("lot", lot) &&
+                     lifts("offer", offer) && lifts("vendor", seller) && lifts("station", station);
+    ErrandSnapshot clock = tried;
+    ++clock.Craft.Line.LagPoints;
+    clock.Craft.Line.SpendCopper += 100;
+    clock.FreeSlots += 1;
+    Add(checks,
+        "town (EC61): a skill point, a new unit, a delivered lot, a changed offer and a station each lift it "
+        "(control: a grown lag, more gold and, without bags_full, more room do not)",
+        all && CraftTownOf(clock).Cause == CraftCause::Tried, "kept:" + kept);
+
+    ErrandSnapshot const full = refused(held, false, true, false);
+    ErrandSnapshot room = full;
+    ++room.FreeSlots;
+    Add(checks, "town (EC61): a bags_full end is lifted by room (control: the same room keeps it)",
+        CraftTownOf(full).Cause == CraftCause::Tried && CraftTownOf(room).Cause != CraftCause::Tried,
+        std::string("same: ") + CraftCauseWord(CraftTownOf(full).Cause));
+
+    ErrandSnapshot const cut = refused(held, false, false, true);
+    ErrandSnapshot again = tried;
+    ++again.Craft.Line.Skill;
+    ErrandSnapshot back = refused(again, true, false, false);
+    back.Craft.Line.Skill = held.Craft.Line.Skill;
+    Add(checks, "town (EC61): an interrupted run leaves nothing and a run that made something clears the record",
+        CraftTownOf(cut).Casts > 0 && CraftTownOf(back).Casts > 0,
+        std::string("cut: ") + CraftCauseWord(CraftTownOf(cut).Cause) +
+            "; after made: " + CraftCauseWord(CraftTownOf(back).Cause));
+
+    // Random walk over lines: the invariant is that two runs in a row that make nothing never start from the same line,
+    // and a run is refused only from the line of the last run that made nothing, with no run that made something since
+    std::mt19937 random(61);
+    ErrandSnapshot bot = held;
+    int lastNothing = -1;
+    int runs = 0;
+    int refusals = 0;
+    int bad = 0;
+    auto const key = [](ErrandSnapshot const& snapshot)
+    {
+        CraftLine const& line = snapshot.Craft.Line;
+        return static_cast<int>(line.Skill * 100 + line.Reagents[0].Bags * 10 + line.Reagents[0].Mail * 2 +
+                                (line.Carried ? 1 : 0));
+    };
+    for (int step = 0; step < 4000; ++step)
+    {
+        CraftLine& line = bot.Craft.Line;
+        line.Skill = 100 + random() % 2;
+        line.Reagents[0].Bags = TOWN_POINTS_LARGE * line.Reagents[0].PerCast + random() % 2;
+        line.Reagents[0].Mail = random() % 2;
+        line.Carried = random() % 2;
+        CraftTown const town = CraftTownOf(bot);
+        if (town.Cause == CraftCause::Tried)
+        {
+            ++refusals;
+            bad += lastNothing != key(bot);
+            continue;
+        }
+        if (!town.Casts)
+            continue;
+        ++runs;
+        std::uint32_t const outcome = random() % 3;  // nothing, made, interrupted
+        bad += outcome == 0 && lastNothing == key(bot);
+        bot = refused(bot, outcome == 1, false, outcome == 2);
+        if (outcome == 0)
+            lastNothing = key(bot);
+        else if (outcome == 1)
+            lastNothing = -1;
+    }
+    Add(checks, "town (EC61): a random walk over lines finds no counterexample of the invariant",
+        !bad && runs > 100 && refusals > 100,
+        std::to_string(bad) + " bad, " + std::to_string(runs) + " runs, " + std::to_string(refusals) + " refusals");
+}
+
 // The town run's rules (economy EC15a, PLAN 4 point 5), each with its control
 inline void TownVisit(std::vector<Check>& checks)
 {
@@ -3629,6 +3749,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TownVisitBefore(checks);
     TownVisitAfter(checks);
     TownVisit(checks);
+    TownTried(checks);
     TameTrip(checks);
     StableTrip(checks);
     TameOrder(checks);

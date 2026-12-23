@@ -299,6 +299,7 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
 {
     WorldTravel::CraftLine& line = snapshot.Craft.Line;
     line = {};
+    snapshot.Tried = botAI->bankMail.triedRun;  // economy EC61
     Planner::GoalApply::BotGoals const* goals = botAI->KeepsPossessions() ? botAI->planner.goals.get() : nullptr;
     SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
     std::shared_ptr<Recipes::RecipeIndex const> const index = path ? Planner::CurrentRecipeIndex() : nullptr;
@@ -321,6 +322,7 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     if (!line.LagPoints || !recipe)
         return;
     line.Recipe = next->id;
+    line.Skill = value;
     uint32 const cast = Recipes::CastSpell(next->id);
     line.Known = bot->HasSpell(cast);
     std::shared_ptr<Planner::UpkeepIndex const> const upkeep =
@@ -451,7 +453,8 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.casts = at ? town.Casts : 0;
     run.lag = line.LagPoints;
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
-    run.crafted = run.postDue = run.began = false;
+    run.crafted = run.postDue = run.began = run.open = run.cut = false;
+    run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
     run.held.clear();
     run.vendor.clear();
     if (at)

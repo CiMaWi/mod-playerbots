@@ -19,6 +19,7 @@
 #include "CraftRules.h"
 #include "EnchantPieces.h"
 #include "EnchantRules.h"
+#include "ErrandRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GoalInterface.h"
@@ -627,6 +628,15 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         CraftRules::FailedCraft attempt = CraftStateOf(bot, visit.spell, visit.source, recipe);
         attempt.bagsFull = end == VisitEnd::BagsFull;
         CraftRules::Remember(botAI->bankMail.failedCrafts, std::move(attempt));
+    }
+    // Economy EC61: the town run's own visit ends it
+    TownRun& run = botAI->bankMail.townRun;
+    if (run.open && !visit.source && run.recipe == visit.spell)
+    {
+        run.open = false;
+        if (visit.made > 0 || CraftRules::LeavesRecord(end, visit.made))
+            WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, visit.made > 0, end == VisitEnd::BagsFull,
+                                    run.cut);
     }
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);

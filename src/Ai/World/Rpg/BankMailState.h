@@ -16,6 +16,7 @@
 
 #include "AuctionLineTypes.h"
 #include "BankMailTypes.h"
+#include "CraftLineTypes.h"
 #include "CraftRules.h"
 #include "Define.h"
 #include "ObjectGuid.h"
@@ -243,6 +244,11 @@ struct TownRun
     uint32 lastRecipe{0};
     std::vector<std::pair<uint32, uint32>> held;    // per reagent: units in the bags, the bank and the mail at the plan
     std::vector<std::pair<uint32, uint32>> vendor;  // per reagent: the units the plan buys at a supply vendor (EC21)
+    // Economy EC61: the line this run was planned from, its craft's visit running, and a visit of the trip that was
+    // interrupted since the plan
+    WorldTravel::CraftTried planned;
+    bool open{false};
+    bool cut{false};
 };
 
 struct BotBankMail
@@ -256,7 +262,8 @@ struct BotBankMail
     AuctionVisitData auctionData;
     StrengthTrip strengthTrip;
     TownRun townRun;
-    SaleInputs::Run saleRun;  // economy EC40b: the products the trip buys inputs for, crafts and posts
+    WorldTravel::CraftTried triedRun;  // economy EC61: the line of the last town run that made nothing
+    SaleInputs::Run saleRun;           // economy EC40b: the products the trip buys inputs for, crafts and posts
     // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
     // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
     std::vector<CraftRules::FailedCraft> failedCrafts;
