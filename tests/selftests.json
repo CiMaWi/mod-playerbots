@@ -876,6 +876,13 @@
             "success": "control-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "control-choice-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "control-choice: \\d+ passed, 0 failed"
+        },
+        {
             "file": "heal-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",
