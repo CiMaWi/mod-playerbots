@@ -138,6 +138,9 @@ struct Snapshot
     // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
     // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
     std::vector<std::uint32_t> takeable;
+    // WPC44a: of takeable, the quests that ask only for items and whose items the bags hold (Take::Supplied), sorted;
+    // filled by FillSupplied on the bot's map thread
+    std::vector<std::uint32_t> supplied;
     // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
     // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
     // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it
@@ -272,7 +275,7 @@ struct Snapshot
     std::size_t ApproxBytes() const
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
-               (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
+               (rewardedQuests.capacity() + takeable.capacity() + supplied.capacity()) * sizeof(std::uint32_t) +
                stock.capacity() * sizeof(StockItem) +
                (upgrades.capacity() + chainUpgrades.capacity()) * sizeof(upgrades[0]) +
                ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +

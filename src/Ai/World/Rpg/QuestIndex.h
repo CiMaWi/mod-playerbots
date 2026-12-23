@@ -88,6 +88,7 @@ constexpr std::size_t MAX_OBJECTIVE_AREAS = 4;  // an objective keeps its larges
 constexpr float GIVER_CELL_YARDS = 200.0f;      // the GiversNear grid
 constexpr std::int32_t POI_TURNIN = -1;         // quest_poi.ObjectiveIndex of the turn-in place
 constexpr std::int32_t POI_FIRST_ITEM = 4;      // item objectives follow the 4 creature or object slots
+constexpr std::int32_t POI_ITEM_SLOTS = 6;      // the core's required-item slots, from POI_FIRST_ITEM on
 constexpr std::int32_t POI_NONE = -2;           // an objective without a POI slot (area triggers)
 constexpr float NO_FLOOR = std::numeric_limits<float>::quiet_NaN();  // a POI point without a baked floor (WT33b)
 

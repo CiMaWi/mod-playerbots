@@ -1112,6 +1112,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     {
         inputs.snapshot = FillSnapshot(player, 0);
         FillTakeable(player, inputs.snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
+        FillSupplied(player, inputs.snapshot, nullptr);
         FillUpgrades(player, inputs.snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
     }
     Snapshot const& snapshot = inputs.snapshot;

@@ -31,6 +31,7 @@
 
 #include "GearWorthRules.h"
 #include "GoalModel.h"
+#include "QuestExecRules.h"
 #include "QuestPlanTypes.h"
 #include "QuestTakeRules.h"
 #include "StrengthRules.h"
@@ -815,6 +816,122 @@ void ObjectiveQuests()
     Check(ask(other, {}, true) == "repeatable", "objective: a quest outside the list keeps every rule");
 }
 
+// WPC44a: a quest that asks only for items is taken by the bot whose bags hold them all, less what its path uses
+struct Units
+{
+    std::uint32_t item{0}, bags{0}, worn{0}, bank{0}, path{0};
+};
+
+constexpr std::uint32_t HELM = 7937, GAUNTLETS = 7927, GEM = 7909;
+constexpr std::uint32_t SECOND = 101;  // another quest for the same helms
+
+QuestRecord ItemQuest(std::uint32_t id, std::vector<std::pair<std::uint32_t, std::uint32_t>> const& items)
+{
+    QuestRecord quest = Plain(id);
+    std::int32_t slot = POI_FIRST_ITEM;
+    for (auto const& [item, count] : items)
+        quest.objectives.push_back({ObjectiveKind::Item, item, count, slot++, {}});
+    return quest;
+}
+
+// `countsAll`: the mutant that counts worn and banked units, as Player::GetItemCount does; `ignoresPath`: the one that
+// gives the quest the path's units
+int SuppliedCases(bool print, bool countsAll, bool ignoresPath)
+{
+    int wrong = 0;
+    auto const verdicts = [&](std::vector<QuestRecord> quests, std::vector<Units> const& held)
+    {
+        QuestExec::MarkRefusals(quests);
+        QuestIndex const index = IndexOf(std::move(quests));
+        Lists lists;
+        lists.takeable = {QUEST, SECOND};
+        auto const of = [&held](std::uint32_t item)
+        {
+            auto const it =
+                std::find_if(held.begin(), held.end(), [item](Units const& units) { return units.item == item; });
+            return it == held.end() ? Units{} : *it;
+        };
+        std::vector<std::uint32_t> const supplied = Take::Supplied(
+            index, lists.takeable,
+            [&](std::uint32_t item)
+            {
+                Units const units = of(item);
+                return units.bags + (countsAll ? units.worn + units.bank : 0);
+            },
+            [&](std::uint32_t item) { return ignoresPath ? 0u : of(item).path; });
+        Take::Facts facts = View(BotOf(HUMAN, 20), lists);
+        facts.supplied = supplied;
+        std::string words;
+        for (QuestRecord const& quest : index.quests)
+            words += (words.empty() ? "" : " ") + Answer(Take::May(quest, facts));
+        return words;
+    };
+    auto const expect = [&](char const* name, std::string const& got, std::string const& want)
+    {
+        wrong += got == want ? 0 : 1;
+        if (print)
+            Check(got == want, std::string("supplied: ") + name + ": " + got + ", expected " + want);
+    };
+    QuestRecord const helms = ItemQuest(QUEST, {{HELM, 4}, {GAUNTLETS, 2}});
+    expect("nothing held", verdicts({helms}, {}), "unsupported");
+    expect("held in full", verdicts({helms}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
+    expect("more than asked", verdicts({helms}, {{HELM, 9}, {GAUNTLETS, 2}}), "yes");
+    expect("one short", verdicts({helms}, {{HELM, 3}, {GAUNTLETS, 2}}), "unsupported");
+    expect("one item missing", verdicts({helms}, {{HELM, 4}}), "unsupported");
+    expect("one worn", verdicts({helms}, {{HELM, 3, 1}, {GAUNTLETS, 2}}), "unsupported");
+    expect("one in the bank", verdicts({helms}, {{HELM, 3, 0, 1}, {GAUNTLETS, 2}}), "unsupported");
+    expect("used by the path", verdicts({helms}, {{HELM, 4, 0, 0, 1}, {GAUNTLETS, 2}}), "unsupported");
+    expect("enough for the path and the quest", verdicts({helms}, {{HELM, 5, 0, 0, 1}, {GAUNTLETS, 2}}), "yes");
+    expect("the path uses more than it holds", verdicts({helms}, {{HELM, 4, 0, 0, 90}, {GAUNTLETS, 2}}), "unsupported");
+    QuestRecord script = helms;
+    script.event = QuestEvent::Script;
+    expect("a script's event besides", verdicts({script}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
+    QuestRecord kill = helms;
+    kill.objectives.push_back({ObjectiveKind::Kill, 1, 3, 0, {}});
+    expect("a kill besides", verdicts({kill}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
+    // A world item beside a made one: both are held, or the taken quest would stay open without a need
+    QuestRecord looted = helms;
+    looted.objectives[1].sourceKinds = SourceBit(SourceKind::Corpse);
+    expect("a looted item missing", verdicts({looted}, {{HELM, 4}}), "unsupported");
+    expect("a looted item held", verdicts({looted}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
+    QuestRecord given = ItemQuest(QUEST, {{HELM, 1}, {GEM, 1}});
+    given.objectives[1].given = true;
+    expect("the taking gives the other item", verdicts({given}, {{HELM, 1}}), "yes");
+    // One stack for two quests: each is offered until the first hand-in took it
+    std::vector<QuestRecord> const two{ItemQuest(QUEST, {{HELM, 4}}), ItemQuest(SECOND, {{HELM, 3}})};
+    expect("a stack for one of two quests", verdicts(two, {{HELM, 5}}), "yes yes");
+    expect("the stack after the first hand-in", verdicts(two, {{HELM, 1}}), "unsupported unsupported");
+    expect("the stack after the first hand-in, enough left", verdicts(two, {{HELM, 3}}), "unsupported yes");
+    // The plan's other rules and the game's answer hold for a supplied quest
+    QuestRecord red = helms;
+    red.level = 30;
+    expect("supplied and red", verdicts({red}, {{HELM, 4}, {GAUNTLETS, 2}}), "red");
+    QuestRecord listed = helms;
+    listed.impossible = "items";
+    expect("supplied and listed", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "impossible");
+    QuestRecord other = helms;
+    other.id = 102;
+    expect("held but not in the game's answer", verdicts({other}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
+    return wrong;
+}
+
+void SuppliedQuests()
+{
+    SuppliedCases(true, false, false);
+    Check(SuppliedCases(false, true, false) == 2, "supplied: the mutant that counts worn and banked units is caught");
+    Check(SuppliedCases(false, false, true) == 2, "supplied: the mutant that takes the path's units is caught");
+    // A chain's later quest is judged when it comes: the refusal still ends the chain's worth
+    std::vector<QuestRecord> one{ItemQuest(QUEST, {{HELM, 1}})};
+    QuestExec::MarkRefusals(one);
+    Check(QuestExec::AsksItemsOnly(one[0]) && !Take::Follows(one[0], HUMAN, MAGE),
+          "supplied: an items-only quest follows nothing");
+    // The main line's fetch objectives (slot 10 and up) are no required items
+    one[0].objectives.push_back({ObjectiveKind::Item, GEM, 1, POI_FIRST_ITEM + POI_ITEM_SLOTS, {}});
+    std::vector<std::uint32_t> const answer{QUEST};
+    Check(Take::BroughtItems(IndexOf(one), answer) == std::vector<std::uint32_t>{HELM},
+          "supplied: only the required-item slots are asked for");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -822,6 +939,7 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     Table();
     ObjectiveQuests();
+    SuppliedQuests();
     GameAnswer();
     Colours();
     GeneratedCases(seed);

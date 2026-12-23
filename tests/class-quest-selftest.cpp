@@ -28,6 +28,7 @@
 #include "ClassQuestRules.h"
 #include "GoalInterface.h"
 #include "GoalModelHarness.h"
+#include "QuestExecRules.h"
 #include "QuestFailBook.h"
 
 using namespace Planner::ClassQuests;
@@ -521,6 +522,17 @@ void NamedCases()
     std::vector<Due> due = Case("1 tauren druid 10, step 5930 refused", D(), Bot(DRUID, TAUREN, 10), {6002}, anyRoute);
     Check(DueHas(due, 5487, 6002) && JudgeD(6002, Bot(DRUID, TAUREN, 10)).verdict == Verdict::NotDoable,
           "case 1: a refused step makes the class quest automatic: due at level-up");
+
+    // WPC44a: a class quest refused only for its items stays automatic, whatever the bot holds
+    {
+        Planner::QuestIndex items = Mini({recOf(1665, false)});
+        items.quests[0].objectives = {{Planner::ObjectiveKind::Item, 7937, 1, Planner::POI_FIRST_ITEM, {}}};
+        Planner::QuestExec::MarkRefusals(items.quests);
+        Planner::ClassQuests::JoinInto(items);
+        due = DueQuests(items.classRows, Bot(WARRIOR, HUMAN, 10), When::LevelUp, noTrainer, anyRoute);
+        Check(Planner::QuestExec::AsksItemsOnly(items.quests[0]) && DueHas(due, 71, 1665),
+              "WPC44a: an items-only class quest is automatic");
+    }
 
     // 2 and 3: an Alliance warrior whose only Defensive Stance quest is 1665 with a refused step (1640 here, as the
     // executor refused it before questing-4 QU25), then with 1678; 2b: 1640 done, as since QU25, 1665 is doable

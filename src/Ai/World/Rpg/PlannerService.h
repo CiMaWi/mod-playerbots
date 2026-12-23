@@ -72,6 +72,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
 // (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
+// Map thread only: of snapshot.takeable, the quests that ask only for items and whose items the bags hold in full, less
+// the units `path` uses (null: no path), into snapshot.supplied (WPC44a, Take::Supplied); after FillTakeable. Read anew
+// for each snapshot, so a craft or a purchase counts at the next plan. PerfMonitor row `planner supplied`
+void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
 // copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
 // (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The

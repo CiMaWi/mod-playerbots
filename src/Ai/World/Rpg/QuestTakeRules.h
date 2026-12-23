@@ -14,8 +14,10 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "EliteQuestRules.h"
+#include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "StrengthRules.h"
 
@@ -45,7 +47,7 @@ enum class Reason : std::uint8_t
     GivenUp,     // on the caller's given-up list (QuestFailBook GivenUp)
     Impossible,  // WQ38: on the list of quests known to be impossible (QuestRecord::impossible)
     Repeatable,
-    Unsupported,  // the executor refuses a work of it for the bot's side (QuestRecord::refused)
+    Unsupported,  // the executor refuses a work of it for the bot's side (QuestRecord::refused), Facts::supplied apart
     Red,          // red for the bot (ColourOf): the plan neither walks to take it nor works it
     Grey,
     Kind,        // dungeon, raid or PvP
@@ -75,6 +77,9 @@ struct Facts
     // The game's answer (Snapshot::takeable, WQ41): the quests the core's CanTakeQuest lets the bot take now. Empty
     // in a snapshot built without it: the bot may then take nothing
     std::span<std::uint32_t const> takeable;
+    // WPC44a: of them, the quests that ask only for items and whose items the bot holds (Snapshot::supplied): the
+    // executor's refusal does not keep the bot from them
+    std::span<std::uint32_t const> supplied{};
     // Outdoor-pvp-objectives WOP15: the objectives' quests, for a bot that visits one for them. Their work is the
     // visit's, so neither their kind, their repeating nor the executor's refusal keeps the bot from them; whether a
     // repeating one can be had again today is the game's answer alone. Empty for every other caller
@@ -326,7 +331,7 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::Impossible;
     if (!objective && (quest.flags & REPEAT_FLAGS))
         return Reason::Repeatable;
-    if (!objective && RefusedFor(quest, SideOfRace(bot.race)))
+    if (!objective && RefusedFor(quest, SideOfRace(bot.race)) && !Holds(bot.supplied, quest.id))
         return Reason::Unsupported;
     if (IsRed(quest, bot.level))
         return Reason::Red;
@@ -350,6 +355,50 @@ inline std::optional<Reason> May(QuestRecord const& quest, Facts const& bot)
     if (quest.breadcrumbFor && Holds(bot.takeable, quest.breadcrumbFor))
         return Reason::Breadcrumb;
     return std::nullopt;
+}
+
+// WPC44a: whether the bot must bring this objective's items: a required item of the quest that its taking does not give
+inline bool IsBrought(QuestObjective const& objective)
+{
+    return objective.kind == ObjectiveKind::Item && !objective.given && objective.poiIndex >= POI_FIRST_ITEM &&
+           objective.poiIndex < POI_FIRST_ITEM + POI_ITEM_SLOTS;
+}
+
+// WPC44a: the items the takeable items-only quests ask for, ascending: what the caller counts in the bags
+inline std::vector<std::uint32_t> BroughtItems(QuestIndex const& index, std::span<std::uint32_t const> takeable)
+{
+    std::vector<std::uint32_t> items;
+    for (std::uint32_t const id : takeable)
+        if (QuestRecord const* quest = index.Find(id); quest && QuestExec::AsksItemsOnly(*quest))
+            for (QuestObjective const& objective : quest->objectives)
+                if (IsBrought(objective))
+                    items.push_back(objective.target);
+    std::sort(items.begin(), items.end());
+    items.erase(std::unique(items.begin(), items.end()), items.end());
+    return items;
+}
+
+// WPC44a (WPC.37, WPC.40): the takeable items-only quests whose items the bot holds in full, ascending as `takeable`.
+// `loose(item)`: its units in the bags, none worn and none in the bank (the hand-in would take a worn piece);
+// `used(item)`: the units its skill path uses, which are not the quest's. Each quest is judged alone: a stack that is
+// enough for one of two serves both until the first hand-in takes it
+template <typename LooseUnits, typename UsedUnits>
+std::vector<std::uint32_t> Supplied(QuestIndex const& index, std::span<std::uint32_t const> takeable,
+                                    LooseUnits const& loose, UsedUnits const& used)
+{
+    std::vector<std::uint32_t> supplied;
+    for (std::uint32_t const id : takeable)
+        if (QuestRecord const* quest = index.Find(id);
+            quest && QuestExec::AsksItemsOnly(*quest) &&
+            std::all_of(quest->objectives.begin(), quest->objectives.end(),
+                        [&](QuestObjective const& objective)
+                        {
+                            return !IsBrought(objective) ||
+                                   loose(objective.target) >=
+                                       used(objective.target) + std::max<std::uint32_t>(objective.count, 1);
+                        }))
+            supplied.push_back(id);
+    return supplied;
 }
 }  // namespace Take
 }  // namespace Planner

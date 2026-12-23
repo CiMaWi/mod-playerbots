@@ -256,7 +256,8 @@ inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situatio
             .rewarded = bot.rewardedQuests,
             .inLog = listing.inLog,
             .givenUp = situation.givenUpQuests,
-            .takeable = bot.takeable};
+            .takeable = bot.takeable,
+            .supplied = bot.supplied};
 }
 
 // Groups and guilds WS3a (plan 3.9 point 8): the elite and group quests the listing's party lacks the fight strength

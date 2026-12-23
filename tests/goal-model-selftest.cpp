@@ -29,6 +29,7 @@
 #include "GoalModelHarness.h"
 #include "GoalObjectiveHarness.h"
 #include "GoalOfferHarness.h"
+#include "GoalRoute.h"
 #include "GoalStrengthHarness.h"
 #include "PlannerReachHarness.h"
 #include "PlannerRouteCostHarness.h"
@@ -285,6 +286,45 @@ int Rerank(char const* in, char const* out)
 }
 }  // namespace
 
+// WPC44a: the snapshot's supplied quests reach the route's takes: the same items-only quest in the game's answer is a
+// take need at its giver with its items held, and none without them
+Planner::GoalHarness::Check SuppliedTake()
+{
+    using namespace Planner;
+    constexpr std::uint32_t QUEST = 5283;
+    constexpr std::uint32_t GIVER = 5164;
+    Snapshot bot = GoalHarness::Bot(40, 0);
+    QuestGather gather;
+    QuestRecord quest;
+    quest.id = QUEST;
+    quest.level = 40;
+    quest.xpBase = 1000;
+    quest.objectives = {{ObjectiveKind::Item, 7937, 4, POI_FIRST_ITEM, {}}};
+    gather.quests = {quest};
+    QuestIndex index = QuestIndex::Build(std::move(gather));
+    QuestPlace giver;
+    giver.entry = GIVER;
+    giver.mapId = bot.position.map;
+    index.places = {giver};
+    index.quests[0].givers = {0};
+    QuestExec::MarkRefusals(index.quests);
+    bot.takeable = {QUEST};
+    auto const takes = [&]
+    {
+        GoalRoute::Listing listing;
+        listing.pricing.level = bot.level;
+        Goals::Situation const situation;
+        return QuestFields::TakeNeeds(index, GoalRoute::FactsOf(bot, situation, listing), std::nullopt, bot.takeable,
+                                      listing.pricing)
+            .size();
+    };
+    std::size_t const without = takes();
+    bot.supplied = {QUEST};
+    std::size_t const with = takes();
+    return {"WPC44a: an items-only quest is a take need only with its items held", without == 0 && with == 1,
+            std::to_string(without) + " then " + std::to_string(with)};
+}
+
 int main(int argc, char** argv)
 {
     char const* rows = nullptr;
@@ -318,6 +358,7 @@ int main(int argc, char** argv)
         checks.push_back(std::move(check));
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::PlacesChecks())
         checks.push_back(std::move(check));
+    checks.push_back(SuppliedTake());
     // The model's copy of assembly's roles (GoalModel.h OfferRoleFits) agrees with the manager's (groups and guilds
     // WS12c), every purpose kind has a provider entry, and its Gathering number is the manager's (WS12d)
     bool rolesAgree =

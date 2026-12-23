@@ -474,6 +474,7 @@ Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& go
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
     AnswerTakes(bot, snapshot, goals);
+    FillSupplied(bot, snapshot, goals.path.get());
     AnswerUpgrades(bot, snapshot, goals);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
@@ -1275,6 +1276,56 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
         if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false))
             snapshot.takeable.push_back(record.id);
     }
+}
+
+void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path)
+{
+    if (PlannerPool::IsWorkerThread())
+        LOG_ERROR("playerbots", "Thread check: planner supplied quests read on a worker");
+    RowTimer const timer("planner supplied");
+    snapshot.supplied.clear();
+    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
+    if (!quests)
+        return;
+    std::vector<std::uint32_t> const items = Take::BroughtItems(*quests, snapshot.takeable);
+    if (items.empty())
+        return;
+    std::vector<std::uint32_t> units(items.size());
+    auto const count = [&items, &units](Item const* item)
+    {
+        if (!item)
+            return;
+        auto const found = std::lower_bound(items.begin(), items.end(), item->GetEntry());
+        if (found != items.end() && *found == item->GetEntry())
+            units[static_cast<std::size_t>(found - items.begin())] += item->GetCount();
+    };
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        count(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        if (Bag const* bag = bot->GetBagByPos(bagSlot))
+            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                count(bag->GetItemByPos(static_cast<uint8>(slot)));
+    snapshot.supplied = Take::Supplied(
+        *quests, snapshot.takeable, [&items, &units](std::uint32_t item)
+        { return units[static_cast<std::size_t>(std::lower_bound(items.begin(), items.end(), item) - items.begin())]; },
+        [path](std::uint32_t item)
+        {
+            SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr;
+            return material ? material->used : 0u;
+        });
+    // The core completes a quest only with its price and its standing too (Player::CanCompleteQuest)
+    std::erase_if(
+        snapshot.supplied,
+        [bot](std::uint32_t id)
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+            if (!quest)
+                return true;
+            int32 const money = quest->GetRewOrReqMoney();
+            uint32 const faction = quest->GetRepObjectiveFaction();
+            return (money < 0 && !bot->HasEnoughMoney(-money)) ||
+                   (faction && bot->GetReputationMgr().GetReputation(faction) < quest->GetRepObjectiveValue());
+        });
 }
 
 // questing-2 QS5 (d), strength SG9 (SG.5): the lag a reward item closes on its slot (Strength::ClosedLag, in tenths of
