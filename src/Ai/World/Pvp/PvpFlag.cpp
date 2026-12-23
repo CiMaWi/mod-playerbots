@@ -183,19 +183,17 @@ bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
         Drop(botAI, FlagReason::Test);
     else if (rest == "willing off")
         Drop(botAI, FlagReason::Willing);
+    // With world PvP off there is nothing of ours to clear: the tests' fixture asks it of every bot on every server
     else if (rest == "clear")
     {
-        if (!Enabled())
+        if (Enabled())
         {
-            handler->SendErrorMessage("FIGHT flag: {} refused: world PvP is off (Playerbots.WorldPvp.Enable = 0)",
-                                      bot->GetName());
-            return false;
+            if (bot->HasPlayerFlag(PLAYER_FLAGS_IN_PVP))
+                Request(bot, false);
+            botAI->pvpFlag = std::make_unique<FlagState>();
+            bot->SetPvP(false);
+            bot->pvpInfo.EndTimer = 0;
         }
-        if (bot->HasPlayerFlag(PLAYER_FLAGS_IN_PVP))
-            Request(bot, false);
-        botAI->pvpFlag = std::make_unique<FlagState>();
-        bot->SetPvP(false);
-        bot->pvpInfo.EndTimer = 0;
     }
     else if (rest == "expire")
     {
