@@ -216,6 +216,7 @@ bool ReadBotStateTopic(ObjectGuid const& botGuid, BotStateTopic topic, std::stri
 // LC20a `past.event` (LC22a's input): one of the bot's major record rows with every bot that took part
 struct PastParticipant
 {
+    uint64_t guid = 0;  // ObjectGuid raw value
     std::string name;
     std::vector<std::string> traits;  // Trait words, strongest first (BridgeBotTraits)
     std::string colour;               // Its colour line of the event; empty: none yet

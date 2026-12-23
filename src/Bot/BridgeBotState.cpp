@@ -1435,10 +1435,12 @@ bool ReadPastEvent(ObjectGuid const& botGuid, uint32_t eventId, PastEvent& event
         if (!person)
             continue;
 
+        ObjectGuid const whoGuid = ObjectGuid::Create<HighGuid::Player>(guid);
         PastParticipant who;
+        who.guid = whoGuid.GetRawValue();
         who.name = person->Name;
         BotPersonality personality;
-        if (ReadBotPersonality(ObjectGuid::Create<HighGuid::Player>(guid), personality))
+        if (ReadBotPersonality(whoGuid, personality))
             who.traits = std::move(personality.words);
         std::vector<PastRules::Colour> const colours = BotPastMgr::Instance().Colours(guid);
         if (PastRules::Colour const* colour = PastRules::ColourOf(colours, eventId))
