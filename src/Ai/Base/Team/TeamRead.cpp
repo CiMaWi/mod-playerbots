@@ -239,7 +239,7 @@ struct Reader
         if (!member.alive)
             return member;
 
-        Live::Reading const live = Live::Of(botAI, player);
+        Live::HealedReading const live = Live::Of(botAI, player);
         member.known = live.known;
         member.liveS = live.liveS;
         member.health = player->GetHealthPct() / 100.0f;
@@ -338,7 +338,7 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
     for (std::size_t i = 0; i < reader.ownCount; ++i)
     {
         facts.own.Add(reader.Read(store, i, true));
-        blows = blows || (reader.own[i]->IsAlive() && Live::Of(botAI, reader.own[i]).loss.measured);
+        blows = blows || (reader.own[i]->IsAlive() && Live::Unhealed(botAI, reader.own[i]).loss.measured);
     }
     for (std::size_t i = 0; i < reader.enemyCount; ++i)
     {
@@ -348,7 +348,7 @@ void Read(PlayerbotAI* botAI, Battleground* match, Store& store, uint32 nowMs)
         member.unit = store.foes[i].guid.GetRawValue();
         member.alive = store.foes[i].alive;
         facts.enemy.Add(member);
-        blows = blows || (reader.enemy[i] && member.alive && Live::Of(botAI, reader.enemy[i]).loss.measured);
+        blows = blows || (reader.enemy[i] && member.alive && Live::Unhealed(botAI, reader.enemy[i]).loss.measured);
     }
     if (blows && !store.contact)
     {

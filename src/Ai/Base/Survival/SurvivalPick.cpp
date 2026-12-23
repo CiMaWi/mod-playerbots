@@ -153,7 +153,7 @@ AnswerRules::Tool ToolOf(uint32 spellId)
 
 float PhysicalShare(PlayerbotAI* botAI, Player* player)
 {
-    Live::Reading const own = Live::Of(botAI, player);
+    Live::Reading const own = Live::Unhealed(botAI, player);
     if (own.loss.measured)
         return own.loss.physicalShare;
     float physical = 0.0f;
@@ -225,7 +225,7 @@ bool KeepsManaForIceBlock(Player* bot)
 float LiveAfter(PlayerbotAI* botAI, uint32 spellId, AnswerRules::Tool const& tool, float physicalShare)
 {
     Player* const bot = botAI->GetBot();
-    Live::Reading const own = Live::Of(botAI, bot);
+    Live::HealedReading const own = Live::Of(botAI, bot);
     SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
     float const health = bot->GetHealthPct() / 100.0f;
     float const loss = own.burstS < LiveRules::NO_LOSS_SECONDS && own.burstS > 0.0f ? health / own.burstS : 0.0f;

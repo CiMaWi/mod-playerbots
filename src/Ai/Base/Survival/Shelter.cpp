@@ -81,7 +81,7 @@ float MateSeconds(PlayerbotAI* botAI)
         return least;
     for (Player* const member : ReachRule::MembersInReach(bot))
         if (member && member != bot && member->IsAlive() && bot->IsWithinDistInMap(member, MATE_YARDS))
-            if (Live::Reading const reading = Live::Of(botAI, member); reading.known)
+            if (Live::HealedReading const reading = Live::Of(botAI, member); reading.known)
                 least = std::min(least, reading.liveS);
     return least;
 }

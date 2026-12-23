@@ -245,7 +245,7 @@ float MateLives(PlayerbotAI* botAI)
         if (member && member != bot && member->IsAlive() &&
             bot->IsWithinDistInMap(member, sPlayerbotAIConfig.HealDistance))
             // the sight last: only for one who would change the answer
-            if (Live::Reading const reading = Live::Of(botAI, member);
+            if (Live::HealedReading const reading = Live::Of(botAI, member);
                 reading.known && reading.liveS < least && PartyMemberValue::CastSees(bot, member))
                 least = reading.liveS;
     return least;
@@ -355,7 +355,7 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
         facts.targetPct = target->GetHealthPct();
         if (!facts.movementOnly && facts.targetPct < BreakRules::KILL_PCT)
         {
-            facts.targetLiveS = Live::Of(botAI, target).burstS;
+            facts.targetLiveS = Live::Unhealed(botAI, target).burstS;
             facts.targetHealed = PlayerbotAI::IsHeal(bot) || FreeEnemyHealer(bot, usable->playerFight);
         }
     }
