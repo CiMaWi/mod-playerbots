@@ -2169,7 +2169,8 @@ Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, doubl
     double const dx = f.x - enemy.x;
     double const dy = f.y - enemy.y;
     double const apart = std::hypot(dx, dy);
-    if (follows >= bot || !enemy.targetsBot || f.casting || apart >= least + slack)
+    double const from = f.enemyIsPlayers && f.hardFight && follows <= 0.0 ? std::max(least, 12.0) : least;
+    if (follows >= bot || !enemy.targetsBot || f.casting || apart >= from + slack)
         return kite;
     double const ux = dx / apart;
     double const uy = dy / apart;
@@ -2211,6 +2212,9 @@ Kite KiteOf(Fight const& w, SR::Unit const& target, SR::Unit const& enemy, doubl
     for (double yards = least; !kite.whole && yards <= full; yards += 0.05)
         if (fits(yards))
             kite.yards = yards;
+    kite.begins = kite.yards > apart + SR::KEPT_YARDS - slack;
+    if (!kite.begins)
+        kite.yards = 0.0;
     return kite;
 }
 
@@ -2385,6 +2389,24 @@ void KiteExamples()
     int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
     Check(10, at >= 0 && std::fabs(s.entries[at].range - 6.0f) < 0.001f,
           "from a hold nothing ends, out of the enemy's reach and no farther");
+    // VW: a held enemy player is worth the whole way, from within 12 yd too
+    for (auto const& [apart, hard, player, yards] : {std::tuple{8.0f, true, true, 23.0f},
+                                                     {8.0f, false, true, 0.0f},
+                                                     {8.0f, true, false, 0.0f},
+                                                     {12.5f, true, true, 0.0f}})
+    {
+        Fight held = Base(FP::Role::Ranged, 30.0f, apart, 0.0f);
+        held.f.enemyId = 1;
+        held.f.enemyReach = 5.0f;
+        held.f.enemyMoves = false;
+        held.f.enemyHoldEnds = true;
+        held.f.hardFight = hard;
+        UnitOf(held, 1).targetsBot = true;
+        held.f.enemyIsPlayers = player;
+        Step(held, s, false);
+        int const row = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+        Check(10, std::fabs((row >= 0 ? s.entries[row].range : 0.0f) - yards) < 0.01f, "a held enemy in a hard fight");
+    }
     // AU.18: the layer goes round a creature that is not in the fight, or stops before it
     w.f.enemyHoldEnds = true;
     w.memory = FP::Memory{};

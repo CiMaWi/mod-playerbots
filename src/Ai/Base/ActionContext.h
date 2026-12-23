@@ -44,6 +44,7 @@
 #include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
+#include "KeepAtHandAction.h"
 #include "KiteTacticStrategy.h"
 #include "LeaveGroupAction.h"
 #include "LootAction.h"
@@ -149,6 +150,7 @@ public:
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
+        creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
         creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;

@@ -1804,7 +1804,7 @@ bool FleeAction::isUseful()
         return false;
 
     Unit* enemy = FleeEnemy(botAI);
-    return !enemy || bot->IsWithinMeleeRange(enemy);
+    return !enemy || bot->IsWithinMeleeRange(enemy) || Steering::HeldNear(bot, enemy);
 }
 
 namespace
