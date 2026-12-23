@@ -5288,7 +5288,13 @@ void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
     bot->SendTalentsInfoData(false);
 }
 
-void PlayerbotFactory::CancelAuras() { bot->RemoveAllAuras(); }
+void PlayerbotFactory::CancelAuras()
+{
+    // Passive auras stay: a passive ability's aura is applied when it is learned, and an incremental pass keeps the
+    // spells, so the bot would know the ability without its aura until the next login
+    bot->RemoveOwnedAuras([](Aura const* aura) { return !aura->IsPassive(); });
+    bot->RemoveAppliedAuras([](AuraApplication const* app) { return !app->GetBase()->IsPassive(); });
+}
 
 void PlayerbotFactory::InitInventory()
 {
