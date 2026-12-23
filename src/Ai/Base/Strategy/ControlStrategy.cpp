@@ -255,6 +255,23 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
     return rows;
 }
 
+// Without the rows the unit is immune to now (a stun into Bladestorm): such a cast is refused, and the target would
+// stand in the way of another one
+CcRowMask CcRowsThatTake(CcRowMask rows, CcBotState const& state, Unit* unit)
+{
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+    {
+        if (!(rows & CcOptionBit(index)))
+            continue;
+
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
+        SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
+        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)))
+            rows &= ~CcOptionBit(index);
+    }
+    return rows;
+}
+
 // What PickCc asks about the unit itself
 CcPickInput CcInputFor(Player* bot, CcBotState const& state, CcParams const& params, Unit* target, CcRowMask ready,
                        uint32 nowMs)
@@ -283,7 +300,7 @@ struct CcTargetPick
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
 // bot's own is kept CC_TARGET_KEEP_MS
-CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params, bool chains,
+CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params,
                             CcRowMask comboMask, uint32 nowMs)
 {
     Group* const group = bot->GetGroup();
@@ -300,8 +317,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
-        if (!unit || !unit->IsPlayer() || !unit->IsInMap(bot) || !unit->IsAlive() ||
-            (unit == current ? !stunsOwn : guid == skull))
+        if (!unit || !unit->IsPlayer() || !unit->IsInMap(bot) || !unit->IsAlive())
             continue;
 
         EnemyPictureRules::Style const style = EnemyPicture::StyleOf(botAI, unit);
@@ -313,8 +329,9 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         for (Player* const mate : mates)
             enemy.mateOn = enemy.mateOn || (sparesDamaged && mate != bot && mate->GetTarget() == guid);
         enemy.teamDot = sparesDamaged && CcTeamDotOn(unit, bot);
-        enemy.held = CcUnitControlled(unit) && (!chains || enemy.ownTarget);
+        enemy.held = CcUnitControlled(unit);
         enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
+        enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
             kept = enemies.size();
@@ -325,8 +342,9 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
-        CcRowMask const rows = CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use);
-        if (!rows || (CcImmuneAll(unit) && !(chains && CcImmuneOnlyByCyclone(unit))))
+        CcRowMask const rows =
+            CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit);
+        if (!rows || CcImmuneAll(unit))
             return false;
 
         CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
@@ -334,7 +352,12 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         return PickCc(input, state.Spells, params) != CC_NO_ROW && bot->IsWithinLOSInMap(unit);
     };
     ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
-    if (choice.job != ControlChoice::Job::Kill && (choice.index != kept || kept == ControlChoice::Choice::NONE))
+    if (choice.job == ControlChoice::Job::Kill)
+    {
+        if (state.CcTarget == units[choice.index]->GetGUID())
+            state.CcTarget = ObjectGuid::Empty;
+    }
+    else if (choice.index != kept || kept == ControlChoice::Choice::NONE)
     {
         state.CcTarget = ObjectGuid::Empty;
         if (choice.index != ControlChoice::Choice::NONE)
@@ -912,7 +935,7 @@ bool CcReadyTrigger::IsActive()
     if (ready && !CcMoonTarget(botAI, bot, pick))
     {
         if (chosen)
-            pick = CcChooseTarget(botAI, bot, state, params, chains, comboMask, nowMs);
+            pick = CcChooseTarget(botAI, bot, state, params, comboMask, nowMs);
         else
             pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, CcLongestReach(state, ready));
     }
@@ -940,6 +963,8 @@ bool CcReadyTrigger::IsActive()
     ready = CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, target), pick.use);
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
+    if (chosen && !onMoon)
+        ready = CcRowsThatTake(ready, state, target);
     if (!ready || (immuneAll && !throughCyclone) || CcTeamBehind(bot, params))
     {
         state.ReadySinceMs = 0;
