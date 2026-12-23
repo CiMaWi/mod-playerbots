@@ -261,9 +261,11 @@ private:
         if (!engines && !theirs.empty())
             return;
 
-        Point const& at = engines && _field.Lead   ? *_field.Lead
-                          : !engines && Builders() ? _field.Workshops[ours.front()].Builder
-                                                   : line.Before;
+        // Behind the engines: who stands before them stops their shots
+        constexpr float behind = 15.0f;
+        Point const at = engines && _field.Lead   ? Point{_field.Lead->X - behind, _field.Lead->Y}
+                         : !engines && Builders() ? _field.Workshops[ours.front()].Builder
+                                                  : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
     }

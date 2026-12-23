@@ -217,7 +217,9 @@ bool WarTaskAction::Drive(Task const* task)
         if (base->isMoving())
             base->StopMoving();
 
-        return Shoot(*building, shot->Spell);
+        // Friend and foe crowd before a gate
+        constexpr float lob = 1.0f;
+        return Shoot(*building, shot->Spell, lob);
     }
 
     if (building && Straight(At(*base), *task->DriveTo) <= shot->Yards)
