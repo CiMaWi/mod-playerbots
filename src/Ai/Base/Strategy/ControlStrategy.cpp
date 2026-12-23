@@ -162,7 +162,8 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || (info->Stances && info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK))
+        // A form's own spells need the form, the others are refused in it (a cat's Cyclone)
+        if (!info || info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK)
             continue;
 
         if (info->NeedsComboPoints())
@@ -1136,7 +1137,22 @@ bool TeamCcAction::isPossible()
 
     Unit* const target = GetTarget();
     uint32 const spellId = state.KnownSpell[state.PickRow];
-    return target && spellId && botAI->CanCastSpell(spellId, target, true);
+    if (!target || !spellId)
+        return false;
+    if (botAI->CanCastSpell(spellId, target, true))
+        return true;
+
+    // What the bot cannot cast now must not stand in the way of its other controls
+    Player* const bot = botAI->GetBot();
+    if (!bot->IsNonMeleeSpellCast(false) &&
+        !bot->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->GetSpellInfo(spellId)))
+    {
+        state.FailedMask |= CcOptionBit(static_cast<uint8>(state.PickRow));
+        state.FailedUntilMs = getMSTime() + CC_REFUSED_WAIT_MS;
+        state.PickRow = CC_NO_ROW;
+        state.PickUntilMs = 0;
+    }
+    return false;
 }
 
 bool TeamCcAction::Execute(Event /*event*/)
