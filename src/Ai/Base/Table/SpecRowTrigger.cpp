@@ -15,12 +15,15 @@
 #include <utility>
 
 #include "AiObjectContext.h"
+#include "AnswerRules.h"
 #include "AoeValues.h"
 #include "AreaRules.h"
 #include "AttackerRowRules.h"
 #include "AttackersValue.h"
 #include "Awareness.h"
+#include "BotTactics.h"
 #include "CastAtMeRowRules.h"
+#include "CcTacticStrategy.h"
 #include "CcTargetValue.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
@@ -36,6 +39,7 @@
 #include "GenericTriggers.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "Live.h"
 #include "Log.h"
 #include "MemberRowRules.h"
 #include "PartyMemberToDispel.h"
@@ -54,6 +58,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Strategy.h"
+#include "SurvivalPick.h"
 #include "TargetValue.h"
 #include "TestConstraints.h"
 #include "ThreatStrategy.h"
@@ -817,11 +822,22 @@ public:
     {
     }
 
-    // From SpecRowTrigger::Resolve, which sees the whole table: this row's size and the other big rows' spells
-    void Hold(bool isBig, std::vector<uint32> others)
+    // Another Defensive or self-heal row of the table with its tool and spell (VR3)
+    struct Sibling
+    {
+        SpecRowTrigger* row = nullptr;
+        AnswerRules::Tool tool;
+        uint32 spellId = 0;
+    };
+
+    // From SpecRowTrigger::Resolve, which sees the whole table: this row's size and the other big rows' spells; its
+    // tool and the rows of an earlier step of answers (VR3)
+    void Hold(bool isBig, std::vector<uint32> others, AnswerRules::Tool const& rowTool, std::vector<Sibling> before)
     {
         big = isBig;
         otherBig = std::move(others);
+        tool = rowTool;
+        earlier = std::move(before);
     }
 
     bool IsActive() override
@@ -834,10 +850,46 @@ public:
         facts.danger = fight.danger;
         facts.liveS = fight.liveS;
         facts.fightS = fight.fightS;
+        if (Live::FightsPlayers(bot))
+            return DueAgainstPlayers(facts, fight.burstS);
         return DefensiveRules::Due(facts, big, [this]() { return OtherBigRuns(); });
     }
 
 private:
+    // PvP survival (VR3): the tool must fit the damage; a strong protection of anybody's counts as another big one that
+    // runs; early in a match a big one waits for the critical tier or a burst that kills as fast; and a row gives way
+    // to an earlier step's (a hold, a short cooldown) that is due, enough and not held back
+    bool DueAgainstPlayers(DefensiveRules::Facts facts, float burstS)
+    {
+        if (AnswerRules::SAVE_ON && burstS > DefensiveRules::TierSeconds(spec::HealthTier::Critical) &&
+            Survival::Saves(bot, tool))
+        {
+            facts.tier = spec::HealthTier::Critical;
+            facts.linePct = TierLinePct(facts.tier);
+        }
+        if (DefensiveRules::Reached(facts) == DefensiveRules::Reason::None)
+            return false;
+        float const physicalShare = Survival::PhysicalShare(botAI, bot);
+        if (!AnswerRules::Fits(tool, physicalShare))
+            return false;
+        if (!DefensiveRules::Due(facts, big,
+                                 [this, physicalShare]()
+                                 {
+                                     return OtherBigRuns() ||
+                                            Survival::Protected(bot, physicalShare) >= AnswerRules::STRONG_SHARE;
+                                 }))
+            return false;
+        if (!AnswerRules::ORDER_ON)
+            return true;
+        for (Sibling const& other : earlier)
+            if (Survival::Ready(bot, other.spellId) &&
+                AnswerRules::Enough(Survival::LiveAfter(botAI, other.spellId, other.tool, physicalShare),
+                                    AnswerRules::PUSH_SECONDS) &&
+                !Survival::HeldBack(bot, other.spellId) && other.row->Live())
+                return false;
+        return true;
+    }
+
     bool OtherBigRuns() const
     {
         for (uint32 const spellId : otherBig)
@@ -849,6 +901,8 @@ private:
     spec::HealthTier tier;
     bool big = false;
     std::vector<uint32> otherBig;
+    AnswerRules::Tool tool;
+    std::vector<Sibling> earlier;
 };
 
 // The big cooldown rule (CF.203, CooldownRules.h): a Damage row without Instead whose spell cools 2 minutes or more
@@ -960,6 +1014,23 @@ private:
     bool wasDue = false;
 };
 
+// KC.24, VR6: a Heal row of scope Protect is due while the protect pick names a unit for its tool, the one its action
+// casts on
+class ProtectRowTrigger : public Trigger
+{
+public:
+    ProtectRowTrigger(PlayerbotAI* botAI, std::string const& spell)
+        : Trigger(botAI, "protect row"),
+          mate(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to protect", spell))
+    {
+    }
+
+    bool IsActive() override { return mate->Get() != nullptr; }
+
+private:
+    Value<Unit*>* mate;
+};
+
 uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
 {
     CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(action)));
@@ -971,14 +1042,32 @@ uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
 class FreeRowTrigger : public Trigger
 {
 public:
-    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees) : Trigger(botAI, "free row"), frees(rowFrees) {}
+    // spell: the tool's, whose cooldown tells what it costs to spend (VR5)
+    FreeRowTrigger(PlayerbotAI* botAI, uint64 rowFrees, std::string const& spell)
+        : Trigger(botAI, "free row"),
+          frees(rowFrees),
+          spellId(botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell))
+    {
+    }
 
     bool IsActive() override
     {
         // O(1) first: the aura lists are walked only while the bot is held
-        if (!bot->HasUnitState(UNIT_STATE_CONTROLLED) && !bot->HasAuraType(SPELL_AURA_MOD_ROOT) &&
-            !bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
-            return false;
+        bool const held = bot->HasUnitState(UNIT_STATE_CONTROLLED) || bot->HasAuraType(SPELL_AURA_MOD_ROOT) ||
+                          bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+        if (Live::FightsPlayers(bot))
+        {
+            if (!held && !bot->HasAuraType(SPELL_AURA_MOD_SILENCE) && !bot->HasAuraType(SPELL_AURA_MOD_PACIFY) &&
+                !bot->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE))
+                return false;
+            uint32 const id = spellId->Get();
+            // no spell of the bot's: the PvP trinket, which has to be worn and ready
+            bool const ready =
+                id ? !bot->GetSpellHistory()->HasCooldown(id) : CcTrinketReady(bot, botAI->GetTactics().GetCcState());
+            return ready && Survival::BreaksFree(botAI, frees, id ? CooldownOf(id) : TRINKET_COOLDOWN_MS);
+        }
+        if (!held || !spellId->Get())
+            return false;  // the worn PvP trinket is for players only
 
         std::array<FreeRules::Hold, MAX_HOLDS> holds;
         size_t count = 0;
@@ -1001,6 +1090,14 @@ public:
     }
 
 private:
+    static constexpr uint32 TRINKET_COOLDOWN_MS = 120000;
+
+    static uint32 CooldownOf(uint32 id)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+        return info ? std::max(info->RecoveryTime, info->CategoryRecoveryTime) : 0;
+    }
+
     static constexpr size_t MAX_HOLDS = 8;
     static constexpr std::array<AuraType, 5> HOLD_AURAS = {SPELL_AURA_MOD_STUN, SPELL_AURA_MOD_FEAR,
                                                            SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_ROOT,
@@ -1032,6 +1129,7 @@ private:
     }
 
     uint64 frees;
+    Value<uint32>* spellId;
 };
 }  // namespace
 
@@ -1088,7 +1186,7 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
             break;
         case spec::Kind::MoveTool:
             if (row.purpose == spec::Purpose::Free)
-                owned(new FreeRowTrigger(botAI, row.frees));  // the freeing rule (CF.191)
+                owned(new FreeRowTrigger(botAI, row.frees, spell));  // the freeing rule (CF.191)
             else
                 rule.registered = row.purpose == spec::Purpose::Close ? "enemy out of melee" : "enemy is close";
             break;
@@ -1101,13 +1199,10 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 rule.registered = "medium group heal setting";
             else if (row.scope == spec::HealScope::Pet)
                 rule.owned.reset(new PetHealTrigger(botAI, row.health));  // KC.19
+            else if (row.scope == spec::HealScope::Protect)
+                rule.owned.reset(new ProtectRowTrigger(botAI, spell));
             else
-            {
-                // KC.24: the save scope is due by the protect pick, the unit its action casts on
-                std::string const tier = std::string("party member ") + HealthWord(row.health);
-                rule.registered =
-                    row.scope == spec::HealScope::Protect ? std::string(MemberRowRules::ProtectRule(tier)) : tier;
-            }
+                rule.registered = std::string("party member ") + HealthWord(row.health);
             break;
         case spec::Kind::Form:
             owned(new BuffTrigger(botAI, spell));
@@ -1265,7 +1360,28 @@ void SpecRowTrigger::Resolve()
             if (id != ownId && BigSpell(id) && std::find(others.begin(), others.end(), id) == others.end())
                 others.push_back(id);
         }
-        defensive->Hold(row->kind == spec::Kind::Defensive && BigSpell(ownId), std::move(others));
+        // VR3: the rows of an earlier step, asked through their own row object; big is the row's here too
+        bool const big = row->kind == spec::Kind::Defensive && BigSpell(ownId);
+        AnswerRules::Tool tool = Survival::ToolOf(ownId);
+        tool.big = tool.big || big;
+        std::vector<DefensiveRowTrigger::Sibling> earlier;
+        for (size_t i = 0; i < found->Table().count; ++i)
+        {
+            spec::Row const& other = found->Table().rows[i];
+            if (i == index || !other.instead.empty() ||
+                (other.kind != spec::Kind::Defensive &&
+                 !(other.kind == spec::Kind::Heal && other.scope == spec::HealScope::Self)))
+                continue;
+            uint32 const id = SpellIdOf(context, other.action);
+            AnswerRules::Tool otherTool = Survival::ToolOf(id);
+            otherTool.big = otherTool.big || (other.kind == spec::Kind::Defensive && BigSpell(id));
+            if (!id || id == ownId || AnswerRules::StepOf(otherTool) >= AnswerRules::StepOf(tool))
+                continue;
+            std::string const name = std::string(spec::ROW_TRIGGER) + "::" + spec::RowQualifier(strategyName, i);
+            if (SpecRowTrigger* const sibling = dynamic_cast<SpecRowTrigger*>(context->GetTrigger(name)))
+                earlier.push_back({sibling, otherTool, id});
+        }
+        defensive->Hold(big, std::move(others), tool, std::move(earlier));
     }
     if (CooldownRowTrigger* const cooldown = dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
     {

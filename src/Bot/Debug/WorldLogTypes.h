@@ -129,9 +129,12 @@ enum class DecisionKind : uint8_t
     FightAnswer,      // PvP in the open world (VW16): the tool a fleeing bot pressed at a pursuer (hinder, reason the
                       // hold), or none (no_tool, held, late), value the ms since the flight's start; the pursuer's
                       // class, levels: his minus the bot's; ref his guid
+    Survive,          // PvP survival (VR): what a bot does to live, in fights with players: break or keep (what holds
+                      // it; reason BreakRules' word), protect (reason the row's action), value the seconds to live
+                      // it judged by; ref the spell
 };
 
-constexpr size_t DECISION_KIND_COUNT = 62;
+constexpr size_t DECISION_KIND_COUNT = 63;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -146,10 +149,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "shift",           "fight_answer"};
+    "shift",           "fight_answer",    "survive"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::FightAnswer) + 1 == DECISION_KIND_COUNT,
-              "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Survive) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

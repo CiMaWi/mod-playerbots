@@ -530,6 +530,7 @@
         {
             "file": "rate-shift-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -568,6 +569,7 @@
         {
             "file": "fight-danger-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -809,6 +811,7 @@
         {
             "file": "control-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Bot/Engine",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
@@ -821,6 +824,7 @@
         {
             "file": "heal-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Bot/Engine",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
@@ -924,6 +928,7 @@
         {
             "file": "item-demand-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -941,6 +946,7 @@
         {
             "file": "item-buff-rules-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -958,6 +964,7 @@
         {
             "file": "item-offer-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -975,6 +982,7 @@
         {
             "file": "group-item-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -992,6 +1000,7 @@
         {
             "file": "item-usable-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -1009,6 +1018,7 @@
         {
             "file": "item-spend-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -1161,6 +1171,7 @@
         {
             "file": "recipe-index-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
@@ -2053,6 +2064,51 @@
                 "src/Ai/Class/Warlock"
             ],
             "success": "warlock-pet-rule: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "answer-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "args": [
+                "{repo}/tests/fixtures/survival-tools.txt"
+            ],
+            "success": "answer-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "break-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "break-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "protect-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "protect-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "drink-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "drink-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "regroup-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "regroup-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "live-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "live-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "stage-file-selftest.cpp",

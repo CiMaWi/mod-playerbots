@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -17,10 +18,23 @@
 #include "ItemOfferRules.h"
 #include "ItemSituation.h"
 #include "ItemUsableRules.h"
+#include "LiveRules.h"
 
 class Player;
 class PlayerbotAI;
 class Unit;
+
+namespace Live
+{
+struct Kept;
+}
+
+namespace Survival
+{
+struct Pick;
+struct HeldBy;
+struct Regroup;
+}  // namespace Survival
 
 // The bot's usable list and its situation (item use plan WI15a, INTERFACE 2.3): what the bot wears and carries that
 // has a use effect, rebuilt when its bags, its gear or an enchantment change (PlayerScript hooks: a dirty mark, never
@@ -81,7 +95,14 @@ struct BotUsable
     std::uint32_t teamMs{0};
     bool teamFights{false};
     CooldownRules::TeamFacts team;
-    HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamage)
+    HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
+    // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
+    LiveRules::LossWindow loss;
+    LiveRules::PlayerFight playerFight;
+    std::shared_ptr<Live::Kept> liveKept;        // Live::Of's last readings
+    std::shared_ptr<Survival::Pick> flightPick;  // Survival::PickFor's last answer
+    std::shared_ptr<Survival::HeldBy> heldBy;    // what holds the bot, as Survival::BreaksFree judged it
+    std::shared_ptr<Survival::Regroup> regroup;  // the bot closes up with its healer
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
@@ -95,8 +116,9 @@ bool FightHoldsRepair(PlayerbotAI* botAI);
 // WI21e: the gear wants a repair (upkeep's rule: a broken piece, or the most worn below REPAIR_WANTED_PERCENT). O(19),
 // the player's map thread
 bool GearWantsRepair(Player* bot);
-// CF.267: damage the bot's player takes (BotEvents' OnDamage, the victim's map thread) into its window; makes the cache
-void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount);
+// CF.267: damage the bot's player takes (BotEvents' OnDamageTaken, the victim's map thread) into its windows; makes the
+// cache. absorbed: what shields took of the hit, read in fights with players only (VR2)
+void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount, std::uint32_t absorbed, bool physical);
 // The damage the bot took a second over the window; 0 without the cache, which this never makes
 float DamageTakenPerSecond(PlayerbotAI const* botAI);
 // A unit's rank as the danger reads it: a player Player, a boss Boss, else its template's

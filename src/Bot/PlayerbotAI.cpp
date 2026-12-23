@@ -31,16 +31,16 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
-#include "BotStepRows.h"
-#include "EquipPushRecord.h"
 #include "BotRpgState.h"
 #include "BotSkill.h"
+#include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
+#include "CastBreakRules.h"
 #include "CcState.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
@@ -49,7 +49,6 @@
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
-#include "CastBreakRules.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
@@ -57,13 +56,14 @@
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EquipPushRecord.h"
 #include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
-#include "FoodActions.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
 #include "FocusState.h"
+#include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
 #include "GhostWait.h"
@@ -100,10 +100,10 @@
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
 #include "ObjectAccessor.h"
-#include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "Occasion.h"
+#include "PartyMemberToHeal.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
@@ -140,6 +140,7 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
+#include "SurvivalWatch.h"
 #include "TacticHooks.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
@@ -760,6 +761,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // (CF.32)
     if (fightTally.IsOpen())
         CombatTally::OnUpdate(this);
+
+    // PvP survival VR8: how the bot lives and dies in a counted match
+    if (pvpTestCounting)
+        SurvivalWatch::Tick(this);
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)

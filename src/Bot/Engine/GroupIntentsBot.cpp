@@ -61,6 +61,38 @@ void GroupIntents::WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs)
                                    std::max(shownMs, GroupClaims::INTENT_KEEP_MS));
 }
 
+void GroupIntents::WriteProtect(PlayerbotAI* botAI, Unit* mate)
+{
+    if (mate && botAI->GetBot()->GetGroup())
+        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Protect, mate->GetGUID().GetRawValue(), getMSTime());
+}
+
+void GroupIntents::WriteRetreat(PlayerbotAI* botAI, Unit* mate, uint32 keepMs)
+{
+    if (botAI->GetBot()->GetGroup())
+        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Retreat, mate ? mate->GetGUID().GetRawValue() : 0, getMSTime(),
+                                   keepMs);
+}
+
+bool GroupIntents::ProtectedByMate(PlayerbotAI* botAI, Unit const* mate)
+{
+    using GroupClaims::Intent;
+    Player* const bot = botAI->GetBot();
+    uint32 const nowMs = getMSTime();
+    for (Player* member : ReachRule::MembersInReach(bot))
+    {
+        PlayerbotAI* const memberAI = member != bot && member->IsAlive() ? GET_PLAYERBOT_AI(member) : nullptr;
+        if (!memberAI || !memberAI->groupClaims)
+            continue;
+        GroupClaims::Goal const* const goal = memberAI->groupClaims->IntentOf(Intent::Protect, nowMs);
+        if (goal && goal->unit == mate->GetGUID().GetRawValue() &&
+            !GroupClaims::MissesGoal(bot->GetGUID().GetCounter(), member->GetGUID().GetCounter(), Intent::Protect,
+                                     *goal, botAI->GetTactics().GetSkillNoticeMissPercent(), botAI->IsSkillExempt()))
+            return true;
+    }
+    return false;
+}
+
 uint32 GroupIntents::Seen::MatesOn(ObjectGuid enemy) const
 {
     return static_cast<uint32>(
