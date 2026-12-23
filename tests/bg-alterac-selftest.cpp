@@ -35,6 +35,7 @@ constexpr PlaceId FIRST_TOWER = 11;
 Alterac::Field Opening()
 {
     Alterac::Field field;
+    field.Left = 600;
     field.Ours = {{OUR_TOWER, {0, 0}, true, false, Side::Us}, {OUR_GRAVEYARD, {200, 0}, false, false, Side::Us}};
     field.Middle = {MIDDLE, {600, 0}};
     for (PlaceId id = FIRST_TOWER; id < Alterac::NODES; ++id)
@@ -148,6 +149,21 @@ void TestTowers()
     Check(!Find(Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "nor against seventeen");
     field.Left = 100;
     Check(Find(Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "unless the match hangs on it");
+    state.Enemies = [](Point const&) { return Crowd{}; };
+    std::vector<Task> last = Tasks(state, field);
+    Task const* all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 20 && all->Least == 5, "then half goes at once, whoever was seen there");
+    Alterac::Rules few;
+    few.LastAll = false;
+    last = Tasks(state, field, few);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Check(all && all->Wanted == 5, "without that rule five go");
+    field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    last = Tasks(state, field);
+    all = Find(last, TaskKind::Relieve, OUR_TOWER);
+    Task const* const boss = Find(last, TaskKind::BossGroup, Alterac::BOSS);
+    Check(all && boss && all->Worth > boss->Worth, "and before their boss");
+    field.Theirs[0].Burnt = field.Theirs[1].Burnt = false;
     field.Ours[0].Burnt = true;
     field.Ours[0].Assault = Side::Nobody;
     field.Ours[0].Owner = Side::Them;

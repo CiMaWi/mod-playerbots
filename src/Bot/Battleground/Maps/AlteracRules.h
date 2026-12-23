@@ -71,6 +71,7 @@ struct Rules
     bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
+    bool LastAll = true;     // then that half goes at once, before their boss too
 };
 
 // The captain's group before his house, from one look at the match to the next
@@ -83,6 +84,7 @@ struct Gathering
 
 namespace Detail
 {
+constexpr float WORTH_LAST_TOWER = 80.0f;  // its fall ends the match
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
@@ -239,20 +241,29 @@ private:
             return;
         }
 
-        int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
+        int hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
         // More than a third of the side for one place loses more than the place, until the match hangs on it
         int const usual = static_cast<int>(static_cast<float>(_hands) * _rules.RecallMost);
-        int const most = node.Tower && _field.Left <= _rules.FewLeft ? std::max(_hands / 2, usual) : usual;
+        bool const isLast = node.Tower && _field.Left <= _rules.FewLeft;
+        int const most = isLast ? std::max(_hands / 2, usual) : usual;
         if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
 
         constexpr float toTurnIt = 12.0f;
         float const left = node.TurnsAtMs > _state.NowMs ? (node.TurnsAtMs - _state.NowMs) / SECOND_MS : 0.0f;
-        if (node.Tower && SecondsFor(node.At, hands) + toTurnIt > left)
+        auto const inTime = [&](int number) { return SecondsFor(node.At, number) + toTurnIt <= left; };
+        if (node.Tower && !inTime(hands))
             return;
 
-        Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, hands,
-                         node.Tower ? WORTH_TOWER_BACK : WORTH_GRAVEYARD_BACK);
+        // Nobody may have seen how many hold it, and there is no second try
+        int const least = hands;
+        if (isLast && _rules.LastAll && most > hands && inTime(most))
+            hands = most;
+
+        Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, least,
+                         isLast && _rules.LastAll ? WORTH_LAST_TOWER
+                         : node.Tower             ? WORTH_TOWER_BACK
+                                                  : WORTH_GRAVEYARD_BACK);
         task.EndsAtMs = node.TurnsAtMs;
         task.End = TaskEnd::Relieved;
     }
