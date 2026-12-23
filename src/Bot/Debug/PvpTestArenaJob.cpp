@@ -20,6 +20,7 @@
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
 #include "BattlegroundRV.h"
+#include "BgStartApply.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
@@ -42,6 +43,7 @@
 #include "PvpTest.h"
 #include "PvpTestConfig.h"
 #include "RandomPlayerbotMgr.h"
+#include "SidePlan.h"
 #include "StringFormat.h"
 #include "Tactics.h"
 #include "TestConstraints.h"
@@ -59,6 +61,7 @@ namespace
 constexpr uint32 AcceptFallbackMs = 15000;         // bots that have not entered by then get the accept packet sent
 constexpr uint16 BattlefieldPortUnknown = 0x1F90;  // the constant the client sends, as in BGStatusAction
 constexpr uint8 BattlefieldPortAccept = 1;
+constexpr uint32 StartLandingMs = 10000;  // a set state waits no longer for a bot that does not land
 
 struct ArenaMap
 {
@@ -145,18 +148,31 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestLevels const& 
     return true;
 }
 
+bool IsForcedGround(BattlegroundTypeId type)
+{
+    return std::any_of(ForcedGrounds.begin(), ForcedGrounds.end(),
+                       [type](ForcedGround const& ground) { return ground.Type == type; });
+}
+
+ForcedGround const* FindForcedGround(std::string const& key)
+{
+    auto const itr = std::find_if(ForcedGrounds.begin(), ForcedGrounds.end(),
+                                  [&key](ForcedGround const& ground) { return key == ground.Key; });
+    return itr == ForcedGrounds.end() ? nullptr : &*itr;
+}
+
 // Fills in the map: a named arena, or one drawn from the seed among the arenas this server has
 bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& error)
 {
-    if (key == "ws")
+    if (ForcedGround const* const ground = FindForcedGround(key))
     {
-        if (!sBattlegroundMgr->GetBattlegroundTemplate(HarnessBattleground))
+        if (!sBattlegroundMgr->GetBattlegroundTemplate(ground->Type))
         {
-            error = "Warsong Gulch is not available on this server";
+            error = Acore::StringFormat("Battleground '{}' is not available on this server", key);
             return false;
         }
 
-        params.Map = HarnessBattleground;
+        params.Map = ground->Type;
         return true;
     }
 
@@ -166,7 +182,7 @@ bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& 
             std::find_if(ArenaMaps.begin(), ArenaMaps.end(), [&key](ArenaMap const& map) { return key == map.Key; });
         if (itr == ArenaMaps.end())
         {
-            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, random)", key);
+            error = Acore::StringFormat("Unknown map '{}' (na, be, rl, ds, rv, ws, ab, ey, random)", key);
             return false;
         }
 
@@ -541,6 +557,9 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
         return false;
     }
 
+    if (players.size() > MAXGROUPSIZE)
+        group->ConvertToRaid();
+
     sGroupMgr->AddGroup(group);
     side.GroupId = group->GetGUID().GetCounter();
     for (size_t index = 1; index < players.size(); ++index)
@@ -556,9 +575,9 @@ bool PvpTestArenaJob::FormGroup(PvpTestSide& side)
 // WorldSession::HandleBattlemasterJoinArena, without the queue wait
 bool PvpTestArenaJob::StartArena(std::string& error)
 {
-    // WLO3b: map=ws queues and invites the groups for the battleground itself, with no arena type
-    bool const battleground = _params.Map == HarnessBattleground;
-    BattlegroundTypeId const queueBgTypeId = battleground ? HarnessBattleground : BATTLEGROUND_AA;
+    // WLO3b: a battleground queues and invites the groups for the battleground itself, with no arena type
+    bool const battleground = IsForcedGround(_params.Map);
+    BattlegroundTypeId const queueBgTypeId = battleground ? _params.Map : BATTLEGROUND_AA;
     uint8 const arenaType = battleground ? 0 : _params.ArenaType;
     Battleground* bgTemplate = sBattlegroundMgr->GetBattlegroundTemplate(queueBgTypeId);
     Group* groupA = sGroupMgr->GetGroupByGUID(_sideA.GroupId);
@@ -644,6 +663,13 @@ bool PvpTestArenaJob::StartArena(std::string& error)
     if (!arena)
     {
         error = "could not create the arena";
+        return false;
+    }
+
+    if ((_params.PlanA && !SidePlans::Order(arena, TEAM_ALLIANCE, *_params.PlanA)) ||
+        (_params.PlanB && !SidePlans::Order(arena, TEAM_HORDE, *_params.PlanB)))
+    {
+        error = "planA / planB names an unknown rule";
         return false;
     }
 
@@ -760,6 +786,9 @@ void PvpTestArenaJob::SetCounting(bool on)
 // the entry.
 void PvpTestArenaJob::CaptureScores(Battleground const* arena)
 {
+    if (IsForcedGround(_bgTypeId))
+        _record.Score = {arena->GetTeamScore(TEAM_ALLIANCE), arena->GetTeamScore(TEAM_HORDE)};
+
     auto const* scores = arena->GetPlayerScores();
     for (PvpTestSideRecord& sideRecord : _record.Sides)
     {
@@ -821,6 +850,26 @@ PvpTestMatchRecord PvpTestArenaJob::BuildRecord() const
     return record;
 }
 
+// VT15b: the bots go to their places, then the match is set; what it shows then goes into the record
+void PvpTestArenaJob::UpdateStart(Battleground* bg)
+{
+    BgStart::State const& state = *_params.Start;
+    BgStart::Rosters const rosters = {_sideA.Members, _sideB.Members};
+    if (!_startSent)
+    {
+        _startSent = true;
+        BgStart::SendBots(state, rosters);
+        return;
+    }
+
+    if (!BgStart::HaveLanded(state, rosters) && _totalMs - _fightStartMs < StartLandingMs)
+        return;
+
+    _startSet = true;
+    BgStart::SetMatch(state, rosters, bg);
+    _record.Start = BgStart::Describe(bg);
+}
+
 void PvpTestArenaJob::UpdateMonitor(bool slowTick)
 {
     // One lookup per tick, so the end status is not missed before the arena closes
@@ -843,6 +892,9 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
 
     if (status == STATUS_IN_PROGRESS)
         WatchPillars(arena);
+
+    if (status == STATUS_IN_PROGRESS && _params.Start && !_startSet)
+        UpdateStart(arena);
 
     if (status == STATUS_WAIT_LEAVE)
     {
@@ -973,7 +1025,7 @@ void PvpTestArenaJob::SendAcceptFallback()
             continue;
 
         WorldPacket packet(CMSG_BATTLEFIELD_PORT, 20);
-        uint8 const arenaType = _bgTypeId == HarnessBattleground ? 0 : _params.ArenaType;  // WLO3b: a battleground
+        uint8 const arenaType = IsForcedGround(_bgTypeId) ? 0 : _params.ArenaType;  // WLO3b: a battleground
         packet << arenaType << uint8(0) << uint32(_bgTypeId) << BattlefieldPortUnknown << BattlefieldPortAccept;
         player->GetSession()->QueuePacket(new WorldPacket(packet));
         LOG_INFO("playerbots", "PVPTEST arena {} vs {}: {} had not entered after {} s, accept sent", _sideA.Label,

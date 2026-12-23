@@ -132,9 +132,15 @@ enum class DecisionKind : uint8_t
     Survive,          // PvP survival (VR): what a bot does to live, in fights with players: break or keep (what holds
                       // it; reason BreakRules' word), protect (reason the row's action), value the seconds to live
                       // it judged by; ref the spell
+    SideTask,         // battlegrounds (VB10b): a member's task from its side's plan (choice the task, there or none,
+                      // reason the task before or the one it reached, value its seconds; place, wanted, yards), ref
+                      // the match
+    SidePlace,        // battlegrounds (VB10b): every flag and place of a match when one of them changed (choice the
+                      // side it belongs to, reason who assaults it or the flag's state, value the alliance's members
+                      // there), ref the match
 };
 
-constexpr size_t DECISION_KIND_COUNT = 63;
+constexpr size_t DECISION_KIND_COUNT = 65;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -149,9 +155,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "shift",           "fight_answer",    "survive"};
+    "shift",           "fight_answer",    "survive",         "side_task",       "side_place"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Survive) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::SidePlace) + 1 == DECISION_KIND_COUNT,
+              "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

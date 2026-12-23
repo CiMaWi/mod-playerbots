@@ -11,6 +11,7 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundRV.h"
+#include "BgStartApply.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CharacterCache.h"
@@ -25,6 +26,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PvpTest.h"
 #include "Random.h"
+#include "SidePlan.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tactics.h"
@@ -47,10 +49,13 @@ constexpr char const* PlanUsage =
     "start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
-    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names sets "
-    "the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
+    "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, a "
+    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|random] (ws, ab, ey: "
+    "Warsong Gulch, Arathi Basin, Eye of the Storm) [rated=0|1] "
     "[level=<n>|<lo>-<hi>] [seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] "
     "[tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [trace=0|1] "
+    "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
+    "[state=<name>] (ws, ab: starts from the set state <LogsDir>/pvptest/states/<name>.txt, BgStartState.h) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
@@ -170,7 +175,7 @@ bool CheckBracket(BattlegroundTypeId map, PvpTestLevels const& levels, std::stri
 {
     PvpTestLevels const wanted = LevelsOrCap(levels);
     Battleground* bgTemplate =
-        sBattlegroundMgr->GetBattlegroundTemplate(map == HarnessBattleground ? map : BATTLEGROUND_AA);
+        sBattlegroundMgr->GetBattlegroundTemplate(IsForcedGround(map) ? map : BATTLEGROUND_AA);
     if (!bgTemplate)
     {
         error = "the battleground template is missing";
@@ -250,6 +255,20 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
             if (!ParseSkill(value, key == "skilla" ? params.SkillA : params.SkillB, skillError))
                 return CommandFail(handler, skillError);
         }
+        else if ((key == "plana" || key == "planb") && !value.empty())
+        {
+            // Before any bot is moved: a match that is made and then refused would stay
+            if (!SidePlans::IsOrder(ToLower(value)))
+                return CommandFail(handler, Acore::StringFormat("Bad option '{}': off or known rule:number", token));
+
+            (key == "plana" ? params.PlanA : params.PlanB) = ToLower(value);
+        }
+        else if (key == "state")
+        {
+            std::string stateError;
+            if (!BgStart::Load(value, params.Start.emplace(), stateError))
+                return CommandFail(handler, stateError);
+        }
         else if ((key == "copya" || key == "copyb") && !value.empty())
         {
             std::string name = value;
@@ -271,10 +290,17 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     if (sides[0].find(',') != std::string::npos)
     {
         size_t const size = 1 + std::count(sides[0].begin(), sides[0].end(), ',');
-        if (size != 2 && size != 3 && size != 5)
-            return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5", size));
+        ForcedGround const* const ground = FindForcedGround(options.MapKey);
+        if (size != 2 && size != 3 && size != 5 && (!ground || size != ground->Roster))
+            return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5, or "
+                                                            "a full side with map=ws|ab|ey",
+                                                            size));
+
         params.ArenaType = static_cast<uint8>(size);
     }
+
+    if (params.Start && (options.MapKey != params.Start->Map || !BgStart::Fits(*params.Start, params.ArenaType)))
+        return CommandFail(handler, "the state is for another map or names more bots than a side has");
 
     if ((params.CopyA && params.SkillA) || (params.CopyB && params.SkillB))
         return CommandFail(handler, "copyA / copyB give the template's skill: leave skillA / skillB out");
@@ -303,8 +329,11 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
         !PvpTestArenaJob::Resolve(params, sideA, sideB, error))
         return CommandFail(handler, error);
 
-    if (params.Rated && params.Map == HarnessBattleground)
-        return CommandFail(handler, "map=ws plays unrated");
+    if (params.Rated && IsForcedGround(params.Map))
+        return CommandFail(handler, "a battleground plays unrated");
+
+    if ((params.PlanA || params.PlanB) && !IsForcedGround(params.Map))
+        return CommandFail(handler, "planA / planB only with map=ws|ab|ey");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
@@ -456,8 +485,8 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     if (!ChooseMap(plan->MapKey, scratch, error) || !CheckBracket(scratch.Map, plan->Levels, error))
         return CommandFail(handler, error);
 
-    if (scratch.Map == HarnessBattleground)
-        return CommandFail(handler, "map=ws is for single matches (.playerbots pvptest arena)");
+    if (IsForcedGround(scratch.Map))
+        return CommandFail(handler, "map=ws|ab|ey is for single matches (.playerbots pvptest arena)");
 
     // The pool: "random", "teams:<team>;<team>;..." or "bots:<name>,<name>,..."
     size_t const colon = poolSpec.find(':');

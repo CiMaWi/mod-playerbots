@@ -87,6 +87,43 @@
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "bg-flag-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-flag selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-match-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-match selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-side-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-side selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-warsong-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-warsong selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-watch-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-watch selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"

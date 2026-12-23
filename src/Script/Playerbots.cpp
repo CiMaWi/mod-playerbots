@@ -92,6 +92,7 @@
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
+#include "SidePlan.h"
 #include "SessionScript.h"
 #include "Stage.h"
 #include "Steering.h"
@@ -427,8 +428,17 @@ public:
                PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
                PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
                PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED})
+               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED,
+               PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
     {
+    }
+
+    // The match's map thread: the killer's side knows of the death
+    void OnPlayerPVPKill(Player* killer, Player* killed) override { SidePlans::NoteKill(killer, killed); }
+
+    void OnPlayerKilledByCreature(Creature* killer, Player* killed) override
+    {
+        SidePlans::NoteKill(killer->GetCharmerOrOwnerPlayerOrPlayerItself(), killed);
     }
 
     // The player's thread, every skill line set: a bot's profession learned or lost (WR2's ProfessionHeld row)
@@ -1185,6 +1195,11 @@ public:
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
     }
 
+    // World thread, after all maps
+    void OnBattlegroundUpdate(Battleground* bg, uint32 /*diff*/) override { SidePlans::Update(bg); }
+
+    void OnBattlegroundDestroy(Battleground* bg) override { SidePlans::Remove(bg->GetInstanceID()); }
+
     // Map thread (the harness's timeout: world thread), after the core revived the dead and before it refills the
     // living: the end state of a counting bot (test bench VT6)
     void OnBattlegroundEndReward(Battleground* bg, Player* player, TeamId /*winnerTeam*/) override
@@ -1202,6 +1217,7 @@ public:
 
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override
     {
+        SidePlans::End(bg->GetInstanceID());
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
         FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
