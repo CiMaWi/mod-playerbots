@@ -88,7 +88,7 @@ constexpr std::int8_t OffPct(Mind const& mind, std::uint32_t draw)
 // Whether the clock of this use still runs in the bot's mind
 constexpr bool Watched(Use const& use, std::uint32_t nowMs)
 {
-    return use.tool != NO_TOOL && use.state == UseState::Running &&
+    return use.tool != NO_TOOL && (use.state == UseState::Running || use.state == UseState::MayBeReset) &&
            Since(use.atMs, nowMs) < ClockMs(TOOLS[use.tool].longestS, use);
 }
 
@@ -100,7 +100,7 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
     for (Record& record : memory.records)
         for (Use& use : record.uses)
         {
-            if (use.state == UseState::Running && Since(use.atMs, nowMs) >= mind.rememberMs)
+            if (use.state != UseState::Reset && Since(use.atMs, nowMs) >= mind.rememberMs)
                 use.state = UseState::Forgotten;
             watched += Watched(use, nowMs);
         }
@@ -435,7 +435,7 @@ struct Ask
 enum class Chance : std::uint8_t
 {
     None,      // it has none, as far as the bot knows
-    Spent,     // seen used, and not back
+    Spent,     // seen used and not back, or forbidden to it by an aura it shows
     MayBe,     // seen used, back by its shortest clock and not by its longest
     Expected,  // never seen, but players like this one have it
     Ready      // it has one, not seen used or surely back
@@ -444,7 +444,7 @@ enum class Chance : std::uint8_t
 struct Foresight
 {
     Chance chance = Chance::None;
-    // Counted from now, of what was seen used: the first of them may be back, is surely back. Of Spent and MayBe
+    // Counted from now: the first of them may be back, is surely back. Of Spent and MayBe
     std::uint32_t earliestMs = 0;
     std::uint32_t latestMs = 0;
 };
@@ -463,22 +463,19 @@ inline Foresight Foresee(Enemy const& enemy, Look const& look, Record const* rec
             !Fits(row, enemy))
             continue;
         bool const known = row.has == Has::Trained || (record && record->known.test(i));
-        if (!known)
+        if (!known && !Expected(row, enemy, tree, expects))
+            continue;
+        Left const left = LeftOf(record, static_cast<std::uint8_t>(i), ask.whom != Whom::Itself, nowMs);
+        if (!left.latestMs)
         {
-            if (Expected(row, enemy, tree, expects))
-                answer.chance = std::max(answer.chance, Chance::Expected);
+            if (known)
+                return Foresight{Chance::Ready};
+            answer.chance = std::max(answer.chance, Chance::Expected);
             continue;
         }
-        Use const* const use = UseOf(record, static_cast<std::uint8_t>(i));
-        if (!use || !Watched(*use, nowMs))
-            return Foresight{Chance::Ready};
-        std::uint32_t const since = Since(use->atMs, nowMs);
-        std::uint32_t const shortest = ClockMs(row.shortestS, *use);
-        std::uint32_t const earliest = shortest > since ? shortest - since : 0;
-        std::uint32_t const latest = ClockMs(row.longestS, *use) - since;
-        answer.chance = std::max(answer.chance, earliest ? Chance::Spent : Chance::MayBe);
-        answer.earliestMs = used ? std::min(answer.earliestMs, earliest) : earliest;
-        answer.latestMs = used ? std::min(answer.latestMs, latest) : latest;
+        answer.chance = std::max(answer.chance, left.earliestMs ? Chance::Spent : Chance::MayBe);
+        answer.earliestMs = used ? std::min(answer.earliestMs, left.earliestMs) : left.earliestMs;
+        answer.latestMs = used ? std::min(answer.latestMs, left.latestMs) : left.latestMs;
         used = true;
     }
     return answer;

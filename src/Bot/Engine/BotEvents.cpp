@@ -158,6 +158,7 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(unit))
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
+        EnemyPicture::OnAuraShown(unit->ToPlayer(), aura, false);
         if (aura->GetCasterGUID() != unit->GetGUID())
         {
             NotifyDispellers(unit->ToPlayer(), aura);
@@ -167,14 +168,19 @@ public:
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
-        if (!unit || !aurApp || mode == AURA_REMOVE_BY_DEATH)
+        if (!unit || !aurApp)
             return;
-        if (unit->IsPlayer())
+        Player* const player = unit->ToPlayer();
+        if (player)
+            EnemyPicture::OnAuraShown(player, aurApp->GetBase(), true);
+        if (mode == AURA_REMOVE_BY_DEATH)
+            return;
+        if (player)
             if (PlayerbotAI* const botAI = BotOf(unit))
             {
                 botAI->Notify(BotEvents::AuraOff);
-                RestToFullAction::NoteCut(botAI, unit->ToPlayer(), aurApp, mode);
-                Loadout::OnAuraEnded(unit->ToPlayer(), aurApp->GetBase());  // a context swap waiting for its gear
+                RestToFullAction::NoteCut(botAI, player, aurApp, mode);
+                Loadout::OnAuraEnded(player, aurApp->GetBase());  // a context swap waiting for its gear
             }
 
         // An aura a player had put on another unit: its caster on this map hears of its end
