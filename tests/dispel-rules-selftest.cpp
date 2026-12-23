@@ -270,6 +270,115 @@ void RemovesChecks()
     other[0] = SpellEffect{EFFECT_HEAL, DISPEL_TYPE_MAGIC};
     Check(!RemovesType(other, MAGIC), "another effect with the same number removes nothing");
 }
+
+// VG23: against players
+void PlayerChecks()
+{
+    auto const on = [](AuraFacts aura, UnitFacts unit, bool back = false)
+    {
+        aura.byPlayer = true;
+        aura.cameBack = back;
+        return AuraTier(aura, unit, MAGIC, 0, true);
+    };
+    auto const buff = [](std::uint32_t aura, std::int32_t amount, std::uint32_t ticks = 0)
+    {
+        AuraFacts facts = Buff(aura);
+        facts.effects[0] = EffectFacts{aura, amount, ticks};
+        return facts;
+    };
+    UnitFacts paused = Friend();
+    paused.pause = true;
+    UnitFacts pausedEnemy = Enemy();
+    pausedEnemy.pause = true;
+
+    Check(on(Aura(AURA_MOD_STUN), Friend(), true) == Tier::Control && on(Aura(AURA_MOD_STUN), paused) == Tier::Control,
+          "a lost control is always worth the cast, put back or in the pause");
+    Check(on(Buff(AURA_SCHOOL_IMMUNITY), pausedEnemy, true) == Tier::Control, "so is an enemy's immunity");
+    Check(on(Aura(AURA_MOD_DAMAGE_DONE), Friend()) == Tier::None,
+          "the lowest tier is not worth a cast against players");
+    Check(on(Buff(AURA_MOD_STAT), Enemy()) == Tier::None, "nor an enemy's stat buff");
+    Check(on(Dot(AURA_PERIODIC_DAMAGE, 250, 8), Friend()) == Tier::Heavy, "heavy damage over time is");
+    Check(on(Dot(AURA_PERIODIC_DAMAGE, 250, 8), Friend(), true) == Tier::None, "but not when it was just put back");
+    Check(on(Aura(AURA_MOD_ROOT), Friend()) == Tier::Hinder && on(Aura(AURA_MOD_ROOT), paused) == Tier::None,
+          "a root is, but not in the pause");
+    UnitFacts cleaned = Friend();
+    cleaned.cleaned = true;
+    Check(on(Dot(AURA_PERIODIC_DAMAGE, 250, 8), cleaned) == Tier::None &&
+              on(Aura(AURA_MOD_STUN), cleaned) == Tier::Control,
+          "what an effect on the unit takes off anyway needs no cast, but for a lost control");
+
+    Check(on(buff(AURA_PERIODIC_HEAL, 250, 4), Enemy()) == Tier::Heavy, "a heal with 10 % left on an enemy");
+    Check(on(buff(AURA_PERIODIC_HEAL, 249, 4), Enemy()) == Tier::None, "less than 10 % is left to it");
+    Check(on(buff(AURA_SCHOOL_ABSORB, 1000), Enemy()) == Tier::Heavy, "a shield of 10 %");
+    Check(on(buff(AURA_SCHOOL_ABSORB, 999), Enemy()) == Tier::None, "a smaller one stays");
+    Check(on(buff(AURA_MOD_DAMAGE_PERCENT_TAKEN, -20), Enemy()) == Tier::Heavy, "less damage taken");
+    Check(on(buff(AURA_MOD_DAMAGE_PERCENT_TAKEN, 20), Enemy()) == Tier::None, "more damage taken stays on it");
+    Check(on(buff(AURA_HASTE_SPELLS, 20), Enemy()) == Tier::Hinder, "a big haste");
+    Check(on(buff(AURA_HASTE_SPELLS, 5), Enemy()) == Tier::None, "a small one stays");
+    Check(on(buff(AURA_MOD_INCREASE_SPEED, 70), Enemy()) == Tier::None, "speed alone stays");
+
+    // Without a player nothing changed: every aura here counts as before
+    for (AuraFacts const& aura :
+         {buff(AURA_PERIODIC_HEAL, 1, 1), buff(AURA_MOD_INCREASE_SPEED, 5), Buff(AURA_MOD_STAT)})
+        Check(AuraTier(aura, pausedEnemy, MAGIC, 0, true) == EnemyTierOf(aura), "a creature's buff counts as before");
+    Check(AuraTier(Aura(AURA_MOD_DAMAGE_DONE), paused, MAGIC, 0, true) == Tier::Rest,
+          "a creature's debuff counts as before");
+
+    Removed removed;
+    Check(!removed.Pauses(5000) && !removed.CameBack(1, 139, 100, 5000), "no dispel yet: no pause, nothing came back");
+    removed.Cast(5000);
+    removed.Note(1, 139, 5000);
+    Check(removed.Pauses(5000 + PAUSE_MS - 1) && !removed.Pauses(5000 + PAUSE_MS), "the pause ends");
+    Check(removed.CameBack(1, 139, 1500, 7000), "an effect younger than the cast came back");
+    Check(!removed.CameBack(1, 139, 2500, 7000), "an older one was not taken: it may be dispelled now");
+    Check(!removed.CameBack(2, 139, 1500, 7000) && !removed.CameBack(1, 774, 1500, 7000),
+          "another unit or effect did not");
+    Check(!removed.CameBack(1, 139, 1500, 5000 + RETURN_MS), "after a while it counts again");
+    removed.Note(1, 139, 8000);
+    Check(!removed.CameBack(1, 139, 1500, 9000) && removed.CameBack(1, 139, 500, 9000),
+          "a later cast counts from then");
+    for (std::uint32_t spell = 1; spell <= 16; ++spell)
+        removed.Note(3, 1000 + spell, 9000);
+    Check(!removed.CameBack(1, 139, 100, 9500), "the oldest is forgotten first");
+    Check(removed.CameBack(3, 1001, 100, 9500), "the newer ones are kept");
+    Removed wrapped;
+    wrapped.Cast(0xFFFFFF00u);
+    wrapped.Note(1, 139, 0xFFFFFF00u);
+    Check(wrapped.Pauses(100) && wrapped.CameBack(1, 139, 50, 200), "the clock may wrap");
+
+    Removed marks;
+    Check(!marks.MarkWaitsFor(53338, 1000), "a mark never set is set");
+    marks.NoteMark(7, 53338, 1000);
+    Check(marks.MarkWaitsFor(53338, 1500) == 7 && !marks.MarkWaitsFor(53338, 1000 + MARK_WAIT_MS),
+          "a mark set a moment ago waits, not for ever");
+    marks.NoteMark(8, 53338, 1200);
+    Check(marks.MarkWaitsFor(53338, 1500) == 8, "the last enemy counts");
+    Check(!marks.MarkWaitsFor(47865, 1500), "another mark does not wait");
+    Check(!marks.Pauses(1500) && !marks.CameBack(7, 53338, 100, 1500), "a mark is no dispel");
+
+    // The auras of the spells as the client's data has them
+    Check(IsMark({68, 127, 0}), "Hunter's Mark");
+    Check(IsMark({22, 87, 0}), "Curse of the Elements");
+    Check(!IsMark({64, 0, 0}), "Viper Sting is no mark");
+    Check(!IsMark({54, 0, 0}), "nor Scorpid Sting");
+    Check(!IsMark({216, 75, 0}), "nor Curse of Tongues");
+    Check(!IsMark({99, 101, 0}), "nor Curse of Weakness");
+    Check(!IsMark({101, 0, 186}), "nor Faerie Fire");
+    Check(!IsMark({4, 0, 0}) && !IsMark({3, 0, 0}) && !IsMark({0, 0, 0}), "nor a dummy, damage or nothing");
+
+    auto const debuff = [](std::uint32_t aura, std::int32_t amount)
+    {
+        AuraFacts facts = Aura(aura);
+        facts.effects[0] = EffectFacts{aura, amount, 0};
+        return facts;
+    };
+    for (AuraFacts const& aura : {debuff(118, -50), debuff(AURA_HASTE_SPELLS, -30), debuff(64, 100)})
+    {
+        Check(on(aura, Friend()) == Tier::Hinder, "less healing, slower casts and a mana drain are worth a cast");
+        Check(AuraTier(aura, Friend(), MAGIC, 0, true) == Tier::Rest, "a creature's count as before");
+    }
+    Check(on(buff(AURA_PERIODIC_ENERGIZE, 225), Enemy()) == Tier::Hinder, "an enemy's Innervate");
+}
 }  // namespace
 
 int main()
@@ -279,6 +388,7 @@ int main()
     ManaChecks();
     RankChecks();
     RemovesChecks();
+    PlayerChecks();
 
     std::cout << "dispel-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
