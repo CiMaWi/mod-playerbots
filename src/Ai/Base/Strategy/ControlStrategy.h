@@ -4,8 +4,8 @@
  * or (at your option) any later version.
  */
 
-#ifndef PLAYERBOTS_CCTACTICSTRATEGY_H
-#define PLAYERBOTS_CCTACTICSTRATEGY_H
+#ifndef PLAYERBOTS_CONTROLSTRATEGY_H
+#define PLAYERBOTS_CONTROLSTRATEGY_H
 
 #include <string>
 #include <string_view>
@@ -22,7 +22,6 @@
 
 class PlayerbotAI;
 class Unit;
-struct ItemTemplate;
 
 // The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
 // engine (its base scope, CF.338) and to the combat engines of a bot whose mask (the test constraint row `tactics`,
@@ -122,49 +121,6 @@ public:
     bool isUseful() override;
 };
 
-// The Trinket tactic (G5a, PLAN 3.15): "tactic trinket" ("cc matters" -> "pvp trinket" and the racials) and "pvp
-// trinket" (the multiplier below) go into every combat engine while the Trinket tactic is enabled or the harness is
-// on (AiFactory); "tactic dispel" ("dispel cc on party") into the cleansers' (priest, paladin, shaman) while the
-// Dispel tactic is. Each part tests its tactic at run time: with it off nothing changes.
-
-// Mutes the racial breaks' table rows (RaceRows.h, the Free rule of CF.191) where the Trinket tactic acts (enabled
-// here, known at the bot's skill): a racial then fires only as cc matters' answer. Named "pvp
-// trinket" so that the engine asks it before the "skill" multiplier (a muted action starts no notice or reaction).
-class TacticTrinketMultiplier : public Multiplier
-{
-public:
-    TacticTrinketMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "tactic trinket") {}
-
-    float GetValue(Action* action) override;
-
-private:
-    void Resolve();
-
-    // Per bot (G4d-c): the race's racial break and its action instance, resolved once
-    bool resolved = false;
-    CcBreaker racial = CcBreaker::None;
-    Action* racialAction = nullptr;
-};
-
-class PvpTrinketStrategy : public Strategy
-{
-public:
-    PvpTrinketStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
-    std::string const getName() override { return "pvp trinket"; }
-};
-
-// "cc matters" -> "pvp trinket" (ACTION_EMERGENCY + 2) and the racials the bot knows (+ 1)
-class TacticTrinketStrategy : public Strategy
-{
-public:
-    TacticTrinketStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "tactic trinket"; }
-};
-
 // The class interrupts the specs' own strategies lack (G5c, DT.4): mage counterspell on the current target, DK
 // strangulate (long range, beside mind freeze), priest silence and hunter silencing shot where the spec's strategy
 // does not wire them, and for an Arms warrior pummel with a stance swap (Playerbots.Tactics.Interrupt.ArmsPummel).
@@ -179,93 +135,10 @@ public:
     std::string const getName() override { return "tactic interrupt"; }
 };
 
-// The Trinket tactic is active (gate), a CC is on the bot, ShouldBreakCc says break (it matters: MinLeftMs or more
-// left while the bot or its partner is at or below its low-health line; else the wasted-break roll of low skill) and
-// a breaker that frees its mechanics is ready (CcBreakAnswer, cached CC_BREAK_REFRESH_MS)
-class CcMattersTrigger : public Trigger
-{
-public:
-    CcMattersTrigger(PlayerbotAI* botAI) : Trigger(botAI, "cc matters") {}
-
-    bool IsActive() override;
-};
-
-// Uses the worn PvP trinket (an item with spell 42292; a CrowdControlBreak of the skill strategy's table: the notice
-// and reaction model applies, DT.11); the harness counts cc.trinket
-class PvpTrinketAction : public Action
-{
-public:
-    PvpTrinketAction(PlayerbotAI* botAI) : Action(botAI, "pvp trinket") {}
-
-    bool Execute(Event event) override;
-    bool isUseful() override;
-};
-
-// "dispel cc on party" -> "dispel cc on party" (ACTION_EMERGENCY: above the class cleanses and the heals)
-class TacticDispelStrategy : public Strategy
-{
-public:
-    TacticDispelStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "tactic dispel"; }
-};
-
-// The Dispel tactic is active and "party member cc to dispel" has a member: self first, then the partners (a loss
-// of control before a root), a CC the bot's class removes, in range and sight (CcDispelPick, cached)
-class DispelCcOnPartyTrigger : public Trigger
-{
-public:
-    DispelCcOnPartyTrigger(PlayerbotAI* botAI) : Trigger(botAI, "dispel cc on party") {}
-
-    bool IsActive() override;
-};
-
-// Casts the class's spell for the CC's dispel type on that member (a Dispel of the skill strategy's table); the
-// harness counts cc.partnerDispel and tactics.partnerDispelMs for a partner
-class DispelCcOnPartyAction : public Action
-{
-public:
-    DispelCcOnPartyAction(PlayerbotAI* botAI) : Action(botAI, "dispel cc on party") {}
-
-    bool Execute(Event event) override;
-    bool isUseful() override;
-    Unit* GetTarget() override;
-};
-
-// The member dispel cc on party frees (CcDispelPick's cached answer)
-class PartyMemberCcToDispelValue : public UnitCalculatedValue
-{
-public:
-    PartyMemberCcToDispelValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "party member cc to dispel") {}
-
-    Unit* Calculate() override;
-};
-
-// The bot's answer to the CC on it (None outside the Trinket tactic; cached CC_BREAK_REFRESH_MS)
-CcBreaker CcBreakAnswer(PlayerbotAI* botAI);
-
-// The member whose CC the bot dispels now (nullptr outside the Dispel tactic; cached CC_DISPEL_REFRESH_MS)
-Unit* CcDispelPick(PlayerbotAI* botAI);
-
-// The item is a PvP trinket (one of its spells is 42292)
-bool CcIsPvpTrinket(ItemTemplate const* proto);
-
-// A break cast of the bot (the trinket's or a racial's spell; PlayerbotAI::CountPvpTestCast while counting): the
-// harness's tactics.breakWasted and breakMs, the state's counts and the "CC break:" trace line
-void CcNoteBreakCast(PlayerbotAI* botAI, uint32 spellId);
-
 // The OwnCc list of the bot (refreshed at most every CC_EXCLUDE_REFRESH_MS; empty with OwnCc not enabled here)
 std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI);
 
 // The target is in that list: the bot keeps out of it (the hold lets the bot leave it as it leaves an immune one)
 bool CcTargetKeptOut(PlayerbotAI* botAI, Unit const* target);
-
-// cc.ownBreaks: the bot's (or its pet's) damage hit an enemy in a breakable CC of its team (the harness counts it)
-void CcCountOwnBreak(Unit* attacker, Unit* victim);
-
-// The DR memory's feed (unit hooks: a CC aura landing on and leaving a player or a player's pet), registered by
-// Playerbots.cpp; with harness (PvpTestHooksOn) also the damage hooks of the own-break count
-void AddCcTacticScripts(bool harness);
 
 #endif
