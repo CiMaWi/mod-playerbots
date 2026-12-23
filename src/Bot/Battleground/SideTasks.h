@@ -68,7 +68,7 @@ struct MapRules
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
-    bool RestForFlag = false;      // before that who has nothing else to do goes for a flag that belongs to nobody
+    bool RestForFlag = false;      // who has nothing else to do goes for a flag that belongs to nobody, also before that
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -526,17 +526,29 @@ private:
             // Too few for a place of their own: they strengthen the middle
             if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
                 return;
-            if (_rules.RestForFlag && SendForFlag(left))
+            // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
+            int const persons = std::min(IdlePersons(), left);
+            if (_rules.RestForFlag && SendForFlag(left - persons))
+            {
+                if (persons)
+                    AddReserve(Centre(), persons);
                 return;
+            }
 
             AddReserve(Centre(), left);
         }
     }
 
+    int IdlePersons() const
+    {
+        return static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
+                                              { return member.Human && !member.Led && !member.Holds; }));
+    }
+
     // With a place to bring it to; too few would only fall one by one
     bool SendForFlag(int hands)
     {
-        if (!_held || (hands < _rules.GroupLeast && !_small))
+        if (!_held || hands < 1 || (hands < _rules.GroupLeast && !_small))
             return false;
 
         for (Flag const& flag : _state.Flags)

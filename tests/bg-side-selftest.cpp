@@ -531,6 +531,35 @@ void TestFlags()
         Check(Text(board.Tasks()).find("Reserve") == std::string::npos, "or beside ours");
     }
     {
+        // Eleven bots and four persons who stand idle at the base
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.QuietGuards = 1;
+        board.Rules.GoesOn = true;
+        board.Own({ST, BS, FA}).Put(1, AT[ST]).Put(9, AT[BS]).Put(1, AT[FA]).Put(4, BASE);
+        for (size_t i = 11; i < 15; ++i)
+            board.State.Members[i].Human = true;
+        auto const sentToTower = [&](bool restForFlag)
+        {
+            board.Rules.RestForFlag = restForFlag;
+            std::vector<Task> const tasks = board.Tasks();
+            std::vector<int> const given = AssignTasks(board.State, tasks);
+            return std::count_if(given.begin(), given.end(),
+                                 [&](int task) { return task != NO_TASK && tasks[task].Key.Place == LM; });
+        };
+        for (Flag const& flag : {Flag{Side::Nobody, FlagState::Home, EYE_FLAG},
+                                 Flag{Side::Nobody, FlagState::Dropped, EYE_FLAG},
+                                 Flag{Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 4}})
+        {
+            board.State.Flags[0] = flag;
+            auto const without = sentToTower(false);
+            auto const with = sentToTower(true);
+            Check(without > 0 && with == without, "idle persons take no bot from the tower for the flag: " +
+                                                      std::to_string(with) + " of " + std::to_string(without));
+        }
+    }
+    {
         auto const guardOf = [&](bool headsCount)
         {
             Board board;
