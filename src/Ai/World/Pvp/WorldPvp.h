@@ -100,7 +100,7 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
 // rules, leaves `unit` alone (neither picks nor keeps it as its target): it left its fight by its enthusiasm (WP24) and
 // neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet) from nearer than
 // a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. The same for an enemy it has
-// no way to (NoteEntering, NoteNoWay). O(1) for a bot that leaves nobody alone
+// no way to (NoteEntering, NoteNoWay), unless the bot has a real master. O(1) for a bot that leaves nobody alone
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
 // PetsAction, before a stance is set on the bot's pet that nobody ordered: true while the bot has left its fight, the
 // pet then stays passive and gets `react` (a ReactStates value) when the fight is over (HoldsPetBack)

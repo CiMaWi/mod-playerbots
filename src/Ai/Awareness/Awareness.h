@@ -609,7 +609,7 @@ bool Leaves(PlayerbotAI const* botAI);
 // ... and it walks away from a player: it rests to full only after that (the trigger `rest to full`)
 bool WalksFromPlayer(PlayerbotAI* botAI);
 // Begins the leaving of a bot that gave a place up because of a player (WorldPvp::GiveUpPlace, which ended its
-// status). `fromRise` (WP61): it has just risen, and its recovery waits until the leaving is over (EndPlayerLeaving)
+// status). `fromRise` (WP61): it has just risen, and its recovery waits until the leaving is over (EndLeaving)
 void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, bool fromRise);
 // The leaving is over: one from a rise hands the bot to its recovery, if that still runs
 void EndLeaving(PlayerbotAI* botAI);

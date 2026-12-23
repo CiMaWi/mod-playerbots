@@ -22,6 +22,7 @@
 #include "CombatManager.h"
 #include "Corpse.h"
 #include "EventLog.h"
+#include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
@@ -262,6 +263,13 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
     ThreatWish const wish = WishOf(*botAI->enthusiasm, nowMs, EnthusiasmConfigValues());
     float const reach = ThreatReachYards(bot->IsPvP() ? Threat::Attackable : Threat::Near);
     Sides sides(bot, picture);
+    // WP62: a start on a player the bot has a grudge against has the lower threshold, so it does not keep away from one
+    // it would begin that fight with
+    auto const grudge = [&](Seen const& seen)
+    {
+        return GrudgePoints(*botAI->enthusiasm, ObjectGuid(seen.guid).GetCounter(),
+                            static_cast<uint32_t>(GameTime::GetGameTime().count()), EnthusiasmConfigValues());
+    };
     for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen& seen = picture.units[i];
@@ -269,7 +277,7 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
             continue;
         ThreatFacts const facts = FactsOf(botAI, bot, picture, seen, nowMs);
         ThreatAnswer const answer = JudgeThreat(
-            facts, wish, memo->Find(seen.guid) != nullptr, [&]() { return sides.ShiftAgainst(i); },
+            facts, wish, memo->Find(seen.guid) != nullptr, [&]() { return sides.ShiftAgainst(i) - grudge(seen); },
             [&]()
             {
                 Player* const enemy = ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.guid));

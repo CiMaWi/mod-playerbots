@@ -109,7 +109,8 @@ struct ThreatFacts
     float heightYards = 0.0f;
 };
 
-// Whether that player is a threat by the rule, and why. `shift()`: the balance's term (BalanceJoinShift), asked last.
+// Whether that player is a threat by the rule, and why. `shift()`: the balance's term (BalanceJoinShift) less the
+// grudge's (GrudgePoints), asked last.
 // "Not above" and not "below": a bot whose line is the scale's top rests exactly there and never fights
 template <typename Shift>
 ThreatWhy WhyThreat(ThreatFacts const& facts, ThreatWish const& wish, Shift&& shift)
