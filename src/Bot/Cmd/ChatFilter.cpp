@@ -81,23 +81,20 @@ public:
     std::string const Filter(std::string& message) override
     {
         Player* bot = botAI->GetBot();
-        std::string msgLower = ToLower(message);
-        if (msgLower[0] != '@')
+        if (message.empty() || message[0] != '@')
             return message;
 
-        if (msgLower.find("-") != std::string::npos)
-        {
-            uint32 fromLevel = atoi(message.substr(message.find("@") + 1, message.find("-")).c_str());
-            uint32 toLevel = atoi(message.substr(message.find("-") + 1, message.find(" ")).c_str());
-
-            if (bot->GetLevel() >= fromLevel && bot->GetLevel() <= toLevel)
-                return ChatFilter::Filter(message);
-
+        // Only the word after "@", and only a number or a range of two: "@group2-4" and a later "-stay" are no levels
+        std::string const word = message.substr(1, message.find(' ') == std::string::npos ? std::string::npos
+                                                                                          : message.find(' ') - 1);
+        if (word.empty() || !std::isdigit(static_cast<unsigned char>(word[0])) ||
+            word.find_first_not_of("0123456789-") != std::string::npos)
             return message;
-        }
 
-        uint32 level = atoi(message.substr(message.find("@") + 1, message.find(" ")).c_str());
-        if (bot->GetLevel() == level)
+        size_t const dash = word.find('-');
+        uint32 const fromLevel = atoi(word.c_str());
+        uint32 const toLevel = dash == std::string::npos ? fromLevel : atoi(word.c_str() + dash + 1);
+        if (bot->GetLevel() >= fromLevel && bot->GetLevel() <= toLevel)
             return ChatFilter::Filter(message);
 
         return message;
