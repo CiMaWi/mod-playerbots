@@ -525,7 +525,7 @@ void TestFlags()
                 std::ranges::find(tasks, TaskKind::Guard, [](Task const& task) { return task.Key.Kind; });
             return guard == tasks.end() || guard->Fits.empty() ? Fit() : guard->Fits.front();
         };
-        Check(guardOf(true).Unwanted & ABILITY_STEALTH, "Eye: who hides does not count at a tower");
+        Check(guardOf(true).Wanted == ABILITY_STURDY, "Eye: who hides does not count at a tower");
         Check(guardOf(false).Wanted & ABILITY_STEALTH, "where a place is captured a hidden guard is good");
     }
 }

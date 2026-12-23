@@ -104,7 +104,7 @@ inline std::vector<Fit> FitsFor(TaskKey const& key, bool headsCount)
 {
     constexpr Fit guard = {ABILITY_STEALTH | ABILITY_RANGED | ABILITY_INTERRUPTS, 0};
     // Where heads turn a place, who hides does not count, and who lives longest holds it longest
-    constexpr Fit holder = {ABILITY_STURDY, ABILITY_STEALTH | ABILITY_HEALER};
+    constexpr Fit holder = {ABILITY_STURDY, ABILITY_HEALER};
     constexpr Fit healer = {ABILITY_HEALER, 0};
     constexpr Fit helper = {ABILITY_FREES | ABILITY_CONTROLS, ABILITY_HEALER};
     constexpr Fit carrier = {ABILITY_STURDY | ABILITY_QUICK, ABILITY_HEALER};

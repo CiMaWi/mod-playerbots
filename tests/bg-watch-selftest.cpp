@@ -69,6 +69,7 @@ void TestWave()
     Check(!ReleasesNow(1s, 7s), "in time for the wave after the usual wait");
     Check(ReleasesNow(1s, 6900ms), "it would miss the wave: it goes now");
     Check(!ReleasesNow(0s, 5s), "but not in the moment of death");
+    Check(!ReleasesNow(1s, 900ms), "a wave it cannot reach any more: the usual wait");
     Check(ReleasesNow(6s, 20s), "the usual wait is over");
     Check(!ReleasesNow(5s, std::nullopt) && ReleasesNow(6s, std::nullopt), "without a clock the usual wait");
 }
