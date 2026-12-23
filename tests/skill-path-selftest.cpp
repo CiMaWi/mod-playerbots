@@ -2515,9 +2515,9 @@ void CheckFirstLot()
     AuctionMemory::ItemMemory memory{RING, limit + 1, 0, 0};
     std::int64_t const forget = AuctionRules::ForgetSeconds(own.drawId);
     OwnSales remembered = own;
-    remembered.unsold[RING] = AuctionRules::StepsOf(memory, forget - 1, own.drawId, market.config.Imperfect).all;
+    remembered.unsold[RING] = AuctionRules::StepsOf(memory, forget - 1, own.drawId).all;
     OwnSales forgotten = own;
-    forgotten.unsold[RING] = AuctionRules::StepsOf(memory, forget, own.drawId, market.config.Imperfect).all;
+    forgotten.unsold[RING] = AuctionRules::StepsOf(memory, forget, own.drawId).all;
     std::vector<Craft> const pastQueue = queueOf(world, market, pastLimit, bot, {});
     std::vector<Craft> const atQueue = queueOf(world, market, atLimit, bot, {});
     std::vector<Craft> const rememberedQueue = queueOf(world, market, remembered, bot, {});
