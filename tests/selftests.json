@@ -2097,6 +2097,13 @@
             "success": "drink-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "shelter-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "shelter-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "regroup-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

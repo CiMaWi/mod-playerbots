@@ -39,7 +39,8 @@ constexpr uint32 STEP_MS = 200;  // the look of a waiting or seated bot
 constexpr float MELEE_YARDS = 8.0f;
 constexpr float SHOT_YARDS = 35.0f;
 constexpr float CORNER_SECONDS = 1.5f;  // the way round what hides the bot
-constexpr float BUSY_SECONDS = 4.0f;    // an enemy busy with another lets go of him first
+constexpr float BUSY_YARDS = 20.0f;     // an enemy busy with another comes along only from this near ...
+constexpr float BUSY_SECONDS = 4.0f;    // ... and lets go of him first
 constexpr float NOBODY_SECONDS = 60.0f;
 
 Drinking* StateOf(PlayerbotAI* botAI)
@@ -86,6 +87,9 @@ void ReadEnemies(PlayerbotAI* botAI, DrinkRules::Facts& facts)
         bool const ranged = PlayerbotAI::IsRanged(enemy);
         float const yards = bot->GetExactDist(enemy);
         bool const aims = Live::AimedAt(enemy) == bot;
+        // the drink ends when he comes after all, which costs seconds; waiting until all are far away costs the drink
+        if (!aims && !sees && (PlayerbotAI::IsHeal(enemy) || yards > BUSY_YARDS))
+            continue;
         facts.enemyOn = facts.enemyOn || (aims && (yards < MELEE_YARDS || (ranged && sees && yards < SHOT_YARDS)));
         float seconds =
             std::max(yards - (ranged ? SHOT_YARDS : MELEE_YARDS), 0.0f) / std::max(enemy->GetSpeed(MOVE_RUN), 1.0f);

@@ -9,6 +9,7 @@
 #include "DungeonStrategyContext.h"
 #include "RaidStrategyContext.h"
 #include "Regroup.h"
+#include "Shelter.h"
 #include "StrategyContext.h"
 
 void AiObjectContext::BuildSharedStrategyContexts(SharedNamedObjectContextList<Strategy>& strategyContexts)
@@ -16,6 +17,7 @@ void AiObjectContext::BuildSharedStrategyContexts(SharedNamedObjectContextList<S
     strategyContexts.Add(new StrategyContext());
     strategyContexts.Add(new Survival::StrategyContext());
     strategyContexts.Add(new Survival::DrinkStrategyContext());
+    strategyContexts.Add(new Survival::ShelterStrategyContext());
     strategyContexts.Add(new MovementStrategyContext());
     strategyContexts.Add(new AssistStrategyContext());
     strategyContexts.Add(new QuestStrategyContext());
