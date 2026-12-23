@@ -13,6 +13,7 @@
 #include "ItemUsable.h"
 #include "ItemUse.h"
 #include "LoadoutSwap.h"
+#include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -177,10 +178,11 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use and awareness hear every cast and cancel
+    // Item use and awareness hear every cast and cancel, a quest object's use its opening spell (planner-5 PY23)
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
+        NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
     }
 

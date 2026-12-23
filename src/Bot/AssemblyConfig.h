@@ -35,12 +35,6 @@ struct AssemblyConfig
     // 10..3600 (dungeons-2 WE5): a set-out dungeon party whose members are not all inside this long after its set-out
     // ends failed, never_in (the nights' longest entry after a set-out: about 30 minutes)
     uint32 DungeonEntrySeconds = 1800;
-    // 1..1000 (dungeons WD5e-ii, WE4): the dungeon parties running at once (purposes at Ready or later; an ask is not
-    // counted) never fall below this; a bot's own request at the limit is refused and its option dropped as `cap`
-    uint32 DungeonParties = 10;
-    // 0..1000 (dungeons WE4): parties per hundred online bots; the limit is the larger of this share and DungeonParties
-    // (0: only DungeonParties)
-    uint32 DungeonPartiesPerHundred = 1;
     // 1..3600 (dungeons WD5f): a dungeon party at Ready waits at its provisions place until every member is
     // provisioned, at most this long; a party without a provisions place sets out at once
     uint32 DungeonProvisionsWaitSeconds = 120;

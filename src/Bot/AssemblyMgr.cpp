@@ -63,8 +63,7 @@ constexpr int64 REFUSED_RECENTLY_FAILED = 2;
 constexpr int64 REFUSED_NOT_RANDOM = 3;
 constexpr int64 REFUSED_GROUPED = 4;
 constexpr int64 REFUSED_PURPOSE = 5;
-// Dungeons WD5e-ii, WE4: the dungeon parties at Ready or later are at the limit (DungeonWish::PartyLimit)
-constexpr int64 REFUSED_CAP = 6;
+// Code 6 stays unused: it was the refusal at the removed limit on dungeon parties, and old rows carry it
 
 // A refusal's word in the asker's decision:dungeon row (the `Assembly refused` row's code)
 char const* RefusalWord(int64 code)
@@ -81,14 +80,11 @@ char const* RefusalWord(int64 code)
             return "grouped";
         case REFUSED_PURPOSE:
             return "purpose";
-        case REFUSED_CAP:
-            return "cap";
         default:
             return "other";
     }
 }
 
-// The live purposes of kind dungeon (assembling, gathering or on their run), whoever set them. World thread
 // Dungeons WD26 (WD.32, WD.3): a questing group's dungeon request seeks the roles its members do not fill
 // (DungeonWish::PartyRequestOf), in the asked-from band the asker's needs name (WE7: the target band's lowest level up
 // to the finder's highest), with every member online and in that band. On the world thread, which may read every
@@ -114,15 +110,6 @@ std::string PartySlots(Group const& group, Request& request)
         return "the members' roles leave no seat in a party";
     request.slots = std::move(party->slots);
     return "";
-}
-
-uint32 LiveDungeonPurposes()
-{
-    uint32 live = 0;
-    for (GroupPurposeRules::Purpose const* purpose : GroupPurposeMgr::Instance().All())
-        if (GroupPurposeRules::CountsForCap(purpose->kind, purpose->state))
-            ++live;
-    return live;
 }
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
@@ -744,19 +731,9 @@ void AssemblyMgr::TakeWants()
 std::string AssemblyMgr::Ask(Player* asker, QueuedWant const& want)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::Ask");
-    std::string refused;
     int64 code = 0;
     bool const dungeon = want.order.kind == Kind::Dungeon;
-    // The map thread's view drops the option at the cap already; a want in flight can pass it
-    if (dungeon && DungeonWish::AtLimit(LiveDungeonPurposes(), GroupPurposeMgr::Instance().DungeonPartyLimit()))
-    {
-        code = REFUSED_CAP;
-        refused = "the running dungeon parties are at the cap";
-        EventLog::Emit(asker, EventLog::EventType::Assembly, "refused", RowId(want.order.kind, 0), code);
-        LOG_INFO("playerbots", "Assembly: {} refused, {}", asker->GetName(), refused);
-    }
-    else
-        refused = Want(asker, want.order, &code);
+    std::string const refused = Want(asker, want.order, &code);
 
     if (!dungeon)
         return refused;

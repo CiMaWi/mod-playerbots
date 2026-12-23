@@ -93,6 +93,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
@@ -1037,6 +1038,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
 
     // Update the bot's group status (moved to helper function)
     UpdateAIGroupMaster();
+    // Dungeons-3 WF13: a member inside its run has the status join and no trip
+    NewRpgDoJoinAction::CheckInside(this);
 
     // Update internal AI
     // LG3: the check's state before its step, for the `Scheduler step:` row after it (counters only)
@@ -1645,10 +1648,7 @@ void PlayerbotAI::HandleTeleportAck()
         // PA17d: a near teleport during a trip says where from and where to (the bot still stands where it was)
         // A landing beyond a direct walk from the walk's last order ends the leg as a replan, with no order from where
         // it lands (pathing PA115e; NewRpgTravelAction::MoveFarTo reads it)
-        // PA186: only a trip its follower steps answers a near teleport: a living bot's, or a ghost's own (PI8). Else a
-        // dead bot is moved by the core's repop or by awareness' dead rule (honesty rows `repop_graveyard`,
-        // `spirit_healer_fallback`), never by the trip's follower (NewRpgTravelAction::Execute yields at once); a trip
-        // row would name the walk for a jump it did not make, and the trip ends at the revive (`abort:death`)
+        // PA186: only a trip its follower steps answers one (a ghost's own, PI8); another dead bot's ends at the revive
         if (HeldTrip* trip =
                 StatusEnd::FollowerSteps(botTravel->TripHolder(), bot->IsAlive()) ? botTravel->Trip() : nullptr)
             if (TravelLegs::TeleportMoves(LogNearTeleport(bot, *trip)))
