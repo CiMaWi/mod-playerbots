@@ -20,21 +20,26 @@ namespace warlock
 inline constexpr auto AfflictionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
-    // Flight (awareness AS12b): the move tools, the racials, the hinders
-    race::RaceRows, FleeHinderRows,
+    // Flight (awareness AS12b): the move tools, the racials, Drain Life (KC.31), the hinders
+    race::RaceRows, DrainLifeRow, HealthFunnelRow, FleeHinderRows,
     // Rotation
-    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows, race::RaceCooldownRows,
-    spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
-    spec::Renewal("unstable affliction on attacker", Subject::Attacker), AgonyOnAttackerRow,
+    PetRows, TapRow, DarkPactRow, ShardRows, CcRows, GlyphTapRow, WardRow, TankRows, ImmolationAuraRow, AoeRows,
+    race::RaceCooldownRows,
+    // The target's own damage over time, the curse and Haunt, then the attackers' (KC.37). Immolate only while the
+    // bot's own Unstable Affliction is not on the target: the core keeps the two apart per caster (spell_group 1099),
+    // so Immolate plays until Unstable Affliction is known
     spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
-    spec::Renewal("unstable affliction", Subject::TargetMine), AgonyRow,
-    spec::Renewal("haunt", Subject::TargetMine).Instead("haunt"),
+    spec::Renewal("unstable affliction", Subject::TargetMine),
+    spec::Renewal("immolate", Subject::TargetMine).When(spec::TargetLacks("unstable affliction", spec::Mine)),
+    CurseFamily, spec::Renewal("haunt", Subject::TargetMine),
+    spec::Renewal("corruption on attacker", Subject::Attacker).Effect("corruption"),
+    spec::Renewal("unstable affliction on attacker", Subject::Attacker), AgonyOnAttackerRow,
     // Shadow Bolt on a Shadow Trance (Nightfall), Drain Soul on a dying target
     spec::Proc("shadow bolt", "shadow trance", spec::Subject::Target),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")),
     // the old defaults
     spec::Spender("corruption"), spec::Spender("unstable affliction"), spec::Spender("haunt"),
-    spec::Spender("shadow bolt"), LastTapRow,
+    spec::Spender("shadow bolt"),
     // Filler
     FillerRows);
 

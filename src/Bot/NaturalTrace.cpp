@@ -1122,7 +1122,7 @@ void NaturalTrace::OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* s
     Row row;
     row.Kind = RowKind::CastStart;
     row.Spell = spellInfo ? spellInfo->Id : 0;
-    row.Target = UnitCounter(spell->m_targets.GetUnitTarget());
+    row.Target = UnitCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
     row.Extra = spell->GetCastTime();
     PushEvent(guid, row);
 }
@@ -1136,7 +1136,7 @@ void NaturalTrace::OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spel
     Row row;
     row.Kind = RowKind::CastFinish;
     row.Spell = spellInfo ? spellInfo->Id : 0;
-    row.Target = UnitCounter(spell->m_targets.GetUnitTarget());
+    row.Target = UnitCounter(ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()));
     PushEvent(guid, row);
 }
 

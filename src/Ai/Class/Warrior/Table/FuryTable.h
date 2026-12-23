@@ -43,15 +43,12 @@ inline constexpr auto FuryRows = spec::Rows(
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot
-    spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
-    spec::Renewal("bloodthirst", spec::Subject::Self), spec::Spender("whirlwind"),
-    spec::Spender("slam").When(spec::Trigger("instant slam")),
+    spec::Renewal("battle shout", spec::Subject::Self), spec::Renewal("bloodthirst", spec::Subject::Self),
+    spec::Spender("whirlwind"), spec::Spender("slam").When(spec::Trigger("instant slam")),
     // before Whirlwind: the Arms rows
     spec::Renewal("rend", spec::Subject::TargetMine).Requires(NotKnows("whirlwind")),
     // the Arms list's Rend on the other attackers, which Fury played below Whirlwind (CF.19)
-    spec::Renewal("rend on attacker", spec::Subject::Target)
-        .Instead("rend on attacker")
-        .Requires(NotKnows("whirlwind")),
+    spec::Renewal("rend on attacker", spec::Subject::Attacker).Effect("rend").Requires(NotKnows("whirlwind")),
     spec::Spender("overpower").When(spec::Trigger("overpower")).Requires(NotKnows("whirlwind")),
     spec::Aoe("thunder clap", spec::Centre::Self, 2).Option("aoe").Requires(NotKnows("whirlwind")),
     spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe"),
@@ -63,8 +60,8 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Spender("execute").When(spec::TargetHealthBelow(20)),
     // before Whirlwind, the Arms list's snare of an enemy that runs or goes for a group member, answered with
     // Hamstring alone (WARRIOR-08, CF.20)
-    spec::Control("hamstring").Instead("hamstring").Requires(NotKnows("whirlwind")), spec::Spender("sunder armor"),
-    spec::Spender("heroic strike").When(spec::PowerAtLeast(40)),
+    spec::Control("hamstring", spec::ControlUse::Relieve).Requires(NotKnows("whirlwind")),
+    spec::Spender("sunder armor"), spec::Spender("heroic strike").When(spec::PowerAtLeast(40)),
     // Filler
     spec::Filler("melee"));
 
