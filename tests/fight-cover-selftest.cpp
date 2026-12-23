@@ -680,6 +680,35 @@ void Hand(Tally& tally)
         mixed = mixed || (walks.yards[c] < FC::NO_WAY && floor.cells[c].z > 1.0f);
     tally.Check(0, !mixed, "a storey is walked alone");
 
+    // From above a wall hides only the ground close behind it: what lies farther off is seen over its top
+    {
+        World low;
+        low.blocks = {{{-3.0f, 3.0f}, {3.0f, 3.0f}, 0.5f}};
+        Point const above{0.0f, -14.0f};
+        constexpr float HIGH_YARDS = 8.0f;
+        constexpr float TOP_YARDS = 3.5f;
+        BuildFloor(low, bot, floor);
+        FC::WalkFrom(floor, low.At(bot), {}, walks);
+        auto const sees = [&](std::uint16_t c)
+        {
+            Point const at = FC::Flat(floor.cells[c]);
+            float const share = (low.blocks[0].a.y - above.y) / std::max(1.0f, at.y - above.y);
+            return low.Sees(at, above) || HIGH_YARDS + EYE_YARDS - HIGH_YARDS * share > TOP_YARDS;
+        };
+        FC::Sweep sweep;
+        FC::Begin(sweep, floor, walks, 1, above, HIGH_YARDS);
+        FC::Advance(sweep, floor, walks, 1000, 1, sees);
+        long hidden = 0;
+        long known = 0;
+        for (std::uint16_t const c : sweep.order)
+            if (!sees(c))
+            {
+                ++hidden;
+                known += sweep.sight[c] == FC::Sight::Hidden;
+            }
+        tally.Check(14, hidden >= 10 && known * 2 >= hidden, "a shadow seen over from above is found");
+    }
+
     // Several enemies: out of the sight of each
     World two;
     two.blocks = {{{-5.0f, 4.0f}, {5.0f, 4.0f}, 0.5f}};
@@ -1671,6 +1700,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::TrustsSweep, 13, "TrustsSweep", few);
     missed += !Caught(FC::Mutant::WayUnseen, 13, "WayUnseen", few);
     missed += !Caught(FC::Mutant::SweepsNearFirst, 14, "SweepsNearFirst", few);
+    missed += !Caught(FC::Mutant::SweepsWhole, 14, "SweepsWhole", 0);
     missed += !Caught(FC::Mutant::SweepsInCast, 14, "SweepsInCast", 0);
     missed += !Caught(FC::Mutant::RaysUnbounded, 16, "RaysUnbounded", few);
     missed += !Caught(FC::Mutant::ShutByChaser, 19, "ShutByChaser", 0);

@@ -61,6 +61,10 @@ constexpr float JOIN_SLOPE = 1.2f;  // two cells join up to this many yards of h
 constexpr float SEARCH_WALK_YARDS = 14.0f;
 constexpr float STAND_WALK_YARDS = 8.0f;
 constexpr float SECTOR_YARDS = 1.5f;  // at the bot
+// An enemy so much higher than the bot sees the ground behind a shadow again: its sectors are cut into slices so deep
+constexpr float ABOVE_YARDS = 3.0f;
+constexpr float SLICE_YARDS = 5.0f;
+constexpr std::size_t SLICES_MAX = 64;
 constexpr std::size_t EDGE_RAYS = 12;
 constexpr float DEPTH_YARDS = 2.0f;
 constexpr float CORNER_RADIUS = 0.25f;
@@ -108,6 +112,7 @@ enum class Mutant : std::uint8_t
     ThroughShut,       // 1: ways cross shut ground
     TrustsSweep,       // 13: an answered place was not asked itself
     SweepsNearFirst,   // 14: a sector is judged by its nearest cell
+    SweepsWhole,       // 14: a sector is not cut, though the enemy stands higher
     RaysUnbounded,     // 16: a step asks every sector
     ShutByChaser,      // 19: an enemy as fast as the bot shuts the ground round it
     ForgetsPace,       // 19: a slower one counts its reach only
@@ -659,6 +664,10 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
 
     float const apart = std::max(CELL_YARDS, Apart(at, Flat(walks.bot)));
     std::size_t const count = static_cast<std::size_t>(SteeringRules::TWO_PI * apart / SECTOR_YARDS);
+    bool sliced = z - walks.bot.z >= ABOVE_YARDS;
+#ifndef FIGHT_COVER_RIGHT
+    sliced = sliced && !Wrong(Mutant::SweepsWhole);
+#endif
     std::vector<std::pair<std::uint32_t, float>> keys(n);
     for (std::size_t c = 0; c < n; ++c)
     {
@@ -667,7 +676,9 @@ inline void Begin(Sweep& sweep, Floor const& floor, Walks const& walks, std::uin
         Point const to = SteeringRules::Sub(Flat(floor.cells[c]), at);
         float const turn = (std::atan2(to.y, to.x) + FightPlaceRules::PI) / SteeringRules::TWO_PI;
         std::size_t const sector = std::min(count - 1, static_cast<std::size_t>(turn * static_cast<float>(count)));
-        keys[c] = {static_cast<std::uint32_t>(sector), SteeringRules::Length(to)};
+        float const yards = SteeringRules::Length(to);
+        std::size_t const slice = sliced ? static_cast<std::size_t>(yards / SLICE_YARDS) : 0;
+        keys[c] = {static_cast<std::uint32_t>(sector * SLICES_MAX + std::min(slice, SLICES_MAX - 1)), yards};
         sweep.order.push_back(static_cast<std::uint16_t>(c));
     }
     std::sort(sweep.order.begin(), sweep.order.end(),
