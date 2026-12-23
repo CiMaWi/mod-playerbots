@@ -24,6 +24,7 @@ constexpr float PARTNER_PAID = 8.0f;         // the same once the drink gave man
 constexpr float ARENA_FIRST_SECONDS = 4.0f;  // the first mana in an arena; elsewhere it comes at once
 constexpr std::uint32_t CLEAR_MS = 8000;     // the wait for the end of the combat
 constexpr std::uint32_t WALK_MS = 6000;      // the way to the place
+constexpr std::uint32_t SIT_MS = 2000;       // the drink runs by then, or it never does
 constexpr std::uint32_t REFUSE_MS = 10000;   // no new plan after one that gave nothing
 
 struct Facts
@@ -41,6 +42,7 @@ struct Facts
     bool enemyOn = false;         // an enemy comes for the bot, or hit it
     float enemySeconds = 60.0f;   // until the nearest free enemy is at the bot
     float mateSeconds = 3600.0f;  // the shortest life among the mates
+    float ownSeconds = 3600.0f;   // and the bot's own
 };
 
 enum class Phase : std::uint8_t
@@ -60,13 +62,14 @@ enum class End : std::uint8_t
     Mate,    // a mate needs the bot
     Combat,  // it did not end
     Place,   // no way there in time
-    Used,    // the drink is over
+    Used,    // the drink is over, or it never ran
+    Left,    // no fight to drink in any more, or the bot flees
     Count
 };
 
 constexpr std::string_view Word(End end)
 {
-    constexpr std::string_view WORDS[] = {"none", "full", "enemy", "mate", "combat", "place", "used"};
+    constexpr std::string_view WORDS[] = {"none", "full", "enemy", "mate", "combat", "place", "used", "left"};
     static_assert(sizeof(WORDS) / sizeof(WORDS[0]) == static_cast<std::size_t>(End::Count));
     return end < End::Count ? WORDS[static_cast<std::size_t>(end)] : std::string_view("none");
 }
@@ -101,6 +104,19 @@ public:
         return _phase;
     }
 
+    // The bot is dead, mounted or in flight, or the match is over: no fact counts any more
+    void Leave(std::uint32_t nowMs)
+    {
+        if (_phase != Phase::None)
+            Close(End::Left, nowMs);
+    }
+
+    // No plan begins now, whatever the facts
+    bool Refused(std::uint32_t nowMs) const
+    {
+        return _refused && static_cast<std::int32_t>(_refuseUntilMs - nowMs) > 0;
+    }
+
     Phase Now() const { return _phase; }
     End LastEnd() const { return _end; }
     bool Paid() const { return _paid; }
@@ -112,16 +128,15 @@ private:
     bool Begins(Facts const& facts) const
     {
         if (facts.preparation || !facts.drink || !facts.place || facts.enemyOn ||
-            facts.manaPct >= (facts.healer ? HEALER_PCT : OTHER_PCT))
+            facts.manaPct >= (facts.healer ? HEALER_PCT : OTHER_PCT) || Refused(facts.nowMs))
             return false;
-        if (_refused && static_cast<std::int32_t>(_refuseUntilMs - facts.nowMs) > 0)
-            return false;
-        return facts.mateSeconds > PARTNER_SECONDS && facts.enemySeconds > CostSeconds(facts);
+        return facts.mateSeconds > PARTNER_SECONDS && facts.ownSeconds > PARTNER_SECONDS &&
+               facts.enemySeconds > CostSeconds(facts);
     }
 
     End EndOf(Facts const& facts) const
     {
-        if (facts.enemyOn)
+        if (facts.enemyOn || facts.ownSeconds < PARTNER_LAST)
             return End::Enemy;
         if (facts.mateSeconds < (_paid ? PARTNER_PAID : PARTNER_LAST))
             return End::Mate;
@@ -131,6 +146,8 @@ private:
             case Phase::Walk:
                 return !facts.place || ageMs >= WALK_MS ? End::Place : End::None;
             case Phase::Clear:
+                if (!facts.place)
+                    return End::Place;
                 return ageMs >= CLEAR_MS ? End::Combat : End::None;
             case Phase::Sit:
                 if (facts.manaPct >= FULL_PCT)
@@ -140,7 +157,7 @@ private:
                     return End::Enemy;
                 if (_paid && facts.enemySeconds < 1.0f)
                     return End::Enemy;
-                return _sat && !facts.seated ? End::Used : End::None;
+                return !facts.seated && (_sat || ageMs >= SIT_MS) ? End::Used : End::None;
             default:
                 return End::None;
         }

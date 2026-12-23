@@ -24,7 +24,7 @@ struct Drinking
 {
     DrinkRules::State state;
     DrinkRules::Facts facts;
-    Position place;
+    Position place;           // of the last question; a plan's end forgets it
     bool found = false;       // `place` is one
     uint32 readMs = 0;        // the last read of the enemies
     uint32 noDrinkUntil = 0;  // the bags were asked and had none

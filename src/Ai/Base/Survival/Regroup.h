@@ -26,6 +26,9 @@ struct Regroup
     bool walks = false;  // the bot does it, not the healer
 };
 
+// A flight from the fight is under way: the fight's leave, or the flight from enemy players
+bool Flees(PlayerbotAI* botAI);
+
 class RegroupTrigger : public Trigger
 {
 public:

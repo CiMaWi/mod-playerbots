@@ -128,6 +128,37 @@ int main()
     stuck.nowMs = 9000;
     Check(fight.Step(stuck) == Phase::None && fight.LastEnd() == End::Combat, "clear: the combat does not end");
 
+    State never;
+    stuck.nowMs = 1000;
+    never.Step(stuck);
+    stuck.nowMs = 2000;
+    stuck.inCombat = false;
+    Check(never.Step(stuck) == Phase::Sit, "sit: the combat ended");
+    stuck.nowMs = 3900;
+    Check(never.Step(stuck) == Phase::Sit, "sit: the drink may still start");
+    stuck.nowMs = 4000;
+    Check(never.Step(stuck) == Phase::None && never.LastEnd() == End::Used && never.Refused(4100),
+          "sit: a drink that never runs holds nobody");
+
+    Check(After(Dry(), [](Facts& f) { f.ownSeconds = 10.0f; }) == Phase::None, "begin: the bot itself is in trouble");
+    State own = Seated();
+    Facts dying = Sitting(5000, 30.0f);
+    dying.ownSeconds = 5.0f;
+    Check(own.Step(dying) == Phase::None && own.LastEnd() == End::Enemy, "sit: the bot's own life counts");
+
+    State seen;
+    seen.Step(Dry(1000));
+    Facts open = Dry(2000);
+    open.atPlace = true;
+    seen.Step(open);
+    open.nowMs = 2200;
+    open.atPlace = open.place = false;
+    Check(seen.Step(open) == Phase::None && seen.LastEnd() == End::Place, "clear: seen, and no other place");
+
+    State left = Seated();
+    left.Leave(5000);
+    Check(left.Now() == Phase::None && left.LastEnd() == End::Left && left.Refused(5000), "leave: the match is over");
+
     std::cout << "drink-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

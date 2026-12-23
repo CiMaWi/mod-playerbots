@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <memory>
 
+#include "ArenaDrink.h"
 #include "Battleground.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
@@ -18,6 +19,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "Regroup.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Steering.h"
@@ -54,6 +56,8 @@ bool Seated(Player* bot)
 {
     if (!bot->IsSitState())
         return false;
+    if (bot->HasAura(DRINK_CHEAT_AURA))
+        return true;
     for (AuraType const type : {SPELL_AURA_MOD_POWER_REGEN, SPELL_AURA_OBS_MOD_POWER})
         for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
             if (effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED)
@@ -66,7 +70,7 @@ void ReadEnemies(PlayerbotAI* botAI, DrinkRules::Facts& facts)
 {
     Player* const bot = botAI->GetBot();
     facts.atPlace = true;
-    facts.enemyOn = false;
+    facts.enemyOn = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);  // the freeing tools must not wait for the plan
     facts.enemySeconds = NOBODY_SECONDS;
     char const* const list = bot->InArena() ? "fight enemies" : "nearest enemy players";
     for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>(list)->Get())
@@ -90,6 +94,7 @@ void ReadEnemies(PlayerbotAI* botAI, DrinkRules::Facts& facts)
     }
 }
 
+// In a big team a mate far away is no reason
 float MateSeconds(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
@@ -97,7 +102,8 @@ float MateSeconds(PlayerbotAI* botAI)
     if (!bot->GetGroup())
         return least;
     for (Player* const member : ReachRule::MembersInReach(bot))
-        if (member && member != bot && member->IsAlive())
+        if (member && member != bot && member->IsAlive() &&
+            (bot->InArena() || bot->IsWithinDistInMap(member, DRINK_PARTNER_YARDS)))
             if (Live::Reading const reading = Live::Of(botAI, member); reading.known)
                 least = std::min(least, reading.liveS);
     return least;
@@ -114,33 +120,60 @@ bool HasDrink(PlayerbotAI* botAI, Drinking& drinking, uint32 nowMs)
     return false;
 }
 
-// In a match, or in a fight with players; the forms and spirits that cannot drink are the action's test
-bool CouldDrink(Player* bot)
+// In a match, or in a fight with players; the forms and spirits that cannot drink are the action's test. Outside a
+// match the fight's end is what a running plan waits for, so it goes on without one
+bool CouldDrink(Player* bot, bool running)
 {
     if (!bot->IsAlive() || !bot->GetMaxPower(POWER_MANA) || bot->IsMounted())
         return false;
     if (Battleground const* const bg = bot->GetBattleground())
         return bg->GetStatus() == STATUS_IN_PROGRESS;
-    return Live::FightsPlayers(bot);
+    return running || Live::FightsPlayers(bot);
+}
+
+// The plan just ended: the row, and the bot is as before it
+void AfterEnd(Player* bot, Drinking& drinking)
+{
+    drinking.found = false;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "drink_end",
+                       DrinkRules::Word(drinking.state.LastEnd()), drinking.facts.mateSeconds,
+                       {{"mana", drinking.facts.manaPct}, {"paid", drinking.state.Paid() ? 1.0f : 0.0f}}, 0);
+    if (!bot->IsAlive() || !bot->IsSitState())
+        return;
+    bot->SetStandState(UNIT_STAND_STATE_STAND);
+    bot->RemoveAurasDueToSpell(DRINK_CHEAT_AURA);  // a real drink goes with the seat
 }
 }  // namespace
 
 bool DrinkTrigger::IsActive()
 {
     Drinking* const drinking = StateOf(botAI);
-    if (!drinking || !CouldDrink(bot))
+    if (!drinking)
         return false;
 
     uint32 const nowMs = std::max<uint32>(getMSTime(), 1);
     DrinkRules::Facts& facts = drinking->facts;
     bool const running = drinking->state.Now() != DrinkRules::Phase::None;
+    // a plan left open would hold the bot for ever (DrinkMultiplier)
+    if (!CouldDrink(bot, running) || (running && Flees(botAI)))
+    {
+        if (running)
+        {
+            drinking->state.Leave(nowMs);
+            AfterEnd(bot, *drinking);
+        }
+        return false;
+    }
     facts.nowMs = nowMs;
     facts.manaPct = bot->GetPowerPct(POWER_MANA);
     facts.healer = PlayerbotAI::IsHeal(bot);
     // the gates in the order of their cost; a running plan ends by its own rule
     if (!running && (facts.manaPct >= (facts.healer ? DrinkRules::HEALER_PCT : DrinkRules::OTHER_PCT) ||
-                     !HasDrink(botAI, *drinking, nowMs)))
+                     drinking->state.Refused(nowMs) || !HasDrink(botAI, *drinking, nowMs) || Flees(botAI)))
+    {
+        drinking->found = false;  // a place found now would be stale at the next plan
         return false;
+    }
 
     facts.arena = bot->InArena();
     facts.drink = true;
@@ -153,11 +186,15 @@ bool DrinkTrigger::IsActive()
         ItemUse::BotUsable const* const usable = botAI->botUsable.get();
         facts.enemyOn = facts.enemyOn || (facts.enemySeconds < 2.0f && usable->loss.HitSince(nowMs - HIT_MS));
         facts.mateSeconds = MateSeconds(botAI);
+        facts.ownSeconds = Live::Of(botAI, bot).liveS;
     }
 
-    // a place is asked for only by a bot that would go: the question costs sight rays
-    if (facts.atPlace)
+    // a place is asked for only by a bot that would go: the question costs sight rays. Who drinks sits on when it is
+    // seen: only one who comes ends it
+    if (facts.atPlace || facts.seated)
         facts.place = true;
+    else if (bot->HasUnitState(UNIT_STATE_ROOT))
+        facts.place = drinking->found = false;
     else if (running || (facts.mateSeconds > DrinkRules::PARTNER_SECONDS && !facts.enemyOn))
     {
         Position place;
@@ -167,7 +204,8 @@ bool DrinkTrigger::IsActive()
             drinking->found = asked == Steering::Asked::Found;
             drinking->place = place;
         }
-        facts.place = drinking->found;
+        facts.place =
+            drinking->found || (asked == Steering::Asked::Pending && drinking->state.Now() == DrinkRules::Phase::Clear);
     }
     else
         facts.place = drinking->found = false;
@@ -178,13 +216,7 @@ bool DrinkTrigger::IsActive()
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "drink", facts.atPlace ? "here" : "walk",
                            facts.mateSeconds, {{"mana", facts.manaPct}, {"enemy", facts.enemySeconds}}, 0);
     else if (before != now && now == DrinkRules::Phase::None)
-    {
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, "drink_end",
-                           DrinkRules::Word(drinking->state.LastEnd()), facts.mateSeconds,
-                           {{"mana", facts.manaPct}, {"paid", drinking->state.Paid() ? 1.0f : 0.0f}}, 0);
-        if (bot->IsSitState())
-            bot->SetStandState(UNIT_STAND_STATE_STAND);
-    }
+        AfterEnd(bot, *drinking);
     return now != DrinkRules::Phase::None;
 }
 
@@ -200,8 +232,8 @@ bool FightDrinkAction::Execute(Event /*event*/)
     if (!drinking)
         return false;
 
-    // out of sight before anything else, also when an enemy came round meanwhile
-    if (!drinking->facts.atPlace)
+    // out of sight before anything else, also when an enemy came round meanwhile; a walk would end a drink that runs
+    if (!drinking->facts.atPlace && !drinking->facts.seated)
         return drinking->found &&
                MoveTo(bot->GetMapId(), drinking->place.GetPositionX(), drinking->place.GetPositionY(),
                       drinking->place.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
@@ -216,11 +248,9 @@ bool FightDrinkAction::Execute(Event /*event*/)
     if (drinking->state.Now() == DrinkRules::Phase::Sit && !drinking->facts.seated)
     {
         Action* const drink = context->GetAction("drink");
+        // refused: again at the next look, until the rule ends the plan (DrinkRules::SIT_MS)
         if (!drink || !drink->isPossible() || !drink->Execute(Event("fight drink")))
-        {
-            drinking->noDrinkUntil = std::max<uint32>(getMSTime() + NO_DRINK_MS, 1);
             return false;
-        }
         drinking->facts.seated = true;
     }
     SetDuration(STEP_MS);

@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <memory>
 
+#include "Awareness.h"
+#include "FleeAttackersAction.h"
 #include "GroupIntentsBot.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -86,12 +88,19 @@ RegroupRules::Facts Read(PlayerbotAI* botAI, Player* healer)
         float const way = std::max(facts.healerYards - RegroupRules::HEAL_YARDS, facts.healerSees ? 0.0f : ROUND_YARDS);
         facts.walkSeconds = way / std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     }
+    facts.flees = Flees(botAI);
     Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     facts.killInReach = target && target->IsPlayer() && target->IsAlive() && target->GetHealthPct() < KILL_PCT &&
                         (PlayerbotAI::IsRanged(bot) ? bot->IsWithinLOSInMap(target) : bot->IsWithinMeleeRange(target));
     return facts;
 }
 }  // namespace
+
+bool Flees(PlayerbotAI* botAI)
+{
+    return Awareness::Fleeing(botAI) ||
+           botAI->GetAiObjectContext()->GetValue<FleeRules::Flight&>("flee flight")->Get().active;
+}
 
 bool RegroupTrigger::IsActive()
 {
