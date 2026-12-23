@@ -178,6 +178,10 @@ private:
         if (variant >= 4)
             rules.CaptainGuards = 10;
 
+        // And whoever has nothing better goes for theirs
+        if (variant == 6)
+            rules.CaptainHands = 40;
+
         return rules;
     }
 
