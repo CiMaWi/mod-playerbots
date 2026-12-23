@@ -62,7 +62,7 @@ std::string WhereTheyAre(Battlefield const& war)
                                                     {"tower_w", {4557, 3624}},
                                                     {"tower_s", {4398, 2822}},
                                                     {"tower_e", {4459, 1944}}}};
-    constexpr float near = 90.0f;
+    constexpr float nearby = 90.0f;
     std::array<std::array<uint32, PVP_TEAMS_COUNT>, spots.size() + 1> counts = {};
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
@@ -75,8 +75,9 @@ std::string WhereTheyAre(Battlefield const& war)
             Point const at = {player->GetPositionX(), player->GetPositionY()};
             auto const nearest =
                 std::ranges::min_element(spots, {}, [&](Spot const& spot) { return BgSide::Straight(spot.At, at); });
-            size_t const index =
-                BgSide::Straight(nearest->At, at) < near ? static_cast<size_t>(nearest - spots.begin()) : spots.size();
+            size_t const index = BgSide::Straight(nearest->At, at) < nearby
+                                     ? static_cast<size_t>(nearest - spots.begin())
+                                     : spots.size();
             ++counts[index][team];
         }
     }
