@@ -254,6 +254,7 @@ bool PlayerbotAI::SleepsOutGap(uint32 nowMs)
 uint32 PlayerbotAI::NextTimerMs()
 {
     uint32 next = std::numeric_limits<uint32>::max();
+    uint32 const askedMs = std::exchange(lookAgainMs, next);
     if (!bot->IsAlive())
         return next;
 
@@ -274,6 +275,7 @@ uint32 PlayerbotAI::NextTimerMs()
         return std::min(left, std::max<uint32>(lookMs, sPlayerbotAIConfig.ReactDelay));
     }
 
+    next = askedMs;
     if (!bot->IsInCombat())
         return next;
 
@@ -355,7 +357,7 @@ void PlayerbotAI::WakeForDue()
         dueMs = std::min(dueMs, Pace::NextLook(pace, nowMs));
     }
     else if (uint32 left = 0; tactics->BusyModel(pvpSkill) && GcdRunning(&left))
-        // A skilled bot the pace leaves alone (an exempt master's): the cadence's check names no global cooldown
+        // A skilled bot the pace leaves alone (an exempt master's): no other timer names its global cooldown
         dueMs = std::min(dueMs, left);
 
     if (dueMs == std::numeric_limits<uint32>::max())

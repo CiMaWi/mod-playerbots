@@ -50,7 +50,7 @@ PlayerbotAI* BotBehind(Unit const* unit)
     return player ? GET_PLAYERBOT_AI(player) : nullptr;
 }
 
-// The bots in the group of a player, the player left out
+// The bots in the group of a player, the player left out, wherever they are
 void NotifyGroup(Player const* player, uint32 events)
 {
     Group const* const group = player->GetGroup();
@@ -64,6 +64,24 @@ void NotifyGroup(Player const* player, uint32 events)
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(member))
             botAI->Notify(events);
     }
+}
+
+// The same, but only those of its map that stand near enough to answer: a raid's others would look for nothing. withSelf:
+// the player too
+void NotifyGroupNear(Player const* player, WorldObject const* place, uint32 events, bool withSelf)
+{
+    auto const notify = [&](Player* member)
+    {
+        PlayerbotAI* const botAI = member && member->IsInMap(place) ? GET_PLAYERBOT_AI(member) : nullptr;
+        if (botAI && member->IsWithinDist(place, sPlayerbotAIConfig.SpellDistance * 2))
+            botAI->Notify(events);
+    };
+    if (withSelf)
+        notify(const_cast<Player*>(player));
+    Group const* const group = player->GetGroup();
+    for (GroupReference const* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+        if (ref->GetSource() != player)
+            notify(ref->GetSource());
 }
 
 // The bots a creature fights (its threat list; a pet's or a totem's owner too)
@@ -104,8 +122,8 @@ void NotifyDispellers(Player const* player, Aura const* aura)
     }
 }
 
-// A player lost control by an enemy's aura, or got it back: the caster's group hears of it (whom to leave alone, a
-// control to follow)
+// A player was held by an enemy's aura, or came free: the caster and its group near him hear of it (whom to leave
+// alone, a control to follow, a step back that gains now)
 void NotifyHeld(Player const* player, Aura const* aura)
 {
     if (!aura->GetCasterGUID().IsPlayer())
@@ -113,12 +131,12 @@ void NotifyHeld(Player const* player, Aura const* aura)
 
     SpellInfo const* const info = aura->GetSpellInfo();
     if (!info->HasAura(SPELL_AURA_MOD_STUN) && !info->HasAura(SPELL_AURA_MOD_FEAR) &&
-        !info->HasAura(SPELL_AURA_MOD_CONFUSE))
+        !info->HasAura(SPELL_AURA_MOD_CONFUSE) && !info->HasAura(SPELL_AURA_MOD_ROOT))
         return;
 
     Player const* const caster = ObjectAccessor::GetPlayer(*player, aura->GetCasterGUID());
     if (caster && caster->IsHostileTo(player))
-        NotifyGroup(caster, BotEvents::EnemyHeld);
+        NotifyGroupNear(caster, player, BotEvents::EnemyHeld, true);
 }
 
 // A buff came onto a player: the bots that attack it, which may take it away
@@ -171,7 +189,7 @@ public:
         }
         if (player->GetGroup() &&
             (crosses || BotEvents::CrossesHealthLine(victim->GetHealth(), damage, victim->GetMaxHealth())))
-            NotifyGroup(player, BotEvents::AllyHurt);
+            NotifyGroupNear(player, player, BotEvents::AllyHurt, false);
     }
 
     // The hit as it was dealt, an absorbed one too: the time to live's measured loss (CF.267, VR2)
@@ -290,8 +308,8 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use, awareness, the enemy picture and the cast watch hear every cast, item use and the cast watch every cancel,
-    // a quest object's use its opening spell (planner-5 PY23); a channel's bar begins with its cast
+    // Item use, awareness, the enemy picture and the cast watch hear every cast, item use and the cast watch every
+    // cancel, a quest object's use its opening spell (planner-5 PY23); a channel's bar begins with its cast
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);

@@ -344,6 +344,22 @@ void RunFamiliar()
                   "familiar after " + std::to_string(age) + " ms" + (newFight ? " in the next fight" : ""));
         }
 
+    // What goes beside the global cooldown before the opener (a trinket) leaves the opening free, for itself too
+    {
+        Pace::State state;
+        Pace::BeginFight(state, base);
+        Pace::BeginCheck(state, COMBAT, 0, base);
+        Check(Ask(state, who, THIRD, 9.0f, base), "a trinket before the opener is held");
+        Pace::Press(state, THIRD, 9.0f, base, false);
+        Pace::BeginCheck(state, COMBAT, 0, base);
+        Check(Ask(state, who, PROC, 8.0f, base) && !IsWanted(state, PROC), "a trinket takes the opener's place");
+        Pace::Press(state, PROC, 8.0f, base);
+        Check(!Ask(state, who, STRIKE, 7.0f, base), "the second press on the global cooldown is free");
+        Check(Ask(state, who, THIRD, 9.0f, base + 100), "a trinket pressed in the opening is not familiar");
+        Pace::Press(state, STRIKE, 7.0f, base + 1600, false);
+        Check(!Ask(state, who, PROC + 1, 7.0f, base + 1600), "a press beside the cooldown opens the fight again");
+    }
+
     // More buttons than slots: none is lost that is wanted, the oldest press goes first, and when all are wanted
     // another one is not held
     Pace::State state = Fighting(base);

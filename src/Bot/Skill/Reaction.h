@@ -96,12 +96,13 @@ struct Event
     uint32 SeenStartMs = 0;  // the start the next look is held against: moves on with a push, not with the wavering
     uint32 SeenId = 0;       // the band last seen, before the answer the worst one
     uint32 LastLookMs = 0;
-    uint32 AtMs = 0;     // dated from
-    uint32 DueMs = 0;    // the answer reaches the server
-    uint32 FloorMs = 0;  // no answer before it: the human minimum after what the bot last saw change
-    uint32 DrawMs = 0;   // the reaction without additions
-    uint32 GoneMs = 0;   // with BarGone
-    uint32 LagMs = 0;    // with BarGone: a press due this long after it can no longer be held back
+    uint32 AtMs = 0;      // dated from
+    uint32 DueMs = 0;     // the answer reaches the server
+    uint32 FloorMs = 0;   // no answer before it: the human minimum after what the bot last saw change
+    uint32 DrawMs = 0;    // the reaction without additions
+    uint32 BarEndMs = 0;  // with Picked: when the bar runs out, as last seen
+    uint32 GoneMs = 0;    // with BarGone
+    uint32 LagMs = 0;     // with BarGone: a press due this long after it can no longer be held back
 
     // The additions, for the trace
     uint32 CostMs = 0;   // choice, load, ease and think
@@ -507,8 +508,13 @@ inline bool CutBar(Event const& event, uint32 goneMs)
     return event.Pressed && !event.AfterBar && event.BarGone && event.GoneMs == goneMs;
 }
 
-// The bot chose this cast to stop: if its bar goes, LatePick still knows it and its unit
-inline void Pick(Event& event) { event.Picked = true; }
+// The bot chose this cast to stop, whose bar runs out at barEndMs: if it goes before, LatePick still knows it and its
+// unit
+inline void Pick(Event& event, uint32 barEndMs)
+{
+    event.Picked = true;
+    event.BarEndMs = barEndMs;
+}
 
 // No answer can come in time (or need come): none for this event any more
 inline void Skip(Event& event) { event.Skipped = true; }
@@ -549,11 +555,12 @@ inline uint32 NextDue(Ring const& ring, uint32 nowMs)
 }
 
 // The answer to a running cast the bot picked is due and not out yet: it waits for its reach, its power or a cooldown,
-// and the bar does not wait
+// and the bar does not wait. Nobody tells the bot of a bar that ran its time, so its foreseen end ends the wait
 inline bool KickWaits(Ring const& ring, uint32 nowMs)
 {
     for (Event const& event : ring.Events)
-        if (event.What.Type == Kind::Cast && event.Picked && !event.Pressed && !event.BarGone && Ready(event, nowMs))
+        if (event.What.Type == Kind::Cast && event.Picked && !event.Pressed && !event.BarGone &&
+            Before(nowMs, event.BarEndMs) && Ready(event, nowMs))
             return true;
 
     return false;

@@ -59,6 +59,8 @@ private:
 
     Button const& ButtonOf(Action* action);
     bool CooldownOver(Button const& button, uint32 id) const;
+    // Whether the button's cast is on the bot's global cooldown
+    bool OnGlobal(Button const& button, uint32 id) const;
 
     PlayerbotAI* const botAI;
     // The actions of a bot's context live as long as the bot, so the pointer is a stable key

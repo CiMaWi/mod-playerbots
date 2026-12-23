@@ -456,7 +456,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
                 return open({Kind::Control, unit, 0, firstLookMs});
 
             SkillReaction::Event* const event = open(*cast);
-            SkillReaction::Pick(*event);
+            SkillReaction::Pick(*event, nowMs + ReactionKeys::BarLeftMs(target));
             return event;
         }
         case ReactionAnswer::Control:

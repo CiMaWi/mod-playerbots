@@ -20,6 +20,8 @@
 #include "PetCast.h"
 #include "Playerbots.h"
 #include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Timer.h"
 #include "UseItemAction.h"
 
@@ -80,6 +82,9 @@ PacePass::Row EnginePace::RowOf(Action* action, float rank, uint8 marks)
         if (ItemUse::UsableEntry const* const entry = ItemUse::OfferedEntry(botAI, ItemUse::FightOffer(botAI)))
             row.Id = Pace::ItemButton(entry->item.entry);
 
+    if (row.Press && botAI->GetBotSkill().GetPace().Opening)
+        row.Global = OnGlobal(button, row.Id);
+
     return row;
 }
 
@@ -108,7 +113,17 @@ Pace::GoingOut EnginePace::GoesOut(PacePass::Row const& row) const
 void EnginePace::Went(PacePass::Row const& row)
 {
     if (PacePass::Counts(row))
-        Pace::Press(botAI->GetBotSkill().GetPace(), row.Id, row.Rank, getMSTime());
+        Pace::Press(botAI->GetBotSkill().GetPace(), row.Id, row.Rank, getMSTime(), row.Global);
+}
+
+bool EnginePace::OnGlobal(Button const& button, uint32 id) const
+{
+    // No item of a fight begins a global cooldown (Spell.dbc), nor does a pet's spell begin the bot's
+    if (!button.SpellId)
+        return false;
+
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(id);
+    return info && info->StartRecoveryCategory != 0 && !PetCasts(botAI->GetBot(), id);
 }
 
 bool EnginePace::CooldownOver(Button const& button, uint32 id) const

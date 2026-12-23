@@ -95,6 +95,16 @@ std::optional<Key> OnCast(Unit const* caster, uint32 nowMs)
     return std::nullopt;
 }
 
+uint32 BarLeftMs(Unit const* caster)
+{
+    for (CurrentSpellTypes const slot : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        if (Spell* const spell = caster ? caster->GetCurrentSpell(slot) : nullptr;
+            spell && spell->GetCastTimeRemaining() > 0)
+            return static_cast<uint32>(spell->GetCastTimeRemaining());
+
+    return 0;
+}
+
 std::optional<Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint32 nowMs)
 {
     PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::DispelWalk"));

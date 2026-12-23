@@ -119,7 +119,7 @@ struct State
     uint32 FreeSinceMs = 0;  // the end of the last global cooldown or own cast, ahead while it runs
     uint32 Going = 0;        // the button that is going out just now (GoingOut), 0: none
     uint8 Engine = 0;
-    bool Opening = true;  // no press yet in this fight
+    bool Opening = true;  // no press on the global cooldown yet in this fight
 };
 
 // How a press came about
@@ -216,7 +216,8 @@ inline Button* SlotFor(State& state, uint32 id, uint32 nowMs)
     return slot;
 }
 
-// A fight ends every wish, and its first press is free. What the bot pressed just before stays familiar (and no
+// A fight ends every wish, and its first press on the global cooldown is free, with all that goes beside it before.
+// What the bot pressed just before stays familiar (and no
 // familiar button has a wish).
 inline void BeginFight(State& state, uint32 nowMs)
 {
@@ -321,8 +322,9 @@ inline void Release(State& state, uint32 id, uint32 nowMs)
 
 // The button went out from the row of that rank. It ends its own wish and those of the rows above it that this check
 // did not ask for: the pass came past them, so the moment no longer wants them. Time ends one only when the bot has
-// not come back to it for long (ForgottenMs): during its own cast it asks for nothing.
-inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
+// not come back to it for long (ForgottenMs): during its own cast it asks for nothing. global: it is on the global
+// cooldown; one beside it (a trinket, a cooldown put before the opener) leaves the fight's opening free
+inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs, bool global = true)
 {
     for (uint32 index = 0; index < state.Count; ++index)
     {
@@ -331,7 +333,9 @@ inline Pressed Press(State& state, uint32 id, float rank, uint32 nowMs)
             other.Wanted = false;
     }
 
-    state.Opening = false;
+    if (global)
+        state.Opening = false;
+
     Button* button = Find(state, id);
     if (!button)
         button = SlotFor(state, id, nowMs);

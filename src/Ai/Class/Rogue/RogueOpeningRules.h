@@ -18,8 +18,9 @@ inline constexpr std::uint32_t OPENER_MS = 1500;
 // The same while the bot lacks the energy for one, as after a Vanish in the middle of a fight
 inline constexpr std::uint32_t OPENER_ENERGY_MS = 4000;
 inline constexpr std::uint32_t OPENER_ENERGY = 60;
-// Not asked for so long: the approach is over, the next one counts anew
-inline constexpr std::uint32_t ASKED_MS = 1000;
+// Not asked for so long: the approach is over, the next one counts anew. Longer than a bot goes without a look (its
+// regular check is 1 to 3 s apart), or the wait would begin anew at each
+inline constexpr std::uint32_t ASKED_MS = 3500;
 // At or below this health a Vanish buys the second opening; above it the first still runs
 inline constexpr float SECOND_OPENING_HEALTH = 60.0f;
 // Stealth this long before an arena's gates open: the last casts of the preparation are done

@@ -40,6 +40,8 @@ SkillReaction::Key OnHealth(Unit const* patient, uint32 firstLookMs);
 bool AuraDue(PlayerbotAI* botAI, uint32 nowMs);
 // The same, or a friend has a new aura the bot has not looked at yet (BotEvents::AllyAura)
 bool LookAtAuras(PlayerbotAI* botAI, uint32 nowMs);
+// What is left of the bar OnCast names, 0 for none
+uint32 BarLeftMs(Unit const* caster);
 // How often such a question is asked anew without a reason: in a match's combat as often as the bot may check, for an
 // aura left lying (out of reach, another bot's claim) calls no one; else every intervalMs
 uint32 AuraIntervalMs(PlayerbotAI* botAI, uint32 intervalMs);

@@ -47,7 +47,7 @@ enum Kind : std::uint32_t
     AllyAura = 1u << 18,    // another unit's aura the bot can remove came onto a group member
     Reach = 1u << 19,       // the unit it attacks came into its melee reach, went out of its front there, or came or
                             // went a step of range (PlaceChanged)
-    EnemyHeld = 1u << 20,   // an enemy player lost control by its group, or has it back
+    EnemyHeld = 1u << 20,   // an enemy player near is held (or rooted) by it or its group, or came free
     EnemyBuff = 1u << 21,   // a buff that can be dispelled came onto a player it attacks
     KindEnd = 1u << 22
 };
@@ -74,6 +74,8 @@ constexpr std::uint32_t FALLBACK_COMBAT_MS = 1000;
 constexpr std::uint32_t STEP_CHECK_MS = 250;
 // A bot whose kick is due and cannot go yet looks again this soon, while the bar runs
 constexpr std::uint32_t KICK_LOOK_MS = 100;
+// So does one whose question goes on over several checks (PlayerbotAI::LookAgainIn: a hidden place)
+constexpr std::uint32_t ASKING_LOOK_MS = 100;
 // A timer's wake is never sooner than this (a wait estimated a little short does not spin)
 constexpr std::uint32_t TIMER_MIN_MS = 50;
 // A group hears of a member's damage when its health falls through one of these bands (percent of the maximum), by

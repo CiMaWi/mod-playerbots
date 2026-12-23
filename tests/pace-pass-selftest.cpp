@@ -47,6 +47,7 @@ struct Act
     bool mayGrant = false;
     bool grants = false;
     bool ready = true;  // its own cooldown is over
+    bool global = true;
     std::vector<uint32> needs{};
     std::vector<uint32> instead{};
 };
@@ -154,7 +155,7 @@ struct Bench
                 continue;
             }
 
-            PacePass::Row const asked{row.id, row.relevance, row.marks, act.press, act.dated};
+            PacePass::Row const asked{row.id, row.relevance, row.marks, act.press, act.dated, act.global};
             if (!pass.Goes(asked, [] { return Pace::Load(); }, [&act] { return act.ready; }))
             {
                 stepped.push_back(row.id);
@@ -405,6 +406,17 @@ void RunCases()
     rows(bench, NOW + 3100, {{OTHER, 20.0f}, {FILLER, 10.0f}});
     bench.Run(NOW + 3100);
     Check(bench.ran == Ids{FILLER}, "the second press of a fight is free too");
+
+    // A trinket before the opener leaves it free
+    bench = Make();
+    bench.state.Opening = true;
+    bench.acts[OTHER].global = false;
+    rows(bench, NOW, {{OTHER, 21.0f}, {NEW, 20.0f}, {FILLER, 10.0f}});
+    bench.Run(NOW);
+    Check(bench.ran == Ids{OTHER}, "a trinket before the opener");
+    rows(bench, NOW, {{NEW, 20.0f}, {FILLER, 10.0f}});
+    bench.Run(NOW);
+    Check(bench.ran == Ids{NEW} && !bench.state.Opening, "the opener is held after a trinket");
 
     // Full ability, and a pass the pace leaves alone
     bench = Make();

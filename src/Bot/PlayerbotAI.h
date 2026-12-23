@@ -7,8 +7,10 @@
 #ifndef PLAYERBOTS_PLAYERBOTAI_H
 #define PLAYERBOTS_PLAYERBOTAI_H
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stack>
@@ -815,6 +817,8 @@ public:
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
     uint32 HoldDelayMs() const { return holdDelay; }
+    // For a rule whose next moment only it knows: the bot looks again this soon, once. Said anew in each check
+    void LookAgainIn(uint32 ms) { lookAgainMs = std::min(lookAgainMs, ms); }
     Action* LastRan() const { return chainLast; }
     uint32 LastRanMs() const { return chainLastMs; }
     BotEvents::Cause LastCause() const { return lastCause; }
@@ -895,7 +899,7 @@ public:
     bool LeftOutSpell(uint32 spellId) const;
     // A stealthed rogue at an enemy player: what would end its stealth waits while an opener can still land
     // (RogueOpeningRules.h)
-    bool OpenerFirst(uint32 spellId) const;
+    bool OpenerFirst(uint32 spellId);
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -1076,6 +1080,7 @@ protected:
     void Sleep();
     void SleepUntil(uint32 timerMs);
     uint32 NextTimerMs();
+    uint32 lookAgainMs = std::numeric_limits<uint32>::max();  // LookAgainIn, until the next sleep
     // The bot's last action left it busy: a wait, a cast, a global cooldown with its mash gap, out of combat a move
     bool TookTime();
     bool GcdRunning(uint32* leftMs = nullptr);

@@ -39,6 +39,7 @@ struct Row
     uint8 Marks = 0;     // Mark
     bool Press = false;  // a cast or an item use. Not: a move, the auto attack, the auto shot, the wand
     bool Dated = false;  // it answers an event, which has a due time of its own (Reaction.h)
+    bool Global = true;  // the press is on the bot's global cooldown (told while the fight's opening is free)
 };
 
 // Whether a row that ran counts for the pace. What went out for another button does not: the button follows it, and as
@@ -111,7 +112,7 @@ public:
     // The row ran
     Pace::Pressed Went(Row const& row)
     {
-        return _state && Counts(row) ? Pace::Press(*_state, row.Id, row.Rank, _nowMs) : Pace::Pressed();
+        return _state && Counts(row) ? Pace::Press(*_state, row.Id, row.Rank, _nowMs, row.Global) : Pace::Pressed();
     }
 
 private:
