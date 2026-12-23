@@ -176,11 +176,14 @@ inline bool Kept(uint8_t score) { return score >= LOW_MARK; }
 
 inline bool Permanent(uint8_t score) { return score >= HIGH_MARK; }
 
-// A recent deed's lifetime in seconds, growing with its score; 0 for a permanent row
-inline uint32_t Lifetime(uint8_t score)
+// How long a deed counts as recent, in seconds, growing with its score
+inline uint32_t RecentFor(uint8_t score)
 {
-    return Permanent(score) ? 0 : static_cast<uint32_t>(std::min(score, MAX_SCORE)) * SECONDS_PER_POINT;
+    return static_cast<uint32_t>(std::min(score, MAX_SCORE)) * SECONDS_PER_POINT;
 }
+
+// A recent deed's lifetime in seconds; 0 for a permanent row
+inline uint32_t Lifetime(uint8_t score) { return Permanent(score) ? 0 : RecentFor(score); }
 
 // The expiry time (unix seconds) of a row recorded at now; 0 = kept for good
 inline uint32_t Expires(uint8_t score, uint32_t now)
