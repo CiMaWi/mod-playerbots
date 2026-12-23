@@ -60,6 +60,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
 #include "TravelLegRules.h"
 #include "Tune.h"
