@@ -88,6 +88,10 @@ struct Asks : Ground
     }
     bool Hidden(std::uint16_t cell, std::size_t) const { return !Ray(cell, enemy, true); }
     bool SeesHealer(std::uint16_t cell) const { return Ray(cell, healer, true); }
+    std::size_t Unseen(std::uint16_t cell) const
+    {
+        return anchor ? FightCover::Unseen(bot, floor.cells[cell], anchor, rays) : 0;
+    }
     bool SeesAnchor(std::uint16_t cell) const
     {
         if (anchor)
@@ -132,6 +136,7 @@ void TakeFloor(Store& store, std::span<Cell const> cells, Cell const& centre, fl
     store.floorYards = yards;
     store.floorMs = nowMs;
     store.main.live = store.caster.live = false;  // their cells are the old floor's
+    store.solve = {};
 }
 
 void AskFloor(Player* bot, Store& store, std::uint32_t nowMs)
@@ -241,6 +246,27 @@ void SolveExit(Player* bot, Store& store, Look& look, Unit const* enemy, std::sp
 }
 }  // namespace
 
+std::size_t Unseen(Player* bot, Cell const& at, Unit const* anchor, std::size_t& rays)
+{
+    constexpr float BESIDE_YARDS = 1.0f;  // ground that ends nearer than that leaves the anchor where it is
+    Cell const from = CellOf(anchor);
+    std::size_t unseen = 0;
+    for (Point const side : FightCoverRules::SidesOf(FightCoverRules::Flat(at), FightCoverRules::Flat(from)))
+    {
+        PathGenerator::StraightLine const line = PathGenerator::StraightStep(
+            bot, G3D::Vector3(from.x, from.y, from.z), std::atan2(side.y, side.x), FightCoverRules::SIDE_YARDS);
+        if (line.ground != Acore::Straight::Ground::FLOOR || line.yards < BESIDE_YARDS)
+            continue;
+        ++rays;
+        // The flags of the anchor's own sight (SeesAnchor)
+        unseen += !bot->GetMap()->isInLineOfSight(
+            at.x, at.y, at.z + bot->GetCollisionHeight(), line.end.x, line.end.y,
+            line.end.z + anchor->GetCollisionHeight(), bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+            bot->IsFriendlyTo(anchor) ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
+    }
+    return unseen;
+}
+
 std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules::Wish const& wish,
                  std::span<FightCoverRules::Circle const> shut, bool anchorSeen, std::size_t left, std::uint32_t nowMs)
 {
@@ -269,6 +295,8 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
         store.exitKnown = false;
     bool const canStand = wants.stand && (anchor || !wants.anchor);
     std::uint64_t const hidesFrom = enemy ? wants.mainEnemy : 0;
+    if (!canStand || wants.standAgain || store.anchor != wants.anchor)
+        store.solve = {};
     if (!canStand)
         store.searched = store.hereDue = store.bestDue = false;
     else if ((!store.searched && !store.hereDue && !store.bestDue) || store.anchor != wants.anchor ||
@@ -289,7 +317,12 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
         BeginLook(bot, store, store.caster, caster, shut, FightCoverRules::SEARCH_WALK_YARDS, nowMs);
     }
     bool const againMain = again && !own;
-    bool const holds = wants.underway && store.main.live && store.main.sweep.enemy == wants.mainEnemy;
+    // Nor is a sweep that took longer than SWEEP_MS, or whose stands are asked over several steps, made anew before
+    // they are
+    bool const wide = wish.sideCost > 0.0f;
+    bool const solving =
+        (wide || wants.walk > FightCoverRules::SOLVE_FIRST_YARDS) && store.bestDue && store.main.sweep.done;
+    bool const holds = (wants.underway || solving) && store.main.live && store.main.sweep.enemy == wants.mainEnemy;
     if (enemy && ((!holds && Worn(bot, store.main, enemy, nowMs)) || againMain))
     {
         // Until a larger floor is whole the last answers stand
@@ -299,6 +332,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
         {
             BeginLook(bot, store, store.main, enemy, shut, store.searchYards, nowMs);
             store.hereDue = store.bestDue = true;
+            store.solve = {};
             if (againMain)
                 store.exitKnown = false;
         }
@@ -339,17 +373,24 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     {
         std::span<FightCoverRules::Circle const> const beside = wants.beside.empty() ? shut : wants.beside;
         FightCoverRules::WalkFrom(store.floor, CellOf(bot), beside, store.walks, store.searchYards);
-        store.best = FightCoverRules::Best(store.floor, store.walks, sweep, beside, asked, asks);
-        store.bestDue = false;
-        store.solvedMs = nowMs;
-        store.solvedAt = at;
-        store.solvedAnchor = wish.anchor;
-        store.solvedHealer = healerId;
-        store.solvedHealerAt = wish.healer;
-        store.solvedWalk = wish.walk;
+        FightCoverRules::Stand best;
+        if (!wide)
+            best = FightCoverRules::Best(store.floor, store.walks, sweep, beside, asked, asks);
+        if (!wide || FightCoverRules::BestOver(store.floor, store.walks, sweep, beside, asked, asks, store.solve, best))
+        {
+            store.best = best;
+            store.bestDue = false;
+            store.solvedMs = nowMs;
+            store.solvedAt = at;
+            store.solvedAnchor = wish.anchor;
+            store.solvedHealer = healerId;
+            store.solvedHealerAt = wish.healer;
+            store.solvedWalk = wish.walk;
+        }
     }
-    if (store.hereDue && rays < left)
+    if (store.hereDue && rays + (wide ? FightCoverRules::SIDES : 0) < left)
     {
+        std::size_t unseen = 0;
         bool healerSees = true;
         if (asked.hasHealer && asked.healerCost > 0.0f)
         {
@@ -357,8 +398,11 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
             healerSees = Steering::SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
                                                  healer, true);
         }
-        store.here =
-            FightCoverRules::Judge(store.floor, anchorSeen ? sweep : nullptr, CellOf(bot), healerSees, asked, shut);
+        // Who does not see the anchor sees neither side of it
+        if (wide && anchor)
+            unseen = anchorSeen ? Unseen(bot, CellOf(bot), anchor, rays) : FightCoverRules::SIDES;
+        store.here = FightCoverRules::Judge(store.floor, anchorSeen ? sweep : nullptr, CellOf(bot), healerSees, asked,
+                                            shut, unseen);
         store.hereDue = false;
     }
     store.searched = store.searched || (!store.hereDue && !store.bestDue);
