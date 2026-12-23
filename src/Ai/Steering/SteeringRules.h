@@ -2283,11 +2283,12 @@ struct WayEdge
 {
     std::uint64_t id = 0;
     float yards = 0.0f;
+    bool passed = false;  // the next piece passes it at another height (WayRoundRules::PassedAtHeight; AV.35)
 };
 
 // The entries of a walk with a way round under it: the way's next point, handed over once the last is passed, and the
 // margin of every creature the way passes nearer than the layer keeps by itself, else the bot stands before a gap its
-// way goes through. The first entry is the walk's
+// way goes through. One passed at another height has no keep-out. The first entry is the walk's
 inline std::size_t WayEntries(Point next, WayEdge const* edges, std::size_t edgeCount, std::uint8_t walkRank,
                               Entry* out, std::size_t outMax)
 {
@@ -2314,14 +2315,14 @@ inline std::size_t WayEntries(Point next, WayEdge const* edges, std::size_t edge
         if (mutant == Mutant::WayMarginExact)
             stray = 0.0f;
 #endif
-        if (edges[i].yards - stray >= AGGRO_MARGIN_YARDS)
+        if (!edges[i].passed && edges[i].yards - stray >= AGGRO_MARGIN_YARDS)
             continue;
         Entry& margin = out[count++];
         margin = Entry{};
         margin.anchor = Anchor::Unit;
         margin.unitId = edges[i].id;
-        margin.kind = Kind::DefaultMargin;
-        margin.range = edges[i].yards - stray;
+        margin.kind = edges[i].passed ? Kind::DefaultDrop : Kind::DefaultMargin;
+        margin.range = edges[i].passed ? 0.0f : edges[i].yards - stray;
         margin.rank = walkRank;
     }
     return count;

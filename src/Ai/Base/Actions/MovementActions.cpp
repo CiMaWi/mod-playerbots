@@ -2378,6 +2378,9 @@ bool MoveToLootAction::Execute(Event /*event*/)
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
+    // A chest whose stay ended has lost its reach; "nearest loot" may not have looked since (AV.39)
+    if (loot.chest)
+        availableLoot->ChestStay();
     if (MoveToLootRules::Beyond(distance, sPlayerbotAIConfig.LootDistance, availableLoot->Reach(loot.guid)))
         return drop("beyond_reach");
 

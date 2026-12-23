@@ -86,36 +86,67 @@ void TestCircles()
     Check(!Moves(Wolf()) && Moves(wanderer) && Moves(Patrol()),
           "a wanderer and a patrol move, a standing one does not");
 
-    Circle const still = CircleOf(Wolf(), nullptr, 3.0f);
+    Circle const still = CircleOf(Wolf(), nullptr, 3.0f, 0.0f);
     Check(still.id == 7 && At(still.at, 100.0f, 50.0f, 20.0f) && still.radius == 15.0f && still.bandYards == 6.0f &&
               still.entry == WayRoundRules::Entry::Shut && !still.aheadCount,
           "a standing creature keeps its place, its reach and its band, not judged yet");
     Spot const moved{103.0f, 52.0f, 21.0f};
-    Check(At(CircleOf(Wolf(), &moved, 3.0f).at, 103.0f, 52.0f, 21.0f), "the near picture's place is the circle's");
+    Check(At(CircleOf(Wolf(), &moved, 3.0f, 0.0f).at, 103.0f, 52.0f, 21.0f),
+          "the near picture's place is the circle's");
+    Circle const wide = CircleOf(Wolf(), nullptr, 3.0f, 3.5f);
+    Check(wide.radius == 18.5f && wide.bandYards == 6.0f, "a pet out widens the circle by the yards it follows at");
 
-    Circle const fresh = CircleOf(Patrol(), nullptr, 0.0f);
+    Circle const fresh = CircleOf(Patrol(), nullptr, 0.0f, 0.0f);
     Check(fresh.aheadCount == 2 && Near(fresh.aheadSeconds[0], 4.0f) && Near(fresh.aheadSeconds[1], 12.0f) &&
               At(fresh.ahead[1], 110.0f, 70.0f, 28.0f),
           "a patrol's places ahead have the times its pace gives them");
-    Circle const old = CircleOf(Patrol(), nullptr, 3.0f);
+    Circle const old = CircleOf(Patrol(), nullptr, 3.0f, 0.0f);
     Check(old.aheadCount == 2 && Near(old.aheadSeconds[0], 1.0f) && Near(old.aheadSeconds[1], 9.0f),
           "the times are less by the picture's age");
     Check(At(old.at, 107.5f, 50.0f, 20.0f), "a patrol not near went on along its path since the picture");
-    Circle const turned = CircleOf(Patrol(), nullptr, 8.0f);
+    Circle const turned = CircleOf(Patrol(), nullptr, 8.0f, 0.0f);
     Check(turned.aheadCount == 1 && Near(turned.aheadSeconds[0], 4.0f) && At(turned.at, 110.0f, 60.0f, 24.0f),
           "a place it has passed is gone");
-    Circle const done = CircleOf(Patrol(), nullptr, 20.0f);
+    Circle const done = CircleOf(Patrol(), nullptr, 20.0f, 0.0f);
     Check(!done.aheadCount && At(done.at, 110.0f, 70.0f, 28.0f), "past the last place it stands there");
     // The same instant from any age: where it is t seconds from now
     for (float age : {0.0f, 1.0f, 3.0f, 5.0f, 11.0f})
     {
-        Circle const circle = CircleOf(Patrol(), nullptr, age);
+        Circle const circle = CircleOf(Patrol(), nullptr, age, 0.0f);
         Spot const then = WayRoundRules::PlaceAt(circle, 12.0f - age);
         Check(At(then, 110.0f, 70.0f, 28.0f), "every age says the same of one instant");
     }
     Seen paceless = Patrol();
     paceless.aheadSpeed = 0.0f;
-    Check(!CircleOf(paceless, nullptr, 1.0f).aheadCount, "without a pace there are no times, so no places ahead");
+    Check(!CircleOf(paceless, nullptr, 1.0f, 0.0f).aheadCount, "without a pace there are no times, so no places ahead");
+}
+
+// The search sees what the layer sees: from the bot's place or its way, and nobody asked is no sight
+void TestSight()
+{
+    using SteeringRules::SightMemo;
+    Seen seen = Wolf();
+    seen.inSight = true;
+    SightMemo blind{.known = true, .sight = false};
+    Check(!Hidden(seen, nullptr) && !Hidden(seen, &blind), "one in the picture's sight is not hidden");
+    seen.inSight = false;
+    Check(Hidden(seen, nullptr) && Hidden(seen, &blind), "one nobody sees is hidden");
+    SightMemo const never;
+    Check(Hidden(seen, &never), "one the layer never asked about is hidden");
+    SightMemo const here{.known = true, .sight = true};
+    Check(!Hidden(seen, &here), "one the layer sees from the bot's place is not hidden");
+    SightMemo ahead = blind;
+    SteeringRules::TakeWaySight(ahead, true, 1000);
+    Check(!Hidden(seen, &ahead), "one the layer sees from the bot's way is not hidden");
+    SteeringRules::TakeWaySight(ahead, false, 2000);
+    Check(Hidden(seen, &ahead), "one no longer in sight of the way is hidden again");
+    // The layer's keep-out of a unit asked about and the search's sight never differ
+    for (SightMemo const& memo : {blind, here, ahead})
+    {
+        SteeringRules::Unit unit;
+        SteeringRules::SightInto(memo, 3000, unit);
+        Check(unit.inSight != Hidden(seen, &memo), "the layer and the search differ on one creature");
+    }
 }
 
 void TestLattice()
@@ -166,6 +197,7 @@ void TestFloor()
 void All()
 {
     TestCircles();
+    TestSight();
     TestLattice();
     TestBehind();
     TestFloor();
@@ -180,7 +212,8 @@ int main()
     int missed = 0;
     quiet = true;
     for (Mutant const one : {Mutant::BusyHasCircle, Mutant::PictureIsNew, Mutant::StaysBehind, Mutant::LatticeOfTheBot,
-                             Mutant::CutsTheLast, Mutant::OnePiece, Mutant::LandsBelow, Mutant::StandsNowhere})
+                             Mutant::CutsTheLast, Mutant::OnePiece, Mutant::LandsBelow, Mutant::StandsNowhere,
+                             Mutant::PetForgotten, Mutant::WaySightLeftOut, Mutant::NotAskedIsSeen})
     {
         mutant = one;
         failed = 0;
@@ -191,6 +224,6 @@ int main()
             ++missed;
         }
     }
-    std::printf("way-circle: %d passed, %d failed\n", good + 7 - missed, bad + missed);
+    std::printf("way-circle: %d passed, %d failed\n", good + 11 - missed, bad + missed);
     return bad + missed ? 1 : 0;
 }

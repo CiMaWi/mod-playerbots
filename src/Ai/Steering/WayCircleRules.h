@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "AwarenessRules.h"
+#include "SteeringRules.h"
 #include "WayRoundRules.h"
 
 // What the way round is asked with (awareness-supervised INTERFACE.md §1, *Input*): the notice circles from the
@@ -46,7 +47,10 @@ enum class Mutant : std::uint8_t
     CutsTheLast,
     OnePiece,
     LandsBelow,
-    StandsNowhere
+    StandsNowhere,
+    PetForgotten,
+    WaySightLeftOut,
+    NotAskedIsSeen
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -72,13 +76,18 @@ inline bool Moves(Seen const& seen)
 }
 
 // Its circle `ageSeconds` after the picture was made, not judged yet (shut). placeNow: its place where
-// the caller knows it; else a creature on a path has gone on along it
-inline Circle CircleOf(Seen const& seen, Spot const* placeNow, float ageSeconds)
+// the caller knows it; else a creature on a path has gone on along it. petYards: how far off the bot's pet follows (0:
+// none out); the pet must not be noticed either, and the layer keeps as much (AV.35)
+inline Circle CircleOf(Seen const& seen, Spot const* placeNow, float ageSeconds, float petYards)
 {
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::PetForgotten))
+        petYards = 0.0f;
+#endif
     Circle circle;
     circle.id = seen.guid;
     circle.at = {seen.x, seen.y, seen.z};
-    circle.radius = seen.reachYards;
+    circle.radius = seen.reachYards + petYards;
     circle.bandYards = seen.bandYards;
     float yards = 0.0f;
     Spot from = circle.at;
@@ -112,6 +121,23 @@ inline Circle CircleOf(Seen const& seen, Spot const* placeNow, float ageSeconds)
     circle.aheadCount = left;
     circle.at = now;
     return circle;
+}
+
+// The bot does not see the creature: neither the picture, which asks from the bot's place, nor the layer's memory of it
+// (null: none), which also asks from the way. The way and the layer's keep-out must know the same creatures (AV.36).
+// Not Unit::inSight: that is also true where nobody asked
+inline bool Hidden(Seen const& seen, SteeringRules::SightMemo const* memo)
+{
+    bool asked = memo && memo->known;
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::NotAskedIsSeen))
+        asked = memo != nullptr;
+#endif
+    bool way = memo && memo->wayKnown && memo->waySight;
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    way = way && !Is(Mutant::WaySightLeftOut);
+#endif
+    return !seen.inSight && !(asked && (memo->sight || way));
 }
 
 // What a grid whose points lie at centre + offset + k * FLOOR_STEP_YARDS adds, in [0, FLOOR_STEP_YARDS), to lie at

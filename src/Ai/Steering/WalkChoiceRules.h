@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "WayRoundRules.h"
 
@@ -26,6 +27,7 @@ constexpr std::uint32_t WAIT_ALL_MS = 30000;
 constexpr float WAIT_PLACE_YARDS = 10.0f;  // one place reaches this far from where the wait began
 constexpr float WAIT_ANEW_YARDS = 25.0f;   // all waits count anew once the least cost left fell by this
 constexpr float WAIT_KEEP_YARDS = 5.0f;    // a waiting bot stands this far outside every circle; the layer keeps it
+constexpr float UNIT_PLACE_YARDS = 3.0f;   // this near to the last open place before its unit a follower waits
 constexpr float BESIDE_YARDS = 1.0f;  // so near a creature to fight counts as in its circle; no other is, at a fight
 constexpr float NEARER_YARDS = 0.1f;  // a way that leads on by this much leads nearer to a circle
 constexpr std::uint32_t PROGRESS_MS = 20000;
@@ -58,7 +60,13 @@ enum class Mutant : std::uint8_t
     AnyUnitIsTheSame,
     UnitYardsLeftOut,
     AnewWhenGivenBack,
-    EveryStirCounts
+    EveryStirCounts,
+    RouteNotAsked,
+    RouteNotCut,
+    CutYardsLeftOut,
+    UnitWaitEnds,
+    AnyWalkIsCut,
+    PairNamesTheSecond
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -81,12 +89,14 @@ enum class Why : std::uint8_t
     Busy,        // the bot fights or eats
     Free,        // round: the cheapest way enters no circle
     Enters,      // fight: it enters this creature's circle first
+    OneByOne,    // fight: the same, and from there another's: the two together shut every way (AV.37)
     CutShort,    // wait: the search ran out of its limits
     Moves,       // wait: this creature shuts the route and moves
     Passes,      // run past: the caller's conditions hold
     WaitedHere,  // give up: the wait at this place is over
     WaitedAll,   // give up: the waits of this walk are over
     StaysPut,    // give up: nothing that shuts the route moves
+    UnitShut,    // wait: no way to the unit the bot follows, or it stands at the last open place before it
     Struck       // give up: the way there is was tried without getting on
 };
 
@@ -175,9 +185,9 @@ inline char const* WordOf(Answer answer)
 
 inline char const* WordOf(Why why)
 {
-    constexpr std::array<char const*, 11> WORDS{"clear",      "busy",      "free",   "enters",
-                                                "cut_short",  "moves",     "passes", "waited_here",
-                                                "waited_all", "stays_put", "struck"};
+    constexpr std::array<char const*, 13> WORDS{"clear",     "busy",      "free",   "enters",      "one_by_one",
+                                                "cut_short", "moves",     "passes", "waited_here", "waited_all",
+                                                "stays_put", "unit_shut", "struck"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
@@ -207,6 +217,21 @@ inline std::size_t NextOn(WayRoundRules::Way const& way, WayRoundRules::Spot con
     while (next + 1 < way.count && WayRoundRules::Yards(way.points[next], bot) < WayRoundRules::SAME_PLACE_YARDS)
         ++next;
     return next;
+}
+
+// Where a creature's height counts for the layer while the walk source holds the bot (INTERFACE.md §3, 2b): the bot's
+// place and, when it walks, the rest of its way. As many as fit in `out`; returns their number
+inline std::size_t PlacesAhead(WalkState const& state, WayRoundRules::Spot const& bot,
+                               std::span<WayRoundRules::Spot> out)
+{
+    if (out.empty())
+        return 0;
+    std::size_t count = 0;
+    out[count++] = bot;
+    if (state.answer == Answer::Round || state.answer == Answer::Fight)
+        for (std::size_t i = state.ahead; i < state.found.way.count && count < out.size(); ++i)
+            out[count++] = state.found.way.points[i];
+    return count;
 }
 
 // Whether a walk to `goal`, or after `unit`, is the one the state is of
@@ -293,6 +318,7 @@ class Stepper
 {
 public:
     // asks.Way(input, walk): WayRoundRules::Ask with the caller's floor and ground.
+    // asks.Ground(from, to): how far the straight line goes, as the ground of Way tells it
     // asks.RunPast(): the creature to run past, 0 when the conditions do not hold
     Stepper(WalkState& state, WalkIn const& in, Asks& asks) : _s(state), _given(in), _in(in.way), _asks(asks) {}
 
@@ -346,6 +372,8 @@ private:
         _s.unit = _given.unit;
         _s.lookMs -= std::min(_s.lookMs, passed);
         _s.askMs -= std::min(_s.askMs, passed);
+        if (WaitsForUnit())
+            return;
         if (_s.answer == Answer::Wait)
         {
 #ifdef WALK_CHOICE_RULES_MUTANTS
@@ -484,6 +512,18 @@ private:
 
     void Ask()
     {
+        float const cut = CutRoute();
+        if (cut < 0.0f)
+        {
+            _asked = true;
+            _s.found = {};
+            _s.walk = {};
+            _s.ahead = 0;
+            _s.unseenCount = 0;
+            _s.cutShort = 0;
+            _s.askMs = WayRoundRules::ASK_MS;
+            return WaitForUnit();
+        }
         _s.found = _asks.Way(_in, _s.walk);
 #ifdef WALK_CHOICE_RULES_MUTANTS
         if (Is(Mutant::SearchesTwice) && _s.found.result == WayRoundRules::Result::Bounds)
@@ -498,16 +538,104 @@ private:
 
         bool const cutShort = CutShort();
         // An answer struck now is struck from the next look on: one look, one search
-        std::uint8_t const strikes = Found(_s.found) ? Progress(_s.found.cost - _s.unitYards) : std::uint8_t{0};
+        std::uint8_t const strikes = Found(_s.found) ? Progress(_s.found.cost + cut - _s.unitYards) : std::uint8_t{0};
         Choose(cutShort);
         _s.struck |= strikes;
         _s.askMs = WayRoundRules::ASK_MS;
         if (strikes || _s.why == Why::CutShort)
             _s.askMs = WATCH_MS;
-        else if (_s.answer == Answer::Wait)
+        else if (_s.answer == Answer::Wait && !WaitsForUnit())
             _s.askMs = std::min({_s.askMs, PlaceLeft(), WAIT_ALL_MS - _s.waitAllMs});
         if (_s.answer == Answer::Round || _s.answer == Answer::Fight || _s.answer == Answer::RunPast)
             _s.tried = _s.answer;
+    }
+
+    // This wait has no bound: no clock runs in it (AV.32)
+    bool WaitsForUnit() const { return _s.answer == Answer::Wait && _s.why == Why::UnitShut; }
+
+    void WaitForUnit()
+    {
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::UnitWaitEnds))
+        {
+            _s.waitPlaceMs += WaitsForUnit() ? WayRoundRules::ASK_MS : 0;
+            if (!PlaceLeft())
+                return Take(Answer::GiveUp, Why::WaitedHere, _atUnit);
+        }
+#endif
+        Take(Answer::Wait, Why::UnitShut, _atUnit);
+    }
+
+    // Whether the unit stands where no way may end: within BESIDE_YARDS of a shut circle or of two to fight
+    bool UnitShutIn()
+    {
+        int fights = 0;
+        for (std::size_t c = 0; c < _in.circleCount; ++c)
+        {
+            WayRoundRules::Circle const& circle = _in.circles[c];
+            if (circle.entry == WayRoundRules::Entry::Unseen ||
+                WayRoundRules::EdgeAt(circle, _in.goal, 0.0f) >= BESIDE_YARDS)
+                continue;
+            _atUnit = circle.id;
+            if (circle.entry == WayRoundRules::Entry::Shut || ++fights > 1)
+                return true;
+        }
+        _atUnit = 0;
+        return false;
+    }
+
+    bool Open(WayRoundRules::Spot const& at) const
+    {
+        for (std::size_t c = 0; c < _in.circleCount; ++c)
+            if (_in.circles[c].entry != WayRoundRules::Entry::Unseen &&
+                WayRoundRules::EdgeAt(_in.circles[c], at, 0.0f) < WAIT_KEEP_YARDS)
+                return false;
+        return true;
+    }
+
+    // A follower's question ends at the last open place of its route when its unit stands where no way may end.
+    // Returns the yards cut off; below 0: there is no such place, or the bot stands at it
+    float CutRoute()
+    {
+        bool cuts = _given.unit != 0;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        cuts = cuts || Is(Mutant::AnyWalkIsCut);
+        if (Is(Mutant::RouteNotCut))
+            return 0.0f;
+#endif
+        if (!cuts || !UnitShutIn())
+            return 0.0f;
+        std::size_t const count = std::min(_in.routeCount, _route.size());
+        float cut = count ? WayRoundRules::Yards(_in.route[count - 1], _in.goal) : 0.0f;
+        for (std::size_t i = count; i-- > 1;)
+        {
+            WayRoundRules::Spot const& from = _in.route[i];
+            WayRoundRules::Spot const& to = _in.route[i - 1];
+            float const length = WayRoundRules::Yards(from, to);
+            int const steps = std::max(1, static_cast<int>(std::ceil(length)));
+            for (int k = 0; k <= steps; ++k)
+            {
+                float const share = static_cast<float>(k) / static_cast<float>(steps);
+                WayRoundRules::Spot const at = WayRoundRules::Between(from, to, share);
+                if (!Open(at))
+                    continue;
+                if (WayRoundRules::Apart(at, _in.bot) <= (WaitsForUnit() ? WAIT_PLACE_YARDS : UNIT_PLACE_YARDS))
+                    return -1.0f;
+                std::copy_n(_in.route, i, _route.begin());
+                _route[i] = at;
+                _in.route = _route.data();
+                _in.routeCount = i + 1;
+                _in.goal = at;
+                _in.final = true;
+#ifdef WALK_CHOICE_RULES_MUTANTS
+                if (Is(Mutant::CutYardsLeftOut))
+                    return 0.0f;
+#endif
+                return cut + length * share;
+            }
+            cut += length;
+        }
+        return -1.0f;
     }
 
     bool CutShort()
@@ -563,7 +691,8 @@ private:
         if (found)
         {
             if (std::uint64_t const fight = EnteredBy(_in, _s.found.way, 1, Fights()).fight)
-                return Take(Answer::Fight, Why::Enters, fight);
+                return _s.found.pair ? Take(Answer::Fight, Why::OneByOne, FirstOfPair(fight))
+                                     : Take(Answer::Fight, Why::Enters, fight);
             if (!(_s.struck & Bit(Answer::Round)))
                 return Take(Answer::Round, Why::Free, 0);
             if (std::uint64_t const fight = RouteFight())
@@ -587,12 +716,37 @@ private:
         if (!(_s.struck & Bit(Answer::RunPast)))
             if (std::uint64_t const past = _asks.RunPast())
                 return Take(Answer::RunPast, Why::Passes, past);
+        if (_given.unit && !found)
+            return WaitForUnit();
         Why const why = !mover ? (found ? Why::Struck : Why::StaysPut) : here ? Why::WaitedAll : Why::WaitedHere;
         Take(Answer::GiveUp, why, mover);
     }
 
+    // Of two fought one after the other (AV.37), one of them `entered` by the way. A bot that already stands in the
+    // first one's circle does not enter it, but it is the one to fight, not the second out of the first one's circle
+    std::uint64_t FirstOfPair(std::uint64_t entered) const
+    {
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::PairNamesTheSecond))
+            return entered;
+#endif
+        WayRoundRules::Circle const* const end = _in.circles + _in.circleCount;
+        WayRoundRules::Circle const* const next = std::find_if(
+            _in.circles, end, [entered](WayRoundRules::Circle const& circle) { return circle.id == entered; });
+        if (next == end || WayRoundRules::EdgeAt(*next, _in.bot, 0.0f) < 0.0f)
+            return entered;
+        for (WayRoundRules::Circle const* first = _in.circles; first != end; ++first)
+            if (first != next && first->entry == WayRoundRules::Entry::Fight &&
+                WayRoundRules::EdgeAt(*first, _in.bot, 0.0f) < 0.0f &&
+                WayRoundRules::EdgeAt(*next, first->at, 0.0f) >= 0.0f &&
+                WayRoundRules::Yards(first->at, next->at) < first->radius + next->radius)
+                return first->id;
+        return entered;
+    }
+
     // Round is struck: the first creature to fight on the route itself, which becomes the way. None when a shut circle
-    // lies on it, or another circle within BESIDE_YARDS of it while it is in that creature's (AV.25)
+    // lies on it, or another circle within BESIDE_YARDS of it while it is in that creature's (AV.25), or where the
+    // ground falls short before its next point
     std::uint64_t RouteFight()
     {
 #ifdef WALK_CHOICE_RULES_MUTANTS
@@ -637,9 +791,26 @@ private:
             }
             yards += length;
         }
+        if (!GroundTo(way.points[NextOn(way, _in.bot)]))
+            return 0;
         _s.found.way = way;
         _s.found.leastEdge = least;
         return entered.fight;
+    }
+
+    // As the search asks its way: no farther than GROUND_AHEAD_YARDS
+    bool GroundTo(WayRoundRules::Spot const& aim) const
+    {
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::RouteNotAsked))
+            return true;
+#endif
+        float const length = WayRoundRules::Yards(_in.bot, aim);
+        WayRoundRules::Spot const until =
+            length > WayRoundRules::GROUND_AHEAD_YARDS
+                ? WayRoundRules::Between(_in.bot, aim, WayRoundRules::GROUND_AHEAD_YARDS / length)
+                : aim;
+        return _asks.Ground(_in.bot, until) + WayRoundRules::REACH_SLACK_YARDS >= WayRoundRules::Yards(_in.bot, until);
     }
 
     void Take(Answer answer, Why why, std::uint64_t creature)
@@ -720,6 +891,8 @@ private:
     WayRoundRules::Input _in;
     Asks& _asks;
     std::array<WayRoundRules::Circle, WayRoundRules::CIRCLES_MAX> _marked{};
+    std::array<WayRoundRules::Spot, WayRoundRules::ROUTE_MAX> _route{};  // cut at the last open place
+    std::uint64_t _atUnit = 0;                                           // a creature in whose circle the unit stands
     std::uint32_t _unknown = 0;  // bit i: circle i's creature was not seen on this walk
     bool _asked = false;
 };

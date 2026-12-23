@@ -79,6 +79,9 @@ WalkChoiceRules::WalkOut StepWay(Player* bot, WayStore& way, WalkChoiceRules::Wa
 // The walk source is given back
 void FreeWay(WayStore& way);
 
+// AS.24: the distance a pet out follows its owner at, as the core places it (FollowMovementGenerator: the pet's reach
+// plus the follow distance); 0 without one (Steering.cpp)
+float PetYards(Player const* bot);
 // The ground's answer for one straight piece from `from` (Steering.cpp, §8)
 SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards);
 // The same for a bot on a way (AV4a): a piece that falls short is asked from its far end too, which lies at height

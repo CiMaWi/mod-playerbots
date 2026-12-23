@@ -94,12 +94,7 @@ struct WayAsks
                 way.floor = std::make_unique<WayRoundRules::Floor>();
             ReadFloor(bot, in.bot, *way.floor);
         }
-        auto const ground = [this](Spot const& a, Spot const& b)
-        {
-            return GroundOnWay(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x),
-                               WayRoundRules::Yards(a, b), b.z)
-                .reached;
-        };
+        auto const ground = [this](Spot const& a, Spot const& b) { return Ground(a, b); };
         WayRoundRules::Answer answer;
         {
             PerfMonitorScope const scope(Row(ROW_QUESTION));
@@ -107,6 +102,13 @@ struct WayAsks
         }
         spent += Clock::now() - began;
         return answer;
+    }
+
+    float Ground(Spot const& a, Spot const& b) const
+    {
+        return GroundOnWay(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x),
+                           WayRoundRules::Yards(a, b), b.z)
+            .reached;
     }
 
     std::uint64_t RunPast() const { return 0; }  // AV6a
@@ -118,6 +120,7 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
 {
     AwarenessRules::Picture const& picture = Awareness::Look(botAI);
     float const age = static_cast<float>(getMSTimeDiff(picture.builtMs, now)) / 1000.0f;
+    float const petYards = PetYards(bot);
     way.circleCount = 0;
     way.hidden = 0;
     way.moves = 0;
@@ -135,8 +138,11 @@ void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<
             continue;
         Spot const place = close != end ? Spot{close->x, close->y, close->z} : Spot{};
         std::uint32_t const bit = 1u << way.circleCount;
-        way.circles[way.circleCount++] = WayCircleRules::CircleOf(seen, close != end ? &place : nullptr, age);
-        if (!seen.inSight)
+        way.circles[way.circleCount++] = WayCircleRules::CircleOf(seen, close != end ? &place : nullptr, age, petYards);
+        SteeringRules::SightMemo const* const memoEnd = store.sight.data() + store.sightCount;
+        SteeringRules::SightMemo const* const memo = std::find_if(
+            store.sight.data(), memoEnd, [&seen](SteeringRules::SightMemo const& one) { return one.id == seen.guid; });
+        if (WayCircleRules::Hidden(seen, memo != memoEnd ? memo : nullptr))
             way.hidden |= bit;
         if (WayCircleRules::Moves(seen))
             way.moves |= bit;
