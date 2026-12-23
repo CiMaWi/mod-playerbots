@@ -87,20 +87,24 @@ void Stuns(std::uint32_t startMs)
     Player player;
     NoteBreak(player, startMs);
     Check(moments(player).seen == 0, at + "a break without one is no moment");
-    NoteStun(player, 6000, startMs);
+    NoteStun(player, 6000, true, startMs);
     NoteBreak(player, startMs + 1000);
     NoteBreak(player, startMs + 1500);
     Check(moments(player).seen == 1 && moments(player).did == 1, at + "broken, and counted once");
-    NoteStun(player, 6000, startMs + 10000);
+    NoteStun(player, 6000, true, startMs + 10000);
     Settle(player, startMs + 12000);
     Check(moments(player).seen == 1, at + "still time to answer");
     Settle(player, startMs + 13000);
     NoteBreak(player, startMs + 13500);
     Check(moments(player).seen == 2 && moments(player).did == 1, at + "a late break answers nothing");
-    NoteStun(player, 2000, startMs + 20000);
-    NoteStun(player, 6000, startMs + 21000);
+    NoteStun(player, 2000, true, startMs + 20000);
+    NoteStun(player, 6000, true, startMs + 21000);
     NoteBreak(player, startMs + 22500);
     Check(moments(player).seen == 3 && moments(player).did == 1, at + "a short one is over when it ends");
+    NoteStun(player, 6000, false, startMs + 40000);
+    Check(Stunned(player, startMs + 45000) && !Stunned(player, startMs + 46000), at + "helpless while it lasts");
+    Settle(player, startMs + 47000);
+    Check(moments(player).seen == 3, at + "without an answer it is no moment");
 }
 
 void Pages()

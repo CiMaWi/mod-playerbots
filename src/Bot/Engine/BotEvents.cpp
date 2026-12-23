@@ -153,7 +153,10 @@ public:
         if (PlayerbotAI* const botAI = BotOf(unit))
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
         if (aura->GetCasterGUID() != unit->GetGUID())
+        {
             NotifyDispellers(unit->ToPlayer(), aura);
+            EnemyPicture::OnStun(unit->ToPlayer(), aura);
+        }
     }
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override

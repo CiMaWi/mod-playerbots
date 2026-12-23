@@ -59,7 +59,8 @@ struct Player
     // The stun that waits for its answer, and until when; not running: 0 for the length
     std::uint32_t stunMs = 0;
     std::uint32_t stunForMs = 0;
-    std::uint32_t chaseMs = 0;  // when it was last watched as a chaser
+    std::uint32_t helplessMs = 0;  // the last stun seen on it, whole
+    std::uint32_t helplessForMs = 0;
 };
 
 struct Book
@@ -88,11 +89,14 @@ inline void Settle(Player& player, std::uint32_t nowMs)
     Note(player, Habit::BreaksStun, false);
 }
 
-inline void NoteStun(Player& player, std::uint32_t lastsMs, std::uint32_t nowMs)
+// `answer`: it may have something ready that ends a stun
+inline void NoteStun(Player& player, std::uint32_t lastsMs, bool answer, std::uint32_t nowMs)
 {
     Settle(player, nowMs);
-    if (player.stunForMs)
-        return;  // still in the one before
+    player.helplessMs = nowMs;
+    player.helplessForMs = lastsMs;
+    if (!answer || player.stunForMs)
+        return;  // no choice, or still in the one before
     player.stunMs = nowMs;
     player.stunForMs = lastsMs < STUN_ANSWER_MS ? lastsMs : STUN_ANSWER_MS;
 }
@@ -100,10 +104,16 @@ inline void NoteStun(Player& player, std::uint32_t lastsMs, std::uint32_t nowMs)
 inline void NoteBreak(Player& player, std::uint32_t nowMs)
 {
     Settle(player, nowMs);
+    player.helplessForMs = 0;
     if (!player.stunForMs)
         return;
     player.stunForMs = 0;
     Note(player, Habit::BreaksStun, true);
+}
+
+inline bool Stunned(Player const& player, std::uint32_t nowMs)
+{
+    return nowMs - player.helplessMs < player.helplessForMs;
 }
 
 inline Player const* Find(Book const& book, std::uint64_t guid)

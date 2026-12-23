@@ -12,6 +12,7 @@
 #include "EnemyPictureRules.h"
 #include "ObjectGuid.h"
 
+class Aura;
 class Player;
 class PlayerbotAI;
 class Spell;
@@ -54,6 +55,7 @@ struct Store
     bool aroundKnown = false;
     uint32 aroundMs = 0;
     Crowd around;
+    uint32 chaseMs = 0;            // when the bot last watched who comes after it
     EnemyHabitRules::Book habits;  // how its enemies play: of no place, kept while the bot is logged in
 };
 
@@ -61,6 +63,8 @@ struct Store
 // After them (AllSpellScript::OnSpellCast): every other cast of a player or its pet, and the lock of an interrupt
 void OnSpellGo(Player* caster, Spell const* spell);
 void OnSpellCast(Spell const* spell, Unit* caster);
+// A stun landed on a player
+void OnStun(Player* victim, Aura const* aura);
 // A player died: what its enemies saw it leave unused
 void OnDeath(Player* dead);
 
