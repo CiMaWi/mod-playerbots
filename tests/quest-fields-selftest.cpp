@@ -1522,10 +1522,10 @@ void FirstZoneTakes()
         crumbClass.breadcrumbFor = 127;
         QuestRecord holiday = quest(131, {6});
         holiday.holidayRuns = true;
-        QuestIndex index = FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}),
-                                       quest(125, {6}), isleClass, homeClass, onlyClass, narrowedClass, crumbClass,
-                                       holiday},
-                                      SourceGather{});
+        QuestIndex index =
+            FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}), quest(125, {6}),
+                        isleClass, homeClass, onlyClass, narrowedClass, crumbClass, holiday},
+                       SourceGather{});
         index.places = {place(HOME_GIVER, ELWYNN, Mid(0)),   place(CITY_GIVER, STORMWIND, Mid(9)),
                         place(TRAINER, STORMWIND, Mid(9)),   place(CITY_ENDER, STORMWIND, Mid(9)),
                         place(BOTH_GIVER, ELWYNN, Mid(1)),   place(BOTH_GIVER, STORMWIND, Mid(9)),
@@ -1575,10 +1575,11 @@ void FirstZoneTakes()
     std::string const guest = takes(10, MAP_A, true);
     std::string const child = takes(9, MAP_A, true);
     std::string const foe = takes(12, MAP_A, true, ORC);
-    Check(guest == ten + "131:1:765 " && child == home && foe.find("131:") == std::string::npos,
-          "foreign start zone takes (WHE.21): from 10 a human takes a running holiday's quest from the Azuremyst giver, "
-          "at 9 not, an orc never (" +
-              guest + "| " + child + "| " + foe + ")");
+    Check(
+        guest == ten + "131:1:765 " && child == home && foe.find("131:") == std::string::npos,
+        "foreign start zone takes (WHE.21): from 10 a human takes a running holiday's quest from the Azuremyst giver, "
+        "at 9 not, an orc never (" +
+            guest + "| " + child + "| " + foe + ")");
 
     QuestIndex const marks = build(12);
     Check(marks.Find(128)->abroadRaces && !marks.Find(130)->abroadRaces,
