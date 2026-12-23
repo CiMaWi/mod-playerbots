@@ -127,6 +127,8 @@ PoisonKind PoisonKindOfEnchant(std::uint32_t enchantId)
         {
             if (spell->Effects[e].ApplyAuraName == SPELL_AURA_PERIODIC_DAMAGE)
                 return PoisonKind::Deadly;
+            if (spell->Effects[e].ApplyAuraName == SPELL_AURA_MOD_HEALING_PCT)
+                return PoisonKind::Wounding;
             if (spell->Effects[e].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
                 kind = PoisonKind::Instant;
             else if (spell->Effects[e].ApplyAuraName == SPELL_AURA_MOD_DECREASE_SPEED && kind == PoisonKind::None)
