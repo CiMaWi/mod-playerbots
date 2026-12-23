@@ -321,7 +321,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     // they are
     bool const wide = wish.sideCost > 0.0f;
     bool const solving =
-        (wide || wants.walk > FightCoverRules::SOLVE_FIRST_YARDS) && store.bestDue && store.main.sweep.done;
+        (wide || wants.walk >= FightCoverRules::SOLVE_FIRST_YARDS) && store.bestDue && store.main.sweep.done;
     bool const holds = (wants.underway || solving) && store.main.live && store.main.sweep.enemy == wants.mainEnemy;
     if (enemy && ((!holds && Worn(bot, store.main, enemy, nowMs)) || againMain))
     {
