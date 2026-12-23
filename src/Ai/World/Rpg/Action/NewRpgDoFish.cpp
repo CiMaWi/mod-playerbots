@@ -33,6 +33,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "RecordRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Timer.h"
@@ -784,6 +785,7 @@ void NewRpgDoFishAction::EndTrip(PlayerbotAI* botAI, NewRpgInfo::DoFish const& d
     bool weaponBack = !data.poleOut;
     if (data.poleOut && IsPole(MainHand(bot)))
     {
+        EventLog::SourceScope const back(RecordRules::GEAR_BACK_SOURCE);
         if (Item* weapon = data.weapon.IsEmpty() ? nullptr : bot->GetItemByGuid(data.weapon))
             Equip(bot, weapon, EQUIPMENT_SLOT_MAINHAND);
         else if (Item* pole = MainHand(bot))
