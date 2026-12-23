@@ -528,7 +528,8 @@ private:
         double const cast = CastMinutes(static_cast<float>(recipe.castMs));
         cost.value += cast * _bot.rates.minuteValue;
         cost.minutes += cast;
-        double const made = std::max<std::uint32_t>(recipe.productCount, 1);
+        double const made =
+            Recipes::UnitsPerCast(_index, recipe, [this](std::uint32_t spell) { return _bot.Knows(spell); });
         cost.value /= made;
         cost.minutes /= made;
         cost.copperPaid /= made;

@@ -504,6 +504,7 @@ Recipes::Gather GatherRecipes()
                 row.buyCopper = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
                 row.standingFaction = proto->RequiredReputationFaction;
                 row.standingRank = proto->RequiredReputationRank;
+                row.ability = proto->RequiredSpell;
                 gather.recipeItems.push_back(row);
                 recipeItems.insert(proto->ItemId);
                 items.insert(proto->ItemId);
@@ -523,6 +524,7 @@ Recipes::Gather GatherRecipes()
                     row.buyCopper = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
                     row.standingFaction = proto->RequiredReputationFaction;
                     row.standingRank = proto->RequiredReputationRank;
+                    row.ability = proto->RequiredSpell;
                     gather.recipeItems.push_back(row);
                     recipeItems.insert(proto->ItemId);
                     items.insert(proto->ItemId);

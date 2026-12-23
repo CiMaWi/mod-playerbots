@@ -116,7 +116,7 @@ Recipes::Gather HandGather()
     // WPC40: a source of each other kind: a limited stock, tokens, and a standing the item asks
     g.recipeItems.push_back({6002, 3000, 1, 2000, 1, 1, 0});
     g.recipeItems.push_back({6003, 3000, 1, 0, 0, 0, 1});
-    g.recipeItems.push_back({6004, 3000, 3, 2000, 2, 0, 1, 932, 5});
+    g.recipeItems.push_back({6004, 3000, 3, 2000, 2, 0, 1, 932, 5, 9788});
     // 4000: learned from an item found in the world (no vendor)
     g.abilities.push_back(Ability(ALCHEMY, 4000, 200, 215, 230, 0));
     g.spells.push_back(Spell(4000, "Flask of Finding", Effect::Make, 9002));
@@ -253,8 +253,8 @@ void CheckTerms(RecipeIndex const& built, std::string const& how)
                s.standingFaction == faction && s.standingRank == rank;
     };
     Check(is(0, 2, 0, 0, 0, 0) && is(1, 1, 1, 0, 0, 0) && is(2, 0, 0, 1, 0, 0) && is(3, 2, 0, 1, 932, 5) &&
-              potion->items[3].vendors == 3,
-          how + ": gold alone, limited, tokens and standing, the vendor count all of them");
+              potion->items[3].vendors == 3 && potion->items[3].ability == 9788 && !potion->items[0].ability,
+          how + ": gold alone, limited, tokens, standing and ability, the vendor count all of them");
     Check(built.StandingFactions() == std::vector<std::uint32_t>{932},
           how + ": the factions its items name, once each (WPC41)");
     Recipe const* elixir = Find(built, 1000);
@@ -729,7 +729,7 @@ void CheckScrolls()
 void CheckDump(RecipeIndex const& index)
 {
     std::string const text = index.Dump("test", "core");
-    Check(text.rfind("# recipe-index-dump v9 module test core core records ", 0) == 0, "dump header");
+    Check(text.rfind("# recipe-index-dump v10 module test core core records ", 0) == 0, "dump header");
     RecipeIndex back;
     std::string error;
     Check(RecipeIndex::Parse(text, back, error), "the dump parses: " + error);
@@ -740,9 +740,9 @@ void CheckDump(RecipeIndex const& index)
     CheckTerms(back, "read back");
 
     // A v8 dump (no waits, no pools, three numbers per source) still reads: its vendors count as gold alone
-    std::string v8 = std::regex_replace(text, std::regex("(\\d+:\\d+:\\d+):\\d+:\\d+:\\d+:\\d+:\\d+"), "$1");
+    std::string v8 = std::regex_replace(text, std::regex("(\\d+:\\d+:\\d+):\\d+:\\d+:\\d+:\\d+:\\d+:\\d+"), "$1");
     v8 = std::regex_replace(v8, std::regex("(\nR\t[^\n]*?)(\t[^\t\n]*){6}(?=\n)"), "$1");
-    v8.replace(v8.find(" v9 "), 4, " v8 ");
+    v8.replace(v8.find(" v10 "), 5, " v8 ");
     RecipeIndex fromEight;
     Check(RecipeIndex::Parse(v8, fromEight, error), "a v8 dump still parses: " + error);
     Recipe const* sold = Find(fromEight, 3000);
@@ -1623,14 +1623,14 @@ void CheckDumpedFixture(std::string const& root)
     Check(ReadFile(root + "/tests/fixtures/recipe-index-dump.txt", text), "the dumped fixture is readable");
     Check(RecipeIndex::Parse(text, index, error), "the dumped fixture parses: " + error);
     std::string const again = index.Dump("x", "y");
-    if (text.rfind("# recipe-index-dump v9", 0) == 0)  // past the header line
+    if (text.rfind("# recipe-index-dump v10", 0) == 0)  // past the header line
         Check(again.substr(again.find('\n')) == text.substr(text.find('\n')),
               "the dumped fixture reads back unchanged");
     else
     {
         RecipeIndex reread;
         Check(RecipeIndex::Parse(again, reread, error) && reread.Records() == index.Records(),
-              "an older fixture reads back as v9 with the same records");
+              "an older fixture reads back as v10 with the same records");
     }
     {
         // WPC35: every enchant that names a scroll gets its scroll's row, on the lowest vellum tier its level allows

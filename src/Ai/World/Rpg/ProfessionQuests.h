@@ -86,6 +86,18 @@ struct ExtraItem
     std::uint32_t specialisation{0};
     float chance{0.0f};     // percent, rolled again after each extra item
     std::uint32_t most{0};  // extra items at most
+
+    // The extra items of a cast on average. The core rolls the chance again after each one it gives, until a roll
+    // fails or it gave the most (Spell::DoCreateItem)
+    [[nodiscard]] double Mean() const
+    {
+        double const again = std::clamp(static_cast<double>(chance) / 100.0, 0.0, 1.0);
+        double mean = 0.0;
+        double reached = 1.0;
+        for (std::uint32_t extra = 0; extra < most && reached > 0.0; ++extra)
+            mean += reached *= again;
+        return mean;
+    }
 };
 
 // ---- quests ----

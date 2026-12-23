@@ -45,7 +45,10 @@ enum class Milestone : std::uint8_t
     Recipe,      // a recipe that becomes makeable
     HeldRecipe,  // a recipe item the bot holds that it cannot learn yet
     Node,        // a node kind that becomes usable in a zone the bot plays in
-    Skinnable    // creatures of a level that become skinnable in a zone the bot plays in
+    Skinnable,   // creatures of a level that become skinnable in a zone the bot plays in
+    // WPC43: a specialisation a quest teaches. At the bot's own skill where that is enough: a stretch without a climb,
+    // which the path never takes, only its quest (Path::quest)
+    Specialisation
 };
 
 // Why a stretch cannot be taken, or why none is chosen
@@ -71,6 +74,14 @@ struct Brings
     double income{0.0};       // products it could sell, at what they fetch over their materials
 
     [[nodiscard]] double Total() const { return useSoon + recipesHeld + access + income; }
+
+    void Add(Brings const& other)
+    {
+        useSoon += other.useSoon;
+        recipesHeld += other.recipesHeld;
+        access += other.access;
+        income += other.income;
+    }
 };
 
 // What a stretch costs, in value units
@@ -104,17 +115,21 @@ struct Stretch
     std::uint32_t from{0};
     std::uint32_t to{0};
     Milestone milestone{Milestone::Recipe};
-    std::uint32_t milestoneId{0};  // the recipe spell, the node entry or the creature level reached
+    std::uint32_t milestoneId{0};  // the recipe or specialisation spell, the node entry or the creature level
     Brings brings;
     Costs cost;
     double copper{0.0};  // copper the stretch spends, less what its products fetch; fees as in cost.fees
     double minutes{0.0};
-    double nearness{0.0};   // the weight of the milestone's skill against level x 5
-    double netWorth{0.0};   // brings - cost, value units; 0 when the climb is blocked
+    double nearness{0.0};  // the weight of the milestone's skill against level x 5
+    // brings - cost, value units; 0 when the climb is blocked; at most what a quest at its end teaches is worth over
+    // its bill (WPC43)
+    double netWorth{0.0};
     double perMinute{0.0};  // netWorth over minutes, the rank among the open stretches
     Reason reason{Reason::Open};
     std::uint32_t blockedAt{0};  // the skill a blocked stretch stops at
     std::vector<PathStep> steps;
+
+    [[nodiscard]] bool Climbs() const { return to > from; }
 };
 
 // A recipe or rank to buy: the chosen stretch's, or a research spell the asks pay for (EC63)

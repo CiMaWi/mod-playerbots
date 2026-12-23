@@ -35,6 +35,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "GearWorthRules.h"
 #include "ItemWorthRules.h"
 #include "MaterialRules.h"
 #include "PortableRandom.h"
@@ -90,7 +91,7 @@ constexpr std::uint32_t SEED = 20261120;
 constexpr int SEARCH_WORLDS = 1200;
 constexpr int QUEST_WORLDS = 400;                  // the quest worlds the older invariants are checked on too
 constexpr int HAND_IN_WORLDS = 6 * SEARCH_WORLDS;  // about one in 1,200 has a second quest worth it
-constexpr int INVARIANTS = 28;
+constexpr int INVARIANTS = 33;
 
 // ---- a world: the records of an index and the facts the path asks for ----
 struct World
@@ -106,9 +107,11 @@ struct World
     std::vector<Skinnable> skinnables;
     std::vector<Water> waters;
     std::vector<ToolSource> tools;
-    Recipes::ServerRates rates;                       // the server's (WR29); default: stock
-    std::vector<Recipes::QuestSource> quests;         // WPC7b: the quests that teach and those before them
-    std::map<std::uint32_t, QuestBill::Work> work{};  // what the quest index says of them
+    Recipes::ServerRates rates;                              // the server's (WR29); default: stock
+    std::vector<Recipes::QuestSource> quests;                // WPC7b: the quests that teach and those before them
+    std::map<std::uint32_t, QuestBill::Work> work{};         // what the quest index says of them
+    std::vector<Recipes::Specialisation> specialisations{};  // WPC43
+    std::vector<Recipes::ExtraItem> extras{};
 
     [[nodiscard]] RecipeIndex Index() const
     {
@@ -116,6 +119,8 @@ struct World
         index.SetRates(rates);
         if (!quests.empty())
             index.SetQuests(quests);
+        if (!specialisations.empty())
+            index.SetSpecialisations(specialisations, extras);
         return index;
     }
 };
@@ -3428,13 +3433,23 @@ Case AtRates(Case const& one, Recipes::ServerRates const& rates)
     return at;
 }
 
-// Every stretch matched by skill and target in another path
+// What a quest teaches at a stretch's end (WPC43); 0: nothing
+std::uint32_t TaughtAtEnd(Stretch const& stretch)
+{
+    return !stretch.steps.empty() && stretch.steps.back().quest ? stretch.steps.back().id : 0;
+}
+
+// Every stretch matched by skill, target and what a quest teaches at its end in another path
 template <class Visit>
 void Matched(Path const& a, Path const& b, Visit const& visit)
 {
     for (Stretch const& left : a.weighed)
-        if (Stretch const* right = Find(b, left.skill, left.to))
-            visit(left, *right);
+        for (Stretch const& right : b.weighed)
+            if (left.skill == right.skill && left.to == right.to && TaughtAtEnd(left) == TaughtAtEnd(right))
+            {
+                visit(left, right);
+                break;
+            }
 }
 
 bool Spends(Stretch const& stretch) { return stretch.reason != Reason::GoldShort; }
@@ -3901,6 +3916,215 @@ Case WithHandIns(Case one, std::mt19937& rng)
                 one.bot.held.push_back({ask.item, static_cast<std::uint32_t>(pick(1, 5))});
     }
     return one;
+}
+
+// ---- WPC43: specialisations ----
+constexpr std::uint32_t ARMORSMITH = 9788;
+constexpr std::uint32_t WEAPONSMITH = 9787;
+constexpr std::uint32_t HAMMERSMITH = 17040;  // asks for the weaponsmith
+constexpr std::uint32_t SPELLFIRE = 26797;
+constexpr std::uint32_t MOONCLOTH = 26798;
+long specialised = 0;      // paths of the search whose quest teaches a specialisation
+long specialisedAway = 0;  // specialisation stretches not worth their bill
+long gatedLearned = 0;     // steps of a recipe behind a specialisation the bot has
+long questMilestones = 0;  // stretches to a recipe only a quest teaches
+long lessonsBought = 0;    // paths that buy the recipe their quest's bill starts with
+
+// A hand-in case with specialisations: up to four quests of their own teach them, some smith and tailor recipes are
+// taught only to a specialist, by a trainer or by a recipe item, some give one extra items; the bot may have one
+Case WithSpecialisations(Case one, std::mt19937& rng)
+{
+    auto pick = [&rng](int low, int high) { return std::uniform_int_distribution<int>(low, high)(rng); };
+    World& world = one.world;
+    for (std::uint32_t const spell : {ARMORSMITH, WEAPONSMITH, HAMMERSMITH})
+        world.specialisations.push_back(Recipes::SpecialisationOfRules(spell, SMITH));
+    for (std::uint32_t const spell : {SPELLFIRE, MOONCLOTH})
+        world.specialisations.push_back(Recipes::SpecialisationOfRules(spell, TAILOR));
+    if (pick(0, 3) == 0)
+        one.bot.knownRecipes.push_back(world.specialisations[pick(0, 4)].spell);
+    for (Recipe& recipe : world.recipes)
+    {
+        if (recipe.spell < 4001 || recipe.spell > 4100)
+            continue;
+        std::uint32_t const spell =
+            recipe.skill == SMITH ? world.specialisations[pick(0, 2)].spell : world.specialisations[pick(3, 4)].spell;
+        int const kind = pick(0, 4);
+        if (kind <= 1)
+        {
+            Trainer(recipe, static_cast<std::uint32_t>(pick(1, 170)), static_cast<std::uint32_t>(50 * pick(0, 20)));
+            recipe.trainerAbilities = {spell};
+            recipe.items.clear();
+        }
+        else if (kind == 2)
+        {
+            RecipeSource source{7000 + recipe.spell, 1, static_cast<std::uint32_t>(50 * pick(1, 20))};
+            source.goldVendors = 1;
+            source.ability = spell;
+            recipe.items = {source};
+            recipe.trainers = 0;
+            recipe.acquire = 0;
+        }
+        if (kind <= 2 && pick(0, 4))
+            std::erase(one.bot.knownRecipes, recipe.spell);
+        if (pick(0, 2) == 0)
+            world.extras.push_back(
+                {recipe.spell, spell, static_cast<float>(pick(1, 20) * 5), static_cast<std::uint32_t>(pick(1, 4))});
+        world.sell[recipe.product] += 20 * pick(0, 60);
+    }
+    for (std::size_t i = 0; i < world.specialisations.size(); ++i)
+    {
+        if (pick(0, 3) == 0)
+            continue;
+        Recipes::QuestSource quest;
+        quest.quest = FIRST_QUEST + 100 + static_cast<std::uint32_t>(i);
+        quest.teaches = {{world.specialisations[i].spell, 0, false}};
+        for (int asks = pick(0, 2); asks > 0; --asks)
+        {
+            Recipe const& asked = world.recipes[pick(0, static_cast<int>(world.recipes.size()) - 1)];
+            std::uint32_t const item = pick(0, 1) ? one.bases[asks] : asked.product;
+            if (item && (quest.asks.empty() || quest.asks[0].item != item))
+                quest.asks.push_back({item, static_cast<std::uint32_t>(pick(1, 4)), false});
+        }
+        quest.skill = world.specialisations[i].skill;
+        quest.points = static_cast<std::uint32_t>(pick(1, 170));
+        world.quests.push_back(quest);
+        QuestBill::Work work;
+        work.known = true;
+        work.minutes = pick(1, 10);
+        work.giver = work.ender = {true, 0, 100.0f * pick(0, 30), 0.0f};
+        world.work[quest.quest] = work;
+    }
+    return one;
+}
+
+// The specialisations a list of quests teaches
+std::vector<std::uint32_t> SpecialisationsBy(RecipeIndex const& index, std::vector<std::uint32_t> const& quests)
+{
+    std::vector<std::uint32_t> taught;
+    for (std::uint32_t const quest : quests)
+        for (Recipes::QuestTeach const& teach : index.QuestOf(quest)->teaches)
+            if (index.SpecialisationOf(teach.spell))
+                taught.push_back(teach.spell);
+    return taught;
+}
+
+void CheckSpecialisedCase(Case const& one, Tally& tally)
+{
+    RecipeIndex const index = one.world.Index();
+    PathWorld const world = WorldOf(index, one.world);
+    Weigher const weigher(one.bot, world);
+    Path const path = weigher.Weigh();
+    CheckEach(path, one.bot, world);
+    std::set<std::uint32_t> const known(one.bot.knownRecipes.begin(), one.bot.knownRecipes.end());
+
+    // 29: the rules' own table, not the index's lists
+    auto const wrongSet = [&known](std::vector<std::uint32_t> const& taught)
+    {
+        bool wrong = taught.size() > 1;
+        for (std::uint32_t const spell : taught)
+        {
+            Recipes::SpecialisationRule const& rule = *Recipes::SpecialisationRuleOf(spell);
+            wrong = wrong || (rule.parent && !known.count(rule.parent));
+            for (Recipes::SpecialisationRule const& other : Recipes::SPECIALISATION_RULES)
+                wrong = wrong || (other.set == rule.set && known.count(other.spell));
+        }
+        return wrong;
+    };
+    std::vector<std::uint32_t> const taken = SpecialisationsBy(index, path.quest.quests);
+    specialised += !taken.empty();
+    tally.Add(29, wrongSet(taken));
+    for (Stretch const& stretch : path.weighed)
+    {
+        std::vector<std::uint32_t> taught;
+        for (PathStep const& step : stretch.steps)
+            if (index.SpecialisationOf(step.id) && step.kind == StepKind::Learn)
+                taught.push_back(step.id);
+        tally.Add(29, wrongSet(taught));
+
+        // 30: a recipe the bot lacks is learned or cast only by a way whose ability it has
+        for (PathStep const& step : stretch.steps)
+        {
+            if ((step.kind != StepKind::Learn && step.kind != StepKind::Craft) || known.count(step.id))
+                continue;
+            Recipe const* const recipe = index.RecipeOf(step.id);
+            if (!recipe || step.quest)
+                continue;
+            bool const byQuest =
+                std::any_of(stretch.steps.begin(), stretch.steps.end(),
+                            [&step](PathStep const& learned) { return learned.quest && learned.id == step.id; });
+            bool open = byQuest || recipe->acquire != 0;
+            bool gated = false;
+            if (recipe->trainers)
+            {
+                bool const has = std::all_of(recipe->trainerAbilities.begin(), recipe->trainerAbilities.end(),
+                                             [&known](std::uint32_t ability) { return known.count(ability) > 0; });
+                gated = gated || (has && !recipe->trainerAbilities.empty());
+                open = open || has;
+            }
+            for (RecipeSource const& source : recipe->items)
+            {
+                bool const has = !source.ability || known.count(source.ability);
+                gated = gated || (has && source.ability);
+                open = open || has;
+            }
+            gatedLearned += gated;
+            tally.Add(30, !open);
+        }
+
+        // 31: a specialisation open to the path is worth more than its bill; 32: so is a recipe only a quest teaches,
+        // its whole bill in the stretch
+        bool const open = stretch.reason == Reason::Open || stretch.reason == Reason::Chosen;
+        if (stretch.milestone == Milestone::Specialisation && (open || stretch.reason == Reason::NotWorthIt))
+        {
+            PathStep const& step = stretch.steps.back();
+            double const over = weigher.SpecialisationBrings(*index.SpecialisationOf(step.id)).Total() -
+                                weigher.BillOf(step.quest, stretch.skill).value;
+            specialisedAway += !open;
+            tally.Add(31,
+                      step.id != stretch.milestoneId || (open && !(over > 0.0)) || !NotAbove(stretch.netWorth, over));
+        }
+        if (stretch.milestone == Milestone::Recipe && Weighable(stretch) &&
+            !weigher.LearnDirect(*index.RecipeOf(stretch.milestoneId)).ok)
+        {
+            ++questMilestones;
+            bool paid = false;
+            for (PathStep const& step : stretch.steps)
+                paid = paid || (step.id == stretch.milestoneId && step.quest &&
+                                NotAbove(weigher.BillOf(step.quest, stretch.skill).value, stretch.cost.fees));
+            tally.Add(32, !paid);
+        }
+    }
+    {
+        // 31, the control: the same world whose specialisations open nothing and give no extra items takes none
+        Case empty = one;
+        for (Recipes::ExtraItem& extra : empty.world.extras)
+            extra.most = 0;
+        for (Recipe& recipe : empty.world.recipes)
+        {
+            for (std::uint32_t& ability : recipe.trainerAbilities)
+                ability = 1;
+            for (RecipeSource& source : recipe.items)
+                source.ability = source.ability ? 1 : 0;
+        }
+        RecipeIndex const emptyIndex = empty.world.Index();
+        PathWorld const emptyWorld = WorldOf(emptyIndex, empty.world);
+        tally.Add(31, !SpecialisationsBy(emptyIndex, Weigher(empty.bot, emptyWorld).Weigh().quest.quests).empty());
+    }
+    // 33: the recipe the chosen quest's bill starts with is bought, at its own fee and by no quest
+    if (path.quest.id && path.quest.first == QuestBill::First::Learn)
+    {
+        Recipe const& recipe = *index.RecipeOf(path.quest.firstId);
+        Learning const learning = weigher.LearnDirect(recipe);
+        auto const level = std::find_if(one.bot.skills.begin(), one.bot.skills.end(),
+                                        [&recipe](SkillLevel const& held) { return held.skill == recipe.skill; });
+        bool const able = level != one.bot.skills.end() && level->value >= learning.skill;
+        int bought = 0;
+        for (Purchase const& need : path.needs)
+            bought += need.kind == StepKind::Learn && need.spell == recipe.spell && !need.quest &&
+                      need.copper == learning.fee;
+        lessonsBought += able;
+        tally.Add(33, able ? bought != 1 : bought > 1);
+    }
 }
 
 // Whether the bot could be offered the quest, by the core's own tests, worked out apart from the bill
@@ -4378,6 +4602,11 @@ char const* const INVARIANT_NAMES[INVARIANTS + 1] = {
     "26 a bill is the cheapest plan, each part once (WPC7b)",
     "27 no craft takes a held hand-in of the chosen quest (WPC7e)",
     "28 the kept quest stays until another is worth a quarter more (WPC7e)",
+    "29 never two specialisations that exclude each other, none without its parent (WPC43)",
+    "30 no recipe behind a specialisation the bot lacks is planned (WPC43)",
+    "31 no specialisation taken that is worth less than its bill (WPC43)",
+    "32 a milestone recipe only a quest teaches carries its whole bill (WPC43)",
+    "33 the recipe a chosen quest's bill starts with is bought at its own fee (WPC43)",
 };
 
 void Search(std::ostream& file)
@@ -4424,6 +4653,22 @@ void Search(std::ostream& file)
             CheckCase(one, handInCaseRng, tally);
     }
 
+    // WPC43: and worlds with specialisations, for its five and for the others
+    for (Tally* const counted : {&tally, &ours})
+    {
+        std::mt19937 specialRng(SEED + 43);
+        std::mt19937 specialCaseRng(SEED + 44);
+        for (int i = 0; i < SEARCH_WORLDS; ++i)
+        {
+            Case const made = WithSpecialisations(
+                WithHandIns(WithQuests(RandomCase(specialRng), specialRng), specialRng), specialRng);
+            Case const one = counted == &ours ? AtRates(made, EconomyCases::Ours()) : made;
+            CheckSpecialisedCase(one, *counted);
+            if (i < QUEST_WORLDS / 4)
+                CheckCase(one, specialCaseRng, *counted);
+        }
+    }
+
     file << "## 3. The search\n\nSeed " << SEED << ", " << SEARCH_WORLDS << " random worlds (3-6 base materials "
          << "bought, gathered in three zones of random danger or without a source, two smelts, 4-9 recipes with "
          << "trainers, recipe items and duplicates, a rank ladder, random skills, gold, need factor, bags, uses, "
@@ -4457,6 +4702,11 @@ void Search(std::ostream& file)
           "WPC7e: the search met chosen quests, held hand-ins and a kept quest against another");
     std::cout << "chosen quests: " << questsChosen << " paths, " << questsHeld << " hand-ins held, " << questsContested
               << " keeps against another\n";
+    std::cout << "specialisations: taken on " << specialised << " paths, " << specialisedAway << " not worth it, "
+              << gatedLearned << " steps behind one held, " << questMilestones << " milestones only a quest teaches, "
+              << lessonsBought << " bills' first recipes bought\n";
+    Check(specialised > 100 && specialisedAway > 20 && gatedLearned > 10 && questMilestones > 20 && lessonsBought > 5,
+          "WPC43: the search met specialisations taken and left, recipes behind one, quest milestones and lessons");
     std::cout << "search: " << SEARCH_WORLDS << " worlds, " << total << " checks\n";
 }
 
@@ -5165,6 +5415,271 @@ void CheckQuestHandIns()
     Check(clear && falls, "hand-ins (i): it falls to one worth a quarter more");
 }
 
+// WPC43, by hand: a smith at 50 of 75 with two quests that teach the smiths' specialisations. The armour smith's asks
+// for four bracers and opens a plate the bot would wear, the weapon smith's for a thread
+void CheckSpecialisations()
+{
+    constexpr std::uint32_t PLATE = 9994;
+    constexpr std::uint32_t BLADE = 9995;
+    constexpr std::uint32_t R_PLATE = 9004;
+    constexpr std::uint32_t R_BLADE = 9005;
+    constexpr std::uint32_t BLADE_PLANS = 9996;
+    constexpr std::uint32_t WEAPON_QUEST = FIRST_QUEST + 1;
+    World world = HandWorld();
+    world.recipes = {MakeRecipe(SMITH, R_BRACERS, BRACERS, {{BAR, 2}}, 55, 62, 2000),
+                     MakeRecipe(SMITH, R_PLATE, PLATE, {{THREAD, 1}}, 90, 130, 2000),
+                     MakeRecipe(SMITH, R_BLADE, BLADE, {{THREAD, 1}}, 60, 130, 2000)};
+    for (std::uint32_t const item : {PLATE, BLADE})
+        world.items.push_back(Fact(item));
+    world.nodes.clear();
+    world.vendors = {{THREAD, 50, 1, 1, 0}, {BAR, 20, 1, 1, 0}};
+    Trainer(world.recipes[1], 60, 500);
+    world.recipes[1].trainerAbilities = {ARMORSMITH};
+    world.recipes[2].acquire = 0;
+    RecipeSource plans{BLADE_PLANS, 1, 300};
+    plans.goldVendors = 1;
+    plans.ability = WEAPONSMITH;
+    world.recipes[2].items = {plans};
+    for (std::uint32_t const spell : {ARMORSMITH, WEAPONSMITH, HAMMERSMITH})
+        world.specialisations.push_back(Recipes::SpecialisationOfRules(spell, SMITH));
+    auto const quest = [&world](std::uint32_t id, std::uint32_t spell, ItemCount ask)
+    {
+        Recipes::QuestSource source;
+        source.quest = id;
+        source.skill = SMITH;
+        source.points = 40;
+        source.teaches = {{spell, 0, false}};
+        source.asks = {{ask.item, ask.count, false}};
+        world.quests.push_back(source);
+        QuestBill::Work work;
+        work.known = true;
+        work.minutes = 1.0;
+        work.giver = work.ender = {true, 0, 0.0f, 0.0f};
+        world.work[id] = work;
+    };
+    quest(FIRST_QUEST, ARMORSMITH, {BRACERS, 4});
+    quest(WEAPON_QUEST, WEAPONSMITH, {THREAD, 1});
+    PathBot bot = HandBot();
+    bot.quests.at = {true, 0, 0.0f, 0.0f};
+    bot.skills = {{SMITH, 50, 75}};
+    bot.knownRecipes = {R_BRACERS};
+    bot.uses = {{PLATE, 0, 60000.0f, 20}};
+    auto const pathOf = [&](PathBot const& who)
+    {
+        RecipeIndex const index = world.Index();
+        PathWorld const paths = WorldOf(index, world);
+        return Weigher(who, paths).Weigh();
+    };
+    auto const stretchOf = [](Path const& path, std::uint32_t spell) -> Stretch const*
+    {
+        for (Stretch const& stretch : path.weighed)
+            if (stretch.milestone == Milestone::Specialisation && stretch.milestoneId == spell)
+                return &stretch;
+        return nullptr;
+    };
+    auto const buys = [](Path const& path, std::uint32_t spell)
+    {
+        return std::any_of(path.needs.begin(), path.needs.end(),
+                           [spell](Purchase const& need) { return need.spell == spell; });
+    };
+
+    Path const armour = pathOf(bot);
+    std::cout << "specialisations (WPC43): " << Describe(armour) << '\n';
+    Stretch const* const taken = stretchOf(armour, ARMORSMITH);
+    Check(taken && taken->from == 50 && taken->to == 50 && taken->reason == Reason::Open && taken->steps.size() == 1 &&
+              taken->steps[0].quest == FIRST_QUEST && armour.quest.id == FIRST_QUEST && !stretchOf(armour, HAMMERSMITH),
+          "specialisations (a): the armour smith's quest is the path's, at the smith's own skill");
+    // the plate at 60 weighs 0.8 (ten points of 75 above the skill), less the 500 c its trainer asks
+    Check(taken && Near(taken->brings.useSoon, (60000.0 - 500.0) * (1.0 - 10.0 / NEARNESS_SPAN)),
+          "specialisations (a): it brings the plate it opens, over the trainer's price, by its nearness");
+    Check((armour.chosen == NONE || armour.weighed[armour.chosen].Climbs()) && !buys(armour, R_PLATE) &&
+              !armour.queue.size(),
+          "specialisations (a): the path climbs by another stretch, and buys nothing behind it");
+
+    PathBot modest = bot;
+    modest.uses[0].worthCopperEach = 700.0f;
+    Path const left = pathOf(modest);
+    Check(stretchOf(left, ARMORSMITH) && stretchOf(left, ARMORSMITH)->reason == Reason::NotWorthIt && !left.quest.id,
+          "specialisations (b): for a plate worth less than the bill it is not worth it");
+    PathBot none = bot;
+    none.uses.clear();
+    Check(!stretchOf(pathOf(none), ARMORSMITH), "specialisations (b): one that brings nothing is no milestone");
+
+    PathBot armourer = bot;
+    armourer.knownRecipes.push_back(ARMORSMITH);
+    armourer.uses.push_back({BLADE, 0, 90000.0f, 20});
+    Path const learned = pathOf(armourer);
+    Check(!stretchOf(learned, ARMORSMITH) && !stretchOf(learned, WEAPONSMITH) && !learned.quest.id,
+          "specialisations (c): an armour smith takes none again, nor the weapon smith's");
+    Stretch const* const toPlate = Find(learned, SMITH, 60);
+    Check(toPlate && toPlate->milestoneId == R_PLATE && toPlate->reason != Reason::NotWorthIt,
+          "specialisations (c): the plate is a milestone like any other for it");
+    PathBot weaponer = bot;
+    weaponer.knownRecipes.push_back(WEAPONSMITH);
+    Path const weaponerPath = pathOf(weaponer);
+    Check(!stretchOf(weaponerPath, ARMORSMITH) && !stretchOf(weaponerPath, HAMMERSMITH) && !weaponerPath.quest.id,
+          "specialisations (c): a weapon smith takes no armour smithing, and no hammer smithing without a quest");
+
+    PathBot both = bot;
+    both.uses.push_back({BLADE, 0, 200000.0f, 20});
+    Path const blade = pathOf(both);
+    Check(stretchOf(blade, ARMORSMITH) && stretchOf(blade, WEAPONSMITH) && blade.quest.id == WEAPON_QUEST &&
+              blade.quest.quests.size() == 1,
+          "specialisations (d): of two of a set the one worth more over its bill is the path's quest");
+    both.keptQuest = FIRST_QUEST;
+    Check(pathOf(both).quest.id == WEAPON_QUEST, "specialisations (d): also against a kept one worth clearly less");
+
+    {
+        // a recipe item only a specialist may use
+        RecipeIndex const index = world.Index();
+        PathWorld const paths = WorldOf(index, world);
+        PathBot holder = both;
+        holder.recipeItems = {BLADE_PLANS};
+        PathBot smith = weaponer;
+        Check(!Weigher(both, paths).LearnOf(*index.RecipeOf(R_BLADE)).ok &&
+                  !Weigher(holder, paths).LearnOf(*index.RecipeOf(R_BLADE)).ok &&
+                  Weigher(smith, paths).LearnOf(*index.RecipeOf(R_BLADE)).fee == 300,
+              "specialisations (e): plans that ask a specialisation are bought and held for by its smith alone");
+    }
+
+    // (f) extra items: rolled again after each one, at most so many; a hundred percent once is twice the cast
+    Check(Near(Recipes::ExtraItem{1, 1, 14.0f, 4}.Mean(), 0.14 + 0.0196 + 0.002744 + 0.00038416) &&
+              Near(Recipes::ExtraItem{1, 1, 100.0f, 1}.Mean(), 1.0) &&
+              Near(Recipes::ExtraItem{1, 1, 100.0f, 3}.Mean(), 3.0) && Recipes::ExtraItem{1, 1, 0.0f, 3}.Mean() == 0.0,
+          "specialisations (f): the extra items of a cast on average");
+    world.extras = {{R_BRACERS, WEAPONSMITH, 100.0f, 1}};
+    world.sell[BRACERS] = 100.0;
+    {
+        RecipeIndex const index = world.Index();
+        PathWorld paths = WorldOf(index, world);
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        AuctionIndex::TypicalPrice& typical = snapshot->items[BRACERS].typical;
+        typical.unitPrice = 500;
+        typical.sample = 10;
+        typical.weight = 10.0;
+        snapshot->items[BRACERS].record = {10.0, 24.0};
+        paths.market = {snapshot, {}, {}, {}};
+        Recipe const& bracers = *index.RecipeOf(R_BRACERS);
+        Weigher const plain(bot, paths);
+        Weigher const special(weaponer, paths);
+        Check(Near(special.SaleProceeds(bracers, 0.0), 2.0 * plain.SaleProceeds(bracers, 0.0)) &&
+                  plain.SaleProceeds(bracers, 0.0) > 0.0,
+              "specialisations (f): a craft for sale counts them");
+        Option once;
+        Option twice;
+        paths.market = {};
+        Check(Weigher(bot, paths).Best(SMITH, 50, once) && Weigher(weaponer, paths).Best(SMITH, 50, twice) &&
+                  once.id == R_BRACERS && Near(once.materials - twice.materials, 100.0),
+              "specialisations (f): so does a craft for skill");
+        Materials::Bot const plainBot = plain.MaterialBot(SMITH, 50);
+        Materials::Bot const specialBot = special.MaterialBot(SMITH, 50);
+        Materials::Pricer const before(index, plainBot);
+        Materials::Pricer const after(index, specialBot);
+        Check(Near(before.UnitCost(BRACERS).value, 2.0 * after.UnitCost(BRACERS).value),
+              "specialisations (f): and a made material costs half");
+        PathBot potions = none;
+        potions.consumables = {{BRACERS, 10, 0, 1.0f}};
+        double const cast = 2.0 * 20.0 + Materials::CastMinutes(2000.0f) * 100.0;
+        Weigher const drinker(potions, paths);
+        Brings const saved = drinker.SpecialisationBrings(*index.SpecialisationOf(WEAPONSMITH));
+        Check(Near(saved.useSoon, 5.0 * cast) && saved.income == 0.0,
+              "specialisations (f): ten units of its own stock take five casts less");
+        Weigher const seller(none, paths);
+        Brings const more = seller.SpecialisationBrings(*index.SpecialisationOf(WEAPONSMITH));
+        double const without = std::max(100.0 - cast, 0.0);
+        Check(Near(more.income, 5.0 * (200.0 - cast - without)) && more.useSoon == 0.0,
+              "specialisations (f): for sale they are worth what they fetch");
+    }
+    world.extras.clear();
+    world.sell.erase(BRACERS);
+
+    // (g) the bill's first step is a lesson: four bracers whose recipe a trainer teaches
+    world.recipes[0].acquire = 0;
+    Trainer(world.recipes[0], 45, 250);
+    PathBot learner = bot;
+    learner.knownRecipes.clear();
+    Path const lesson = pathOf(learner);
+    std::vector<UpkeepNeeds::PathPurchase> const purchases = SkillPathBridge::PurchasesOf(lesson);
+    Check(lesson.quest.id == FIRST_QUEST && lesson.quest.first == QuestBill::First::Learn &&
+              lesson.quest.firstId == R_BRACERS &&
+              std::count_if(purchases.begin(), purchases.end(), [](UpkeepNeeds::PathPurchase const& purchase)
+                            { return purchase.spell == R_BRACERS && purchase.copper == 250; }) == 1,
+          "specialisations (g): the recipe the bill starts with is bought from its trainer");
+    world.recipes.push_back(MakeRecipe(SMITH, R_HELM, HELM, {{THREAD, 1}}, 55, 62, 2000));
+    learner.knownRecipes = {R_HELM};
+    learner.skills = {{SMITH, 44, 75}};
+    Path const early = pathOf(learner);
+    Check(early.quest.id == FIRST_QUEST && early.quest.first == QuestBill::First::Learn &&
+              !std::count_if(early.needs.begin(), early.needs.end(),
+                             [](Purchase const& need) { return need.spell == R_BRACERS && !need.quest; }),
+          "specialisations (g): not below the skill its trainer asks");
+}
+
+// WPC43: a milestone recipe only a quest teaches, reached at 55: its bill is in the stretch, once
+void CheckQuestMilestones()
+{
+    constexpr std::uint32_t PLATE = 9994;
+    constexpr std::uint32_t R_PLATE = 9004;
+    World world = HandWorld();
+    world.recipes = {MakeRecipe(SMITH, R_BRACERS, BRACERS, {{BAR, 2}}, 55, 62, 2000),
+                     MakeRecipe(SMITH, R_HELM, HELM, {{THREAD, 1}}, 60, 130, 2000),
+                     MakeRecipe(SMITH, R_PLATE, PLATE, {{THREAD, 1}}, 60, 130, 2000)};
+    world.items.push_back(Fact(PLATE));
+    world.nodes.clear();
+    world.vendors = {{THREAD, 50, 1, 1, 0}, {BAR, 20, 1, 1, 0}};
+    Trainer(world.recipes[1], 55, 100);
+    world.recipes[2].acquire = 0;
+    world.recipes[2].minRank = 55;
+    Recipes::QuestSource source;
+    source.quest = FIRST_QUEST;
+    source.teaches = {{R_PLATE, 0, false}};
+    source.asks = {{THREAD, 10, false}};
+    world.quests = {source};
+    QuestBill::Work work;
+    work.known = true;
+    work.minutes = 2.0;
+    work.giver = work.ender = {true, 0, 0.0f, 0.0f};
+    world.work[FIRST_QUEST] = work;
+    PathBot bot = HandBot();
+    bot.quests.at = {true, 0, 0.0f, 0.0f};
+    bot.skills = {{SMITH, 50, 75}};
+    bot.knownRecipes = {R_BRACERS};
+    bot.uses = {{HELM, 0, 5000.0f, 20}, {PLATE, 0, 60000.0f, 20}};
+    auto const plateOf = [&](PathBot const& who, Path& path) -> Stretch const*
+    {
+        RecipeIndex const index = world.Index();
+        PathWorld const paths = WorldOf(index, world);
+        path = Weigher(who, paths).Weigh();
+        for (Stretch const& stretch : path.weighed)
+            if (stretch.milestoneId == R_PLATE)
+                return &stretch;
+        return nullptr;
+    };
+    double const billed = 10.0 * 50.0 + 2.0 * 100.0;  // ten threads and two minutes
+    Path path;
+    Stretch const* const plate = plateOf(bot, path);
+    std::cout << "quest milestones (WPC43): " << Describe(path) << '\n';
+    Stretch const* const helm = Find(path, SMITH, 55);
+    Check(plate && plate->to == 55 && helm && helm->milestoneId == R_HELM && helm != plate,
+          "quest milestones (a): it stands beside the trainer's recipe at the same skill");
+    Check(plate && helm && !plate->steps.empty() && plate->steps.back().quest == FIRST_QUEST &&
+              Near(plate->cost.Total() - helm->cost.Total(), billed) && Near(plate->copper - helm->copper, 500.0),
+          "quest milestones (a): its stretch carries the quest's whole bill, in value and in copper");
+    Check(plate && helm && Near(helm->brings.Total(), 5000.0 * plate->nearness) &&
+              Near(plate->brings.Total(), 65000.0 * plate->nearness) && path.quest.id == FIRST_QUEST,
+          "quest milestones (a): only that stretch counts the plate's worth, and the quest is the path's");
+    PathBot modest = bot;
+    modest.uses[1].worthCopperEach = 600.0f;
+    Stretch const* const poor = plateOf(modest, path);
+    Check(poor && poor->reason == Reason::NotWorthIt && poor->brings.Total() > poor->cost.Total() && !path.quest.id,
+          "quest milestones (b): the climb's worth does not carry a quest worth less than its bill");
+    PathBot lagging = modest;
+    lagging.climbs = {SMITH};
+    Stretch const* const lags = plateOf(lagging, path);
+    Check(lags && lags->reason == Reason::NotWorthIt && !path.quest.id,
+          "quest milestones (b): nor does a session's climb, which counts points alone");
+}
+
 void CheckQuestBounds()
 {
     World world = HandWorld();
@@ -5284,6 +5799,54 @@ void CheckQuestBounds()
     Check(!word.listed && !word.refused && word.itemMinutes == 0.0, "WPC7b: one listed as `items` is open too");
     Check(workOf(4).listed && workOf(5).refused && workOf(6).refused && !workOf(7).known,
           "WPC7b: another list word, work beside the items it refuses, and an unknown quest are closed");
+}
+
+// The fixture's index with what its older dump lacks (WPC43): the extra items, the recipe items that ask for a
+// specialisation, and the specialisations as the index's own gather finds them
+RecipeIndex Specialised(std::string const& root, RecipeIndex index)
+{
+    std::ifstream in(root + "/tests/fixtures/profession-specialisations.tsv", std::ios::binary);
+    std::map<std::uint32_t, std::uint32_t> abilities;
+    std::vector<Recipes::ExtraItem> extras;
+    std::set<std::uint32_t> spells;
+    std::string row;
+    while (std::getline(in, row))
+    {
+        std::vector<std::string> const f = ProfessionQuestRows::Fields(row, '\t');
+        if (f[0] == "I")
+            abilities[static_cast<std::uint32_t>(std::stoul(f.at(1)))] =
+                static_cast<std::uint32_t>(std::stoul(f.at(2)));
+        if (f[0] == "E")
+            for (std::string const& recipe : ProfessionQuestRows::Fields(f.at(4), ','))
+                extras.push_back({static_cast<std::uint32_t>(std::stoul(recipe)),
+                                  static_cast<std::uint32_t>(std::stoul(f.at(1))), std::stof(f.at(2)),
+                                  static_cast<std::uint32_t>(std::stoul(f.at(3)))});
+    }
+    Check(abilities.size() > 10 && extras.size() > 200, "WPC43: the specialisations' rows are read");
+    std::vector<Recipe> recipes;
+    for (Recipe const& recipe : index.Recipes())
+        if (!Recipes::IsScrollKey(recipe.spell))
+            recipes.push_back(recipe);
+    for (Recipes::ExtraItem const& extra : extras)
+        spells.insert(extra.specialisation);
+    for (Recipe& recipe : recipes)
+    {
+        spells.insert(recipe.trainerAbilities.begin(), recipe.trainerAbilities.end());
+        for (RecipeSource& source : recipe.items)
+            if (auto const found = abilities.find(source.item); found != abilities.end())
+                source.ability = found->second;
+    }
+    std::vector<Recipes::Specialisation> specialisations;
+    for (std::uint32_t const spell : spells)
+        if (Recipe const* const named = index.RecipeOf(spell))
+            specialisations.push_back(Recipes::SpecialisationOfRules(spell, named->skill));
+    Check(specialisations.size() >= 13, "WPC43: the specialisations are found");
+    RecipeIndex made = RecipeIndex::FromRecords(std::move(recipes), index.Rungs(), index.Processes(), index.Items(),
+                                                index.Vendors(), index.Nodes(), index.Drops());
+    made.SetRates(index.Rates());
+    made.SetQuests(index.Quests());
+    made.SetSpecialisations(std::move(specialisations), std::move(extras));
+    return made;
 }
 
 // WPC7b: the bills of the real chains (tests/fixtures/profession-quests.tsv) over the dumped recipes. A market that
@@ -5536,6 +6099,138 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
     file << '\n';
     Check(most && most < QuestBill::MAX_STATES / 4,
           "WPC7b: the real chains stay far below the search's bound: " + std::to_string(most));
+
+    // WPC43: the specialisation each sample bot takes. What a piece it makes is worth to it is the gear rule's own
+    // (GearWorth::Worth) in one of sixteen equal slots, scored by item level alone, over a worn one three levels below
+    // the bot, up to the profession's look-ahead of levels; the armour it wears is given
+    file << "## 1c. The specialisations of the sample bots (WPC43)\n\nMaterials listed at four times their stand-in "
+            "sell "
+            "price; what a piece is worth to the bot by the gear rule, scored by item level alone.\n\n";
+    index = Specialised(root, std::move(index));
+    auto const everything = [&]
+    {
+        std::map<std::uint32_t, std::uint32_t> pieces;
+        for (std::uint32_t const item : made)
+            if (ItemFact const* const fact = index.Item(item); fact && fact->quality < 4)
+                pieces[item] = static_cast<std::uint32_t>(4 * SellStandIn(fact));
+        return marketOf(pieces);
+    }();
+    struct Choice
+    {
+        char const* name;
+        std::uint8_t race;
+        std::uint8_t cls;
+        std::uint32_t level;
+        std::uint16_t skill;
+        std::uint32_t value;
+        std::uint32_t armour;  // the subclass it wears
+    };
+    constexpr std::uint8_t MAIL = 3;
+    constexpr std::uint8_t LEATHER_ARMOUR = 2;
+    constexpr std::uint8_t PLATE_ARMOUR = 4;
+    constexpr std::uint8_t CLOTH = 1;
+    constexpr double SLOTS = 16.0;
+    constexpr std::uint32_t WORN_BELOW =
+        3;  // what upgrades replaced lay 2 to 4 levels below the bot (GearWorthRules.h)
+    constexpr std::uint16_t ALCHEMY = static_cast<std::uint16_t>(Skill::Alchemy);
+    int choices = 0;
+    for (Choice const& choice : std::vector<Choice>{
+             {"smith in plate, alliance", HUMAN, ProfessionRules::WARRIOR, 42, SMITH, 225, PLATE_ARMOUR},
+             {"smith in plate, horde", ORC, ProfessionRules::WARRIOR, 42, SMITH, 225, PLATE_ARMOUR},
+             {"smith in mail, horde", ORC, ProfessionRules::SHAMAN, 42, SMITH, 225, MAIL},
+             {"smith in mail, horde, at 60", ORC, ProfessionRules::SHAMAN, 60, SMITH, 290, MAIL},
+             {"smith in plate, alliance, at 60", HUMAN, ProfessionRules::WARRIOR, 60, SMITH, 290, PLATE_ARMOUR},
+             {"smith in plate, alliance, at 65", HUMAN, ProfessionRules::WARRIOR, 65, SMITH, 330, PLATE_ARMOUR},
+             {"smith in mail, horde, at 65", ORC, ProfessionRules::SHAMAN, 65, SMITH, 330, MAIL},
+             {"leatherworker in leather, alliance, at 65", HUMAN, ProfessionRules::ROGUE, 65, LEATHER, 330,
+              LEATHER_ARMOUR},
+             {"leatherworker in mail, horde, at 65", ORC, ProfessionRules::HUNTER, 65, LEATHER, 330, MAIL},
+             {"smith in plate, alliance, at 70", HUMAN, ProfessionRules::WARRIOR, 70, SMITH, 360, PLATE_ARMOUR},
+             {"smith in mail, horde, at 70", ORC, ProfessionRules::SHAMAN, 70, SMITH, 360, MAIL},
+             {"leatherworker in leather, alliance, at 70", HUMAN, ProfessionRules::ROGUE, 70, LEATHER, 360,
+              LEATHER_ARMOUR},
+             {"leatherworker in mail, horde, at 70", ORC, ProfessionRules::HUNTER, 70, LEATHER, 360, MAIL},
+             {"engineer, horde, at 70", ORC, ProfessionRules::WARRIOR, 70, ENGINEER, 360, PLATE_ARMOUR},
+             {"engineer, alliance, at 60", HUMAN, ProfessionRules::WARRIOR, 60, ENGINEER, 300, PLATE_ARMOUR},
+             {"leatherworker in leather, alliance", HUMAN, ProfessionRules::ROGUE, 45, LEATHER, 235, LEATHER_ARMOUR},
+             {"leatherworker in leather, horde", ORC, ProfessionRules::ROGUE, 45, LEATHER, 235, LEATHER_ARMOUR},
+             {"leatherworker in mail, horde", ORC, ProfessionRules::HUNTER, 45, LEATHER, 235, MAIL},
+             {"engineer, alliance", HUMAN, ProfessionRules::WARRIOR, 35, ENGINEER, 205, MAIL},
+             {"engineer, horde", ORC, ProfessionRules::WARRIOR, 35, ENGINEER, 205, MAIL},
+             {"alchemist, alliance", HUMAN, ProfessionRules::MAGE, 68, ALCHEMY, 350, CLOTH},
+             {"tailor, alliance", HUMAN, ProfessionRules::MAGE, 70, TAILOR, 370, CLOTH}})
+        for (bool const listed : {false, true})
+        {
+            PathBot bot = botOf(choice.race, choice.level, choice.skill, choice.value);
+            bot.cls = choice.cls;
+            bot.skills = {{choice.skill, choice.value, choice.value <= 300 ? 300u : 375u}};
+            AllTools(index, bot);
+            Wants(index, bot);
+            bot.uses.clear();
+            std::uint32_t const band = WorldTravel::LevelBand(choice.level);
+            std::uint32_t const soon = choice.level + ProfessionRules::SoonLevels(choice.level);
+            float const worn = static_cast<float>(choice.level - WORN_BELOW);
+            std::set<std::uint32_t> seen;
+            for (Recipe const& recipe : index.Recipes())
+            {
+                ItemFact const* const fact = recipe.product ? index.Item(recipe.product) : nullptr;
+                if (recipe.skill != choice.skill || !fact || fact->requiredLevel > soon ||
+                    (fact->itemClass != ITEM_CLASS_WEAPON && fact->itemClass != ITEM_CLASS_ARMOR) ||
+                    (fact->itemClass == ITEM_CLASS_ARMOR && fact->subClass && fact->subClass != choice.armour) ||
+                    (fact->allowableClass && !(fact->allowableClass & ProfessionRules::ClassBit(choice.cls))))
+                    continue;
+                GearWorth::WorthInput in;
+                in.itemScore = static_cast<float>(fact->itemLevel);
+                in.wornScore = worn;
+                in.summedScore = static_cast<float>(SLOTS) * worn;
+                in.level = choice.level;
+                in.itemLevel = fact->itemLevel;
+                in.earnCopperPerMinute = WorldTravel::DEFAULT_SLOT_BANDS[band].EarnCopperPerMinute;
+                in.hoursPerLevel = GearWorth::HoursPerLevel(choice.level);
+                if (std::uint32_t const worth = GearWorth::Worth(in); worth && seen.insert(fact->id).second)
+                    bot.uses.push_back(
+                        {fact->id, 0, static_cast<float>(worth), fact->requiredLevel, 1u << fact->inventoryType});
+            }
+            PathWorld const paths = worldOf(listed ? everything : plain);
+            Weigher const taker(bot, paths);
+            Path const path = taker.Weigh();
+            std::ostringstream line;
+            line << choice.name << " (level " << choice.level << ", skill " << choice.value << ", pieces "
+                 << (listed ? "listed" : "not listed") << "): ";
+            std::vector<std::uint32_t> const taught = SpecialisationsBy(index, path.quest.quests);
+            line << (taught.empty() ? std::string("none") : NameOf(index, taught.front()));
+            choices += !taught.empty();
+            line << (path.quest.id ? " (its quest " + std::to_string(path.quest.id) + ")" : std::string());
+            for (Recipes::Specialisation const& specialisation : index.Specialisations())
+            {
+                if (specialisation.skill != choice.skill || specialisation.parent)
+                    continue;
+                Brings const brings = taker.SpecialisationBrings(specialisation);
+                line << "; " << NameOf(index, specialisation.spell) << " brings " << Copper(brings.Total(), bot.rates)
+                     << " (use " << Copper(brings.useSoon, bot.rates) << ", income " << Copper(brings.income, bot.rates)
+                     << ") for a bill of ";
+                std::string bills;
+                std::string closed = "no quest";
+                for (std::size_t const at : index.QuestsTeaching(specialisation.spell))
+                {
+                    QuestBill::Bill const& bill = taker.BillOf(index.Quests()[at].quest, choice.skill);
+                    if (bill.Open())
+                        bills = Copper(bill.value, bot.rates) + " (" + std::to_string(index.Quests()[at].quest) + ", " +
+                                Fixed(bill.copper, 0) + " c, " + Fixed(bill.minutes) + " min)";
+                    else if (bill.why != QuestBill::Why::Side)
+                        closed = QuestBill::WhyWord(bill.why) + std::string(" at ") + std::to_string(bill.at);
+                }
+                line << (bills.empty() ? closed : bills);
+                for (Stretch const& stretch : path.weighed)
+                    if (stretch.milestoneId == specialisation.spell)
+                        line << ", " << stretch.from << "->" << stretch.to << ", net "
+                             << Copper(stretch.netWorth, bot.rates) << ", " << ReasonWord(stretch.reason);
+            }
+            file << "- " << line.str() << '\n';
+            std::cout << "sample specialisation: " << line.str() << '\n';
+        }
+    file << '\n';
+    std::cout << "sample specialisations: " << choices << " bots take one\n";
 }
 
 Recipes::ServerRates Fixture(std::string const& root, std::ostream& file, Recipes::ServerRates const* rates)
@@ -5636,6 +6331,8 @@ int main(int argc, char** argv)
     CheckScrollFirstLot();
     CheckQuestBounds();
     CheckQuestHandIns();
+    CheckSpecialisations();
+    CheckQuestMilestones();
     std::ostringstream search;
     Search(search);
     std::ostringstream fixture;

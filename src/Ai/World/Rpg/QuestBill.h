@@ -132,6 +132,7 @@ struct World
     std::function<Work(std::uint32_t)> work;
     std::function<Price(std::uint32_t)> price;
     std::function<Learn(Recipes::Recipe const&)> learn;
+    std::function<bool(std::uint32_t)> knows;  // it knows the ability a recipe item asks for (WPC43)
 };
 
 enum class First : std::uint8_t
@@ -394,7 +395,7 @@ private:
                 {
                     std::uint32_t skill = 0;
                     if (Recipes::QuestSource const& quest = _world.index.Quests()[at];
-                        Teaches(quest, recipe, make.learn, _world.rank, skill) && Reaches(recipe, skill))
+                        Teaches(quest, recipe, make.learn, _world.rank, _world.knows, skill) && Reaches(recipe, skill))
                         make.quests.emplace_back(quest.quest, skill);
                 }
             if (!make.learn.known && !make.learn.direct && make.quests.empty())
@@ -763,18 +764,22 @@ private:
 public:
     // Whether the quest teaches the bot the recipe, and the skill it learns it at: a reward spell as the quest allows,
     // a recipe item by the item's own terms
-    template <class RankOf>
+    template <class RankOf, class Knows>
     static bool Teaches(Recipes::QuestSource const& quest, Recipes::Recipe const& recipe, Learn const& learn,
-                        RankOf const& rank, std::uint32_t& skill)
+                        RankOf const& rank, Knows const& knows, std::uint32_t& skill)
     {
         bool found = false;
         for (Recipes::QuestTeach const& teach : quest.teaches)
         {
             if (teach.spell != Recipes::CastSpell(recipe.spell))
                 continue;
-            if (teach.item &&
-                std::any_of(recipe.items.begin(), recipe.items.end(), [&](Recipes::RecipeSource const& source)
-                            { return source.item == teach.item && !Recipes::HoldsStanding(source, rank); }))
+            if (teach.item && std::any_of(recipe.items.begin(), recipe.items.end(),
+                                          [&](Recipes::RecipeSource const& source)
+                                          {
+                                              return source.item == teach.item &&
+                                                     (!Recipes::HoldsStanding(source, rank) ||
+                                                      (source.ability && !knows(source.ability)));
+                                          }))
                 continue;
             std::uint32_t const at = teach.item ? std::max(learn.base, learn.itemSkill) : learn.base;
             skill = found ? std::min(skill, at) : at;

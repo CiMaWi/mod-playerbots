@@ -170,6 +170,7 @@ struct RecipeItemRow  // an item whose use teaches a spell
     std::uint32_t tokenVendors{0};
     std::uint32_t standingFaction{0};  // the standing the item's use asks (its template); 0: none
     std::uint32_t standingRank{0};
+    std::uint32_t ability{0};  // WPC43: the spell its user must know (its template), a specialisation; 0: none
 };
 
 // Economy EC63: a recipe a cast can find (skill_discovery_template), from the caster's skill on
@@ -672,6 +673,7 @@ struct RecipeSource
     std::uint32_t tokenVendors{0};
     std::uint32_t standingFaction{0};
     std::uint32_t standingRank{0};
+    std::uint32_t ability{0};  // WPC43, dumped from v10
 };
 
 struct Discovery
@@ -935,7 +937,7 @@ public:
         std::unordered_map<std::uint32_t, std::vector<RecipeSource>> items;
         for (RecipeItemRow const& row : gather.recipeItems)
             items[row.taught].push_back({row.item, row.vendors, row.buyCopper, row.goldVendors, row.goldLimited,
-                                         row.tokenVendors, row.standingFaction, row.standingRank});
+                                         row.tokenVendors, row.standingFaction, row.standingRank, row.ability});
 
         // A recipe the index leaves out (a locked one) stays in its pool: the core's cast can find it
         std::unordered_map<std::uint32_t, std::vector<Discovery>> pools;
@@ -1069,6 +1071,14 @@ public:
         _quests = std::move(quests);
         FinishLearning();
         FinishStandings();
+    }
+
+    // The specialisations and the extra items, in place of the index's own
+    void SetSpecialisations(std::vector<Specialisation> specialisations, std::vector<ExtraItem> extras)
+    {
+        _specialisations = std::move(specialisations);
+        _extras = std::move(extras);
+        FinishLearning();
     }
 
     // WPC7a: the quests whose work or hand-in stands in a dungeon (inDungeon(quest)), known only once the quest index
@@ -1276,7 +1286,8 @@ public:
     [[nodiscard]] std::string Dump(std::string const& moduleRev, std::string const& coreRev) const
     {
         std::ostringstream out;
-        out << "# recipe-index-dump v9 module " << moduleRev << " core " << coreRev << " records " << Records() << '\n';
+        out << "# recipe-index-dump v10 module " << moduleRev << " core " << coreRev << " records " << Records()
+            << '\n';
         out << "# rates " << RatesText(_rates) << '\n';  // v7: the server's rates the yields are at (WR29)
         out << "#R\tskill\tspell\tname\tminRank\tyellow\tgrey\traceMask\tclassMask\tacquire\teffect\tproduct\t"
                "productCount\tcastMs\tfocus\treagents\ttools\ttoolCategories\ttrainers\ttrainerCopper\ttrainerRank\t"
@@ -1317,7 +1328,8 @@ public:
                           return std::to_string(s.item) + ":" + std::to_string(s.vendors) + ":" +
                                  std::to_string(s.buyCopper) + ":" + std::to_string(s.goldVendors) + ":" +
                                  std::to_string(s.goldLimited) + ":" + std::to_string(s.tokenVendors) + ":" +
-                                 std::to_string(s.standingFaction) + ":" + std::to_string(s.standingRank);
+                                 std::to_string(s.standingFaction) + ":" + std::to_string(s.standingRank) + ":" +
+                                 std::to_string(s.ability);  // v10
                       });
             out << '\t';
             WriteList(out, r.trainerAbilities, [](std::uint32_t id) { return std::to_string(id); });
@@ -1437,7 +1449,8 @@ public:
                 if (line.rfind("# recipe-index-dump v2", 0) == 0 || line.rfind("# recipe-index-dump v3", 0) == 0 ||
                     line.rfind("# recipe-index-dump v4", 0) == 0 || line.rfind("# recipe-index-dump v5", 0) == 0 ||
                     line.rfind("# recipe-index-dump v6", 0) == 0 || line.rfind("# recipe-index-dump v7", 0) == 0 ||
-                    line.rfind("# recipe-index-dump v8", 0) == 0 || line.rfind("# recipe-index-dump v9", 0) == 0)
+                    line.rfind("# recipe-index-dump v8", 0) == 0 || line.rfind("# recipe-index-dump v9", 0) == 0 ||
+                    line.rfind("# recipe-index-dump v10", 0) == 0)
                 {
                     header = true;
                     std::size_t const at = line.rfind("records ");
@@ -1502,6 +1515,7 @@ public:
                                 s.tokenVendors = U(c.at(5));
                                 s.standingFaction = U(c.at(6));
                                 s.standingRank = U(c.at(7));
+                                s.ability = c.size() > 8 ? U(c.at(8)) : 0;
                             }
                             r.items.push_back(s);
                         }
@@ -1668,7 +1682,7 @@ public:
         {
             error = header ? "record count " + std::to_string(total) + " differs from the header's " +
                                  std::to_string(declared)
-                           : "no recipe-index-dump v2 to v9 header";
+                           : "no recipe-index-dump v2 to v10 header";
             return false;
         }
         index = FromRecords(std::move(recipes), std::move(rungs), std::move(processes), std::move(items),
@@ -1876,6 +1890,15 @@ private:
     std::unordered_map<std::uint32_t, std::vector<std::size_t>> _yieldedBy;
     std::unordered_map<std::uint32_t, std::size_t> _disenchantAt;
 };
+// WPC43: the units a cast makes on average for a crafter: the recipe's own, and the extra items of its specialisation
+// (the core multiplies the cast's units by one more for each); knows(spell): the crafter knows the specialisation
+template <class Knows>
+double UnitsPerCast(RecipeIndex const& index, Recipe const& recipe, Knows const& knows)
+{
+    double const own = std::max<std::uint32_t>(recipe.productCount, 1);
+    ExtraItem const* const extra = index.ExtraOf(recipe.spell);
+    return extra && knows(extra->specialisation) ? own * (1.0 + extra->Mean()) : own;
+}
 }  // namespace Recipes
 
 #endif
