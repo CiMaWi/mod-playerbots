@@ -504,9 +504,9 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     if (creature && act == UseAct::Walk && !Planner::QuestExec::NeedsFight(seen) &&
         yards <= std::max(reach, rule->rangeYards - Planner::QuestExec::USE_REACH_MARGIN_YARDS))
     {
-        ::GoTo::Answer const near = Approach(data.targetGuid, reach, false, false, data.SightAvoid());
-        blind = (near == ::GoTo::Answer::There && yards <= reach) ||
-                (near == ::GoTo::Answer::Failed && bot->IsWithinLOSInMap(creature));
+        ::GoTo::Answer const approach = Approach(data.targetGuid, reach, false, false, data.SightAvoid());
+        blind = (approach == ::GoTo::Answer::There && yards <= reach) ||
+                (approach == ::GoTo::Answer::Failed && bot->IsWithinLOSInMap(creature));
     }
     // A living foe that joins the fight before the bot is there takes the use in the fight
     if (creature && rule->itemId && !WantsDead(*rule) && !Planner::QuestExec::NeedsFight(seen) &&

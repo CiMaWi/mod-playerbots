@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 16;  // 16: a use beyond a nearest distance (questing-coverage)
+constexpr std::uint32_t FORMAT = 16;          // 16: a use beyond a nearest distance (questing-coverage)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;

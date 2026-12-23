@@ -40,8 +40,8 @@ constexpr float MOVED_YARDS = 1.0f;  // the giver's step between two looks
 constexpr float FOE_YARDS = 50.0f;
 constexpr float REST_HEALTH = 55.0f;
 constexpr float REST_MANA = 30.0f;
-constexpr float RESTED = 90.0f;                   // a meal begun goes on to here
-constexpr float LEAD_REACH_YARDS = 2.0f;          // a follower's quest ends within talking distance of its goal
+constexpr float RESTED = 90.0f;           // a meal begun goes on to here
+constexpr float LEAD_REACH_YARDS = 2.0f;  // a follower's quest ends within talking distance of its goal
 constexpr uint32 ROUSE_MS = 5000;
 constexpr char const* SCENE_LOST = "scene_lost";  // the give-up's cause
 

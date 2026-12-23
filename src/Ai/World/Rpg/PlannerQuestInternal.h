@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "Define.h"
 #include "NodeTargets.h"
 #include "ObjectGuid.h"
+#include "QuestIndex.h"
 #include "QuestPlanTypes.h"
 
 class ChatHandler;
@@ -44,6 +46,27 @@ std::vector<uint32> SpellCredits(uint32 spellId);
 std::vector<uint32> TriggersOf(uint32 spellId);
 // Adds to the uses what credits a kill target when a quest item's spell hits it, and the hand rows
 void GatherUseCredits(QuestUseGather& uses, std::unordered_set<uint32> const& kills);
+
+// PlannerQuestScenes.cpp, for the gather (world thread). What a giver's SmartAI does when its quest is accepted: starts
+// a path or a follow; turns on the player and credits the event when beaten; may start a scene (`spawns`: the giver's
+// spawns); brings the creature out; gives the event with nothing left to do
+bool StartsEscort(uint32 creature, uint32 questId);
+bool BeatenForEvent(uint32 creature, uint32 questId);
+bool StartsScene(uint32 creature, uint32 questId, std::vector<uint32> const* spawns);
+bool SummonsAtAccept(uint32 giver, uint32 questId, uint32 creature);
+bool GivenByAccept(uint32 creature, uint32 questId);
+// The credits creatures give through their gossip, each with its talk (TalkCredit::creature: who gives it)
+struct TalkCredits
+{
+    std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
+    std::unordered_map<uint32, TalkCredit>
+        kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
+    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
+    std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
+};
+TalkCredits GatherTalkCredits();
+// A kill objective's credit by talk: its own creature's gossip, else another's
+TalkCredit TalkOf(TalkCredits const& credits, uint32 target);
 
 // Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
 // the planner's DeadlyAt (questing-2 QS16b)

@@ -1440,7 +1440,8 @@ private:
             _recipes.push_back(std::move(scroll));
         // a spell can have a row for each group of classes: the one for more classes first, so that "the first of a
         // spell" below is the same row with every standard library (std::sort leaves equal keys in any order)
-        std::sort(_recipes.begin(), _recipes.end(), [](Recipe const& a, Recipe const& b)
+        std::sort(_recipes.begin(), _recipes.end(),
+                  [](Recipe const& a, Recipe const& b)
                   {
                       return std::tie(a.skill, a.minRank, a.spell, b.classMask) <
                              std::tie(b.skill, b.minRank, b.spell, a.classMask);

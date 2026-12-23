@@ -420,7 +420,8 @@ void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const&
         for (auto const& [entry, questId] : *starters)
         {
             Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE,
-                                       [quest = questId](SmartEvent const& event) {
+                                       [quest = questId](SmartEvent const& event)
+                                       {
                                            return event.type == SMART_EVENT_ACCEPTED_QUEST &&
                                                   (!event.quest.quest || event.quest.quest == quest);
                                        });
