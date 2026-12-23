@@ -1469,6 +1469,7 @@ void TestFreeRows()
     std::map<std::string, uint64_t> const masks = {
         {"escape artist", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"every man for himself", spec::LOSS_OF_CONTROL_AND_MOVEMENT},
+        {"pvp trinket", spec::LOSS_OF_CONTROL_AND_MOVEMENT},
         {"will of the forsaken", spec::MechanicMask(Mechanic::Fear, Mechanic::Sleep, Mechanic::Charm)},
         {"berserker rage", spec::MechanicMask(Mechanic::Fear, Mechanic::Sapped, Mechanic::Knockout)},
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
