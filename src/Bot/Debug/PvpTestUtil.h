@@ -64,6 +64,9 @@ std::string FormatDuration(uint32 ms);
 // One status line per bot: where it is and whether it is still in a group, a battleground or a queue
 std::string DescribeMember(ObjectGuid const& guid);
 void LeaveQueues(Player* player);
+// Ammunition, reagents and poisons filled up as at the bot's creation: a lab bot fights hundreds of times and nothing
+// else gives it any, so a later fight would be played without them
+void Restock(Player* player);
 // The levels asked for, or the server's level cap when none were
 PvpTestLevels LevelsOrCap(PvpTestLevels const& levels);
 // The harness takes random bots of the levels asked for (none asked: at the level cap)
