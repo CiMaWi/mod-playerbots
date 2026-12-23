@@ -51,108 +51,61 @@ int main()
         one.points = {at, last};
         return one;
     };
-    auto const half = []() { return 0.5f; };
+    std::vector<Vec> const noPoints;
     // The mesh everywhere: one order along the path to the end
     std::vector<Vec> trace;
-    WalkResult walk = Walk(
-        start, end, [&](Vec const& at, Vec const& target) { return answer(PATH_NORMAL, at, target); }, half, &trace);
+    WalkResult walk = WalkFollow(
+        start, end, noPoints, false, [&](Vec const& at, Vec const& target) { return answer(PATH_NORMAL, at, target); },
+        &trace);
     check(walk.end == WalkEnd::Arrived && walk.moves == 1 && walk.kinds == WALK_MESH && walk.straightYd == 0.0f,
           "walk on the mesh: arrived in 1 move, mesh only");
     check(DirectionOf(walk) == Direction::Ok, "a walk on the mesh is ok");
     check(trace.size() == 2 && trace[0].x == 0.0f && trace[1].x == 100.0f, "the trace: the start, then the path");
     // The areas under the walked path add up and show in the row, only when there are some
-    WalkResult const wet = Walk(
-        start, end,
-        [&](Vec const& at, Vec const& target)
-        {
-            WalkAnswer one = answer(PATH_NORMAL, at, target);
-            one.areas = AREA_FATIGUE | AREA_LAVA;
-            return one;
-        },
-        half);
+    WalkResult const wet = WalkFollow(start, end, noPoints, false,
+                                      [&](Vec const& at, Vec const& target)
+                                      {
+                                          WalkAnswer one = answer(PATH_NORMAL, at, target);
+                                          one.areas = AREA_FATIGUE | AREA_LAVA;
+                                          return one;
+                                      });
     check(wet.areas == (AREA_FATIGUE | AREA_LAVA) && walk.areas == 0 &&
               DirectionValue("fwd", wet).find(" areas=fatigue+lava") != std::string::npos &&
               DirectionValue("fwd", walk).find("areas=") == std::string::npos,
           "walk areas: summed over the moves, named only when present");
-    // A hole from x 60 on: the path towards the end is INCOMPLETE to x 60, then within 70 yd the order is the end
-    // itself and the engine answers the hole with a shortcut: a straight line to the end
+    // A straight answer (a line over a hole) as a move: the follower orders none, the model still reads one
     Vec const holeEdge{60.0f, 0.0f, 10.0f};
-    auto const hole = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x <= 60.0f)
-            return answer(PATH_NORMAL, at, target);
-        if (at.x < 60.0f)
-            return answer(PATH_INCOMPLETE, at, holeEdge);
-        return answer(PATH_NORMAL | PATH_NOT_USING_PATH, at, target);
-    };
-    walk = Walk(start, end, hole, half);
-    check(walk.end == WalkEnd::Arrived && walk.moves == 2 &&
-              walk.kinds == (WALK_MESH | WALK_INCOMPLETE | WALK_STRAIGHT) &&
-              std::fabs(walk.straightYd - 40.0f) < 0.01f && std::fabs(walk.meshYd - 60.0f) < 0.01f &&
-              walk.straightSeen && walk.firstStraight.x == 60.0f,
-          "walk over a hole: arrives by a straight line from the hole's edge");
-    check(DirectionOf(walk) == Direction::Shortcut, "arrived with a straight move: shortcut");
-    check(DirectionValue("fwd", walk) ==
-              "fwd=shortcut moves=2 kinds=mesh+incomplete+straight mesh=60 straight=40 at=100,0,10 from=60,0,10",
+    WalkResult lined;
+    lined.end = WalkEnd::Arrived;
+    lined.followMode = TravelWalk::Mode::Nodes;
+    lined.moves = 2;
+    lined.reached = end;
+    WalkStep step;
+    std::uint32_t const meshKinds = LandMove(start, end, answer(PATH_INCOMPLETE, start, holeEdge), step, nullptr);
+    AddStep(lined, meshKinds, step);
+    std::uint32_t const lineKinds =
+        LandMove(holeEdge, end, answer(PATH_NORMAL | PATH_NOT_USING_PATH, holeEdge, end), step, nullptr);
+    AddStep(lined, lineKinds, step);
+    check(lined.kinds == (WALK_MESH | WALK_INCOMPLETE | WALK_STRAIGHT) && std::fabs(lined.straightYd - 40.0f) < 0.01f &&
+              std::fabs(lined.meshYd - 60.0f) < 0.01f && lined.straightSeen && lined.firstStraight.x == 60.0f,
+          "a straight move after a mesh move: the line from the hole's edge");
+    check(DirectionOf(lined) == Direction::Shortcut, "arrived with a straight move: shortcut");
+    check(DirectionValue("fwd", lined) ==
+              "fwd=shortcut moves=2 kinds=mesh+incomplete+straight mesh=60 straight=40 at=100,0,10 from=60,0,10 "
+              "walk=nodes",
           "direction value");
-    // NOPATH also moves the bot in a straight line (MoveSplineInit::MoveTo without a path)
-    walk = Walk(
-        start, Vec{50.0f, 0.0f, 10.0f}, [&](Vec const& at, Vec const&) { return answer(PATH_NOPATH, at, at); }, half);
-    check(walk.end == WalkEnd::Arrived && walk.kinds == WALK_STRAIGHT && DirectionOf(walk) == Direction::Shortcut,
-          "NOPATH within 70 yd: a straight line, a shortcut");
-    // An INCOMPLETE mesh that ends at x 40 short of the end at x 60: the bot stops there and gives up
-    auto const shortMesh = [&](Vec const& at, Vec const& target)
-    { return target.x <= 40.0f ? answer(PATH_NORMAL, at, target) : answer(PATH_INCOMPLETE, at, Vec{40, 0, 10}); };
-    walk = Walk(start, Vec{60.0f, 0.0f, 10.0f}, shortMesh, half);
-    check(walk.end == WalkEnd::Stuck && walk.moves == 1 + WALK_STUCK_MOVES && walk.reached.x == 40.0f &&
-              walk.kinds == (WALK_MESH | WALK_INCOMPLETE) && DirectionOf(walk) == Direction::Stuck,
-          "walk stopped by an incomplete mesh: stuck where the mesh ends");
-    // A long link whose end lies in a hole: the path towards it is a shortcut (not accepted), so the bot takes
-    // stepping stones of the cone (rand 0.5: straight ahead, 52.5 yd) until within 70 yd, then a straight line
-    Vec const far{200.0f, 0.0f, 10.0f};
-    auto const farHole = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x >= 200.0f)
-            return answer(PATH_NORMAL | PATH_NOT_USING_PATH, at, target);
-        return answer(PATH_NORMAL, at, target);
-    };
-    walk = Walk(start, far, farHole, half);
     check(
-        walk.end == WalkEnd::Arrived && walk.moves == 4 && walk.kinds == (WALK_MESH | WALK_CONE_STONE | WALK_STRAIGHT),
-        "long link into a hole: cone stones, then a straight line");
-    // Stepping stones are navmesh paths: the far path is refused (NOPATH) but within 70 yd the end has a path
-    auto const farStones = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x >= 200.0f && Dist3D(at, target) >= WALK_ORDER_RANGE)
-            return answer(PATH_NOPATH, at, at);
-        return answer(PATH_NORMAL, at, target);
-    };
-    walk = Walk(start, far, farStones, half);
-    check(walk.end == WalkEnd::Arrived && (walk.kinds & WALK_CONE_STONE) && !(walk.kinds & WALK_STRAIGHT) &&
-              DirectionOf(walk) == Direction::Ok,
-          "a walk over cone stones on the mesh is ok");
+        LandMove(start, end, answer(PATH_NOPATH, start, start), step, nullptr) == WALK_STRAIGHT && step.land.x == end.x,
+        "NOPATH: a straight line to the target");
     // A very long link: every order gains 6 yd, WALK_MAX_MOVES moves end short of it
     Vec const veryFar{3000.0f, 0.0f, 10.0f};
-    auto const creep = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x >= 3000.0f)
-            return answer(PATH_INCOMPLETE, at, Vec{at.x + 6.0f, 0.0f, 10.0f});
-        return answer(PATH_NORMAL, at, target);
-    };
-    walk = Walk(start, veryFar, creep, half);
+    walk = WalkFollow(start, veryFar, noPoints, false, [&](Vec const& at, Vec const&)
+                      { return answer(PATH_INCOMPLETE, at, Vec{at.x + 6.0f, 0.0f, 10.0f}); });
     check(walk.end == WalkEnd::Capped && walk.moves == WALK_MAX_MOVES && DirectionOf(walk) == Direction::Capped,
           "WALK_MAX_MOVES moves without arrival: capped");
-
-    // A mesh with a hole between x 80 and 100: the walk node to node goes around it (one mesh order)
-    std::vector<Vec> const stored = {start, Vec{30, 0, 10}, Vec{60, 0, 10}, Vec{90, 0, 10}, Vec{120, 0, 10}};
-    auto const around = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x > 80.0f && target.x < 100.0f)
-            return answer(PATH_NORMAL | PATH_NOT_USING_PATH, at, target);
-        return answer(PATH_NORMAL, at, target);
-    };
-    walk = Walk(start, stored.back(), around, half);
-    check(DirectionOf(walk) == Direction::Ok, "node to node around the hole: ok");
+    // A mesh that ends at x 40 going towards an end at x 60
+    auto const shortMesh = [&](Vec const& at, Vec const& target)
+    { return target.x <= 40.0f ? answer(PATH_NORMAL, at, target) : answer(PATH_INCOMPLETE, at, Vec{40, 0, 10}); };
 
     // Keys and lines
     check(NodeKey(530, -1234.4f, 5678.5f, -0.4f) == "530:node:-1234,5679,0", "node key rounds to a yard");
@@ -226,16 +179,16 @@ int main()
           "class words");
     // Both walks from one made-up world: the mesh ends at x 40 going forward, the way back is on the mesh
     Vec const sixty{60.0f, 0.0f, 10.0f};
-    WalkResult const oneWayFwd = Walk(start, sixty, shortMesh, half);
-    WalkResult const oneWayRev = Walk(sixty, start, shortMesh, half);
+    WalkResult const oneWayFwd = WalkFollow(start, sixty, noPoints, false, shortMesh);
+    WalkResult const oneWayRev = WalkFollow(sixty, start, noPoints, false, shortMesh);
     check(ClassifyLink(oneWayFwd, &oneWayRev, start, sixty, false, false).verdict == Verdict::ReverseOnly,
           "a one-way mesh, walked both ways: reverse-only");
 
     // Rows
     WalkResult const broken = made(WalkEnd::Stuck, WALK_MESH | WALK_INCOMPLETE, Vec{12.4f, -3.6f, 7.0f}, 6);
     check(LinkValue(LinkVerdict{Verdict::Dead, Cause::None}, broken, &stuckAtA, true) ==
-              "dead fwd=stuck moves=6 kinds=mesh+incomplete mesh=0 straight=0 at=12,-4,7 rev=stuck moves=1 "
-              "kinds=mesh mesh=0 straight=0 at=0,0,10 notile",
+              "dead fwd=stuck moves=6 kinds=mesh+incomplete mesh=0 straight=0 at=12,-4,7 walk=none "
+              "rev=stuck moves=1 kinds=mesh mesh=0 straight=0 at=0,0,10 walk=none notile",
           "dead row value");
     check(LinkValue(LinkVerdict{Verdict::EndOffMesh, Cause::Both}, broken, &stuckAtA, false).find(" cause=both") !=
               std::string::npos,
@@ -281,7 +234,7 @@ int main()
     check(PathValue({Vec{1, 2, 3}, Vec{4.5f, 5, 6}}) == "1.0,2.0,3.0;4.5,5.0,6.0" && PathValue({}).empty(),
           "pair path line");
 
-    // `mode=follow` (NV22a): the follower's own rules (TravelWalkRules.h) drive the walk. Every number below comes
+    // The walk itself (NV22a): the follower's own rules (TravelWalkRules.h) drive the walk. Every number below comes
     // from the header, so a change there changes the cases, not a literal here
     float const look = TravelWalk::LOOKAHEAD_YARDS;
     float const spacing = TravelWalk::SPACING_YARDS;
@@ -303,9 +256,8 @@ int main()
     check(walk.end == WalkEnd::Arrived && walk.followMode == TravelWalk::Mode::Stored && inOrder &&
               orders.front().x <= look && DirectionOf(walk) == Direction::Ok && walk.kinds == WALK_MESH,
           "follow: stored points in order within LOOKAHEAD_YARDS, then the far node; arrived on the mesh");
-    check(DirectionValue("fwd", walk).find(" walk=stored") != std::string::npos &&
-              DirectionValue("fwd", Walk(start, end, meshTo, half)).find("walk=") == std::string::npos,
-          "follow: the row names the follower's walk word; other modes do not");
+    check(DirectionValue("fwd", walk).find(" walk=stored") != std::string::npos,
+          "follow: the row names the follower's walk word");
     // The lookahead: the order is a stored point LOOKAHEAD_YARDS - 1 ahead, past a nearer one; one at
     // LOOKAHEAD_YARDS + 1 is not ordered yet
     auto const firstOrder = [&](float second)
@@ -391,7 +343,7 @@ int main()
           "follow (G65, StillOrder): short of the waypoint, the orders that move nothing are refused before stuck");
     check(Dist3D(shortOfNode.reached, nearEnd) <= TravelWalk::REACH_YARDS,
           "mutant killed: arrival at REACH_YARDS would call that walk arrived");
-    // The water level (G35): the engine sets the probe on the bed; the walk lands at the surface, in every mode
+    // The water level (G35): the engine sets the probe on the bed; the walk lands at the surface
     float const surface = 10.0f;
     auto const water = [&](Vec const&) { return surface; };
     auto const swim = [&](Vec const& at, Vec const& target)
@@ -400,17 +352,15 @@ int main()
         LiftToWater(one, water);
         return one;
     };
-    WalkResult const swumNodes = Walk(start, end, swim, half);
     WalkResult const swumFollow = WalkFollow(start, linkEnd, std::vector<Vec>{}, false, swim);
-    check(swumNodes.end == WalkEnd::Arrived && swumNodes.reached.z == surface && swumFollow.end == WalkEnd::Arrived &&
-              swumFollow.reached.z == surface,
+    check(swumFollow.end == WalkEnd::Arrived && swumFollow.reached.z == surface,
           "the water level: a move over water lands at the surface, not the bed");
     WalkAnswer high = answer(PATH_NORMAL, start, end);
     LiftToWater(high, [&](Vec const&) { return end.z - 5.0f; });
     check(high.last.z == end.z && high.beforeLast.z == end.z, "the water level never pulls a point down");
     // The walk model's words
     CheckOptions options;
-    check(options.Name() == "v21-nodes-40" && !options.SteepExcluded(), "default: v21, node to node, steep cost 40");
+    check(options.Name() == "v21-follow-40" && !options.SteepExcluded(), "default: steep cost 40");
     auto const named = [](std::vector<std::string> const& words)
     {
         CheckOptions one;
@@ -419,22 +369,18 @@ int main()
                 return std::string("bad ") + word;
         return one.Name();
     };
-    check(named({"model=v20"}) == "v20-nodes-excluded", "model=v20 leaves steep ground out");
-    check(named({"mode=follow"}) == "v21-follow-40" &&
-              named({"mode=follow", "steep=excluded"}) == "v21-follow-excluded" &&
-              named({"mode=walk"}).rfind("bad", 0) == 0 && named({"mode=path"}).rfind("bad", 0) == 0 &&
-              named({"mode=follow", "mode=nodes"}) == "v21-nodes-40",
-          "mode=follow; mode=path went (PA7)");
-    check(named({"steep=excluded"}) == "v21-nodes-excluded" && named({"steep=1", "mode=follow"}) == "v21-follow-1" &&
-              named({"model=v20", "steep=40"}) == "v20-nodes-40" && named({"steep=2.5"}) == "v21-nodes-2.5" &&
-              named({"mode=nodes", "model=v21"}) == "v21-nodes-40",
-          "steep= and mode= words");
+    check(named({"mode=follow", "model=v21"}) == "v21-follow-40" && named({"model=v19"}).rfind("bad", 0) == 0 &&
+              named({"mode=walk"}).rfind("bad", 0) == 0 && named({"mode=path"}).rfind("bad", 0) == 0,
+          "model=v21 and mode=follow are the only values");
+    check(named({"steep=excluded"}) == "v21-follow-excluded" && named({"steep=1", "mode=follow"}) == "v21-follow-1" &&
+              named({"model=v21", "steep=40"}) == "v21-follow-40" && named({"steep=2.5"}) == "v21-follow-2.5",
+          "steep= words");
     check(named({"steep=0"}).rfind("bad", 0) == 0 && named({"steep=-1"}).rfind("bad", 0) == 0 &&
               named({"steep=abc"}).rfind("bad", 0) == 0 && named({"steep="}).rfind("bad", 0) == 0 &&
               named({"steep=4x"}).rfind("bad", 0) == 0 && named({"mode=pathx"}).rfind("bad", 0) == 0 &&
               named({"model=v19"}).rfind("bad", 0) == 0,
           "bad values are refused");
-    check(named({"areas=all"}) == "v21-nodes-40-areas" && named({"areas=default"}) == "v21-nodes-40" &&
+    check(named({"areas=all"}) == "v21-follow-40-areas" && named({"areas=default"}) == "v21-follow-40" &&
               named({"areas=lava"}).rfind("bad", 0) == 0 && named({"areas="}).rfind("bad", 0) == 0 &&
               IsCheckWord("areas=all") && CheckOptions{}.AreasOption() == "default",
           "areas= word");
@@ -442,7 +388,7 @@ int main()
               AreaBit(0x04) == AREA_SLIME && AreaBit(0x20) == AREA_FATIGUE && AreaBit(0x40) == AREA_OTHER &&
               AreasWord(AREA_FATIGUE | AREA_LAVA) == "fatigue+lava" && AreasWord(0) == "-",
           "area bits and words");
-    check(!IsCheckWord("all") && !IsCheckWord("571") && !IsCheckWord("C:/x/pairs.txt") && IsCheckWord("model=v20") &&
+    check(!IsCheckWord("all") && !IsCheckWord("571") && !IsCheckWord("C:/x/pairs.txt") && IsCheckWord("model=v21") &&
               IsCheckWord("mode=path"),
           "only the three words are taken");
 
