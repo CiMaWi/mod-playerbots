@@ -171,6 +171,9 @@ RowCase CaseFor(Modifier row)
         case Modifier::JoinGraveyard:
             c.with.join.nearGraveyard = true;
             break;
+        case Modifier::JoinGrudge:
+            c.with.join.killedBot = true;
+            break;
         case Modifier::JoinObjective:
             c.with.join.atObjective = true;
             break;

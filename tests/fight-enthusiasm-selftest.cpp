@@ -309,6 +309,22 @@ void TestTerms()
     bot.balance = 0.0f;
     Check(JoinTerms(FactsFor(bot, Colour::Yellow, false, false), v) == (TERM_GRAVEYARD | TERM_BALANCE),
           "terms: graveyard and balance");
+    // The grudge (WP62): the row for a killer still known, for no other target, and for the scan's lowest threshold
+    BotEnthusiasm grudging = At(50.0, 0);
+    NewTraits(grudging, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    float const unremembering = grudging.lowestJoin;
+    NoteKiller(grudging, 7, 1000, v);
+    Check(Near(grudging.lowestJoin, unremembering - 20.0f), "grudge: the lowest threshold follows the kill at once");
+    JoinFacts const stranger = FactsFor(grudging, Colour::Yellow, false, false, 8, 1001);
+    JoinFacts const killer = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
+    Check(JoinTerms(stranger, v) == 0 && Near(JoinThreshold(stranger, v), 60.0f), "grudge: not for a stranger");
+    Check(JoinTerms(killer, v) == TERM_GRUDGE && Near(JoinThreshold(killer, v), 40.0f), "grudge: 20 lower");
+    Check(!FactsFor(grudging, Colour::Yellow, false, false, 7, 1000 + PvpKeep::KILLER_SECONDS).killedBot,
+          "grudge: ends with the memory");
+    NewTraits(grudging, -1.0f, 0.0f, 0.0f, 0.0f, 0, v);
+    JoinFacts const peaceful = FactsFor(grudging, Colour::Yellow, false, false, 7, 1001);
+    Check(JoinTerms(peaceful, v) == 0 && Near(JoinThreshold(peaceful, v), 100.0f),
+          "grudge: a bot that never starts does not start on its killer");
     BotEnthusiasm holder = At(50.0, 0);
     holder.atObjective = true;
     NewTraits(holder, 0.0f, 0.0f, 0.0f, 0.0f, 0, v);

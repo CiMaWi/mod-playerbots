@@ -32,7 +32,7 @@ constexpr std::array<WorldPvpRow, 7> WorldPvpRows = {{
 }};
 
 // A float value out of range keeps the default (KeepDefault, as the hand-written read did); a whole number clamps
-constexpr std::array<EnthusiasmRow, 33> EnthusiasmRows = {{
+constexpr std::array<EnthusiasmRow, 34> EnthusiasmRows = {{
     {"Max", &WorldPvpEnthusiasmConfig::Max, 1.0f, MaxPoints, ConfigKind::Tuning, ConfigOutOfRange::KeepDefault},
     {"RecoveryPerHour", &WorldPvpEnthusiasmConfig::RecoveryPerHour, 0.0f, MaxPoints, ConfigKind::TuningListed,
      ConfigOutOfRange::KeepDefault},
@@ -64,6 +64,8 @@ constexpr std::array<EnthusiasmRow, 33> EnthusiasmRows = {{
     {"JoinGroupAttacked", &WorldPvpEnthusiasmConfig::JoinGroupAttacked, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinGraveyard", &WorldPvpEnthusiasmConfig::JoinGraveyard, 0.0f, MaxPoints, ConfigKind::Tuning,
+     ConfigOutOfRange::KeepDefault},
+    {"JoinGrudge", &WorldPvpEnthusiasmConfig::JoinGrudge, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
     {"JoinObjective", &WorldPvpEnthusiasmConfig::JoinObjective, 0.0f, MaxPoints, ConfigKind::Tuning,
      ConfigOutOfRange::KeepDefault},
