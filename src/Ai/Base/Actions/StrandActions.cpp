@@ -299,10 +299,10 @@ bool StrandTaskAction::CarryBomb(BattlegroundSA& strand, Task const& task)
 }
 
 // Nothing stops a bot at a closed gate: its way leads through a broken one of each line that lies between
-bool StrandTaskAction::GoTo(BattlegroundSA& strand, Point const& at, float near)
+bool StrandTaskAction::GoTo(BattlegroundSA& strand, Point const& at, float reach)
 {
     Unit const* const mover = bot->GetVehicleBase() ? bot->GetVehicleBase() : bot;
-    if (Straight(At(*mover), at) <= near)
+    if (Straight(At(*mover), at) <= reach)
         return false;
 
     constexpr uint32 holdsMs = 1000;

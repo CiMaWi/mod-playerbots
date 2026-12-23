@@ -29,7 +29,7 @@ private:
     bool Man(BattlegroundSA& strand, uint32 first, uint32 last);
     bool Hunt(BattlegroundSA& strand, BgSide::Task const& task);
     bool CarryBomb(BattlegroundSA& strand, BgSide::Task const& task);
-    bool GoTo(BattlegroundSA& strand, BgSide::Point const& at, float near);
+    bool GoTo(BattlegroundSA& strand, BgSide::Point const& at, float reach);
     BgSide::Point ThroughGates(BattlegroundSA& strand, Unit const& mover, BgSide::Point const& at);
 
     // The last answer of ThroughGates: a search for a way is too dear for every tick
