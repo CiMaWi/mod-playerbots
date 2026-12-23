@@ -23,7 +23,8 @@ public:
 };
 
 // The answer: one tool that stops, sends away or slows him (HinderRules.h), before any damage. The fight's own rows do
-// the rest: the step away from him, the shield, the damage. A bot without a ready tool fights on at once
+// the rest: the step away from him, the shield, the damage. Who shoots may step
+// away at once; a bot without a ready tool fights on at once
 class HoldOffAction : public Action
 {
 public:
