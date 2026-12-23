@@ -46,6 +46,8 @@ std::vector<uint32> SpellCredits(uint32 spellId);
 std::vector<uint32> TriggersOf(uint32 spellId);
 // Adds to the uses what credits a kill target when a quest item's spell hits it, and the hand rows
 void GatherUseCredits(QuestUseGather& uses, std::unordered_set<uint32> const& kills);
+// Adds the quests' usable items, their spells and what those spells credit or summon (QuestGather::uses)
+void GatherUses(QuestGather& input);
 
 // PlannerQuestScenes.cpp, for the gather (world thread). What a giver's SmartAI does when its quest is accepted: starts
 // a path or a follow; turns on the player and credits the event when beaten; may start a scene (`spawns`: the giver's

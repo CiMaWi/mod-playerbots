@@ -27,6 +27,7 @@
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestIndex.h"
+#include "QuestLogWalk.h"
 #include "QuestPlaceGate.h"
 #include "QuestUseExecRules.h"
 #include "RpgMemos.h"
@@ -193,11 +194,13 @@ bool NewRpgBaseAction::CallQuestPerson()
             !ServesItself(place.entry, questId, ender) && due(questId) && wants(questId, ender))
             spots.push_back({place.entry, questId, ender});
     };
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-        if (uint32 const questId = bot->GetQuestSlotQuestId(slot))
-            if (Planner::QuestRecord const* const record = index->Find(questId))
-                for (uint32 const at : record->enders)
-                    look(at, questId, true);
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        if (Planner::QuestRecord const* const record = index->Find(questId))
+                            for (uint32 const at : record->enders)
+                                look(at, questId, true);
+                    });
     for (uint32 const at :
          index->GiversNear(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), CALL_OBJECT_YARDS))
         if (index->places[at].isObject)

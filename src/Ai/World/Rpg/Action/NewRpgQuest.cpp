@@ -825,36 +825,6 @@ bool NewRpgBaseAction::IsWithinInteractionDist(Object* questGiver)
     return false;
 }
 
-char const* NewRpgBaseAction::RestartRefusal(Quest const* quest, ObjectGuid giver)
-{
-    uint32 const questId = quest->GetQuestId();
-    if (bot->FindQuestSlot(questId) >= bot->GetQuestLogSize())
-        return "refused:log";
-    // The take's own checks (the giver offers it, the bot may talk to it, Player::CanTakeQuest but its status check,
-    // which the held quest fails), asked before the drop, so a take the game would refuse never empties the slot: the
-    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). A timed
-    // quest skips the one-at-a-time check, which its own running clock fails (WQC1). No give-up: QuestLogRules'
-    // Abandon is untouched, and the stats count no drop
-    Creature* const creature = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
-    if (!creature || !creature->hasQuest(questId))
-        return "refused:giver";
-    if (!bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
-        !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||
-        !bot->SatisfyQuestReputation(quest, false))
-        return "refused:bot";
-    if (!bot->SatisfyQuestExclusiveGroup(quest, false))
-        return "refused:group";
-    if (!bot->SatisfyQuestPreviousQuest(quest, false) || !bot->SatisfyQuestPrevChain(quest, false) ||
-        !bot->SatisfyQuestBreadcrumb(quest, false))
-        return "refused:earlier";
-    if (!bot->SatisfyQuestNextChain(quest, false))
-        return "refused:later";
-    if (!bot->SatisfyQuestDay(quest, false) || !bot->SatisfyQuestWeek(quest, false) ||
-        !bot->SatisfyQuestMonth(quest, false) || !bot->SatisfyQuestSeasonal(quest, false))
-        return "refused:time";
-    return bot->SatisfyQuestConditions(quest, false) ? nullptr : "refused:conditions";
-}
-
 bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
 {
     if (RestartRefusal(quest, giver))
