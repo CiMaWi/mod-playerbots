@@ -171,7 +171,7 @@ private:
         if (variant == 2)
             rules.FirmYards = 240.0f;
         // All stay at the last one until it has turned
-        else if (variant == 3 || variant == 5)
+        else if (variant == 3 || variant >= 5)
             rules.FirmYards = 1.0f;
 
         // And some ride back for our captain
