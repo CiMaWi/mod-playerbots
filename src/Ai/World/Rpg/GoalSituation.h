@@ -368,7 +368,7 @@ struct Situation
     std::vector<std::uint32_t> awayQuests;                    // sorted: the route's alone (QuestAway::Held, PT5)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
-    std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
+    std::vector<ClassTrip> classTrips;                        // PlanGoals fills: to the next place of each bonus quest
     std::vector<std::pair<std::uint32_t, std::uint32_t>> classCrumbs;  // PlanGoals: (quest, its breadcrumb in the log)
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
     RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route

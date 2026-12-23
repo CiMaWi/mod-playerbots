@@ -328,8 +328,8 @@ struct NotStarted
     Executor executor{Executor::None};
 };
 
-// What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another camp (a class
-// quest's lone trip to its giver), or the quest route (questing WQ18a)
+// What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another place (a class
+// quest's lone trip to its next place), or the quest route (questing WQ18a)
 enum class QuestRole : std::uint8_t
 {
     Delivery,
