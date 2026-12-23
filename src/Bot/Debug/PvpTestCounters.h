@@ -267,7 +267,21 @@ struct PvpTestCcCounters
     /* VR8: drinks that gave 2 % of the mana or more */ \
     X(SvDrinkPaid, "svDrinkPaid") \
     /* VR8: mana gained while seated, in tenths of a percent, summed */ \
-    X(SvDrinkMana, "svDrinkMana")
+    X(SvDrinkMana, "svDrinkMana") \
+    /* VA3: ms of the bot's life in each phase of its team's fight (TeamRead.h) */ \
+    X(TrOpeningMs, "trOpeningMs") \
+    X(TrEvenMs, "trEvenMs") \
+    X(TrPushMs, "trPushMs") \
+    X(TrHoldMs, "trHoldMs") \
+    /* VA3: pushes begun; with an enemy's death (not the one that ends the match); ended without; own deaths \
+       within 10 s of those */ \
+    X(TrPushes, "trPushes") \
+    X(TrPushKills, "trPushKills") \
+    X(TrPushFails, "trPushFails") \
+    X(TrPushPrice, "trPushPrice") \
+    /* VA3: readings compared with a mate's while both were free, and those that agreed */ \
+    X(TrPairs, "trPairs") \
+    X(TrSame, "trSame")
 
 enum class TacticCounter : uint8
 {

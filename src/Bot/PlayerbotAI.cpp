@@ -146,6 +146,7 @@
 #include "Steering.h"
 #include "SurvivalWatch.h"
 #include "TacticHooks.h"
+#include "TeamRead.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
@@ -777,6 +778,9 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     // PvP survival VR8: how the bot lives and dies in a counted match
     if (pvpTestCounting)
         SurvivalWatch::Tick(this);
+    // Arena team play VA3: how it reads its team's fight in a counted match
+    if (pvpTestCounting)
+        TeamRead::Tick(this);
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)
