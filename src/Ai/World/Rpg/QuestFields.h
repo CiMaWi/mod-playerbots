@@ -300,6 +300,7 @@ inline NeedKind KindOf(QuestExec::Work work)
         case QuestExec::Work::Object:
             return NeedKind::Object;
         case QuestExec::Work::Use:
+        case QuestExec::Work::Bring:  // the act that brings the source out
             return NeedKind::Use;
         case QuestExec::Work::Cast:
             return NeedKind::Cast;
@@ -375,6 +376,19 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
 {
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
     std::vector<NeedSource> sources;
+    // What the act is done at, and the sources it brings out, which a look takes when they are in sight
+    if (QuestBring const& bring = objective.bring; bring.how != BringHow::None)
+    {
+        if (BringsAtTarget(bring.how))
+            for (std::uint32_t const entry : bring.entries)
+                AddSource(sources, bring.how == BringHow::Object ? FieldKind::Object : FieldKind::Creature, entry,
+                          1.0f);
+        for (std::uint32_t const entry : objective.seek)
+            AddSource(sources, FieldKind::Creature, entry, 1.0f);
+        for (std::uint32_t const entry : objective.seekObjects)
+            AddSource(sources, FieldKind::Object, entry, 1.0f);
+        return sources;
+    }
     switch (kind)
     {
         case NeedKind::Talk:

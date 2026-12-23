@@ -14,6 +14,7 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_set>
@@ -96,6 +97,9 @@ bool QuestStatsLoaded();
 bool HandleQuestStats(ChatHandler* handler);
 // The quest's statistics per level band, under `planner quest <id>`
 void SendQuestStats(ChatHandler* handler, uint32 questId);
+// PlannerQuestBrings.cpp: adds the acts that bring a hidden source of a quest item out (QuestGather::brings). World
+// thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
+void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 

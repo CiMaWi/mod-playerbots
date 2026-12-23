@@ -1116,6 +1116,11 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         targets.insert(Detail::EntryKey(hit.creature, false));
     for (CreatorObject const& creator : input.uses.creators)
         targets.insert(Detail::EntryKey(creator.object, true));
+    // The spawns of what brings a hidden source out
+    GatherBrings(input, [&factsOf](uint32 entry) { return factsOf(entry).second; });
+    for (BringFact const& fact : input.brings)
+        if (BringsAtTarget(fact.how))
+            targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
     for (HitCredit const& hit : input.uses.hitCredits)
         targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
     for (HandUse const& use : input.uses.handUses)

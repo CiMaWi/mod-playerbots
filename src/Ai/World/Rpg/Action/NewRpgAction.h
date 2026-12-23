@@ -141,7 +141,8 @@ protected:
         Talk,
         Object,
         Use,
-        Beat
+        Beat,
+        Bring
     };
     // The engagement the held target's work takes (EngageHeld's dispatch)
     HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
@@ -194,6 +195,15 @@ protected:
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
     bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
+    // The sources an act brings out (QuestExec::Work::Bring, NewRpgQuestBring.cpp): the look for one that came, else
+    // for the act's target; the engagement of a target that is not killed; the act at a place (a trigger, an item),
+    // and the same for the open needs of an arrived order
+    bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
+    bool EngageBring(NewRpgInfo::DoQuest& data);
+    bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
+    bool WorkBring(NewRpgInfo::DoQuest& data);
+    // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
+    bool LootsBrought(NewRpgInfo::DoQuest const& data);
     // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),
     // or the creature that stands in the way of the use
     bool FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight);

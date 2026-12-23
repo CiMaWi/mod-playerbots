@@ -1244,6 +1244,17 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "quest-bring-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "src/Ai/Item"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-exec-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",

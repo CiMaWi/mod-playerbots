@@ -92,6 +92,15 @@ Planner::QuestUseRule const* RuleFor(Player* bot, NewRpgInfo::DoQuest const& dat
     return pick.rule;
 }
 
+// The item of the step's use, 0 for a class spell: what a fight's own item use must not answer for
+uint32 UsedItem(Player* bot, NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> index;
+    char const* word = nullptr;
+    Planner::QuestUseRule const* rule = RuleFor(bot, data, index, word);
+    return rule ? rule->itemId : 0;
+}
+
 // Whether the uses at the held target go on after the one just done (HandUse::step)
 bool GoesOn(NewRpgInfo::DoQuest const& data)
 {
@@ -379,7 +388,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         if (ItemUse::Pending(bot))
             return true;
         data.usePending = false;
-        if (ItemUse::LastInterrupted(bot) && ++data.useTries < Planner::QuestExec::USE_RETRIES)
+        if (ItemUse::LastInterrupted(bot, UsedItem(bot, data)) && ++data.useTries < Planner::QuestExec::USE_RETRIES)
         {
             data.useAskedAt = getMSTime();  // stands still and asks again
             return true;
