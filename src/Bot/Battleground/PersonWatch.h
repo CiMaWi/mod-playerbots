@@ -42,7 +42,7 @@ public:
         // Who is hit while riding past does not stay
         auto const recent = std::find_if(_track.begin(), _track.end(),
                                          [&](Step const& step) { return _track.back().Ms - step.Ms <= FIGHT_MS; });
-        return (_track.back().Fights && Straight(recent->At, _track.back().At) <= STAYS_YARDS) ||
+        return (_track.back().Fights && Straight(recent->At, _track.back().At) <= FIGHT_YARDS) ||
                (Watched() && Straight(_track.front().At, _track.back().At) <= STAYS_YARDS);
     }
 
@@ -79,6 +79,7 @@ public:
 private:
     static constexpr uint32_t DWELL_MS = 5000;
     static constexpr uint32_t FIGHT_MS = 2500;
+    static constexpr float FIGHT_YARDS = 10.0f;  // running on foot is 14 by then
     static constexpr float STAYS_YARDS = 15.0f;  // on foot one is twice as far by then
     static constexpr uint32_t GAP_MS = 3000;
 

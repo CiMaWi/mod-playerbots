@@ -76,10 +76,11 @@ private:
         return _given[member] == NO_TASK && !_state.Members[member].Human && !_state.Members[member].Led;
     }
 
-    // A player's own bots stay with that player until the player orders something
+    // A player's own bots stay with that player until the player sends them somewhere; to come along they need no order
     static bool Heeds(Member const& member, Task const& task)
     {
-        return !member.Human && (!member.Led || (task.Asker != NO_MEMBER && task.Asker == member.Leader));
+        return !member.Human && (!member.Led || (task.Asker != NO_MEMBER && task.Asker == member.Leader &&
+                                                 task.Key.Kind != TaskKind::Escort));
     }
 
     void Give(size_t member, size_t task)
@@ -104,7 +105,7 @@ private:
     }
 
     // A person counts for the task that fits what they do; nobody hands it to them. Nor are they the bots they ask for.
-    // Their own bots that stand there with them count as hands and hold no task
+    // Their own bots that keep a place with them count as hands there and hold no task
     void PlaceHumans()
     {
         for (size_t m = 0; m < _state.Members.size(); ++m)
@@ -119,6 +120,9 @@ private:
 
                 bool const there = !member.Passing && Straight(member.At, _tasks[t].At) <= AT_PLACE;
                 bool const onTheWay = member.Heading != NO_PLACE && member.Heading == _tasks[t].Key.Place;
+                if (member.Led && !KeepsWithItsPlayer(member, _tasks[t]))
+                    continue;
+
                 if (_filled[t] < _tasks[t].Wanted && (there || onTheWay))
                 {
                     if (member.Human)
@@ -129,6 +133,27 @@ private:
                 }
             }
         }
+    }
+
+    // The player stays there too, and has not sent this one elsewhere
+    bool KeepsWithItsPlayer(Member const& member, Task const& task) const
+    {
+        TaskKind const kind = task.Key.Kind;
+        if (kind != TaskKind::Guard && kind != TaskKind::Relieve && kind != TaskKind::HoldAssault)
+            return false;
+
+        if (std::any_of(_tasks.begin(), _tasks.end(),
+                        [&](Task const& other) {
+                            return other.Asker == member.Leader && other.Key.Kind != TaskKind::Escort &&
+                                   member.Holds == other.Key;
+                        }))
+            return false;
+
+        return std::any_of(_state.Members.begin(), _state.Members.end(),
+                           [&](Member const& player) {
+                               return player.Id == member.Leader && player.Alive && !player.Passing &&
+                                      Straight(player.At, task.At) <= AT_PLACE;
+                           });
     }
 
     // Who drives an engine keeps it: walkers with the same task stand nearer to where the engines wait
