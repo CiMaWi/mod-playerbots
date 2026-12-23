@@ -342,6 +342,19 @@ void Examples()
 
     NoteLock(record, 32, 4 * MS, start);
     Check(LockedSchools(record, start + 3 * MS) == 32 && LockedSchools(record, start + 4 * MS) == 0, "a lock ends");
+
+    // The bot's own locks: nature (8), 2 s later arcane (64)
+    Locks locks;
+    locks.Note(8, 5 * MS, start);
+    Check(locks.LeftOfAll(8, start + MS) == 4 * MS && locks.LeftOfAll(8 | 64, start + MS) == 0,
+          "with one of two schools locked the other is free");
+    locks.Note(64, 5 * MS, start + 2 * MS);
+    Check(locks.LeftOfAll(8 | 64, start + 3 * MS) == 2 * MS, "with both locked the first to end counts");
+    locks.Note(8, 5 * MS, start + 3 * MS);
+    Check(locks.LeftOfAll(8, start + 4 * MS) == MS, "a school that is locked keeps its clock");
+    Check(locks.LeftOfAll(8 | 64, start + 5 * MS) == 0 && locks.LeftOfAll(64, start + 5 * MS) == 2 * MS,
+          "a lock of one school ends alone");
+    Check(locks.LeftOfAll(0, start + 3 * MS) == 0, "no school, no lock");
 }
 
 void Styles()

@@ -3052,6 +3052,19 @@ std::uint32_t FoeBarredMs(PlayerbotAI* botAI, Player const* bot, Player* foe)
     return left;
 }
 
+// Whether the AI's own scan holds an enemy player that can be hit: one the bot perceives and nobody has fought with it
+// yet is in no combat reference. The scan runs at most once a second, for all its readers
+bool AnotherToHit(PlayerbotAI* botAI, Player* bot)
+{
+    GuidVector const attackers = botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get();
+    return std::any_of(attackers.begin(), attackers.end(),
+                       [botAI, bot](ObjectGuid const guid)
+                       {
+                           Player* const foe = guid.IsPlayer() ? ObjectAccessor::GetPlayer(*bot, guid) : nullptr;
+                           return ReadsFoe(bot, foe) && !FoeBarredMs(botAI, bot, foe);
+                       });
+}
+
 // Why a ranged bot can do no damage now, but for a cast at it, which only the step's bars tell. The scan of the
 // enemies ends at the first that can be hit: in most steps the first of all
 FightStandRules::Idle IdleNow(PlayerbotAI* botAI, Player* bot)
@@ -3072,7 +3085,8 @@ FightStandRules::Idle IdleNow(PlayerbotAI* botAI, Player* bot)
         if (!barred[count++])
             return idle;
     }
-    idle.barredMs = FightStandRules::BarredMs({barred.data(), count});
+    if (count && !AnotherToHit(botAI, bot))
+        idle.barredMs = FightStandRules::BarredMs({barred.data(), count});
     return idle;
 }
 
