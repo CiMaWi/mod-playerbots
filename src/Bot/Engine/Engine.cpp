@@ -342,6 +342,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 
     // The triggers' unmet power gates are this tick's (the fight tally's waiting evidence)
     botAI->powerGate.NewTick();
+    if (state == BOT_STATE_COMBAT)
+        botAI->GetBotSkill().BeginPass();
 
     // Logic cost LG6: the step stamp is open from here to the step's end (StepStamp.h); a step-kept value read by the
     // triggers, the actions' tests and the multipliers computes once between two actions
@@ -821,6 +823,10 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         if (traced)
             CombatRecord::OnTick(botAI, share, swinging);
     }
+
+    // Idle hands find what the bot overlooks (Overlook.h); who waits for its power is not idle
+    if (pass.Idle() && !GateUnmet(botAI->GetBot(), botAI->powerGate, getMSTime()))
+        botAI->GetBotSkill().NoticeUnseen();
 
     queue.RemoveExpired();
 

@@ -48,6 +48,7 @@ constexpr std::string_view TARGET_NONE = "none";
 constexpr std::string_view TARGET_SELF = "self";
 constexpr std::string_view CHOICE_KNOWN = "known";
 constexpr std::string_view CHOICE_EXECUTED = "executed";
+constexpr std::string_view CHOICE_OVERLOOKED = "overlooked";
 constexpr std::string_view CHOICE_STACKS = "stacks";  // a Renewal row's stack target (CF.79)
 constexpr std::string_view OFFENGINE_OPEN = "open";
 constexpr std::string_view OFFENGINE_STILL = "still";
@@ -62,16 +63,16 @@ constexpr std::size_t SALT_RETURN = 0x726574u;
 constexpr std::size_t SALT_CAST = 0x63617374u;
 constexpr std::size_t SALT_HOLD = 0x686f6c64u;
 constexpr std::size_t SALT_RELIEVE = 0x72656c76u;
-constexpr std::array<std::string_view, 14> REJECT_WORDS = {
-    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",    "sight",
-    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents", "held"};
+constexpr std::array<std::string_view, 15> REJECT_WORDS = {
+    "unknown",    "useless", "vetoed",   "not_known",  "cooldown", "range", "sight",     "target",
+    "impossible", "failed",  "no_power", "power_gate", "reagents", "held",  "overlooked"};
 
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Mana) == POWER_MANA);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Rage) == POWER_RAGE);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Focus) == POWER_FOCUS);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Energy) == POWER_ENERGY);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::RunicPower) == POWER_RUNIC_POWER);
-static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Held) + 1);
+static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Overlooked) + 1);
 
 CombatTally::TickReading ReadingOf(Player* player)
 {
@@ -474,6 +475,13 @@ void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uin
     }
 }
 
+void Overlooked(PlayerbotAI* botAI, std::string const& action, uint32 nowMs)
+{
+    Rejects rejects;
+    rejects.Add(botAI, nullptr, action, RejectReason::Overlooked, 0.0f);
+    Rejected(botAI, rejects, rejects.count, nowMs);
+}
+
 void OffEngineOpen(PlayerbotAI* botAI, Unit* enemy)
 {
     Player* const bot = botAI->GetBot();
@@ -754,6 +762,8 @@ void Rows(PlayerbotAI* botAI, bool write)
             alternatives.Add({CHOICE_EXECUTED, static_cast<float>(count.executed)});
             if (view.rows[i].kind == spec::Kind::Renewal)
                 alternatives.Add({CHOICE_STACKS, static_cast<float>(view.rows[i].stacks)});
+            if (count.overlooked)
+                alternatives.Add({CHOICE_OVERLOOKED, static_cast<float>(count.overlooked)});
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatRows, view.rows[i].action,
                                spec::KindWord(view.rows[i].kind), static_cast<float>(count.live), alternatives,
                                static_cast<uint32>(i));

@@ -2146,6 +2146,10 @@
         {
             "file": "overlook-selftest.cpp",
             "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Util",
+                "{core}/src/common",
                 "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Ai/World/Rpg",

@@ -61,7 +61,9 @@ enum class RejectReason : uint8
     PowerGate,  // a table row's power term was unmet (choice = the row's action, relevance 0), or the cast gate found
                 // the bot cannot pay the power or runes (relevance > 0)
     Reagents,   // the cast gate: a reagent or ammunition is missing
-    Held        // the cast gate: an area on a held enemy while one is free (CF.169 (1))
+    Held,       // the cast gate: an area on a held enemy while one is free (CF.169 (1))
+    Overlooked  // a due table row the bot does not see (Overlook.h; relevance 0): no candidate of the tick at all,
+                // while one it sees and passes over has another reason or none
 };
 
 // The cast test's refusal as a reject reason (no refusal: impossible)
@@ -109,6 +111,8 @@ void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
 // are not written and do not count against the limit
 void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging = false,
               bool skipImpossible = false);
+// combat_reject for a due table row the bot overlooks, as often as Rejected writes a pair
+void Overlooked(PlayerbotAI* botAI, std::string const& action, uint32 nowMs);
 // combat_known: the bot's active class abilities, highest ranks only, each row's value the bot's level; sets the bot's
 // combatKnownTraced
 void Known(PlayerbotAI* botAI);
@@ -117,8 +121,8 @@ void Known(PlayerbotAI* botAI);
 void KnownChanged(Player* player);
 // combat_table: the table's rows and standing state, at the first traced tick (first) and after a change
 void Table(PlayerbotAI* botAI, bool first);
-// combat_rows: at a fight's end, per table row its ticks live and times executed (write: the part lasted 0.1 s, CF.30);
-// clears the counts
+// combat_rows: at a fight's end, per table row its ticks live and times executed, and the ticks it was due but
+// overlooked where there were any (write: the part lasted 0.1 s, CF.30); clears the counts
 void Rows(PlayerbotAI* botAI, bool write = true);
 // combat_offengine (CF.31, MEASURES §1): a casttrace bot's open fight while its state is not BOT_STATE_COMBAT.
 // open: the enter edge when the tally newly opens (fields only, no AI value: the edge can run in the core's damage

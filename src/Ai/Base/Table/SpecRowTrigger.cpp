@@ -28,6 +28,7 @@
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "CombatTarget.h"
+#include "CombatTrace.h"
 #include "ControlRules.h"
 #include "CureTriggers.h"
 #include "DBCStores.h"
@@ -1300,9 +1301,13 @@ void SpecRowTrigger::Resolve()
     AiObjectContext* const context = botAI->GetAiObjectContext();
 
     Action* const action = context->GetAction(std::string(row->action));
+    rowAction = action;
     std::string castSpell;
     if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action))
         castSpell = cast->getSpell();
+    considersSpell = considers != Overlook::Kind::None && !castSpell.empty()
+                         ? context->GetValue<uint32>("spell id", castSpell)
+                         : nullptr;
     std::string const spell(AttackerRowRules::RowEffect(row->effect, castSpell, row->action));
     rule = KindRule::Make(botAI, *row, spell, castSpell);
     // KC.20: an Attacker row's unit is its action's own target value, read once here (the value caches per tick)
@@ -1488,8 +1493,19 @@ void SpecRowTrigger::Resolve()
 bool SpecRowTrigger::IsActive()
 {
     bool const live = Live();
-    if (live && TestConstraints::CombatTraced(botAI->testConstraints))
+    if (overlooked && rowAction)
+        botAI->GetBotSkill().NoteUnseen(considers, rowAction);
+
+    if (!(live || overlooked) || !TestConstraints::CombatTraced(botAI->testConstraints))
+        return live;
+
+    if (live)
         strategy->CountLive(index);
+    else
+    {
+        strategy->CountOverlooked(index);
+        CombatTrace::Overlooked(botAI, std::string(row->action), getMSTime());
+    }
     return live;
 }
 
@@ -1518,17 +1534,34 @@ bool SpecRowTrigger::Resolved()
     return strategy != nullptr;
 }
 
-bool SpecRowTrigger::Overlooked() const { return botAI->GetBotSkill().Overlooks(considers); }
-
-bool SpecRowTrigger::Live()
+bool SpecRowTrigger::Due(uint32 now)
 {
-    if (!Resolved() || Overlooked())
-        return false;
-
-    uint32 const now = getMSTime();
     return spec::IsLive(
         *row, strategy->StandingAt(index, now), [this, now]() { return RuleHolds(now); },
         [this, now](spec::Term const& term) { return TermHolds(term, now); });
+}
+
+bool SpecRowTrigger::Overlooks(bool due)
+{
+    if (considers == Overlook::Kind::None)
+        return false;
+
+    BotSkill& skill = botAI->GetBotSkill();
+    // A rule can hold while the spell cools: nothing has come up then. Read only where the answer is used
+    bool const up = due && skill.CanOverlook(considers) &&
+                    !(considersSpell && bot->GetSpellHistory()->HasCooldown(considersSpell->Get()));
+    return skill.Overlooks(considers, occasion, up, row->action, static_cast<uint32>(index));
+}
+
+bool SpecRowTrigger::Live()
+{
+    overlooked = false;
+    if (!Resolved())
+        return false;
+
+    bool const due = Due(getMSTime());
+    overlooked = Overlooks(due) && due;
+    return due && !overlooked;
 }
 
 // An owned instance keeps its own interval through needCheck; a registered trigger is never asked by needCheck here
@@ -1582,9 +1615,11 @@ bool SpecRowTrigger::FamilyTurn(uint32 now)
 
 // KC.21 (a): a member asks nothing of other members, so the asking ends; the answer holds for one time stamp (a family
 // of n rows asks at most n - 1 members per row and stamp)
+// It keeps its turn while the bot overlooks it: its family is of one kind (selftest overlook), so no other member is
+// seen either
 bool SpecRowTrigger::FamilyEligible(uint32 now)
 {
-    if (!Resolved() || !renewalRule || Overlooked())
+    if (!Resolved() || !renewalRule)
         return false;
     if (eligibleKnown && eligibleAt == now)
         return eligible;

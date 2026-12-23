@@ -84,6 +84,9 @@ public:
         return Pace::Ask(*_state, *_hesitation, row.Id, row.Rank, load, _nowMs, cooldownOver);
     }
 
+    // The combat engine's pass ends, the bot was free to press and nothing went out
+    bool Idle() const { return _keeps && !_pressed; }
+
     // Whether a held row that is possible is to be kept for the pass's end
     bool Keeps() const { return _keeps; }
     void Keep(uint32 id, Kept kept) { _kept.emplace_back(id, std::move(kept)); }
@@ -112,6 +115,7 @@ public:
     // The row ran
     Pace::Pressed Went(Row const& row)
     {
+        _pressed |= row.Press;
         return _state && Counts(row) ? Pace::Press(*_state, row.Id, row.Rank, _nowMs, row.Global) : Pace::Pressed();
     }
 
@@ -122,6 +126,7 @@ private:
     bool _asks = false;
     bool _inGap = false;
     bool _keeps = false;
+    bool _pressed = false;
     std::vector<std::pair<uint32, Kept>> _kept;
 };
 }  // namespace PacePass

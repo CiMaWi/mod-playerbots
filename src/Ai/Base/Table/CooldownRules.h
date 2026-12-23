@@ -39,7 +39,8 @@ enum class Reason : uint8_t
     RecentHard,  // hold: a hard fight not long ago
     Deadly,      // hold: deadly ground
     Reach,       // hold: the enemy player is out of sight or reach
-    Player       // use: an enemy player the bot can hurt now
+    Player,      // use: an enemy player the bot can hurt now
+    Overlooked   // use: a reason to hold the bot does not see (Overlook.h)
 };
 
 constexpr char const* ReasonName(Reason reason)
@@ -64,6 +65,8 @@ constexpr char const* ReasonName(Reason reason)
             return "reach";
         case Reason::Player:
             return "player";
+        case Reason::Overlooked:
+            return "overlooked";
     }
     return "hard";
 }

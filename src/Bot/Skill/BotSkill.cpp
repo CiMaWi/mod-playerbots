@@ -6,10 +6,13 @@
 
 #include "BotSkill.h"
 
+#include <algorithm>
+
+#include "Action.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
-#include "Timer.h"
+#include "WorldLog.h"
 
 BotSkill::BotSkill(PlayerbotAI* botAI, Player* bot) : botAI(botAI), bot(bot) {}
 
@@ -30,6 +33,9 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     hesitation = Pace::ComputeHesitation(own, speed, config.SkillGate.CurveExponent);
     pace = Pace::State();
     Pace::BeginFight(pace, getMSTime());
+    // The lines stay: they are the role's and the test's (ReadOverlooks)
+    overlook.What = Overlook::ComputeMind(own, skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Wisdom),
+                                          config.SkillGate.CurveExponent);
 }
 
 bool BotSkill::Full() const
@@ -61,7 +67,71 @@ bool BotSkill::Uses(Choice const& choice, uint64 occasion) const
     return ChoiceAnswer(choice, asker, context, Full(), occasion);
 }
 
-void BotSkill::ReadForcedOverlooks() { overlooked = Overlook::Forced(botAI, PlayerbotAI::IsHeal(bot, true)); }
+void BotSkill::BeginFight(uint32 nowMs)
+{
+    Pace::BeginFight(pace, nowMs);
+    Overlook::BeginFight(overlook, nowMs);
+    ReadOverlooks();
+}
+
+SkillReaction::Load BotSkill::ReadLoad() const
+{
+    uint32 players = 0;
+    uint32 creatures = 0;
+    for (Unit const* const attacker : bot->getAttackers())
+    {
+        if (attacker->IsPlayer())
+            ++players;
+        else if (!attacker->IsControlledByPlayer())
+            ++creatures;  // an enemy player's pet comes with him
+    }
+
+    SkillReaction::Load load;
+    load.Enemies = static_cast<uint8>(
+        std::min(Overlook::EnemiesThatWeigh(players, creatures, PlayerbotAI::IsTank(bot, true)), 255u));
+    load.HealthPct = static_cast<uint8>(std::min(bot->GetHealthPct(), 100.0f));
+    load.LostControl = bot->HasUnitState(UNIT_STATE_LOST_CONTROL);
+    load.OpenEvents = static_cast<uint8>(SkillReaction::OpenEvents(reactions.GetRing(), getMSTime()));
+    return load;
+}
+
+void BotSkill::ReadOverlooks() { Overlook::Read(overlook, botAI, PlayerbotAI::IsHeal(bot, true)); }
+
+bool BotSkill::Overlooks(Overlook::Kind kind, Overlook::Occasion& occasion, bool up, std::string_view what, uint32 ref)
+{
+    if (CanOverlook(kind))
+    {
+        uint32 const nowMs = getMSTime();
+        if (occasion.Begins(up, overlook.Fight, nowMs) && !Full())
+        {
+            uint32 burdens = 0;
+            auto const read = [&] { return burdens = Pace::BurdensOf(ReadLoad()); };
+            if (uint32 const lastsMs = Overlook::ComesUp(overlook, kind, read, nowMs))
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Overlook,
+                                   Overlook::KIND_WORDS[static_cast<std::size_t>(kind)], what, lastsMs / 1000.0f,
+                                   {{"wisdom", static_cast<float>(GetAttribute(BotAttribute::Wisdom))},
+                                    {"load", static_cast<float>(burdens)}},
+                                   ref);
+        }
+    }
+
+    return Overlooks(kind);
+}
+
+void BotSkill::NoticeUnseen()
+{
+    for (auto const& [kind, action] : unseen)
+    {
+        // What a test forces is never noticed
+        if (!CanOverlook(kind) || !action->isPossible() || !action->isUseful())
+            continue;
+
+        Overlook::Notice(overlook, kind, getMSTime());
+        noticed = true;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Overlook, "noticed", action->getName(), 0.0f);
+        return;
+    }
+}
 
 bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight(); }
 

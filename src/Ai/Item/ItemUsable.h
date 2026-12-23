@@ -92,7 +92,7 @@ struct BotUsable
     bool groundDeadly{false};
     std::uint32_t bigFight{0};
     std::array<std::uint32_t, BIG_NOTED> bigSpells{};
-    std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
+    std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // use bit 0x80 | against a player 0x40 | reason + 1
     HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
     // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
     LiveRules::LossWindow loss;
