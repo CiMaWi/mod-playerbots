@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Common.h"
+#include "Occasion.h"
 #include "PvpTestRecordRules.h"
 
 // Counters of a bot while a harness match runs (PlayerbotAI::SetPvpTestCounting). The bot fills them, the record
@@ -257,6 +258,8 @@ struct PvpTestCounterBlock
     PvpTestRecordRules::EndState End;
     // A priest in Spirit of Redemption: the death is noted, the one at the form's end is not a second death
     bool SpiritForm = false;
+    // VT7: the chances a tactic had, by kind (Occasion.h)
+    Occasion::State Occasions;
 };
 
 #endif

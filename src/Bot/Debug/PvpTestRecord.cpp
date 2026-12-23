@@ -115,7 +115,7 @@ std::string BotToJson(PvpTestBotRecord const& bot, std::vector<uint32> const& de
         "\"skill\":{},\"entered\":{},\"damage\":{},\"healing\":{},\"killingBlows\":{},\"deaths\":{},"
         "\"honorableKills\":{},\"casts\":{{\"interrupt\":{},\"defensive\":{},\"dispel\":{},\"crowdControl\":{},"
         "\"ccBreak\":{},\"targetSwitch\":{}}},{},\"real\":{},\"honor\":{},\"personalBefore\":{},"
-        "\"personalAfter\":{},\"mmrChange\":{},\"copyOf\":{},{},{}}}",
+        "\"personalAfter\":{},\"mmrChange\":{},\"copyOf\":{},{},{},{}}}",
         bot.Guid, Quote(bot.Name), Quote(PvpTestRecordWriter::ClassName(bot.ClassId)), static_cast<uint32>(bot.ClassId),
         static_cast<uint32>(bot.RaceId), static_cast<uint32>(bot.Level), Quote(bot.Spec), bot.GearScore,
         bot.Skill < 0 ? std::string("null") : std::to_string(bot.Skill), bot.Entered ? "true" : "false", bot.Damage,
@@ -124,7 +124,8 @@ std::string BotToJson(PvpTestBotRecord const& bot, std::vector<uint32> const& de
         NumberOrNull(bot.PersonalBefore), NumberOrNull(bot.PersonalAfter),
         bot.MmrChangeKnown ? std::to_string(bot.MmrChange) : std::string("null"),
         bot.CopyOf ? std::to_string(bot.CopyOf) : std::string("null"), PvpTestRecordRules::EndStateJson(bot.End),
-        PvpTestRecordRules::DeathsJson(bot.DeathTimes, deaths));
+        PvpTestRecordRules::DeathsJson(bot.DeathTimes, deaths),
+        PvpTestRecordRules::OccasionsJson(Occasion::NAMES, bot.Occasions));
 }
 
 std::string SideToJson(PvpTestSideRecord const& side, std::optional<double> margin, std::vector<uint32> const& deaths)
@@ -182,6 +183,12 @@ void PvpTestTakeEndFacts(PvpTestBotRecord& bot, PvpTestCounterBlock const& count
     bot.DeathTimes.clear();
     for (PvpTestRecordRules::DeathStamp const& death : counters.Died)
         bot.DeathTimes.push_back({PvpTestRecordRules::DeathMs(death.Stamp, now, elapsedMs), death.Sequence});
+
+    for (uint32 kind = 0; kind < Occasion::COUNT; ++kind)
+    {
+        PvpTestRecordRules::OccasionStamp const& occasion = counters.Occasions.Stats[kind];
+        bot.Occasions[kind] = {occasion.Count, PvpTestRecordRules::DeathMs(occasion.FirstStamp, now, elapsedMs)};
+    }
 
     if (counters.End.Read)
         bot.End = counters.End;

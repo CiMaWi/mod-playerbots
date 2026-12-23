@@ -62,10 +62,12 @@ struct PvpTestBotRecord
     // VT6 (additive): health and mana at the end of the fight, and each death with its time since the fight started
     PvpTestRecordRules::EndState End;
     std::vector<PvpTestRecordRules::Death> DeathTimes;
+    // VT7 (additive): the chances a tactic had, by kind (Occasion.h)
+    std::array<PvpTestRecordRules::OccasionFact, Occasion::COUNT> Occasions{};
 };
 
-// The end facts a counting bot kept (deaths, and the arena's read at its end) into its record; elapsedMs is the length
-// of the fight now
+// The end facts a counting bot kept (deaths, occasions, and the arena's read at its end) into its record; elapsedMs is
+// the length of the fight now
 void PvpTestTakeEndFacts(PvpTestBotRecord& bot, PvpTestCounterBlock const& counters, uint32 elapsedMs);
 // The end state as the player has it now, for a bot the arena's end did not read (open world, stopped match)
 void PvpTestReadEndState(PvpTestBotRecord& bot, Player const* player);

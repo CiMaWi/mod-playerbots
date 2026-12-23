@@ -746,6 +746,8 @@ public:
     void AddPvpTestMissedDeath(uint32 deaths);
     void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
+    // The block to write into while the match counts, else null (Occasion)
+    PvpTestCounterBlock* GetPvpTestCountingBlock() { return pvpTestCounting ? pvpTestCounters.get() : nullptr; }
     void CountPvpTestReceivedCc(uint32 drGroup);
     void CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune);
     void CountPvpTestOwnBreak()
