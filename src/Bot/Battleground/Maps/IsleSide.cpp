@@ -140,7 +140,8 @@ private:
             engines.begin(), engines.end(),
             [&](uint32 number)
             {
-                Creature const* const engine = bg.GetBGCreature(number);
+                // GetBGCreature reports every engine that is not built yet as an error
+                Creature const* const engine = bg.GetBgMap()->GetCreature(bg.BgCreatures[number]);
                 return engine && engine->IsAlive() && engine->GetVehicleKit() &&
                        !engine->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) && !engine->GetVehicleKit()->IsVehicleInUse() &&
                        Straight({engine->GetPositionX(), engine->GetPositionY()}, park) < stillThere;
