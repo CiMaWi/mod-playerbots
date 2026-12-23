@@ -192,11 +192,16 @@ inline uint32_t Expires(uint8_t score, uint32_t now)
     return lifetime ? now + lifetime : 0;
 }
 
-// Sources whose items, levels and spells the server hands out (factory, manager), not the bot's play
+// The source of an equip that puts the bot's own gear back on (a stored set, the weapon after a fishing trip)
+constexpr char const* GEAR_BACK_SOURCE = "gear_back";
+
+// Sources whose items, levels and spells are no gain of the bot's play: the server hands them out (factory, manager)
+// or the bot had them before
 inline bool HandedOut(std::string_view source)
 {
-    return source.substr(0, 4) == "mgr_" || source.find("maintenance") != std::string_view::npos ||
-           source.find("autogear") != std::string_view::npos || source.find("auto gear") != std::string_view::npos;
+    return source.substr(0, 4) == "mgr_" || source == GEAR_BACK_SOURCE ||
+           source.find("maintenance") != std::string_view::npos || source.find("autogear") != std::string_view::npos ||
+           source.find("auto gear") != std::string_view::npos;
 }
 
 // The value of key in a facts text ("key=value;key=value;"), or none
