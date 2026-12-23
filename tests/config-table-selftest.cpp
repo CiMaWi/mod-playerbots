@@ -527,7 +527,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 14, "Reaction");
+        visit(ReactionFamily, 13, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");

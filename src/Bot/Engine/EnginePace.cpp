@@ -64,6 +64,8 @@ EnginePace::Button const& EnginePace::ButtonOf(Action* action)
         button.Press = true;
         button.Offer = true;
     }
+    else if (action->getName() == "strike totem" || action->getName() == "search hidden")
+        button.Press = true;  // it casts what fits, on the global cooldown
 
     return buttons.emplace(action, button).first->second;
 }

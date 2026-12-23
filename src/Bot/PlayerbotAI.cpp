@@ -663,7 +663,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // and the busy bot
     frame.nowMs = getMSTime();
     frame.busyModel = tactics->BusyModel(pvpSkill);
-    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt, focus and defensive
+    // The tactics' check hook: the opponent memory, the tracking ring and the interrupt and focus
     // followers, for a bot the live test admits (the meter's count of live AI checks)
     perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(frame.nowMs, frame.busyModel, probed));
 
@@ -4429,6 +4429,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             {
                 TacticHooks::NoteTurnWait(*tactics, target);
                 SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+                LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
             }
 
             return refuse();
