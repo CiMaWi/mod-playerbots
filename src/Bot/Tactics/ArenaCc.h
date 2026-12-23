@@ -25,7 +25,7 @@
 // sees (auras with durations, cast bars, the combat log): no bots, no config singleton, no allocation. Their rolls
 // hash the caller's seed (a guid) per window (RollWindow), so the same input gives the same answer. The core's data of
 // each row (DR group, duration of the rank the bot knows, PvP cap, cast time, range) come from ArenaCcSpells.h. G4b's
-// CcTacticStrategy (tactic cc, cc ready, team cc) calls it (G5a: pvp trinket); .playerbots tactics selftest cc too.
+// ControlStrategy (tactic cc, cc ready, team cc) calls it (G5a: pvp trinket); .playerbots tactics selftest cc too.
 
 constexpr uint8 CC_DR_GROUP_COUNT = 21;   // the core's DiminishingGroup values, 0-20 (PvpTestCounters.h's names)
 constexpr uint8 CC_DR_LEVEL_IMMUNE = 3;   // DIMINISHING_LEVEL_IMMUNE: after three CC of a group the target is immune

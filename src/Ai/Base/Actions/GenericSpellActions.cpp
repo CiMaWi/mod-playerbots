@@ -10,7 +10,6 @@
 #include <unordered_set>
 
 #include "Awareness.h"
-#include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "DispelFacts.h"
 #include "Event.h"

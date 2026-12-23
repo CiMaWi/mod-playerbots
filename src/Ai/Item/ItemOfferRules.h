@@ -40,7 +40,7 @@
 //
 // WI16 (PLAN 3.8, the chain): among the consumed answers of one need a non-potion is weighed before a potion (a
 // healthstone or a rune before the fight's one potion), each class strongest first. Two rules of usable (EntryUsable):
-// in an arena a consumed heal is the PvP tactics' (CcTacticStrategy's potion gate holds the healthstone and the
+// in an arena a consumed heal is the PvP tactics' (DefensiveTacticStrategy's potion gate holds the healthstone and the
 // healing potion), never the offer's; a channelled use (a bandage) only while no enemy hits the bot and it stands, and
 // a channelled heal not while the engine's Recently Bandaged is on the bot.
 //
