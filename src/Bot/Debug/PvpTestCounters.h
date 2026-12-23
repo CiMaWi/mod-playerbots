@@ -85,9 +85,6 @@ struct PvpTestCcCounters
     X(ReCcs, "reCcs") \
     /* G4c-d: their |gap|, summed */ \
     X(ReCcGapMs, "reCcGapMs") \
-    /* G5a: the bot's breaks of a CC on it (pvp trinket, racials) that did not matter (CcMatters false: the \
-       wasted-break roll of a low skill) */ \
-    X(BreakWasted, "breakWasted") \
     /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \
@@ -123,14 +120,6 @@ struct PvpTestCcCounters
     X(FocusCc, "focusCc") \
     /* G4e: interrupts on an enemy that was neither the bot's target nor its focus */ \
     X(SwitchKick, "switchKick") \
-    /* G5d: self-defensive cooldowns pressed by the Defensive tactic */ \
-    X(DefSelf, "defSelf") \
-    /* G5d: defensives pressed on a partner (blessing of protection, pain suppression, ...) */ \
-    X(DefPartner, "defPartner") \
-    /* G5d: bursts the sampler detected */ \
-    X(DefBurst, "defBurst") \
-    /* G5d: the bot died with a self-defensive ready (known, not on cooldown) */ \
-    X(DeathsDefReady, "deathsDefReady") \
     /* G5e: casts the bot cancelled on purpose as a bait */ \
     X(Fakes, "fakes") \
     /* G5e: an enemy kick within the baited window after a fake cancel */ \
@@ -165,14 +154,6 @@ struct PvpTestCcCounters
     X(MeleeNearMs, "meleeNearMs") \
     /* G3a: FleeAction executions of a bot in a counted match */ \
     X(FleeRuns, "fleeRuns") \
-    /* G3b: drinks started */ \
-    X(Drinks, "drinks") \
-    /* G3b: of them in preparation */ \
-    X(PrepDrinks, "prepDrinks") \
-    /* G3b: drinks broken (enemy, combat, partner low) */ \
-    X(DrinkBroken, "drinkBroken") \
-    /* G3b: a drink wanted, none to use */ \
-    X(DrinkNoItem, "drinkNoItem") \
     /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
     X(IntDecided, "intDecided") \
     /* CF.340: casts of the Dispel tactic's dispel cc on party */ \

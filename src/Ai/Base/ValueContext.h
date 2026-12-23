@@ -27,7 +27,6 @@
 #include "DispelledValue.h"
 #include "DistanceValue.h"
 #include "DpsTargetValue.h"
-#include "DrinkTacticStrategy.h"
 #include "DuelTargetValue.h"
 #include "EnemyHealerTargetValue.h"
 #include "EnemyPlayerValue.h"
@@ -377,7 +376,6 @@ public:
         creators["fishing spot"] = &ValueContext::fishing_spot;
         creators["wait for attack time"] = &ValueContext::wait_for_attack_time;
         creators["combat start time"] = &ValueContext::combat_start_time;
-        creators["drink state"] = &ValueContext::drink_state;
         creators["equip pushed"] = &ValueContext::equip_pushed;
     }
 
@@ -670,7 +668,6 @@ private:
     }
     static UntypedValue* wait_for_attack_time(PlayerbotAI* botAI) { return new WaitForAttackTimeValue(botAI); }
     static UntypedValue* combat_start_time(PlayerbotAI* botAI) { return new CombatStartTimeValue(botAI); }
-    static UntypedValue* drink_state(PlayerbotAI* botAI) { return new DrinkStateValue(botAI); }
     static UntypedValue* equip_pushed(PlayerbotAI* botAI) { return new EquipPushedValue(botAI); }
 };
 

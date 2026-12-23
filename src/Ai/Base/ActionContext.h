@@ -22,11 +22,9 @@
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
 #include "ControlStrategy.h"
-#include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
 #include "DestroyItemAction.h"
 #include "DispelStrategy.h"
-#include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
 #include "FishingAction.h"
@@ -140,9 +138,6 @@ public:
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
         creators["dispel cc on party"] = &ActionContext::dispel_cc_on_party;
-        creators["self defensive"] = &ActionContext::self_defensive;
-        creators["prep drink"] = &ActionContext::prep_drink;
-        creators["safe drink"] = &ActionContext::safe_drink;
         creators["search hidden"] = &ActionContext::search_hidden;
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
@@ -392,9 +387,6 @@ private:
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
     static Action* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyAction(botAI); }
-    static Action* self_defensive(PlayerbotAI* botAI) { return new SelfDefensiveAction(botAI); }
-    static Action* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkAction(botAI); }
-    static Action* safe_drink(PlayerbotAI* botAI) { return new SafeDrinkAction(botAI); }
     static Action* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
     static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }

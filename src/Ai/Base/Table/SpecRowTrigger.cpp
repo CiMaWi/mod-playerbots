@@ -64,6 +64,7 @@
 #include "ThreatStrategy.h"
 #include "Timer.h"
 #include "TrinketStrategy.h"
+#include "Tune.h"
 #include "Value.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -864,7 +865,10 @@ private:
     // to an earlier step's (a hold, a short cooldown) that is due, enough and not held back
     bool DueAgainstPlayers(DefensiveRules::Facts facts, float burstS)
     {
-        if (AnswerRules::SAVE_ON && burstS > DefensiveRules::TierSeconds(spec::HealthTier::Critical) &&
+        // a test's careful side answers earlier (Tune.h def.hp)
+        float const early = Tune::Value(botAI, Tune::Key::DefHp, 0.0f);
+        facts.linePct = std::max(facts.linePct, early);
+        if (AnswerRules::SAVE_ON && early == 0.0f && burstS > DefensiveRules::TierSeconds(spec::HealthTier::Critical) &&
             Survival::Saves(bot, tool))
         {
             facts.tier = spec::HealthTier::Critical;

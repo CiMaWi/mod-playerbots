@@ -15,7 +15,6 @@
 #include "CombatTarget.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
-#include "DefensiveTacticStrategy.h"
 #include "EstimatedLifetimeValue.h"
 #include "GenericBuffUtils.h"
 #include "ItemUsable.h"

@@ -26,8 +26,6 @@ class SpellInfo;
 class Unit;
 struct CastNote;
 struct CcBotState;
-struct DefensiveBotState;
-struct DrinkBotState;
 struct FakeBotState;
 struct FocusTargetState;
 struct InterruptBotState;
@@ -100,17 +98,14 @@ public:
     CcBotState& GetCcState();
     // Interrupts (ArenaInterrupt.h, G5b): the bot's decisions on the enemy casts in view. The bot's own update.
     InterruptBotState& GetInterruptState();
-    // Defensives on burst (ArenaDefensive.h, G5d), fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
+    // Fake casts (NaturalCast.h, G5e), natural turning (NaturalTurn.h,
     // G2a) and tracking (NaturalMove.h, G2b): each bot's state, made at first use. The bot's own update (and the
     // aura or spell hooks on its map thread); the GM commands on the world thread while the maps wait.
-    DefensiveBotState& GetDefensiveState();
     FakeBotState& GetFakeState();
     TurnBotState& GetTurnState();
     TrackBotState& GetTrackState();
     // Natural paths (NaturalPath.h, G2c): the same
     PathBotState& GetPathState();
-    // The Drink tactic's state (ArenaDrink.h, G3b): the same
-    DrinkBotState& GetDrinkState();
     // The hook (CS5 design 4.1), on the bot's own update at each AI check, after RefreshNaturalTiming (the opponent
     // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
     // ran). probed: the check's context probe
@@ -164,12 +159,10 @@ private:
     std::unique_ptr<FocusTargetState> focusTarget;  // made at first use (GetFocusTarget); complete in BotTactics.cpp
     std::unique_ptr<CcBotState> ccState;                // made at first use (GetCcState); complete in BotTactics.cpp
     std::unique_ptr<InterruptBotState> interruptState;  // made at first use (GetInterruptState); the same
-    std::unique_ptr<DefensiveBotState> defensiveState;  // the same (GetDefensiveState)
     std::unique_ptr<FakeBotState> fakeState;            // the same (GetFakeState)
     std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)
     std::unique_ptr<TrackBotState> trackState;          // the same (GetTrackState)
     std::unique_ptr<PathBotState> pathState;            // the same (GetPathState)
-    std::unique_ptr<DrinkBotState> drinkState;          // the same (GetDrinkState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

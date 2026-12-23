@@ -502,8 +502,6 @@
                 "src/Ai/Item/ItemUseConfig.cpp",
                 "src/Bot/NaturalTraceConfig.cpp",
                 "src/Bot/Tactics/ArenaCcConfig.cpp",
-                "src/Bot/Tactics/ArenaDefensiveConfig.cpp",
-                "src/Bot/Tactics/ArenaDrinkConfig.cpp",
                 "src/Bot/Tactics/ArenaFocusConfig.cpp",
                 "src/Bot/Tactics/ArenaInterruptConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",

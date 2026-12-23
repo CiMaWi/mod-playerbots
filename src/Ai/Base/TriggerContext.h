@@ -11,9 +11,7 @@
 #include "BotStateTriggers.h"
 #include "ControlStrategy.h"
 #include "CureTriggers.h"
-#include "DefensiveTacticStrategy.h"
 #include "DispelStrategy.h"
-#include "DrinkTacticStrategy.h"
 #include "FishingTriggers.h"
 #include "GenericTriggers.h"
 #include "GroupProvisions.h"
@@ -37,7 +35,6 @@
 #include "StrikeTotemAction.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
-#include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "WaitForAttackTriggers.h"
 #include "WorldPvpStrategy.h"
@@ -121,12 +118,7 @@ public:
         creators["not dps target active"] = &TriggerContext::not_dps_target_active;
         creators["cc ready"] = &TriggerContext::cc_ready;
         creators["own cc target"] = &TriggerContext::own_cc_target;
-        creators["cc matters"] = &TriggerContext::cc_matters;
         creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
-        creators["burst"] = &TriggerContext::burst;
-        creators["burst potion"] = &TriggerContext::burst_potion;
-        creators["prep drink"] = &TriggerContext::prep_drink;
-        creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
@@ -406,12 +398,7 @@ private:
     static Trigger* not_dps_target_active(PlayerbotAI* botAI) { return new NotDpsTargetActiveTrigger(botAI); }
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
-    static Trigger* cc_matters(PlayerbotAI* botAI) { return new CcMattersTrigger(botAI); }
     static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }
-    static Trigger* burst(PlayerbotAI* botAI) { return new BurstTrigger(botAI, false); }
-    static Trigger* burst_potion(PlayerbotAI* botAI) { return new BurstTrigger(botAI, true); }
-    static Trigger* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkTrigger(botAI); }
-    static Trigger* safe_to_drink(PlayerbotAI* botAI) { return new SafeToDrinkTrigger(botAI); }
     static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }

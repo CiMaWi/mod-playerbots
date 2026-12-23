@@ -12,8 +12,6 @@
 #include <functional>
 #include <string>
 
-#include "ArenaDefensive.h"
-#include "ArenaDrink.h"
 #include "ArenaFocusTarget.h"
 #include "ArenaInterruptSim.h"
 #include "BotAttributesChecks.h"
@@ -50,7 +48,7 @@ struct TacticSuite
 
 // The suites; scope, cc and interrupt need the server (the command's parser, the spell store): Tactics.cpp runs them as
 // `.playerbots tactics selftest <name>`
-inline constexpr std::array<TacticSuite, 14> TACTIC_SUITES = {{
+inline constexpr std::array<TacticSuite, 12> TACTIC_SUITES = {{
     {"reaction", [](TacticCheck const& check, TacticSay const& say, TacticSuiteInputs const& inputs)
      { RunReactionChecks(check, say, inputs.Reaction, inputs.CurveExponent); }},
     {"attributes",
@@ -61,13 +59,10 @@ inline constexpr std::array<TacticSuite, 14> TACTIC_SUITES = {{
          RunFocusSampleChecks(check);
          ArenaFocusTargetTest::RunFocusTargetSelftest(check);
      }},
-    {"defensive",
-     [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDefensiveChecks(check); }},
     {"fake", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunFakeChecks(check); }},
     {"turn", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTurnChecks(check); }},
     {"track", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunTrackChecks(check); }},
     {"path", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunPathChecks(check); }},
-    {"drink", [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunDrinkChecks(check); }},
     {"growth",
      [](TacticCheck const& check, TacticSay const&, TacticSuiteInputs const&) { RunSkillGrowthChecks(check); }},
     {"followers",

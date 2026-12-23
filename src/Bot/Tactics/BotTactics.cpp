@@ -8,13 +8,10 @@
 
 #include <algorithm>
 
-#include "ArenaDefensive.h"
-#include "ArenaDrink.h"
 #include "ArenaInterrupt.h"
 #include "Battleground.h"
 #include "BotTacticsInternal.h"
 #include "CcState.h"
-#include "DefensiveTacticStrategy.h"
 #include "FocusBasics.h"
 #include "FocusTargetState.h"
 #include "Group.h"
@@ -42,19 +39,12 @@
 
 namespace
 {
-// A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5d, G5e, G2a, G2b, G2c):
+// A tactic state's numbers from the skill, the attributes and the gate's effort (G1b, G4b, G5e, G2a, G2b, G2c):
 // SetSkill for the states that exist, an accessor for a state it makes (CS16f: the states are made at first use)
 void FillParams(CcBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 effort)
 {
     PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     state.Params = ComputeCcParams(skill, attributes, effort, config.SkillGate.CurveExponent, config.TacticCc);
-}
-
-void FillParams(DefensiveBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 effort)
-{
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
-    state.Params =
-        ComputeDefensiveParams(skill, attributes, effort, config.SkillGate.CurveExponent, config.TacticDefensive);
 }
 
 void FillParams(FakeBotState& state, uint8 skill, BotAttributeValues const& attributes, uint8 /*effort*/)
@@ -100,15 +90,13 @@ void PlayerbotAI::SetPvpSkill(uint8 skill, uint8 firstRoll)
 
 void BotTactics::SetSkill(uint8 skill)
 {
-    // The tactic states' numbers (crowd control, defensive, fake, facing, tracking, paths), whatever
+    // The tactic states' numbers (crowd control, fake, facing, tracking, paths), whatever
     // their Enable says; skill 0 gives the skill-99 values. Only the states that exist: an accessor that makes one
     // later computes them from the same skill (FillParams)
     BotAttributeValues const& attributes = botSkill.GetAttributes();
     uint8 const effort = botSkill.GetTacticGate().Effort;
     if (ccState)
         FillParams(*ccState, skill, attributes, effort);
-    if (defensiveState)
-        FillParams(*defensiveState, skill, attributes, effort);
     if (fakeState)
         FillParams(*fakeState, skill, attributes, effort);
     if (turnState)
@@ -144,17 +132,6 @@ InterruptBotState& BotTactics::GetInterruptState()
         interruptState = std::make_unique<InterruptBotState>();
 
     return *interruptState;
-}
-
-DefensiveBotState& BotTactics::GetDefensiveState()
-{
-    if (!defensiveState)
-    {
-        defensiveState = std::make_unique<DefensiveBotState>();
-        FillParams(*defensiveState, botAI->GetPvpSkill(), botSkill.GetAttributes(), botSkill.GetTacticGate().Effort);
-    }
-
-    return *defensiveState;
 }
 
 FakeBotState& BotTactics::GetFakeState()
@@ -199,14 +176,6 @@ PathBotState& BotTactics::GetPathState()
     }
 
     return *pathState;
-}
-
-DrinkBotState& BotTactics::GetDrinkState()
-{
-    if (!drinkState)
-        drinkState = std::make_unique<DrinkBotState>();
-
-    return *drinkState;
 }
 
 // The pre-gate stepper (G5e's fake cast, G2a's turn): UpdateAI calls it on every Player::Update while its work bit,
@@ -302,19 +271,6 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
         TargetPick::Sample(botAI, nowMs);
     }
 
-    // G5d: the Defensive tactic's health sampler, focus and opener while it is on here; deaths with a self-defensive
-    // ready on both sides of a harness match
-    if (botAI->IsPvpTestCounting() || botAI->TacticEnabledHere(TacticId::Defensive))
-    {
-        if (PerfMonitor::IsEnabled())
-        {
-            PerfMonitorScope scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "Defensive::Follow"));
-            FollowDefensive(botAI, bot, nowMs);
-        }
-        else
-            FollowDefensive(botAI, bot, nowMs);
-    }
-
     return true;
 }
 
@@ -377,8 +333,7 @@ void BotTactics::LogLiveMiss() const
     std::array<bool, TACTIC_FOLLOWER_COUNT> const passes = {
         config.NaturalTrack.Enable && botAI->TacticEnabledHere(TacticId::Natural),
         InterruptFollows(config.TacticInterrupt) && botAI->TacticEnabledHere(TacticId::Interrupt),
-        botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0),
-        botAI->IsPvpTestCounting() || botAI->TacticEnabledHere(TacticId::Defensive)};
+        botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusTarget && focusTarget->Pick.Guid != 0)};
     for (uint32 index = 0; index < TACTIC_FOLLOWER_COUNT; ++index)
     {
         if (passes[index])

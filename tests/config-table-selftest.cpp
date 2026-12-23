@@ -22,8 +22,6 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaDefensiveConfig.h"
-#include "ArenaDrinkConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
 #include "ArenaOnlyConfig.h"
@@ -519,11 +517,9 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(RetiredFocusFamily, 22, "Focus, retired");
         visit(FocusTargetFamily, 3, "FocusTarget");
         visit(CcFamily, 15, "Cc");
-        visit(AvoidFamily, 17, "Avoid");
+        visit(AvoidFamily, 10, "Avoid");
         visit(InterruptFamily, 37, "Interrupt");
-        visit(DefensiveFamily, 30, "Defensive");
         visit(FakeFamily, 20, "Fake");
-        visit(DrinkFamily, 12, "Drink");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
         visit(SkillFamily, 12, "Skill");
@@ -781,9 +777,9 @@ void TestTacticFamilies()
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Trinket.Enable", "1"},
-                     {"Playerbots.Tactics.Trinket.Scope", " pve, Arena "},
-                     {"Playerbots.Tactics.Drink.Scope", "Moon"},
+    reader.values = {{"Playerbots.Tactics.Kite.Enable", "1"},
+                     {"Playerbots.Tactics.Kite.Scope", " pve, Arena "},
+                     {"Playerbots.Tactics.Dispel.Scope", "Moon"},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
     uint32 warned = 0;
@@ -798,9 +794,9 @@ void TestTacticFamilies()
     Check(missing("Playerbots.Tactics.OwnCc.Enable") == 0 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
               missing("Playerbots.Tactics.OwnCc.KnownFromSkill") == 0,
           "tactics: no key of a tactic's family is listed, a missing one never warns");
-    ConfigFamily<TacticSettings> const& drink = TacticSettingsFamily(static_cast<uint32>(TacticId::Drink));
-    Check(std::string(drink.Prefix) == "Playerbots.Tactics.Drink." && drink.Rows[0].Kind == ConfigKind::Retired &&
-              drink.Rows[1].Kind == ConfigKind::Retired && drink.Rows[2].Kind == ConfigKind::Tuning,
+    ConfigFamily<TacticSettings> const& fake = TacticSettingsFamily(static_cast<uint32>(TacticId::Fake));
+    Check(std::string(fake.Prefix) == "Playerbots.Tactics.Fake." && fake.Rows[0].Kind == ConfigKind::Retired &&
+              fake.Rows[1].Kind == ConfigKind::Retired && fake.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
     // The keys of the removed tactics Hold and Plan: known, so an old config that sets one gets no warning; not read
