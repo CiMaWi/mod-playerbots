@@ -42,6 +42,7 @@ namespace Loadout
 namespace
 {
 constexpr uint8 GROUPS = 2;
+constexpr uint32 GLYPH_LEVEL = 15;
 
 struct Group
 {
@@ -185,6 +186,9 @@ void Check(ChatHandler* handler, Player* bot, uint32 wantLevel)
                 faults.push_back(why);
         }
     }
+    // Bots buy their glyphs (economy EC.27), so a group without one is no fault; none in either group is a gap
+    if (level >= GLYPH_LEVEL && groups.count == GROUPS && !groups.group[0].glyphs && !groups.group[1].glyphs)
+        gaps.push_back("no group has glyphs");
     std::ostringstream out;
     out << "LOADOUT check " << bot->GetName() << ": " << (!faults.empty() ? "error" : (gaps.empty() ? "ok" : "gap"))
         << ", level " << level << " count " << uint32(groups.count) << " points " << groups.budget << " g1 "

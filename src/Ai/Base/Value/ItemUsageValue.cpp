@@ -109,8 +109,9 @@ ItemUsage ItemUsageValue::Calculate()
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
 
         // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
-        // errand's vendor before its craft bought the ink
-        if (Planner::SaleCraftUnits(path, itemId))
+        // errand's vendor before its craft bought the ink. The auction label (",bank") does not ask: the post pass
+        // lists the units beyond them (AuctionVisit.cpp ListUnits)
+        if (!parsed.countBank && Planner::SaleCraftUnits(path, itemId))
             return ITEM_USAGE_KEEP;
 
         // A recipe item the path learns from is kept (economy EC20): bought at the house or a vendor before the
