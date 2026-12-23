@@ -76,6 +76,7 @@ private:
     static constexpr uint32_t CARRIER_MS = 30000;
     static constexpr uint32_t CLEAR_MS = 8000;
     static constexpr int MANY_MORE = 2;
+    static constexpr float GUARD_OUT = 80.0f;  // so far from our flag a guard who meets them still speaks for it
 
     struct Spot
     {
@@ -129,8 +130,27 @@ private:
         }
 
         Spot& spot = _spots[key];
-        MemberId const by = Watcher(state, at);
-        int const foes = state.Enemies(at).Number;
+        MemberId by = Watcher(state, at);
+        int foes = state.Enemies(at).Number;
+        Point seenAt = at;
+        // Who guards our flag goes to meet them: they are called from there, not only once they are at the stand
+        if (key == OUR_FLAG)
+        {
+            for (Member const& member : state.Members)
+            {
+                if (!member.Alive || member.Human || member.Holds != guard || Straight(member.At, at) > GUARD_OUT)
+                    continue;
+
+                int const met = state.Enemies(member.At).Number;
+                if (met <= foes)
+                    continue;
+
+                foes = met;
+                by = member.Id;
+                seenAt = member.At;
+            }
+        }
+
         if (foes)
             spot.FoesMs = state.NowMs;
 
@@ -141,7 +161,7 @@ private:
         {
             int const friends =
                 static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(), [&](Member const& member)
-                                               { return member.Alive && Straight(member.At, at) <= AT_PLACE; }));
+                                               { return member.Alive && Straight(member.At, seenAt) <= AT_PLACE; }));
             bool const needsHelp = foes > friends;
             bool const isNews = !spot.Alarmed || (needsHelp && !spot.AskedForHelp) || foes >= spot.Number + MANY_MORE;
             if (!isNews)

@@ -1026,6 +1026,24 @@ void TestCalls()
         board.State.NowMs += 20 * SECOND;
         Check(book.Listen(board.State, {std::nullopt}).empty(), "not twice in half a minute");
     }
+    {
+        // Two guards of our flag met five 55 yd before it: nobody is at the stand, and nobody else speaks from there
+        TaskKey const ours = {TaskKind::Guard, NO_PLACE, Side::Us, true};
+        Point const before = {BASE.X + 55.0f, BASE.Y};
+        Board board(false);
+        board.Put(2, before).Foe(5, before);
+        board.State.Flags[0] = {Side::Us, FlagState::Home, BASE};
+        CallBook book;
+        Check(book.Listen(board.State, {std::nullopt, std::nullopt}).empty(), "who does not guard it says nothing");
+        board.State.Members[0].Holds = board.State.Members[1].Holds = ours;
+        Check(Said(book.Listen(board.State, {ours, ours})) == "help 5 by 1", "a guard calls who it meets before it");
+        CallBook far;
+        for (Member& member : board.State.Members)
+            member.At.X = BASE.X + 90.0f;
+        board.Foes.clear();
+        board.Foe(5, board.State.Members[0].At);
+        Check(far.Listen(board.State, {ours, ours}).empty(), "but not from the middle of the field");
+    }
 }
 
 // ---------------------------------------------------------------- a person's track
