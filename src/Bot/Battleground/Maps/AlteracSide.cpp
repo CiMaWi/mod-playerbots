@@ -162,6 +162,9 @@ private:
         // And no farther than the next place until the last one has turned
         if (variant == 2)
             rules.FirmYards = 240.0f;
+        // All stay at the last one until it has turned
+        else if (variant == 3)
+            rules.FirmYards = 1.0f;
 
         return rules;
     }
