@@ -22,6 +22,7 @@ constexpr uint32 HORDE_BANNER = 1;
 Strand::Gate GateOf(Battleground& bg, int number)
 {
     constexpr float enginesStand = 45.0f;
+    constexpr float attackersGather = 105.0f;
     constexpr float defendersWait = 25.0f;
     uint32 const object = Strand::GATE_OBJECTS[number];
     float const faces = BG_SA_ObjSpawnlocs[object][3];
@@ -32,6 +33,7 @@ Strand::Gate GateOf(Battleground& bg, int number)
     };
     Strand::Gate gate;
     gate.At = Strand::ObjectAt(object);
+    gate.Outside = from(attackersGather);
     gate.Before = from(enginesStand);
     gate.Behind = from(-defendersWait);
     if (number < static_cast<int>(Strand::GUNS.size()))
@@ -136,6 +138,8 @@ private:
             rules.GraveyardHands = (attack - 1) * 2;
         else if (attack == 3)
             rules.SecondLaneHands = 4;
+        else if (attack >= 4)
+            rules.CompanyHands = attack == 4 ? 8 : 6;
 
         return rules;
     }
