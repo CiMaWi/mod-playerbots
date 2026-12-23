@@ -84,7 +84,19 @@ int Hands(std::vector<Task> const& tasks)
     return hands;
 }
 
-std::vector<Task> Tasks(SideState const& state, Alterac::Field const& field, Alterac::Rules const& rules = {})
+// Two goals at a time and nobody bound to a fresh capture: every kind of task shows
+Alterac::Rules Spread()
+{
+    Alterac::Rules rules;
+    rules.MiddleHands = 5;
+    rules.CaptainHands = 13;
+    rules.CaptainGuards = 0;
+    rules.Window = 2;
+    rules.FirmYards = 0.0f;
+    return rules;
+}
+
+std::vector<Task> Tasks(SideState const& state, Alterac::Field const& field, Alterac::Rules const& rules = Spread())
 {
     Alterac::Gathering gathering;
     return Alterac::Tasks(state, field, rules, gathering);
@@ -97,7 +109,7 @@ void TestOpening()
     Task const* const middle = Find(tasks, TaskKind::Take, MIDDLE);
     Check(middle, "the middle");
     Check(!Find(tasks, TaskKind::Take, Alterac::MINE), "nobody goes into a mine by default");
-    Alterac::Rules miners;
+    Alterac::Rules miners = Spread();
     miners.MineHands = 2;
     Check(Find(Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
@@ -108,6 +120,11 @@ void TestOpening()
     Check(!Find(tasks, TaskKind::BossGroup, Alterac::BOSS), "their boss is for later");
     Check(Hands(Tasks(Army(10, {0, 0}), Opening())) == 10, "a small side splits the same way");
     Check(Tasks(Army(0, {0, 0}), Opening()).empty(), "nobody, nothing");
+
+    std::vector<Task> const usual = Tasks(Army(40, {0, 0}), Opening(), {});
+    Check(Hands(usual) == 40, "by default too everybody has something to do");
+    Check(Find(usual, TaskKind::Take, FIRST_TOWER) && !Find(usual, TaskKind::Take, FIRST_TOWER + 1),
+          "by default one of their places at a time");
 }
 
 void TestTowers()
@@ -186,7 +203,7 @@ void TestFirm()
     field.Captain.reset();
     field.Theirs[0].Assault = Side::Us;
     field.Theirs[0].TurnsAtMs = 200000;
-    Alterac::Rules rules;
+    Alterac::Rules rules = Spread();
     rules.Window = 1;
     std::vector<Task> tasks = Tasks(Army(40, {1000, 0}), field, rules);
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "without the rule they go on at once");
@@ -250,7 +267,7 @@ void TestCaptain()
     auto const at = [&](uint32_t ms) -> std::optional<Point>
     {
         stuck.NowMs = ms;
-        std::vector<Task> const tasks = Alterac::Tasks(stuck, field, {}, gathering);
+        std::vector<Task> const tasks = Alterac::Tasks(stuck, field, Spread(), gathering);
         Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
         return captain ? std::optional<Point>(captain->At) : std::nullopt;
     };
