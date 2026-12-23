@@ -6,10 +6,8 @@
 
 #include "PvpTestUtil.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <sstream>
 
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
@@ -50,23 +48,6 @@ bool CheckEnabled(ChatHandler* handler)
     return CommandFail(handler, "The PvP test harness is disabled (Playerbots.PvpTest.Enable = 0 at startup)");
 }
 
-std::string ToLower(std::string text)
-{
-    std::transform(text.begin(), text.end(), text.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return text;
-}
-
-std::string Trim(std::string const& text)
-{
-    size_t const first = text.find_first_not_of(" \t");
-    if (first == std::string::npos)
-        return "";
-
-    size_t const last = text.find_last_not_of(" \t");
-    return text.substr(first, last - first + 1);
-}
-
 std::vector<std::string> Tokenize(std::string const& text)
 {
     std::vector<std::string> tokens;
@@ -100,21 +81,6 @@ std::vector<std::string> Tokenize(std::string const& text)
         tokens.push_back(current);
 
     return tokens;
-}
-
-std::vector<std::string> Split(std::string const& text, char separator)
-{
-    std::vector<std::string> parts;
-    std::stringstream stream(text);
-    std::string part;
-    while (std::getline(stream, part, separator))
-    {
-        part = Trim(part);
-        if (!part.empty())
-            parts.push_back(part);
-    }
-
-    return parts;
 }
 
 std::string FormatDuration(uint32 ms)
