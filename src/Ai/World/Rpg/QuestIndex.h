@@ -285,6 +285,22 @@ struct QuestObjective
     std::int32_t needs{POI_NONE};  // a use: the slot of its item where the world gives it (QuestFetchRules.h)
 };
 
+// Whether the objective waits for the slot's item: a use's item, or a part of what it makes
+inline bool NeedsSlot(QuestObjective const& objective, std::int32_t slot)
+{
+    return slot != POI_NONE &&
+           (objective.needs == slot ||
+            std::find(objective.bring.parts.begin(), objective.bring.parts.end(), slot) != objective.bring.parts.end());
+}
+
+// Whether a slot the objective waits for is open
+template <typename Open>
+bool WaitsForSlot(QuestObjective const& objective, Open open)
+{
+    return (objective.needs != POI_NONE && open(objective.needs)) ||
+           std::any_of(objective.bring.parts.begin(), objective.bring.parts.end(), open);
+}
+
 // WT35a: what a quest's event is (QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT without an area trigger): an escort when
 // a giver's SmartAI starts a path or a follow on the quest's accept, another script's otherwise
 enum class QuestEvent : std::uint8_t
@@ -430,6 +446,8 @@ struct QuestGather
     std::uint32_t unresolved{0};  // places without a zone
     // the acts that bring a hidden source of a quest item out
     std::vector<BringFact> brings;
+    std::vector<SellFact> sells;  // the vendors of the quests' items
+    std::vector<MakeFact> makes;  // the quests' items made in the bags
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -468,8 +486,7 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
     {
         auto const inArea =
             std::remove_if(input.pois.begin(), input.pois.end(),
-                           [&locks](PoiInput const& poi)
-                           {
+                           [&locks](PoiInput const& poi) {
                                return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
                                                                                 poi.points.front().second);
                            });
@@ -698,7 +715,8 @@ public:
         index.sources = SourceTable::Build(std::move(input.sources));  // before the objectives, which read it
         index.BuildPlaces(std::move(input.places), input.relations);
         index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
-        index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings);
+        index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings,
+                              input.sells, input.makes);
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
@@ -897,7 +915,8 @@ private:
     // Kill and object targets get their spawn areas (computed once per target), the rest and targets without spawns
     // their POIs; area triggers make Explore objectives and the turn-in POI a Turnin objective
     void BuildObjectives(std::vector<TargetSpawn> targets, std::vector<PoiInput> pois,
-                         std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings)
+                         std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings,
+                         std::vector<SellFact> const& sells, std::vector<MakeFact> const& makes)
     {
         auto const targetLess = [](TargetSpawn const& a, TargetSpawn const& b)
         {
@@ -1135,11 +1154,98 @@ private:
             if (!objective.areas.empty())
                 objective.placeFrom = PlaceFrom::Sources;
         };
+        // Questing-coverage: an item only vendors have, at the nearest of them to where the quest is taken and ended,
+        // for each side
+        auto const placeBuy = [&](QuestRecord const& quest, QuestObjective& objective)
+        {
+            struct Offer
+            {
+                std::uint32_t vendor;
+                AreaPoint area;
+                float yards;
+            };
+            std::vector<Offer> offers;
+            for (SellFact const& sell : sells)
+                if (sell.item == objective.target && sell.hostileTo != TEAM_BOTH)
+                    for (AreaPoint area : areasOfTarget(sell.vendor, false))
+                    {
+                        area.notTeams = sell.hostileTo;
+                        float yards = std::numeric_limits<float>::max();
+                        for (std::vector<std::uint32_t> const* ends : {&quest.givers, &quest.enders})
+                            for (std::uint32_t const at : *ends)
+                                if (places[at].mapId == area.mapId)
+                                    yards = std::min(yards, std::hypot(places[at].x - area.x, places[at].y - area.y));
+                        offers.push_back({sell.vendor, std::move(area), yards});
+                    }
+            std::stable_sort(offers.begin(), offers.end(),
+                             [](Offer const& a, Offer const& b) { return a.yards < b.yards; });
+            std::vector<AreaPoint> areas;
+            std::array<std::size_t, SIDES> kept{};
+            for (Offer& offer : offers)
+            {
+                bool wanted = false;
+                for (std::uint8_t team = 0; team < SIDES; ++team)
+                    if (!(offer.area.notTeams & (1u << team)) && kept[team] < QuestBrings::VENDORS)
+                    {
+                        ++kept[team];
+                        wanted = true;
+                    }
+                if (!wanted)
+                    continue;
+                QuestBrings::AddEntry(objective.bring.entries, offer.vendor);
+                areas.push_back(std::move(offer.area));
+            }
+            if (areas.empty())
+                return;
+            objective.bring.how = BringHow::Buy;
+            std::tie(objective.areas, objective.placeFrom) = std::make_pair(std::move(areas), PlaceFrom::Sources);
+        };
+        // Questing-coverage: an item made in the bags, where its parts come from (each an own objective before it,
+        // QuestFetchRules.h), or where the quest is taken when that gives all of them. No place for a part: not made
+        auto const placeMake =
+            [&](QuestRecord const& quest, QuestObjective& objective, std::vector<QuestObjective>& fetches)
+        {
+            auto const fact = std::find_if(makes.begin(), makes.end(), [&](MakeFact const& make)
+                                           { return make.quest == quest.id && make.item == objective.target; });
+            if (fact == makes.end())
+                return;
+            std::vector<QuestObjective> added;
+            std::vector<AreaPoint> areas;
+            for (MakePart const& part : fact->parts)
+            {
+                auto const known = std::find_if(fetches.begin(), fetches.end(), [&part](QuestObjective const& fetch)
+                                                { return fetch.poiIndex == part.slot; });
+                if (known != fetches.end())
+                {
+                    known->count = std::max(known->count, part.count);
+                    areas.insert(areas.end(), known->areas.begin(), known->areas.end());
+                    continue;
+                }
+                QuestObjective fetch{ObjectiveKind::Item, part.item, part.count, part.slot, {}};
+                placeItem(fetch);
+                if (fetch.areas.empty())
+                    return;
+                areas.insert(areas.end(), fetch.areas.begin(), fetch.areas.end());
+                added.push_back(std::move(fetch));
+            }
+            if (fact->parts.empty())
+                for (std::vector<std::uint32_t> const* ends : {&quest.givers, &quest.enders})
+                    for (std::uint32_t const at : *ends)
+                        if (QuestPlace const& place = places[at]; areas.size() < QuestBrings::ENTRIES)
+                            areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0, place.hostileTo});
+            Detail::KeepLargest(areas);
+            if (areas.empty())
+                return;
+            fetches.insert(fetches.end(), added.begin(), added.end());
+            objective.bring = {.how = BringHow::Make, .entries = {fact->via}, .opens = fact->opens, .key = fact->key};
+            for (MakePart const& part : fact->parts)
+                objective.bring.parts.push_back(part.slot);
+            std::tie(objective.areas, objective.placeFrom) = std::make_pair(std::move(areas), PlaceFrom::Sources);
+        };
         // Questing-coverage: a use's item that the quest lets the world's creatures or chests drop becomes an own
         // objective before the use (QuestFetchRules.h); one no place gives, or one the bot holds, is not waited for
-        auto const addFetches = [this, &placeItem](QuestRecord& quest)
+        auto const addFetches = [this, &placeItem](QuestRecord& quest, std::vector<QuestObjective> fetches)
         {
-            std::vector<QuestObjective> fetches;
             auto const waitsFor = [&](std::int32_t slot, std::int32_t own)
             {
                 if (slot == POI_NONE || slot == own)
@@ -1167,6 +1273,7 @@ private:
 
         for (QuestRecord& quest : quests)
         {
+            std::vector<QuestObjective> parts;  // the fetches of what the quest makes
             for (QuestObjective& objective : quest.objectives)
             {
                 // An Explore objective keeps its trigger's place (PlaceFrom::Trigger, set above)
@@ -1204,6 +1311,8 @@ private:
                     }
                     if (!objective.sourceKinds && !objective.given)
                         placeBring(quest.id, objective);
+                    if (objective.placeFrom != PlaceFrom::Sources && !objective.given)
+                        placeMake(quest, objective, parts);
                 }
                 else if (objective.areas.empty() && objective.poiIndex != POI_NONE)
                 {
@@ -1267,7 +1376,12 @@ private:
                     if (UseSpell const* spell = uses.Spell(rule->spellId);
                         spell && spell->explores == quest.id && rule->objective < quest.objectives.size())
                         quest.event = QuestEvent::None;
-            addFetches(quest);
+            // An item that nothing above gives a place, or only a point of interest: bought
+            for (QuestObjective& objective : quest.objectives)
+                if (objective.kind == ObjectiveKind::Item && !objective.given && !objective.sourceKinds &&
+                    objective.use == UseHow::None && objective.bring.how == BringHow::None)
+                    placeBuy(quest, objective);
+            addFetches(quest, std::move(parts));
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
             // scene's creature) there is no talk to go to, and an event stays refused
             auto const placeTalk = [&](QuestObjective& objective)

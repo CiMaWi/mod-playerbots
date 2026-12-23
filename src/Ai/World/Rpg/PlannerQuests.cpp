@@ -420,6 +420,7 @@ void GatherUses(QuestGather& input)
         return true;
     };
 
+    std::unordered_map<uint32, std::vector<uint32>> const packed = PackedItems();
     std::unordered_set<uint32> kills;
     for (QuestRecord const& record : input.quests)
         for (QuestObjective const& objective : record.objectives)
@@ -435,6 +436,10 @@ void GatherUses(QuestGather& input)
             sources.push_back({id, quest->ItemDrop[i], 0, {}, POI_FIRST_FETCH + i});
         for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
             sources.push_back({id, quest->RequiredItemId[i], 0, {}, POI_FIRST_ITEM + i, true});
+        // What the start item's package holds is there as soon as the bot has opened it
+        if (auto const pack = packed.find(quest->GetSrcItemId()); quest->GetSrcItemId() && pack != packed.end())
+            for (uint32 const item : pack->second)
+                sources.push_back({id, item, 0, {}, POI_NONE});
         for (std::size_t i = 0; i < sources.size(); ++i)
         {
             bool const known = std::any_of(sources.begin(), sources.begin() + static_cast<std::ptrdiff_t>(i),
@@ -747,7 +752,7 @@ struct TalkCredits
     std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
-    std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
+    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
     std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
 };
 
@@ -1150,6 +1155,10 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (BringFact const& fact : input.brings)
         if (BringsAtTarget(fact.how))
             targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
+    // The vendors of the quests' items
+    GatherQuestItems(input, hostileTo);
+    for (SellFact const& sell : input.sells)
+        targets.insert(Detail::EntryKey(sell.vendor, false));
     for (HitCredit const& hit : input.uses.hitCredits)
         targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
     for (HandUse const& use : input.uses.handUses)

@@ -276,9 +276,8 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
 // Whether a use waits for its item, which the world must give first (QuestObjective::needs)
 inline bool Waits(QuestRecord const& quest, QuestObjective const& objective, QuestSlot const& slot)
 {
-    return objective.needs != POI_NONE &&
-           std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
-                       { return item.poiIndex == objective.needs && LeftOf(item, slot) > 0; });
+    return std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
+                       { return NeedsSlot(objective, item.poiIndex) && LeftOf(item, slot) > 0; });
 }
 
 inline float SecondsOf(QuestObjective const& objective)

@@ -380,7 +380,7 @@ Step Next(QuestRecord const& quest, LogState log, Open open, std::uint32_t mapId
         if (WorkOf(objective, team) == Work::Count || !open(objective.poiIndex))
             continue;
         // Questing-coverage: a use waits for the item its own objective fetches (QuestFetchRules.h)
-        if (objective.needs != POI_NONE && open(objective.needs))
+        if (WaitsForSlot(objective, open))
             continue;
         std::size_t const first = candidates.size();
         std::size_t left = SIZE_MAX;

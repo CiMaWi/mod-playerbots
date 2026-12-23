@@ -15,10 +15,13 @@
 #include "BotTravel.h"
 #include "Creature.h"
 #include "Item.h"
+#include "ItemTemplate.h"
 #include "ItemUse.h"
 #include "ItemUseIndex.h"
 #include "Log.h"
+#include "LootObjectStack.h"
 #include "NewRpgAction.h"
+#include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
@@ -44,7 +47,8 @@
 
 // Questing-coverage (`item_after_activation`): an item whose creature or container no spawn holds. The bot does the act
 // that brings the source out (QuestBringRules.h), then kills or opens what came as any other source. Each look asks
-// for the sources first, so a source that is there already, also another player's leaving, needs no act
+// for the sources first, so a source that is there already, also another player's leaving, needs no act. An act that
+// gives the item itself, bought from a vendor or made in the bags, has no source to wait for
 namespace
 {
 using Planner::BringHow;
@@ -97,6 +101,40 @@ void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 en
 {
     data.broughtAt = std::max<uint32>(getMSTime(), 1);
     Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
+}
+
+// Buys what the objective still lacks at the vendor the bot stands at. The word that ends the need, null when bought
+char const* BuyLacking(Player* bot, Creature* vendor, Planner::QuestObjective const& objective)
+{
+    uint32 const held = bot->GetItemCount(objective.target);
+    ItemTemplate const* const item = sObjectMgr->GetItemTemplate(objective.target);
+    VendorItemData const* const list = vendor->GetVendorItems();
+    if (!item || !list || held >= objective.count)
+        return nullptr;
+    for (std::size_t slot = 0; slot < list->m_items.size(); ++slot)
+    {
+        VendorItem const* const offer = list->m_items[slot];
+        if (!offer || offer->item != objective.target || offer->ExtendedCost)
+            continue;
+        uint32 const lot = std::max<uint32>(item->BuyCount, 1);
+        uint32 const lots = std::min<uint32>((objective.count - held + lot - 1) / lot, 255);
+        if (NewRpgInternal::BuyLots(bot, vendor, static_cast<uint32>(slot), objective.target, lots))
+            return nullptr;
+        return bot->HasEnoughMoney(static_cast<int32>(item->BuyPrice)) ? "not_bought" : "no_money";
+    }
+    return "not_sold";
+}
+
+// Opens the container item; its loot comes through the bot's loot path, as of any opened item (OpenItemAction)
+void OpenContainer(PlayerbotAI* botAI, Player* bot, Item* container)
+{
+    ObjectGuid const guid = container->GetGUID();
+    WorldPacket packet(CMSG_OPEN_ITEM, 2);
+    packet << container->GetBagSlot() << container->GetSlot();
+    bot->GetSession()->HandleOpenItemOpcode(packet);
+    LootObject loot;
+    loot.guid = guid;
+    botAI->GetAiObjectContext()->GetValue<LootObject>("loot target")->Set(loot);
 }
 }  // namespace
 
@@ -184,7 +222,8 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         ClearTarget(data);
         return true;
     }
-    bool const accepts = objective->bring.how == BringHow::Accept;
+    bool const buys = objective->bring.how == BringHow::Buy;
+    bool const accepts = buys || objective->bring.how == BringHow::Accept;  // both talk to it
     float const reach = accepts ? BRING_ACCEPT_YARDS : BRING_NEAR_YARDS;
     float const yards = bot->GetDistance(creature);
     bool const there = yards <= reach && (!accepts || bot->IsWithinLOSInMap(creature));
@@ -214,6 +253,18 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
         bot->StopMoving();
     if (!Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(creature);
+    if (buys)
+    {
+        char const* const word = BuyLacking(bot, creature, *objective);
+        Trace(bot, word ? "not_bought" : "bought", word ? word : "vendor",
+              static_cast<float>(bot->GetItemCount(objective->target)), data.questId,
+              {{"entry", static_cast<float>(entry)}, {"item", static_cast<float>(objective->target)}});
+        if (word)
+            return CloseWorked(data, word);
+        StandWorked(data);
+        ClearTarget(data);
+        return true;
+    }
     Quest const* const quest = sObjectMgr->GetQuestTemplate(data.questId);
     if (!quest || !RestartQuest(quest, data.targetGuid))
     {
@@ -284,7 +335,21 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             bot->StopMoving();
         if (bot->IsMounted())
             bot->Dismount();
-        ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(bot, item));
+        bool const opens = bring.how == BringHow::Make && bring.opens;
+        Item* const key = opens && item->IsLocked() ? bot->GetItemByEntry(bring.key) : nullptr;
+        ItemUse::UseResult result;
+        if (opens && !key)
+        {
+            if (item->IsLocked())
+                return first && CloseWorked(data, Planner::QuestExec::NO_ITEM);
+            OpenContainer(botAI, bot, item);
+            result.outcome = ItemUse::Outcome::Used;
+        }
+        else
+            result =
+                ItemUse::Use(bot, key ? ItemUse::OnItem(key, item, ItemUse::Caller::Quest) : RequestFor(bot, item));
+        if (key && (result.outcome == ItemUse::Outcome::Used || result.outcome == ItemUse::Outcome::Pending))
+            return true;  // unlocked, it is opened at the next ask
         if (result.outcome != ItemUse::Outcome::Used && result.outcome != ItemUse::Outcome::Pending)
         {
             LOG_DEBUG("playerbots", "[New RPG] {} quest {}: item {} refused, cause {}", bot->GetName(), data.questId,

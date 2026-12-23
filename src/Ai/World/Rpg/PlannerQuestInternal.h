@@ -100,6 +100,12 @@ void SendQuestStats(ChatHandler* handler, uint32 questId);
 // PlannerQuestBrings.cpp: adds the acts that bring a hidden source of a quest item out (QuestGather::brings). World
 // thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
+// PlannerQuestItems.cpp: what each container item always holds (item_loot_template at a full chance), items ascending
+std::unordered_map<uint32, std::vector<uint32>> PackedItems();
+// PlannerQuestItems.cpp: adds the vendors of the quests' items and how such items are made in the bags
+// (QuestGather::sells, makes). World thread, in GatherQuests after the uses; hostileTo: the sides a creature template
+// does not serve
+void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> const& hostileTo);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 
