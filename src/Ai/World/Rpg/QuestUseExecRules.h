@@ -40,14 +40,15 @@ struct UsePick
 };
 
 template <typename Iterator, typename Holds, typename Knows>
-UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind kind, Holds holds, Knows knows)
+UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind kind, Holds holds, Knows knows,
+                 std::uint8_t step = 0)
 {
     bool items = false;
     for (std::uint32_t const wanted : {objective, USE_COMPLETES_QUEST})
         for (Iterator it = first; it != last; ++it)
         {
             QuestUseRule const& rule = *it;
-            if (rule.objective != wanted || rule.kind != kind || rule.spellId == 0)
+            if (rule.objective != wanted || rule.kind != kind || rule.spellId == 0 || rule.step != step)
                 continue;
             items = items || rule.itemId != 0;
             if (rule.itemId ? holds(rule.itemId) : knows(rule.spellId))
@@ -55,6 +56,18 @@ UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind
         }
     return {nullptr, items ? NO_ITEM : NO_SPELL};
 }
+
+// Whether the objective's uses at one target go on after `step` (HandUse::step: a heal, then a blessing)
+template <typename Iterator>
+bool HasNextStep(Iterator first, Iterator last, std::uint32_t objective, std::uint8_t step)
+{
+    return std::any_of(first, last, [objective, step](QuestUseRule const& rule)
+                       { return rule.objective == objective && rule.step == step + 1; });
+}
+
+// How long a used target is held for the credit: the script's own time where the rule knows it (QuestUseRule::waitMs)
+constexpr std::uint32_t USE_HOLD_MS = 2500;
+inline std::uint32_t HoldMs(std::uint32_t waitMs) { return std::max(USE_HOLD_MS, waitMs); }
 
 // How far from the target the bot stands to use: inside the spell's range, and near enough to see the target
 inline float UseReach(float rangeYards)

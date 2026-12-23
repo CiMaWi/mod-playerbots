@@ -251,17 +251,6 @@ uint8 UseTargetsOf(SpellInfo const& info)
     return targets;
 }
 
-// A creature spawned lying dead (stand state or dynamic flag), as the corpses Symbol of Life and the vessels revive
-bool LooksDead(uint32 entry)
-{
-    constexpr uint32 STAND_STATE_MASK = 0xFF;
-    if (CreatureAddon const* addon = sObjectMgr->GetCreatureTemplateAddon(entry))
-        if ((addon->bytes1 & STAND_STATE_MASK) == UNIT_STAND_STATE_DEAD)
-            return true;
-    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
-    return creature && (creature->dynamicflags & UNIT_DYNFLAG_DEAD);
-}
-
 void AddNamed(UseSpell& spell, Condition const* condition)
 {
     if (!condition || condition->NegativeCondition)
@@ -363,7 +352,10 @@ void GatherUses(QuestGather& input)
                 spell.credits.push_back(static_cast<uint32>(effect.MiscValue));
             else if (effect.Effect == SPELL_EFFECT_CREATE_ITEM && effect.ItemType)
                 spell.creates = effect.ItemType;
+            else if (effect.Effect == SPELL_EFFECT_QUEST_COMPLETE && effect.MiscValue > 0)
+                spell.completes = static_cast<uint32>(effect.MiscValue);
         }
+        spell.triggers = TriggersOf(spellId);
         for (std::vector<uint32>* list : {&spell.summons, &spell.credits})
         {
             std::sort(list->begin(), list->end());
@@ -433,16 +425,6 @@ void GatherUses(QuestGather& input)
 
     // WT35g: a spell hit that turns a creature into a kill target (event 8 -> action 36), and the creatures whose
     // kill credits a kill target: their template's KillCredit, their death script's credit or cast of a credit spell
-    auto const spellCredits = [](uint32 spellId)
-    {
-        std::vector<uint32> credited;
-        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
-            for (SpellEffectInfo const& effect : info->GetEffects())
-                if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
-                    effect.MiscValue > 0)
-                    credited.push_back(static_cast<uint32>(effect.MiscValue));
-        return credited;
-    };
     for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
     {
         for (uint32 const credited : info.KillCredit)
@@ -462,12 +444,13 @@ void GatherUses(QuestGather& input)
             if (holder.action.type == SMART_ACTION_CALL_KILLEDMONSTER)
                 credited.push_back(holder.action.killedMonster.creature);
             else if (holder.action.type == SMART_ACTION_CAST)
-                credited = spellCredits(holder.action.cast.spell);
+                credited = SpellCredits(holder.action.cast.spell);
             for (uint32 const creature : credited)
                 if (kills.count(creature))
                     uses.killCredits.push_back({entry, creature});
         }
     }
+    GatherUseCredits(uses, kills);
 }
 
 // Whether a SmartAI row leads to an action `leads` names: the row itself, the rows it links or their timed action lists
@@ -706,7 +689,7 @@ struct TalkCredits
     std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
-    std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
+    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
     std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
 };
 
@@ -1092,6 +1075,11 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (BringFact const& fact : input.brings)
         if (BringsAtTarget(fact.how))
             targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
+    for (HitCredit const& hit : input.uses.hitCredits)
+        targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
+    for (HandUse const& use : input.uses.handUses)
+        for (uint32 const entry : use.entries)
+            targets.insert(Detail::EntryKey(entry, use.kind == UseKind::Object || use.kind == UseKind::Focus));
     // Game event spawns exist only while their event runs, as for the services
     std::unordered_set<uint32> const creatureEvents = EventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())

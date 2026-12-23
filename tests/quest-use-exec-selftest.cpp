@@ -659,6 +659,19 @@ void Picks()
     Check(rank.rule && rank.rule->spellId == 21, "the known rank of a class spell");
     UsePick const unknown = pick(1, UseKind::UnitAlive, {}, {});
     Check(!unknown.rule && std::string(unknown.word) == NO_ITEM, "the completing item rule's absence is no_item");
+    // Questing-coverage: two uses in order at one target
+    std::vector<QuestUseRule> steps = {rule(0, 0, 2052, UseKind::UnitAlive), rule(0, 0, 1243, UseKind::UnitAlive)};
+    steps[1].step = 1;
+    auto const any = [](std::uint32_t) { return true; };
+    for (std::uint8_t step = 0; step < 2; ++step)
+    {
+        UsePick const now = PickRule(steps.begin(), steps.end(), 0, UseKind::UnitAlive, any, any, step);
+        Check(now.rule == &steps[step], "the step's own spell");
+    }
+    Check(HasNextStep(steps.begin(), steps.end(), 0, 0) && !HasNextStep(steps.begin(), steps.end(), 0, 1) &&
+              !HasNextStep(steps.begin(), steps.end(), 1, 0),
+          "the heal has a step after it, the blessing none");
+    Check(HoldMs(0) == USE_HOLD_MS && HoldMs(15000) == 15000, "the script's own time holds the used target longer");
     std::vector<QuestUseRule> const spells = {rule(0, 0, 20, UseKind::UnitAlive)};
     UsePick const noSpell = PickRule(
         spells.begin(), spells.end(), 0, UseKind::UnitAlive, [](std::uint32_t) { return true; },

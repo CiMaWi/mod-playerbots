@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 9;           // 9: a talk credit's way (questing-coverage WQC1)
+constexpr std::uint32_t FORMAT = 11;          // 11: the acts that bring a hidden source out (questing-coverage)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -119,7 +119,7 @@ template <typename Io, Is<UseSpell> S>
 void Fields(Io& io, S& s)
 {
     io(s.spellId, s.targets, s.requiresDead, s.classFamily, s.focusId, s.rangeYards, s.focusYards, s.named,
-       s.focusObjects, s.summons, s.credits, s.creates, s.reagents);
+       s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes);
 }
 
 template <typename Io, Is<UseItem> S>
@@ -152,10 +152,22 @@ void Fields(Io& io, S& s)
     io(s.creature, s.credited);
 }
 
+template <typename Io, Is<HitCredit> S>
+void Fields(Io& io, S& s)
+{
+    io(s.spellId, s.entry, s.isObject, s.dead, s.credited);
+}
+
+template <typename Io, Is<HandUse> S>
+void Fields(Io& io, S& s)
+{
+    io(s.questId, s.goal, s.itemId, s.spellId, s.kind, s.entries, s.rangeYards, s.waitMs, s.step);
+}
+
 template <typename Io, Is<QuestUseGather> S>
 void Fields(Io& io, S& s)
 {
-    io(s.spells, s.items, s.hits, s.creators, s.transforms, s.killCredits);
+    io(s.spells, s.items, s.hits, s.creators, s.transforms, s.killCredits, s.hitCredits, s.handUses);
 }
 
 template <typename Io, Is<LootRow> S>
