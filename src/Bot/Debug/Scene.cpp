@@ -117,8 +117,8 @@ Slot* SlotOf(uint32 key)
 std::string_view WordOf(char const* word) { return word ? std::string_view(word) : std::string_view(); }
 
 // While the walk holds the bot (a wait, a danger) its move is stopped: the way the walk kept from where it stood and
-// that way's end, which it walks on when the hold ends (Steering.h, `keptHeights`); the layer's own short orders are
-// not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
+// that way's end, which it walks on when the hold ends (SteeringStore.h, `keptHeights`); the layer's own short orders
+// are not the bot's way. A way cut at its last point has no end of its own. False: no hold, the running move is the way
 bool FillKept(PlayerbotAI* botAI, SceneFormat::Frame& frame)
 {
     Steering::Store const* const steer = botAI->steering.get();

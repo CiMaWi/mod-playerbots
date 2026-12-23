@@ -137,8 +137,8 @@ enum class Mutant : std::uint8_t
     WalkGoalOpens,
     WalkGoalNoLapse,
     FightRefuses,
-    OrderRefused,    // SteeringRanks.h: a hide refuses an order
-    OrderIsNoWalk,   // SteeringRanks.h: only Raw::Move counts as a walk
+    OrderRefused,    // SteeringSourceRules.h: a hide refuses an order
+    OrderIsNoWalk,   // SteeringSourceRules.h: only Raw::Move counts as a walk
     HideUnderReach,  // the rank table: StandHide and FightReach swapped (the selftest's)
     NoCloseWay,
     CloseWayFirst,
