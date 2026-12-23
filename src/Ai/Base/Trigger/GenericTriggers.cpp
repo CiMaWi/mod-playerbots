@@ -74,11 +74,12 @@ bool HasPetTrigger::IsActive()
 bool PetAttackTrigger::IsActive()
 {
     Guardian* pet = bot->GetGuardianPet();
-    if (!pet)
-        return false;
-
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target)
+    uint64 const petGuid = pet && pet->IsAlive() ? pet->GetGUID().GetRawValue() : 0;
+    uint64 const targetGuid = target ? target->GetGUID().GetRawValue() : 0;
+    PetRules::SentOrder& sent = context->GetValue<PetRules::SentOrder>("pet attack order")->RefGet();
+    sent = PetRules::StillSent(sent, targetGuid, petGuid, false);
+    if (!pet || !target)
         return false;
 
     PetRules::OrderFacts facts;
@@ -100,8 +101,11 @@ bool PetAttackTrigger::IsActive()
         return PetRules::Orders(facts);
     };
     // The units' own state first: the control reading (an aura, then the group's claims) only when it decides
-    return std::any_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due) &&
-           !CombatTarget::BreakableControl(botAI, target);
+    if (std::none_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due))
+        return false;
+    bool const held = CombatTarget::BreakableControl(botAI, target);
+    sent = PetRules::StillSent(sent, targetGuid, petGuid, held);
+    return !held && !sent.target;
 }
 
 bool PetAutocastTrigger::IsActive()

@@ -80,6 +80,7 @@
 #include "PartyMemberValue.h"
 #include "PartyMemberWithoutAuraValue.h"
 #include "PartyMemberWithoutItemValue.h"
+#include "PetRules.h"
 #include "PetTargetValue.h"
 #include "PositionValue.h"
 #include "PossibleRpgTargetsValue.h"
@@ -238,6 +239,7 @@ public:
         creators["threat"] = &ValueContext::threat;
         creators["able tank"] = &ValueContext::able_tank;
         creators["pet autocast inputs"] = &ValueContext::pet_autocast_inputs;
+        creators["pet attack order"] = &ValueContext::pet_attack_order;
 
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
@@ -531,6 +533,11 @@ private:
     static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
     {
         return new ManualSetValue<uint64>(botAI, 0, "pet autocast inputs");
+    }
+    // The attack order last sent to the pet (PetRules::StillSent); a Reset makes a new one due
+    static UntypedValue* pet_attack_order(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<PetRules::SentOrder>(botAI, {}, "pet attack order");
     }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }

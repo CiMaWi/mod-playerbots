@@ -106,6 +106,7 @@
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
+#include "PetRules.h"
 #include "PetsAction.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -2325,6 +2326,8 @@ void PlayerbotAI::ChangeEngineOnCombat()
     NewRpgDoFishAction::OnCombat(this);
     // The steering layer's fight source steps while the fight lasts (CF13c, PHASES-D-E.md FP1)
     Steering::BeginFight(this);
+    // A respawned creature keeps its GUID
+    aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(GetEpochTime().count());
@@ -7390,6 +7393,7 @@ void PlayerbotAI::PetFollow()
     Pet* pet = bot->GetPet();
     if (!pet)
         return;
+    aiObjectContext->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
     pet->AttackStop();
     pet->CastStop();
     pet->ClearInPetCombat();

@@ -36,6 +36,22 @@ inline bool Orders(OrderFacts const& facts)
            !facts.channelling && !facts.targetHeld && !facts.dungeonOutOfCombat;
 }
 
+// One attack order per target: the core takes the target from a pet that finds no path to it, and an order repeated
+// for that would take the bot's turns. The core itself sends an idle pet at the bot's next cast or swing. Raw GUIDs, 0
+// for none; the value "pet attack order"
+struct SentOrder
+{
+    std::uint64_t target = 0;
+    std::uint64_t pet = 0;
+};
+
+// The sent order as it still counts: another target or pet, or a control on the target, makes a new order due. A pet
+// called back (follow, a control's call-off) and a new fight clear it where they happen
+inline SentOrder StillSent(SentOrder const& sent, std::uint64_t target, std::uint64_t pet, bool targetHeld)
+{
+    return sent.target == target && sent.pet == pet && !targetHeld ? sent : SentOrder{};
+}
+
 // One effect of a pet spell as the area test reads it (PetsAction fills it from SpellInfo)
 struct EffectFacts
 {

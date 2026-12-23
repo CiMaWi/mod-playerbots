@@ -36,6 +36,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
+#include "PetRules.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -1058,12 +1059,13 @@ private:
 
 // G4c-b pet call-off (Avoid.PetCallOffEnable): the bot's pets and guardians stop attacking, and stop a cast at, an
 // enemy the bot keeps out (at the list's refresh, on the bot's own update)
-void CcCallOffPets(Player* bot, CcBotState& state)
+void CcCallOffPets(PlayerbotAI* botAI, CcBotState& state)
 {
     auto const held = [&](ObjectGuid const& guid)
     {
         return !guid.IsEmpty() && std::find(state.Excluded.begin(), state.Excluded.end(), guid) != state.Excluded.end();
     };
+    Player* const bot = botAI->GetBot();
     for (Unit* const controlled : bot->m_Controlled)
     {
         if (!controlled || !controlled->IsInMap(bot))
@@ -1085,7 +1087,10 @@ void CcCallOffPets(Player* bot, CcBotState& state)
         }
 
         if (calledOff)
+        {
             ++state.PetCallOffs;
+            botAI->GetAiObjectContext()->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
+        }
     }
 }
 }  // namespace
@@ -1263,7 +1268,7 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
             consider(victim ? victim->GetGUID() : ObjectGuid::Empty);
         }
 
-        CcCallOffPets(bot, state);
+        CcCallOffPets(botAI, state);
     }
 
     return state.Excluded;
@@ -1361,6 +1366,7 @@ bool CcRetargetAction::Execute(Event /*event*/)
     Pet* const pet = bot->GetPet();
     if (pet && pet->GetVictim() == current)
         pet->AttackStop();
+    context->GetValue<PetRules::SentOrder>("pet attack order")->Reset();
 
     context->GetValue<Unit*>("current target")->Set(nullptr);
     bot->SetSelection(ObjectGuid::Empty);
