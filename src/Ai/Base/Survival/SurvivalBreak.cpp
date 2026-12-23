@@ -124,7 +124,7 @@ void ReadAnswers(PlayerbotAI* botAI, AuraType hold, HeldBy& held)
     SpecTableStrategy* const strategy = SpecTableStrategy::Of(botAI);
     if (!strategy)
         return;
-    float const physicalShare = PhysicalShare(botAI);
+    float const physicalShare = PhysicalShare(botAI, bot);
     AiObjectContext* const context = botAI->GetAiObjectContext();
     for (std::size_t i = 0; i < strategy->Table().count; ++i)
     {

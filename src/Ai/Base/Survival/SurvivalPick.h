@@ -7,6 +7,8 @@
 #ifndef PLAYERBOTS_SURVIVALPICK_H
 #define PLAYERBOTS_SURVIVALPICK_H
 
+#include <optional>
+#include <string>
 #include <string_view>
 
 #include "AnswerRules.h"
@@ -16,6 +18,7 @@
 class Player;
 class PlayerbotAI;
 class SpellInfo;
+class Unit;
 
 // PvP survival (VR3): the game side of AnswerRules. The class table's Defensive rows and self-heals stay the one list
 // of tools; the rows ask here in fights with players. The bot's map thread
@@ -24,8 +27,8 @@ namespace Survival
 // What the spell is; a spell the core does not know: no tool
 AnswerRules::Tool ToolOf(uint32 spellId);
 
-// The physical share of the damage the bot takes: measured, else what the classes of the players on it do
-float PhysicalShare(PlayerbotAI* botAI);
+// The physical share of the damage the bot or a member takes: measured, else what the classes of the players on it do
+float PhysicalShare(PlayerbotAI* botAI, Player* player);
 
 // The share of that damage the running protections of the bot take away, whoever cast them
 float Protected(Player const* bot, float physicalShare);
@@ -58,6 +61,14 @@ struct Pick
 // Whether a freeing tool is spent on what holds the bot in a fight with players (VR5, BreakRules). `frees`: the tool's
 // mechanics; `cooldownMs`: until it could be used again. Writes a survive decision when the answer for a hold changes
 bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
+
+// VR6: the mate the bot protects with this tool; nullptr: none. No value: nobody near fights a player, and the pick of
+// fights with creatures answers
+std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId);
+
+// The bot pressed a tool for the mate: his other mates see it, and a decision row says it. Nothing outside fights with
+// players
+void NoteProtects(PlayerbotAI* botAI, Unit* mate, std::string_view reason, std::string const& spell);
 
 // The first Defensive or self-heal row of the bot's table that is due, ready and fits the use. It answers while the
 // non-combat engine runs too. One answer per tick; it presses nothing

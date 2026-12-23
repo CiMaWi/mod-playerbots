@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <string_view>
 
 #include "BattlegroundEY.h"
@@ -26,6 +27,7 @@
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "TacticIds.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -494,6 +496,14 @@ Unit* PartyMemberToProtect::Calculate()
 {
     if (botAI->GetTactics().TacticActive(TacticId::Protect))
         return DefensivePartnerToProtect(botAI);
+
+    if (!qualifier.empty() && bot->GetGroup())
+    {
+        if (!spellId)
+            spellId = context->GetValue<uint32>("spell id", qualifier);
+        if (std::optional<Unit*> const mate = Survival::MateToProtect(botAI, spellId->Get()))
+            return *mate;
+    }
 
     Group* group = bot->GetGroup();
     if (!group)

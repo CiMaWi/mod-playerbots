@@ -866,7 +866,7 @@ private:
         }
         if (DefensiveRules::Reached(facts) == DefensiveRules::Reason::None)
             return false;
-        float const physicalShare = Survival::PhysicalShare(botAI);
+        float const physicalShare = Survival::PhysicalShare(botAI, bot);
         if (!AnswerRules::Fits(tool, physicalShare))
             return false;
         if (!DefensiveRules::Due(facts, big,
@@ -1007,6 +1007,23 @@ private:
     std::shared_ptr<ThreatHolds> holds;
     Value<uint32>* spellId = nullptr;
     bool wasDue = false;
+};
+
+// KC.24, VR6: a Heal row of scope Protect is due while the protect pick names a unit for its tool, the one its action
+// casts on
+class ProtectRowTrigger : public Trigger
+{
+public:
+    ProtectRowTrigger(PlayerbotAI* botAI, std::string const& spell)
+        : Trigger(botAI, "protect row"),
+          mate(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to protect", spell))
+    {
+    }
+
+    bool IsActive() override { return mate->Get() != nullptr; }
+
+private:
+    Value<Unit*>* mate;
 };
 
 uint32 SpellIdOf(AiObjectContext* context, std::string_view action)
@@ -1173,13 +1190,10 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell, st
                 rule.registered = "medium group heal setting";
             else if (row.scope == spec::HealScope::Pet)
                 rule.owned.reset(new PetHealTrigger(botAI, row.health));  // KC.19
+            else if (row.scope == spec::HealScope::Protect)
+                rule.owned.reset(new ProtectRowTrigger(botAI, spell));
             else
-            {
-                // KC.24: the save scope is due by the protect pick, the unit its action casts on
-                std::string const tier = std::string("party member ") + HealthWord(row.health);
-                rule.registered =
-                    row.scope == spec::HealScope::Protect ? std::string(MemberRowRules::ProtectRule(tier)) : tier;
-            }
+                rule.registered = std::string("party member ") + HealthWord(row.health);
             break;
         case spec::Kind::Form:
             owned(new BuffTrigger(botAI, spell));

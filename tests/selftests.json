@@ -1943,6 +1943,13 @@
             "success": "break-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "protect-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "protect-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "live-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

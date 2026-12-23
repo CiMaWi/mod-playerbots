@@ -82,7 +82,8 @@ private:
     PartyMemberToHeal* _heal = nullptr;
 };
 
-class PartyMemberToProtect : public PartyMemberValue
+// Qualified by the tool (VR6): fights with players ask whom it helps
+class PartyMemberToProtect : public PartyMemberValue, public Qualified
 {
 public:
     PartyMemberToProtect(PlayerbotAI* botAI, std::string const name = "party member to protect")
@@ -92,6 +93,9 @@ public:
 
 protected:
     Unit* Calculate() override;
+
+private:
+    Value<uint32>* spellId = nullptr;
 };
 
 class HealerLowMana : public PartyMemberValue

@@ -150,14 +150,14 @@ AnswerRules::Tool ToolOf(uint32 spellId)
     return AnswerRules::ToolOf(facts);
 }
 
-float PhysicalShare(PlayerbotAI* botAI)
+float PhysicalShare(PlayerbotAI* botAI, Player* player)
 {
-    Live::Reading const own = Live::Of(botAI, botAI->GetBot());
+    Live::Reading const own = Live::Of(botAI, player);
     if (own.loss.measured)
         return own.loss.physicalShare;
     float physical = 0.0f;
     uint32 count = 0;
-    ForPlayersOn(botAI->GetBot(),
+    ForPlayersOn(player,
                  [&](Player* enemy)
                  {
                      physical += PhysicalOf(enemy);

@@ -32,6 +32,11 @@ void WriteTarget(PlayerbotAI* botAI, Unit* enemy);
 // The bot spent a big damage cooldown on it, which shows for so long
 void WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs);
 
+// The bot spent a protection on a mate (PvP survival VR6)
+void WriteProtect(PlayerbotAI* botAI, Unit* mate);
+// Another bot of the group did, and the bot sees it
+bool ProtectedByMate(PlayerbotAI* botAI, Unit const* mate);
+
 // The goals of the mates that the bot sees now, read once for all the enemies it weighs
 struct Seen
 {
