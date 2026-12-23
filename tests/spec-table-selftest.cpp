@@ -2424,7 +2424,8 @@ void TestRogueSubtlety()
         return premeditation >= 0 && ambush > premeditation && dance > ambush && hemorrhage > dance &&
                hasTerm(view.rows[premeditation], spec::Atom::Has, "shadow dance", 0) &&
                hasTerm(view.rows[ambush], spec::Atom::Has, "shadow dance", 0) &&
-               hasTerm(view.rows[dance], spec::Atom::PowerAtLeast, {}, 80);
+               hasTerm(view.rows[dance], spec::Atom::PowerAtLeast, {}, 80) &&
+               hasTerm(view.rows[dance], spec::Atom::Trigger, "behind target", 0);
     };
     auto const stepBeforeSprint = [&](spec::TableView const& view)
     {
@@ -2433,7 +2434,8 @@ void TestRogueSubtlety()
         return step >= 0 && sprint > step && view.rows[step].purpose == spec::Purpose::Close;
     };
     Check(std::string_view(table.name) == "subtlety" && table.role == spec::Role::Melee, "subtlety: name and role");
-    Check(danceRowsHold(table), "subtlety: Premeditation and Ambush under the dance's aura, then the dance at 80");
+    Check(danceRowsHold(table),
+          "subtlety: Premeditation and Ambush under the dance's aura, then the dance at 80 from behind");
     Check(stepBeforeSprint(table), "subtlety: Shadowstep is the Close tool above Sprint");
     int const sinister = index(table, "sinister strike", spec::Kind::Builder);
     Check(sinister > index(table, "hemorrhage", spec::Kind::Builder) && table.rows[sinister].needCount == 1 &&
@@ -2450,6 +2452,13 @@ void TestRogueSubtlety()
                    spec::Builder("hemorrhage"));
     Check(!danceRowsHold(spec::TableView{"mutant", spec::Role::Melee, 0, noHas.rows.data(), noHas.rows.size()}),
           "mutant: dance rows without the aura term are caught");
+    static constexpr auto noBehind =
+        spec::Rows(spec::Builder("premeditation").When(spec::Has("shadow dance")),
+                   spec::Builder("ambush").When(spec::Has("shadow dance")),
+                   spec::Cooldown("shadow dance", spec::CooldownUse::Damage).When(spec::PowerAtLeast(80)),
+                   spec::Builder("hemorrhage"));
+    Check(!danceRowsHold(spec::TableView{"mutant", spec::Role::Melee, 0, noBehind.rows.data(), noBehind.rows.size()}),
+          "mutant: a dance without the position term is caught");
     static constexpr auto sprintFirst =
         spec::Rows(rogue::SprintRow, spec::MoveTool("shadowstep", spec::Purpose::Close));
     Check(!stepBeforeSprint(
