@@ -57,7 +57,8 @@ constexpr uint64 CcMechanicMask =
 
 // A running trace older than this belongs to a match that never ended (as MatchLog's captures)
 constexpr std::chrono::hours MaxAge{3};
-constexpr size_t MaxLiveTraces = 64;
+// As MatchLog's captures: no fewer than a run plays at once (256), since a match with trace=1 always keeps its trace
+constexpr size_t MaxLiveTraces = 256;
 constexpr uint32 PositionEveryMs = 1000;
 // Rows only deaths may use once the others have reached the caps
 constexpr uint32 MaxDeathReserve = 16;
@@ -206,7 +207,7 @@ std::atomic<uint32> LiveCount{0};
 // The lock-free filter per arena: Marks[id % MarkBuckets] counts the live traces whose instance ids fall into that
 // bucket (written under the lock, read without it). An arena whose bucket is 0 has no trace: its hooks return before
 // the PerfMonitor op and the lock. A bucket shared with a traced arena only sends the other arena's events on to the
-// lookup, which finds nothing (at most 64 live traces in 4096 buckets).
+// lookup, which finds nothing (at most 256 live traces in 4096 buckets).
 constexpr uint32 MarkBuckets = 4096;
 std::array<std::atomic<uint16>, MarkBuckets> Marks{};
 
@@ -948,9 +949,8 @@ bool MatchTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     return true;
 }
 
-// The hooks: each returns after one test while no trace runs (LiveCount 0), and in an
-// untraced arena after its mark, before the PerfMonitor op and the lock. The spell hooks also feed the natural tracer
-// (G0e), after its own one test.
+// The hooks: each returns after one test while no trace runs (LiveCount 0), and in an untraced arena after its mark,
+// before the PerfMonitor op and the lock. The spell hooks also feed the natural tracer (G0e), after its own one test.
 class MatchTraceSpellScript : public AllSpellScript
 {
 public:

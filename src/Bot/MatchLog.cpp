@@ -44,7 +44,8 @@ using Clock = std::chrono::steady_clock;
 // map) and is dropped; the longest arena is far shorter
 constexpr std::chrono::hours MaxAge{3};
 constexpr size_t MaxCaptures = 256;
-constexpr size_t MaxKept = 64;
+// Claims and hand-offs, one per harness match in flight (a claim pushed out loses its match's trace)
+constexpr size_t MaxKept = 256;
 constexpr uint32 StampLength = 14;
 
 // What the hook of a member update saw
