@@ -40,6 +40,16 @@ MapRules WarsongRules()
 {
     MapRules rules;
     rules.Middle = MIDDLE;
+    // One strong group that stays together. Found in live matches against the old play (2026-12-23): nothing lost and
+    // eleven won of twelve, where the numbers of the model lost as often as they won.
+    rules.Runners = 7;
+    rules.Muster = 5;
+    rules.MusterHunt = true;
+    rules.OneLane = true;
+    rules.TakeSpare = 1;
+    rules.RestEscorts = true;
+    rules.QuietLane = true;
+    rules.EscortsBothOut = 4;
     return rules;
 }
 
