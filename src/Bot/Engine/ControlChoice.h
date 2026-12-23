@@ -30,6 +30,7 @@ struct Enemy
     bool claimed = false;    // a mate casts a control at it or has just pressed one
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
+    float petWorth = 0.0f;  // above 0: an enemy's pet, worth so much; it comes after every player
 };
 
 // The controls an enemy may get
@@ -112,6 +113,8 @@ struct Choice
 // The worth of a control on an enemy that is not the bot's target. killOpen: another enemy is about to die
 constexpr float WorthOf(Enemy const& enemy, bool killOpen, Weights const& weights = WEIGHTS)
 {
+    if (enemy.petWorth > 0.0f)
+        return enemy.petWorth - 10.0f;
     float worth = enemy.casting ? weights.casting : 0.0f;
     if (enemy.healer)
         worth += weights.healer + (killOpen ? weights.healerInKill : 0.0f);

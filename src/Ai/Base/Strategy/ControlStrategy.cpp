@@ -23,6 +23,7 @@
 #include "CombatTarget.h"
 #include "ControlAuras.h"
 #include "ControlChoice.h"
+#include "EnemyPetFacts.h"
 #include "EnemyPicture.h"
 #include "FocusBasics.h"
 #include "GenericSpellActions.h"
@@ -340,6 +341,17 @@ CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
     return rows;
 }
 
+// Trial x6: 1 a pet gets only the rows no player can get (Banish, Scare Beast, Hibernate), 2 every row
+CcRowMask CcPetRows(PlayerbotAI* botAI, CcRowMask rows, Unit* unit)
+{
+    if (unit->IsPlayer() || Tune::Value(botAI, Tune::Key::Try6, 0.0f) != 1.0f)
+        return rows;
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+        if (CC_OPTIONS[index].UsableOnPlayers)
+            rows &= ~CcOptionBit(index);
+    return rows;
+}
+
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
 // bot's own is kept CC_TARGET_KEEP_MS
 CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params,
@@ -375,17 +387,37 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
         enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
+        // Trial x10: an enemy worth less is left alone
+        if (!enemy.ownTarget && ControlChoice::WorthOf(enemy, false) < Tune::Value(botAI, Tune::Key::Try10, 0.0f))
+            enemy.leftAlone = true;
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
             kept = enemies.size();
         units.push_back(unit);
         enemies.push_back(enemy);
+
+        Unit* const pet = Tune::Value(botAI, Tune::Key::Try6, 0.0f) > 0.0f ? unit->ToPlayer()->GetGuardianPet() : nullptr;
+        if (!pet || !pet->IsInMap(bot) || !pet->IsAlive() || !bot->IsValidAttackTarget(pet))
+            continue;
+
+        ControlChoice::Enemy held;
+        held.petWorth = EnemyPetRules::ControlWorth(EnemyPetFacts::Of(bot, pet));
+        if (held.petWorth <= 0.0f || pet == current)
+            continue;
+        held.teamDot = sparesDamaged && CcTeamDotOn(pet, bot);
+        held.held = CcUnitControlled(pet);
+        held.claimed = CcTeamCastingCcAt(bot, pet->GetGUID());
+        if (pet->GetGUID() == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
+            kept = enemies.size();
+        units.push_back(pet);
+        enemies.push_back(held);
     }
 
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
-        CcRowMask const rows =
-            CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit);
+        CcRowMask const rows = CcPetRows(
+            botAI, CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit),
+            unit);
         if (!rows || CcImmuneAll(unit))
             return false;
 
@@ -991,7 +1023,7 @@ bool CcReadyTrigger::IsActive()
     bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
     CcParams params = state.Params;
     if (chosen)
-        params.MinExpectedMs = std::min(params.MinExpectedMs, CC_WORTH_MS);
+        params.MinExpectedMs = std::min(params.MinExpectedMs, Tune::Value(botAI, Tune::Key::Try9, CC_WORTH_MS));
     bool const chains = params.Chains && config.CcChainEnable != 0;
     CcTargetPick pick;
     if (ready && !CcMoonTarget(botAI, bot, pick))
@@ -1026,7 +1058,7 @@ bool CcReadyTrigger::IsActive()
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
     if (chosen && !onMoon)
-        ready = CcRowsThatTake(ready, state, target);
+        ready = CcPetRows(botAI, CcRowsThatTake(ready, state, target), target);
     if (!ready || (immuneAll && !throughCyclone) || CcTeamBehind(bot, params))
     {
         state.ReadySinceMs = 0;
