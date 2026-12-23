@@ -122,9 +122,12 @@ private:
         Strand::Rules rules;
         int const defence = variant % 10;
         int const attack = variant / 10;
-        rules.SalliesOut = defence == 1 || defence == 2;
+        rules.SalliesOut = defence == 1 || defence == 2 || defence == 8;
+        if (defence >= 7)
+            rules.SallyHands = 9;
+
         if (defence >= 2)
-            rules.HunterShare = defence == 6 ? 2 : 1;
+            rules.HunterShare = defence == 6 ? 2 : defence == 8 ? 3 : 1;
 
         if (defence == 4 || defence == 5)
             rules.Gunners = 5 - defence;

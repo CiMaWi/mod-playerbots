@@ -155,6 +155,16 @@ void TestDefence()
     Check(Find(tasks, TaskKind::HuntEngine, 1)->Wanted == 15, "or everybody goes for the engine");
     sally.HunterShare = 3;
     Check(Find(Strand::Tasks(state, field, sally), TaskKind::Guard, 1)->At.Y == -90, "or the guards meet it");
+    sally.SallyHands = 9;
+    tasks = Strand::Tasks(state, field, sally);
+    Check(Find(tasks, TaskKind::HuntEngine, 1)->WaitsAt && Find(tasks, TaskKind::Guard, 1)->WaitsAt,
+          "they gather behind the gate first");
+    for (int i = 0; i < 9; ++i)
+        state.Members[i].At = field.Gates[1].Behind;
+
+    Check(!Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt, "and go when enough are there");
+    for (Member& member : state.Members)
+        member.At = {800, 0};
 
     field.TheirEngines.clear();
     field.Gates[1].State = Strand::GateState::Broken;

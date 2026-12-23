@@ -74,6 +74,7 @@ struct Rules
     float OnFootSeconds = 45.0f;
     int SecondLaneHands = 0;  // so many keep the other lane busy; 0: nobody
     int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
+    int SallyHands = 0;       // so many gather behind the gate before they go out; 0: each goes at once
     bool SalliesOut = false;  // the guards of a gate meet who shoots at it instead of waiting behind it
 };
 
@@ -228,6 +229,28 @@ private:
         return all;
     }
 
+    // Who goes out alone falls alone: behind the gate until there are enough, or some are out already
+    std::optional<Point> GathersAt(Gate const& gate, Point const& goal) const
+    {
+        constexpr int out = 3;
+        if (!_rules.SallyHands || gate.State == GateState::Damaged || Near(goal) >= out)
+            return std::nullopt;
+
+        int const alive =
+            static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [](Member const& member)
+                                           { return member.Alive && !member.Led && !member.Drives; }));
+        return Near(gate.Behind) >= std::min(_rules.SallyHands, alive) ? std::nullopt : std::optional(gate.Behind);
+    }
+
+    // Ours on foot
+    int Near(Point const& at) const
+    {
+        constexpr float around = 40.0f;
+        return static_cast<int>(std::count_if(
+            _state.Members.begin(), _state.Members.end(), [&](Member const& member)
+            { return member.Alive && !member.Led && !member.Drives && Straight(member.At, at) < around; }));
+    }
+
     void RunDefence()
     {
         if (_line == LINES.size())
@@ -264,7 +287,8 @@ private:
                 Add(TaskKind::Gunner, gates[i], *gate.Guns, std::min(_rules.Gunners, gate.GunsLeft), WORTH_GUNS);
 
             if (nearest)
-                Add(TaskKind::HuntEngine, gates[i], *nearest, std::max(_hands / _rules.HunterShare, 2), WORTH_HUNT);
+                Add(TaskKind::HuntEngine, gates[i], *nearest, std::max(_hands / _rules.HunterShare, 2), WORTH_HUNT)
+                    .WaitsAt = GathersAt(gate, *nearest);
 
             if (_rules.SalliesOut && danger[i])
                 stands[i] = nearest ? *nearest : gate.Before;
@@ -277,7 +301,8 @@ private:
         {
             int const share = count == 1 ? free : all ? free * danger[i] / all : (free + 1 - i) / 2;
             if (share)
-                Add(TaskKind::Guard, gates[i], stands[i], share, WORTH_GATE);
+                Add(TaskKind::Guard, gates[i], stands[i], share, WORTH_GATE).WaitsAt =
+                    _rules.SalliesOut && danger[i] ? GathersAt(_field.Gates[gates[i]], stands[i]) : std::nullopt;
         }
     }
 
