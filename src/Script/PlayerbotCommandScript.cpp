@@ -52,6 +52,7 @@
 #include "MoveSplineInit.h"
 #include "NaturalTrace.h"
 #include "PerfMonitor.h"
+#include "PictureCommand.h"
 #include "PlannerCommands.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -348,6 +349,8 @@ public:
             // Tests: a bot or a creature casts on order, a bot is hurt (they change the world: cheats)
             {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
             {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
+            // Class matchups VM4: what a bot saw of an enemy player (read only)
+            {"picture", PictureCommand::HandleCommand, SEC_PLAYER, Console::Yes},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
