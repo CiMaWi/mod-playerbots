@@ -984,7 +984,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (NewRpgHelpers::OnOrder(botAI))
         Planner::NotePickup(botAI, false, !npcOrGo.IsEmpty());
     if (!npcOrGo)
-        return false;
+        return CallQuestPerson();
 
     WorldObject* object = ObjectAccessor::GetWorldObject(*bot, npcOrGo);
     if (!object)

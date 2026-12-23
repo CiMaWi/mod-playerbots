@@ -99,6 +99,10 @@ bool HandleQuestStats(ChatHandler* handler);
 void SendQuestStats(ChatHandler* handler, uint32 questId);
 // PlannerQuestBrings.cpp: adds the acts that bring a hidden source of a quest item out (QuestGather::brings). World
 // thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
+// World thread, after the gather's relations: the givers and enders that no spawn holds and something calls. An item's
+// call goes into input.calls; the object whose click or talk calls one becomes the quest's giver or ender itself, so
+// the planner knows the place, and the bot calls the person there (NewRpgQuestCall.cpp)
+void GatherCalls(QuestGather& input);
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);

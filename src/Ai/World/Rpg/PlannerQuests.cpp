@@ -963,6 +963,9 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     relate(sObjectMgr->GetCreatureQuestInvolvedRelationMap(), false, true);
     relate(sObjectMgr->GetGOQuestRelationMap(), true, false);
     relate(sObjectMgr->GetGOQuestInvolvedRelationMap(), true, true);
+    GatherCalls(input);
+    for (QuestRelation const& relation : input.relations)
+        related.insert(Detail::EntryKey(relation.entry, relation.isObject));
 
     // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort); questing-4 QU25: one whose giver is beaten
     // down for it, the lowest such giver (TalkHow::Beat)

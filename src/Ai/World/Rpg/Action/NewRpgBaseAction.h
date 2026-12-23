@@ -133,6 +133,10 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
+    // Questing-coverage (`ender_by_script`, `giver_by_script`): no giver in reach offers anything, but one of the
+    // bot's quests ends at, or is given by, a person that an item in its bags or an object near it calls. True: the bot
+    // walks to the object, or stands and waits for the person, whom the giver search finds then (NewRpgQuestCall.cpp)
+    bool CallQuestPerson();
     // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
     // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
     // approach's: its walk dropped, the giver value read again

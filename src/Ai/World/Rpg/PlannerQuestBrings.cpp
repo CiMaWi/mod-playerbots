@@ -22,6 +22,8 @@
 
 #include "DBCStores.h"
 #include "GameObjectData.h"
+#include "ItemTemplate.h"
+#include "Log.h"
 #include "MapMgr.h"
 #include "ObjectMgr.h"
 #include "PlannerQuestInternal.h"
@@ -343,7 +345,73 @@ Sources OfClick(GameObjectTemplate const& info)
     }
     return sources;
 }
+
+// What an option of the object's own talk brings out (its SmartAI's rows)
+Sources OfTalk(GameObjectTemplate const& info)
+{
+    return info.AIName == "SmartGameObjectAI"
+               ? OfScript(info.entry, SMART_SCRIPT_TYPE_GAMEOBJECT,
+                          [](SmartEvent const& event) { return event.type == SMART_EVENT_GOSSIP_SELECT; })
+               : Sources{};
+}
 }  // namespace
+
+void GatherCalls(QuestGather& input)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherCalls");
+    std::unordered_map<uint64, std::vector<QuestRelation>> wanted;  // the related entries that no spawn holds
+    for (QuestRelation const& relation : input.relations)
+        wanted[Detail::EntryKey(relation.entry, relation.isObject)].push_back(relation);
+    for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
+        wanted.erase(Detail::EntryKey(data.id, false));
+    std::unordered_set<uint32> objects;  // the gameobjects that stand somewhere
+    for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
+    {
+        wanted.erase(Detail::EntryKey(data.id, true));
+        objects.insert(data.id);
+    }
+
+    for (auto const& [entry, item] : *sObjectMgr->GetItemTemplateStore())
+    {
+        Sources sources;
+        for (_Spell const& spell : item.Spells)
+            if (spell.SpellId > 0 && spell.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                OfSpell(static_cast<uint32>(spell.SpellId), sources);
+        for (auto const& [person, isObject] : sources)
+            if (auto const calls = wanted.find(Detail::EntryKey(person, isObject)); calls != wanted.end())
+                for (QuestRelation const& relation : calls->second)
+                    input.calls.push_back({relation.questId, entry, person, isObject, relation.ender});
+    }
+    auto const order = [](QuestCall const& call)
+    { return std::tie(call.quest, call.item, call.person, call.isObject, call.ender); };
+    std::sort(input.calls.begin(), input.calls.end(),
+              [&order](QuestCall const& a, QuestCall const& b) { return order(a) < order(b); });
+    input.calls.erase(std::unique(input.calls.begin(), input.calls.end(),
+                                  [&order](QuestCall const& a, QuestCall const& b) { return order(a) == order(b); }),
+                      input.calls.end());
+
+    std::set<std::tuple<uint32, uint32, bool>> clicked;  // quest, object, ender
+    for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
+    {
+        if (!objects.count(entry))
+            continue;
+        Sources sources = OfClick(info);
+        Sources const talked = OfTalk(info);
+        sources.insert(sources.end(), talked.begin(), talked.end());
+        for (auto const& [person, isObject] : sources)
+            if (auto const calls = wanted.find(Detail::EntryKey(person, isObject)); calls != wanted.end())
+                for (QuestRelation const& relation : calls->second)
+                {
+                    clicked.emplace(relation.questId, entry, relation.ender);
+                    LOG_DEBUG("playerbots", "Quest {}: the {} {} comes out at object {}", relation.questId,
+                              relation.ender ? "ender" : "giver", person, entry);
+                }
+    }
+    for (auto const& [questId, object, ender] : clicked)
+        input.relations.push_back({questId, object, true, ender});
+    LOG_INFO("playerbots", "Quest index: {} calls of a giver or an ender by an item, {} by an object",
+             input.calls.size(), clicked.size());
+}
 
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo)
 {

@@ -425,6 +425,18 @@ struct TriggerInput
     float radius{0.0f};
 };
 
+// A person that no spawn holds and an item in the bags calls: the giver or ender of a quest that comes out at the
+// item's use (questing-coverage, `ender_by_script`). One that a click on an object calls is no fact here: the object's
+// own spawns are the quest's places then (Planner::GatherCalls)
+struct QuestCall
+{
+    std::uint32_t quest{0};
+    std::uint32_t item{0};
+    std::uint32_t person{0};
+    bool isObject{false};
+    bool ender{false};
+};
+
 struct QuestGather
 {
     std::vector<QuestRecord> quests;  // fields and objectives without areas, no givers or enders
@@ -438,6 +450,7 @@ struct QuestGather
     std::uint32_t unresolved{0};  // places without a zone
     // the acts that bring a hidden source of a quest item out
     std::vector<BringFact> brings;
+    std::vector<QuestCall> calls;  // the items that call a giver or an ender
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -696,12 +709,14 @@ public:
     // WU38: the class-quest table joined with the records above (ClassQuestJoin.h JoinInto), set once on the build
     // worker after the refusals are marked, before the publish; empty for an index nothing joined
     ClassQuests::Rows classRows;
+    std::vector<QuestCall> calls;  // the items that call a giver or an ender, a few dozen
     QuestIndexStats stats;
 
     static QuestIndex Build(QuestGather input)
     {
         QuestIndex index;
         index.stats.unresolved = input.unresolved;
+        index.calls = std::move(input.calls);
         index.BuildQuests(std::move(input.quests));
         index.sources = SourceTable::Build(std::move(input.sources));  // before the objectives, which read it
         index.BuildPlaces(std::move(input.places), input.relations);
