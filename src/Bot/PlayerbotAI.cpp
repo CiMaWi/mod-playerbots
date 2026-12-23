@@ -103,6 +103,7 @@
 #include "PartyMemberToHeal.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "Occasion.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
 #include "PetCast.h"
@@ -746,6 +747,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
         if (PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::Time (combat)"))
             row->Record(static_cast<uint64_t>(elapsed) * 1000);
     }
+
+    // Test bench VT7: a counted match's occasions and samples, on their own clocks
+    if (pvpTestCounting)
+        Occasion::Update(this);
 
     // G0e: the natural tracer's pre-gate point, on its own clock (one relaxed load while nothing is traced)
     if (NaturalTrace::Any())
