@@ -490,32 +490,9 @@ Knowledge::MapPoint PointOf(Player* bot)
     return {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
 }
 
-// The service a planner spawn is, by its flags (the first of this order); the mailbox is a gameobject
-Planner::ServiceKind KindOf(Planner::Service const& service)
-{
-    namespace F = Planner::NpcFlag;
-    if (service.mailbox)
-        return Planner::ServiceKind::Mailbox;
-    if (service.npcFlags & F::INNKEEPER)
-        return Planner::ServiceKind::Innkeeper;
-    if (service.npcFlags & F::FLIGHTMASTER)
-        return Planner::ServiceKind::FlightMaster;
-    if (service.npcFlags & F::BANKER)
-        return Planner::ServiceKind::Banker;
-    if (service.npcFlags & F::AUCTIONEER)
-        return Planner::ServiceKind::Auctioneer;
-    if (service.npcFlags & (F::TRAINER | F::TRAINER_CLASS | F::TRAINER_PROFESSION))
-        return Planner::ServiceKind::Trainer;
-    if (service.npcFlags & F::REPAIR)
-        return Planner::ServiceKind::Repairer;
-    if (service.npcFlags & F::VENDOR)
-        return Planner::ServiceKind::Vendor;
-    return Planner::ServiceKind::QuestGiver;
-}
-
 std::string ServiceNameOf(Planner::Service const& service)
 {
-    if (service.mailbox)
+    if (service.IsObject())
     {
         GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(service.entry);
         return object ? object->name : std::string();
@@ -561,8 +538,8 @@ void ReadWhere(Player* bot, std::string const& argument, std::vector<BotStateIte
     {
         std::string const key = NameKey(argument);
         for (Planner::Service const& service : index->services)
-            if (std::string name = ServiceNameOf(service); Knowledge::NameFits(key, name))
-                things.push_back(PersonOf(*index, service, KindOf(service), std::move(name)));
+            if (std::string name = ServiceNameOf(service); !service.focus && Knowledge::NameFits(key, name))
+                things.push_back(PersonOf(*index, service, Knowledge::KindOf(service), std::move(name)));
         for (Knowledge::WhereCandidate& town : Knowledge::TownCandidates(*index, from, &AreaName))
             if (Knowledge::NameFits(key, town.name))
                 things.push_back(std::move(town));
@@ -584,7 +561,7 @@ Knowledge::NpcFact NpcOf(Planner::PlannerIndexes const& index, CreatureTemplate 
     {
         if (service.IsObject() || service.entry != creature.Entry)
             continue;
-        npc.what = Knowledge::ServiceWhat(KindOf(service));
+        npc.what = Knowledge::ServiceWhat(Knowledge::KindOf(service));
         npc.place = AreaName(service.hub < index.hubs.size() ? index.hubs[service.hub].zoneId : service.zoneId);
         npc.fact = Knowledge::PlaceOfService(index, service);
         break;
@@ -623,7 +600,7 @@ void ReadWho(Player* bot, PlayerbotAI* ai, std::string const& argument, std::vec
         if (Unit* unit = ObjectAccessor::GetUnit(*bot, guid); unit && unit->IsCreature())
             add(unit->GetEntry(), true);
     for (Planner::Service const& service : index->services)
-        if (!service.mailbox)
+        if (!service.IsObject())
             add(service.entry, false);
     Knowledge::WhoItems(KnowledgeOf(bot), std::move(botLines), people, items);
 }
