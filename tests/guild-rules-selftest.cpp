@@ -93,6 +93,7 @@ struct Rules
     std::optional<std::size_t> (*pickMeetingPlace)(uint32_t, std::vector<MeetingSpot> const&,
                                                    std::vector<MeetingPlace> const&) = PickMeetingPlace;
     NoticeStep (*judgeNotice)(Meeting const&, uint32_t, bool) = JudgeNotice;
+    Attendance (*judgeAttendance)(AttendFacts const&) = JudgeAttendance;
 };
 
 // ---- The cases of each rule
@@ -648,6 +649,57 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
                rules.pickMeetingPlace(4, {}, places) == std::optional<std::size_t>(4),
            "meeting place: else a capital by the guild's id");
     expect(!rules.pickMeetingPlace(1, {{0, 12}}, {}), "meeting place: none without places");
+
+    // Who comes: an average member ten minutes before the start, four minutes away
+    AttendFacts member;
+    member.meeting = {now + 600, now + 600 + MEETING_WAIT + MEETING_LASTS};
+    member.now = now;
+    member.walkMinutes = 4.0f;
+    auto const attends = [&rules, &member](auto const& change)
+    {
+        AttendFacts facts = member;
+        change(facts);
+        return rules.judgeAttendance(facts);
+    };
+    auto const untilStart = [](AttendFacts& f, int64_t seconds)
+    { f.now = static_cast<uint32_t>(f.meeting.start - seconds); };
+    expect(attends([](AttendFacts&) {}) == Attendance::Comes, "attend: the average member comes");
+    expect(attends([](AttendFacts& f) { f.meeting = {}; }) == Attendance::Silent, "attend: no meeting");
+    expect(attends([&](AttendFacts& f) { untilStart(f, 661); }) == Attendance::Silent &&
+               attends([&](AttendFacts& f) { untilStart(f, 660); }) == Attendance::Comes,
+           "attend: it sets out half its way again and five minutes before the start");
+    expect(attends([&](AttendFacts& f) { untilStart(f, 900), f.setOut = true; }) == Attendance::Comes,
+           "attend: on the way it does not turn back for being early");
+    expect(attends([&](AttendFacts& f) { untilStart(f, -659); }) == Attendance::Comes &&
+               attends([&](AttendFacts& f) { untilStart(f, -660); }) == Attendance::TooLate,
+           "attend: not when it would arrive after the wait");
+    expect(attends([&](AttendFacts& f) { untilStart(f, -899), f.walkMinutes = 0.0f, f.setOut = true; }) ==
+                   Attendance::Comes &&
+               attends([&](AttendFacts& f) { untilStart(f, -900), f.walkMinutes = 0.0f, f.setOut = true; }) ==
+                   Attendance::Silent,
+           "attend: there it waits a quarter of an hour after the start and no longer");
+    expect(attends([](AttendFacts& f) { f.walkMinutes = 15.1f; }) == Attendance::TooFar &&
+               attends([](AttendFacts& f) { f.walkMinutes = 15.0f; }) == Attendance::Comes &&
+               attends([](AttendFacts& f) { f.walkMinutes = std::numeric_limits<float>::quiet_NaN(); }) ==
+                   Attendance::TooFar,
+           "attend: a quarter of an hour on foot is the farthest");
+    expect(attends([](AttendFacts& f) { f.walkMinutes.reset(), f.setOut = true; }) == Attendance::TooFar,
+           "attend: another map is too far, also on the way");
+    expect(
+        attends([](AttendFacts& f) { f.sociability = -0.4f; }) == Attendance::Comes &&
+            attends([](AttendFacts& f) { f.sociability = -0.4f, f.walkMinutes = 12.0f; }) == Attendance::NotInclined &&
+            attends([](AttendFacts& f) { f.sociability = f.loyalty = -0.4f; }) == Attendance::NotInclined &&
+            attends([](AttendFacts& f) { f.sociability = -0.4f, f.loyalty = 0.4f, f.walkMinutes = 15.0f; }) ==
+                Attendance::Comes,
+        "attend: the withdrawn come from near only, loyalty makes up for it");
+    expect(attends([](AttendFacts& f) { f.sociability = f.loyalty = -1.0f, f.setOut = true; }) == Attendance::Comes,
+           "attend: on the way it does not change its mind");
+    expect(attends([](AttendFacts& f) { f.instance = true, f.walkMinutes.reset(); }) == Attendance::Instance &&
+               attends([](AttendFacts& f) { f.grouped = f.instance = f.setOut = true; }) == Attendance::Grouped &&
+               attends([](AttendFacts& f) { f.purpose = f.grouped = f.setOut = true; }) == Attendance::Purpose &&
+               attends([](AttendFacts& f) { f.sick = f.purpose = f.setOut = true; }) == Attendance::Sick &&
+               attends([](AttendFacts& f) { f.dead = f.sick = f.setOut = true; }) == Attendance::Dead,
+           "attend: what holds a member back, the first that does, also on the way");
     return fails;
 }
 
@@ -1817,6 +1869,28 @@ std::string Describe(std::unordered_map<std::string, uint32_t> const& violations
     return text;
 }
 
+// The share of all bots that would come, by the way there
+void Attenders()
+{
+    std::array<uint32_t, 4> come{};
+    std::array<double, 4> const ways = {0.0, 5.0, 10.0, 15.0};
+    uint32_t const bots = 60000;
+    for (uint32_t guid = 1; guid <= bots; ++guid)
+    {
+        uint64_t state = guid;
+        uint8_t const race = (guid % 2 ? HORDE : ALLIANCE)[TraitRules::NextRandom(state) % 5];
+        BotTraits const traits = TraitRules::Roll(guid, 1, race, CLASSES[TraitRules::NextRandom(state) % 9]);
+        for (std::size_t i = 0; i < ways.size(); ++i)
+            come[i] += IsInclined(Unit(traits, Trait::Sociability), Unit(traits, Trait::Loyalty), ways[i]);
+    }
+    std::cout << "\nOf all bots inclined to come to a meeting:";
+    for (std::size_t i = 0; i < ways.size(); ++i)
+        std::cout << " " << 100.0 * come[i] / bots << " % from " << ways[i] << " min;";
+    std::cout << "\n";
+    Check(come[0] * 10 >= bots * 7 && come[3] * 10 >= bots * 3 && come[3] < come[0],
+          "attend: most come from next door, a good part from the farthest");
+}
+
 void RandomWorlds()
 {
     uint64_t state = 0xB07;
@@ -2111,6 +2185,39 @@ constexpr Control CONTROLS[] = {
          { return IsStanding(meeting, now) && !shown ? NoticeStep::Announce : NoticeStep::Keep; };
      },
      false},
+    {"a purpose does not hold a member",
+     [](Rules& r)
+     {
+         r.judgeAttendance = [](AttendFacts const& facts)
+         {
+             AttendFacts f = facts;
+             f.purpose = f.grouped = false;
+             return JudgeAttendance(f);
+         };
+     },
+     false},
+    {"members turn back for being early",
+     [](Rules& r)
+     {
+         r.judgeAttendance = [](AttendFacts const& facts)
+         {
+             AttendFacts f = facts;
+             f.setOut = false;
+             return JudgeAttendance(f);
+         };
+     },
+     false},
+    {"everyone likes to come",
+     [](Rules& r)
+     {
+         r.judgeAttendance = [](AttendFacts const& facts)
+         {
+             AttendFacts f = facts;
+             f.sociability = f.loyalty = 1.0f;
+             return JudgeAttendance(f);
+         };
+     },
+     false},
     {"any place will do",
      [](Rules& r)
      {
@@ -2310,6 +2417,7 @@ int main()
 
     Leftovers();
     AimScales();
+    Attenders();
     RandomWorlds();
     Controls();
     std::cout << std::setprecision(1);

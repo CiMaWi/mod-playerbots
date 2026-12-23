@@ -467,7 +467,7 @@ void RouteRules()
                 }
         std::sort(orderKeys.begin(), orderKeys.end());
         meet += std::adjacent_find(orderKeys.begin(), orderKeys.end()) != orderKeys.end();
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Dungeon); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Meet); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -2321,6 +2321,18 @@ void OrderToItsEnd()
           "order: an offer's Join ranked first replaces the running order; with its target in hand it waits for the "
           "order's end; ranked behind a due errand it is not taken (mutant: the Join always waits)");
 
+    // Guilds WGU3b: the guild's meeting does the same
+    Goals::Ranked meeting = offered;
+    meeting.options.front().kind = Goals::GoalKind::GuildMeet;
+    BotGoals leaves;
+    Goals::Replan const sets = joined(meeting, false, leaves);
+    BotGoals fights;
+    Goals::Replan const later = joined(meeting, true, fights);
+    Check(sets.verdict == Goals::ReplanVerdict::Switch && sets.chosen &&
+              sets.chosen->kind == Goals::GoalKind::GuildMeet && OrderReplaced(leaves) &&
+              later.verdict == Goals::ReplanVerdict::Stay && later.deferred && !OrderReplaced(fights),
+          "order: the guild's meeting replaces the running order too, and waits while its target is in hand");
+
     BotGoals goes = walking(a);
     bool const goesOn = !OrderReplaced(goes) && IsRouteOrder(goes, a);
     BotGoals broken = walking(a);
@@ -2477,7 +2489,7 @@ void GrindRules()
     for (Goals::GoalKind const kind :
          {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::SickWait,
           Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish,
-          Goals::GoalKind::Join, Goals::GoalKind::Dungeon})
+          Goals::GoalKind::Join, Goals::GoalKind::Dungeon, Goals::GoalKind::GuildMeet})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);
@@ -3220,6 +3232,7 @@ void KindEnds()
         {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
         {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
+        {GoalKind::GuildMeet, STATUS_IDLE, false, true},          // the end of the wait (its status: WGU3b-ii)
     }};
     std::string wrong;
     for (std::size_t index = 0; index < rows.size(); ++index)

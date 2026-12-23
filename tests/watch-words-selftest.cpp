@@ -306,6 +306,7 @@ int main()
     Says(Kind::Goal, "errand:0", "craft", none, "Going to craft: materials are ready");
     Says(Kind::Goal, "errand:12", "bags_full", none, "Going on errands: bags are full");
     Says(Kind::Goal, "hearth:0", "bind_far", none, "Going home: the inn is far from here");
+    Says(Kind::Goal, "guild_meet:31", "guild_meeting", none, "Going to the meeting of its guild");
     Says(Kind::Goal, "gather:7", "skill_up", none, "Going to gather: to raise a skill");
     Says(Kind::Trip, "start", "errands", none, "Travelling: errands");
     // The start row's first stop (PW10): a hand-in stop, an errand stop with no quest, a trip with only an area

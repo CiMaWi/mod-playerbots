@@ -65,6 +65,20 @@ struct OfferSlot
     std::uint8_t maxLevel{1};
 };
 
+// The meeting of the bot's guild (guilds WGU3b), copied from the guild book's view on the map thread; times in game
+// time
+struct GuildMeeting
+{
+    std::uint32_t guild{0};  // 0: none
+    std::uint32_t start{0};
+    std::uint32_t end{0};
+    std::uint32_t now{0};
+    Place place;
+    std::optional<float> walkMinutes;  // straight on foot; none: another map
+    bool instance{false};              // the bot is in an instance
+    bool setOut{false};                // the bot's goal is this meeting already
+};
+
 // An assembly offer the bot holds (groups and guilds WS12c, plan section 3.6), copied from the manager's inbox: the
 // asker recruits for a purpose, and its current step offers the open slots
 struct JoinOffer
@@ -349,6 +363,7 @@ struct Situation
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
     // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
     std::vector<JoinOffer> offers;
+    GuildMeeting meeting;
     // Dungeons WD5e: the dungeons the bot may ask a party for (AddDungeons); the spec roles are read beside them
     std::vector<DungeonCandidate> dungeons;
     std::optional<Place> city;  // the asker's step city (WS12e): the nearest of Snapshot::cities by the route

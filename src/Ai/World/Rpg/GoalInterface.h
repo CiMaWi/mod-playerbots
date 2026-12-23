@@ -271,14 +271,15 @@ enum class Executor : std::uint8_t
     Grind,
     Gather,
     Travel,
-    Wait,    // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
-    Errand,  // the errand entry (an errand or a bag): the trip around the vendor, an interlude
-    Bind,    // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
-    Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
-    Route,   // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
-    Join,    // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
-    Ask,     // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
-    Dungeon  // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
+    Wait,     // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
+    Errand,   // the errand entry (an errand or a bag): the trip around the vendor, an interlude
+    Bind,     // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
+    Fish,     // a fishing trip (professions WR16b): DO_FISH at the goal's water
+    Route,    // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Join,     // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
+    Ask,      // an elite quest's request (groups and guilds WS3b): the want queued to the world thread, then the wait
+    Dungeon,  // the asker's dungeon (dungeons WD5e): its request queued to the world thread (WD5e-ii), then the wait
+    Meet      // the guild's meeting (guilds WGU3b): the way to its place, then the wait
 };
 
 // Planner-4 PW1 (PW.1): which call refused a planner start (StartResult::Refused): the SwitchNotStarted row's word
@@ -382,6 +383,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Ask;
         case Goals::GoalKind::Dungeon:
             return Executor::Dungeon;
+        case Goals::GoalKind::GuildMeet:
+            return Executor::Meet;
         default:
             return Executor::None;
     }
@@ -1291,15 +1294,15 @@ inline void BreakOrder(RouteGoal& goal)
 }
 
 // What the plan's switch (Goals::ReplanDecision) does to the running order: a deferred switch waits for its end
-// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or an offer's Join
-// (WS19b) that started breaks it
+// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or an awaited goal
+// (WS19b: an offer's Join) that started breaks it
 inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool started)
 {
     if (replan.deferred)
         goals.route.switchWaits = true;
     if (started && replan.verdict == Goals::ReplanVerdict::Switch && replan.chosen &&
         (replan.chosen->forced || replan.chosen->level >= Goals::NeedLevel::Pressing ||
-         replan.chosen->kind == Goals::GoalKind::Join))
+         Goals::IsAwaited(replan.chosen->kind)))
         BreakOrder(goals.route);
 }
 

@@ -187,7 +187,7 @@ void Table()
     for (GoalKind const kind : {GoalKind::Errand, GoalKind::BuyBag, GoalKind::SickWait, GoalKind::Hearth})
         Check(Classify(kind, false, false) == Use::Interlude, "an interlude kind");
     for (GoalKind const kind : {GoalKind::Grind, GoalKind::MoveZone, GoalKind::Money, GoalKind::Gather,
-                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join})
+                                GoalKind::TravelElsewhere, GoalKind::Fish, GoalKind::Join, GoalKind::GuildMeet})
         Check(Classify(kind, false, false) == Use::Activity, "an activity kind");
 
     // WS17c: the group moves on from its stop by StopOver (WS13b's MovesOn folded in)
