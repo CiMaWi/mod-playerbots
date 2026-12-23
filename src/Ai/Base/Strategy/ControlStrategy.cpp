@@ -160,7 +160,14 @@ void CcRefreshTable(Player* bot, CcBotState& state, uint32 nowMs)
 bool CcLeavesForm(Player* bot)
 {
     uint32 const mode = Tune::Value(GET_PLAYERBOT_AI(bot), Tune::Key::Try3, 0u);
-    return mode == 1 || (mode == 2 && bot->GetShapeshiftForm() == FORM_TREE);
+    if (mode == 2 && bot->GetShapeshiftForm() == FORM_TREE)
+    {
+        // while nobody is hurt
+        std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
+        return std::none_of(mates.begin(), mates.end(),
+                            [](Player* mate) { return mate->IsAlive() && mate->GetHealthPct() < 80.0f; });
+    }
+    return mode == 1;
 }
 
 CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)

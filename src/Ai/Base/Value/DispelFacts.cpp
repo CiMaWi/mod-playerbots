@@ -130,16 +130,14 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
     // Trials: x10 the mana below which no buff is taken off an enemy but an immunity, x11 the least value of a cast by
-    // its odds (PLAN 3.6), x12 so long between two of them (ms)
+    // its odds (PLAN 3.6) at an enemy, x12 the same at a friend
     bool const onPlayer = unit->IsPlayer() && OfEnemyPlayer(bot, unit);
     if (onPlayer && !unitFacts.friendly && !unitFacts.pause)
     {
         float const line = Tune::Value(botAI, Tune::Key::Try10, 0.0f);
-        uint32 const gapMs = Tune::Value(botAI, Tune::Key::Try12, 0u);
-        unitFacts.pause = (line > 0.0f && bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < line) ||
-                          (gapMs && removed.any && nowMs - removed.lastMs < gapMs);
+        unitFacts.pause = line > 0.0f && bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < line;
     }
-    float const leastValue = Tune::Value(botAI, Tune::Key::Try11, 0.0f);
+    float const leastValue = Tune::Value(botAI, unitFacts.friendly ? Tune::Key::Try12 : Tune::Key::Try11, 0.0f);
     uint32 drawn = 0;
     float worth = 0.0f;
     bool fromPlayer = false;
