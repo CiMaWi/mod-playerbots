@@ -1822,12 +1822,14 @@ void RunCcSelftest(ChatHandler* handler)
         bool const spells = CcOldActionName("polymorph", true) && CcOldActionName("cyclone", true) &&
                             CcOldActionName("hibernate", true) && CcOldActionName("entangling roots", true) &&
                             CcOldActionName("fear", true) && CcOldActionName("banish", true) &&
-                            CcOldActionName("repentance", true);
+                            CcOldActionName("repentance", true) && CcOldActionName("blind", true) &&
+                            CcOldActionName("gouge", true);
         check(spells, "a crowd control spell action of the old cc strategies is not muted");
         check(CcOldActionName("scare beast", false) && CcOldActionName("freezing trap", false),
               "the hunter's scare beast or freezing trap action is not muted");
         check(!CcOldActionName("entangling roots", false) && !CcOldActionName("hibernate", false) &&
-                  !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false),
+                  !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false) &&
+                  !CcOldActionName("blind", false) && !CcOldActionName("gouge", false),
               "a spell-named action that is no crowd control class is muted");
         check(!CcOldActionName("cyclone on cc", true) && !CcOldActionName("fear on cc", true) &&
                   !CcOldActionName("scare beast on cc", true) && !CcOldActionName("scare beast on cc", false) &&
@@ -2029,34 +2031,26 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         "  skill gate: {}; real master {}, Playerbots.Skill.ExemptRealMasterBots {}, curve {:.2f}",
         botAI->GetPvpSkill() == 0 ? "full ability (skill 0)" : (exempt ? "full ability (exempt)" : "skill applies"),
         realMaster ? "yes" : "no", config.Skill.ExemptRealMasterBots ? 1 : 0, config.SkillGate.CurveExponent);
-    handler->PSendSysMessage("  effective: known {}, effort {}, react factor {:.3f}, notice miss {} %",
+    handler->PSendSysMessage("  effective: known {}, effort {}, notice miss {} %",
                              full ? "all" : FormatTacticMask(gate.KnownMask), full ? SKILL_GATE_FULL : gate.Effort,
-                             exempt ? 1.0f : botAI->GetTactics().GetEffectiveSkillReactFactor(),
                              exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent());
     ReactionState const& reaction = botAI->GetTactics().GetReactionState();
     handler->PSendSysMessage("  natural reaction: median {:.0f} ms, sigma {:.3f}", std::exp(reaction.Mu),
                              reaction.Sigma);
     ReactionParams const& timing = config.NaturalReaction;
     handler->PSendSysMessage(
-        "  natural timing: cadence contexts {}, check {} ms, stagger {} ms; here: scope {}, combat {}, faster "
-        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms, for the busy stop ticks {}",
-        FormatTacticScope(config.NaturalCadence.Contexts), config.NaturalCadence.CheckMs,
-        config.NaturalCadence.StaggerMs, botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
-        botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no",
-        botAI->GetTactics().IsNaturalCadenceActive() ? "yes" : "no",
-        SkillStretchApplies(botAI->GetTactics().IsSkillStretchOff(), config.NaturalCadence.SkillStretch) ? "on" : "off",
-        timing.PingMs, timing.DisplayMs,
-        timing.ServerTickMs < 0 ? std::string("half the map update")
-                                : Acore::StringFormat("{} ms", timing.ServerTickMs));
+        "  natural timing here: match {}, combat {}; on top of every reaction ping {} ms, display {} ms",
+        botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
+        botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no", timing.PingMs, timing.DisplayMs);
     ReactionTypeState const& prices = botAI->GetTactics().GetReactionTypes();
     auto const onOff = [](bool on) { return on ? "on" : "off"; };
     handler->PSendSysMessage(
         "  reaction types: choice {:.0f} ms per doubling, load {} ms / {} % per event (top {:.2f}), ease {}/{}/{}/{} "
-        "ms, think {}/{} ms (deep {} %, wait {} ms), anticipate {:.2f}, queue {}-{} ms, reeval {}",
+        "ms, think {}/{} ms (deep {} %, wait {} ms), anticipate {:.2f}, reeval {}",
         prices.HickMsPerDoubling, prices.LoadMsPerEvent, prices.LoadMissPercentPerEvent, prices.LoadTopProtect,
         prices.EaseMs[0], prices.EaseMs[1], prices.EaseMs[2], prices.EaseMs[3], prices.ThinkShortcutMs,
-        prices.ThinkDeepMs, prices.ThinkDeepPercent, prices.PatienceWaitMs, prices.AnticipateShare, prices.QueueMinMs,
-        prices.QueueMaxMs, onOff(timing.Reeval.Enable));
+        prices.ThinkDeepMs, prices.ThinkDeepPercent, prices.PatienceWaitMs, prices.AnticipateShare,
+        onOff(timing.Reeval.Enable));
     handler->PSendSysMessage("  cached: effort {}, style aggression {} / caution {} / patience {}", gate.Effort,
                              botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Aggression),
                              botAI->GetTactics().GetSkillStyle(SkillStyleTrait::Caution),

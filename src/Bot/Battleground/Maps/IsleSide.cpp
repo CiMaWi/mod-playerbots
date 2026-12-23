@@ -49,10 +49,17 @@ constexpr std::array<std::array<uint32, 3>, PVP_TEAMS_COUNT> GATES = {
 constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> WALLS = {
     {{Point{428.4f, -780.8f}, Point{426.7f, -884.9f}}, {Point{1137.7f, -688.5f}, Point{1138.9f, -836.4f}}}};
 
+MapRules IsleRules()
+{
+    MapRules rules;
+    rules.Company = 8;
+    return rules;
+}
+
 class IsleSide : public BattlegroundSide
 {
 public:
-    IsleSide() : BattlegroundSide(MapRules()) {}
+    IsleSide() : BattlegroundSide(IsleRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {

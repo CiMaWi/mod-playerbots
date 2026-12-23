@@ -15,6 +15,7 @@
 #include "BattlegroundWS.h"
 #include "GroupIntentsBot.h"
 #include "Live.h"
+#include "PartyMemberToHeal.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -51,6 +52,13 @@ void ReadControls(PlayerbotAI* botAI, std::span<ProtectRules::Mate> mates, std::
         for (std::size_t j = 0; aim && j < mates.size(); ++j)
             mates[j].controlReady = mates[j].controlReady || players[j] == aim;
     }
+}
+
+// The bot can cast a heal now: no stun, fear, confusion or silence holds it, and its school is not locked
+bool CanHealNow(Player const* bot)
+{
+    SpellInfo const* const heal = PartyMemberToHeal::ProbeHeal(bot->getClass());
+    return heal && !HeldBack(bot, heal->Id);
 }
 
 bool CarriesFlag(Player const* player)
@@ -98,7 +106,7 @@ std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId)
         return nullptr;
 
     ProtectRules::Asker asker;
-    asker.heals = PlayerbotAI::IsHeal(bot) && !bot->HasUnitFlag(UNIT_FLAG_SILENCED);
+    asker.heals = PlayerbotAI::IsHeal(bot) && CanHealNow(bot);
     ReadControls(botAI, std::span<ProtectRules::Mate>(mates.data(), count),
                  std::span<Player* const>(players.data(), count));
     std::size_t const pick =

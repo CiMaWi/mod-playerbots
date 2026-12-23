@@ -69,8 +69,6 @@ enum class ReactionThinkDepth : uint8
 //   tactics).
 // Anticipate (Foresight): an interrupt the opponent memory predicts (the enemy cast the same spell the time
 //   before) saves Share (0-0.95) of the draw, never below MinMs; it is no choice.
-// Queue (Speed): a bot whose own cast or GCD ends before its next check checks MinMs-MaxMs after the end
-//   instead (never later; its own timer, no wake-up), as a human mashing the button.
 // Reeval (the user's notes of 2026-10-30): Enable stops the bot's own cast (MinOwnRemainingMs or more left) for
 //   a kick of its target's cast of at least ImportantCastMs (a stand-in for judging the spell) that the own
 //   cast would end too late for, once its reaction to the cast bar is over (draw and shortcut think cost, end
@@ -141,14 +139,6 @@ struct ReactionAnticipateParams  // Foresight
     float ShareAt99 = 0.5f;
 };
 
-struct ReactionQueueParams  // Speed (G0h3-b)
-{
-    uint32 MinMsAt1 = 60;
-    uint32 MaxMsAt1 = 250;
-    uint32 MinMsAt99 = 10;
-    uint32 MaxMsAt99 = 80;
-};
-
 // The busy bot (G0h3-b; the user's DT.11 addendum, 2026-10-30)
 struct ReactionReevalParams
 {
@@ -185,18 +175,15 @@ struct ReactionParams
     float ConeDegrees = 200.0f;
     uint32 FocusTimeoutMs = 2000;
     // On top of every reaction: PingMs is the modelled round trip (half to see the event, half for the answer to reach
-    // the server), DisplayMs the client's frame and display delay. ServerTickMs, for the busy stop (Reeval) only: the
-    // server ticks (-1: half the bot's map update)
+    // the server), DisplayMs the client's frame and display delay
     uint32 PingMs = 60;
     uint32 DisplayMs = 30;
-    int32 ServerTickMs = -1;
     // G0h3's parts
     ReactionChoiceParams Choice;
     ReactionLoadParams Load;
     ReactionEaseParams Ease;
     ReactionThinkParams Think;
     ReactionAnticipateParams Anticipate;
-    ReactionQueueParams Queue;
     ReactionReevalParams Reeval;
     ReactionMemoryParams Memory;
 };
@@ -211,34 +198,11 @@ extern ConfigFamily<ReactionLoadParams> const ReactionLoadFamily;
 extern ConfigFamily<ReactionEaseParams> const ReactionEaseFamily;
 extern ConfigFamily<ReactionThinkParams> const ReactionThinkFamily;
 extern ConfigFamily<ReactionAnticipateParams> const ReactionAnticipateFamily;
-extern ConfigFamily<ReactionQueueParams> const ReactionQueueFamily;
 extern ConfigFamily<ReactionReevalParams> const ReactionReevalFamily;
 extern ConfigFamily<ReactionMemoryParams> const ReactionMemoryFamily;
 
 // The one instance (NaturalReactionConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls
 // this: readers use sPlayerbotAIConfig.NaturalReaction.
 ReactionParams& ReactionParamsStorage();
-
-// The cadence of the natural reaction (Playerbots.Natural.Cadence.*, PlayerbotAIConfig::NaturalCadence): a faster AI
-// check and a smaller stagger for bots in its Contexts, in combat in a started match
-struct CadenceParams
-{
-    // The check interval and the stagger of the next check while the cadence is active (stagger at most the upstream's)
-    uint32 CheckMs = 100;
-    uint32 StaggerMs = 20;
-    std::string ContextsText = "Arena,Battleground";
-    uint8 Contexts =
-        static_cast<uint8>(TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground));
-    // G6d-a: the skill's stretch (Skill.React*) stays in the cadence's contexts, so it scales the cadence's check
-    // interval (0: factor 1 there, the reaction carries the skill)
-    bool SkillStretch = false;
-};
-
-// The config table family (NaturalReactionConfig.cpp)
-extern ConfigFamily<CadenceParams> const CadenceFamily;
-
-// The one instance (NaturalReactionConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls
-// this: readers use sPlayerbotAIConfig.NaturalCadence.
-CadenceParams& CadenceParamsStorage();
 
 #endif

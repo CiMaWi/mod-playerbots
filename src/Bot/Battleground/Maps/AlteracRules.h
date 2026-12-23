@@ -7,6 +7,9 @@
 #ifndef PLAYERBOTS_ALTERACRULES_H
 #define PLAYERBOTS_ALTERACRULES_H
 
+#include <limits>
+#include <utility>
+
 #include "SideTasks.h"
 
 // What a side of Alterac Valley does, from what every player's map shows. Free of game types
@@ -64,6 +67,9 @@ struct Rules
     float FirmYards = 0.0f;           // while the time of one runs, the next is no farther from it; 0: anywhere
     float BossShare = 0.5f;           // of the side, gathered before it goes in
     uint32_t CaptainWaitsMs = 90000;  // of the group for the rest of it, three waves
+    float RecallMost = 0.334f;        // of the side, for one place of ours
+    bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
+    bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
 };
 
@@ -71,6 +77,7 @@ struct Rules
 struct Gathering
 {
     std::optional<uint32_t> FirstMs;  // the first one came
+    bool WentIn = false;              // they go on until too few of them are left
     uint32_t NotBeforeMs = 0;         // too few came: until then nobody goes for him
 };
 
@@ -106,10 +113,18 @@ public:
     std::vector<Task> Run()
     {
         if (!_hands)
+        {
+            _gathering.WentIn = false;
             return {};
+        }
 
-        for (Node const& node : _field.Ours)
-            WinBack(node);
+        if (_rules.RecallsAsOne)
+            WinBackAsOne();
+        else
+        {
+            for (Node const& node : _field.Ours)
+                WinBack(node);
+        }
 
         SaveCaptain();
         if (_rules.MineHands && !_field.MineIsOurs)
@@ -126,7 +141,10 @@ public:
         }
 
         if (GoesForBoss())
+        {
+            _gathering.WentIn = false;
             AddBoss();
+        }
         else
             Attack();
 
@@ -186,6 +204,30 @@ private:
             Add(TaskKind::Take, node.Id, node.At, hands, 1, WORTH_MIDDLE);
     }
 
+    // Five for each of three places meet the same enemies one after the other
+    void WinBackAsOne()
+    {
+        auto const before = static_cast<std::ptrdiff_t>(_tasks.size());
+        for (Node const& node : _field.Ours)
+            WinBack(node);
+
+        // Who holds a place we are taking back stays there
+        auto const isHeld = [](Task const& task) { return task.Key.Kind == TaskKind::HoldAssault; };
+        auto const first = std::stable_partition(_tasks.begin() + before, _tasks.end(), isHeld);
+        if (std::distance(first, _tasks.end()) < 2)
+            return;
+
+        // A tower before a graveyard, then the one whose time runs out first: those behind it can still be reached.
+        // One that is theirs already has no time left to run
+        auto const turnsAt = [](Task const& task)
+        { return task.EndsAtMs ? task.EndsAtMs : std::numeric_limits<uint32_t>::max(); };
+        auto const next =
+            std::ranges::min_element(first, _tasks.end(), [&](Task const& a, Task const& b)
+                                     { return std::pair(-a.Worth, turnsAt(a)) < std::pair(-b.Worth, turnsAt(b)); });
+        std::iter_swap(first, next);
+        _tasks.erase(first + 1, _tasks.end());
+    }
+
     void WinBack(Node const& node)
     {
         if (node.Burnt || (node.Owner == Side::Us && node.Assault != Side::Them))
@@ -199,7 +241,8 @@ private:
 
         int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
         // More than a third of the side for one place loses more than the place, until the match hangs on it
-        int const most = node.Tower && _field.Left <= _rules.FewLeft ? _hands / 2 : _hands / 3;
+        int const usual = static_cast<int>(static_cast<float>(_hands) * _rules.RecallMost);
+        int const most = node.Tower && _field.Left <= _rules.FewLeft ? std::max(_hands / 2, usual) : usual;
         if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
 
@@ -264,6 +307,9 @@ private:
                 goals.push_back(node);
         }
 
+        if (_rules.TowersFirst)
+            std::ranges::stable_partition(goals, [](Node const& node) { return node.Tower; });
+
         return goals;
     }
 
@@ -316,6 +362,7 @@ private:
 
     void GoForCaptain()
     {
+        bool const wentIn = std::exchange(_gathering.WentIn, false);
         if (!_field.Captain || _state.NowMs < _gathering.NotBeforeMs)
             return;
 
@@ -334,24 +381,28 @@ private:
         key.Place = CAPTAIN;
         // The tower beside his house has its own group
         auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
-        bool goesIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, needed, isOfGroup);
-        if (goesIn || !GoesIn(*_field.Captain, NEAR_CAPTAIN, 1, isOfGroup))
+        auto const isSent = [&](Member const& member) { return member.Holds == key; };
+        int const fewest = (needed + 1) / 2;
+        _gathering.WentIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, wentIn ? fewest : needed, isOfGroup);
+        if (_gathering.WentIn || !GoesIn(*_field.Captain, NEAR_CAPTAIN, 1, isSent))
             _gathering.FirstMs.reset();
         else if (!_gathering.FirstMs)
             _gathering.FirstMs = _state.NowMs;
         else if (_state.NowMs - *_gathering.FirstMs >= _rules.CaptainWaitsMs)
         {
             // Worthier tasks have taken the others
-            if (!GoesIn(*_field.Captain, NEAR_CAPTAIN, (needed + 1) / 2, isOfGroup))
+            if (!GoesIn(*_field.Captain, NEAR_CAPTAIN, fewest, isOfGroup))
             {
-                _gathering = {.FirstMs = std::nullopt, .NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs};
+                _gathering = {};
+                _gathering.NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs;
                 return;
             }
 
-            goesIn = true;
+            _gathering = {};
+            _gathering.WentIn = true;
         }
 
-        AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
+        AddGroup(CAPTAIN, _gathering.WentIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
     }
 
     void Attack()

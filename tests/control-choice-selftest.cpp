@@ -139,6 +139,13 @@ void Kill()
           "a healer's own low health is no other's kill");
 }
 
+void Interrupts()
+{
+    Check(InterruptYards(8) > 20.0f && InterruptYards(7) > 20.0f, "a mage and a shaman interrupt from afar");
+    Check(InterruptYards(1) < 10.0f && InterruptYards(2) < 10.0f && InterruptYards(11) < 10.0f,
+          "a warrior, a paladin and a druid only in melee");
+}
+
 // Random fights: what no weight may outvote, and that a control that lands on an open enemy is never left unused
 void Search()
 {
@@ -196,6 +203,7 @@ int main()
     Uses();
     Jobs();
     Kill();
+    Interrupts();
     Search();
     std::cout << "control-choice: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

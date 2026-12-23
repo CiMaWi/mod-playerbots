@@ -31,4 +31,5 @@ void ActionBasket::Reset(ActionNode* action, float relevance, bool skipPrerequis
     this->skipPrerequisites = skipPrerequisites;
     this->event = event;
     created = getMSTime();
+    marks = 0;
 }

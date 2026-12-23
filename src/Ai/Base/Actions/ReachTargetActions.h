@@ -28,6 +28,7 @@ public:
     bool Execute(Event event) override;
     bool isUseful() override;
     std::string const GetTargetName() override;
+    bool MayGrant() override;
 
 protected:
     float distance;

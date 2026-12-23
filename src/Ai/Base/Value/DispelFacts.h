@@ -32,8 +32,10 @@ bool Due(PlayerbotAI* botAI, DispelRules::Tier tier);
 
 // The worst counted tier of the unit's auras of the type; None for none. What is dispellable at all is
 // HasAuraToDispel's: not passive or removed, the duration floor, canDispel's type and names. readyFrees: the mechanics
-// the bot's ready Free rows free (CF.280 (2), read only for the bot itself)
-DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees = 0);
+// the bot's ready Free rows free (CF.280 (2), read only for the bot itself). spell: the dispel the bot would cast; None
+// too when it would hardly take a player's effect that matters (DispelRules::Odds). nullptr: the odds are not asked
+DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, SpellInfo const* spell,
+                            uint64 readyFrees = 0);
 
 // The aura of the worst counted tier among the types of the mask (bits of DispelType), the one longest on the unit
 // among equals; nullptr for none

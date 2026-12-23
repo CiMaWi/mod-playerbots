@@ -35,7 +35,6 @@
 #include "DungeonRunMgr.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
-#include "FightListValue.h"
 #include "Fixture.h"
 #include "FriendMgr.h"
 #include "GearSweep.h"
@@ -60,9 +59,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotMgr.h"
 #include "Population.h"
-#include "PvpFlag.h"
 #include "PvpTestShop.h"
-#include "PvpThreat.h"
 #include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
 #include "Scene.h"
@@ -75,7 +72,6 @@
 #include "TestPlayer.h"
 #include "ThreadCheck.h"
 #include "WorldLog.h"
-#include "WorldPvp.h"
 #include "WorldSession.h"
 
 using namespace Acore::ChatCommands;
@@ -124,6 +120,7 @@ public:
             {"quest", TestPlayerMgr::HandleQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"accept", TestPlayerMgr::HandleAcceptCommand, SEC_GAMEMASTER, Console::Yes},
             {"attack", TestPlayerMgr::HandleAttackCommand, SEC_GAMEMASTER, Console::Yes},
+            {"battlegroundqueue", TestPlayerMgr::HandleBattlegroundQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"arenaqueue", TestPlayerMgr::HandleArenaQueueCommand, SEC_GAMEMASTER, Console::Yes},
             {"share", TestPlayerMgr::HandleShareCommand, SEC_GAMEMASTER, Console::Yes},
             {"trade", TestPlayerMgr::HandleTradeCommand, SEC_GAMEMASTER, Console::Yes},
@@ -214,17 +211,6 @@ public:
         static ChatCommandTable playerbotsWorldLogCommandTable = {
             {"case", WorldLog::HandleCaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"status", WorldLog::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
-        // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value. list (VW5): who is in a
-        // bot's fight, with the names of players around it, so it is for game masters. flag (WP58): the bot's PvP flag
-        // and why; it also raises the flag for a test, and the bot's own choice (WP59). threats (WP66): which enemy
-        // players around the bot it keeps away from
-        static ChatCommandTable playerbotsFightCommandTable = {
-            {"enthusiasm", HandleFightEnthusiasmCommand, SEC_GAMEMASTER, Console::Yes},
-            {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
-            {"flag", HandleFightFlagCommand, SEC_GAMEMASTER, Console::Yes},
-            {"threats", HandleFightThreatsCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -348,7 +334,6 @@ public:
             {"bank", playerbotsBankCommandTable},
             {"craft", playerbotsCraftCommandTable},
             {"worldlog", playerbotsWorldLogCommandTable},
-            {"fight", playerbotsFightCommandTable},
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             // Loadouts WLO1b: a bot's talent groups (read only)
@@ -361,6 +346,7 @@ public:
             // Tests: a bot or a creature casts on order, a bot is hurt (they change the world: cheats)
             {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
             {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
+            {"testkill", TestCaster::HandleKillCommand, SEC_GAMEMASTER, Console::Yes},
             // Class matchups VM4: what a bot saw of an enemy player (read only)
             {"picture", PictureCommand::HandleCommand, SEC_PLAYER, Console::Yes},
             {"item", playerbotsItemCommandTable},
@@ -439,37 +425,6 @@ public:
         botAI->HandleCommand(CHAT_MSG_WHISPER, std::string(command), from);
         handler->PSendSysMessage("{}: '{}' sent", target.GetName(), std::string(command));
         return true;
-    }
-
-    // `playerbots fight enthusiasm <bot> [set|rise <0..100>]`: the bot's enthusiasm, its thresholds and the cached
-    // terms; `set` and `rise` write the value (a cheat). The world thread runs commands between map updates, so the
-    // bot's AI is read and written here directly
-    static bool HandleFightEnthusiasmCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
-    {
-        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
-        return botAI && WorldPvp::HandleEnthusiasmCommand(handler, botAI, std::string_view(rest));
-    }
-
-    // `playerbots fight list <bot> [expect=..]` (VW5): who is in the bot's fight and why (FightListValue.h)
-    static bool HandleFightListCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
-    {
-        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
-        return botAI && FightListValue::HandleCommand(handler, botAI, std::string_view(rest));
-    }
-
-    // `playerbots fight flag <bot> [test|willing on|off]` (WP58): the bot's PvP flag, its reasons and timer (PvpFlag.h)
-    static bool HandleFightFlagCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
-    {
-        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
-        return botAI && WorldPvp::HandleFlagCommand(handler, botAI, std::string_view(rest));
-    }
-
-    // `playerbots fight threats <bot> [expect=..]` (WP66): the enemy players the bot sees and what each is to it
-    // (PvpThreat.h)
-    static bool HandleFightThreatsCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
-    {
-        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
-        return botAI && WorldPvp::HandleThreatsCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots combat mark <bot> <word> <id> <amount>`: a test's mark (combat-foundation CFM3b, MEASURES §1 and §4),
@@ -593,6 +548,7 @@ void AddPlayerbotsCommandscripts()
     AddPlayerbotsAccountCommandscript();
     AddPlayerbotsAwCommandscript();
     AddPlayerbotsBridgeCommandscript();
+    AddPlayerbotsFightCommandscript();
     AddPlayerbotsLabCommandscript();
     AddPlayerbotsRouteCommandscript();
 }

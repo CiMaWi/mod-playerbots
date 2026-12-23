@@ -192,7 +192,10 @@ bool CastBlinkBackAction::Execute(Event event)
     // G2a: where the bot turns naturally it turns its back on the target first and blinks once the flick is over (the
     // check counts as acted), else the instant write as before
     if (!NaturalTurnForCast(botAI, target, static_cast<float>(M_PI)))
+    {
+        botAI->LookAgainIn(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
         return true;
+    }
 
     return CastSpellAction::Execute(event);
 }

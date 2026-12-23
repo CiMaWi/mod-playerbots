@@ -2768,6 +2768,32 @@ std::string_view FirstBlastPhaseSpell(spec::TableView const& table, BlastState c
     return {};
 }
 
+// Class matchups VM10: against a player the short spells stand before the long filler, and no other row of the kind
+// asks for a player, so that a creature gets the old order
+void TestShortSpellsAtPlayers()
+{
+    auto const place = [](spec::TableView const& table, std::string_view action, bool player)
+    {
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            bool const attack = row.kind == spec::Kind::Spender || row.kind == spec::Kind::Proc;
+            if (attack && row.action == action && HasTerm(row, spec::Atom::TargetIsPlayer) == player)
+                return static_cast<int>(i);
+        }
+        return -1;
+    };
+    spec::TableView const arcane = mage::ArcaneTable.View();
+    int const barrage = place(arcane, "arcane barrage", true);
+    int const missiles = place(arcane, "arcane missiles", true);
+    int const blast = place(arcane, "arcane blast", false);
+    Check(barrage >= 0 && barrage < missiles && missiles < blast && blast < place(arcane, "arcane barrage", false),
+          "arcane: Barrage and Missiles before Blast at a player, Blast before Barrage at a creature");
+    spec::TableView const fire = mage::FireTable.View();
+    int const scorch = place(fire, "scorch", true);
+    Check(scorch >= 0 && scorch < place(fire, "fireball", false), "fire: Scorch before Fireball at a player");
+}
+
 void TestArcaneBlastPhase()
 {
     spec::TableView const arcane = mage::ArcaneTable.View();
@@ -4162,6 +4188,7 @@ int main()
     TestRogueUtility();
     TestSurvivalTools();
     TestHeldAndUnattacked();
+    TestShortSpellsAtPlayers();
     TestArcaneBlastPhase();
     TestMageEscapeAttackers();
     TestMageSurvivalRows();

@@ -291,6 +291,9 @@ struct Facts
     float globalSeconds = 0.0f;  // what is left of the bot's global cooldown (an instant on the walk): no cast begins
     bool hardFight = false;
     bool enemyIsPlayers = false;
+    // ... how much a step opens at most, and how far outside a slowed enemy player's reach one begins
+    float backYards = BACK_STEP_YARDS;
+    float earlyYards = 0.0f;
     // FP2: the rows' permissions (a veto switches one off)
     bool allowDanger = true;
     bool allowReach = true;
@@ -780,7 +783,7 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     Point const away = AwayFrom(f, enemy, apart);
 
     // What fits: the yards a step opens, the time the casts wait for it, the bot's own reach, the enemy's home
-    float opens = BACK_STEP_YARDS;
+    float opens = f.backYards;
     float seconds = static_cast<float>(STEP_FIRST_MS) / 1000.0f;
     float reach = f.reach;
     float walkSpeed = gain;
@@ -920,6 +923,8 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
     float least = f.enemyReach + BACK_MARGIN_YARDS;
     if (f.enemyIsPlayers && f.hardFight && held && !within(step.heldYards))
         least = std::max(least, HELD_YARDS);
+    else if (f.enemyIsPlayers && f.hardFight && !held)
+        least += f.earlyYards;
     if (!can || !rested || !within(least))
         return 0.0f;
     float const yards = BackYards(f, target, enemy, apart);

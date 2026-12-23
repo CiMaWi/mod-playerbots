@@ -534,8 +534,8 @@ FightCoverRules::Place TowardEnemy(Player* bot, Store& store, FightCoverRules::T
             Cell const& at = floor.cells[cell];
             return Steering::SeesFromPoint(bot, at.x, at.y, at.z, unit, castSight);
         }
-        // "cc ready" asks for a sight no tree stands in
-        bool SeesTarget(std::uint16_t cell) const { return Sees(cell, target, false); }
+        // The sight "cc ready" asks for (SeesToAct)
+        bool SeesTarget(std::uint16_t cell) const { return Sees(cell, target, Steering::ActsByCast(bot, target)); }
         bool SeesMate(std::uint16_t cell) const { return Sees(cell, mate, true); }
     };
     KeepFloor(bot, store, nowMs);

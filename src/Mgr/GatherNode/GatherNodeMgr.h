@@ -7,6 +7,7 @@
 #ifndef PLAYERBOT_GATHERNODEMGR_H
 #define PLAYERBOT_GATHERNODEMGR_H
 
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -73,9 +74,10 @@ public:
 
     // Nearest unvisited usable node within `radius` that is verifiably up
     // right now, or nullptr. Deliberately not zone-filtered: a live node
-    // just across a zone border still counts as "passing by".
+    // just across a zone border still counts as "passing by". `leaves` is asked last, of a node nearer than the
+    // nearest yet: true leaves it out.
     GatherNodeSpawn const* GetNearestLiveNode(Player* bot, std::unordered_set<ObjectGuid::LowType> const& visited,
-                                              float radius);
+                                              float radius, std::function<bool(GatherNodeSpawn const&)> const& leaves);
 
     // Every spawn by map and zone, immutable after Load (the recipe index's node rows read it, professions WR9b)
     [[nodiscard]] std::unordered_map<uint32, std::unordered_map<uint32, std::vector<GatherNodeSpawn>>> const& Spawns()

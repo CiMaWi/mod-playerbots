@@ -19,6 +19,7 @@
 #include "SpellInfo.h"
 #include "SurvivalWatch.h"
 #include "TeamRead.h"
+#include "Timer.h"
 #include "TrinketStrategy.h"
 
 static_assert(PVPTEST_NOTICE_CATEGORY_COUNT == SkillNoticeCounters::Categories,
@@ -235,4 +236,5 @@ void PvpTestTick(PlayerbotAI* botAI)
 {
     SurvivalWatch::Tick(botAI);
     TeamRead::Tick(botAI);
+    botAI->GetTactics().SampleCounts(getMSTime());
 }
