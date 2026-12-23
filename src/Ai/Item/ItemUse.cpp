@@ -297,8 +297,9 @@ std::uint32_t EngineCheck(Player* bot, Found const& found, Request const& reques
     spell->m_glyphIndex = request.glyphSlot;
     // An item without a named target is looked at with its user as the target. A spell for a kind of creature that no
     // player is finds its target itself (a vessel filled at a dragonkin): the user is none
-    bool const finds =
-        found.unit == bot && found.record->shape == Shape::None && !found.spellInfo->CheckTargetCreatureType(bot);
+    bool const finds = found.unit == bot &&
+                       (found.record->shape == Shape::None || found.record->shape == Shape::Self) &&
+                       !found.spellInfo->CheckTargetCreatureType(bot);
     if (found.unit && !finds)
         spell->m_targets.SetUnitTarget(found.unit);
     if (found.trade)
