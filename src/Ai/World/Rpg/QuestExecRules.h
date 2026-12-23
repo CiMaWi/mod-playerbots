@@ -111,6 +111,13 @@ inline Capability const& CapabilityOf(Work work) { return CAPABILITIES[static_ca
 
 constexpr std::uint8_t ANY_TEAM = 2;  // WorkOf without a side: a creature friendly to either is talked to
 
+// WQC1: whether an event's talker gives it without a use before (QuestRecord::eventUse)
+inline bool TalksForEvent(QuestObjective const& objective)
+{
+    return objective.kind == ObjectiveKind::Turnin && objective.use == UseHow::None && objective.talk.creature != 0 &&
+           (objective.talk.how == TalkHow::Hello || objective.talk.how == TalkHow::Select);
+}
+
 // The work of an objective of the index; Count for one the executor does not work toward (the turn-in). An item is
 // loot when a creature drops it (its corpse or its skin), a chest's when only objects hold it; a kill objective's
 // creature friendly to the bot's side with a talk credit is talked to (WT35f)
@@ -136,7 +143,10 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
         case ObjectiveKind::Explore:
             return Work::Explore;
         case ObjectiveKind::Turnin:  // questing-4 QU25: an event's giver beaten down for it (QuestRecord::eventUse)
-            return objective.talk.how == TalkHow::Beat ? Work::Beat : Work::Count;
+            if (objective.talk.how == TalkHow::Beat)
+                return Work::Beat;
+            // WQC1: an event a talk gives, with a creature that is no foe of the side
+            return TalksForEvent(objective) && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Count;
         default:
             return Work::Count;
     }
@@ -193,10 +203,11 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
 }
 
 // WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE);
-// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat)
+// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat); WQC1: or when a talk gives it
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat;
+    bool const worked =
+        quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat || TalksForEvent(quest.eventUse);
     return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 
@@ -558,7 +569,14 @@ struct TalkSeen
     // Questing-2 QS.28: out of the bot's reach but within the core's own (the hello asks no sight), and the approach
     // cannot end nearer (a floor the mesh does not join): the hello from here
     bool shortReach{false};
+    // WQC1: the open menu shows an option that leads on toward the credit's page; the last page is read; the pages
+    // turned in this talk
+    bool wayShown{false};
+    bool pageRead{false};
+    std::uint32_t pages{0};
 };
+
+constexpr std::uint32_t TALK_PAGES = 12;  // a talk of more pages goes round in circles: passed over
 
 enum class TalkAct : std::uint8_t
 {
@@ -566,6 +584,7 @@ enum class TalkAct : std::uint8_t
     NoInteract,  // no talk now (no npc flag, hostile, a script's phase): not held, the place's look clock runs
     Walk,        // into reach
     Hello,       // the gossip opened through its handler
+    Page,        // WQC1: an option of the way picked, the next page opens
     Select,      // the option picked through its handler
     NoOption,    // the open menu lacks the option (a condition hides it): passed over
     Hold,        // the handler's credit: the log decides
@@ -577,7 +596,15 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
     if (seen.helloSent)
     {
         if (seen.select && !seen.selected)
-            return seen.optionShown ? TalkAct::Select : TalkAct::NoOption;
+        {
+            bool const leadsOn = seen.wayShown && seen.pages < TALK_PAGES;
+            if (!seen.optionShown && !leadsOn)
+                return TalkAct::NoOption;
+            // A talk of several pages is read page by page
+            if (!seen.pageRead && (leadsOn || seen.pages))
+                return TalkAct::Hold;
+            return seen.optionShown ? TalkAct::Select : TalkAct::Page;
+        }
         return seen.holdOver ? TalkAct::Done : TalkAct::Hold;
     }
     if (!seen.present || seen.passed)

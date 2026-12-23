@@ -25,6 +25,7 @@
 #include "ClassQuestRules.h"
 #include "PlannerIndexes.h"
 #include "QuestSources.h"
+#include "QuestTalkWay.h"
 #include "QuestUseRules.h"
 
 // The planner's quest index (travel plan WT13a, PLAN 3.9): every quest with its givers and enders, limits, objectives
@@ -227,7 +228,7 @@ inline std::vector<std::uint32_t> SeekObjects(std::vector<ItemSource> sources)
 
 // WT35f: how a kill objective's creature gives its credit by talk: a SmartAI row of its gossip hello, or of the
 // select of an option, credits the creature's own kill; Unknown: a gossip creature without such a row (a C++
-// script's, a spell's or an emote's credit)
+// script's or an emote's credit), or one whose option no page of its talk leads to
 enum class TalkHow : std::uint8_t
 {
     None,
@@ -246,6 +247,7 @@ struct TalkCredit
     std::uint32_t option{0};
     std::uint8_t friendlyTo{0};  // 1 << team for each side the creature is friendly to (no talk with a foe)
     std::uint32_t creature{0};   // WT35g: the creature talked to when it is not the objective's (an event's talker)
+    std::vector<TalkWay::Choice> way{};  // WQC1: the choices that lead through the talk's pages to `menu`
 };
 
 struct QuestObjective
@@ -1141,6 +1143,21 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
+            // scene's creature) there is no talk to go to, and an event stays refused
+            auto const placeTalk = [&](QuestObjective& objective)
+            {
+                if (objective.use != UseHow::None || !objective.talk.creature || objective.talk.how == TalkHow::Beat)
+                    return;
+                std::vector<AreaPoint> const& areas = areasOfTarget(objective.talk.creature, false);
+                if (areas.empty())
+                    objective.talk = {};
+                else
+                    std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::Target);
+            };
+            for (QuestObjective& objective : quest.objectives)
+                placeTalk(objective);
+            placeTalk(quest.eventUse);
             // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
             if (quest.event == QuestEvent::Script && quest.eventUse.talk.how == TalkHow::Beat &&
                 quest.eventUse.areas.empty())

@@ -104,6 +104,11 @@ constexpr std::uint32_t Q_TAIL = 6001;     // the moondust at the stone summons 
 constexpr std::uint32_t LUNACLAW = 12138;  // gives the quest's event
 constexpr std::uint32_t SPIRIT = 12144;
 constexpr std::uint32_t MOONKIN_STONE = 177644;
+constexpr std::uint32_t Q_TOLD = 8304;     // questing-coverage WQC1: another creature's talk gives the kill credit
+constexpr std::uint32_t LISTENER = 15221;  // the credit, spawned elsewhere
+constexpr std::uint32_t TALKER = 15171;
+constexpr std::uint32_t Q_TOLD_EVENT = 4022;  // a talk gives the event
+constexpr std::uint32_t Q_TOLD_SCENE = 2954;  // the same by a creature without a spawn
 
 QuestGather Gather()
 {
@@ -181,6 +186,20 @@ QuestGather Gather()
     in.uses.spells.push_back(moondust);
     in.uses.items.push_back({Q_TAIL, 15208, 18974, {}});
     in.targets.push_back({MOONKIN_STONE, true, 1, 6471.0f, 137.0f, 41.0f});
+
+    QuestRecord told = Quest(Q_TOLD);
+    told.objectives.push_back(Objective(ObjectiveKind::Kill, LISTENER, 1, 0));
+    told.objectives.back().talk = {TalkHow::Select, 6540, 0, 3, TALKER};
+    in.quests.push_back(told);
+    in.targets.push_back({LISTENER, false, MAP, 900.0f, 900.0f, 5.0f});
+    in.targets.push_back({TALKER, false, MAP, 100.0f, 200.0f, 5.0f});
+    for (auto const& [quest, talker] : {std::pair{Q_TOLD_EVENT, TALKER}, std::pair{Q_TOLD_SCENE, TALKER + 1}})
+    {
+        QuestRecord event = Quest(quest);
+        event.event = QuestEvent::Script;
+        event.eventUse.talk = {TalkHow::Select, 57018, 0, 3, talker, {{1323, 0}}};
+        in.quests.push_back(event);
+    }
     return in;
 }
 
@@ -321,6 +340,22 @@ void Credits(Impl const& impl)
     bare.objectives[0].areas.clear();
     Check(StepOf(bare, [](std::int32_t slot) { return slot == 0; }, {}).act == Act::NoPlace,
           "a credit no spawned creature gives ends no_place");
+
+    // Questing-coverage WQC1: a credit another creature's talk gives is worked where that creature stands
+    QuestRecord const* told = idx.Find(Q_TOLD);
+    QuestRecord const* toldEvent = idx.Find(Q_TOLD_EVENT);
+    QuestRecord const* toldScene = idx.Find(Q_TOLD_SCENE);
+    if (!Check(told && toldEvent && toldScene, "the told quests are indexed"))
+        return;
+    auto const atTalker = [](QuestObjective const& objective)
+    { return objective.areas.size() == 1 && objective.areas[0].x == 100.0f && objective.areas[0].y == 200.0f; };
+    Check(atTalker(told->objectives[0]) && impl.work(told->objectives[0]) == Work::Talk,
+          "a kill credit another creature's talk gives is a talk at that creature, not at the credit's spawn");
+    Check(atTalker(toldEvent->eventUse) && impl.work(toldEvent->eventUse) == Work::Talk &&
+              ObjectiveCount(*toldEvent) == 1 && toldEvent->refused[0] == 0,
+          "an event a talk gives is worked at the talker");
+    Check(toldScene->eventUse.talk.how == TalkHow::None && ObjectiveCount(*toldScene) == 0,
+          "an event told by a creature without a spawn has no work");
 
     QuestObjective const& event = tail->eventUse;
     Check(event.use == UseHow::Item && event.brings == UseBrings::Summon &&

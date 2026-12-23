@@ -517,6 +517,7 @@ private:
         for (auto it = range.first; it != range.second; ++it)
             order.push_back(it->second);
         std::sort(order.begin(), order.end());
+        std::vector<QuestUseRule> more;
         for (std::size_t const i : order)
         {
             UseItem const& item = _items[i];
@@ -525,16 +526,32 @@ private:
             if (!spell)
                 continue;
             QuestUseRule rule;
-            if (!ItemRule(quest, item, *spell, rule))
+            std::vector<std::uint32_t> named;
+            if (!ItemRule(quest, item, *spell, rule, named))
             {
                 ++stats.unnamed;
                 continue;
+            }
+            for (std::uint32_t const goal : OtherGoals(quest, rule, named))
+            {
+                QuestUseRule other = rule;
+                other.objective = goal;
+                other.entries = {quest.goals[goal].second};
+                SetBrings(quest, *spell, other);
+                more.push_back(std::move(other));
             }
             SetBrings(quest, *spell, rule);
             if (rule.objective < covered.size())
                 covered[rule.objective] = true;
             rules.push_back(std::move(rule));
         }
+        // An item's further objectives, where no item has one as its first
+        for (QuestUseRule& rule : more)
+            if (!covered[rule.objective])
+            {
+                covered[rule.objective] = true;
+                rules.push_back(std::move(rule));
+            }
         for (std::size_t g = 0; g < quest.goals.size(); ++g)
         {
             if (covered[g] || quest.goals[g].first != UseGoalKind::Kill)
@@ -585,18 +602,32 @@ private:
         return rule;
     }
 
+    // The objectives past the rule's own whose targets the item's spell names too: one item used on several creatures
+    // or objects, one objective each (questing-coverage WQC1; q9066, q10129)
+    static std::vector<std::uint32_t> OtherGoals(UseQuest const& quest, QuestUseRule const& rule,
+                                                 std::vector<std::uint32_t> const& named)
+    {
+        std::vector<std::uint32_t> goals;
+        for (std::size_t g = 0; rule.objective < quest.goals.size() && g < quest.goals.size(); ++g)
+            if (g != rule.objective && quest.goals[g].first == quest.goals[rule.objective].first &&
+                std::binary_search(named.begin(), named.end(), quest.goals[g].second))
+                goals.push_back(static_cast<std::uint32_t>(g));
+        return goals;
+    }
+
     // Named units first (conditions, then the creatures reacting to the spell), then named objects, the spell focus
-    // and the objects the item unlocks; none of them: no rule
-    bool ItemRule(UseQuest const& quest, UseItem const& item, UseSpell const& spell, QuestUseRule& rule) const
+    // and the objects the item unlocks; none of them: no rule. `named`: the units or objects the rule was made from
+    bool ItemRule(UseQuest const& quest, UseItem const& item, UseSpell const& spell, QuestUseRule& rule,
+                  std::vector<std::uint32_t>& named) const
     {
         rule = BaseRule(quest.id, item.itemId, spell);
         std::vector<std::uint32_t> units;
         std::vector<std::uint32_t> objects;
         bool dead = spell.requiresDead;
-        for (UseEntry const& named : spell.named)
+        for (UseEntry const& entry : spell.named)
         {
-            (named.isObject ? objects : units).push_back(named.entry);
-            dead = dead || (!named.isObject && named.dead);
+            (entry.isObject ? objects : units).push_back(entry.entry);
+            dead = dead || (!entry.isObject && entry.dead);
         }
         for (auto const& [kind, target] : quest.goals)
         {
@@ -614,9 +645,15 @@ private:
         SortUnique(objects);
         UseKind const unitKind = dead ? UseKind::UnitDead : UseKind::UnitAlive;
         if (!units.empty() && UseFits(unitKind, spell))
+        {
+            named = units;
             return Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
+        }
         if (!objects.empty() && UseFits(UseKind::Object, spell))
+        {
+            named = objects;
             return Named(quest, UseGoalKind::Object, UseKind::Object, std::move(objects), false, rule);
+        }
         if (spell.focusId && !spell.focusObjects.empty())
         {
             rule.kind = UseKind::Focus;

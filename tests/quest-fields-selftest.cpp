@@ -756,6 +756,21 @@ void Beat()
           "a beaten giver's event is one talk need, its source the giver");
 }
 
+// Questing-coverage WQC1: a kill credit another creature's talk gives is a talk need at that creature
+void OtherTalker()
+{
+    constexpr std::uint32_t TARGET = 15221;
+    constexpr std::uint32_t TALKER = 15171;
+    QuestObjective told = MakeObjective(ObjectiveKind::Kill, TARGET, 1, 0);
+    told.talk = {TalkHow::Select, 6540, 0, TEAM_BOTH, TALKER};
+    QuestIndex const index = FixedIndex({MakeQuest(8304, 300, {told})}, SourceGather{});
+    std::vector<QuestSlot> const log = {{8304, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(needs.size() == 1 && needs[0].kind == NeedKind::Talk && needs[0].sources.size() == 1 &&
+              needs[0].sources[0].entry == TALKER,
+          "a credit another creature's talk gives is sought at that creature alone");
+}
+
 // Questing-4 QU39 (QU.19): what a stop counts of a quest's worth (1 here): a credit the quest's worth times its share
 // of the work over the work left (at least PULL_FLOOR), a hand-in the worth in full, a take nothing
 void Steps()
@@ -1848,6 +1863,7 @@ int main(int argc, char** argv)
     UpgradeWorth();
     Kinds();
     Beat();
+    OtherTalker();
     GeneratedLogs(seed);
     Steps();
     PlacesAndTakes();

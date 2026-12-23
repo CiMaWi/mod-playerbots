@@ -298,7 +298,7 @@ inline NeedKind KindOf(QuestExec::Work work)
         case QuestExec::Work::Explore:
             return NeedKind::Explore;
         case QuestExec::Work::Talk:
-        case QuestExec::Work::Beat:  // questing-4 QU25: the giver beaten down, its sources KillEntries' (eventUse.seek)
+        case QuestExec::Work::Beat:  // questing-4 QU25: the giver beaten down
             return NeedKind::Talk;
         default:
             return NeedKind::Other;
@@ -368,8 +368,15 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
     std::vector<NeedSource> sources;
     switch (kind)
     {
-        case NeedKind::Kill:
         case NeedKind::Talk:
+            // WQC1: a credit another creature's talk gives; an event's beaten giver (questing-4 QU25)
+            if (objective.talk.creature)
+            {
+                AddSource(sources, FieldKind::Creature, objective.talk.creature, 1.0f);
+                break;
+            }
+            [[fallthrough]];
+        case NeedKind::Kill:
             for (std::uint32_t const entry : QuestExec::KillEntries(objective))
                 AddSource(sources, FieldKind::Creature, entry, 1.0f);
             break;

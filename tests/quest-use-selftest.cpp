@@ -113,7 +113,42 @@ void CensusCases()
     gather.items.push_back({90004, 90201, 90200, {}});
     quests.push_back(Quest(90004, {{UseGoalKind::Kill, 124}}));
 
+    // Questing-coverage WQC1: one item for several objectives. The Flash Bomb-like 90301 is named for two creatures
+    // that react to it and for a third the quest does not count (q9066); 90311 for two objects; the second item of
+    // 90032 has the first item's further objective as its own
+    gather.spells.push_back(Spell(90301, UseTarget::UNIT, {{701, false, false}, {799, false, false}}));
+    gather.items.push_back({90030, 90300, 90301, {}});
+    gather.hits.push_back({702, 90301});
+    quests.push_back(Quest(90030, {{UseGoalKind::Kill, 700}, {UseGoalKind::Kill, 701}, {UseGoalKind::Kill, 702}}));
+    gather.spells.push_back(Spell(90311, UseTarget::OBJECT, {{711, true, false}, {712, true, false}}));
+    gather.items.push_back({90031, 90310, 90311, {}});
+    quests.push_back(Quest(90031, {{UseGoalKind::Object, 711}, {UseGoalKind::Object, 712}}));
+    gather.spells.push_back(Spell(90321, UseTarget::UNIT, {{721, false, false}, {722, false, false}}));
+    gather.spells.push_back(Spell(90322, UseTarget::UNIT, {{722, false, false}}));
+    gather.items.push_back({90032, 90320, 90321, {}});
+    gather.items.push_back({90032, 90323, 90322, {}});
+    quests.push_back(Quest(90032, {{UseGoalKind::Kill, 721}, {UseGoalKind::Kill, 722}}));
+
     QuestUseTable const table = QuestUseTable::Build(gather, quests);
+    auto const targets = [&table](std::uint32_t quest)
+    {
+        std::string found;
+        for (QuestUseRule const& rule : RulesOf(table, quest))
+        {
+            found += std::to_string(rule.objective) + ":" + std::to_string(rule.itemId);
+            for (std::uint32_t const entry : rule.entries)
+                found += "/" + std::to_string(entry);
+            found += " ";
+        }
+        return found;
+    };
+    Check(targets(90030) == "1:90300/701 2:90300/702 ",
+          "one item on two creatures: a rule per objective, none for the creature it is not named for, got " +
+              targets(90030));
+    Check(targets(90031) == "0:90310/711 1:90310/712 ", "one item on two objects, got " + targets(90031));
+    Check(targets(90032) == "0:90320/721 1:90323/722 ",
+          "an objective another item has as its own keeps that item, got " + targets(90032));
+    Check(table.Violations().empty(), "the rules of one item on several targets break no invariant");
     auto const one = [&table](std::uint32_t quest, char const* name) -> QuestUseRule
     {
         std::vector<QuestUseRule> const found = RulesOf(table, quest);
@@ -160,9 +195,9 @@ void CensusCases()
     Check(RulesOf(table, 90003).empty(), "a quest without a source item gets no rule");
     Check(RulesOf(table, 90004).empty() && table.stats.unnamed == 1, "a spell that names nothing: no rule, counted");
     Check(table.stats.violations == 0, "the census table holds the invariant");
-    Check(table.stats.quests == 9 && table.stats.byKind[0] == 1 && table.stats.byKind[1] == 3 &&
-              table.stats.byKind[2] == 2 && table.stats.byKind[3] == 3,
-          "the counts by kind: 1 unit, 3 dead, 2 object, 3 focus");
+    Check(table.stats.quests == 12 && table.stats.byKind[0] == 3 && table.stats.byKind[1] == 3 &&
+              table.stats.byKind[2] == 3 && table.stats.byKind[3] == 3,
+          "the counts by kind: 3 unit, 3 dead, 3 object, 3 focus");
 
     // The checker catches broken rules
     QuestUseTable broken = table;

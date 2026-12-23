@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 8;           // 8: a quest record's foeLevel and foeRank (groups and guilds WS3a)
+constexpr std::uint32_t FORMAT = 9;           // 9: a talk credit's way (questing-coverage WQC1)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -54,7 +54,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<TalkCredit> S>
 void Fields(Io& io, S& s)
 {
-    io(s.how, s.menu, s.option, s.friendlyTo, s.creature);
+    io(s.how, s.menu, s.option, s.friendlyTo, s.creature, s.way);
 }
 
 template <typename Io, Is<QuestObjective> S>

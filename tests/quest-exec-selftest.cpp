@@ -326,6 +326,23 @@ void Dispatch(Maker const& make)
     Situation unmarked = beat;
     unmarked.quest.eventUse.talk = {};
     Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
+
+    // Questing-coverage WQC1: an event a talk gives is worked by talk at the talker, for a side it is no foe of
+    Situation told = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
+    told.quest.event = QuestEvent::Script;
+    told.quest.eventUse.talk = {TalkHow::Select, 1322, 0, alliance, 8479, {{1321, 0}}};
+    told.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
+    Check(ObjectiveCount(told.quest) == 2 && IsWork(step(told), Work::Talk, 1, 0),
+          "a talk's event is worked by talk, nearest first");
+    Situation foe = told;
+    foe.quest.eventUse.talk.friendlyTo = horde;
+    Check(step(foe).act == Act::Refused, "a foe's talk gives no event: refused");
+    Situation untold = told;
+    untold.quest.eventUse.talk.how = TalkHow::Unknown;
+    Check(ObjectiveCount(untold.quest) == 1 && step(untold).act == Act::Refused,
+          "an event whose option no page leads to stays refused");
+    told.explored = true;
+    Check(IsWork(step(told), Work::Kill, 0, 0), "the event told: the kill is left");
     beat.explored = true;
     Check(step(beat).act == Act::TurnIn, "the beaten giver's event happened: the turn-in");
 
@@ -1157,6 +1174,20 @@ void TalkVerdicts()
     select.helloSent = true;
     select.optionShown = true;
     Check(TalkVerdict(select) == TalkAct::Select, "then picks the option the open menu shows");
+    // Questing-coverage WQC1: a talk of several pages: each is read, then the option that leads on is picked
+    TalkSeen pages = select;
+    pages.optionShown = false;
+    pages.wayShown = true;
+    Check(TalkVerdict(pages) == TalkAct::Hold, "a page that leads on is read first");
+    pages.pageRead = true;
+    Check(TalkVerdict(pages) == TalkAct::Page, "then its option on the way is picked");
+    pages.pages = TALK_PAGES;
+    Check(TalkVerdict(pages) == TalkAct::NoOption, "a talk that goes round in circles is passed over");
+    TalkSeen lastPage = select;
+    lastPage.pages = 3;
+    Check(TalkVerdict(lastPage) == TalkAct::Hold, "the last page is read too");
+    lastPage.pageRead = true;
+    Check(TalkVerdict(lastPage) == TalkAct::Select, "then its option is picked");
     TalkSeen hidden = select;
     hidden.optionShown = false;
     Check(TalkVerdict(hidden) == TalkAct::NoOption, "an option the menu hides: passed over");

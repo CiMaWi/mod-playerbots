@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -28,6 +29,7 @@
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
+#include "QuestTalkWay.h"
 #include "SharedDefines.h"
 #include "Steering.h"
 #include "Timer.h"
@@ -45,6 +47,7 @@ namespace
 {
 constexpr float QUEST_TALK_REACH_YARDS = INTERACTION_DISTANCE - 2.0f;  // within this and in sight: the hello
 constexpr uint32 QUEST_TALK_HOLD_MS = 2 * IN_MILLISECONDS;             // after the hello or the select: the credit
+constexpr uint32 QUEST_TALK_PAGE_MS = 2 * IN_MILLISECONDS;             // a page of a longer talk is read this long
 
 // A quest_exec decision row (world-log.md): ref is the quest
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -64,6 +67,26 @@ Planner::TalkCredit TalkOfPlace(NewRpgInfo::DoQuest const& data)
                : Planner::TalkCredit{};
 }
 
+// The option of the talk's way that the open menu shows (QuestTalkWay.h)
+std::optional<uint32> NextPage(Player* bot, ObjectGuid const& talker, Planner::TalkCredit const& talk)
+{
+    GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
+    if (menu.GetSenderGUID() != talker)
+        return std::nullopt;
+    return Planner::TalkWay::Next(talk.way, menu.GetMenuId(),
+                                  [&menu](uint32 option) { return menu.GetItem(option) != nullptr; });
+}
+
+// The client's select: the talker, the open menu and the option's list id; no code (a coded option leads nowhere)
+void SelectOption(Player* bot, ObjectGuid const& talker, uint32 menu, uint32 option)
+{
+    WorldPacket packet(CMSG_GOSSIP_SELECT_OPTION, 8 + 4 + 4);
+    packet << talker << menu << option;
+    bot->GetSession()->HandleGossipSelectOptionOpcode(packet);
+}
+
+// What the bot sees of its talk creature. The pages turned in a talk are counted in useTries, which no other talk
+// state uses (SeekTalk and ClearTarget reset it)
 Planner::QuestExec::TalkSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Creature* creature,
                                  Planner::TalkCredit const& talk)
 {
@@ -78,6 +101,9 @@ Planner::QuestExec::TalkSeen See(Player* bot, NewRpgInfo::DoQuest const& data, C
         GossipMenu const& menu = bot->PlayerTalkClass->GetGossipMenu();
         seen.optionShown =
             menu.GetSenderGUID() == data.targetGuid && menu.GetMenuId() == talk.menu && menu.GetItem(talk.option);
+        seen.wayShown = NextPage(bot, data.targetGuid, talk).has_value();
+        seen.pages = data.useTries;
+        seen.pageRead = GetMSTimeDiffToNow(data.actedAt) >= QUEST_TALK_PAGE_MS;
     }
     if (!creature || !creature->IsInWorld() || !creature->IsAlive())
         return seen;
@@ -190,6 +216,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     data.ticking = false;
     data.actedAt = 0;
     data.selected = false;
+    data.useTries = 0;
     LOG_DEBUG("playerbots", "[New RPG] {} holds talk creature {} ({} yd) for quest {} objective {}", bot->GetName(),
               data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
     Trace(bot, "hold", "talk", nearestYards, data.questId,
@@ -235,15 +262,23 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
             bot->PlayerTalkClass->SendCloseGossip();
             PassOver(data, "no_option");
             return true;
+        case TalkAct::Page:
+        {
+            uint32 const menu = bot->PlayerTalkClass->GetGossipMenu().GetMenuId();
+            uint32 const option = NextPage(bot, data.targetGuid, talk).value_or(0);
+            SelectOption(bot, data.targetGuid, menu, option);
+            ++data.useTries;
+            data.actedAt = getMSTime();
+            Trace(bot, "talk_used", "page", creature ? bot->GetDistance(creature) : 0.0f, data.questId,
+                  {{"entry", entry}, {"menu", static_cast<float>(menu)}, {"option", static_cast<float>(option)}});
+            return true;
+        }
         case TalkAct::Select:
         {
-            // The client's select: the open menu, the option's list id; no code (a coded option is no credit row)
             // WQ6d trace: the handler's return for this select, then the log's event flag right after it
             std::string_view const check = SelectCheck(bot, data.targetGuid, talk.option);
             float const exact = creature ? bot->GetExactDist(creature) : -1.0f;
-            WorldPacket packet(CMSG_GOSSIP_SELECT_OPTION, 8 + 4 + 4);
-            packet << data.targetGuid << talk.menu << talk.option;
-            bot->GetSession()->HandleGossipSelectOptionOpcode(packet);
+            SelectOption(bot, data.targetGuid, talk.menu, talk.option);
             data.selected = true;
             data.actedAt = getMSTime();
             Trace(bot, "talk_used", "select", creature ? bot->GetDistance(creature) : 0.0f, data.questId,

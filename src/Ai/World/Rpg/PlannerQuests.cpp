@@ -538,80 +538,192 @@ bool BeatenForEvent(uint32 creature, uint32 questId)
     return false;
 }
 
-// World thread, in GatherQuests (WT35f): how a creature gives a talk credit. A row of its SmartAI's gossip hello or
-// of an option's select that credits the creature's own kill (the row, its links, a timed action list) tells it; a
-// hello row wins, since the hello comes first. A gossip creature without such a row is Unknown
-TalkCredit TalkOf(uint32 creature)
+// The choices that lead through a creature's gossip pages to its menu `goal` (QuestTalkWay.h): the talk opens with the
+// template's menu or one a hello row sends, an option opens its own next menu or the one its select row sends. Nothing
+// when no page leads to `goal`
+std::optional<std::vector<TalkWay::Choice>> WayTo(CreatureTemplate const& info, SmartAIEventList const& script,
+                                                  uint32 goal)
 {
-    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;  // a hello row's filter that runs on an object's use only
-    TalkCredit talk;
-    CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(creature);
-    if (!info || !info->npcflag)
-        return talk;
-    if (info->AIName == "SmartAI")
+    auto const sent = [&script](SmartScriptHolder const& row, std::vector<uint32>& menus)
     {
-        SmartAIEventList const script =
-            sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
-        auto const credits = [creature](SmartScriptHolder const& row)
-        { return row.action.type == SMART_ACTION_CALL_KILLEDMONSTER && row.action.killedMonster.creature == creature; };
-        for (SmartScriptHolder const& row : script)
+        LeadsTo(script, row,
+                [&menus](SmartScriptHolder const& step)
+                {
+                    if (step.action.type == SMART_ACTION_SEND_GOSSIP_MENU && step.action.sendGossipMenu.gossipMenuId)
+                        menus.push_back(step.action.sendGossipMenu.gossipMenuId);
+                    return false;
+                });
+    };
+    std::vector<uint32> first{info.GossipMenuId};
+    for (SmartScriptHolder const& row : script)
+        if (row.event.type == SMART_EVENT_GOSSIP_HELLO)
+            sent(row, first);
+    auto const opensOf = [&script, &sent](uint32 menu)
+    {
+        std::vector<TalkWay::Opens> opens;
+        GossipMenuItemsMapBounds const items = sObjectMgr->GetGossipMenuItemsMapBounds(menu);
+        for (auto it = items.first; it != items.second; ++it)
         {
-            bool const hello = row.event.type == SMART_EVENT_GOSSIP_HELLO &&
-                               row.event.gossipHello.filter != GOSSIP_HELLO_REPORT_USE_ONLY;
-            // A row bound to an event phase is a scene's step another script starts (q10935): no plain talk credit
-            if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask ||
-                !LeadsTo(script, row, credits))
+            GossipMenuItems const& item = it->second;
+            if (item.BoxCoded)
                 continue;
-            if (hello)
-                return {TalkHow::Hello, 0, 0, 0};
-            if (talk.how == TalkHow::None)
-                talk = {TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, 0};
+            std::vector<uint32> next;
+            if (item.ActionMenuID)
+                next.push_back(item.ActionMenuID);
+            for (SmartScriptHolder const& row : script)
+                if (row.event.type == SMART_EVENT_GOSSIP_SELECT && row.event.gossip.sender == menu &&
+                    row.event.gossip.action == item.OptionID)
+                    sent(row, next);
+            for (uint32 const to : next)
+                opens.push_back({item.OptionID, to});
         }
-    }
-    if (talk.how == TalkHow::None && (info->npcflag & UNIT_NPC_FLAG_GOSSIP))
-        talk.how = TalkHow::Unknown;
-    return talk;
+        return opens;
+    };
+    return TalkWay::Find(first, goal, opensOf);
 }
 
-// World thread, in GatherQuests (WT35g): per quest, a creature whose gossip gives the quest's event: a SmartAI row
-// of its hello or of an option's select that leads to the quest's event credit (q6001's Lunaclaw Spirit, menu 3862
-// option 0). The first such row of the lowest entry wins
-std::unordered_map<uint32, TalkCredit> EventTalks()
+// What a SmartAI row credits the player with: a creature's kill or a quest's event, by its own action or by a spell it
+// casts. `credit(entry, isQuest)` is called for each
+template <typename Credit>
+void CreditsOf(SmartScriptHolder const& row, Credit credit)
 {
-    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;
-    std::unordered_map<uint32, TalkCredit> found;
+    switch (row.action.type)
+    {
+        case SMART_ACTION_CALL_KILLEDMONSTER:
+            credit(row.action.killedMonster.creature, false);
+            break;
+        case SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS:
+        case SMART_ACTION_CALL_GROUPEVENTHAPPENS:
+            credit(row.action.quest.quest, true);
+            break;
+        case SMART_ACTION_CAST:
+        case SMART_ACTION_SELF_CAST:
+        case SMART_ACTION_CROSS_CAST:
+        case SMART_ACTION_INVOKER_CAST:
+            if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell))
+                for (SpellEffectInfo const& effect : spell->GetEffects())
+                    if (effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2)
+                        credit(static_cast<uint32>(std::max(effect.MiscValue, 0)), false);
+                    else if (effect.Effect == SPELL_EFFECT_QUEST_COMPLETE)
+                        credit(static_cast<uint32>(std::max(effect.MiscValue, 0)), true);
+            break;
+        default:
+            break;
+    }
+}
+
+// The credits creatures give through their gossip, each with its talk (TalkCredit::creature: who gives it)
+struct TalkCredits
+{
+    std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
+    std::unordered_map<uint32, TalkCredit>
+        kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
+    std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
+};
+
+// World thread, in GatherQuests (WT35f, WT35g, questing-coverage WQC1): how the SmartAI creatures give credits by
+// talk. A row of the gossip hello or of an option's select that leads to a credit (the row, its links, a timed action
+// list) tells it; a hello row wins, since the hello comes first, then the first select row a page of the talk leads
+// to. Only a select no page leads to: Unknown
+TalkCredits GatherTalkCredits()
+{
+    constexpr uint32 GOSSIP_HELLO_REPORT_USE_ONLY = 2;  // a hello row's filter that runs on an object's use only
+    TalkCredits found;
     std::vector<uint32> entries;
     for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
         if (info.npcflag && info.AIName == "SmartAI")
             entries.push_back(entry);
     std::sort(entries.begin(), entries.end());
+    std::unordered_set<uint32> spawned;
+    for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
+        spawned.insert(data.id);
+    // A creature with a spawn before one a scene brings, then a hello before a select a page leads to
+    auto const better = [&spawned](TalkCredit const& talk, TalkCredit const& held)
+    {
+        auto const rank = [&spawned](TalkCredit const& credit)
+        {
+            int const how = credit.how == TalkHow::Hello ? 0 : (credit.how == TalkHow::Select ? 1 : 2);
+            return std::make_tuple(how == 2, !spawned.count(credit.creature), how);
+        };
+        return rank(talk) < rank(held);
+    };
     for (uint32 const creature : entries)
     {
+        CreatureTemplate const& info = *sObjectMgr->GetCreatureTemplate(creature);
         SmartAIEventList const script =
             sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
         for (SmartScriptHolder const& row : script)
         {
             bool const hello = row.event.type == SMART_EVENT_GOSSIP_HELLO &&
                                row.event.gossipHello.filter != GOSSIP_HELLO_REPORT_USE_ONLY;
+            // A row bound to an event phase is a scene's step another script starts (q10935): no plain talk credit
             if ((!hello && row.event.type != SMART_EVENT_GOSSIP_SELECT) || row.event.event_phase_mask)
                 continue;
-            uint32 quest = 0;
-            auto const credits = [&quest](SmartScriptHolder const& step)
-            {
-                if (step.action.type != SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS || !step.action.quest.quest)
-                    return false;
-                quest = step.action.quest.quest;
-                return true;
-            };
-            if (!LeadsTo(script, row, credits))
+            std::vector<std::pair<uint32, bool>> credits;  // the entry, whether it is a quest
+            LeadsTo(script, row,
+                    [&credits](SmartScriptHolder const& step)
+                    {
+                        CreditsOf(step,
+                                  [&credits](uint32 entry, bool isQuest)
+                                  {
+                                      if (entry)
+                                          credits.emplace_back(entry, isQuest);
+                                  });
+                        return false;
+                    });
+            if (credits.empty())
                 continue;
-            TalkCredit talk = hello ? TalkCredit{TalkHow::Hello, 0, 0, 0}
-                                    : TalkCredit{TalkHow::Select, row.event.gossip.sender, row.event.gossip.action, 0};
+            TalkCredit talk;
             talk.creature = creature;
-            found.try_emplace(quest, talk);
+            talk.how = TalkHow::Hello;
+            if (!hello)
+            {
+                talk.menu = row.event.gossip.sender;
+                talk.option = row.event.gossip.action;
+                std::optional<std::vector<TalkWay::Choice>> way = WayTo(info, script, talk.menu);
+                talk.how = way ? TalkHow::Select : TalkHow::Unknown;
+                if (way)
+                    talk.way = std::move(*way);
+            }
+            auto const keep = [&talk, &better](auto& credited, auto key)
+            {
+                auto const [held, added] = credited.try_emplace(key, talk);
+                if (!added && better(talk, held->second))
+                    held->second = talk;
+            };
+            for (auto const& [entry, isQuest] : credits)
+            {
+                if (isQuest)
+                    keep(found.events, entry);
+                else
+                {
+                    keep(found.own, (static_cast<uint64>(creature) << 32) | entry);
+                    keep(found.kills, entry);
+                }
+            }
         }
     }
     return found;
+}
+
+// How a kill objective's creature gives its credit by talk: its own gossip, else another creature's (TalkCredit's
+// creature); a gossip creature without such a row is Unknown
+TalkCredit TalkOf(TalkCredits const& credits, uint32 target)
+{
+    TalkCredit talk;
+    CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(target);
+    if (auto const own = credits.own.find((static_cast<uint64>(target) << 32) | target); own != credits.own.end())
+    {
+        talk = own->second;
+        talk.creature = 0;
+    }
+    else if (info && (info->npcflag & UNIT_NPC_FLAG_GOSSIP))
+        talk.how = TalkHow::Unknown;
+    if (talk.how == TalkHow::None || talk.how == TalkHow::Unknown)
+        if (auto const other = credits.kills.find(target);
+            other != credits.kills.end() && other->second.how != TalkHow::Unknown && other->second.creature != target)
+            talk = other->second;
+    return talk;
 }
 
 // World thread, in GatherQuests (WT32a): the loot rows of creatures, skinning and objects and the reference loot, one
@@ -758,7 +870,14 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         }
         return cached->second;
     };
-    // WT35f: a kill objective's creature that gives its credit through its gossip, for the sides it is friendly to
+    // WT35f: a kill objective's creature that gives its credit through its gossip, for the sides it is friendly to;
+    // WQC1: another creature that gives it, for the sides it is not hostile to (a neutral town's has a talk too)
+    TalkCredits const talkCredits = GatherTalkCredits();
+    auto const talkerSides = [](uint32 entry)
+    {
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+        return static_cast<uint8>(creature ? 3 & ~GiverHostility(creature->faction) : 0);
+    };
     std::unordered_map<uint32, TalkCredit> talks;
     for (QuestRecord& record : input.quests)
         for (QuestObjective& objective : record.objectives)
@@ -767,19 +886,22 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 auto const [cached, added] = talks.try_emplace(objective.target);
                 if (added)
                 {
-                    cached->second = TalkOf(objective.target);
-                    cached->second.friendlyTo = factsOf(objective.target).second;
+                    TalkCredit& talk = cached->second;
+                    talk = TalkOf(talkCredits, objective.target);
+                    talk.friendlyTo = talk.creature ? talkerSides(talk.creature) : factsOf(objective.target).second;
+                    if (talk.creature)
+                        targets.insert(Detail::EntryKey(talk.creature, false));
                 }
                 objective.talk = cached->second;
             }
-    // WT35g: an event quest's talker (EventTalks), the chain's last link after its use
-    std::unordered_map<uint32, TalkCredit> const eventTalks = EventTalks();
+    // WT35g: an event quest's talker, the chain's last link after its use; WQC1: or the event's own work
     for (QuestRecord& record : input.quests)
         if (record.event == QuestEvent::Script)
-            if (auto const it = eventTalks.find(record.id); it != eventTalks.end())
+            if (auto const it = talkCredits.events.find(record.id); it != talkCredits.events.end())
             {
                 record.eventUse.talk = it->second;
-                record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
+                record.eventUse.talk.friendlyTo = talkerSides(it->second.creature);
+                targets.insert(Detail::EntryKey(it->second.creature, false));
             }
             // Questing-4 QU25: the beaten giver, sought as the event's creature (QuestExec::KillEntries)
             else if (auto const giver = beaten.find(record.id); giver != beaten.end())
