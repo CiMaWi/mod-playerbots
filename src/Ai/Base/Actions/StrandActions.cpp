@@ -119,12 +119,19 @@ bool StrandTaskAction::Execute(Event /*event*/)
 // The attackers wait on two ships. Once theirs has reached the beach they jump off
 bool StrandTaskAction::LeaveShip(BattlegroundSA& strand)
 {
-    if (strand.GetAttackers() != bot->GetBgTeamId() || !bot->GetTransport())
+    if (strand.GetAttackers() != bot->GetBgTeamId())
         return false;
 
     constexpr float ashore = 90.0f;
+    constexpr float stillAtSea = 500.0f;
     static std::array<Position, 2> const beach = {{{1597.6f, -106.3f, 8.9f, 3.78f}, {1606.6f, 50.1f, 7.6f, 2.39f}}};
     Position const& nearer = bot->GetExactDist2d(beach[0]) < bot->GetExactDist2d(beach[1]) ? beach[0] : beach[1];
+    // A bot has no client that boards: one its ship left behind goes where the core puts those who come late
+    if (!bot->GetTransport())
+        return bot->GetExactDist2d(nearer) > stillAtSea &&
+               bot->TeleportTo(bot->GetMapId(), nearer.GetPositionX(), nearer.GetPositionY(), nearer.GetPositionZ(),
+                               nearer.GetOrientation());
+
     if (bot->GetExactDist2d(nearer) > ashore)
         return true;
 
@@ -196,7 +203,8 @@ bool StrandTaskAction::FireGun(BattlegroundSA& strand)
 bool StrandTaskAction::Man(BattlegroundSA& strand, uint32 first, uint32 last)
 {
     Creature* nearest = nullptr;
-    float least = AT_PLACE;
+    constexpr float samePark = 80.0f;
+    float least = samePark;
     for (uint32 number = first; number <= last; ++number)
     {
         Creature* const engine = strand.GetBgMap()->GetCreature(strand.BgCreatures[number]);

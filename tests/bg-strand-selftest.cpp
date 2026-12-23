@@ -93,6 +93,9 @@ void TestAttack()
 
     state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 0 ? 3 : 0), 0, 0, 0}; };
     Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 1), "the lane with fewer defenders");
+    state.Members[0].Holds = company->Key;
+    Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 0), "the company does not turn round for a few more");
+    state.Members[0].Holds.reset();
     field.Gates[0].State = Strand::GateState::Damaged;
     state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 0 ? 1 : 0), 0, 0, 0}; };
     Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 0), "a damaged gate is gone on with");

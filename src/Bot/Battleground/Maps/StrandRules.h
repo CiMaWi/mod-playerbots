@@ -69,6 +69,7 @@ struct Rules
     int Gunners = 2;         // at a gate
     int RelicGuards = 2;     // once the last line but one is down
     float LaneWorth = 3.0f;  // enemies the damaged gate may have more than the other
+    float LaneStick = 8.0f;  // and the gate the company is at already
     float OnFootSeconds = 45.0f;
 };
 
@@ -156,8 +157,12 @@ private:
         auto const [first, second] = LINES[_line];
         auto const against = [&](int gate)
         {
+            bool const isUnderWay = std::any_of(
+                _state.Members.begin(), _state.Members.end(), [&](Member const& member)
+                { return member.Holds && member.Holds->Kind == TaskKind::Escort && member.Holds->Place == gate; });
             return static_cast<float>(Foes(_field.Gates[gate].Before) + Foes(_field.Gates[gate].Behind)) -
-                   (_field.Gates[gate].State == GateState::Damaged ? _rules.LaneWorth : 0.0f);
+                   (_field.Gates[gate].State == GateState::Damaged ? _rules.LaneWorth : 0.0f) -
+                   (isUnderWay ? _rules.LaneStick : 0.0f);
         };
         return against(second) < against(first) ? second : first;
     }
