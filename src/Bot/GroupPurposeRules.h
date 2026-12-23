@@ -420,6 +420,20 @@ inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPla
     return instance != 0;
 }
 
+// The most members that stand together in one instance of the map (`group check inside=`)
+inline uint32_t MostInside(uint32_t map, std::vector<MemberPlace> const& members)
+{
+    auto const inside = [map](MemberPlace const& member)
+    { return member.settled && member.map == map && member.instance; };
+    uint32_t most = 0;
+    for (MemberPlace const& first : members)
+        if (inside(first))
+            most = std::max<uint32_t>(
+                most, std::count_if(members.begin(), members.end(), [&inside, &first](MemberPlace const& member)
+                                    { return inside(member) && member.instance == first.instance; }));
+    return most;
+}
+
 // The book's deadline rule: a kind with a deadline never stores 0, one without always does
 inline bool DeadlineFits(Purpose const& purpose) { return HasDeadline(purpose.kind) == (purpose.deadline != 0); }
 
@@ -952,10 +966,18 @@ inline bool ParseRoleCount(std::string_view text, RoleCount& roles)
     return true;
 }
 
+// inside=<map>/<n>: n of the group's members, persons too, stand together in one instance of the map
+struct InsideWant
+{
+    uint32_t map = 0;
+    uint32_t members = 0;
+};
+
 // `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state> roles=T/H/D (the group's members by spec,
-// the bot alone without a group), each optional, at least one
+// the bot alone without a group) inside=<map>/<n>, each optional, at least one
 struct CheckWants
 {
+    std::optional<InsideWant> inside;
     std::optional<uint32_t> members;
     bool purposeWanted = false;
     std::optional<Kind> purpose;  // with purposeWanted: none when empty
@@ -1006,6 +1028,15 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
                 return false;
             wants.roles = roles;
         }
+        else if (key == "inside")
+        {
+            size_t const slash = value.find('/');
+            InsideWant inside;
+            if (slash == std::string_view::npos || !ParseUint(value.substr(0, slash), inside.map) ||
+                !ParseUint(value.substr(slash + 1), inside.members))
+                return false;
+            wants.inside = inside;
+        }
         else
             return false;
     }
@@ -1014,8 +1045,10 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
 }
 
 // The mismatches of a check ("; " between them), empty when every want holds. purpose: the live purpose of the bot's
-// group (or its own while it has no group), null when none; roles: the group's members by spec
-inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose, RoleCount const& roles)
+// group (or its own while it has no group), null when none; roles: the group's members by spec; places: where they
+// stand
+inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose, RoleCount const& roles,
+                             std::vector<MemberPlace> const& places = {})
 {
     std::string gaps;
     auto const add = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
@@ -1035,6 +1068,10 @@ inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose 
             (purpose ? std::string(StateWord(purpose->state)) : "none"));
     if (wants.roles && !(*wants.roles == roles))
         add("roles want " + RoleText(*wants.roles) + " got " + RoleText(roles));
+    if (wants.inside)
+        if (uint32_t const most = MostInside(wants.inside->map, places); most != wants.inside->members)
+            add("inside " + std::to_string(wants.inside->map) + " want " + std::to_string(wants.inside->members) +
+                " got " + std::to_string(most));
 
     return gaps;
 }

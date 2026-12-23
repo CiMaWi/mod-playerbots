@@ -821,6 +821,23 @@ void Grammars()
     Check(!ParseCheck("roles=1/1", badRoles) && !ParseCheck("roles=1/1/x", badRoles) &&
               !ParseCheck("roles=1/1/3/1", badRoles) && !ParseCheck("roles=", badRoles),
           "malformed roles refused");
+
+    // Members together in one instance (groups-3 GC9c): a person counts, one between maps or elsewhere does not
+    CheckWants together;
+    Check(ParseCheck("members=3 inside=34/2", together) && together.inside && together.inside->map == 34 &&
+              together.inside->members == 2,
+          "inside key parsed");
+    std::vector<MemberPlace> places = {{false, true, 34, 7}, {true, true, 34, 7}, {true, true, 0, 0}};
+    Check(CheckGaps(together, 3, nullptr, party, places).empty(), "two of three together");
+    places[1].instance = 8;
+    Check(CheckGaps(together, 3, nullptr, party, places) == "inside 34 want 2 got 1", "two instances are not one");
+    places[1] = {true, false, 34, 7};
+    Check(CheckGaps(together, 3, nullptr, party, places) == "inside 34 want 2 got 1", "one between maps");
+    Check(CheckGaps(together, 3, nullptr, party) == "inside 34 want 2 got 0", "nobody inside");
+    CheckWants badInside;
+    Check(!ParseCheck("inside=34", badInside) && !ParseCheck("inside=x/2", badInside) &&
+              !ParseCheck("inside=34/", badInside),
+          "malformed inside refused");
     Check(SecondsLeft(purpose, 1990) == 10 && SecondsLeft(purpose, 2010) == 0, "seconds left");
 }
 }  // namespace

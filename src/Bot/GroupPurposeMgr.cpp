@@ -64,7 +64,7 @@ Planner::SharedSlot<GroupPurposeMgr::View> viewSlot;
 constexpr uint32 PASS_MS = 1000;
 constexpr char const* CHECK_USAGE =
     "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state> roles=<tanks>/<healers>/<damage> "
-    "leader=<name> master=none";
+    "inside=<map>/<n> leader=<name> master=none";
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -2201,7 +2201,10 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
     std::string const facts =
         Acore::StringFormat("members {} group {} roles {} {}", members, id, RoleText(roles),
                             purpose ? Describe(*purpose, Now()) : std::string("purpose none state none"));
-    std::string gaps = CheckGaps(wants, members, purpose, roles);
+    std::vector<MemberPlace> places;
+    for (DungeonCompanyRules::Place const& place : mgr.MemberPlaces(id))
+        places.push_back(place.at);
+    std::string gaps = CheckGaps(wants, members, purpose, roles, places);
     auto const gap = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
     std::string const leader = group ? NameOf(group->GetLeaderGUID().GetCounter()) : std::string("none");
     if (!leaderWant.empty() && leader != leaderWant)
