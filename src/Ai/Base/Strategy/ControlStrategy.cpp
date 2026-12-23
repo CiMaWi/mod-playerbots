@@ -770,11 +770,12 @@ bool CcReadyTrigger::IsActive()
     state.PickIsChain = false;
     Player* const bot = botAI->GetBot();
     bool const guarding = state.ChainGuardUntilMs && FocusBefore(nowMs, state.ChainGuardUntilMs);
-    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false) || !botAI->GetTactics().TacticActive(TacticId::Cc))
+    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false, false, true) ||
+        !botAI->GetTactics().TacticActive(TacticId::Cc))
     {
         // G4c-d F4: a cast of the bot's own still running at the chain's moment delays the chain (counted at its
         // landing, tactics.chainBusy); the guard stays while it runs
-        if (guarding && bot->IsAlive() && bot->IsNonMeleeSpellCast(false))
+        if (guarding && bot->IsAlive() && bot->IsNonMeleeSpellCast(false, false, true))
         {
             state.ChainGuardUntilMs = nowMs + CC_CHAIN_GUARD_KEEP_MS;
             if (!FocusBefore(nowMs, state.ChainDueAtMs))

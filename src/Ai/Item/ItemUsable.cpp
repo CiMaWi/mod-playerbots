@@ -300,7 +300,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
-    listed.casts = unit->IsNonMeleeSpellCast(false);
+    listed.casts = unit->IsNonMeleeSpellCast(false, false, true);
     listed.friendly = bot->IsFriendlyTo(unit);
     // CF.124: the victim is the bot or a living member of its group within the listing's yards (the group danger's
     // attackers; a pet is no member, so an enemy on a pet waits)

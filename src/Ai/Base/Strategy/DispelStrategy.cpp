@@ -37,7 +37,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     state.DispelAuraSpell = 0;
     state.DispelSpell = nullptr;
     Player* const bot = botAI->GetBot();
-    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
+    if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false, false, true) || bot->HasUnitState(UNIT_STATE_CONTROLLED) ||
         !botAI->GetTactics().TacticActive(TacticId::Dispel))
         return;
 

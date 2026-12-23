@@ -104,7 +104,7 @@ char const* CarrierToolAction::FindTool(bool isFar)
 bool CarrierToolAction::isUseful()
 {
     _tool = nullptr;
-    if (!PlayerHasFlag::Carries(bot) || bot->IsNonMeleeSpellCast(false))
+    if (!PlayerHasFlag::Carries(bot) || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (task && task->Tools)

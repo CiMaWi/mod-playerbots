@@ -84,7 +84,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
         (go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) && !go->ActivateToQuest(bot)))
         return fail("gameobject_not_eligible_error", "Game object is not currently eligible for interaction");
 
-    if (!bot->IsAlive() || bot->IsInFlight() || bot->m_mover != bot || bot->IsNonMeleeSpellCast(false) ||
+    if (!bot->IsAlive() || bot->IsInFlight() || bot->m_mover != bot || bot->IsNonMeleeSpellCast(false, false, true) ||
         bot->GetLootGUID())
         return fail("gameobject_cannot_interact_error",
                     "Cannot interact while dead, flying, remotely controlled, casting, or looting");
@@ -195,7 +195,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
         return false;
     }
 
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
     {
         NoteRestHold(botAI, bot, caller, "use_gate:casting");
         return false;

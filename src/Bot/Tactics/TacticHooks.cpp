@@ -71,7 +71,7 @@ bool InterruptSpellUsable(PlayerbotAI* botAI, Unit* target, std::string const& s
 bool InterruptSeesEndedBar(PlayerbotAI* botAI, Unit* target, std::string const& spell)
 {
     if (!sPlayerbotAIConfig.TacticInterrupt.SeeCancelLag || !target || !target->IsInWorld() || !target->IsAlive() ||
-        target->IsNonMeleeSpellCast(true))
+        target->IsNonMeleeSpellCast(true, false, true))
         return false;
 
     InterruptBotState& state = botAI->GetTactics().GetInterruptState();
