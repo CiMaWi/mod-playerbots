@@ -16,7 +16,8 @@
 // The order: (1) the fight is too short: hold; (2) the target is guarded: hold; (3) the fight looks hard (the danger
 // the bot judges, misread by its skill, at the line that caution moves): use; (4) the place is easy (no instance, no
 // hard fight remembered, no deadly ground): use, else hold with the first fact that failed.
-// Against a player (PvP targets VG9; VG.8) nothing waits for a harder fight: DecideForPlayer, the team's haste too.
+// Against a player (PvP targets VG9; VG.8) nothing waits for a harder fight: DecideForPlayer. The team's haste
+// follows it too: waiting for the mates lost fights (VG.9). A caster without an enemy player of its own asks Decide.
 namespace CooldownRules
 {
 constexpr float HARD_DANGER = 0.4f;          // DE 3.2: a fight at this danger or more is hard

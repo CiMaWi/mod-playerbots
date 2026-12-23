@@ -27,8 +27,9 @@ constexpr float LOW_HEALTH_TOP = 0.45f;   // [E] the finish bonus starts here
 constexpr float LOW_HEALTH_FULL = 0.25f;  // [E] and is whole from here down
 constexpr float TOUGH_TOP = 4.0f;         // [E] no enemy counts as tougher
 constexpr float HEALER_MANA = 3.5f;       // [E] a mana bar this much larger belongs to a caster
-constexpr float NEAR_S = 3.0f;            // [E] a player within this goes before creatures (VG.5)
-constexpr float NEAR_CURRENT_S = 6.0f;    // [E] the same for the current target and a human's wish
+constexpr std::uint32_t HEALER_DAMAGES = 3;  // [E] a healer is seen casting damage up to so much more often
+constexpr float NEAR_S = 3.0f;               // [E] a player within this goes before creatures (VG.5)
+constexpr float NEAR_CURRENT_S = 6.0f;       // [E] the same for the current target and a human's wish
 
 enum class Armour : std::uint8_t
 {
@@ -137,6 +138,25 @@ constexpr float KindTerm(Facts const& facts, Weights const& weights)
     return (facts.healer ? weights.healer : 0.0f) - weights.tough * std::clamp(facts.tough, 0.0f, TOUGH_TOP);
 }
 
+// A human's wish goes before the bot's own taste: the wished enemy counts as soft as the softest of them, and as a
+// healer when one of them is
+constexpr void WishBeforeTaste(std::span<Facts> enemies)
+{
+    float softest = TOUGH_TOP;
+    bool healer = false;
+    for (Facts const& facts : enemies)
+    {
+        softest = std::min(softest, facts.tough);
+        healer = healer || facts.healer;
+    }
+    for (Facts& facts : enemies)
+        if (facts.human)
+        {
+            facts.tough = softest;
+            facts.healer = healer;
+        }
+}
+
 constexpr float ReachTerm(Facts const& facts, Weights const& weights)
 {
     return -weights.reach * std::clamp(facts.reachS, 0.0f, REACH_TOP_S);
@@ -169,12 +189,13 @@ constexpr float Score(Facts const& facts, bool current, Weights const& weights =
 }
 
 // What keeps bots from swapping their targets (invariants 4 and 5): neither a mate that bursts nor healing alone
-// outweighs the target a bot has; and no lean of mates outweighs a way across the field (3)
+// outweighs the target a bot has; and neither the mates nor a wish outweighs a way across the field (3). What kind of
+// enemy it is may: a soft healer far away won more fights than an armoured enemy nearby (VG.15)
 constexpr bool Sound(Weights const& weights)
 {
     return weights.mate + weights.burst < weights.current && weights.moreMates + weights.burst < weights.current &&
            weights.healed < weights.current &&
-           std::max(weights.human, weights.matesTop) + weights.healer + weights.current < weights.reach * REACH_TOP_S &&
+           std::max(weights.human, weights.matesTop) + weights.current < weights.reach * REACH_TOP_S &&
            weights.missing >= 0.0f && weights.low >= 0.0f && weights.tough >= 0.0f;
 }
 static_assert(Sound({}));
@@ -192,7 +213,7 @@ constexpr bool BeforeCreatures(Facts const& facts, bool current)
     return CanAct(facts) && (facts.onBot || facts.reachS <= (current || facts.human ? NEAR_CURRENT_S : NEAR_S));
 }
 
-// The last cast bar an enemy showed that says what it is
+// What an enemy's cast bar says about it
 enum class Bar : std::uint8_t
 {
     None,
@@ -203,17 +224,21 @@ enum class Bar : std::uint8_t
 // What a player sees of an enemy that may be a healer: its class, its form, the size of its mana bar and its casts
 struct HealerSigns
 {
-    bool healerClass = false;  // priest, paladin, shaman or druid
-    bool damageForm = false;   // a form in which it does not heal
-    float mana = 0.0f;         // its mana bar over what its class and level have without gear
-    Bar bar = Bar::None;
+    bool healerClass = false;   // priest, paladin, shaman or druid
+    bool damageForm = false;    // a form in which it does not heal
+    float mana = 0.0f;          // its mana bar over what its class and level have without gear
+    std::uint32_t heals = 0;    // readings that saw it cast a heal
+    std::uint32_t damages = 0;  // or damage
 };
 
 constexpr bool IsHealer(HealerSigns const& signs)
 {
     if (!signs.healerClass || signs.damageForm)
         return false;
-    return signs.bar == Bar::None ? signs.mana >= HEALER_MANA : signs.bar == Bar::Heal;
+    // Healers cast damage spells too, the others hardly a heal
+    if (!signs.heals && !signs.damages)
+        return signs.mana >= HEALER_MANA;
+    return signs.heals * HEALER_DAMAGES >= signs.damages;
 }
 
 // What armour of its kind takes off a physical hit, over what is left: an estimate from what the enemy wears
@@ -270,6 +295,8 @@ constexpr Reason ReasonOf(Facts const& from, Facts const& to, Weights const& wei
     if (!CanAct(from))
         return Reason::Reach;
 
+    if (to.human && !from.human)
+        return Reason::Human;
     float const wish = WishTerm(to, weights) - WishTerm(from, weights);
     float const finish = FinishTerm(to, weights) - FinishTerm(from, weights);
     float const reach = ReachTerm(to, weights) - ReachTerm(from, weights);
