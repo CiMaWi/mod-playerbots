@@ -17,6 +17,7 @@
 #include "PlayerTargetPick.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 #include "SideTaskValue.h"
 #include "Strategy.h"
@@ -274,7 +275,7 @@ Unit* EnemyPlayerValue::Calculate()
                 if (pMember == bot)
                     continue;
 
-                if (ServerFacade::instance().GetDistance2d(bot, pMember) > 30.0f)
+                if (!ReachRule::InReach(bot, pMember) || ServerFacade::instance().GetDistance2d(bot, pMember) > 30.0f)
                     continue;
 
                 if (Unit* pAttacker = pMember->getAttackerForHelper())

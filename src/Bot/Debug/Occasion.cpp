@@ -24,6 +24,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "SpellHistory.h"
 #include "Timer.h"
 #include "World.h"
@@ -212,7 +213,7 @@ void SamplePartnerSight(PlayerbotAI* botAI, Player* bot, Occasion::State& state,
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
 
         partners.push_back(
