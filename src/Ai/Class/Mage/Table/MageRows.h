@@ -124,10 +124,12 @@ inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot str
 inline constexpr auto BombAttackersRow =
     spec::Rows(spec::Renewal("living bomb on attackers", Subject::Attacker).Option("aoe"));
 
-// Scorch while the target lacks Improved Scorch, anyone's, and a crit debuff that covers it (spell_group, KC.21), then
-// the bot's Living Bomb
-inline constexpr auto FireDebuffRows = spec::Rows(spec::Renewal("scorch", Subject::Target).Effect("improved scorch"),
-                                                  spec::Renewal("living bomb", Subject::TargetMine));
+// Scorch while the target lacks Improved Scorch, anyone's, and a crit debuff that covers it (spell_group, KC.21), only
+// with the talent that leaves it (without it the row would be due for ever, above every nuke); then the bot's Living
+// Bomb
+inline constexpr auto FireDebuffRows = spec::Rows(
+    spec::Renewal("scorch", Subject::Target).Effect("improved scorch").When(spec::Trigger("improved scorch talent")),
+    spec::Renewal("living bomb", Subject::TargetMine));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =
