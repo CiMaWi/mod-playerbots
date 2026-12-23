@@ -2329,7 +2329,7 @@ bool LadyVashjPassTheTaintedCoreAction::UseCoreOnGenerator(Item* core, GameObjec
     if (bot->CanUseItem(core) != EQUIP_ERR_OK)
         return false;
 
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     // Opening on the generator, as a player using the core on it; GameObject::Use() does nothing.
