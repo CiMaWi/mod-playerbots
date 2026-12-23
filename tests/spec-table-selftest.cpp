@@ -22,6 +22,7 @@
 #define SPEC_TABLE_MUTANTS
 #define RELIEVE_ROW_MUTANTS
 #define ROGUE_SAP_MUTANTS
+#define RESOLVE_RULES_MUTANTS
 
 #include <algorithm>
 #include <array>
@@ -40,6 +41,7 @@
 #include "DeathKnightBloodTable.h"
 #include "DeathKnightFrostTable.h"
 #include "DeathKnightUnholyTable.h"
+#include "DefensiveRules.h"
 #include "DiscTable.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearTable.h"
@@ -47,6 +49,7 @@
 #include "DruidRestoTable.h"
 #include "ElementalTable.h"
 #include "EnhancementTable.h"
+#include "ExclusiveRowRules.h"
 #include "FuryTable.h"
 #include "HolyDpsTable.h"
 #include "HolyHealTable.h"
@@ -61,6 +64,7 @@
 #include "PriestManaLine.h"
 #include "ProtectionTable.h"
 #include "RelieveRowRules.h"
+#include "ResolveRules.h"
 #include "RestoTable.h"
 #include "RetributionTable.h"
 #include "RogueAssassinationTable.h"
@@ -1067,6 +1071,72 @@ void TestKc5a1()
 }
 
 // CF9f, I-C2 (INTERFACE §3.1): a Builder is held only while every resource its spell builds is full
+// KD12: a row resolves again when the known spells change. The engine-bound Resolve is stood in for by what it takes
+// from a spell id, through the pure rules: a big defence, a family, a big cooldown (KC29's successor)
+struct ResolvedRow
+{
+    ResolveRules::Stamp seen;
+    bool bigDefence = false;
+    bool family = false;
+    bool cooldown = false;
+    int resolves = 0;
+
+    void Ask(std::uint32_t build, std::uint32_t version, bool known)
+    {
+        auto const standing = [version]() { return version; };
+        if (!ResolveRules::Due(seen, build, standing))
+            return;
+
+        ++resolves;
+        seen = {build, version, true};
+        bigDefence = known;
+        ExclusiveRowRules::SpellFacts const own{100, 9, ExclusiveRowRules::Scope::PerCaster};
+        ExclusiveRowRules::SpellFacts const other = known ? own : ExclusiveRowRules::SpellFacts{};
+        family = ExclusiveRowRules::SameFamily(spec::Renewal("curse of agony", spec::Subject::Target), own,
+                                               spec::Renewal("curse of the elements", spec::Subject::Target), other);
+        cooldown = ResolveRules::KeepsCooldown(known ? 1719u : 0u, [](std::uint32_t) { return true; });
+    }
+};
+
+void TestResolveAgain()
+{
+    // Two big defences: one waits while the other runs, a row that is not big does not
+    DefensiveRules::Facts hurt;
+    hurt.healthPct = 20.0f;
+    hurt.linePct = 45.0f;
+    hurt.danger = 0.5f;
+    auto const running = []() { return true; };
+
+    ResolvedRow row;
+    row.Ask(1, 1, false);
+    row.Ask(1, 1, false);
+    Check(row.resolves == 1, "the same build and standing resolve once");
+    Check(DefensiveRules::Due(hurt, row.bigDefence, running) && !row.family && !row.cooldown,
+          "an unknown spell reads not big, no family, no cooldown rule");
+    row.Ask(1, 2, true);
+    Check(row.resolves == 2 && !DefensiveRules::Due(hurt, row.bigDefence, running) && row.family && row.cooldown,
+          "a spell learned in between turns the big defence, the family and the big cooldown right");
+    row.Ask(2, 2, true);
+    Check(row.resolves == 3, "a new engine build resolves again");
+
+    std::uint32_t asked = 0;
+    ResolveRules::Due(row.seen, 3,
+                      [&asked]()
+                      {
+                          ++asked;
+                          return 2u;
+                      });
+    Check(!asked, "after a new build the old table is not asked");
+    Check(!ResolveRules::KeepsCooldown(871u, [](std::uint32_t) { return false; }), "a short spell keeps no rule");
+
+    ResolveRules::mutant = ResolveRules::Mutant::BuildOnly;
+    ResolvedRow stale;
+    stale.Ask(1, 1, false);
+    stale.Ask(1, 2, true);
+    Check(!stale.family && !stale.cooldown, "mutant BuildOnly (the standing not asked) is caught");
+    ResolveRules::mutant = ResolveRules::Mutant::None;
+}
+
 void TestBuilderRule()
 {
     spec::BuilderGains const comboOnly{1, 0};
@@ -4050,6 +4120,7 @@ int main()
     TestAgainCount();
     TestHoldRow();
     TestKc5a1();
+    TestResolveAgain();
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();
