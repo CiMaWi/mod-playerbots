@@ -334,6 +334,13 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
     return true;
 }
 
+void NewRpgDoJoinAction::CheckInside(PlayerbotAI* botAI)
+{
+    Player const* const bot = botAI->GetBot();
+    if (bot->IsAlive() && !bot->IsInCombat())
+        HoldInside(botAI);
+}
+
 GroupPurposeRules::InsideMove NewRpgDoJoinAction::HoldInside(PlayerbotAI* botAI)
 {
     using GroupPurposeRules::InsideMove;

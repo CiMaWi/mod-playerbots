@@ -39,11 +39,13 @@ public:
     // The status core's deadline of the wait (NewRpgStatus.cpp)
     static bool PastDeadline(PlayerbotAI* botAI);
     // Dungeons-3 WF13 (GroupPurposeRules::InsideMoveOf): a member standing on its run's map has the status join and no
-    // status's trip. PlayerbotAI::UpdateAI asks this at each check of a living member out of combat, so an entry on
-    // foot, the finder's teleport, a rise, a login and a restart inside all pass it (a far teleport without a trip
-    // resets the status). Ends the trip and starts join where they are missing and answers what it did. One view read,
+    // status's trip. Ends the trip and starts join where they are missing and answers what it did. One view read,
     // O(1)
     static GroupPurposeRules::InsideMove HoldInside(PlayerbotAI* botAI);
+    // HoldInside at each AI check (PlayerbotAI::Step) of a living member out of combat, so an entry on foot, the
+    // finder's teleport, a rise, a login and a restart inside all pass it (a far teleport without a trip resets the
+    // status). Not only in the status update: the run's driver acts ahead of that action nearly each tick
+    static void CheckInside(PlayerbotAI* botAI);
     // The time the world thread has after the step's end to seat the takers and join them
     static constexpr uint32 JOIN_GRACE_SECONDS = 30;
     // An asker's want (WS3b) reaches the world thread's next pass; past this its purpose never began (the want was
