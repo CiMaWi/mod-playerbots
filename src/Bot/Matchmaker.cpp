@@ -14,7 +14,7 @@
 #include <utility>
 
 #include "AllBattlegroundScript.h"
-#include "ArenaSeasonMgr.h"
+#include "ArenaJoins.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
@@ -24,7 +24,6 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
-#include "DisableMgr.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "KeptTeams.h"
@@ -37,13 +36,11 @@
 #include "PlayerbotOperations.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Random.h"
-#include "ScriptMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
-#include "WorldPacket.h"
 
 namespace
 {
@@ -151,90 +148,6 @@ MatchmakerPick Matchmaker::Pick(uint32 mmr, bool rated, uint32 waitSeconds,
     }
 
     return result;
-}
-
-std::string Matchmaker::JoinArenaQueue(Player* leader, uint8 arenaType, bool rated)
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("Matchmaker::JoinArenaQueue");
-    Battleground* bgt = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_AA);
-    if (!bgt)
-        return "no arena template";
-
-    if (sDisableMgr->IsDisabledFor(DISABLE_TYPE_BATTLEGROUND, BATTLEGROUND_AA, nullptr))
-        return "arenas are disabled";
-
-    if (leader->InBattleground() || leader->InBattlegroundQueue())
-        return "the leader is in a battleground or a queue";
-
-    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bgt->GetMapId(), leader->GetLevel());
-    if (!bracketEntry)
-        return "no arena bracket for the leader's level";
-
-    Group* group = leader->GetGroup();
-    if (!group || group->GetLeaderGUID() != leader->GetGUID())
-        return "not a group leader";
-
-    uint8 const slot = ArenaTeam::GetSlotByType(arenaType);
-    uint32 teamId = 0;
-    uint32 arenaRating = 0;
-    uint32 matchmakerRating = 0;
-    uint32 previousOpponents = 0;
-    if (rated)
-    {
-        if (sArenaSeasonMgr->GetSeasonState() == ARENA_SEASON_STATE_DISABLED)
-            return "no arena season in progress";
-
-        teamId = leader->GetArenaTeamId(slot);
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-        if (!team)
-            return "the leader has no arena team of this type";
-
-        arenaRating = std::max<uint32>(team->GetRating(), 1);
-        matchmakerRating = team->GetAverageMMR(group);
-        previousOpponents = team->GetPreviousOpponents();
-    }
-
-    BattlegroundTypeId const bgTypeId = bgt->GetBgTypeID();
-    BattlegroundQueueTypeId const queueTypeId = BattlegroundMgr::BGQueueTypeId(bgTypeId, arenaType);
-    BattlegroundQueue& queue = sBattlegroundMgr->GetBattlegroundQueue(queueTypeId);
-    GroupJoinBattlegroundResult err =
-        group->CanJoinBattlegroundQueue(bgt, queueTypeId, arenaType, arenaType, rated, slot);
-    if (err > 0)
-    {
-        group->DoForAllMembers(
-            [&queue, &err](Player* member)
-            {
-                if (queue.IsPlayerInvitedToRatedArena(member->GetGUID()))
-                    err = ERR_BATTLEGROUND_JOIN_FAILED;
-            });
-    }
-
-    if (err <= 0)
-        return Acore::StringFormat("the core refused the group (result {})", static_cast<int32>(err));
-
-    bgt->SetRated(rated);
-    GroupQueueInfo* ginfo = queue.AddGroup(leader, group, bgTypeId, bracketEntry, arenaType, rated, false, arenaRating,
-                                           matchmakerRating, teamId, previousOpponents);
-    uint32 const averageWait = queue.GetAverageQueueWaitTime(ginfo);
-    WorldPacket data;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member)
-            continue;
-
-        uint32 const queueSlot = member->AddBattlegroundQueueId(queueTypeId);
-        sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bgt, queueSlot, STATUS_WAIT_QUEUE, averageWait, 0,
-                                                        arenaType, TEAM_NEUTRAL, rated);
-        member->SendDirectMessage(&data);
-        sBattlegroundMgr->BuildGroupJoinedBattlegroundPacket(&data, err);
-        member->SendDirectMessage(&data);
-        sScriptMgr->OnPlayerJoinArena(member);
-    }
-
-    sBattlegroundMgr->ScheduleQueueUpdate(matchmakerRating, arenaType, queueTypeId, bgTypeId,
-                                          bracketEntry->GetBracketId());
-    return {};
 }
 
 void Matchmaker::OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating)
@@ -390,7 +303,8 @@ bool Matchmaker::Step(Request& request, uint32 now)
 
             if (LeadsCompleteArenaTeamGroup(captain, team, request.Source.ArenaType))
             {
-                std::string const error = JoinArenaQueue(captain, request.Source.ArenaType, request.Source.Rated);
+                std::string const error =
+                    ArenaJoins::Instance().Join(captain, request.Source.ArenaType, request.Source.Rated);
                 if (!error.empty())
                     return retry("the queue refused the team: " + error);
 

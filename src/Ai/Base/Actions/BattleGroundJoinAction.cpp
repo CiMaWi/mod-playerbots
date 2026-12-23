@@ -26,28 +26,6 @@
 
 namespace
 {
-// The core's group join (Group::CanJoinBattlegroundQueue) drops the whole request, with no answer a bot reads, while a
-// member is still in a battleground (its last match), already in this arena queue or without a free queue slot: the
-// captain of a standing group then waits for its next "bg join check" instead. Returns the first such member
-Player* BusyArenaGroupMember(Player* captain, ArenaType type)
-{
-    Group* group = captain->GetGroup();
-    if (!group)
-        return nullptr;
-
-    BattlegroundQueueTypeId const queueTypeId = BattlegroundMgr::BGQueueTypeId(BATTLEGROUND_AA, type);
-    for (Group::MemberSlot const& slot : group->GetMemberSlots())
-    {
-        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
-        if (member && member != captain &&
-            (member->InBattleground() || !member->HasFreeBattlegroundQueueId() ||
-             member->InBattlegroundQueueForBattlegroundQueueType(queueTypeId)))
-            return member;
-    }
-
-    return nullptr;
-}
-
 constexpr uint32 BG_JOIN_LOGIN_DELAY_MS = 120 * IN_MILLISECONDS;
 }  // namespace
 
@@ -95,11 +73,7 @@ bool BGJoinAction::Execute(Event /*event*/)
         queueType = queueTypeId;
     }
 
-    bool const joined = JoinQueue(queueType);
-    if (joined && sPlayerbotAIConfig.ArenaOnly.Enable)
-        RandomPlayerbotMgr::NoteArenaOnlyJoin(true);
-
-    return joined;
+    return JoinQueue(queueType);
 }
 
 bool BGJoinAction::gatherArenaTeam(ArenaType type)
@@ -117,18 +91,10 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
     // Playerbots.ArenaTeam.RepickEachQueue: a roster larger than the team size gets a fresh random pair once the
     // standing group has played its match
     bool repick = false;
-    // a standing group queues as it is only once no member is busy (else "team not ready", retried on the next check)
-    auto const standingGroupReady = [this, type]()
-    {
-        Player* busy = BusyArenaGroupMember(bot, type);
-        RandomPlayerbotMgr::NoteArenaGroupReady(bot, busy);
-        return !busy;
-    };
-
     if (LeadsCompleteArenaTeamGroup(bot, arenateam, (uint32)arenateam->GetType()))
     {
         if (!ArenaTeamFormation::Instance().ShouldRepick(bot, arenateam))
-            return standingGroupReady();
+            return true;
 
         repick = true;
     }
@@ -197,7 +163,7 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
     {
         // Too few online and idle members for a fresh pick: the standing group is complete and queues as it is
         if (repick)
-            return standingGroupReady();
+            return true;
 
         LOG_INFO("playerbots", "Team #{} <{}> has not enough members for match", arenateam->GetId(),
                  arenateam->GetName().c_str());
@@ -453,17 +419,8 @@ bool BGJoinAction::JoinQueue(uint32 type)
     uint32 instanceId = 0;  // 0 = First Available
 
     // bool isPremade = false; //not used, line marked for removal.
-    bool isArena = false;
-    bool isRated = false;
-    uint8 arenaslot = 0;
-    uint8 asGroup = false;
-
+    bool const isArena = BattlegroundMgr::BGArenaType(queueTypeId) != ARENA_TYPE_NONE;
     std::string _bgType;
-
-    // check if arena
-    ArenaType arenaType = ArenaType(BattlegroundMgr::BGArenaType(queueTypeId));
-    if (arenaType != ARENA_TYPE_NONE)
-        isArena = true;
 
     // get battlemaster
     // Unit* unit = botAI->GetUnit(AI_VALUE2(CreatureData const*, "bg master", bgTypeId));
@@ -484,8 +441,17 @@ bool BGJoinAction::JoinQueue(uint32 type)
 
     bool joinAsGroup = bot->GetGroup() && bot->GetGroup()->GetLeaderGUID() == bot->GetGUID();
 
-    // in wotlk only arena requires battlemaster guid
-    // ObjectGuid guid = isArena ? unit->GetGUID() : bot->GetGUID(); //not used, line marked for removal.
+    // Map thread: the world thread queues the arena group and counts the core's answer
+    if (isArena)
+    {
+        bool const isRated = botAI->GetAiObjectContext()->GetValue<uint32>("arena type")->Get();
+        if (!isRated)
+            sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].skirmishArenaBotCount++;
+
+        botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
+        return PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<ArenaJoinOperation>(
+            bot->GetGUID(), unit->GetGUID(), BattlegroundMgr::BGArenaType(queueTypeId), isRated, joinAsGroup));
+    }
 
     switch (bgTypeId)
     {
@@ -514,47 +480,10 @@ bool BGJoinAction::JoinQueue(uint32 type)
             break;
     }
 
-    if (isArena)
-    {
-        isArena = true;
-        isRated = botAI->GetAiObjectContext()->GetValue<uint32>("arena type")->Get();
+    LOG_INFO("playerbots", "Bot {} {}:{} <{}> queued {}", bot->GetGUID().ToString().c_str(),
+             bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName().c_str(), _bgType.c_str());
 
-        if (joinAsGroup)
-            asGroup = true;
-
-        switch (arenaType)
-        {
-            case ARENA_TYPE_2v2:
-                arenaslot = 0;
-                _bgType = "2v2";
-                break;
-            case ARENA_TYPE_3v3:
-                arenaslot = 1;
-                _bgType = "3v3";
-                break;
-            case ARENA_TYPE_5v5:
-                arenaslot = 2;
-                _bgType = "5v5";
-                break;
-            default:
-                break;
-        }
-    }
-
-    LOG_INFO("playerbots", "Bot {} {}:{} <{}> queued {} {}", bot->GetGUID().ToString().c_str(),
-             bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName().c_str(), _bgType.c_str(),
-             isRated   ? "Rated Arena"
-             : isArena ? "Arena"
-                       : "");
-
-    if (isArena)
-    {
-        if (!isRated)
-        {
-            sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].skirmishArenaBotCount++;
-        }
-    }
-    else if (!joinAsGroup)
+    if (!joinAsGroup)
     {
         if (teamId == TEAM_ALLIANCE)
             sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount++;
@@ -573,17 +502,8 @@ bool BGJoinAction::JoinQueue(uint32 type)
 
     botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
 
-    WorldPacket* packet = nullptr;
-    if (!isArena)
-    {
-        packet = new WorldPacket(CMSG_BATTLEMASTER_JOIN, 20);
-        *packet << bot->GetGUID() << bgTypeId_ << instanceId << joinAsGroup;
-    }
-    else
-    {
-        packet = new WorldPacket(CMSG_BATTLEMASTER_JOIN_ARENA, 20);
-        *packet << unit->GetGUID() << arenaslot << asGroup << uint8(isRated);
-    }
+    WorldPacket* packet = new WorldPacket(CMSG_BATTLEMASTER_JOIN, 20);
+    *packet << bot->GetGUID() << bgTypeId_ << instanceId << joinAsGroup;
     bot->GetSession()->QueuePacket(packet);
     return true;
 }

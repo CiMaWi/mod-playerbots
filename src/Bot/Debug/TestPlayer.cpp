@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "AccountMgr.h"
+#include "ArenaJoins.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "AssemblyMgr.h"
@@ -32,7 +33,6 @@
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
 #include "Log.h"
-#include "Matchmaker.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -1101,18 +1101,19 @@ bool TestPlayerMgr::HandleArenaQueueCommand(ChatHandler* handler, char const* ar
     in >> partner >> mode;
     if (partner.empty() || (!mode.empty() && mode != "rated" && mode != "skirmish"))
         return Fail(handler,
-                    "Usage: .playerbots testplayer arenaqueue [as=<test player>] <character> [rated|skirmish] | leave");
+                    "Usage: .playerbots testplayer arenaqueue [as=<test player>] <character>[,<character> ...] "
+                    "[rated|skirmish] | leave (one, two or four characters: 2v2, 3v3, 5v5)");
 
     return character->ArenaQueue(handler, partner, mode != "skirmish");
 }
 
-bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated)
+bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated)
 {
     Player* player = OnlinePlayer();
     if (!player)
         return Fail(handler, "No test player is online");
 
-    if (partnerName == "leave")
+    if (partnerNames == "leave")
     {
         if (!player->InBattlegroundQueue())
             return Fail(handler, "The test player is in no queue");
@@ -1131,50 +1132,65 @@ bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string cons
         return true;
     }
 
-    Player* partner = ObjectAccessor::FindPlayerByName(partnerName);
-    if (!partner || partner == player)
-        return Fail(handler, Acore::StringFormat("{} is not online", partnerName));
+    std::vector<Player*> partners;
+    std::istringstream names(partnerNames);
+    for (std::string name; std::getline(names, name, ',');)
+    {
+        Player* partner = ObjectAccessor::FindPlayerByName(name);
+        if (!partner || partner == player)
+            return Fail(handler, Acore::StringFormat("{} is not online", name));
+
+        partners.push_back(partner);
+    }
+
+    uint32 const size = partners.size() + 1;
+    if (size != ARENA_TEAM_2v2 && size != ARENA_TEAM_3v3 && size != ARENA_TEAM_5v5)
+        return Fail(handler, "An arena group has 2, 3 or 5 members");
 
     if (rated)
     {
-        uint8 const slot = ArenaTeam::GetSlotByType(ARENA_TEAM_2v2);
+        uint8 const slot = ArenaTeam::GetSlotByType(size);
         ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(player->GetArenaTeamId(slot));
         if (!team)
         {
-            std::string const name = "Test " + _name;
+            std::string const name =
+                size == ARENA_TEAM_2v2 ? "Test " + _name : Acore::StringFormat("Test{} {}", size, _name);
             if (sArenaTeamMgr->GetArenaTeamByName(name))
                 return Fail(handler, Acore::StringFormat("An arena team named {} exists", name));
 
             team = new ArenaTeam();
             // The colours .arena create uses
-            if (!team->Create(player->GetGUID(), ARENA_TEAM_2v2, name, 4293102085, 101, 4293253939, 4, 4284049911))
+            if (!team->Create(player->GetGUID(), size, name, 4293102085, 101, 4293253939, 4, 4284049911))
             {
                 delete team;
                 return Fail(handler, "The arena team could not be created");
             }
 
             sArenaTeamMgr->AddArenaTeam(team);
-            handler->PSendSysMessage("Test player {} founded the 2v2 team #{} <{}>", _name, team->GetId(), name);
+            handler->PSendSysMessage("Test player {} founded the {}v{} team #{} <{}>", _name, size, size, team->GetId(),
+                                     name);
         }
 
-        if (!team->IsMember(partner->GetGUID()) &&
-            (partner->GetArenaTeamId(slot) || !team->AddMember(partner->GetGUID())))
-            return Fail(handler, Acore::StringFormat("{} could not join <{}> (in another 2v2 team?)",
-                                                     partner->GetName(), team->GetName()));
+        for (Player* partner : partners)
+            if (!team->IsMember(partner->GetGUID()) &&
+                (partner->GetArenaTeamId(slot) || !team->AddMember(partner->GetGUID())))
+                return Fail(handler, Acore::StringFormat("{} could not join <{}> (in another {}v{} team?)",
+                                                         partner->GetName(), team->GetName(), size, size));
     }
 
-    Group* group = player->GetGroup();
-    if ((!group || !group->IsMember(partner->GetGUID())) && !GroupWith(handler, partner->GetName()))
-        return false;
+    for (Player* partner : partners)
+        if (Group* group = player->GetGroup();
+            (!group || !group->IsMember(partner->GetGUID())) && !GroupWith(handler, partner->GetName()))
+            return false;
 
-    std::string const error = Matchmaker::JoinArenaQueue(player, ARENA_TYPE_2v2, rated);
+    std::string const error = ArenaJoins::Instance().Join(player, size, rated);
     if (!error.empty())
         return Fail(handler, "The queue refused the group: " + error);
 
-    handler->PSendSysMessage("Test player {} queued {} 2v2 with {}", _name, rated ? "rated" : "skirmish",
-                             partner->GetName());
-    LOG_INFO("playerbots", "TestPlayer: {} queued {} 2v2 with {}", _name, rated ? "rated" : "skirmish",
-             partner->GetName());
+    handler->PSendSysMessage("Test player {} queued {} {}v{} with {}", _name, rated ? "rated" : "skirmish", size, size,
+                             partnerNames);
+    LOG_INFO("playerbots", "TestPlayer: {} queued {} {}v{} with {}", _name, rated ? "rated" : "skirmish", size, size,
+             partnerNames);
     return true;
 }
 

@@ -94,8 +94,9 @@ public:
     static bool HandleQuestCommand(ChatHandler* handler, char const* args);
     static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
     static bool HandleAttackCommand(ChatHandler* handler, char const* args);
-    // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
-    // "leave" leaves the queue. The test player accepts every battleground invite
+    // Queues an arena grouped with one, two or four characters, comma-separated: 2v2, 3v3, 5v5 (rated: in a team of
+    // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
+    // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
     // Opens a ready check as the leader of the test player's group, or of the named character's group (an empty
     // MSG_RAID_READY_CHECK through the leader's opcode handler)
@@ -131,7 +132,7 @@ private:
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
         bool Attack(ChatHandler* handler, std::string const& target);
-        bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
+        bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);
         void Reset();

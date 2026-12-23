@@ -8,6 +8,7 @@
 #define PLAYERBOTS_PLAYERBOTOPERATIONS_H
 
 #include "AcceptInvitationAction.h"
+#include "ArenaJoins.h"
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
@@ -26,6 +27,7 @@
 #include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "UseMeetingStoneAction.h"
 #include "WorldPacket.h"
@@ -569,6 +571,48 @@ private:
     uint32 m_arenaTeamId;
     std::string m_arenaTeamName;
     bool m_forceRepick;
+};
+
+// A bot joins an arena queue, alone or with the group it leads (world thread): queued by BGJoinAction::JoinQueue
+class ArenaJoinOperation : public PlayerbotOperation
+{
+public:
+    ArenaJoinOperation(ObjectGuid botGuid, ObjectGuid battlemaster, uint8 arenaType, bool rated, bool asGroup)
+        : m_botGuid(botGuid), m_battlemaster(battlemaster), m_arenaType(arenaType), m_rated(rated), m_asGroup(asGroup)
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
+        if (!bot)
+            return false;
+
+        // A move or a match took the team since the bot asked
+        if (TeamActivity::Instance().IsQueueBlocked(bot))
+            return false;
+
+        bool const joined = ArenaJoins::Instance().Join(bot, m_arenaType, m_rated, m_asGroup, m_battlemaster).empty();
+        if (m_rated)
+            RandomPlayerbotMgr::NoteArenaOnlyJoin(joined);
+
+        return joined;
+    }
+
+    ObjectGuid GetBotGuid() const override { return m_botGuid; }
+
+    uint32 GetPriority() const override { return 60; }
+
+    std::string GetName() const override { return "ArenaJoin"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(m_botGuid) != nullptr; }
+
+private:
+    ObjectGuid m_botGuid;
+    ObjectGuid m_battlemaster;
+    uint8 m_arenaType;
+    bool m_rated;
+    bool m_asGroup;
 };
 
 // Add player bot operation (for logging in bots from map threads)

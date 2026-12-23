@@ -65,10 +65,6 @@ public:
                                std::vector<MatchmakerCandidate> const& candidates, std::vector<uint32> const& recent,
                                MatchmakerSettings const& settings, float roll);
 
-    // World thread: queues the leader's group for an arena as the group branch of CMSG_BATTLEMASTER_JOIN_ARENA does,
-    // without a battlemaster. Empty on success, else the reason
-    static std::string JoinArenaQueue(Player* leader, uint8 arenaType, bool rated);
-
     // AllBattlegroundScript::OnAddGroup: records a real player's group queue (2v2); never touches the queue
     void OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating);
     // World thread; returns at once while no request is pending

@@ -214,12 +214,10 @@ public:
     static bool HandleArenaOnlyStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleArenaOnlySelftestCommand(ChatHandler* handler, char const* args);
     // Playerbots.ArenaOnly.Enable, any thread: one idle cycle of a bot (back from a battleground -> next queue, ms)
-    // and one rated join attempt of a captain (sent: the queue packet went out; else the team was not ready)
+    // and one rated join attempt of a captain (sent: it is in the queue; else the team was not ready or
+    // the core refused it, ArenaJoins has the reasons)
     static void NoteArenaOnlyIdle(uint32 ms);
     static void NoteArenaOnlyJoin(bool sent);
-    // Any thread, a captain of a standing arena group: busyMember set = its join held back for a member still in a
-    // battleground or queue (counted, the wait timed, the first 200 logged under ArenaOnly); null = the group queues
-    static void NoteArenaGroupReady(Player* captain, Player* busyMember);
     // Playerbots.ArenaOnly.Enable, any thread: an arena join found no battlemaster loaded on the captain's map
     static void NoteArenaOnlyNoBattlemaster();
     // Playerbots.ArenaOnly.Enable, any thread: an invite accepted by BGStatusCheckAction without the status round trip
