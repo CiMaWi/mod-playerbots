@@ -33,9 +33,9 @@
 #include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
-#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -301,6 +301,8 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                           : indexLacks()              ? Reason::NoRecipe
                                                       : Reason::Locked;
     bool const lacked = !visit.made && end == VisitEnd::NoMaterials;
+    // item use WI22e (WI.16): an enchant the path queued for the bot's own gear outside the skill path, a perk
+    bool const perk = enchant && path && SkillPath::ForOwnUse(*path, visit.spell);
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     // Economy EC15b: the town run's craft (TownRun) names its origin with the units it used beyond what the bot held
     // at the plan: bought in the visit
@@ -346,9 +348,11 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                                               {"made", static_cast<float>(visit.made)},
                                               {category ? "category"
                                                : lacked ? "missing"
+                                               : perk   ? "perk"
                                                         : "source",
                                                static_cast<float>(category ? missing.category
                                                                   : lacked ? missing.item
+                                                                  : perk   ? 1u
                                                                            : visit.source)}};
     if (enchant)
         alternatives.Add({"enchant", static_cast<float>(enchant)});
@@ -409,7 +413,8 @@ std::optional<VisitEnd> CheckCast(Player* bot, CraftVisitData& visit, Item*& tar
             LOG_DEBUG("playerbots",
                       "[Professions] {} craft visit enchants its worn item {} (slot {}): enchant {} over {}",
                       bot->GetName(), target->GetEntry(), static_cast<uint32>(target->GetSlot()),
-                      PermanentEnchantOf(visit.spell), target->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+                      PermanentEnchantOf(visit.spell),
+                      target->GetEnchantmentId(EnchantmentSlot(EnchantPieces::EnchantSlotOf(visit.spell))));
         }
         // WPC35b: a scroll's recipe casts its enchant on a vellum stack of the bot's own (the core refuses another's
         // and destroys one of the stack as it creates the scroll); the craft rules above counted the vellum as a
@@ -555,8 +560,10 @@ WorldObject const* ResolveStation(Player* bot, ObjectGuid station)
 
 bool StationInReach(Player* bot, WorldObject const& station, float& range)
 {
-    range = static_cast<float>(static_cast<GameObject const&>(station).GetGOInfo()->spellFocus.dist);
-    return station.IsWithinDistInMap(bot, range);
+    float const focus = static_cast<float>(static_cast<GameObject const&>(station).GetGOInfo()->spellFocus.dist);
+    // The distance the core's test allows, both sizes added: what the approach may stop short of
+    range = focus + bot->GetObjectSize() + station.GetObjectSize();
+    return station.IsWithinDistInMap(bot, focus);
 }
 
 // The last yards into the station's range (WT68): a little inside it, at least MIN_APPROACH_YARDS (a station of range

@@ -140,7 +140,7 @@ bool NoGargoyleDueTrigger::IsActive()
     if (!spellId)
         return true;
     uint32 const runicPower = bot->GetPower(POWER_RUNIC_POWER) / 10;
-    return !RuneRules::SavesForGargoyle(bot->GetSpellCooldownDelay(spellId), runicPower) ||
+    return !RuneRules::SavesForGargoyle(bot->GetSpellHistory()->GetRemainingCooldown(spellId), runicPower) ||
            !ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
 }
 
@@ -149,7 +149,8 @@ bool NoDecaySoonTrigger::IsActive()
     uint32 const spellId = AI_VALUE2(uint32, "spell id", "death and decay");
     if (!spellId)
         return true;
-    return !hold.Holds(bot->GetSpellCooldownDelay(spellId), getMSTime(), AI_VALUE(GuidVector, "attackers").size());
+    return !hold.Holds(bot->GetSpellHistory()->GetRemainingCooldown(spellId), getMSTime(),
+                       AI_VALUE(GuidVector, "attackers").size());
 }
 
 bool ChaserOfAMemberTrigger::IsActive()

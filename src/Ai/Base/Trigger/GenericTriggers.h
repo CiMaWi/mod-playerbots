@@ -579,8 +579,8 @@ public:
     virtual bool IsActive() override;
 };
 
-// CF.306: the pet follows the bot's attack (PetRules::Orders); checked at most every 500 ms, so an order the core
-// refuses repeats at most twice a second
+// CF.306: the pet, or a guardian of its kind, follows the bot's attack (PetRules::Orders); checked at most every
+// 500 ms, so an order the core refuses repeats at most twice a second
 class PetAttackTrigger : public Trigger
 {
 public:
@@ -589,7 +589,7 @@ public:
     virtual bool IsActive() override;
 };
 
-// CF.307 (3): the pet's autocast rule's inputs (an able tank, the fight's held bit) differ from the pair last applied
+// CF.307 (3): the pet's autocast rule's inputs (PetRules::Inputs) differ from the ones last applied
 class PetAutocastTrigger : public Trigger
 {
 public:
@@ -993,6 +993,14 @@ public:
     {
         return !bot->IsAlive() && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST) && bot->GetUInt32Value(PLAYER_SELF_RES_SPELL);
     }
+};
+
+class ResurrectPendingTrigger : public Trigger
+{
+public:
+    ResurrectPendingTrigger(PlayerbotAI* botAI) : Trigger(botAI, "resurrect request pending") {}
+
+    bool IsActive() override { return bot->isResurrectRequested(); }
 };
 
 class NewPetTrigger : public Trigger

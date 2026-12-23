@@ -1354,11 +1354,15 @@ void SetAside()
         for (std::uint32_t node : {1u, 2u, 3u, 1u})
             given = given || note(book, 7, node, none, 5, 0).has_value();
         Book many;
-        for (std::uint32_t quest = 1; quest <= MAX_QUESTS + 5; ++quest)
+        for (std::uint32_t quest = 1; quest <= 40; ++quest)
+        {
             NoteStallEnd(many, quest, 5, 0);
-        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == MAX_QUESTS,
+            NoteStallEnd(many, quest + 100, 5, 0);
+            NoteStallEnd(many, quest + 100, 5, 0);
+        }
+        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == 40 && many.aside.size() == 40,
               "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a vacuous "
-              "every); the rounds stay bounded by the log");
+              "every); a log of 40 quests keeps every round and set-aside");
     }
 }
 
@@ -2732,16 +2736,16 @@ void FarRoute()
         bool const rekeyed = held.target == 0 && held.reason == Goals::ROUTE_REASON && !IsFarRoute(held) &&
                              RunsRoute(held) && goals.run.key == GoalKey(nearGoal, Executor::Route) &&
                              !goals.route.farOrder && goals.route.awaits && !AwaitsPlan(goals);
-        bool const again = is(NextOrderOnMap(goals, anyOpen, none, 1), RouteStep::Order, f);
+        bool const again = is(NextOrderOnMap(goals, anyOpen, none, 1, true), RouteStep::Order, f);
         goals.slot.Set(GoalOf(Goals::GoalKind::Hearth, 6791, Source::Planner));  // the bind's interlude
         bool const resumed = goals.slot.End(NOW) && goals.slot.Query().target == 0 && RunsRoute(goals.slot.Query());
         OrderNotStarted(goals);  // its executor refused once: given again, still not the held route's
-        bool const resumedOrder = is(NextOrderOnMap(goals, anyOpen, none, 1), RouteStep::Order, f);
+        bool const resumedOrder = is(NextOrderOnMap(goals, anyOpen, none, 1, true), RouteStep::Order, f);
         EndRouteOrder(goals, f, QuestOrderEnd::Time, LOG0, NOW, BLOCK_MS);
-        bool const waits = AwaitsPlan(goals) && NextOrderOnMap(goals, anyOpen, none, 1).step == RouteStep::Done &&
+        bool const waits = AwaitsPlan(goals) && NextOrderOnMap(goals, anyOpen, none, 1, true).step == RouteStep::Done &&
                            goals.planUsed && !goals.route.running;
         TakePlan(goals, RouteOf({b, a}), 2000);  // the plan the arrival asked for, the new zone's route
-        bool const next = !goals.route.awaits && is(NextOrderOnMap(goals, anyOpen, none, 0), RouteStep::Order, b);
+        bool const next = !goals.route.awaits && is(NextOrderOnMap(goals, anyOpen, none, 0, true), RouteStep::Order, b);
         Check(rekeyed && again && resumed && resumedOrder && waits && next,
               "far (QT5a): on arrival the far goal is the near route's (slot and run keyed route_0) and runs the far "
               "order, given again after an interlude and a refusal; ended, it waits for the asked plan and never "
@@ -2911,13 +2915,40 @@ void FarRoute()
         QuestOrder const otherMap = OrderAt(2, 2, Word::Field, {{5, 0, 1}}, 1);
         BotGoals goals;
         TakePlan(goals, RouteOf({otherMap, a}), 1000);
-        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0, true);
         bool const passed = is(next, RouteStep::Order, a);
-        BotGoals only;
-        TakePlan(only, RouteOf({otherMap}), 1000);
-        bool const nothing = NextOrderOnMap(only, anyOpen, none, 0).step == RouteStep::Done && only.planUsed;
-        Check(passed && nothing,
-              "far (QT3b): the near route passes over an order of another map, which it never gives");
+        // Pathing-2 PB16a: with no order on the bot's map the first open one is given, on its own map, and given again
+        // after an interlude; the rest of the route follows it
+        QuestOrder const thirdMap = OrderAt(4, 4, Word::Field, {{6, 0, 1}}, 2);
+        QuestOrder const spent = OrderAt(3, 3, Word::Field, {}, 1);
+        BotGoals away;
+        TakePlan(away, RouteOf({spent, otherMap, thirdMap}), 1000);
+        bool const given = is(NextOrderOnMap(away, anyOpen, none, 0, true), RouteStep::Order, otherMap) &&
+                           !away.planUsed && away.route.running && SameOrder(*away.route.running, otherMap);
+        OrderNotStarted(away);
+        bool const again = is(NextOrderOnMap(away, anyOpen, none, 0, true), RouteStep::Order, otherMap);
+        EndRouteOrder(away, otherMap, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS);
+        bool const follows = is(NextOrderOnMap(away, anyOpen, none, 1, true), RouteStep::Order, thirdMap);
+        EndRouteOrder(away, thirdMap, QuestOrderEnd::Done, LOG0, NOW, BLOCK_MS);
+        bool const ends = NextOrderOnMap(away, anyOpen, none, 2, true).step == RouteStep::Done && away.planUsed;
+        // A running order on another map gives way to a later one here (mixed)
+        BotGoals mixed;
+        TakePlan(mixed, RouteOf({otherMap, thirdMap, a}), 1000);
+        mixed.route.running = otherMap;
+        mixed.route.next = 1;
+        bool const here = is(NextOrderOnMap(mixed, anyOpen, none, 0, true), RouteStep::Order, a);
+        // In an instance none is given: the bot does not leave its map by itself
+        BotGoals held;
+        TakePlan(held, RouteOf({otherMap}), 1000);
+        bool const kept = NextOrderOnMap(held, anyOpen, none, 0, false).step == RouteStep::Done && held.planUsed;
+        Check(
+            passed && here,
+            "route: an order of another map is passed over while a later one lies on the bot's map (mutant: the first "
+            "open one always)");
+        Check(given && again && follows && ends,
+              "route (PB16a): a route wholly on other maps gives its first open order, again after a refusal, then the "
+              "rest, and ends (mutants: Done with none on the map, the plan marked used, the order lost)");
+        Check(kept, "route (PB16a): in an instance no order of another map is given");
     }
 
     {
@@ -2991,7 +3022,7 @@ void MemberFarStop()
     {
         BotGoals goals;
         TakePlan(goals, RouteOf({far}), 1000);
-        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0, true);
         Check(next.step == RouteStep::Order && next.order && next.order->node == far.node,
               "far stop: the group's far stop on another map is given, not passed over (mutant: the map filter)");
     }
@@ -3002,7 +3033,7 @@ void MemberFarStop()
         QuestOrder spent = OrderAt(5, 5, Word::Field, {}, 0);  // a near order with no need is still passed over
         BotGoals goals;
         TakePlan(goals, RouteOf({spent, trip}), 1000);
-        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, 0, true);
         Check(next.step == RouteStep::Order && next.order && next.order->node == trip.node,
               "far stop: an off-map member's trip with no need is its order (mutant: passed over as done)");
     }
@@ -3299,6 +3330,58 @@ void JoinEndsTrip()
         std::printf("  yield wrong: %s\n", wrong.c_str());
 }
 
+// Groups-2 GR15 (GR.9, plan 3.5): a company member's leave is its wish to leave in state going (GroupLeave wish),
+// every other kind and state stays; an own need that just went yields the running status at the plan as a leading
+// Join does
+void CompanyWish()
+{
+    using namespace StatusEnd;
+    using CompanyRules::WishClass;
+    using CompanyRules::WishKind;
+    using CompanyRules::WishState;
+    int cells = 0;
+    std::string wrong;
+    for (int kind = 0; kind < static_cast<int>(WishKind::Count); ++kind)
+        for (int state = 0; state <= static_cast<int>(WishState::Lapsed); ++state)
+        {
+            CompanyRules::Wish wish;
+            wish.kind = static_cast<WishKind>(kind);
+            wish.state = static_cast<WishState>(state);
+            char const* const cause = CompanyLeaveCause(wish);
+            bool const leaves =
+                CompanyRules::ClassOf(wish.kind) == WishClass::Leaving && wish.state == WishState::Going;
+            ++cells;
+            if ((cause != nullptr) != leaves || (cause && std::string(cause) != WISH_LEAVE_CAUSE))
+                wrong += std::to_string(kind) + "/" + std::to_string(state) + " ";
+        }
+    Check(cells == static_cast<int>(WishKind::Count) * 6 && wrong.empty() && std::string(WISH_LEAVE_CAUSE) == "wish",
+          "GR15: leaving in state going is the leave (cause wish); every other kind and state stays");
+    if (!wrong.empty())
+        std::printf("  leave wrong: %s\n", wrong.c_str());
+    int yields = 0;
+    std::string differs;
+    for (std::uint32_t status = 0; status <= STATUS_COUNT; ++status)
+        for (bool const aboard : {false, true})
+            for (bool const inHand : {false, true})
+                for (bool const led : {false, true})
+                {
+                    StatusYield const going = YieldAtPlan({status, led, aboard, inHand, true});
+                    StatusYield const asJoin = YieldAtPlan({status, true, aboard, inHand, false});
+                    StatusYield const without = YieldAtPlan({status, led, aboard, inHand, false});
+                    ++yields;
+                    if (going != asJoin)
+                        differs += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") + " ";
+                    if (status == STATUS_TRAVEL && !aboard && !inHand && !led &&
+                        (going != StatusYield::Breaks || without != StatusYield::Keeps))
+                        differs += "travel ";
+                }
+    Check(yields == 8 * (STATUS_COUNT + 1) && differs.empty(),
+          "GR15: an own need that went yields the running status as a leading Join (the way to the person breaks, "
+          "aboard or with the target in hand it keeps the target)");
+    if (!differs.empty())
+        std::printf("  yield differs: %s\n", differs.c_str());
+}
+
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its
 // first stop when it is taken, unless the executor holds a target, and then at that target's end (TargetEnded); an
 // order at the share's first node goes on. A plan that is no share keeps the rule of before, case by case
@@ -3441,8 +3524,11 @@ void QuestingMember()
     using namespace Goals;
     auto const ofGroup = [](Option const& option)
     {
-        return option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag || option.kind == GoalKind::Grind ||
-               option.kind == GoalKind::MoveZone || option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
+        // GR1a: an errand or bag buy of a pressing need passes the group
+        return ((option.kind == GoalKind::Errand || option.kind == GoalKind::BuyBag) &&
+                option.level < NeedLevel::Pressing) ||
+               option.kind == GoalKind::Grind || option.kind == GoalKind::MoveZone ||
+               option.reason.rfind(ROUTE_FAR_REASON, 0) == 0;
     };
     auto const near = [](Ranked const& ranked)
     {
@@ -3901,11 +3987,12 @@ void NoOptionHome()
         Ranked const alone = H::Rank(lone, situationAt(true));
         bool const repairAlone = std::any_of(alone.options.begin(), alone.options.end(), [](Option const& option)
                                              { return option.kind == GoalKind::Errand && option.reason == "repair"; });
-        bool const repairDropped = std::any_of(grouped.dropped.begin(), grouped.dropped.end(), [](auto const& drop)
-                                               { return std::string(drop.reason) == QUESTING_GROUP_REASON; });
-        Check(leadsHome(grouped, member) && leadsHome(alone, lone) && repairAlone && repairDropped,
-              "PW1: a questing member is offered the stone home first while its repair errand stays the group's "
-              "(mutant d: LeftToGroup drops it)");
+        // Groups-2 GR1a (GR.3): the broken item is a blocking need, so its repair passes the group and ranks as alone
+        bool const repairKept = std::any_of(grouped.options.begin(), grouped.options.end(), [](Option const& option)
+                                            { return option.kind == GoalKind::Errand && option.reason == "repair"; });
+        Check(leadsHome(grouped, member) && leadsHome(alone, lone) && repairAlone && repairKept,
+              "PW1: a questing member is offered the stone home first and its blocking repair errand passes the "
+              "group (mutant d: LeftToGroup drops it)");
         Situation questing = situationAt(true);
         questing.questingOnly = true;
         Check(leadsHome(H::Rank(ready, questing), ready),
@@ -4053,6 +4140,7 @@ int main()
     HeldAsk();
     ShareRefresh();
     JoinEndsTrip();
+    CompanyWish();
     OrderToItsEnd();
     FarRoute();
     MemberFarStop();

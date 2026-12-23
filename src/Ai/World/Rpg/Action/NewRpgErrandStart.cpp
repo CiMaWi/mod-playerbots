@@ -44,6 +44,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -52,6 +53,7 @@
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "QuestDef.h"
+#include "QuestGroupBoard.h"
 #include "QuestIndex.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
@@ -147,9 +149,6 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
-    snapshot.BankDueCount = due.count;
-    snapshot.BankDueWorth = due.worth;
-    snapshot.BankDepositSlots = std::min<uint32>(carried, known.bank.freeSlots);
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
     bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
@@ -158,12 +157,18 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
                                    known.mail.waiting, known.mail.expectedCopper,
                                    gainKnown,          gainKnown ? known.bank.carried.auctionGain : 0,
-                                   wanted.worth,       wanted.spendable};
+                                   wanted.worth,       wanted.spendable,
+                                   due.count,          std::min<uint32>(carried, known.bank.freeSlots)};
     BankMail::UnspentOffer const counts = BankMail::CountedOffer(
         known.unspent, now, {known.mail.seenCopper, gainKnown ? known.bank.carried.auctionGain : 0, wanted.worth});
     snapshot.MailSeenCopper = counts.seenCopper;
     snapshot.AuctionStockWorth = counts.stockGain;
     snapshot.AuctionWantedWorth = counts.wantedWorth;
+    // EC43: a bank visit that moved nothing leaves the due items and the deposit slots out until room or the due list
+    // grows
+    snapshot.BankDueCount = counts.bankHeld ? 0 : due.count;
+    snapshot.BankDueWorth = counts.bankHeld ? 0 : due.worth;
+    snapshot.BankDepositSlots = counts.bankHeld ? 0 : std::min<uint32>(carried, known.bank.freeSlots);
     // Strength SG7: the buy trip claims the auctioneer at a typical upgrade's price for the bot's level, read from the
     // market now; at least a copper, so the ordered stop joins while the market knows no price for the band
     if (strengthGear)
@@ -189,7 +194,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     // (SERVICE_TOWN), and the banker when its reagents lie in the bank. noauction (AH20): no auctioneer joins for the
     // run either (a craft without a station then has no town, no_town); a station run still takes its bank units
     WorldTravel::CraftLine const& line = snapshot.Craft.Line;
-    bool const run = line.LagPoints && line.Recipe && line.Known;
+    bool const run = line.LagPoints && line.Recipe && WorldTravel::KnownOnTrip(snapshot);
     bool const town = run && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
                                              [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });
@@ -1036,6 +1041,31 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 
 bool NewRpgStartErrandsAction::Execute(Event /*event*/) { return StartErrand(botAI, {}); }
 
+namespace
+{
+// Groups-2 GR26b (GR.19): a questing member whose stone goes to another continent than its group's stop leaves the
+// group (GroupLeave apart), as a player going home does. A company's stone is its wish's
+void LeaveForStone(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    Group const* const group = bot->GetGroup();
+    if (!group)
+        return;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (!purpose || purpose->kind != GroupPurposeRules::Kind::Questing)
+        return;
+    char const* const cause =
+        QuestGroupBoard::Instance().LeavesApart(bot->GetGUID().GetRawValue(), bot->m_homebindMapId);
+    if (!cause)
+        return;
+    uint32 const id = group->GetGUID().GetCounter();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause, 0.0f,
+                       {{Planner::Goals::KindWord(Planner::Goals::GoalKind::Errand), 0.0f}}, id);
+    LOG_INFO("playerbots", "Quest group: {} leaves {} ({})", bot->GetName(), id, cause);
+    botAI->LeaveOrDisbandGroup(cause);
+}
+}  // namespace
+
 bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool bound)
 {
     constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell (NewRpgBaseAction.cpp's HEARTHSTONE_CAST_SPELL)
@@ -1047,8 +1077,9 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
     if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
-        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL) ||
-        bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
+        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) ||
+        bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsInCombat() || bot->IsFlying() ||
+        bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
         (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
         return false;
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
@@ -1067,6 +1098,9 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
                            static_cast<float>(Planner::Goals::GoalKind::Errand));
         return false;
     }
+    // Only once the stone is in use: a refused use leaves the bot where it is, in its group. The leave is the session's
+    // next packet, long before the cast ends
+    LeaveForStone(botAI);
     // The cast runs in a rest that ends at the bind (GoalApply::PlannedEnd, hearth_bind); the bot stands while it casts
     RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, bound ? "bound_hearth" : "sick_hearth", "cast",

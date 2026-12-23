@@ -11,6 +11,8 @@
 #include "MailVisit.h"
 #include "Playerbots.h"
 
+#include <mutex>
+
 std::map<std::string, MailProcessor*> MailAction::processors;
 
 class TellMailProcessor : public MailProcessor
@@ -256,13 +258,16 @@ bool MailAction::Execute(Event event)
         return false;
     }
 
-    if (processors.empty())
-    {
-        processors["?"] = &TellMailProcessor::instance;
-        processors["take"] = &TakeMailProcessor::instance;
-        processors["delete"] = &DeleteMailProcessor::instance;
-        processors["read"] = &ReadMailProcessor::instance;
-    }
+    // Filled once and then only read: bots on several map threads can run this at the same time
+    static std::once_flag processorsOnce;
+    std::call_once(processorsOnce,
+                   []()
+                   {
+                       processors["?"] = &TellMailProcessor::instance;
+                       processors["take"] = &TakeMailProcessor::instance;
+                       processors["delete"] = &DeleteMailProcessor::instance;
+                       processors["read"] = &ReadMailProcessor::instance;
+                   });
 
     std::string const text = event.getParam();
     if (text.empty())
@@ -276,8 +281,8 @@ bool MailAction::Execute(Event event)
     std::string const action = ss[0];
     std::string const filter = ss.size() > 1 ? ss[1] : "";
 
-    MailProcessor* processor = processors[action];
-    if (!processor)
+    auto const found = processors.find(action);
+    if (found == processors.end())
     {
         std::ostringstream out;
         out << action << ": I don't know how to do that";
@@ -285,6 +290,7 @@ bool MailAction::Execute(Event event)
         return false;
     }
 
+    MailProcessor* const processor = found->second;
     if (!processor->Before(botAI))
         return false;
 

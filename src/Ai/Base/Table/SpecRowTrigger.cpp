@@ -919,7 +919,7 @@ public:
             spellId = context->GetValue<uint32>("spell id", spell);
         }
         uint32 const id = holds ? spellId->Get() : 0;
-        bool const cools = id && bot->HasSpellCooldown(id);
+        bool const cools = id && bot->GetSpellHistory()->HasCooldown(id);
         if (cools && redirect)
             ThreatStrategy::CloseOpening(*holds);
         ThreatShift const shift =
@@ -1545,7 +1545,14 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             return term.atom == spec::Atom::TargetHas ? has : !has;
         }
         case spec::Atom::Attackers:
-            return attackers->Get() >= term.number;
+        case spec::Atom::Unattacked:
+            return spec::AttackerTermHolds(term, attackers->Get());
+        case spec::Atom::TargetUnheld:
+        {
+            Unit* const target = currentTarget->Get();
+            return spec::UnheldTermHolds(target != nullptr, target && target->isFrozen(),
+                                         target && target->HasRootAura());
+        }
         case spec::Atom::Solo:
             return !bot->GetGroup();
         case spec::Atom::Grouped:

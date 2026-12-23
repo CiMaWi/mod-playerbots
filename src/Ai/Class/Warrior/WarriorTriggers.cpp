@@ -26,7 +26,7 @@ warrior::ChargeStanceRules::Facts ChargeFacts(Player* bot, uint32 charge)
     warrior::ChargeStanceRules::Facts facts;
     facts.knowsCharge = charge != 0;
     facts.warbringer = bot->HasTalent(SPELL_WARBRINGER, bot->GetActiveSpec());
-    facts.cooling = charge && bot->HasSpellCooldown(charge);
+    facts.cooling = charge && bot->GetSpellHistory()->HasCooldown(charge);
     facts.inCombat = bot->IsInCombat();
     return facts;
 }
@@ -40,7 +40,7 @@ bool BloodrageBuffTrigger::IsActive()
 
 bool EnrageWantedTrigger::IsActive()
 {
-    return bot->HasSpell(SPELL_ENRAGED_REGENERATION) && !bot->HasSpellCooldown(SPELL_ENRAGED_REGENERATION) &&
+    return bot->HasSpell(SPELL_ENRAGED_REGENERATION) && !bot->GetSpellHistory()->HasCooldown(SPELL_ENRAGED_REGENERATION) &&
            !bot->HasAuraState(AURA_STATE_ENRAGE);
 }
 
@@ -88,6 +88,6 @@ bool LongTargetLifeTrigger::IsActive()
 
 bool ShatteringThrowTrigger::IsActive()
 {
-    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->HasSpellCooldown(SPELL_SHATTERING_THROW) &&
+    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW) &&
            CastShatteringThrowAction::ImmuneEnemy(bot);
 }

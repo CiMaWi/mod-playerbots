@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
+#include "GemReader.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -38,6 +39,7 @@
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
+#include "TestConstraints.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
 #include "UseBuffsStrategy.h"
@@ -187,6 +189,12 @@ ItemUsage ItemUsageValue::Calculate()
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
     if (equip != ITEM_USAGE_NONE)
         return equip;
+
+    // A gem the buff tick would put into a worn piece stays in the bags until it does (item-use WI22d); a bot under
+    // the test constraint `nouse` sockets nothing, so it keeps no gem for it
+    if (proto->Class == ITEM_CLASS_GEM && TestConstraints::UsesItemsOnItsOwn(botAI->testConstraints) &&
+        GemReader::WouldSocket(bot, proto))
+        return ITEM_USAGE_KEEP;
 
     // A weapon the bot will learn to use at a weapon master stays in the bags (WU15a): its visit needs it carried
     if (!realMaster && Planner::WeaponToLearn(bot, proto))
@@ -360,7 +368,12 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
     StatsWeightCalculator calculator(bot);
     calculator.SetUpForEquipCompare();
 
-    float itemScore = calculator.CalculateItem(itemProto->ItemId, randomPropertyId);
+    // The bag copy is valued as it is (item-use WI.17): its enchant and gems count. An item the bot does not hold
+    // (loot, a vendor's, a reward) is its template
+    Item* item = CurrentItem(itemProto);
+    float itemScore = item && item->GetItemRandomPropertyId() == randomPropertyId
+                          ? calculator.CalculatePiece(item)
+                          : calculator.CalculateItem(itemProto->ItemId, randomPropertyId);
     bool const usefulStat = calculator.HasUsefulStat();
 
     if (itemScore > 0)
@@ -435,14 +448,13 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
         ItemTemplate const* oldItemProto = oldItem->GetTemplate();
         int32 const oldRandomPropertyId = oldItem->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID);
-        float oldScore = calculator.CalculateItem(oldItemProto->ItemId, oldRandomPropertyId);
+        float oldScore = calculator.CalculatePiece(oldItem);
 
         // A fitting item must beat the worn one's score times the threshold, whatever the worn item is; a worn
         // score at or below 0 counts as an empty slot. The same item with the same suffix never replaces itself.
         bool const sameItem = itemProto->ItemId == oldItemProto->ItemId && randomPropertyId == oldRandomPropertyId;
         bool const shouldEquipInSlot = shouldEquip && !sameItem && BeatsWornScore(itemScore, oldScore);
 
-        Item* item = CurrentItem(itemProto);
         bool itemIsBroken =
             item && item->GetUInt32Value(ITEM_FIELD_DURABILITY) == 0 && item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0;
         bool oldItemIsBroken =

@@ -27,6 +27,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

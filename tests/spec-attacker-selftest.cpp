@@ -11,7 +11,7 @@
 // effect is the row's `.Effect`, not the action's name (Vampiric Touch is not due on a unit that carries it). Over the
 // 33 class tables: no row keeps an absorbed Instead (`shadow word: pain on attacker`, `vampiric touch on attacker`,
 // `rend on attacker`, and since A3 (KC5a-6) `serpent sting on attacker`, `corruption on attacker`), no Renewal row of
-// an `on attacker` action keeps subject Target, the thirteen converted rows are Renewal rows of subject Attacker with
+// an `on attacker` action keeps subject Target, the twelve converted rows are Renewal rows of subject Attacker with
 // their aura as `.Effect`, and no row waits for A3 any more (its per-caster exclusions: spec-exclusive). Mutants: the
 // unit fixed to `attacker without aura` (Rend picks a ranged attacker), the effect from the action's name (Vampiric
 // Touch always due). Exit code 1 on a failed check.
@@ -222,7 +222,7 @@ void Tables()
     for (std::string const& line : bad)
         std::cout << "  " << line << "\n";
     Check(bad.empty(), "no row keeps an absorbed Instead or subject Target, the converted rows carry their aura");
-    Check(convertedRows == 13, "the thirteen converted rows stand (priest 4, warrior 3, hunter 3, warlock 3), found " +
+    Check(convertedRows == 12, "the twelve converted rows stand (priest 3, warrior 3, hunter 3, warlock 3), found " +
                                    std::to_string(convertedRows));
     Check(waitingRows == 0, "no row waits for A3 with its Instead any more, found " + std::to_string(waitingRows));
     std::cout << "spec-attacker: " << convertedRows << " converted rows, " << waitingRows << " kept for A3\n";

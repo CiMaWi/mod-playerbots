@@ -375,7 +375,7 @@ struct Self
     float speed = 0.0f;         // AT1a: the speed it approaches a target at, yd/s; 0 when unknown
     std::uint64_t fightsGuid = 0;
     std::int16_t fightsIndex = NOT_IN_PICTURE;
-    double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights (WorthOf)
+    double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights, by its gear (AU23b)
     // AS.59: its side's pet (Awareness's SidePet; the open fight's pet while a fight is open): the pet's maximum health
     // over the side's, 0 with no pet, and the pet's health in percent, 0 when it died or went
     float petShare = 0.0f;
@@ -569,6 +569,54 @@ inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PIC
     ++picture.leftOut[giver];
     if (farthest != &unit)
         picture.units[static_cast<std::size_t>(farthest - picture.units.data())] = unit;
+}
+
+// AU62a (§3.10): why the picture cannot stand in for the grid's list of possible targets; None when it can
+enum class GridReason : std::uint8_t
+{
+    None,
+    Cap,     // the full array left an enemy or a neutral out: the picture does not hold every unit near
+    Player,  // it holds a player of side Enemy or Neither: players stay the grid list's (AU.13, until AV10)
+    Count
+};
+
+// The engine's creature type of a critter (CREATURE_TYPE_CRITTER): the grid's list never takes one
+constexpr std::uint32_t CRITTER_TYPE = 8;
+
+struct CandidateList
+{
+    GridReason askGrid = GridReason::None;
+    std::uint8_t count = 0;
+    std::array<std::uint8_t, PICTURE_SIZE> slots{};  // the picture's slots, in the picture's order
+};
+
+// The picture's possible targets before the value's own checks (attackable, the player rules, sight): every unit of
+// side Enemy or Neither that is neither the bot nor a critter, in the picture's order. A picture that left an enemy or
+// a neutral out, or holds such a player, lists nothing and asks the grid (Cap before Player)
+inline CandidateList Candidates(Picture const& picture)
+{
+    CandidateList list;
+    std::uint32_t const outside = picture.leftOut[static_cast<std::size_t>(Side::Enemy)] +
+                                  picture.leftOut[static_cast<std::size_t>(Side::Neither)];
+    if (outside > 0)
+    {
+        list.askGrid = GridReason::Cap;
+        return list;
+    }
+    for (std::size_t i = 0; i < picture.count; ++i)
+        if (picture.units[i].type == UnitType::Player && picture.units[i].side != Side::Ally)
+        {
+            list.askGrid = GridReason::Player;
+            return list;
+        }
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Seen const& unit = picture.units[i];
+        if (unit.side == Side::Ally || unit.guid == picture.self.guid || unit.creatureType == CRITTER_TYPE)
+            continue;
+        list.slots[list.count++] = static_cast<std::uint8_t>(i);
+    }
+    return list;
 }
 
 // Sets every link's slot from its guid, once after the last Admit: the bot is THE_BOT, a unit not kept NOT_IN_PICTURE
@@ -1080,87 +1128,177 @@ inline double WorthOf(Worth const& worth)
     return std::clamp(std::sqrt(ratio), WORTH_FLOOR, WORTH_TOP);
 }
 
+// AU51a (§3.9): a unit beside the bot in its fight, as the caller reads it (AU51b: FightInputOf): a group member at
+// its learned worth (MemberWorth), another player at STRENGTH.otherPlayer, each at its health; a dead one at 0
+constexpr std::size_t FIGHT_MEMBERS_MAX = 8;
+
+struct FightMember
+{
+    std::uint32_t worthHundredths = 0;  // a group member's learned worth; 0 not known (a real player): the prior
+    float healthPct = 0.0f;             // its health; 0 dead
+    bool inGroup = false;               // of the bot's group; else another player, at STRENGTH.otherPlayer
+    bool fights = false;                // it fights the bot's enemies (the judgement: now; the lesson: it fought)
+    bool standsBy = false;              // StandsBy the bot (STRENGTH.standsBy names group members only)
+};
+
+// Its strength squared at its health, e = W^2 h: the square of StrengthOf's W h^0.5, written as W W h so that a
+// unit's term is exact (the square of a root is not)
+inline double MemberTerm(FightMember const& member)
+{
+    double const base = member.inGroup ? MemberWorth(member.worthHundredths) : STRENGTH.otherPlayer;
+    return base * base * (std::clamp(static_cast<double>(member.healthPct), 0.0, 100.0) / 100.0);
+}
+
 // A fight as it closed, what the worth reads of it (Awareness::OnFightClose fills it). AS.59: the healths are the
 // side's (SidePct): the bot and the pet out and alive at the open, at its maximum health then; a pet that died or went
 // in the fight counts with 0 health, so a pet lost in a fight the bot lives through makes it a dear won fight
 struct FightLesson
 {
-    bool closed = false;         // it ended alive or died: not split by running or a logout
-    bool died = false;           // it ended in the bot's death
-    float startPct = 100.0f;     // the side's health as the fight began
-    float lowestPct = -1.0f;     // its lowest health in the fight; below 0 when not known
-    bool beside = false;         // FightBeside: a group member or an ally in the scene (a group, in an instance)
+    bool closed = false;      // it ended alive or died: not split by running or a logout
+    bool died = false;        // it ended in the bot's death
+    bool fled = false;        // AU3c: it had a flight (Store::fled), a loss taught at the flight's take
+    float startPct = 100.0f;  // the side's health as the fight began
+    float lowestPct = -1.0f;  // its lowest health in the fight; below 0 when not known
+    float takePct = -1.0f;    // AU3c: the side's health at the flight's take; below 0 when not known
+    // An ally beside the bot whose strength is not known (AU51a, AU51b: a striker the picture does not weigh at any
+    // judgement of the fight; a group member or another player is a member)
+    bool beside = false;
     std::uint8_t enemies = 0;    // the fight's enemies
     bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
     std::uint32_t strength = 0;  // F: the enemies' price (Price) as each entered (thousandths)
+    std::uint32_t still = 0;     // AU3c: T, the price of what still stood at the take (the leave's `theirs`)
+    bool instanced = false;      // AU51a (AU.11): fought in a dungeon, raid, battleground or arena
+    // AU51a: the units beside the bot, the first memberCount, at their worth and health as they entered (the credit
+    // counts those that fought)
+    std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
+    std::uint8_t memberCount = 0;
+    double gear = 1.0;  // AU23b: GearLevelRules::GearFactor as the fight began
 };
 
-// What the worth learns from (§3.9 part 1): a fight closed alive or died, begun at 90 % health or more, with nobody
-// beside the bot and only creatures among its enemies; a fight it lived through also needs its lowest health
+// What the worth learns from (§3.9 part 1, AU.8): a fight closed alive or died, with no ally of unknown strength
+// beside the bot (AU51a: members beside it share the credit, LessonShare), outside an instance (AU.11) and with only
+// creatures among its enemies. A won fight (alive, no flight) also begun at LEARN_FROM_PCT or more, with its lowest
+// health known; a lost one (a death or a flight) from any start, when it cost LOSS_COST_MIN of the side's health or
+// more (PLAN's C_MIN, tuning: a leave that cost almost nothing teaches nothing)
 constexpr float LEARN_FROM_PCT = 90.0f;
+constexpr double LOSS_COST_MIN = 0.05;
+
+constexpr bool Lost(FightLesson const& fight) { return fight.died || fight.fled; }
+
+// The health a lost fight cost, as a share of the side's: from the start to the flight's take (a flight that ended in
+// a death too: the take is where the fight was lost), the whole start at a death; below 0 when the take's is not known
+constexpr double LossCost(FightLesson const& fight)
+{
+    double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+    if (!fight.fled)
+        return start;
+    return fight.takePct < 0.0f
+               ? -1.0
+               : std::max(0.0, start - std::clamp(static_cast<double>(fight.takePct), 0.0, 100.0) / 100.0);
+}
 
 constexpr bool LearnsFrom(FightLesson const& fight)
 {
-    return fight.closed && fight.startPct >= LEARN_FROM_PCT && !fight.beside && fight.enemies > 0 &&
-           fight.creaturesOnly && (fight.died || fight.lowestPct >= 0.0f);
+    if (!fight.closed || fight.beside || fight.instanced || fight.enemies == 0 || !fight.creaturesOnly)
+        return false;
+    if (Lost(fight))
+        return LossCost(fight) >= LOSS_COST_MIN;
+    return fight.startPct >= LEARN_FROM_PCT && fight.lowestPct >= 0.0f;
 }
 
-// AT61 (§3.13 rule 2): the bot's own time for a fight against one creature, what a way past is weighed against: the
-// plain mean of the fights it won against one (closed alive, not fled, one enemy, a creature), FIGHT_SECONDS_FIRST
-// before the first; from the login on (Awareness::Store, no table)
+// AU51a (§3.9): the bot's share of a fight's credit, sigma = e_bot / the sum of e over the bot and the units that
+// fought beside it (MemberTerm): the bot at the worth it fought with (AU23b: its gear's factor in) and the side's
+// start, each unit at its worth and health as it entered. A won fight spent as the side's strength predicts costs unit
+// j h_j F^2 / A, so a credit of F^2 sigma leaves each member's worth where it was (AU3c's I2, per member). A unit that
+// only stood by takes no share; another player's goes to nobody: no credit is created. 1 with nobody, by branch: the
+// lone lesson is as before
+inline double LessonShare(Worth const& worth, FightLesson const& fight)
+{
+    double others = 0.0;
+    std::size_t const count = std::min<std::size_t>(fight.memberCount, FIGHT_MEMBERS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        if (fight.members[i].fights)
+            others += MemberTerm(fight.members[i]);
+    if (others <= 0.0)
+        return 1.0;
+    double const w = WorthOf(worth) * fight.gear;
+    double const own = w * w * (std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0);
+    return own / (own + others);
+}
+
+// AT61 (§3.13 rule 2, AU.8): the bot's own time for a fight against one creature, what a way past is weighed against:
+// the plain mean of its closed fights against one (won, died or fled: a fled fight closes after the flight, so its
+// seconds hold the flight), FIGHT_SECONDS_FIRST before the first; from the login on (Awareness::Store, no table)
 constexpr float FIGHT_SECONDS_FIRST = 10.0f;  // the worlds' median fight is 9.5 s
 
 struct FightTime
 {
     double seconds = 0.0;
-    std::uint32_t won = 0;
+    std::uint32_t fights = 0;
 };
 
-constexpr bool TimesFight(FightLesson const& fight, bool fled)
+constexpr bool TimesFight(FightLesson const& fight)
 {
-    return fight.closed && !fight.died && !fled && fight.enemies == 1 && fight.creaturesOnly;
+    return fight.closed && fight.enemies == 1 && fight.creaturesOnly;
 }
 
-inline FightTime Timed(FightTime time, FightLesson const& fight, bool fled, std::uint32_t ms)
+inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t ms)
 {
-    if (TimesFight(fight, fled))
+    if (TimesFight(fight))
     {
         time.seconds += static_cast<double>(ms) / 1000.0;
-        ++time.won;
+        ++time.fights;
     }
     return time;
 }
 
 inline float FightSecondsOf(FightTime const& time)
 {
-    return time.won ? static_cast<float>(time.seconds / time.won) : FIGHT_SECONDS_FIRST;
+    return time.fights ? static_cast<float>(time.seconds / time.fights) : FIGHT_SECONDS_FIRST;
 }
 
-// The sums after a fight: unchanged for a fight it does not learn from; else both decay, the health it cost is added
-// (a lost fight costs its start health) and F^2 to the strength beaten, for a lost fight no more than W^2 times that
-// cost with W as it stood, so a lost fight never raises the worth
+// The sums after a fight: unchanged for a fight it does not learn from; else both decay and the health it cost is
+// added. A won fight adds F^2 sigma to the strength beaten (sigma the bot's share, LessonShare: 1 alone). A lost one
+// (PLAN §3.3) adds min((F^2 - T^2) sigma, W^2 cost) with W as it stood, T what still stood at the take (0 at a death):
+// an upper bound on the worth, so a loss never raises it and one that went exactly as W predicted leaves it unchanged.
+// AU23b (AU.25): F and T are divided by the gear's factor, so a fight in broken gear teaches the whole-geared worth
 inline Worth Learned(Worth const& worth, FightLesson const& fight)
 {
     if (!LearnsFrom(fight))
         return worth;
     double const w = WorthOf(worth);
-    double const f = static_cast<double>(fight.strength) / 1000.0;
-    double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
-    double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
-    double const cost = fight.died ? start : std::max(0.0, start - lowest);
-    double const beaten = fight.died ? std::min(f * f, w * w * cost) : f * f;
+    double const f = static_cast<double>(fight.strength) / 1000.0 / fight.gear;
+    double const share = LessonShare(worth, fight);
+    double cost = 0.0;
+    double beaten = f * f * share;
+    if (Lost(fight))
+    {
+        double const t = fight.fled ? static_cast<double>(fight.still) / 1000.0 / fight.gear : 0.0;
+        cost = LossCost(fight);
+        beaten = std::min(std::max(0.0, (f * f - t * t) * share), w * w * cost);
+    }
+    else
+    {
+        double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+        double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
+        cost = std::max(0.0, start - lowest);
+    }
     Worth next;
     next.beaten = WORTH_DECAY * worth.beaten + beaten;
     next.spent = WORTH_DECAY * worth.spent + cost;
     return next;
 }
 
-// AS.59: the `FightLesson` row of every closed fight. Its word: `learned`, else the first gate that kept the worth from
-// learning: `fled` (a flight in the fight), `many` (more enemies than the store keeps), `split`, `logout`, `hurt`
-// (begun below LEARN_FROM_PCT), `beside`, `player` (not creatures only), `unknown` (no enemy or no lowest health)
-inline char const* LessonWord(FightLesson const& fight, bool fled, bool many, bool split, bool logout)
+// AS.59: the `FightLesson` row of every closed fight. Its word: `learned` (a won fight), `lost` (AU3c: a death or a
+// flight it learned from), else the first gate that kept the worth from learning: `fled` (a flight that taught
+// nothing), `many` (more enemies than the store keeps), `split`, `logout`, `hurt` (a won fight begun below
+// LEARN_FROM_PCT, a death below LOSS_COST_MIN), `instance` (AU51a, AU.11), `beside` (an ally of unknown strength),
+// `player` (not creatures only), `unknown` (no enemy or no lowest health). A grouped fight that learned is `learned`
+inline char const* LessonWord(FightLesson const& fight, bool many, bool split, bool logout)
 {
-    if (fled)
+    if (!many && Lost(fight) && LearnsFrom(fight))
+        return "lost";
+    if (fight.fled)
         return "fled";
     if (many)
         return "many";
@@ -1168,8 +1306,10 @@ inline char const* LessonWord(FightLesson const& fight, bool fled, bool many, bo
         return "split";
     if (logout)
         return "logout";
-    if (fight.startPct < LEARN_FROM_PCT)
+    if (fight.died ? LossCost(fight) < LOSS_COST_MIN : fight.startPct < LEARN_FROM_PCT)
         return "hurt";
+    if (fight.instanced)
+        return "instance";
     if (fight.beside)
         return "beside";
     if (!fight.creaturesOnly)
@@ -2364,11 +2504,27 @@ inline PricedUnit PricedOf(FightUnit const& unit)
     return PricedOf(base, unit.levelDiff, unit.healthPct, unit.acting == Acting::Acts);
 }
 
+constexpr std::size_t FIGHT_COOLDOWNS_MAX = 4;   // AU22a: a spec has 1 to 4 big Damage rows
+constexpr std::uint8_t COOLDOWN_USE_DAMAGE = 0;  // the table row's CooldownUse::Damage (SpecTable.h, not included here)
+
+// AU22a (§3.9): one of the bot's big cooldowns as the caller reads it. `presses`: CooldownRules::Decide answers use on
+// item use's knowledge as it stands, a fight not sampled yet asked as hard at its floor length, so only a guarded
+// target holds (AU22b); a hold counts nothing
+struct FightCooldown
+{
+    std::uint8_t use = COOLDOWN_USE_DAMAGE;  // the row's CooldownUse
+    bool ready = false;                      // off its cooldown
+    bool castable = false;
+    bool running = false;  // its effect is on the bot already
+    bool presses = false;
+};
+
 struct FightInput
 {
     FightWhy why = FightWhy::Open;
     float healthPct = 100.0f;    // the bot's
     double worth = WORTH_START;  // W, the store's (WorthOf)
+    double gear = 1.0;           // AU23b: GearLevelRules::GearFactor now
     // AS.59: the side's pet as in Self (the open fight's pet): its share of the side's maximum health and its health
     float petShare = 0.0f;
     float petPct = 0.0f;
@@ -2376,8 +2532,10 @@ struct FightInput
     std::uint8_t level = 1;
     std::array<FightUnit, FIGHT_UNITS_MAX> units{};
     std::uint8_t count = 0;
-    bool player = false;     // a player or a player's pet among the enemies
-    bool helped = false;     // anyone fights beside the bot (its own pet is the bot's side)
+    bool player = false;  // a player or a player's pet among the enemies
+    // An ally whose strength is not known fights beside the bot now (its own pet is the bot's side; AU51a, AU51b: a
+    // striker the picture does not weigh; a group member or another player is a member)
+    bool helped = false;
     bool instanced = false;  // dungeon, raid, battleground or arena
     bool fled = false;       // this fight had a flight
     // AS11b: the bot's pace for the forecast (FlightSelf): its speed on foot without a slow, and a slow on it now
@@ -2390,6 +2548,12 @@ struct FightInput
     // AT5a: the finishing wait this fight has had (KeptWait): the unit it began on (0: none) and the time since then
     std::uint64_t waitTarget = 0;
     std::uint32_t waitedMs = 0;
+    // AU22a: the bot's big cooldowns, the first cooldownCount (AU22b: the table's big Damage rows, FightInputOf)
+    std::array<FightCooldown, FIGHT_COOLDOWNS_MAX> cooldowns{};
+    std::uint8_t cooldownCount = 0;
+    // AU51a: the units beside the bot, the first memberCount (AU51b: FightInputOf, from the picture)
+    std::array<FightMember, FIGHT_MEMBERS_MAX> members{};
+    std::uint8_t memberCount = 0;
 };
 
 static_assert(FIGHT_UNITS_MAX <= 32, "FightAnswer::still holds one bit per chaser");
@@ -2411,6 +2575,7 @@ struct FightAnswer
     std::uint8_t chaserCount = 0;
     bool finishing = false;   // AT5a: a leave that waits for the kill of the bot's target (the verdict is stay)
     std::uint32_t still = 0;  // AT5a: the chasers (bit i: chasers[i]) that could not act, watched for the edge `acts`
+    bool owed = false;        // AU22b: a stay the counted cooldowns make: without them the same input leaves
 
     bool operator==(FightAnswer const&) const = default;
 };
@@ -2507,9 +2672,119 @@ enum class FlightMutant : std::uint8_t
     // AS.58's wrong rules of the recovery: it waits without end (RecoveryStep)
     RecoverNoNet,        // no net
     RecoverNetFromFlag,  // the net counts only once the combat flag has fallen, a moment that may never come
+    // AU5b's wrong rule of the take's call (CallChain): the call stops after the target's own hop
+    CallOneHop,
+    // AU5c's wrong rules of the call asked as if the bot were seen (AnswersAsSeen)
+    HiddenAsEngine,  // AU5b's rule: the hidden bot asked with the engine's sight, so its helpers are not counted
+    SightIgnored,    // the sight clause dropped whole, so a bot the callee could never see (another phase) counts
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
+
+// AU5b (AU.15): how far a take follows the engine's calls (CallChain): the target's own call at its place (the flight's
+// turn), or every creature the calls can reach (the take)
+enum class CallReach : std::uint8_t
+{
+    OneHop,
+    Chain
+};
+
+// AU5b (AU.15): the creatures the engine's calls bring into a fight on `target`, each once, in the order they are
+// reached. The target calls at its place as it enters the fight (CallAssistance) and again from where it stands later
+// (F5): with `fromBot` also from the bot's place, where it runs when the bot opens from range; a caster that may stand
+// or close in (F8) is covered by the union of the two places. A creature called calls in turn from its own place (F4),
+// so the chain asks a joiner's neighbours from the joiner's picture place. The place part is WouldAssistByPlace (wider
+// than the engine's centre-to-centre test, never narrower); the engine's part is `asks(caller, callee, atBot)`: may the
+// slot `callee` answer the call of the slot `caller` (`atBot`: the caller standing at the bot's place), asked once per
+// pair that passes the place part. The list is its own queue and a creature enters it once, so the chain ends within
+// the picture's size and asks fewer than count x count pairs. OneHop is the target's call at its place alone, as the
+// engine's call at the target was read before AU5b
+template <typename Asks>
+inline UnitList CallChain(Picture const& picture, std::int16_t target, float radius, CallReach reach, bool fromBot,
+                          Asks&& asks)
+{
+    UnitList joiners;
+    if (target < 0 || target >= picture.count)
+        return joiners;
+    std::uint32_t counted = UnitBit(static_cast<std::size_t>(target));
+    auto callFrom = [&](Seen const& place, std::int16_t caller, bool atBot)
+    {
+        for (std::size_t i = 0; i < picture.count; ++i)
+        {
+            if ((counted & UnitBit(i)) || !WouldAssistByPlace(picture.units[i], place, radius))
+                continue;
+            if (asks(caller, static_cast<std::int16_t>(i), atBot))
+            {
+                counted |= UnitBit(i);
+                joiners.refs[joiners.size++] = static_cast<std::int16_t>(i);
+            }
+        }
+    };
+    Seen const& aim = picture.units[target];
+    callFrom(aim, target, false);
+    if (reach == CallReach::OneHop)
+        return joiners;
+    if (fromBot)
+    {
+        Seen atBot = aim;
+        atBot.x = picture.self.x;
+        atBot.y = picture.self.y;
+        atBot.z = picture.self.z;
+        callFrom(atBot, target, true);
+    }
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::CallOneHop)
+        return joiners;
+#endif
+    for (std::uint8_t head = 0; head < joiners.size; ++head)
+    {
+        std::int16_t const caller = joiners.refs[head];
+        callFrom(picture.units[caller], caller, false);
+    }
+    return joiners;
+}
+
+// AU5c (AU.15): the clauses of the engine's assist test (Creature::CanAssistTo with its faction check, in its order),
+// each read by the caller from the creatures: may `callee` answer `caller`'s call for help against the enemy (the bot)
+struct AssistClauses
+{
+    bool aggressive = false;      // REACT_AGGRESSIVE
+    bool alive = false;           // alive
+    bool evading = false;         // the callee in evade mode
+    bool enemyEvading = false;    // the enemy a creature in evade mode
+    bool civilian = false;        // a civilian
+    bool unselectable = false;    // NON_ATTACKABLE or NOT_SELECTABLE, or immune to NPCs
+    bool engaged = false;         // in a fight already
+    bool owned = false;           // a charmer or an owner
+    bool ignoresCalls = false;    // CREATURE_FLAG_EXTRA_IGNORE_ALL_ASSISTANCE_CALLS
+    bool answersFaction = false;  // the caller's faction, and that faction responds to a call for help
+    bool hostile = false;         // hostile to the enemy
+    bool sees = false;            // CanSeeOrDetect(enemy)
+    bool seesUnhidden = false;    // CanSeeOrDetect(enemy, ignoreStealth): stealth and invisibility left out
+};
+
+// AU5c: the engine's answer (`asIfSeen` false), or the answer as if the bot were seen: a take judged while the bot is
+// stealthed or invisible counts the helpers the engine would call once its attack has broken that state (AU5c's fact:
+// the hidden bot's helpers are refused by the sight clause, and join the fight it opens). Only the sight clause
+// changes; a bot the callee could not see unhidden (another phase or map) still counts no helper
+inline bool AnswersAsSeen(AssistClauses const& c, bool asIfSeen)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::HiddenAsEngine)
+        asIfSeen = false;
+    bool sight = asIfSeen ? c.seesUnhidden : c.sees;
+    if (flightMutant == FlightMutant::SightIgnored && asIfSeen)
+        sight = true;
+#else
+    bool const sight = asIfSeen ? c.seesUnhidden : c.sees;
+#endif
+    return c.aggressive && c.alive && !c.evading && !c.enemyEvading && !c.civilian && !c.unselectable && !c.engaged &&
+           !c.owned && !c.ignoresCalls && c.answersFaction && c.hostile && sight;
+}
+
+// AU5b: the bot opens from range unless it fights in melee (a tank or a melee role); a role the picture cannot tell
+// counts as from range, which can only add the bot's place to the call (CallChain's `fromBot`)
+constexpr bool OpensFromRange(Role role) { return role != Role::Melee && role != Role::Tank; }
 
 // The core's CreatureLeashRadius (30): a creature farther than this from its home (planar, its own place) gives up
 // once its timer has run (Creature::CanCreatureAttack)
@@ -2904,10 +3179,11 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
 }
 
 // The forecast's cost per second (AS11b moved it here from the leave judgement's fixed price, AS.27): thousandths of
-// the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id (the
-// median over a class's bare walks); AW16 measured warrior, rogue, hunter (pet off) and mage, AW17 the other six; an id
-// without a class takes the mage's
-constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 9.2, 6.0, 8.9, 3.5, 8.1, 9.4, 19.4, 16.5, 19.4, 8.1};
+// the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id.
+// Measured from the nights' real flights (AU.14, AU6a: 86,303 flights of two sessions, a death counted as all the
+// health the bot had at the take; per class the sum of the health lost over the sum of seconds x strength, which
+// weights the long flights). The death knight takes the warrior's, an id without a class of its own the mage's
+constexpr std::array<double, 12> FLIGHT_RATE{12.2, 10.8, 9.7, 7.7, 14.1, 11.0, 10.8, 12.2, 12.2, 7.8, 12.2, 8.8};
 
 inline double FlightRate(std::uint8_t playerClass)
 {
@@ -3070,11 +3346,67 @@ inline std::uint32_t PriceOf(FightInput const& fight)
     return Price(units.data(), count);
 }
 
-inline FightAnswer JudgeFight(FightInput const& fight)
+// AU22a (§3.9): the worth gained per big damage cooldown counted, a tuning value read on the nights. Source: such a
+// cooldown adds about 20 % damage (Avenging Wrath, Death Wish, Arcane Power, Icy Veins) over most of a fight; the stay
+// costs (T / W)^2, so W^2 is damage over health lost, and W grows by sqrt(1.2), about 1.1
+constexpr double COOLDOWN_DAMAGE_GAIN = 0.1;
+
+inline double CooldownGain(std::uint8_t use) { return use == COOLDOWN_USE_DAMAGE ? COOLDOWN_DAMAGE_GAIN : 0.0; }
+
+// AU22a: an entry counts when it is ready, castable, not running, pressed now and of a kind with a gain (Damage only)
+inline bool CooldownCounts(FightCooldown const& cooldown)
+{
+    return cooldown.ready && cooldown.castable && !cooldown.running && cooldown.presses &&
+           CooldownGain(cooldown.use) > 0.0;
+}
+
+inline std::uint8_t CountedCooldowns(FightInput const& fight)
+{
+    std::size_t const count = std::min<std::size_t>(fight.cooldownCount, FIGHT_COOLDOWNS_MAX);
+    return static_cast<std::uint8_t>(
+        std::count_if(fight.cooldowns.begin(), fight.cooldowns.begin() + count, CooldownCounts));
+}
+
+// AU22a: the worth the fight is fought with: the learned worth held, times (1 + g) per counted cooldown (their damage
+// multiplies, so do their gains), held at WORTH_TOP. With none counted it is the learned worth held, as before. AU23b:
+// then times the gear's factor, after the holds, which would undo it
+inline double FoughtWorth(FightInput const& fight)
+{
+    double worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    std::size_t const count = std::min<std::size_t>(fight.cooldownCount, FIGHT_COOLDOWNS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        if (CooldownCounts(fight.cooldowns[i]))
+            worth *= 1.0 + CooldownGain(fight.cooldowns[i].use);
+    return std::min(worth, WORTH_TOP) * fight.gear;
+}
+
+// AU51a: who the leave counts beside the bot: a unit that fights and a group member that stands by
+inline bool JudgedBeside(FightMember const& member) { return member.fights || member.standsBy; }
+
+// AU51a (§3.9): the bot's share of its side's strength squared, sigma_0 = e_0 / A, A the sum of e = W^2 h over the
+// side the leave counts: the bot at the worth it fights with (FoughtWorth) and the side's health, the units beside it
+// (JudgedBeside, MemberTerm). Staying against T uses T^2 of A; split in proportion, every unit ends at the same share
+// of its health, h (1 - T^2 / A), so the bot's stay is (T / W)^2 sigma_0. 1 with nobody, by branch: the lone
+// judgement is as before
+inline double StayShare(FightInput const& fight, double worth, double health)
+{
+    double others = 0.0;
+    std::size_t const count = std::min<std::size_t>(fight.memberCount, FIGHT_MEMBERS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        if (JudgedBeside(fight.members[i]))
+            others += MemberTerm(fight.members[i]);
+    if (others <= 0.0)
+        return 1.0;
+    double const own = worth * worth * health;
+    return own / (own + others);
+}
+
+// The judgement without `owed` (JudgeFight names the stay the cooldowns make)
+inline FightAnswer JudgeFightPlain(FightInput const& fight)
 {
     FightAnswer answer;
     answer.why = fight.why;
-    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const worth = FoughtWorth(fight);
     float const sidePct = SidePct(fight.healthPct, fight.petShare, fight.petPct);
     double const health = static_cast<double>(sidePct) / 100.0;
     double const petShare = std::clamp(static_cast<double>(fight.petShare), 0.0, 1.0);
@@ -3083,7 +3415,8 @@ inline FightAnswer JudgeFight(FightInput const& fight)
     answer.theirs = PriceOf(fight);
     answer.timerSeconds = FlightTimerSeconds(fight);
     answer.chaserCount = ChasersOf(fight, answer.chasers);
-    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    double const stay =
+        (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth) * StayShare(fight, worth, health);
     FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
     answer.cost = forecast.lost;
     answer.stayEnd = health - stay;
@@ -3102,6 +3435,21 @@ inline FightAnswer JudgeFight(FightInput const& fight)
     {
         answer.finishing = Finishing(fight);
         answer.verdict = answer.finishing ? FightVerdict::Stay : FightVerdict::Leave;
+    }
+    return answer;
+}
+
+// AU22b: the judgement, and whether its stay is owed to the counted cooldowns (one more judgement, only with one
+// counted; the verdict is the plain one)
+inline FightAnswer JudgeFight(FightInput const& fight)
+{
+    FightAnswer answer = JudgeFightPlain(fight);
+    if (answer.verdict == FightVerdict::Stay && answer.scope == FightScope::Judged && !answer.finishing &&
+        CountedCooldowns(fight) > 0)
+    {
+        FightInput bare = fight;
+        bare.cooldownCount = 0;
+        answer.owed = JudgeFightPlain(bare).verdict == FightVerdict::Leave;
     }
     return answer;
 }
@@ -3522,7 +3870,7 @@ struct DeadFacts
     // facts describe for the bot as that revive leaves it (sick, or at half health where the resurrection is granted)
     Ground corpseGround = Ground::Quiet;
     Ground graveGround = Ground::Quiet;
-    double worth = WORTH_START;  // AW55: the bot's own worth (Self::worth), the rise's line (RiseLine)
+    double worth = WORTH_START;  // AW55: the worth it fights with (Self::worth), the rise's line (RiseLine)
 };
 
 // The steps: none; the corpse's way; the healer's way; the bound's
@@ -3960,7 +4308,8 @@ enum class WalkKind : std::uint8_t
 };
 
 // AW33b, the progress test of a walk of the dead (INTERFACE.md §3.4, walkStalled), kept in the return's memo: the
-// window's walk, its target and the ghost's distance to it when the window began
+// window's walk, its target and the yards the ghost had left to it when the window began (byWay: along the way
+// ordered, else the straight distance)
 struct WalkWatch
 {
     WalkKind kind = WalkKind::None;
@@ -3968,19 +4317,60 @@ struct WalkWatch
     float y = 0.0f;
     float yards = 0.0f;
     std::uint32_t startMs = 0;
+    bool byWay = false;
 };
 
-// The watch after a tick of a walk, `yards` the ghost's planar distance to the target now. A new window begins with
-// another kind of walk, a target more than WALK_PROGRESS_YARDS from the window's, the ghost that much nearer than at
-// the window's start, or the ghost at the target (within ARRIVE_YARDS: a point closer than the progress asks). AW38a:
-// that much nearer the window's own target too (the target's shift added: a point beside the corpse that the walk
-// turns to is no progress of a ghost that stands)
-inline WalkWatch WatchWalk(WalkWatch watch, WalkKind kind, float x, float y, float yards, std::uint32_t nowMs)
+// A point of the way a walk was ordered along (the search's path)
+struct WayPoint
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// PB15a: the yards of a way still ahead of a ghost: from its nearest place on the way to the way's end (0 without a way
+// of two points). So a ghost that walks its way gains also where the way leads off from the target, and one that walks
+// to and fro gains nothing
+inline float WayLeft(std::span<WayPoint const> way, float x, float y, float z)
+{
+    float nearest = -1.0f;
+    float left = 0.0f;
+    float after = 0.0f;
+    for (std::size_t i = way.size(); i > 1; --i)
+    {
+        WayPoint const& a = way[i - 2];
+        WayPoint const& b = way[i - 1];
+        float const dx = b.x - a.x;
+        float const dy = b.y - a.y;
+        float const dz = b.z - a.z;
+        float const square = dx * dx + dy * dy + dz * dz;
+        float const along = (x - a.x) * dx + (y - a.y) * dy + (z - a.z) * dz;
+        float const t = square > 0.0f ? std::clamp(along / square, 0.0f, 1.0f) : 0.0f;
+        float const off = std::hypot(x - a.x - t * dx, y - a.y - t * dy, z - a.z - t * dz);
+        float const length = std::sqrt(square);
+        if (nearest < 0.0f || off < nearest)
+        {
+            nearest = off;
+            left = after + (1.0f - t) * length;
+        }
+        after += length;
+    }
+    return left;
+}
+
+// The watch after a tick of a walk, `yards` the ghost's yards left to the target now (byWay: WayLeft of the walk under
+// way, else the planar distance; the first measure by a way begins a new window, as the two do not compare). A new
+// window begins with another kind of walk, a target more than WALK_PROGRESS_YARDS from the window's, the ghost that
+// much nearer than at the window's start, or the ghost at the target (within ARRIVE_YARDS: a point closer than the
+// progress asks). AW38a: that much nearer the window's own target too (the target's shift added: a point beside the
+// corpse that the walk turns to is no progress of a ghost that stands)
+inline WalkWatch WatchWalk(WalkWatch watch, WalkKind kind, float x, float y, float yards, std::uint32_t nowMs,
+                           bool byWay = false)
 {
     float const shift = PlanarDistance(watch.x, watch.y, x, y);
-    bool const fresh = watch.kind != kind || shift > WALK_PROGRESS_YARDS;
+    bool const fresh = watch.kind != kind || shift > WALK_PROGRESS_YARDS || byWay != watch.byWay;
     if (fresh || yards <= ARRIVE_YARDS || yards + shift + WALK_PROGRESS_YARDS <= watch.yards)
-        return {kind, x, y, yards, nowMs};
+        return {kind, x, y, yards, nowMs, byWay};
     return watch;
 }
 
@@ -4915,7 +5305,8 @@ constexpr char const* Word(PickAct act)
 
 // The wait's clock (the store's): set at the first `wait` with the bot's place then; cleared at a take, a fight's open,
 // a death, a map change, a quest look that leaves nothing while the bot waits (ClockAfter) and when the bot stands
-// more than WAIT_AWAY_YARDS from that place (ClockAt); nothing else clears it, `crowded` neither
+// more than WAIT_AWAY_YARDS from that place (ClockAt) and when it ran out and another owner asks (AU2, ClockForOwner:
+// a ran-out clock is not inherited); the owner's own `crowded` keeps it
 struct WaitClock
 {
     bool set = false;
@@ -4931,6 +5322,7 @@ enum class ClockEvent : std::uint8_t
     Death,
     MapChange,
     NoneLeft,  // AW54d: the quest executor's look left nothing (HoldAnswer)
+    RanOut,    // AU2: the clock ran out and another owner asks (ClockForOwner)
     Count
 };
 
@@ -4945,6 +5337,15 @@ inline WaitClock ClockAt(WaitClock const& clock, float x, float y)
 constexpr bool WaitOpen(WaitClock const& clock, std::int64_t now)
 {
     return !clock.set || now - clock.since < TARGET_WAIT_SECONDS;
+}
+
+// AU2: the clock `owner` asks on, the store's clock when `lastOwner` kept it last. A clock that ran out (not WaitOpen)
+// is its last owner's alone: another owner begins a clock of its own (ClockEvent::RanOut), so an order is not ended in
+// the tick it began. A running clock is inherited (AW.42 (b)); the last owner's own ran-out clock stays
+constexpr WaitClock ClockForOwner(WaitClock const& clock, std::uint32_t owner, std::uint32_t lastOwner,
+                                  std::int64_t now)
+{
+    return clock.set && !WaitOpen(clock, now) && owner != lastOwner ? ClockAfter(clock, ClockEvent::RanOut) : clock;
 }
 
 struct PickAnswer
@@ -5058,7 +5459,8 @@ HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_
 
 // AW54d review: who answered the store's wait last, its owner (the store's waitOwner): the grind's pick, or an order's
 // hold named by the order's start stamp (HoldOwner; never GRIND_WAIT). One clock serves both (AW.42 (b)): an order
-// that begins within WAIT_AWAY_YARDS of a running wait goes on with its clock
+// that begins within WAIT_AWAY_YARDS of a running wait goes on with its clock; a clock that ran out stays its last
+// owner's (AU2, ClockForOwner)
 constexpr std::uint32_t GRIND_WAIT = 0;
 
 constexpr std::uint32_t HoldOwner(std::uint32_t orderStart) { return orderStart != GRIND_WAIT ? orderStart : 1; }

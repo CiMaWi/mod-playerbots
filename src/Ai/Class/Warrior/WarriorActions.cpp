@@ -100,7 +100,7 @@ Unit* CastVigilanceAction::GetTarget()
 
 bool CastRetaliationAction::isUseful()
 {
-    if (!bot->HasSpell(SPELL_RETALIATION) || bot->HasSpellCooldown(SPELL_RETALIATION) ||
+    if (!bot->HasSpell(SPELL_RETALIATION) || bot->GetSpellHistory()->HasCooldown(SPELL_RETALIATION) ||
         bot->HasAura(SPELL_RETALIATION))
     {
         return false;
@@ -176,7 +176,7 @@ bool CastShatteringThrowAction::Execute(Event /*event*/)
 
 bool CastShatteringThrowAction::isUseful()
 {
-    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->HasSpellCooldown(SPELL_SHATTERING_THROW) && GetTarget();
+    return bot->HasSpell(SPELL_SHATTERING_THROW) && !bot->GetSpellHistory()->HasCooldown(SPELL_SHATTERING_THROW) && GetTarget();
 }
 
 bool CastShatteringThrowAction::isPossible()
@@ -235,7 +235,7 @@ bool PummelSwapPossible(PlayerbotAI* botAI)
     AiObjectContext* const context = botAI->GetAiObjectContext();
     uint32 const pummel = context->GetValue<uint32>("spell id", "pummel")->Get();
     SpellInfo const* const info = pummel ? sSpellMgr->GetSpellInfo(pummel) : nullptr;
-    if (!info || bot->HasSpellCooldown(pummel))
+    if (!info || bot->GetSpellHistory()->HasCooldown(pummel))
         return false;
 
     if (std::min(bot->GetPower(POWER_RAGE), RageKeptThroughStanceChange(bot)) < info->ManaCost)

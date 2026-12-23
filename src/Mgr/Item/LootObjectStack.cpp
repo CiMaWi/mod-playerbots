@@ -604,10 +604,10 @@ bool LootObjectStack::LootOpened(ObjectGuid guid)
     return true;
 }
 
-void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom)
+void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty)
 {
     LootInteraction::CompleteResponse(
-        _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject(), leftForRoom, getMSTime(),
+        _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject() || keepsEmpty, leftForRoom, getMSTime(),
         LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored), [&] { DeferLoot(guid, "open"); },
         [&] { LeaveLoot(guid, stored); }, [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
 }

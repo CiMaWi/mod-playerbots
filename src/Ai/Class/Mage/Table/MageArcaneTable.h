@@ -19,20 +19,26 @@ namespace mage
 {
 inline constexpr auto ArcaneRows = spec::Rows(
     // Survive, Dispel, Interrupt, Move
-    SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    SurviveRows, CureRows, StealRow, InterruptRows, NovaRow, ConeRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation
     WardRows, ManaRows, CcRow,
     // option "boost": Arcane Power, Icy Veins (only a build that took the talent knows it), Mirror Image
     race::RaceCooldownRows, spec::Cooldown("arcane power", spec::CooldownUse::Damage).Option("boost"),
+    // Presence of Mind while Arcane Power is not up (KC.52, MAGE-02)
+    spec::Cooldown("presence of mind", spec::CooldownUse::Damage).When(spec::Lacks("arcane power")).Option("boost"),
     spec::Cooldown("icy veins", spec::CooldownUse::Damage).Option("boost"),
     spec::Cooldown("mirror image", spec::CooldownUse::Damage).Option("boost"), AoeRows, ArmorRows,
-    // Missile Barrage on four Arcane Blast stacks
+    // Missile Barrage on four Arcane Blast stacks, and on any proc where Arcane Blast is not learned yet (KC.47)
     spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).When(spec::Has("arcane blast", 4)),
-    // the old defaults; Arcane Barrage where Arcane Blast cannot be cast, again while moving
-    spec::Spender("arcane blast"), spec::Spender("arcane barrage"), spec::Spender("arcane missiles"),
-    spec::Spender("arcane barrage"), spec::Spender("fire blast"), spec::Spender("frostbolt"),
+    spec::Proc("arcane missiles", "missile barrage", spec::Subject::Target).Requires(spec::NotKnows("arcane blast")),
+    // The Arcane Blast phase (KC.48): above 40 % mana Blast at any stack count; below it four stacks are released by
+    // Arcane Missiles before the next Blast
+    spec::Spender("arcane missiles").When(spec::Has("arcane blast", 4), spec::PowerBelow(40)),
+    // Arcane Blast, Arcane Barrage where it cannot be cast, then Fire Blast and Frostbolt as the levelling filler
+    spec::Spender("arcane blast"), spec::Spender("arcane barrage"), spec::Spender("fire blast"),
+    spec::Spender("frostbolt"),
     // Filler
     FillerRows);
 

@@ -557,7 +557,7 @@ bool BotTactics::OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, 
 // After the engines ran (UpdateAI): a busy stop the bot's kick did not follow
 void BotTactics::NoteUnfollowedStop(uint32 nowMs)
 {
-    if (!bot->HasSpellCooldown(reactionBusy.KickSpellId))
+    if (!bot->GetSpellHistory()->HasCooldown(reactionBusy.KickSpellId))
     {
         reactionBusy.NoteStopUnfollowed(nowMs);
         LOG_TRACE("playerbots.reaction", "busy stop unfollowed skill {} kick {} at {}", botAI->GetPvpSkill(),

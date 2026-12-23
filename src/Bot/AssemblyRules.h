@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -120,6 +121,9 @@ struct Tuning
     float yellRange = 300.0f;                 // the core's ListenRange.Yell
     uint32_t memorySeconds = 1800;            // a failed request is not asked again for so long
     Planner::QuestGroupRules::FitTuning fit;  // WS17d: the seating's fit points (Playerbots.QuestGroup.Fit*)
+    // Groups-2 GR19b: a request whose last step is over waits so long after its latest offer to a person for that
+    // person's yes (take_seat) before it fails; a person reads and answers slower than a planner
+    uint32_t personSeconds = 60;
 };
 
 struct Slot
@@ -141,6 +145,7 @@ struct Offer
 {
     uint32_t guid = 0;
     uint32_t friendship = 0;  // the asker's friend score with it, 0 below the friend score
+    bool person = false;      // GR19a: a person (WhoEntry::person), offered once per request and never asked an Answer
 };
 
 // A candidate's answer through its own planner; it names the serial its offer carried
@@ -190,6 +195,10 @@ struct Request
     std::unordered_map<uint32_t, Offered> offered;  // in this step
     std::unordered_set<uint32_t> asked;             // in this round
     std::vector<uint32_t> lost;                     // could not come: never offered this request again
+    // Groups-2 GR19a: the persons offered a seat in this request, each once (a new round keeps them). No planner
+    // answers for a person, so it is in neither offered nor asked: no step waits for it, and its yes is TakeSeat
+    std::unordered_set<uint32_t> persons;
+    uint32_t personUntil = 0;  // GR19b: until when the request waits for a person's yes at its last step (PersonsAsked)
     // An elite request's figures for its candidates' worth (WS3b): the asker's worth of the target in value units and
     // its work in minutes; not saved, so 0 after a restart (then only a test's joins takes)
     float worth = 0.0f;
@@ -233,8 +242,8 @@ inline Step NextStep(uint8_t steps, Step after)
 
 inline Step FirstStep(uint8_t steps) { return NextStep(steps, Step::None); }
 
-// The roles a class can fill, as LfgActions assigns them. The who data knows only the class, so the offers go by it;
-// a take gives its spec's role (Answer::roles), and the slots are matched by that
+// The roles a class can fill, as LfgActions assigns them. Only the fallback for a who entry without its spec's role
+// (WhoEntry::roles == 0); a take gives its spec's role (Answer::roles), and the slots are matched by that
 inline uint8_t ClassRoles(uint8_t classId)
 {
     if (!classId || classId == 10 || classId > CLASS_DRUID)
@@ -255,6 +264,12 @@ inline bool RolesFit(Role role, uint8_t roles)
 }
 
 inline bool ClassFits(Role role, uint8_t classId) { return RolesFit(role, ClassRoles(classId)); }
+
+// The roles a who entry is offered a seat by: the one its spec fills, else (unknown) what its class can fill
+inline uint8_t OfferedRoles(Planner::WhoEntry const& entry)
+{
+    return entry.roles ? entry.roles : ClassRoles(entry.classId);
+}
 
 inline bool SlotTakes(Slot const& slot, uint8_t roles, uint8_t level)
 {
@@ -284,13 +299,17 @@ inline bool Live(Request const& request)
     return request.state == State::Assembling || request.state == State::Gathering;
 }
 
-// Not the asker, a member, one offered in this round or one that could not come
+// Not the asker, a member, one offered in this round (a person: in this request) or one that could not come
 inline bool Offerable(Request const& request, uint32_t guid)
 {
     return request.state == State::Assembling && guid && guid != request.asker && !IsMember(request, guid) &&
-           !request.asked.count(guid) &&
+           !request.asked.count(guid) && !request.persons.count(guid) &&
            std::find(request.lost.begin(), request.lost.end(), guid) == request.lost.end();
 }
+
+// Groups-2 GR19a (GR.12): the kinds whose requests may offer a seat to a person. An elite quest's party may take one
+// (GR19b asks); a dungeon's not yet (dungeons DV4 decides), nor a meet, a questing group or a company
+inline bool OffersPersons(Kind kind) { return kind == Kind::EliteQuest; }
 
 // Empty when the request may begin, else what is wrong
 inline std::string Validate(Request const& request, uint32_t now)
@@ -311,7 +330,11 @@ inline std::string Validate(Request const& request, uint32_t now)
     return "";
 }
 
-inline bool CountsAsFailed(EndReason reason) { return reason == EndReason::Failed || reason == EndReason::Deadline; }
+// Dungeons-2 WE5: a party that never got in failed too
+inline bool CountsAsFailed(EndReason reason)
+{
+    return reason == EndReason::Failed || reason == EndReason::Deadline || reason == EndReason::NeverIn;
+}
 
 // Per asker, kind and target: until when a new request is refused. Plain memory (not kept over a restart); Prune
 // drops what has expired
@@ -403,6 +426,8 @@ inline void End(Request& request, EndReason reason)
     request.offersMade = false;
     request.offered.clear();
     request.asked.clear();
+    request.persons.clear();
+    request.personUntil = 0;
 }
 
 inline void Move(Request& request, State to)
@@ -445,13 +470,49 @@ inline bool WhoHeld(Planner::WhoEntry const& entry)
     return entry.purpose && PurposeHolds(static_cast<Kind>(entry.purposeKind), static_cast<State>(entry.purposeState));
 }
 
+// Within a shout of the asker: the same map and instance, within the yell range (3D)
+inline bool InEarshot(Planner::WhoEntry const& asker, Planner::WhoEntry const& entry, Tuning const& tuning)
+{
+    float const range = tuning.yellRange * tuning.yellRange;
+    float const dx = entry.x - asker.x;
+    float const dy = entry.y - asker.y;
+    float const dz = entry.z - asker.z;
+    return entry.mapId == asker.mapId && entry.instanceId == asker.instanceId && dx * dx + dy * dy + dz * dz <= range;
+}
+
+// Groups-2 GR19a: whether the step reaches a person, by the bots' rules: a whisper to one the asker knows at the
+// friend score (`friendship`, its acquaintance score or 0), a shout, the zone, the city (shout and zone). The guild
+// step reaches no person: guild chat's asks to a person are the guilds plan's (WGU6)
+inline bool StepReaches(Step step, Planner::WhoEntry const& asker, Planner::WhoEntry const& entry, uint32_t friendship,
+                        Tuning const& tuning)
+{
+    switch (step)
+    {
+        case Step::Friends:
+            return friendship > 0;
+        case Step::Earshot:
+            return InEarshot(asker, entry, tuning);
+        case Step::Zone:
+            return entry.zoneId == asker.zoneId;
+        case Step::City:
+            return InEarshot(asker, entry, tuning) || entry.zoneId == asker.zoneId;
+        case Step::Guild:
+        case Step::None:
+            break;
+    }
+    return false;
+}
+
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by class (ClassRoles) and level. `held(WhoEntry const&)` is the who entry's hold (WhoHeld) or the caller's
-// fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the whole snapshot, once per
-// step start
-template <typename Held>
+// slot by the role its spec fills (OfferedRoles) and level. `held(WhoEntry const&)` is the who entry's hold
+// (WhoHeld) or the caller's fresher check of the purpose's kind and state (PurposeHolds). Guild and earshot read the
+// whole snapshot, once per step start. Groups-2 GR19a: then, for a kind that OffersPersons, the persons the step
+// reaches by the same rules, by their roles (OfferedRoles), not in a group and not held; `knows(guid)` is the asker's
+// acquaintance score with the person (FriendMgr::Knows), its friendship from the friend score. The bots' offers come
+// first and are those without persons
+template <typename Held, typename Knows>
 std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
-                              FriendList const& friends, Held const& held, Tuning const& tuning)
+                              FriendList const& friends, Held const& held, Knows const& knows, Tuning const& tuning)
 {
     std::vector<Offer> offers;
     if (request.state != State::Assembling)
@@ -466,7 +527,7 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     auto const consider = [&](Planner::WhoEntry const& entry)
     {
         if (entry.team != asker.team || !Offerable(request, entry.guid) || held(entry) ||
-            !OpenSlotTakes(request, ClassRoles(entry.classId), entry.level) || !seen.insert(entry.guid).second)
+            !OpenSlotTakes(request, OfferedRoles(entry), entry.level) || !seen.insert(entry.guid).second)
             return;
 
         auto const it = friendship.find(entry.guid);
@@ -474,16 +535,9 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     };
     auto const earshot = [&]()
     {
-        float const range = tuning.yellRange * tuning.yellRange;
         for (Planner::WhoEntry const& entry : who.entries)
-        {
-            float const dx = entry.x - asker.x;
-            float const dy = entry.y - asker.y;
-            float const dz = entry.z - asker.z;
-            if (entry.mapId == asker.mapId && entry.instanceId == asker.instanceId &&
-                dx * dx + dy * dy + dz * dz <= range)
+            if (InEarshot(asker, entry, tuning))
                 consider(entry);
-        }
     };
     auto const zone = [&]()
     {
@@ -519,18 +573,50 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
             break;
     }
 
+    if (!OffersPersons(request.kind))
+        return offers;
+    for (Planner::WhoEntry const& entry : who.persons)
+    {
+        uint32_t const score = knows(entry.guid);
+        uint32_t const friendship = score >= tuning.friendScore ? score : 0;
+        if (entry.person && !entry.grouped && entry.team == asker.team && Offerable(request, entry.guid) &&
+            !held(entry) && OpenSlotTakes(request, OfferedRoles(entry), entry.level) &&
+            StepReaches(request.step, asker, entry, friendship, tuning) && seen.insert(entry.guid).second)
+            offers.push_back({entry.guid, friendship, true});
+    }
     return offers;
 }
 
-// False for a bot that may not be offered (in this round already, the asker, a member, lost, or no step open)
+// The same without persons known to the asker (a person's friendship 0, the friends step reaches none)
+template <typename Held>
+std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
+                              FriendList const& friends, Held const& held, Tuning const& tuning)
+{
+    return Candidates(request, asker, who, friends, held, [](uint32_t) { return uint32_t{0}; }, tuning);
+}
+
+// False for a bot that may not be offered (in this round already, the asker, a member, lost, or no step open). A
+// person's offer is kept in persons only (GR19a)
 inline bool RecordOffer(Request& request, Offer const& offer)
 {
     if (!Offerable(request, offer.guid))
         return false;
+    if (offer.person)
+    {
+        request.persons.insert(offer.guid);
+        return true;
+    }
 
     request.asked.insert(offer.guid);
     request.offered[offer.guid].friendship = offer.friendship;
     return true;
+}
+
+// Groups-2 GR19b: the step's offers went to a person too: the request waits for a yes at its last step until
+// personSeconds from now, never past its deadline (Advance)
+inline void PersonsAsked(Request& request, uint32_t now, Tuning const& tuning)
+{
+    request.personUntil = std::min(now + tuning.personSeconds, request.deadline);
 }
 
 // The step's offers are out: from now, all of them answered ends the step early
@@ -538,6 +624,51 @@ inline void OffersMade(Request& request)
 {
     if (request.state == State::Assembling)
         request.offersMade = true;
+}
+
+// Groups-2 GR19a: a person's yes to its offer (GR19b's take_seat), with what it is (its class, level, the roles its
+// talents fill, 0: its class's; its spec and heals for the fit). Valid while the request lives and assembles and a
+// seat of its roles is open: the person is seated at once, in a slot of its own role before an any slot. Else the
+// request is over (ended, at or after its deadline), the person was never offered it (or is seated), or it is full
+enum class SeatTake : uint8_t
+{
+    Seated,
+    Full,
+    Over,
+    NoOffer
+};
+constexpr std::array<std::string_view, 4> SEAT_WORDS = {"seated", "full", "over", "no_offer"};
+
+inline std::string_view SeatWord(SeatTake take)
+{
+    return GroupPurposeRules::WordOf(SEAT_WORDS, static_cast<uint8_t>(take));
+}
+
+inline SeatTake TakeSeat(Request& request, Answer const& take, uint32_t now)
+{
+    if (!Live(request) || now >= request.deadline)
+        return SeatTake::Over;
+    if (!request.persons.count(take.guid))
+        return SeatTake::NoOffer;
+    uint8_t const roles = take.roles ? take.roles : ClassRoles(take.classId);
+    Slot* seat = nullptr;
+    if (request.state == State::Assembling)
+        for (Slot& slot : request.slots)
+            if (!slot.member && SlotTakes(slot, roles, take.level) &&
+                (!seat || (seat->role == Role::Any && slot.role != Role::Any)))
+                seat = &slot;
+    if (!seat)
+        return SeatTake::Full;
+
+    seat->member = take.guid;
+    seat->memberClass = take.classId;
+    seat->memberLevel = take.level;
+    seat->memberSpec = take.spec;
+    seat->memberHeals = take.heals;
+    seat->memberFit = 0;
+    seat->arrived = false;
+    request.persons.erase(take.guid);
+    return SeatTake::Seated;
 }
 
 enum class Heard : uint8_t
@@ -778,6 +909,29 @@ constexpr int64_t HANDED_OVER_CODE = 6;
 // rows keep their ids
 inline uint32_t RowId(Kind kind, uint32_t id) { return id + 256 * static_cast<uint32_t>(kind); }
 
+// Groups-2 GR6 (the WSL3g landing's note): the `Assembly asked` row's amount is the seconds to the request's deadline
+// (below 65536; more clamps to 65535) plus 65536 times the mask of the open slots' roles (OpenRoleMask: RoleBit of
+// each slot no member holds yet: any 1, tank 2, healer 4, damage 8). The amount, not the row id, carries it: the id's
+// range decoders (kind by id / 256, the slots by id % 256) stay as they are. A row older than this build reads mask 0
+constexpr int64_t ASKED_ROLE_UNIT = 65536;
+
+inline uint8_t OpenRoleMask(std::span<Slot const> slots)
+{
+    uint8_t mask = 0;
+    for (Slot const& slot : slots)
+        if (!slot.member)
+            mask = static_cast<uint8_t>(mask | RoleBit(slot.role));
+    return mask;
+}
+
+inline int64_t AskedAmount(int64_t seconds, uint8_t openRoles)
+{
+    return std::clamp<int64_t>(seconds, 0, ASKED_ROLE_UNIT - 1) + ASKED_ROLE_UNIT * openRoles;
+}
+
+constexpr uint8_t AskedRoles(int64_t amount) { return static_cast<uint8_t>((amount / ASKED_ROLE_UNIT) & 0xFF); }
+constexpr int64_t AskedSeconds(int64_t amount) { return amount % ASKED_ROLE_UNIT; }
+
 struct Change
 {
     std::vector<uint32_t> taken;       // new members: the world thread adds each to the group (none once it ended)
@@ -835,6 +989,13 @@ inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
     Step const next = NextStep(request.steps, request.step);
     if (next == Step::None)
     {
+        // Groups-2 GR19b: a person's offer is open: the last step waits for its yes (TakeSeat) until personUntil
+        if (!request.persons.empty() && now < request.personUntil)
+        {
+            request.stepEnds = request.personUntil;
+            request.offersMade = true;
+            return change;
+        }
         End(request, EndReason::Failed);
         return change;
     }

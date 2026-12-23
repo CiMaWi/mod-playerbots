@@ -136,6 +136,7 @@ std::vector<Spell> const& Spells()
         {"serpent sting", 1978, STING, Scope::PerCaster, {}},
         {"scorpid sting", 3043, STING, Scope::PerCaster, {}},
         {"viper sting", 3034, STING, Scope::PerCaster, {}},
+        {"wyvern sting", 19386, STING, Scope::PerCaster, {}},
         {"curse of doom", 603, CURSE, Scope::PerCaster, {}},
         {"curse of the elements", 1490, CURSE, Scope::PerCaster,
          Two(MOD_DAMAGE_PERCENT_TAKEN, 13, MOD_RESISTANCE, -165)},
@@ -231,6 +232,7 @@ struct Effect
 struct World
 {
     uint32_t mana = 100;
+    bool grouped = false;
     std::set<std::string_view> known;
     std::set<std::string_view> options;
     std::vector<Effect> effects;
@@ -274,6 +276,8 @@ public:
                 holds = world.mana < term.number;
             else if (term.atom == spec::Atom::Has || term.atom == spec::Atom::Lacks)
                 holds = Has(term.name, Place::Self, false) == (term.atom == spec::Atom::Has);
+            else if (term.atom == spec::Atom::Grouped)
+                holds = world.grouped;
             else if (term.atom == spec::Atom::TargetHas || term.atom == spec::Atom::TargetLacks)
                 holds = Has(term.name, Place::Target, term.owner == spec::Owner::Mine) ==
                         (term.atom == spec::Atom::TargetHas);
@@ -458,12 +462,14 @@ void Seals()
     Check(SealsDue(prot, protWorld) == Due{"seal of wisdom"}, "prot: 10 % picks wisdom");
 }
 
-World Warlock(std::string_view option)
+World Warlock(std::string_view option, bool grouped = true)
 {
     World world;
     world.known = {"curse of doom",    "curse of the elements", "curse of exhaustion",
                    "curse of tongues", "curse of weakness",     "curse of agony"};
-    world.options = {option};
+    if (!option.empty())
+        world.options = {option};
+    world.grouped = grouped;
     return world;
 }
 
@@ -483,30 +489,56 @@ World BothCurses()
     return world;
 }
 
+// The curses due on the target: the family's choice, without the attackers' Agony row
+Due TargetCurses(spec::TableView const& table, World const& world)
+{
+    Due due = Model(table, world).DueWith("curse of ");
+    due.erase("curse of agony on attacker");
+    return due;
+}
+
 void Curses()
 {
+    // KC.36: one family by context, every spec the same: a hand-set curse, else Elements in a group, else Agony
     spec::TableView const destro = warlock::DestructionTable.View();
-    World world = Warlock("curse of elements");
-    Check(Model(destro, world).DueWith("curse of ") == Due{"curse of the elements"},
-          "curses: the destruction warlock's option curse is due on a clean target");
+    World world = Warlock("");
+    Check(TargetCurses(destro, world) == Due{"curse of the elements"},
+          "curses: a grouped warlock's elements is due on a clean target");
+    Check(TargetCurses(destro, Warlock("", false)) == Due{"curse of agony"},
+          "curses: a solo warlock casts agony, not elements");
     world.effects = {{"curse of the elements", Place::Target, false, 60000}};
-    Check(Model(destro, world).DueWith("curse of ").empty(),
-          "two warlocks: the second's curse of the elements is not due while the first's holds");
+    Check(TargetCurses(destro, world) == Due{"curse of agony"},
+          "two warlocks: with another's elements up the second casts agony");
     world.effects = {{"curse of the elements", Place::Target, false, 500}};
-    Check(Model(destro, world).DueWith("curse of ").empty(),
-          "two warlocks: within the lead the turn passes on, and no other curse option is on");
+    Check(TargetCurses(destro, world) == Due{"curse of agony"},
+          "two warlocks: within the lead the turn passes on to agony");
     world.effects = {{"earth and moon", Place::Target, false}};
-    Check(Model(destro, world).DueWith("curse of ") == Due{"curse of the elements"},
+    Check(TargetCurses(destro, world) == Due{"curse of the elements"},
           "curses: elements stays due beside earth and moon (its resistance part is not shared)");
+    world.effects = {{"curse of the elements", Place::Target, true, 60000}};
+    Check(TargetCurses(destro, world).empty(), "curses: the bot's own elements holds, no other curse replaces it");
+    Check(TargetCurses(destro, Warlock("curse of weakness")) == Due{"curse of weakness"},
+          "curses: a curse set by hand comes before elements");
+    for (spec::TableView const& table : {warlock::AfflictionTable.View(), warlock::DemonologyTable.View()})
+        Check(TargetCurses(table, Warlock("")) == Due{"curse of the elements"} &&
+                  TargetCurses(table, Warlock("", false)) == Due{"curse of agony"},
+              "curses: affliction and demonology play the same family");
 
     spec::TableView const affli = warlock::AfflictionTable.View();
-    World agony = Warlock("curse of agony");
+    World agony = Warlock("", false);
     agony.effects = {{"curse of agony", Place::Target, false, 20000}};
-    Check(Model(affli, agony).DueWith("curse of agony") == Due{"curse of agony"},
+    Check(TargetCurses(affli, agony) == Due{"curse of agony"},
           "curses: another warlock's agony does not count (own only, both stay)");
     agony.effects = {{"curse of the elements", Place::Target, true, 60000}};
-    Check(Model(affli, agony).DueWith("curse of agony") == Due{"curse of agony"},
-          "curses: the bot's own elements from an earlier option is a switch, not a blocker");
+    Check(TargetCurses(affli, agony) == Due{"curse of agony"},
+          "curses: the bot's own elements from a group left is a switch, not a blocker");
+    World attacker = Warlock("");
+    attacker.effects = {{"curse of the elements", Place::Attacker, true, 60000}};
+    Check(Model(affli, attacker).DueWith("curse of agony on attacker").empty(),
+          "curses: no agony on an attacker that carries the bot's own elements (one curse per caster)");
+    attacker.effects = {{"curse of the elements", Place::Attacker, false, 60000}};
+    Check(Model(affli, attacker).DueWith("curse of agony on attacker") == Due{"curse of agony on attacker"},
+          "curses: agony on an attacker with another's elements");
 
     spec::TableView const two = TwoCurses();
     World other = BothCurses();
@@ -515,6 +547,24 @@ void Curses()
           "two curse options: with another's elements up the second warlock casts its next curse");
     Check(Model(two, BothCurses()).DueWith("curse of ") == Due{"curse of the elements"},
           "two curse options: one curse due at a time, the first in table order");
+}
+
+// KC.37: Affliction's Immolate only while the bot's own Unstable Affliction is not on the target (the core keeps the
+// two apart per caster, spell_group 1099, which is no family and no block: without the term the two would replace each
+// other)
+void AfflictionImmolate()
+{
+    spec::TableView const affli = warlock::AfflictionTable.View();
+    World world;
+    world.known = {"immolate", "unstable affliction"};
+    Check(Model(affli, world).DueWith("immolate") == Due{"immolate"},
+          "affliction: immolate is due on a target without the bot's unstable affliction");
+    world.effects = {{"unstable affliction", Place::Target, true, 15000}};
+    Check(Model(affli, world).DueWith("immolate").empty(),
+          "affliction: no immolate over the bot's own unstable affliction");
+    world.effects = {{"unstable affliction", Place::Target, false, 15000}};
+    Check(Model(affli, world).DueWith("immolate") == Due{"immolate"},
+          "affliction: another warlock's unstable affliction does not stop the bot's immolate");
 }
 
 World Warrior(int32_t blessing)
@@ -547,6 +597,10 @@ void Stings()
     world.effects = {{"scorpid sting", Place::Attacker, false, 15000}};
     Check(Model(bm, world).DueWith("serpent sting on attacker") == Due{"serpent sting on attacker"},
           "serpent sting: another hunter's scorpid sting does not stop it");
+    // KC.82: a sleeper keeps the bot's one sting, so no Serpent Sting wakes it
+    world.effects = {{"wyvern sting", Place::Attacker, true, 25000}};
+    Check(Model(bm, world).DueWith("serpent sting on attacker").empty(),
+          "serpent sting: not due on an attacker the bot's Wyvern Sting holds");
     world.effects = {{"serpent sting", Place::Attacker, true, 12000}};
     Check(Model(bm, world).DueWith("serpent sting on attacker").empty(),
           "serpent sting: not due where the bot's own runs");
@@ -727,6 +781,7 @@ int main()
 {
     Seals();
     Curses();
+    AfflictionImmolate();
     Shout();
     Stings();
     Debuffs();

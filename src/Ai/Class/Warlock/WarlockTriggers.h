@@ -98,7 +98,7 @@ public:
 
         for (uint32 spellId : soulstoneSpellIds)
         {
-            if (!bot->HasSpellCooldown(spellId))
+            if (!bot->GetSpellHistory()->HasCooldown(spellId))
                 return true;  // Ready to use
         }
 
@@ -131,6 +131,13 @@ public:
     HasHealthstoneTrigger(PlayerbotAI* botAI) : WarlockConjuredItemTrigger(botAI, "healthstone") {}
 };
 
+// The summon the bot casts now (0: none): the hand-set pet or the pet by band, spec and group, the Imp without any
+// pet (KC.34, WarlockPetRule)
+uint32 WarlockPetSummonSpell(PlayerbotAI* botAI);
+
+// The pet the bot wants, out or not, costs a soul shard to summon again
+bool WarlockPetTakesShard(PlayerbotAI* botAI);
+
 class WrongPetTrigger : public Trigger
 {
 public:
@@ -153,6 +160,7 @@ class ImmolationAuraActiveTrigger : public HasAuraTrigger
 {
 public:
     ImmolationAuraActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "immolation aura") {}
+    bool IsActive() override;
 };
 
 class DecimationTrigger : public HasAuraTrigger

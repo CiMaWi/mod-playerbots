@@ -50,6 +50,13 @@
             "success": "auction-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "gear-level-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "gear-level: \\d+ passed, 0 failed"
+        },
+        {
             "file": "awareness-redirect-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"
@@ -60,6 +67,7 @@
             "file": "awareness-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
+                "src/Ai/Base/Table",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Bot/Engine/Table",
@@ -95,6 +103,13 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "bot-past-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-past selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "bot-record-readers-selftest.cpp",
@@ -171,6 +186,13 @@
                 "src/Bot"
             ],
             "success": "PASS \\d+ checks"
+        },
+        {
+            "file": "bridge-steps-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "\\d+ passed, 0 failed"
         },
         {
             "file": "bridge-quiet-selftest.cpp",
@@ -282,6 +304,27 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "piece-worth-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "piece-worth: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "gem-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "gem-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "loadout-fill-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "loadout-fill: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
@@ -379,6 +422,13 @@
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"
+            ],
+            "args": [
+                "{repo}",
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/LFGDungeons.dbc"
             ],
             "success": "dungeon-catalog: \\d+ passed, 0 failed"
         },
@@ -627,6 +677,27 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "person-invites-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "tests/stubs/guid"
+            ],
+            "success": "person-invites: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "company-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "company-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "group-claims-selftest.cpp",
             "includes": [
                 "src/Bot/Engine",
@@ -794,6 +865,23 @@
         },
         {
             "file": "item-offer-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/tests/fixtures/item-use-dump.txt"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "group-item-selftest.cpp",
             "includes": [
                 "src/Ai/Item",
                 "src/Ai/World/Rpg",
@@ -1409,6 +1497,17 @@
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-shift-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
+        },
+        {
             "file": "strength-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -1814,6 +1913,34 @@
                 "src/Ai/Base/Trigger"
             ],
             "success": "rogue-finish: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-tap-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-tap: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-shards-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-shards: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-pet-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-pet-rule: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "stage-file-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "stage-file: \\d+ passed, 0 failed"
         }
     ]
 }

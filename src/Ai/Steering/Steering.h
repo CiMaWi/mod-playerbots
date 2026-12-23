@@ -10,16 +10,20 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "FightPlaceRules.h"
+#include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
 
 class ChatHandler;
 class Multiplier;
 class Player;
+class Spell;
 class PlayerbotAI;
 class SpellInfo;
 class Unit;
@@ -47,10 +51,16 @@ struct WalkSeen
     SteeringRules::WalkAnswer last = SteeringRules::WalkAnswer::Nothing;
 };
 
+// The shift source's side of a store (AU12a, Steering.cpp): behind a pointer, so its rule's header stays out of here
+struct ShiftStore;
+
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
 struct Store
 {
+    Store();
+    ~Store();
+
     SteeringRules::List list;
     SteeringRules::Memory memory;
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
@@ -138,6 +148,10 @@ struct Store
     std::uint64_t pastAgain = 0;
     // AT61b: the last order of a walk that orders a carried piece of its way, and that walk's own end (NoteWalkEnd)
     SteeringRules::WalkEnd walkEnd;
+    // AU1: the creature the walk's caller walks to fight (NoteWalkGoal), while the stamp is renewed
+    SteeringRules::WalkGoal walkGoal;
+    // PI1: the creatures the walk's caller fights or passes by its own choice, until they are gone (NoteWalkBeside)
+    SteeringRules::WalkBeside walkBeside{};
     // The walk's holds (AS18c, §19.7): the bot kept at its spot, waiting for a creature that moves or after a danger
     // until its walk takes it; the danger's stamp the walk takes (TakeBlocked); the creature chosen to attack that the
     // fight cannot open on yet (AT62, SteeringRules::KeepChosen) and the one the walk's attack call names while it
@@ -162,10 +176,11 @@ struct Store
     // fightLatchTarget) with the reach's anchor and yards an action latched (and whether a melee reach named them);
     // whether the cast gate refuses the casts a move breaks while the bot walks to that melee reach (CF.122, the
     // step's walkFirst, set early by the grant); when a row was last refused only because
-    // the bot moved (FP5); FP3's clocks: since when a movement not the layer's has the bot, when the AI's last raw move
-    // went through; the anchor's sight as last asked; the last step's why for the anchor of an on reach row (FP4: the
-    // action orders the path; 0: no such step); per unit of `units` whether it fights the bot or its group; counters:
-    // fights armed, steps that ran the rule
+    // the bot moved (FP5); AU12b: whether the last step saw the bot's own cast, whether this one is the first after it,
+    // and since when casts wait for a step between two of them (StepGoesFirst); FP3's clocks: since when a movement not
+    // the layer's has the bot, when the AI's last raw move went through; the anchor's sight as last asked; the last
+    // step's why for the anchor of an on reach row (FP4: the action orders the path; 0: no such step); per unit of
+    // `units` whether it fights the bot or its group; counters: fights armed, steps that ran the rule
     bool fightArmed = false;
     FightPlaceRules::Memory fightMemory;
     FightPlaceRules::Role fightRole = FightPlaceRules::Role::Melee;
@@ -177,6 +192,17 @@ struct Store
     bool fightWalkFirst = false;
     bool fightRefused = false;
     std::uint32_t fightRefusedMs = 0;
+    bool fightSawCast = false;
+    bool fightCastEnded = false;
+    // AU60c: the length of the bot's last cast that a move breaks, in this fight; 0 for none yet
+    std::uint32_t fightCastMs = 0;
+    FightPlaceRules::CastWait fightCastWait;
+    // AU60d: the step from a held or slower enemy whose `kite` rows are open: the enemy (0: none), when it began,
+    // whether the bot still walks, and whether a channel has begun since
+    std::uint64_t kiteEnemy = 0;
+    std::uint32_t kiteFromMs = 0;
+    bool kiteWalks = false;
+    bool kiteChannel = false;
     bool fightForeign = false;
     std::uint32_t fightForeignMs = 0;
     bool fightRaw = false;
@@ -186,6 +212,10 @@ struct Store
     std::uint32_t fightSightMs = 0;
     FightPlaceRules::Why fightWhy = FightPlaceRules::Why::Ended;
     std::uint64_t fightWhyAnchor = 0;
+    // AU60a: when the cast check last refused an interrupt of the bot's because the bot stood closer than the spell's
+    // least range (FightBack's needsDistance, TOO_CLOSE_MS)
+    bool fightTooClose = false;
+    std::uint32_t fightTooCloseMs = 0;
     // FP3/FP4 (CF13f): the path the action ordered for Fight, known by its end while it runs (`fightPathing`: the
     // action orders it now, so its move stamps no foreign stop); the foreign move's generator when the step last
     // looked (a chase after a point gets its own 5 s); the layer's stops then (an own move that ended short with no
@@ -220,6 +250,11 @@ struct Store
     std::uint32_t dangerFromMs = 0;
     std::uint32_t dangerWaitFromMs = 0;
     bool dangerWaitWritten = false;
+    // Movement in a fight because of a creature that is not in it (AU12a, FightShiftRules.h): made at the first fight's
+    // begin, so it stands while one is armed; its counters: leads begun, steps with an entry
+    std::unique_ptr<ShiftStore> shift;
+    std::uint32_t shiftLeads = 0;
+    std::uint32_t shiftSteps = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -260,8 +295,9 @@ bool Walks(PlayerbotAI const* botAI);
 std::uint64_t AttackOnWay(PlayerbotAI const* botAI);
 // Whether the walk found no way round (AS18c, danger `way_blocked`) within SteeringRules::BLOCKED_HOLD_MS: true once,
 // to the walk that asks first, and the hold that kept the bot ends. A trip fails its leg, the quest executor ends its
-// order `danger`, the gather walk its status with the danger outcome
-bool TakeBlocked(PlayerbotAI* botAI);
+// order `danger`, the gather walk its status with the danger outcome. PI1: `by`, where given, gets the creatures the
+// walk found no way round
+bool TakeBlocked(PlayerbotAI* botAI, std::vector<ObjectGuid>* by = nullptr);
 // Awareness AT2a: the walk's attack found its creature refused (`decision walk refused <word>`, once per creature, word
 // and minute); `why` is a literal. AT62: a creature out of sight (`los`, `sight`) stays chosen instead (`walk chosen
 // no_sight`)
@@ -270,6 +306,15 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
 // was given, on the bot's map thread
 void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
+// AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
+// off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
+// lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
+// caller renews it each tick it walks and never clears it. On the bot's map thread
+void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal);
+// PI1: a creature beside the goal, by the same rules but without a stamp: one that blocked the walk, whose fight the
+// caller takes or which it passes by its own choice. It stays named until it is dead or gone (up to
+// SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
+void NoteWalkBeside(PlayerbotAI* botAI, ObjectGuid unit);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves
@@ -314,8 +359,10 @@ void BeginFight(PlayerbotAI* botAI);
 void EndFight(PlayerbotAI* botAI);
 // FP2: an action switches its row on, for the anchor (`anchorId`: the target, a healer's patient; 0 keeps the last)
 // within `reach` yd of its centre, or off (a veto). A row switched on stays on until the bot's selected target changes
-// or the fight ends. False when no fight is armed: the action moves as before. CF.122: a reach the melee reach action
-// names is `melee`; with the bot `beyond` it the cast gate refuses the casts a move breaks at once (FightWalkFirst)
+// or the fight ends. False when no fight is armed, or when the reach row is on for another anchor with a reach of the
+// other kind (AU13, melee against ranged: FightPlaceRules::Allow): the action orders its own move as before. CF.122: a
+// reach the melee reach action names is `melee`; with the bot `beyond` it the cast gate refuses the casts a move
+// breaks at once (FightWalkFirst)
 bool FightAllow(PlayerbotAI* botAI, FightRow row, bool on, std::uint64_t anchorId = 0, float reach = 0.0f,
                 bool melee = false, bool beyond = false);
 // FP4: the last step with the reach row on for `anchorId` left the approach to the action's path (Why Path or
@@ -331,6 +378,17 @@ bool Sees(PlayerbotAI* botAI, Unit* unit);
 // the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
 // tactic's); else as Sees (the full sight, an enemy's)
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
+// AU12a: the bot sees a place from where it stands: from its eye to its eye height over the ground there, all checks
+bool SeesPoint(Player* bot, float x, float y, float z);
+// AU60a: FightBack's two facts of the engine. The unit casts now (a cast or a channel; a caster that casts stands, F7);
+// the cast check refused an interrupt of the bot's for the spell's least range (NoteTooClose, from the cast check),
+// and that is no older than FightPlaceRules::TOO_CLOSE_MS
+bool EnemyCasts(Unit const* unit);
+void NoteTooClose(PlayerbotAI* botAI);
+bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
+// AU60d: a cast of any player's is over, or its channel begins (OnPlayerSpellCast, the caster's map thread): the
+// outcome of a bot's step from a held or slower enemy (`Steer` rows `kite`)
+void NoteCastDone(Player* caster, Spell* spell);
 // FP2: the row is on (the engine asks the action that switched it on about a veto at each check)
 bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 // CF.120: the extra role's node that granted the reach row (its `node`-th role node) is no longer due: reach and
@@ -338,15 +396,19 @@ bool FightRowOn(PlayerbotAI* botAI, FightRow row);
 void FightRoleReach(PlayerbotAI* botAI, std::uint32_t node);
 // CF.121: a combat-engine multiplier switched a granted row off; `Steer` row `row veto <multiplier>`, id the row
 void FightRowVetoed(PlayerbotAI* botAI, FightRow row, Multiplier* by);
-// FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS
+// FP5: a row was refused only because the bot moves; in its role's reach the bot stands for REFUSED_HOLD_MS. AU12b: not
+// while the layer steps for a row only a gap between two casts can serve (FightPlaceRules::StepGoesFirst)
 void FightMoveRefused(PlayerbotAI* botAI);
+// AU12b: the layer's order takes such a step now, so a new attack neither stops nor turns the bot: with its casts
+// refused, a caster's filler begins its swing and stood it still for FOREIGN_STOP_MS (run 1797948566039). O(list)
+bool StepsBetweenCasts(PlayerbotAI* botAI);
 // CF.122: the bot walks to a melee reach it stands beyond: the cast gate refuses a spell a move breaks as while it
 // moves. One bit
 bool FightWalkFirst(PlayerbotAI* botAI);
 // FP5's hold predicate for a spell (FightHold, CastingNow and the cast gate share it): a cast of `castMs` that a move
 // breaks, or a channel that a move breaks
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
-// CF.103: Fight's own order moves the bot now. O(list)
+// CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);

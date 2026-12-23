@@ -134,6 +134,7 @@ constexpr uint32_t RPG_STATUS_WANDER_NPC = 4;
 constexpr uint32_t RPG_STATUS_REST = 7;
 constexpr uint32_t RPG_STATUS_TRAVEL = 10;
 constexpr uint32_t RPG_STATUS_ERRANDS = 11;
+constexpr uint32_t RPG_STATUS_DO_FISH = 12;
 constexpr uint32_t RPG_STATUS_SICK_OPEN_MASK = (1u << RPG_STATUS_IDLE) | (1u << RPG_STATUS_REST);
 
 // The sick gate of the status pick, the status update and the errand start: a sick bot is only idle or rests
@@ -150,21 +151,25 @@ constexpr bool StatusPickable(uint32_t status, bool sick, bool needsRest)
 
 // The goals a sick bot may run once recover has handed it over (NR3): an errand, the trip to the inn it binds at, and
 // (questing-3 QT8) an order of a quest route made only of hand-ins and takes in its safe area (Goals::RoutePlan::
-// safeVisits). A trip or an order of any other kind is no such goal
-constexpr bool SickGoal(uint32_t status, bool bindInnTrip, bool safeRouteOrder)
+// safeVisits), and (economy EC11) a gathering lap or a fishing trip the sick gate passed (Goals::GatherNode::safe:
+// no fight, the safe area). A trip or an order of any other kind is no such goal
+constexpr bool SickGoal(uint32_t status, bool bindInnTrip, bool safeRouteOrder, bool safeGatherGoal)
 {
     return status == RPG_STATUS_ERRANDS || (status == RPG_STATUS_TRAVEL && bindInnTrip) ||
-           (status == RPG_STATUS_DO_QUEST && safeRouteOrder);
+           (status == RPG_STATUS_DO_QUEST && safeRouteOrder) ||
+           ((status == RPG_STATUS_DO_GATHER || status == RPG_STATUS_DO_FISH) && safeGatherGoal);
 }
 
 // The status update ends every status a sick bot may not stay in, except a flight in the air (the bot lands, goes
 // idle and then rests) and a goal recover handed over after the bot's last rise (SickErrandOpen let it start; it runs
-// to its end, NR3): an errand, the trip to the inn it binds at, or a safe route's order (`goalSinceRise`: the
-// caller's, only for a SickGoal). One from before the death ends as given up, as every other status does (WU8b)
+// to its end, NR3): an errand, the trip to the inn it binds at, a safe route's order, a safe lap or fishing trip
+// (`goalSinceRise`: the caller's, only for a SickGoal). One from before the death ends as given up, as every other
+// status does (WU8b)
 constexpr bool SickEndsStatus(uint32_t status, bool sick, bool inFlight, bool goalSinceRise)
 {
     return !inFlight && !StatusAllowed(status, sick) &&
-           !((status == RPG_STATUS_ERRANDS || status == RPG_STATUS_TRAVEL || status == RPG_STATUS_DO_QUEST) &&
+           !((status == RPG_STATUS_ERRANDS || status == RPG_STATUS_TRAVEL || status == RPG_STATUS_DO_QUEST ||
+              status == RPG_STATUS_DO_GATHER || status == RPG_STATUS_DO_FISH) &&
              goalSinceRise);
 }
 

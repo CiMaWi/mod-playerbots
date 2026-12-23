@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <map>
 
+#include "AuctionPricing.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
 #include "Event.h"
@@ -27,7 +28,7 @@ namespace
 // pays for may still be auction stock (AuctionRules::MayBeStock, profession coverage WPC32)
 bool MarkedForSale(ItemUsage usage, ItemTemplate const* proto)
 {
-    return proto->SellPrice > 0 && (usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH);
+    return AuctionRules::VendorBuys(usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH, proto->SellPrice);
 }
 
 class CarriedItemsVisitor : public IterateItemsVisitor

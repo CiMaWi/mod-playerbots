@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 56;
+constexpr int INVARIANTS = 57;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -184,7 +184,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "past-piece",
                                                            "past-wide",
                                                            "order-end",
-                                                           "past-closed"};
+                                                           "past-closed",
+                                                           "walk-goal"};
 
 struct Tally
 {
@@ -2442,16 +2443,28 @@ void CaseWatchQuiet()
         }
     {
         constexpr std::uint8_t fight = static_cast<std::uint8_t>(Steering::Source::Fight);
+        constexpr std::uint8_t shift = static_cast<std::uint8_t>(Steering::Source::Shift);
         constexpr std::uint8_t walk = static_cast<std::uint8_t>(Steering::Source::Walk);
-        List list;
-        Check(20, OnlySource(list, fight), "an empty list held another source's entries");
+        constexpr std::uint8_t flight = static_cast<std::uint8_t>(Steering::Source::Flight);
+        Check(20, Steering::OnlyFightSources(List{}), "an empty list held another source's entries");
         Entry entry;
-        Replace(list, fight, &entry, 1, 0, 1000);
-        Check(20, OnlySource(list, fight) && !RefusesRaw(Active(list), false, OnlySource(list, fight)),
-              "a list of the fight's entries alone refused a raw order");
-        Replace(list, walk, &entry, 1, 0, 1000);
-        Check(20, !OnlySource(list, fight) && RefusesRaw(Active(list), false, OnlySource(list, fight)),
-              "a raw order went through beside another source's entries");
+        // The fight's rows alone, the shift's alone, both; each of them alone and beside a flight or a walk
+        for (int held = 1; held < 4; ++held)
+            for (std::uint8_t const other : {fight, flight, walk})
+            {
+                List list;
+                if (held & 1)
+                    Replace(list, fight, &entry, 1, 0, 1000);
+                if (held & 2)
+                    Replace(list, shift, &entry, 1, 0, 1000);
+                bool const alone = other == fight;
+                if (!alone)
+                    Replace(list, other, &entry, 1, 0, 1000);
+                bool const only = Steering::OnlyFightSources(list);
+                Check(20, only == alone, "the fight's own sources alone, or beside another, read wrong");
+                Check(20, RefusesRaw(Active(list), false, only) == !alone,
+                      "a raw order refused by the fight's own entries, or let through beside another source's");
+            }
     }
     for (int bits = 0; bits < 128; ++bits)
     {
@@ -4747,6 +4760,60 @@ void CaseChosen()
     }
 }
 
+// Invariant 57 (AU1): the walk's named goal. The stamp holds while it is renewed within WALK_GOAL_MS, across the
+// clock's wrap, and ends at the bound, at a fight's begin and at the creature's death; a creature the bot cannot take
+// that is the goal is not answered (no round, wait or danger), keeps no keep-out and is never opened by the walk
+void CaseWalkGoal()
+{
+    currentCase = "walk-goal";
+    WalkGoal const noted{9, 0xFFFFF000u};
+    Check(57, WalkGoalHolds(noted, 0xFFFFF000u + 10, false, true), "walk-goal: a stamp just noted does not hold");
+    Check(57, WalkGoalHolds(noted, 0xFFFFF000u + WALK_GOAL_MS - 1, false, true),
+          "walk-goal: a stamp ends before its bound");
+    Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + WALK_GOAL_MS, false, true), "walk-goal: a stamp outlasts its bound");
+    Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, true, true), "walk-goal: a stamp holds into a fight");
+    Check(57, !WalkGoalHolds(noted, 0xFFFFF000u + 10, false, false), "walk-goal: a stamp holds past the death");
+    Check(57, !WalkGoalHolds(WalkGoal{}, 10, false, true), "walk-goal: no stamp holds");
+
+    // PI1: the creatures named beside the goal: each once, until it is gone; past the bound the oldest goes
+    WalkBeside beside{};
+    for (std::uint64_t id = 1; id <= WALK_BESIDE_MAX; ++id)
+        NameBeside(beside, id);
+    auto const slots = [&beside](std::uint64_t id) { return std::count(beside.begin(), beside.end(), id); };
+    Check(57, slots(0) == 0 && beside.front() == 1 && beside.back() == WALK_BESIDE_MAX,
+          "walk-goal: the creatures beside do not fill the slots in order");
+    NameBeside(beside, 1);
+    NameBeside(beside, 0);
+    Check(57, slots(1) == 1 && slots(0) == 0, "walk-goal: a creature beside is not named once");
+    beside[3] = 0;  // gone
+    NameBeside(beside, 98);
+    Check(57, slots(1) == 1 && slots(98) == 1 && slots(0) == 0, "walk-goal: a gone one's slot is not taken first");
+    NameBeside(beside, 99);
+    Check(57, slots(1) == 0 && slots(2) == 1 && beside.back() == 99, "walk-goal: the oldest beside does not go");
+
+    for (int bits = 0; bits < 8; ++bits)
+        Check(57, OpenerOf(bits & 1, bits & 2, bits & 4, true) == Opener::Leave,
+              "walk-goal: the walk opens the fight on its named goal");
+
+    WalkWorld goal = HandWalk({60.0f, 0.0f}, false, 0.0f);
+    AddMet(goal, 1, {50.0f, 0.0f}, 30.0f, Judged::Leave, false);
+    goal.met[0].wanted = true;
+    WalkOut const named = LookWalk("a goal the bot cannot take, its place inside its reach", goal);
+    std::array<Entry, LIST_MAX> entries{};
+    std::size_t const count =
+        WalkEntries(named.point, goal.met.data(), goal.met.size(), RankOf(Rank::Walk), entries.data(), LIST_MAX);
+    bool dropped = false;
+    for (std::size_t i = 1; i < count; ++i)
+        dropped = dropped || (entries[i].unitId == 1 && entries[i].kind == Kind::DefaultDrop);
+    Check(57,
+          named.each[0].answer == WalkAnswer::Nothing && named.each[0].why == WalkWhy::Wanted && dropped &&
+              !InKeepOut({60.0f, 0.0f}, goal.units.data(), goal.units.size(), goal.met.data(), goal.met.size(), 0.0f),
+          "walk-goal: a named goal is gone round, waited for or held off, or keeps its keep-out");
+    goal.met[0].wanted = false;
+    WalkOut const unnamed = LookWalk("the same creature not named", goal);
+    Check(57, unnamed.each[0].why != WalkWhy::Wanted, "walk-goal: an unnamed creature is wanted");
+}
+
 // AS.32: the walk's one entry has the lowest rank, below the default keep-out and the wake's mark
 bool WalkRankHolds()
 {
@@ -4845,6 +4912,7 @@ void HandMade()
     CaseWalkHold();
     CasePast();
     CaseChosen();
+    CaseWalkGoal();
 }
 
 // A world from its seed: units that stand, move straight, turn, chase, blink and run home; walls, pockets, a void, an
@@ -5747,7 +5815,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 62> MUTANTS{{
+constexpr std::array<MutantRow, 64> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5811,6 +5879,8 @@ constexpr std::array<MutantRow, 62> MUTANTS{{
     {Mutant::WalkOrderEndOnly, "takes the end of a walk's carried piece for the walk's end", 55},
     {Mutant::WalkPastNoReplan, "runs a detour whose way past another creature closed on to its time", 56},
     {Mutant::WalkPastReplansAgain, "plans a closed way past again without end", 56},
+    {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
+    {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
 }};
 

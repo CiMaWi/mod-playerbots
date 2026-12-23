@@ -77,6 +77,7 @@ public:
         creators["succubus"] = &WarlockPetStrategyFactoryInternal::succubus;
         creators["felhunter"] = &WarlockPetStrategyFactoryInternal::felhunter;
         creators["felguard"] = &WarlockPetStrategyFactoryInternal::felguard;
+        creators["pet choice"] = &WarlockPetStrategyFactoryInternal::pet_choice;
     }
 
 private:
@@ -85,6 +86,7 @@ private:
     static Strategy* succubus(PlayerbotAI* botAI) { return new SummonSuccubusStrategy(botAI); }
     static Strategy* felhunter(PlayerbotAI* botAI) { return new SummonFelhunterStrategy(botAI); }
     static Strategy* felguard(PlayerbotAI* botAI) { return new SummonFelguardStrategy(botAI); }
+    static Strategy* pet_choice(PlayerbotAI* botAI) { return new PetChoiceStrategy(botAI); }
 };
 
 class WarlockSoulstoneStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -110,8 +112,6 @@ class WarlockCurseStrategyFactoryInternal : public NamedObjectContext<Strategy>
 public:
     WarlockCurseStrategyFactoryInternal() : NamedObjectContext<Strategy>(false, true)
     {
-        creators["curse of agony"] = &WarlockCurseStrategyFactoryInternal::curse_of_agony;
-        creators["curse of elements"] = &WarlockCurseStrategyFactoryInternal::curse_of_elements;
         creators["curse of doom"] = &WarlockCurseStrategyFactoryInternal::curse_of_doom;
         creators["curse of exhaustion"] = &WarlockCurseStrategyFactoryInternal::curse_of_exhaustion;
         creators["curse of tongues"] = &WarlockCurseStrategyFactoryInternal::curse_of_tongues;
@@ -119,8 +119,6 @@ public:
     }
 
 private:
-    static Strategy* curse_of_agony(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of agony"); }
-    static Strategy* curse_of_elements(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of elements"); }
     static Strategy* curse_of_doom(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "curse of doom"); }
     static Strategy* curse_of_exhaustion(PlayerbotAI* botAI)
     {
@@ -223,6 +221,7 @@ public:
         creators["summon felhunter"] = &WarlockAiObjectContextInternal::summon_felhunter;
         creators["summon succubus"] = &WarlockAiObjectContextInternal::summon_succubus;
         creators["summon imp"] = &WarlockAiObjectContextInternal::summon_imp;
+        creators["summon pet"] = &WarlockAiObjectContextInternal::summon_pet;
         creators["fel domination"] = &WarlockAiObjectContextInternal::fel_domination;
         creators["immolate"] = &WarlockAiObjectContextInternal::immolate;
         creators["immolate on attacker"] = &WarlockAiObjectContextInternal::immolate_on_attacker;
@@ -236,13 +235,17 @@ public:
         creators["fear on cc"] = &WarlockAiObjectContextInternal::fear_on_cc;
         creators["spell lock"] = &WarlockAiObjectContextInternal::spell_lock;
         creators["devour magic purge"] = &WarlockAiObjectContextInternal::devour_magic_purge;
+        creators["devour magic on party"] = &WarlockAiObjectContextInternal::devour_magic_on_party;
+        creators["health funnel"] = &WarlockAiObjectContextInternal::health_funnel;
         creators["seed of corruption"] = &WarlockAiObjectContextInternal::seed_of_corruption;
         creators["seed of corruption on attacker"] = &WarlockAiObjectContextInternal::seed_of_corruption_on_attacker;
         creators["rain of fire"] = &WarlockAiObjectContextInternal::rain_of_fire;
         creators["hellfire"] = &WarlockAiObjectContextInternal::hellfire;
         creators["shadowfury"] = &WarlockAiObjectContextInternal::shadowfury;
         creators["death coil"] = &WarlockAiObjectContextInternal::death_coil;
+        creators["howl of terror"] = &WarlockAiObjectContextInternal::howl_of_terror;
         creators["life tap"] = &WarlockAiObjectContextInternal::life_tap;
+        creators["dark pact"] = &WarlockAiObjectContextInternal::dark_pact;
         creators["incinerate"] = &WarlockAiObjectContextInternal::incinerate;
         creators["conflagrate"] = &WarlockAiObjectContextInternal::conflagrate;
         creators["unstable affliction"] = &WarlockAiObjectContextInternal::unstable_affliction;
@@ -298,6 +301,7 @@ private:
     static Action* summon_felhunter(PlayerbotAI* botAI) { return new CastSummonFelhunterAction(botAI); }
     static Action* summon_imp(PlayerbotAI* botAI) { return new CastSummonImpAction(botAI); }
     static Action* summon_succubus(PlayerbotAI* botAI) { return new CastSummonSuccubusAction(botAI); }
+    static Action* summon_pet(PlayerbotAI* botAI) { return new CastSummonPetAction(botAI); }
     static Action* fel_domination(PlayerbotAI* botAI) { return new CastFelDominationAction(botAI); }
     static Action* corruption(PlayerbotAI* botAI) { return new CastCorruptionAction(botAI); }
     static Action* corruption_on_attacker(PlayerbotAI* botAI) { return new CastCorruptionOnAttackerAction(botAI); }
@@ -309,6 +313,8 @@ private:
     static Action* fear_on_cc(PlayerbotAI* botAI) { return new CastFearOnCcAction(botAI); }
     static Action* spell_lock(PlayerbotAI* botAI) { return new CastSpellLockAction(botAI); }
     static Action* devour_magic_purge(PlayerbotAI* botAI) { return new CastDevourMagicPurgeAction(botAI); }
+    static Action* devour_magic_on_party(PlayerbotAI* botAI) { return new CastDevourMagicOnPartyAction(botAI); }
+    static Action* health_funnel(PlayerbotAI* botAI) { return new CastHealthFunnelAction(botAI); }
     static Action* seed_of_corruption(PlayerbotAI* botAI) { return new CastSeedOfCorruptionAction(botAI); }
     static Action* seed_of_corruption_on_attacker(PlayerbotAI* botAI)
     {
@@ -318,7 +324,9 @@ private:
     static Action* hellfire(PlayerbotAI* botAI) { return new CastHellfireAction(botAI); }
     static Action* shadowfury(PlayerbotAI* botAI) { return new CastShadowfuryAction(botAI); }
     static Action* death_coil(PlayerbotAI* botAI) { return new CastWarlockDeathCoilAction(botAI); }
+    static Action* howl_of_terror(PlayerbotAI* botAI) { return new CastHowlOfTerrorAction(botAI); }
     static Action* life_tap(PlayerbotAI* botAI) { return new CastLifeTapAction(botAI); }
+    static Action* dark_pact(PlayerbotAI* botAI) { return new CastDarkPactAction(botAI); }
     static Action* unstable_affliction(PlayerbotAI* botAI) { return new CastUnstableAfflictionAction(botAI); }
     static Action* unstable_affliction_on_attacker(PlayerbotAI* botAI)
     {

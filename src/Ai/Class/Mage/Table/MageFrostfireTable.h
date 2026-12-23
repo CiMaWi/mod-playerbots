@@ -18,7 +18,7 @@ namespace mage
 {
 inline constexpr auto FrostfireRows = spec::Rows(
     // Survive, Dispel, Interrupt, Move
-    SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, FireMoveRows, BlinkRow,
+    SurviveRows, CureRows, StealRow, InterruptRows, NovaRow, FireMoveRows, ConeRow, BlinkRow,
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation

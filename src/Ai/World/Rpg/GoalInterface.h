@@ -989,13 +989,13 @@ struct BotGoals
     QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
     QuestAway::Book away;              // planner PT5: the quests whose ender was away, held out for its respawn
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
-    // on (PlannerService.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
+    // on (PlannerFill.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)
     std::uint64_t takeKey{0};
     std::uint32_t takeMs{0};
     std::vector<std::uint32_t> takeable;
     // questing-2 QS5 (d): the reward upgrades as last read (Snapshot::upgrades), the key of what they depend on
-    // (PlannerService.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
+    // (PlannerFill.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
     std::uint64_t upgradeKey{0};
     std::uint32_t upgradeMs{0};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
@@ -2086,12 +2086,16 @@ constexpr bool OwesAsk(bool askHeld, bool jobComing) { return askHeld && !jobCom
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
-// The near route's next order on the bot's map (StartRoute): an order of another map (a plan from before the bot
-// changed maps) is passed over, never given; each order is given at most once, so the walk ends. Groups and guilds
-// WS18h: a group's far stop is given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
+// The near route's next order (StartRoute): one on the bot's map first, so an order of another map is passed over while
+// a later one lies here. Pathing-2 PB16a: with none here the first open order is given wherever it lies, and its own
+// walk is a trip there (a bot on the tram's map was given nothing and stayed); not where the bot may not leave its map
+// by itself (`leaves` false: an instance). Each order is given at most once, so the walk ends. Groups and guilds WS18h:
+// a group's far stop is given wherever it lies (its trip crosses on ships and zeppelins: NextFarStop)
 inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
-                                NodeMemory const& memory, std::uint32_t mapId)
+                                NodeMemory const& memory, std::uint32_t mapId, bool leaves)
 {
+    bool const planUsed = goals.planUsed;
+    std::optional<RouteGoal> elsewhere;  // the route as its first order on another map left it
     RouteNext next = NextOrder(goals, open, memory);
     while (next.step == RouteStep::Order && next.order->mapId != mapId && next.order->stop != QuestStopKind::Far)
     {
@@ -2101,9 +2105,15 @@ inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNe
             goals.planUsed = true;
             return {};
         }
+        if (leaves && !elsewhere)
+            elsewhere = goals.route;
         next = AdvanceRoute(goals, open, memory);
     }
-    return next;
+    if (next.step == RouteStep::Order || !elsewhere)
+        return next;
+    goals.route = std::move(*elsewhere);
+    goals.planUsed = planUsed;
+    return {RouteStep::Order, &*goals.route.running};
 }
 
 // Questing-3 QT5a (QT.31 point 5): a far route's goal that arrived (RouteGoal::awaits) is the near route's goal from
@@ -2830,6 +2840,7 @@ struct StatusAtPlan
     bool joinLeads{false};
     bool aboard{false};        // on a transport
     bool targetInHand{false};  // the errand's vendor or trainer
+    bool wishGoes{false};      // groups-2 GR15: a company member's own need just went (CompanyRules::Passes)
 };
 
 enum class StatusBreak : std::uint8_t
@@ -2863,9 +2874,19 @@ inline StatusYield YieldAtPlan(StatusAtPlan const& at)
     StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
     if (row == StatusBreak::Any)
         return StatusYield::Breaks;
-    if (row == StatusBreak::Never || !at.joinLeads)
+    // Groups-2 GR15: an own need's wish that just went yields as a leading Join (its errand is the member's interlude)
+    if (row == StatusBreak::Never || !(at.joinLeads || at.wishGoes))
         return StatusYield::Keeps;
     return at.aboard || at.targetInHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
+}
+
+// Groups-2 GR15 (GR.9, plan 3.5): a company member's leave is its wish to leave once going (CompanyRules::Leaves): the
+// GroupLeave cause `wish`; nullptr: it stays
+constexpr char const* WISH_LEAVE_CAUSE = "wish";
+
+inline char const* CompanyLeaveCause(CompanyRules::Wish const& wish)
+{
+    return CompanyRules::Leaves(wish) ? WISH_LEAVE_CAUSE : nullptr;
 }
 
 // The bridge's goal orders (WT18a, BridgeGoals.h). The planner's goal and the bridge's own give way

@@ -9,10 +9,10 @@
 // a new guid, not on the next, again on another guid and on a pet that comes back; Heal Pet at 39 % with tier Medium,
 // not with a dead pet, not mounted, not above the line; Renewal Pet not without a pet. Over the 33 class tables: no row
 // keeps an absorbed Instead (`no pet`, `has pet`, `new pet`, the hunter's pet health triggers, `demonic empowerment`),
-// every Pet row has a use or another end's Instead, the Summon rows are the ghoul's and the elemental's, Mend Pet is
-// one Heal row of scope Pet in every hunter table, Demonic Empowerment a Renewal on the pet. Mutants: Order without its
-// guid memory, Summon while mounted, Pet kind still reserved (the converted tables refused). Exit code 1 on a failed
-// check.
+// every Pet row has a use or another end's Instead, the Summon rows are the ghoul's, the elemental's and the warlock's
+// two (Fel Domination, then the rule's summon under it: KC.34), Mend Pet is one Heal row of scope Pet in every hunter
+// table, Demonic Empowerment a Renewal on the pet. Mutants: Order without its guid memory, Summon while mounted, Pet
+// kind still reserved (the converted tables refused). Exit code 1 on a failed check.
 
 #define SPEC_TABLE_MUTANTS
 #define SPEC_PET_MUTANTS
@@ -199,10 +199,13 @@ void Tables()
 
     Check(Count(deathknight::UnholyTable.View(), IsSummon) == 1 && Count(mage::FrostTable.View(), IsSummon) == 1,
           "unholy and frost each have their one Summon row");
+    for (spec::TableView const& table :
+         {warlock::AfflictionTable.View(), warlock::DemonologyTable.View(), warlock::DestructionTable.View()})
+        Check(Count(table, IsSummon) == 2, "each warlock table has Fel Domination and the rule's summon (KC.34)");
     size_t summons = 0;
     for (spec::TableView const& table : tables)
         summons += Count(table, IsSummon);
-    Check(summons == 2, "the ghoul's and the elemental's are the only Summon rows");
+    Check(summons == 11, "the ghoul's, the elemental's, the warlocks' and the hunters' are the only Summon rows");
     for (spec::TableView const& table :
          {hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(), hunter::SurvivalTable.View()})
         Check(Count(table, IsMendPet) == 1 && Count(table, IsOldMendPet) == 0,

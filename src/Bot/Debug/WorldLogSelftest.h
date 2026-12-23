@@ -16,8 +16,8 @@
 #include "WorldLogRecorder.h"
 #include "WorldLogStatus.h"
 
-// Checks of WorldLogFormat.h without files or server objects; shared by "playerbots worldlog selftest" and
-// tests/world-log-selftest.cpp. Returns the number of checks and appends one line per failure.
+// Checks of WorldLogFormat.h without files or server objects; for tests/world-log-selftest.cpp.
+// Returns the number of checks and appends one line per failure.
 namespace WorldLogFormat
 {
 namespace SelftestDetail
@@ -445,7 +445,7 @@ inline void CheckDecisions(Checker& checker)
         "combat_table combat_rows combat_sample combat_effect combat_cast combat_heal combat_dealt stand "
         "combat_offengine target auction gear way leave population quest_field assemble offer fight engine "
         "plan_moment strength qgroup share follow dungeon walk recover take earn combat_hold combat_relieve "
-        "big_cooldown threat_hold threat_shift heal_draw other ",
+        "big_cooldown threat_hold threat_shift heal_draw item_group company shift other ",
         "a word per decision kind");
 
     uint32_t const visit = PackVisitCounts(3, 12, VISIT_COUNT_MAX + 5);

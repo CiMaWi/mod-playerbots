@@ -19,6 +19,11 @@ class Creature;
 class Player;
 class PlayerbotAI;
 
+namespace BankMail
+{
+struct CraftOrder;
+}  // namespace BankMail
+
 namespace WorldTravel
 {
 struct ErrandPlace;
@@ -136,6 +141,9 @@ void LearnAtProfessionTrainer(PlayerbotAI* botAI, Creature* creature);
 // The craft errand (WR14): the skill path's queued craft for the trip and the stations of its focus within reach
 void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& indexes, float reachYards,
               WorldTravel::ErrandSnapshot& snapshot);
+// EC18: the queued craft's product finds room in the bags (WorldTravel::CraftFindsRoom): the free slots first, the
+// trip's sale (a bag scan) only when they do not suffice
+bool QueuedCraftFindsRoom(PlayerbotAI* botAI, BankMail::CraftOrder const& order);
 // Economy EC15b: the lagging line of the skill path's chosen stretch and its next craft, with what the bags, the bank,
 // the mail, the house within the buy line's ceiling and the nearest supply vendors give for it (CraftLine, the town
 // run's inputs); the supply vendors and, for a station craft, the stations within reach join the stops. Before

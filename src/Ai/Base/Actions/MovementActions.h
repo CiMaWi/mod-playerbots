@@ -10,12 +10,14 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 #include "Action.h"
 #include "LastMovementValue.h"
 #include "MeshMoveRules.h"
 #include "MoveToLootRules.h"
 #include "PlayerbotAIConfig.h"
+#include "SearchBound.h"
 
 class PathGenerator;
 class Player;
@@ -63,11 +65,11 @@ protected:
         Duplicate,   // MoveTo: the last move's point again
         Waiting,     // MoveTo: the last move of this priority or above still runs
         Passenger,   // MoveTo: a vehicle seat that does not steer
-        NoHeight,    // MoveTo: no ground under the point
+        NoHeight,    // MoveTo: no ground at the point has a way (lastSearch)
         Here         // MoveTo: the bot stands at the point
     };
     Refusal refusal = Refusal::None;
-    uint32 refusalDetail = 0;
+    std::size_t refusalDetail = 0;
     uint32 refusalPathType = 0;  // NoLos: the path's type
     float refusalYards = 0.0f;   // NoLos: the path's last point to the target (yd)
     bool JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
@@ -78,6 +80,8 @@ protected:
                 bool normal_only = false, bool exact_waypoint = false,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
                 bool backwards = false);
+    // PB15a: MoveTo that hands back the path it searched for the order (left empty where it searched none)
+    bool MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path);
     // MoveTo of a point the caller's own path found (exact_waypoint, no search of its own), the move counted on that
     // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; counted: its class is counted elsewhere)
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType, float lastStep,
@@ -102,7 +106,6 @@ protected:
     bool IsDuplicateMove(float x, float y, float z);
     bool IsWaitingForLastMove(MovementPriority priority);
     bool IsMovingAllowed();
-    bool Flee(Unit* target);
     void ClearIdleState();
     void UpdateMovementState();
     bool MoveAway(Unit* target, float distance = sPlayerbotAIConfig.FleeDistance, bool backwards = false);
@@ -117,6 +120,7 @@ protected:
     Position BestPositionForMeleeToFlee(Position pos, float radius);
     Position BestPositionForRangedToFlee(Position pos, float radius);
     bool FleePosition(Position pos, float radius, uint32 minInterval = 1000);
+    void RecordFlee(Position const& pos, float radius, float angle);
     bool CheckLastFlee(float curAngle, std::list<FleeInfo>& infoList);
 
 protected:
@@ -129,18 +133,36 @@ protected:
 private:
     // float SearchBestGroundZForPath(float x, float y, float z, bool generatePath, float range = 20.0f, bool
     // normal_only = false, float step = 8.0f);
-    // pathType (WT71): the PathType bits of the path returned, for the mesh-move count
-    const Movement::PointsArray SearchForBestPath(float x, float y, float z, float& modified_z, int maxSearchCount = 5,
-                                                  bool normal_only = false, float step = 8.0f,
-                                                  uint32* pathType = nullptr);
+    // The shortest way to a ground at x, y near z: modified_z is that ground and best holds the way's search;
+    // INVALID_HEIGHT when no ground has a way. Its searches take no way dearer than wayBound
+    void SearchForBestPath(float x, float y, float z, float& modified_z, std::optional<PathGenerator>& best,
+                           int maxSearchCount = 5, float step = 8.0f);
     // The kind a move counts as in MoveTo(Unit*) and MoveTo (WT71): MoveToLOS sets Combat around its own move
     MeshMove::Kind meshKind = MeshMove::Kind::Other;
     bool meshSkip = false;  // the caller counted this move itself: MoveTo does not count it again
-    // The path ReachCombatTo found and shortened, set around its own MoveTo: that move walks it to its end without a
-    // search of its own, whose height probe finds the lake floor under a target on water (FP8)
-    Movement::PointsArray const* ownPath = nullptr;
+    // The way a caller of MoveTo judged for this move, set around that call alone (ReachCombatTo, MoveCounted): the
+    // move walks it to its end and nothing searches again. MoveTo's own search has a height probe that finds the lake
+    // floor under a target on water (FP8)
+    PathGenerator const* ownWay = nullptr;
+    // PB15a: where set, MoveTo writes the path it searched for the order it gives (MoveKeepingPath)
+    Movement::PointsArray* keptPath = nullptr;
     bool wasMovementRestricted = false;
-    void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards);
+    // way: a search the caller has at hand; walked as it is where it leads the bot from its place to the point
+    void DoMovePoint(Unit* unit, float x, float y, float z, bool generatePath, bool backwards,
+                     PathGenerator const* way = nullptr);
+
+protected:
+    // Who SearchForBestPath's searches count for (SearchBound.h): an action of its own walk sets its word
+    Acore::CornerPath::Caller pathCaller = Acore::CornerPath::Caller::MoveTo;
+    // The dearest way (the search's cost in yards) MoveTo's own search takes, 0 for any: set around the calls it is for
+    float wayBound = 0.0f;
+    // How the last MoveTo's own search ended; empty when that call searched nothing
+    struct SearchEnd
+    {
+        uint32 pathType = 0;     // of the way walked, or of the search to the point's own ground when none has a way
+        bool nodeLimit = false;  // that search ended at the node limit
+    };
+    SearchEnd lastSearch;
 };
 
 class FleeAction : public MovementAction
@@ -241,18 +263,13 @@ public:
     float DEFAULT_DISPERSE_DISTANCE_MELEE = 2.0f;
 };
 
-class RunAwayAction : public MovementAction
-{
-public:
-    RunAwayAction(PlayerbotAI* botAI) : MovementAction(botAI, "runaway") {}
-
-    bool Execute(Event event) override;
-};
-
 class MoveToLootAction : public MovementAction
 {
 public:
-    MoveToLootAction(PlayerbotAI* botAI) : MovementAction(botAI, "move to loot") {}
+    MoveToLootAction(PlayerbotAI* botAI) : MovementAction(botAI, "move to loot")
+    {
+        pathCaller = Acore::CornerPath::Caller::Loot;
+    }
 
     bool Execute(Event event) override;
 

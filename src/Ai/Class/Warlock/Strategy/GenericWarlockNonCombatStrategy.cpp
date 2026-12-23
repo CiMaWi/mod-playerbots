@@ -90,6 +90,11 @@ void GenericWarlockNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& tr
     triggers.push_back(new TriggerNode("unending breath", { NextAction("unending breath", 12.0f) }));
     triggers.push_back(new TriggerNode("unending breath on party", { NextAction("unending breath on party", 11.0f) }));
     triggers.push_back(new TriggerNode("no healthstone", { NextAction("create healthstone", 26.0f) }));
+    // Item use WI21f2: its stone to a member without one, then the next made (the two never fire together)
+    triggers.push_back(new TriggerNode("give healthstone", { NextAction("give healthstone", 26.0f) }));
+    // Item use WI21d: at the group's rest hold or set-out wait, a soulwell for the group (ItemUse::PlaceFor), before
+    // the own stones: the wait is short (lab8 WI21d run 2: the stones took it, the soulwell came after the set-out)
+    triggers.push_back(new TriggerNode("ritual of souls", { NextAction("ritual of souls", 27.0f) }));
     triggers.push_back(new TriggerNode("no soulstone", { NextAction("create soulstone", 25.0f) }));
     triggers.push_back(new TriggerNode("life tap", { NextAction("life tap", 23.0f) }));
 }
@@ -152,6 +157,17 @@ void SummonFelguardStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("no pet", { NextAction("summon felguard", 29.0f) }));
     triggers.push_back(new TriggerNode("wrong pet", { NextAction("summon felguard", 29.0f) }));
+}
+
+// Non-combat strategy for the pet by band, spec and group (KC.34, WarlockPetRule)
+// Enabled by default for every warlock; a hand-set pet ("nc +voidwalker") replaces it
+// To enable again, type "nc +pet choice"
+PetChoiceStrategy::PetChoiceStrategy(PlayerbotAI* botAI) : NonCombatStrategy(botAI) {}
+
+void PetChoiceStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    triggers.push_back(new TriggerNode("no pet", {NextAction("summon pet", 29.0f)}));
+    triggers.push_back(new TriggerNode("wrong pet", {NextAction("summon pet", 29.0f)}));
 }
 
 // Non-combat strategy for selecting themselves to receive soulstone

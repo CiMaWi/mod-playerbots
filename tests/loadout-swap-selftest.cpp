@@ -89,6 +89,25 @@ void Steps()
     gone.inWorld = false;
     gone.alive = false;
     Check(SwapStepOf(gone) == SwapStep::Wait, "not in the world: wait, before the dead check");
+    SwapInput locked = Able(0, 1);
+    locked.gearLocked = true;
+    Check(SwapStepOf(locked) == SwapStep::Wait, "disarmed or stunned at the leave: wait for the aura's end, no row");
+    locked.inCombat = true;
+    Check(SwapStepOf(locked) == SwapStep::Defer, "disarmed in combat: defer (the combat's row)");
+    SwapInput lockedHome = Able(0, 0);
+    lockedHome.gearLocked = true;
+    Check(SwapStepOf(lockedHome) == SwapStep::Nothing, "disarmed with the wanted group: nothing");
+    SwapInput lockedGear = Able(0, 0);
+    lockedGear.gearLocked = true;
+    Check(SwapStepOf(lockedGear, false) == SwapStep::Wait, "the gear alone due while disarmed: wait");
+    lockedGear.gearLocked = false;
+    Check(SwapStepOf(lockedGear, false) == SwapStep::Swap, "the gear alone due after the disarm: swap");
+    SwapInput lockedOnly = Able(0, 1);
+    lockedOnly.gearLocked = true;
+    Check(LoadoutRules::DisplayDeferralOf(lockedOnly) == LoadoutRules::DisplayRefusal::Busy,
+          "a show's end that waits for a disarm says busy");
+    Check(LoadoutRules::DisplayDeferralOf(locked) == LoadoutRules::DisplayRefusal::Combat,
+          "a show's end deferred by combat and a disarm says combat");
 
     SwapInput one = Able(1, 0);
     one.groups = 1;
@@ -177,7 +196,9 @@ void Sequences()
             in.inWorld = die(rng) != 0;
             in.farTeleport = die(rng) == 0;
             in.nearTeleport = die(rng) == 0;
-            bool const able = in.alive && !in.inCombat && in.inWorld && !in.farTeleport && !in.nearTeleport;
+            in.gearLocked = die(rng) == 0;
+            bool const able =
+                in.alive && !in.inCombat && in.inWorld && !in.farTeleport && !in.nearTeleport && !in.gearLocked;
             uint8_t const next = Apply(in);
             if (!owned)
                 ledHolds = ledHolds && next == active;

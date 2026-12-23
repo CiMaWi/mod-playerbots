@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "CompanyRules.h"
 #include "Define.h"
 #include "GroupPurposeRules.h"
 
@@ -50,7 +51,7 @@ public:
     {
         std::unordered_map<uint32, ViewEntry> byGroup;  // grouped purposes
         std::unordered_map<uint32, ViewEntry> byAsker;  // every live purpose
-        uint32 dungeons = 0;                            // the live purposes of kind dungeon (dungeons WD5e-ii)
+        uint32 dungeons = 0;                            // dungeon purposes at Ready or later (WE4)
     };
 
     static GroupPurposeMgr& Instance()
@@ -80,6 +81,9 @@ public:
     // World thread: the live purpose of a group id (0: none) or of an asker
     GroupPurposeRules::Purpose const* ByGroup(uint32 group) const { return _book.ByGroup(group); }
     GroupPurposeRules::Purpose const* ByAsker(uint32 asker) const { return _book.ByAsker(asker); }
+    // World thread: ByGroup after the member changes the hooks queued, so a join of this tick has its company (GR21c:
+    // a stepped order's follow or group_aim after its own join_group)
+    GroupPurposeRules::Purpose const* ByGroupNow(uint32 group);
     // World thread (and AssemblyMgr::Load at startup): every live purpose, in asker order
     std::vector<GroupPurposeRules::Purpose const*> All() const { return _book.All(); }
     // World thread (WS12b): assembly's needs and current step of a live purpose, saved asynchronously; not in the
@@ -89,6 +93,9 @@ public:
     // it takes the kind it goes on as, its needs and step are cleared, its deadline is now + seconds (0: none, for a
     // kind without one); saved and published. False when the book refuses it
     bool HandOver(uint32 asker, uint32 seconds);
+    // World thread (groups-2 GR20, group_aim): the company of `group` serves `aim` (Book::SetAim): saved, published,
+    // `Purpose aim`. False when the group holds no company
+    bool SetAim(uint32 group, CompanyRules::Aim const& aim);
     // World thread (WS3b): a questing group asks for an elite quest's helpers: its Ready purpose reopens as the
     // order's request (Book::Reopen); saved, published, `Purpose assembling`. False when the book refuses it
     bool Reopen(uint32 asker, GroupPurposeRules::SetOrder const& order);
@@ -113,6 +120,9 @@ public:
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
+    // Any thread (dungeons WE4): the most dungeon parties running at once, DungeonWish::PartyLimit of the configured
+    // count and the share of the online bots, stored by the world thread once a pass (O(1) atomic read)
+    uint32 DungeonPartyLimit() const { return _dungeonLimit.load(std::memory_order_relaxed); }
     // Any thread: the group has a live purpose
     bool HasLivePurpose(uint32 group) const;
     // Any thread (WS1a): the group serves a live purpose: its own, or its leader's as an asker whose group the world
@@ -136,6 +146,13 @@ public:
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
+    // Groups-2 GR12a: what a player is as a group member (CompanyRules::WhoOf); the player's own thread or the world
+    // thread
+    static CompanyRules::Who WhoIs(Player* player);
+    // The group's members in its order, a logged-out one known by its account; the world thread, or a member's own
+    static CompanyRules::Roster RosterOf(Group const* group);
+    // The seats the quest-group cap counts (CompanyRules::BotSeats): every member but the persons
+    static uint32 BotSeats(Group const* group);
 
     // Any thread (the group hooks): queue only
     void QueueJoin(uint32 group, uint32 member, bool leader);
@@ -203,6 +220,10 @@ private:
     // WS13c: the asker left its questing group while two members or more stay: the purpose passes to the group's
     // leader (the core's pick after the leave), saved and published, so the one who left is free
     void Reseat(uint32 group, uint32 asker);
+    // Groups-2 GR12a: a member change of the group moves its company (CompanyRules::Step): set, replace the purpose it
+    // held, pass to the next person, or end
+    void ApplyCompany(uint32 group, CompanyRules::Event event);
+    void SetCompany(uint32 group, uint32 owner, CompanyRules::Aim const& aim);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
 
@@ -211,6 +232,7 @@ private:
     std::vector<HookEvent> _queue;
     std::atomic<bool> _queued{false};
     std::atomic<uint32> _generation{0};
+    std::atomic<uint32> _dungeonLimit{10};  // dungeons WE4: written by Update, read on any thread
 
     // World thread only
     GroupPurposeRules::Book _book;
@@ -225,6 +247,9 @@ private:
     // Dungeons WD6c: each set-out finder party's joins of the dungeon finder in this server run (by asker; the queue is
     // not stored, a restart joins again); EndPurpose drops an asker's entry
     std::unordered_map<uint32, uint32> _finderJoins;
+    // Dungeons-2 WE5: when each set-out party was first seen set out (game seconds, by asker), the entry bound's
+    // start; a restart starts it again; dropped at all in and by EndPurpose
+    std::unordered_map<uint32, uint32> _setOutAt;
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

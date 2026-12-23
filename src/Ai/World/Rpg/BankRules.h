@@ -1113,10 +1113,11 @@ inline CarriedKeeps KeptInBags(BankIn const& in, std::span<KeepProvider const> p
             {decided.item->item.entry, decided.item->item.count, decided.answer.laterWorth, decided.answer.dueLevel,
              decided.answer.provider, decided.item->item.itemGuid,
              decided.item->item.depositBlock.has_value() || KeptByMargin(decided.item->item, decided.answer)});
-        // Auction stock's worth beats the payout (AuctionStock), so the gain is positive; the trip weighs it (WA3b)
+        // Auction stock's worth beats the payout (AuctionStock), so the gain is positive; the trip weighs it (WA3b). A
+        // stack its holder keeps for a better price draws no auction stop (EC29a), as BankedStockGain
         KeepItemIn const& item = decided.item->item;
         bool const stock = std::string_view(decided.answer.provider) == AUCTION_STOCK_PROVIDER;
-        if (stock && item.auctionWorth > item.vendorPayout)
+        if (stock && !item.holderKeeps && item.auctionWorth > item.vendorPayout)
             carried.auctionGain += item.auctionWorth - item.vendorPayout;
     }
     return carried;

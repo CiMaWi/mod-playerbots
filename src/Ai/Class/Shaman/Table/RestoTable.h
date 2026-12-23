@@ -36,10 +36,15 @@ inline constexpr auto RestoRows = spec::Rows(
     // Flight (awareness AS12b): the move tools and the racials
     race::RaceRows,
     // Heal
+    // the emergency (KC.72): both cooldowns, then the Healing Wave Nature's Swiftness makes instant, at any patient
+    // below almost full (the druid's form: a patient who recovers does not leave it to a lower heal)
+    spec::Heal("nature's swiftness", HealthTier::Critical), spec::Heal("tidal force", HealthTier::Critical),
+    spec::Heal("healing wave on party", HealthTier::AlmostFull).When(spec::Has("nature's swiftness")),
     spec::Heal("riptide on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("chain heal on party", HealthTier::Medium, HealScope::Group),
-    spec::Heal("riptide on party", HealthTier::Critical), spec::Heal("healing wave on party", HealthTier::Critical),
-    spec::Heal("lesser healing wave on party", HealthTier::Critical), spec::Heal("riptide on party", HealthTier::Low),
+    spec::Heal("riptide on party", HealthTier::Critical),
+    spec::Heal("lesser healing wave on party", HealthTier::Critical),
+    spec::Heal("healing wave on party", HealthTier::Critical), spec::Heal("riptide on party", HealthTier::Low),
     spec::Heal("healing wave on party", HealthTier::Low), spec::Heal("lesser healing wave on party", HealthTier::Low),
     spec::Heal("riptide on party", HealthTier::Medium), spec::Heal("healing wave on party", HealthTier::Medium),
     spec::Heal("lesser healing wave on party", HealthTier::Medium),
@@ -47,10 +52,8 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("lesser healing wave on party", HealthTier::AlmostFull),
     // Rotation: the pet's rows head it (INTERFACE 15.6)
     PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
-    race::RaceCooldownRows, spec::Cooldown("heroism", spec::CooldownUse::Damage).Option("boost"),
-    spec::Cooldown("bloodlust", spec::CooldownUse::Damage).Option("boost"),
-    spec::Renewal("earth shield on main tank", Subject::Tank), spec::Recover("mana tide totem", spec::ManaTier::Medium),
-    spec::Renewal("water shield", Subject::Self),
+    race::RaceCooldownRows, LustRows, spec::Renewal("earth shield on main tank", Subject::Tank),
+    spec::Recover("mana tide totem", spec::ManaTier::Medium), spec::Renewal("water shield", Subject::Self),
     // option "healer dps": damage while nobody needs a heal
     spec::Aoe("chain lightning", spec::Centre::Target, 3)
         .When(spec::Trigger("healer should attack"))

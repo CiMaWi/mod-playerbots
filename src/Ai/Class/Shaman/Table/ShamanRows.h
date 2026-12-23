@@ -24,6 +24,25 @@ using spec::Subject;
 inline constexpr auto PetRows =
     spec::Rows(spec::Pet("set pet stance", spec::PetUse::Order), spec::Pet("toggle pet spell", spec::PetUse::Order));
 
+// The self-heal at the low tier (KC.65, as the druid's and the paladin's): Elemental, and the solo Restoration that
+// plays its table, press Riptide (known only to Restoration), Lesser Healing Wave, and Healing Wave where Lesser
+// Healing Wave is not learned. The group Restoration's party pick holds the bot (it has no Self row)
+inline constexpr auto SelfHealRows = spec::Rows(
+    spec::Heal("riptide", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
+
+// Enhancement's: Healing Wave is instant under five Maelstrom Weapon stacks, so it comes first; then the same two
+inline constexpr auto MaelstromHealRows = spec::Rows(
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).When(spec::Has("maelstrom weapon", 5)),
+    spec::Heal("lesser healing wave", spec::HealthTier::Low, spec::HealScope::Self),
+    spec::Heal("healing wave", spec::HealthTier::Low, spec::HealScope::Self).Requires(NotKnows("lesser healing wave")));
+
+// Heroism and Bloodlust: the core refuses each on the bot's own Exhaustion or Sated (KC.70)
+inline constexpr auto LustRows =
+    spec::Rows(spec::Cooldown("heroism", spec::CooldownUse::Damage).When(spec::Lacks("exhaustion")).Option("boost"),
+               spec::Cooldown("bloodlust", spec::CooldownUse::Damage).When(spec::Lacks("sated")).Option("boost"));
+
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
 // poison and disease rows as its fall-back; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =
@@ -74,11 +93,12 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("stoneskin totem", "no earth totem", "strength of earth"),
     Totem("stoneskin totem", "no earth totem", "stoneskin"), Totem("tremor totem", "no earth totem", "tremor"),
     Totem("earthbind totem", "no earth totem", "earthbind"),
-    // drop: fire
-    Totem("searing totem", "no fire totem", "searing"), Totem("magma totem", "no fire totem", "magma"),
-    Totem("searing totem", "no fire totem", "magma"), Totem("flametongue totem", "no fire totem", "flametongue"),
-    Totem("searing totem", "no fire totem", "flametongue"), Totem("totem of wrath", "no fire totem", "wrath"),
-    Totem("flametongue totem", "no fire totem", "wrath"), Totem("searing totem", "no fire totem", "wrath"),
+    // drop: fire; Magma Totem for three enemies in its pulse at the bot (KC.67), above the option's totem
+    spec::Aoe("magma totem", spec::Centre::Self, 3).Option("aoe"), Totem("searing totem", "no fire totem", "searing"),
+    Totem("magma totem", "no fire totem", "magma"), Totem("searing totem", "no fire totem", "magma"),
+    Totem("flametongue totem", "no fire totem", "flametongue"), Totem("searing totem", "no fire totem", "flametongue"),
+    Totem("totem of wrath", "no fire totem", "wrath"), Totem("flametongue totem", "no fire totem", "wrath"),
+    Totem("searing totem", "no fire totem", "wrath"),
     Totem("frost resistance totem", "no fire totem", "frost resistance"),
     // drop: water
     Totem("healing stream totem", "no water totem", "healing stream"),

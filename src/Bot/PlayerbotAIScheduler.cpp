@@ -160,10 +160,10 @@ bool PlayerbotAI::GcdRunning(uint32* leftMs)
 {
     LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
     SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
-    if (!info || !info->StartRecoveryCategory || !bot->GetGlobalCooldownMgr().HasGlobalCooldown(info))
+    if (!info || !info->StartRecoveryCategory || !bot->GetSpellHistory()->HasGlobalCooldown(info))
         return false;
     if (leftMs)
-        *leftMs = bot->GetGlobalCooldownMgr().GetGlobalCooldown(info);
+        *leftMs = bot->GetSpellHistory()->GetRemainingGlobalCooldown(info);
     return true;
 }
 
@@ -193,11 +193,11 @@ uint32 PlayerbotAI::NextTimerMs()
     if (uint32 left = 0; GcdRunning(&left))
         next = std::min(next, left);
 
-    // The cooldowns' ends are on the game time's clock
-    uint32 const gameMs = static_cast<uint32>(GameTime::GetGameTimeMS().count());
-    for (auto const& [spellId, cooldown] : bot->GetSpellCooldownMap())
-        if (cooldown.end > gameMs)
-            next = std::min(next, cooldown.end - gameMs);
+    // The cooldowns' ends are on the game time's system clock
+    SystemTimePoint const now = GameTime::GetSystemTime();
+    for (auto const& [spellId, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
+        if (cooldown.CooldownEnd > now)
+            next = std::min<uint64>(next, duration_cast<Milliseconds>(cooldown.CooldownEnd - now).count());
 
     // Only an energy note: a cat's mana heal or a death knight's runes wait for something else
     if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick(CombatTally::Resource::Energy))
@@ -246,6 +246,10 @@ bool PlayerbotAI::TookTime()
 {
     if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
         bot->IsNonMeleeSpellCast(false))
+        return true;
+    // A Feign Death ends the turn (KC.84; only its aura sets this state on a player): enemies act after the bot, and
+    // one struck in the same update would hold the bot in the fight it has just left
+    if (bot->HasUnitState(UNIT_STATE_DIED))
         return true;
     // The tactics' own timing: one decision a check
     if (bot->InBattleground() || tactics->cadenceCombat)

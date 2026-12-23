@@ -231,7 +231,6 @@ private:
     void ClearAllItems();
     void ResetQuests();
 
-    std::vector<uint32> GetCurrentGemsCount();
     bool CanEquipArmor(ItemTemplate const* proto);
     bool CanEquipWeapon(ItemTemplate const* proto);
     static void BuildCcBreakTrinketCache();

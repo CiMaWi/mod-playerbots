@@ -103,7 +103,8 @@ public:
 class UseSoulstoneSelfAction : public UseSpellItemAction
 {
 public:
-    UseSoulstoneSelfAction(PlayerbotAI* botAI) : UseSpellItemAction(botAI, "soulstone") {}
+    // WI26: a soulstone on the bot itself is a buff use, as on a friend; the fight list never offers it
+    UseSoulstoneSelfAction(PlayerbotAI* botAI) : UseSpellItemAction(botAI, "soulstone", false, ItemUse::Caller::Buff) {}
     bool Execute(Event event) override;
 };
 
@@ -163,6 +164,16 @@ class CastSummonSuccubusAction : public CastBuffSpellAction
 public:
     CastSummonSuccubusAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "summon succubus") {}
 };
+// The rule's summon (KC.34): the hand-set pet or the pet by band, spec and group, the Imp when the bot has no pet and
+// the wanted one cannot be summoned (WarlockPetSummonSpell)
+class CastSummonPetAction : public Action
+{
+public:
+    CastSummonPetAction(PlayerbotAI* botAI) : Action(botAI, "summon pet") {}
+    bool isUseful() override;
+    bool Execute(Event event) override;
+};
+
 class CastFelDominationAction : public CastBuffSpellAction
 {
 public:
@@ -199,6 +210,19 @@ public:
     std::string const GetTargetName() override { return "current target"; }
 };
 
+// The felhunter's Devour Magic on a party member's magic effect (KC.41): the pet presses it from where it stands
+CURE_PARTY_ACTION(CastDevourMagicOnPartyAction, "devour magic", DISPEL_MAGIC);
+
+// Health Funnel: the bot's health for the pet's, while the bot's health allows (KC.41, KC.33's bound)
+class CastHealthFunnelAction : public CastSpellAction
+{
+public:
+    CastHealthFunnelAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "health funnel") {}
+
+    std::string const GetTargetName() override { return "pet target"; }
+    bool isUseful() override;
+};
+
 // Utility Spells
 
 class CastShadowWardAction : public CastBuffSpellAction
@@ -220,6 +244,16 @@ public:
     CastLifeTapAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "life tap") {}
 
     std::string const GetTargetName() override { return "self target"; }
+    bool isUseful() override;
+};
+
+class CastDarkPactAction : public CastSpellAction
+{
+public:
+    CastDarkPactAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "dark pact") {}
+
+    // The spell's target is the pet (a demon only): a test cast at the bot fails TARGET_IS_PLAYER (KC11f)
+    std::string const GetTargetName() override { return "pet target"; }
     bool isUseful() override;
 };
 
@@ -445,6 +479,8 @@ class CastSoulFireAction : public CastSpellAction
 {
 public:
     CastSoulFireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "soul fire") {}
+
+    bool isUseful() override;
 };
 
 class CastShadowburnAction : public CastSpellAction
@@ -494,12 +530,12 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
 };
 
+// Rain of Fire: no refusal of its own; it follows Seed of Corruption by the area rows' order (KC.39)
 class CastRainOfFireAction : public CastSpellAction
 {
 public:
     CastRainOfFireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "rain of fire") {}
     ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
-    bool isUseful() override;
 };
 
 class CastHellfireAction : public CastSpellAction
@@ -528,6 +564,15 @@ class CastWarlockDeathCoilAction : public CastSpellAction
 {
 public:
     CastWarlockDeathCoilAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "death coil") {}
+};
+
+// Howl of Terror (a fear on the enemies round the caster, KC.32): useful only while the current target stands within
+// the spell's radius
+class CastHowlOfTerrorAction : public CastSpellAction
+{
+public:
+    CastHowlOfTerrorAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "howl of terror") {}
+    bool isUseful() override;
 };
 
 class CastImmolationAuraAction : public CastSpellAction

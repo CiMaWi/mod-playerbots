@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -31,9 +32,10 @@ struct TestPlayerWaypoint
     float z;
 };
 
-// A headless stand-in for a real player in unattended tests: a character of a plain (non-bot) account, logged in
-// through a client-less WorldSession without a PlayerbotAI, so playerbots counts it as a real player. It walks a
-// named waypoint route in a loop. Opt-in through Playerbots.TestPlayer.Enable; world thread only.
+// Headless stand-ins for real players in unattended tests: characters of a plain (non-bot) account, each logged in
+// through its own client-less WorldSession without a PlayerbotAI, so playerbots counts them as real players. Each
+// can walk a named waypoint route in a loop. A verb acts as the character a leading as=<character> token names, else
+// as the first one logged in that is still present. Opt-in through Playerbots.TestPlayer.Enable; world thread only.
 class TestPlayerMgr
 {
 public:
@@ -45,9 +47,9 @@ public:
 
     // World thread, once per world tick; returns at once while no test player exists
     void Update(uint32 diff);
-    // Logs the test player out (server shutdown)
+    // Logs every test player out (server shutdown)
     void Shutdown();
-    // True for the test player from session creation to logout. Code that counts a headless session as a bot uses it
+    // True for a test player from session creation to logout. Code that counts a headless session as a bot uses it
     // to count the test player as the real player it stands in for
     bool IsTestPlayer(Player const* player) const;
 
@@ -64,6 +66,34 @@ public:
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
     // answer decides; a bot's own trigger answers at once
     static bool HandleInviteCommand(ChatHandler* handler, char const* args);
+    // The person's other client actions, each through the test player's session (GR10): "leave" leaves its group
+    // (CMSG_GROUP_DISBAND), "decline" declines the pending invitation (CMSG_GROUP_DECLINE), "walk <x> <y> <z>|<place>"
+    // walks to a point of its map or to a .tele place of it (a motion, no teleport), "quest <id>" (also "accept quest
+    // <id>") takes a quest into its log, "attack <player>|creature <entry>" selects and attacks a unit
+    // (CMSG_SET_SELECTION, CMSG_ATTACKSWING). Each takes a leading as=<character> and prints one result line
+    static bool HandleLeaveCommand(ChatHandler* handler, char const* args);
+    static bool HandleDeclineCommand(ChatHandler* handler, char const* args);
+    // Groups-2 GR16: `wish [as=<test player>] <bot> hold|go`, the person's word on a company member's wish as the
+    // bridge's wish_hold and wish_go rows give it (CompanyWishes::Board::Answer), for cases with the bridge off
+    static bool HandleWishCommand(ChatHandler* handler, char const* args);
+    // Groups-2 GR18: the bridge's join_group for a person into a bot's group of bots, for cases with the bridge off:
+    // the group's join rule (PlayerbotBridge::PersonJoinWord) refuses with its word, else the group's leader invites
+    // the test player and it accepts
+    static bool HandleJoinCommand(ChatHandler* handler, char const* args);
+    // .playerbots testplayer take [as=<test player>] <bot>: take_seat's stand-in (groups-2 GR19b, lab tests have no
+    // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
+    // (seated, full, over, no_offer) is the verb's result
+    static bool HandleTakeCommand(ChatHandler* handler, char const* args);
+    // Groups-2 GR20, stand-ins of two bridge rows for cases with the bridge off: `aim [as=<test player>] <bot>
+    // questing|<quest id>` is group_aim (PlayerbotBridge::PersonAimWord, then GroupPurposeMgr::SetAim), `follow
+    // [as=<test player>] <bot>` is follow (PlayerbotBridge::PersonFollow); each answers applied, failed or refused
+    // <word>
+    static bool HandleAimCommand(ChatHandler* handler, char const* args);
+    static bool HandleFollowCommand(ChatHandler* handler, char const* args);
+    static bool HandleWalkCommand(ChatHandler* handler, char const* args);
+    static bool HandleQuestCommand(ChatHandler* handler, char const* args);
+    static bool HandleAcceptCommand(ChatHandler* handler, char const* args);
+    static bool HandleAttackCommand(ChatHandler* handler, char const* args);
     // Queues a 2v2 arena (rated: in a 2v2 team with the character, founded if missing) grouped with a character;
     // "leave" leaves the queue. The test player accepts every battleground invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
@@ -73,60 +103,93 @@ public:
     // "READYANSWER <character>: <n> x ready|not ready" (n answers, the last one's state) or "none": the character's
     // answers to ready checks opened here
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
-    // Any thread: a ready check answer sent to a player; kept when that player opened a check here
+    // Any thread: a packet sent to a player: a ready check answer, kept when that player opened a check here, or a
+    // chat line, a `Heard` row when it is a bot's line to a test player
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
     // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
     void CountQuestPacket(uint16 opcode);
 
 private:
-    enum class State
+    // One test player: its session, its login state and its route
+    class Character
     {
-        Idle,
-        Creating,
-        Loading,
-        Online
+    public:
+        bool Login(ChatHandler* handler, std::string const& name, std::string const& route, uint8 race, uint8 cls);
+        bool SetRoute(ChatHandler* handler, std::string const& route);
+        void Status(ChatHandler* handler);
+        bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
+        bool Party(ChatHandler* handler, std::string const& text);
+        bool GroupWith(ChatHandler* handler, std::string const& target);
+        bool Invite(ChatHandler* handler, std::string const& target);
+        bool Leave(ChatHandler* handler);
+        bool Decline(ChatHandler* handler);
+        bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
+        bool Join(ChatHandler* handler, std::string const& botName);
+        bool Take(ChatHandler* handler, std::string const& botName);
+        bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId);
+        bool Follow(ChatHandler* handler, std::string const& botName);
+        bool Walk(ChatHandler* handler, std::string const& where);
+        bool TakeQuest(ChatHandler* handler, uint32 questId);
+        bool Attack(ChatHandler* handler, std::string const& target);
+        bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
+        bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
+        void Update(uint32 diff);
+        void Reset();
+
+        bool IsIdle() const { return _state == State::Idle; }
+        bool IsOnline() const { return OnlinePlayer() != nullptr; }
+        bool Owns(Player const* player) const;
+        std::string const& Name() const { return _name; }
+
+    private:
+        enum class State
+        {
+            Idle,
+            Creating,
+            Loading,
+            Online
+        };
+
+        Player* OnlinePlayer() const;
+        void AcceptInvites(Player* player, uint32 diff);
+        void StartLoad();
+        void OnLoaded(LoginQueryHolder const& holder);
+        void StartRoute(Player* player);
+        void UpdateRoute(Player* player, uint32 diff);
+        bool HandleTeleport(Player* player);
+
+        State _state = State::Idle;
+        // Set by a DB callback that failed; Update tears the session down after the callbacks have run
+        bool _failed = false;
+        WorldSession* _session = nullptr;
+        ObjectGuid _guid;
+        std::string _name;
+        uint32 _accountId = 0;
+        uint32 _pendingTimer = 0;
+        uint32 _moveTimer = 0;
+        std::string _routeName;
+        std::vector<TestPlayerWaypoint> const* _route = nullptr;
+        uint32 _waypoint = 0;
+        uint32 _attempts = 0;
+        uint32 _portTimer = 0;
     };
 
     TestPlayerMgr() = default;
 
-    // race and cls: those of a character it creates (the login watch's test, GP38); an existing one keeps its own
     bool Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race, uint8 cls);
-    bool SetRoute(ChatHandler* handler, std::string const& route);
-    bool Logout(ChatHandler* handler);
-    void Status(ChatHandler* handler);
-    Player* OnlinePlayer() const;
-    bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
-    bool Party(ChatHandler* handler, std::string const& text);
-    bool GroupWith(ChatHandler* handler, std::string const& target);
-    bool Invite(ChatHandler* handler, std::string const& target);
-    bool ArenaQueue(ChatHandler* handler, std::string const& partnerName, bool rated);
-    void AcceptInvites(Player* player, uint32 diff);
-    bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
-
-    void StartLoad();
-    void OnLoaded(LoginQueryHolder const& holder);
-    void StartRoute(Player* player);
-    void UpdateRoute(Player* player, uint32 diff);
-    bool HandleTeleport(Player* player);
-    void Reset();
+    bool Logout(ChatHandler* handler, std::string args);
+    // The test player a verb acts as: the one a leading as=<character> token names (the token is taken off args),
+    // else the first one logged in that is still present. Null after a failure message to the handler
+    Character* Pick(ChatHandler* handler, std::string& args);
+    Character* Find(std::string const& name) const;
+    void ClearReadyChecks();
+    void OnChatSent(ObjectGuid receiver, WorldPacket const& packet);
 
     static std::vector<TestPlayerWaypoint> const* FindRoute(std::string const& name);
     static std::string RouteNames();
 
-    State _state = State::Idle;
-    // Set by a DB callback that failed; Update tears the session down after the callbacks have run
-    bool _failed = false;
-    WorldSession* _session = nullptr;
-    ObjectGuid _guid;
-    std::string _name;
-    uint32 _accountId = 0;
-    uint32 _pendingTimer = 0;
-    uint32 _moveTimer = 0;
-    std::string _routeName;
-    std::vector<TestPlayerWaypoint> const* _route = nullptr;
-    uint32 _waypoint = 0;
-    uint32 _attempts = 0;
-    uint32 _portTimer = 0;
+    // In login order; the first is the one a verb without as= acts as
+    std::vector<std::unique_ptr<Character>> _characters;
     // The ready check answers by member, sent from the members' map threads
     std::mutex _readyLock;
     struct ReadyAnswer
@@ -136,6 +199,9 @@ private:
     };
     std::map<ObjectGuid, ReadyAnswer> _readyAnswers;
     std::set<ObjectGuid> _readyOpeners;
+    // The test players online, asked from whichever thread sends one of them a chat line (the Heard row)
+    std::mutex _hearLock;
+    std::set<ObjectGuid> _hearers;
     // Quest progress notices to players that are no bots since the test player's last reset, shown by its status
     std::atomic<uint32> _questKills{0};
     std::atomic<uint32> _questItems{0};

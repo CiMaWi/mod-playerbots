@@ -87,12 +87,14 @@ public:
         creators["vampiric embrace"] = &PriestTriggerFactoryInternal::vampiric_embrace;
         creators["shadow protection"] = &PriestTriggerFactoryInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestTriggerFactoryInternal::shadow_protection_on_party;
+        creators["damage mana"] = &PriestTriggerFactoryInternal::damage_mana;
         creators["tactic interrupt silence"] = &PriestTriggerFactoryInternal::tactic_interrupt_silence;
         creators["tactic interrupt silence on enemy healer"] =
             &PriestTriggerFactoryInternal::tactic_interrupt_silence_on_enemy_healer;
     }
 
 private:
+    static Trigger* damage_mana(PlayerbotAI* botAI) { return new DamageManaTrigger(botAI); }
     static Trigger* vampiric_embrace(PlayerbotAI* botAI) { return new VampiricEmbraceTrigger(botAI); }
     static Trigger* dispel_magic(PlayerbotAI* botAI) { return new DispelMagicTrigger(botAI); }
     static Trigger* dispel_magic_party_member(PlayerbotAI* botAI) { return new DispelMagicPartyMemberTrigger(botAI); }
@@ -139,8 +141,6 @@ public:
         creators["divine spirit on party"] = &PriestAiObjectContextInternal::divine_spirit_on_party;
         creators["power word: shield"] = &PriestAiObjectContextInternal::power_word_shield;
         creators["power word: shield on party"] = &PriestAiObjectContextInternal::power_word_shield_on_party;
-        creators["power word: shield on almost full health below"] =
-            &PriestAiObjectContextInternal::power_word_shield_on_almost_full_health_below;
         creators["power word: shield on not full"] = &PriestAiObjectContextInternal::power_word_shield_on_not_full;
         creators["renew"] = &PriestAiObjectContextInternal::renew;
         creators["renew on party"] = &PriestAiObjectContextInternal::renew_on_party;
@@ -192,7 +192,9 @@ public:
         creators["pain suppression"] = &PriestAiObjectContextInternal::pain_suppression;
         creators["pain suppression on party"] = &PriestAiObjectContextInternal::pain_suppression_on_party;
         creators["prayer of mending on party"] = &PriestAiObjectContextInternal::prayer_of_mending;
-        creators["binding heal"] = &PriestAiObjectContextInternal::binding_heal;
+        creators["binding heal on party"] = &PriestAiObjectContextInternal::binding_heal;
+        creators["penance"] = &PriestAiObjectContextInternal::penance;
+        creators["power word: shield on main tank"] = &PriestAiObjectContextInternal::power_word_shield_on_main_tank;
         creators["penance on party"] = &PriestAiObjectContextInternal::penance_on_party;
         creators["hymn of hope"] = &PriestAiObjectContextInternal::hymn_of_hope;
         creators["divine hymn"] = &PriestAiObjectContextInternal::divine_hymn;
@@ -243,10 +245,6 @@ private:
     {
         return new CastPowerWordShieldOnPartyAction(botAI);
     }
-    static Action* power_word_shield_on_almost_full_health_below(PlayerbotAI* botAI)
-    {
-        return new CastPowerWordShieldOnAlmostFullHealthBelowAction(botAI);
-    }
     static Action* power_word_shield_on_not_full(PlayerbotAI* botAI) { return new CastPowerWordShieldOnNotFullAction(botAI); }
     static Action* renew(PlayerbotAI* botAI) { return new CastRenewAction(botAI); }
     static Action* renew_on_party(PlayerbotAI* botAI) { return new CastRenewOnPartyAction(botAI); }
@@ -290,6 +288,11 @@ private:
     static Action* shadowfiend(PlayerbotAI* botAI) { return new CastShadowfiendAction(botAI); }
     static Action* shadow_word_death(PlayerbotAI* botAI) { return new CastShadowWordDeathAction(botAI); }
     static Action* chastise(PlayerbotAI* botAI) { return new CastChastiseAction(botAI); }
+    static Action* penance(PlayerbotAI* botAI) { return new CastPenanceAction(botAI); }
+    static Action* power_word_shield_on_main_tank(PlayerbotAI* botAI)
+    {
+        return new CastPowerWordShieldOnMainTankAction(botAI);
+    }
     static Action* penance_on_party(PlayerbotAI* botAI) { return new CastPenanceOnPartyAction(botAI); }
     static Action* hymn_of_hope(PlayerbotAI* botAI) { return new CastHymnOfHopeAction(botAI); }
     static Action* divine_hymn(PlayerbotAI* botAI) { return new CastDivineHymnAction(botAI); }

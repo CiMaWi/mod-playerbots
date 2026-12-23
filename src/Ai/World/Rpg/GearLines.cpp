@@ -51,8 +51,8 @@ bool Wears(PlayerbotAI* botAI, uint32 entry, int32 randomPropertyId)
     return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE;
 }
 
-// The slot of the no_offer row: the worn items' levels, the off hand blocked under a two-hander without titan grip
-uint8 NoOfferSlotOf(Player* bot, uint32 filled)
+// The slots of the no_offer rows: the worn items' levels, the off hand blocked under a two-hander without titan grip
+std::vector<uint8> NoOfferSlotsOf(Player* bot, uint32 filled)
 {
     std::array<GearWorth::WornSlot, GearWorth::EQUIPMENT_SLOTS> worn{};
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
@@ -63,7 +63,7 @@ uint8 NoOfferSlotOf(Player* bot, uint32 filled)
     Item const* mainHand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
     if (mainHand && mainHand->GetTemplate()->InventoryType == INVTYPE_2HWEAPON && !bot->CanTitanGrip())
         blocked |= 1u << EQUIPMENT_SLOT_OFFHAND;
-    return GearWorth::NoOfferSlot(worn, blocked);
+    return GearWorth::NoOfferSlots(worn, blocked);
 }
 
 // One entry's reads by suffix: the lots of an entry share them
@@ -169,6 +169,6 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
         out.slots.push_back(offers[i].slot);
     }
     if (out.lines.empty())
-        out.noOfferSlot = NoOfferSlotOf(bot, filled);
+        out.noOfferSlots = NoOfferSlotsOf(bot, filled);
     return out;
 }

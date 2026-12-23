@@ -5,17 +5,24 @@
  */
 
 #include "PossibleTargetsValue.h"
+
 #include "AreaDefines.h"
 #include "AttackersValue.h"
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "CellImpl.h"
 #include "DBCStructure.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "Map.h"
+#include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Unit.h"
 #include "WorldPvp.h"
 
@@ -150,6 +157,50 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
     }
 
     return true;
+}
+
+// Awareness AU62b (§3.10): open-world maps read the stored picture while it is fresh by its own age, never building
+// it (Steering's FreshPicture does the same); stale, unbuilt, a picture that left enemies out or holds a player
+// (AU.13), or an instance -> the grid as before
+GuidVector PictureTargetsValue::Calculate()
+{
+    if (!bot->GetMap()->Instanceable())
+    {
+        Awareness::Store const* store = botAI->awareness.get();
+        if (store && store->built &&
+            AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
+                                    bot->IsInCombat() || !bot->IsAlive()))
+        {
+            GuidVector picked;
+            if (FromPicture(store->picture, picked) == AwarenessRules::GridReason::None)
+            {
+                // Count row (PerfMonitor on): the computes the picture answered
+                if (PerfMonitor::IsEnabled())
+                {
+                    static PerformanceData* const row =
+                        sPerfMonitor.acquire(PERF_MON_TOTAL, "possible targets: picture");
+                    PerfMonitor::CountCall(row);
+                }
+                return picked;
+            }
+        }
+    }
+    return PossibleTargetsValue::Calculate();
+}
+
+AwarenessRules::GridReason PictureTargetsValue::FromPicture(AwarenessRules::Picture const& picture, GuidVector& out)
+{
+    AwarenessRules::CandidateList const list = AwarenessRules::Candidates(picture);
+    if (list.askGrid != AwarenessRules::GridReason::None)
+        return list.askGrid;
+    for (std::size_t i = 0; i < list.count; ++i)
+    {
+        AwarenessRules::Seen const& seen = picture.units[list.slots[i]];
+        Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(seen.guid));
+        if (unit && AcceptUnit(unit) && (ignoreLos || seen.inSight))
+            out.push_back(unit->GetGUID());
+    }
+    return AwarenessRules::GridReason::None;
 }
 
 void PossibleTriggersValue::FindUnits(std::list<Unit*>& targets)

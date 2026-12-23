@@ -71,10 +71,10 @@ public:
 
 // Cooldown Triggers
 
-class RapidFireTrigger : public BoostTrigger
+class RapidFireCooldownTrigger : public SpellCooldownTrigger
 {
 public:
-    RapidFireTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "rapid fire") {}
+    RapidFireCooldownTrigger(PlayerbotAI* botAI) : SpellCooldownTrigger(botAI, "rapid fire") {}
 };
 
 class BestialWrathTrigger : public BuffTrigger
@@ -101,13 +101,6 @@ public:
 };
 
 // DoT/Debuff Triggers
-
-class BlackArrowTrigger : public DebuffTrigger
-{
-public:
-    BlackArrowTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "black arrow", 1, true) {}
-    bool IsActive() override;
-};
 
 // Damage/Combat Triggers
 

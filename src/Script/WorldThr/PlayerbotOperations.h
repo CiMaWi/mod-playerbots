@@ -21,7 +21,6 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotOperation.h"
-#include "PlayerbotRepository.h"
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
@@ -313,7 +312,12 @@ private:
 class GroupAcceptOperation : public PlayerbotOperation
 {
 public:
-    GroupAcceptOperation(ObjectGuid botGuid, bool summon) : _botGuid(botGuid), _summon(summon) {}
+    // answered: the invitation's answer is given (AcceptInvitationAction); grouped: the inviter's name of a person's
+    // invite the core refused because the bot is in a group (groups-2 GR18), noted for the bot's plan
+    GroupAcceptOperation(ObjectGuid botGuid, bool summon, bool answered = false, std::string grouped = {})
+        : _botGuid(botGuid), _summon(summon), _answered(answered), _grouped(std::move(grouped))
+    {
+    }
 
     bool Execute() override
     {
@@ -322,8 +326,8 @@ public:
         if (!botAI)
             return false;
 
-        AcceptInvitationAction accept(botAI, _summon);
-        return accept.Accept();
+        AcceptInvitationAction accept(botAI, _summon, _answered);
+        return _grouped.empty() ? accept.Accept() : accept.NoteGroupedInvite(_grouped);
     }
 
     ObjectGuid GetBotGuid() const override { return _botGuid; }
@@ -337,6 +341,41 @@ public:
 private:
     ObjectGuid _botGuid;
     bool _summon;
+    bool _answered;
+    std::string _grouped;
+};
+
+// Groups-2 GR18: a random bot's planner answered a person's invitation (PlannerService's AnswerPersonInvite, the bot's
+// map thread); the take or the decline on the world thread (AcceptInvitationAction::AnswerPerson)
+class PersonInviteAnswerOperation : public PlayerbotOperation
+{
+public:
+    PersonInviteAnswerOperation(ObjectGuid botGuid, ObjectGuid inviter, bool take, bool grouped, std::string_view reply)
+        : _botGuid(botGuid), _inviter(inviter), _take(take), _grouped(grouped), _reply(reply)
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        PlayerbotAI* botAI = bot ? PlayerbotsMgr::instance().GetPlayerbotAI(bot) : nullptr;
+        return botAI && AcceptInvitationAction::AnswerPerson(botAI, _inviter, _take, _grouped, _reply);
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+
+    uint32 GetPriority() const override { return 50; }
+
+    std::string GetName() const override { return "PersonInviteAnswer"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    ObjectGuid _inviter;
+    bool _take;
+    bool _grouped;
+    std::string _reply;  // Groups-2 GR21: the reply word (the starter's detail)
 };
 
 // True when the leader leads a group of exactly requiredSize members, all connected and all members of the arena team:
@@ -529,43 +568,6 @@ private:
     uint32 m_arenaTeamId;
     std::string m_arenaTeamName;
     bool m_forceRepick;
-};
-
-// Bot logout group cleanup operation
-class BotLogoutGroupCleanupOperation : public PlayerbotOperation
-{
-public:
-    BotLogoutGroupCleanupOperation(ObjectGuid botGuid) : m_botGuid(botGuid) {}
-
-    bool Execute() override
-    {
-        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
-        if (!bot)
-            return false;
-
-        PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
-        if (!botAI)
-            return false;
-
-        Group* group = bot->GetGroup();
-        if (group && !bot->InBattleground() && !bot->InBattlegroundQueue() && IsRealPlayer(botAI->GetMaster()))
-            PlayerbotRepository::instance().Save(botAI);
-
-        return true;
-    }
-
-    ObjectGuid GetBotGuid() const override { return m_botGuid; }
-    uint32 GetPriority() const override { return 70; }
-    std::string GetName() const override { return "BotLogoutGroupCleanup"; }
-
-    bool IsValid() const override
-    {
-        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
-        return bot != nullptr;
-    }
-
-private:
-    ObjectGuid m_botGuid;
 };
 
 // Add player bot operation (for logging in bots from map threads)

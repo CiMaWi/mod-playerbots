@@ -1664,6 +1664,36 @@ void AppendCurrency(CharacterDatabaseTransaction& transaction, Player* bot)
     stmt->SetData(1, bot->GetGUID().GetCounter());
     transaction->Append(stmt);
 }
+
+// WLO.15: what this server's PvP purchases have spent of the bot's points (lasting events in its playerbots DB, from
+// the cache the login preloads on the world thread)
+LoadoutGrantRules::Spent SpentOf(uint32 guid)
+{
+    LoadoutGrantRules::Spent spent;
+    spent.Honor = sRandomPlayerbotMgr.GetValue(guid, LoadoutGrantRules::SpentEvent[0]);
+    spent.ArenaPoints = sRandomPlayerbotMgr.GetValue(guid, LoadoutGrantRules::SpentEvent[1]);
+    return spent;
+}
+
+// Only a raised total is written (a value of 0 would delete the row); the events are exempt from SetValue's day of
+// validity, as the talent stamps are (RandomPlayerbotMgr::CopyEventLocked)
+void SaveSpent(uint32 guid, LoadoutGrantRules::Spent const& before, LoadoutGrantRules::Spent const& after)
+{
+    if (after.Honor != before.Honor)
+        sRandomPlayerbotMgr.SetValue(guid, LoadoutGrantRules::SpentEvent[0], after.Honor);
+
+    if (after.ArenaPoints != before.ArenaPoints)
+        sRandomPlayerbotMgr.SetValue(guid, LoadoutGrantRules::SpentEvent[1], after.ArenaPoints);
+}
+
+// The virtual wallet of a test server: the points less the spent total, never below 0
+PvpGearMgr::Wallet VirtualWallet(Player* bot, LoadoutGrantRules::Spent const& spent)
+{
+    PvpGearMgr::Wallet wallet;
+    wallet.Honor = LoadoutGrantRules::WalletOf(bot->GetHonorPoints(), spent.Honor);
+    wallet.ArenaPoints = LoadoutGrantRules::WalletOf(bot->GetArenaPoints(), spent.ArenaPoints);
+    return wallet;
+}
 }  // namespace
 
 std::vector<uint8> PvpGearMgr::ParseSlotPriority(std::string const& text, std::string& unknown)
@@ -2014,9 +2044,8 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
     if (!bot || !bot->IsInWorld() || !GrantsPvpSet() || !IsLadderBot(bot))
         return 0;
 
-    Wallet wallet;
-    wallet.Honor = bot->GetHonorPoints();
-    wallet.ArenaPoints = bot->GetArenaPoints();
+    LoadoutGrantRules::Spent const spentBefore = SpentOf(guid);
+    Wallet wallet = VirtualWallet(bot, spentBefore);
     NoteWallet(guid, wallet, true);
     // Not even the cheapest catalogue price: no candidates to build (every item costs honor or arena points)
     if (std::none_of(_prices.begin(), _prices.end(), [&wallet](std::pair<uint32, uint32> const& price)
@@ -2055,16 +2084,15 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
     if (purchases.empty())
         return 0;
 
-    // The currency in one character transaction (async); the loadout is memory only (loadouts WLO8)
+    // The prices go into the spent total (async event writes), the points stay; the loadout is memory only (WLO8)
     Loadout& loadout = found->second;
-    CharacterDatabaseTransaction currency = CharacterDatabase.BeginTransaction();
+    LoadoutGrantRules::Spent spent = spentBefore;
     uint32 const now = static_cast<uint32>(time(nullptr));
     uint32 bought = 0;
     for (Purchase const& purchase : purchases)
     {
         CatalogueItem const* item = FindItem(purchase.Entry);
-        bot->ModifyHonorPoints(-static_cast<int32>(purchase.Honor));
-        bot->ModifyArenaPoints(-static_cast<int32>(purchase.ArenaPoints));
+        spent = LoadoutGrantRules::Paid(spent, purchase.Honor, purchase.ArenaPoints);
         LoadoutSlot& data = loadout[purchase.Slot];
         data.Item = purchase.Entry;
         data.Tier = purchase.Tier;
@@ -2078,8 +2106,9 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
         LOG_INFO("playerbots",
                  "PvP gear buy: {} {} {} -> {} ({}) cost {} honor {} arena points, rating {} (needs {}), left {}/{}",
                  bot->GetName(), SlotNames[purchase.Slot], purchase.Old, purchase.Entry, TierLabel(purchase.Tier),
-                 purchase.Honor, purchase.ArenaPoints, rating, item ? item->Rating : 0, bot->GetHonorPoints(),
-                 bot->GetArenaPoints());
+                 purchase.Honor, purchase.ArenaPoints, rating, item ? item->Rating : 0,
+                 LoadoutGrantRules::WalletOf(bot->GetHonorPoints(), spent.Honor),
+                 LoadoutGrantRules::WalletOf(bot->GetArenaPoints(), spent.ArenaPoints));
 
         PurchaseRecord record;
         record.Bot = bot->GetName();
@@ -2099,12 +2128,8 @@ uint32 PvpGearMgr::CheckBuys(uint32 guid)
     if (!bought)
         return 0;
 
-    AppendCurrency(currency, bot);
-    CharacterDatabase.CommitTransaction(currency);
-    Wallet left;
-    left.Honor = bot->GetHonorPoints();
-    left.ArenaPoints = bot->GetArenaPoints();
-    NoteWallet(guid, left, false);
+    SaveSpent(guid, spentBefore, spent);
+    NoteWallet(guid, VirtualWallet(bot, spent), false);
     // The store's set 1 takes the bought items (a bot that wears its PvP set: at its next login or match entry)
     OnLoadoutChanged(bot);
     return bought;
@@ -2285,10 +2310,8 @@ bool PvpGearMgr::HandleGrantCommand(ChatHandler* handler, char const* args)
         bot->ModifyHonorPoints(static_cast<int32>(*honor));
         bot->ModifyArenaPoints(static_cast<int32>(*arenaPoints));
         AppendCurrency(transaction, bot);
-        Wallet now;
-        now.Honor = bot->GetHonorPoints();
-        now.ArenaPoints = bot->GetArenaPoints();
-        mgr.NoteWallet(bot->GetGUID().GetCounter(), now, false);  // not income
+        mgr.NoteWallet(bot->GetGUID().GetCounter(), VirtualWallet(bot, SpentOf(bot->GetGUID().GetCounter())),
+                       false);  // not income
         guids.push_back(bot->GetGUID().GetCounter());
     }
 

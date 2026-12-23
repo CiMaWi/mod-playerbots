@@ -15,6 +15,9 @@
 // 5. a bot a purpose holds is offered nothing; every purpose holds its members but a questing group that plays
 //    (Questing at Ready, WS20a, WS.77), whose member is offered a seat like a lone bot;
 // 6. a failed request is not repeated inside its memory.
+// Groups-2 GR19a adds a seat offered to a person (PersonOffers, PersonSearch): only an elite request offers one, by the
+// bots' rules for its step; once per request; no step waits for it; its yes seats it while a seat of its role is open
+// and the request lives; and a request decides with persons in reach exactly as without them.
 
 #include <algorithm>
 #include <array>
@@ -436,6 +439,99 @@ void CandidatesTable()
     Check(!RecordOffer(request, {1, 0}) && !RecordOffer(request, {16, 0}), "no offer to the asker or a member");
     request.offered.clear();
     Check(!RecordOffer(request, {17, 0}), "no second offer in a round");
+}
+
+// WE6: a seat is offered to a bot whose spec role fills it, not to every bot of a class that could
+void SpecOffers()
+{
+    Tuning const tuning;
+    FriendList const friends;
+    auto const held = [](WhoEntry const&) { return false; };
+    WhoEntry const asker = Who(1, MAGE, 20);
+    constexpr uint8_t TANK = RoleBit(Role::Tank);
+    constexpr uint8_t HEAL = RoleBit(Role::Healer);
+    constexpr uint8_t DAMAGE = RoleBit(Role::Damage);
+    constexpr std::array<Role, 4> SEATS = {Role::Any, Role::Tank, Role::Healer, Role::Damage};
+    constexpr std::array<uint8_t, 3> SPECS = {TANK, HEAL, DAMAGE};
+
+    // 1. The invariant: over every class, spec role, set of open seats (1 to 3, as a mask of the four seat roles in
+    // order, repeats allowed up to the count), candidate level and snapshot step, an offer goes exactly to a
+    // candidate whose spec role fills an open seat of its level
+    size_t combinations = 0;
+    size_t wrong = 0;
+    for (uint8_t classId = 0; classId <= 11; ++classId)
+        for (uint8_t const spec : SPECS)
+            for (size_t first = 0; first < SEATS.size(); ++first)
+                for (size_t count = 1; count <= 3; ++count)
+                    for (uint8_t level : {10, 20, 30})
+                        for (Step const step : {Step::Earshot, Step::Zone, Step::City})
+                        {
+                            std::vector<Role> seats;
+                            for (size_t i = 0; i < count; ++i)
+                                seats.push_back(SEATS[(first + i) % SEATS.size()]);
+                            Request request = MakeRequest(seats, 15, 25, Steps({step}), 1600);
+                            request.step = step;
+                            WhoEntry candidate = Who(2, classId, level);
+                            candidate.roles = spec;
+                            WhoSnapshot who;
+                            who.Add(asker);
+                            who.Add(candidate);
+                            bool const offered = !Candidates(request, asker, who, friends, held, tuning).empty();
+                            bool const fills = level >= 15 && level <= 25 &&
+                                               std::any_of(seats.begin(), seats.end(),
+                                                           [&](Role seat) { return RolesFit(seat, spec); });
+                            ++combinations;
+                            if (offered != fills)
+                                ++wrong;
+                        }
+    Check(wrong == 0, "no offer to a candidate whose spec role fills no open seat, and none lost (" +
+                          std::to_string(combinations) + " combinations, " + std::to_string(wrong) + " wrong)");
+
+    auto const offeredTo = [&](Request const& request, std::vector<WhoEntry> const& entries)
+    {
+        WhoSnapshot who;
+        who.Add(asker);
+        for (WhoEntry const& entry : entries)
+            who.Add(entry);
+        return Guids(Candidates(request, asker, who, friends, held, tuning));
+    };
+    auto const spec = [](uint32_t guid, uint8_t classId, uint8_t roles)
+    {
+        WhoEntry entry = Who(guid, classId, 20);
+        entry.roles = roles;
+        return entry;
+    };
+    std::vector<WhoEntry> const crowd = {spec(10, WARRIOR, TANK),  spec(11, PRIEST, HEAL),  spec(12, PALADIN, DAMAGE),
+                                         spec(13, PRIEST, DAMAGE), spec(14, DRUID, DAMAGE), spec(15, DRUID, TANK),
+                                         spec(16, DRUID, HEAL),    spec(17, MAGE, DAMAGE)};
+
+    // 2. Tank and healer seats: the prot warrior, the holy priest, the bear and the restoration druid, not the
+    // retribution paladin, the shadow priest, the cat druid or the mage
+    Request request = MakeRequest({Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, crowd) == std::set<uint32_t>{10, 11, 15, 16},
+          "tank and healer seats go to tank and healer specs");
+
+    // 3. A damage seat takes the damage specs of hybrids and not the tank or the healer; an Any seat takes every spec
+    request = MakeRequest({Role::Damage}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, crowd) == std::set<uint32_t>{12, 13, 14, 17}, "a damage seat goes to damage specs only");
+    request = MakeRequest({Role::Any}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, crowd).size() == crowd.size(), "an Any seat goes to every spec");
+
+    // 4. An entry without its spec's role goes by its class
+    std::vector<WhoEntry> const unknown = {Who(20, PALADIN, 20), Who(21, MAGE, 20)};
+    request = MakeRequest({Role::Tank}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    Check(offeredTo(request, unknown) == std::set<uint32_t>{20},
+          "unknown spec: the class decides (a paladin may tank)");
+
+    // 5. A seat a take filled is not open
+    request = MakeRequest({Role::Tank, Role::Healer}, 15, 25, Steps({Step::Zone}), 1600);
+    request.step = Step::Zone;
+    request.slots[0].member = 30;
+    Check(offeredTo(request, crowd) == std::set<uint32_t>{11, 16}, "a filled tank seat offers no tank");
 }
 
 void Answers()
@@ -1439,6 +1535,513 @@ private:
     std::array<bool, 7> _brokenHere{};
 };
 
+// Groups-2 GR6: the `asked` row's amount carries the open roles above the seconds (mutant: the mask of every slot, the
+// filled ones too)
+void AskedRows()
+{
+    std::vector<Slot> slots(4);
+    slots[0].role = Role::Tank;
+    slots[1].role = Role::Healer;
+    slots[2].role = Role::Damage;
+    slots[3].role = Role::Damage;
+    uint8_t const all = OpenRoleMask(slots);
+    int64_t const amount = AskedAmount(60, all);
+    Check(all == 14 && AskedRoles(amount) == 14 && AskedSeconds(amount) == 60 && amount == 14 * 65536 + 60,
+          "asked row: tank, healer, two damage open: mask 14 and the seconds 60 decode back from one amount");
+    slots[1].member = 77;
+    uint8_t const without = OpenRoleMask(slots);
+    Check(without == 10 && AskedRoles(AskedAmount(30, without)) == 10 && AskedSeconds(AskedAmount(30, without)) == 30,
+          "asked row: a filled slot's role is left out of the mask (mutant: every slot's role)");
+    std::vector<Slot> any(2);
+    Check(OpenRoleMask(any) == RoleBit(Role::Any) && OpenRoleMask(any) == 1 && OpenRoleMask({}) == 0 &&
+              AskedAmount(45, 0) == 45 && AskedRoles(45) == 0,
+          "asked row: an any slot sets the any bit, no slot gives 0, a mask of 0 leaves the seconds alone");
+    Check(AskedSeconds(AskedAmount(70000, 2)) == 65535 && AskedRoles(AskedAmount(70000, 2)) == 2 &&
+              AskedSeconds(AskedAmount(-5, 2)) == 0 && AskedRoles(AskedAmount(-5, 2)) == 2,
+          "asked row: seconds past 65535 clamp to it, below 0 to 0, and never spill into the mask");
+}
+
+// ---- Groups-2 GR19a: a seat offered to a person ----
+
+// The truth of a person's offer, written apart from the rules: only an elite request offers persons; the asker's
+// side, not in a group, not held by a purpose (TruthHolds), not offered in this request, not the asker or a member;
+// an open slot takes it by its talents' roles (by its class's when it spent none) and level; and the step reaches it
+// as it reaches a bot (a whisper to one known at the friend score, a shout, the zone, the city: both; the guild step
+// none, WGU6's)
+bool TruthPersonOffered(Request const& request, WhoEntry const& asker, WhoEntry const& person, uint32_t score,
+                        Tuning const& tuning)
+{
+    if (request.kind != Kind::EliteQuest || request.state != State::Assembling || person.team != asker.team ||
+        person.grouped || (person.purpose && TruthHolds(person.purposeKind, person.purposeState)) ||
+        request.persons.count(person.guid) || person.guid == request.asker || HasMember(request, person.guid))
+        return false;
+    bool slot = false;
+    for (Slot const& open : request.slots)
+        if (!open.member && person.level >= open.minLevel && person.level <= open.maxLevel &&
+            (person.roles ? SpecFills(open.role, person.roles) : TruthFits(open.role, person.classId)))
+            slot = true;
+    if (!slot)
+        return false;
+    float const dx = person.x - asker.x;
+    float const dy = person.y - asker.y;
+    float const dz = person.z - asker.z;
+    bool const shout = person.mapId == asker.mapId && person.instanceId == asker.instanceId &&
+                       std::sqrt(dx * dx + dy * dy + dz * dz) <= 300.0f;
+    bool const zone = person.zoneId == asker.zoneId;
+    switch (request.step)
+    {
+        case Step::Friends:
+            return score >= tuning.friendScore;
+        case Step::Guild:
+            return false;  // the guilds plan's (WGU6)
+        case Step::Earshot:
+            return shout;
+        case Step::Zone:
+            return zone;
+        case Step::City:
+            return shout || zone;
+        case Step::None:
+            break;
+    }
+    return false;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> BotOffers(std::vector<Offer> const& offers)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> bots;
+    for (Offer const& offer : offers)
+        if (!offer.person)
+            bots.push_back({offer.guid, offer.friendship});
+    return bots;
+}
+
+std::set<uint32_t> PersonGuids(std::vector<Offer> const& offers)
+{
+    std::set<uint32_t> guids;
+    for (Offer const& offer : offers)
+        if (offer.person)
+            guids.insert(offer.guid);
+    return guids;
+}
+
+WhoEntry Person(uint32_t guid, uint8_t classId, uint8_t level)
+{
+    WhoEntry entry = Who(guid, classId, level);
+    entry.person = true;
+    return entry;
+}
+
+void PersonOffers()
+{
+    Tuning const tuning;
+    uint32_t const now = 1000;
+    FailedMemory const memory;
+    WhoEntry asker = Who(1, WARRIOR, 20);
+    asker.zoneId = 12;
+    asker.mapId = 0;
+    asker.guildId = 7;
+    WhoEntry zoneBot = Who(14, MAGE, 20);
+    zoneBot.zoneId = 12;
+    zoneBot.mapId = 0;
+    zoneBot.x = 10.0f;
+    WhoSnapshot bots;
+    bots.Add(asker);
+    bots.Add(zoneBot);
+
+    WhoEntry known = Person(50, PRIEST, 20);  // far away, known at 80
+    WhoEntry weak = Person(51, PRIEST, 20);   // known at 40, below the friend score
+    WhoEntry guild = Person(52, PRIEST, 20);  // in the asker's guild: the guild step is WGU6's
+    guild.guildId = 7;
+    WhoEntry shout = Person(53, MAGE, 20);  // within a shout, in another zone, known at 70
+    shout.mapId = 0;
+    shout.zoneId = 98;
+    shout.x = 250.0f;
+    WhoEntry zone = Person(54, MAGE, 20);
+    zone.zoneId = 12;
+    zone.mapId = 2;
+    WhoEntry grouped = zone;
+    grouped.guid = 55;
+    grouped.grouped = true;
+    WhoEntry held = zone;
+    held.guid = 56;
+    held.purpose = true;
+    WhoEntry otherSide = zone;
+    otherSide.guid = 57;
+    otherSide.team = 1;
+    WhoEntry tooHigh = zone;
+    tooHigh.guid = 58;
+    tooHigh.level = 50;
+    WhoEntry healer = Person(59, PALADIN, 20);  // its talents heal; neither open slot heals
+    healer.zoneId = 12;
+    healer.roles = RoleBit(Role::Healer);
+    WhoEntry untalented = Person(60, PALADIN, 20);  // no talents: its class may tank
+    untalented.zoneId = 12;
+    WhoSnapshot who = bots;
+    for (WhoEntry const& entry :
+         {known, weak, guild, shout, zone, grouped, held, otherSide, tooHigh, healer, untalented})
+        who.Add(entry);
+    std::map<uint32_t, uint32_t> const scores = {{50, 80}, {51, 40}, {53, 70}};
+    auto const knows = [&scores](uint32_t guid)
+    {
+        auto const it = scores.find(guid);
+        return it == scores.end() ? uint32_t{0} : it->second;
+    };
+    auto const whoHeld = [](WhoEntry const& entry) { return WhoHeld(entry); };
+
+    Check(who.entries.size() == 2 && who.persons.size() == 11 && !who.Find(54) && who.InZone(12).size() == 2 &&
+              who.Find(14),
+          "GR19a: a person goes to the persons list, never to entries, Find or InZone (the bots' paths)");
+    WhoSnapshot again = who;
+    again.Add(zone);
+    Check(again.persons.size() == 11, "GR19a: a person listed is not added again");
+
+    Request elite = MakeRequest({Role::Tank, Role::Damage}, 15, 25,
+                                Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City}), now + 600);
+    elite.kind = Kind::EliteQuest;
+    Check(Begin(elite, memory, now, tuning) == Start::Ok, "GR19a: an elite request begins");
+    std::map<Step, std::set<uint32_t>> const expected = {{Step::Friends, {50, 53}},
+                                                         {Step::Guild, {}},
+                                                         {Step::Earshot, {53}},
+                                                         {Step::Zone, {54, 60}},
+                                                         {Step::City, {53, 54, 60}}};
+    for (auto const& [step, persons] : expected)
+    {
+        elite.step = step;
+        std::vector<Offer> const offers = Candidates(elite, asker, who, {}, whoHeld, knows, tuning);
+        Check(PersonGuids(offers) == persons,
+              "GR19a: the " + std::string(StepWord(step)) +
+                  " step offers the persons it reaches as it reaches a bot (not grouped, held, the other side, "
+                  "beyond the band or of a role no open slot takes)");
+        Check(BotOffers(offers) == BotOffers(Candidates(elite, asker, bots, {}, whoHeld, knows, tuning)),
+              "GR19a: the " + std::string(StepWord(step)) + " step's bot offers are those without persons");
+        bool botsFirst = true;
+        for (size_t index = 1; index < offers.size(); ++index)
+            botsFirst = botsFirst && (offers[index - 1].person <= offers[index].person);
+        Check(botsFirst, "GR19a: the bots' offers come before the persons'");
+        for (Offer const& offer : offers)
+            if (offer.person)
+                Check(offer.friendship == (knows(offer.guid) >= tuning.friendScore ? knows(offer.guid) : 0),
+                      "GR19a: a person's friendship is its acquaintance score at the friend score, else 0");
+    }
+    elite.step = Step::Friends;
+    Check(PersonGuids(Candidates(elite, asker, who, {}, whoHeld, tuning)).empty(),
+          "GR19a: without the acquaintance scores the friends step reaches no person");
+
+    for (uint8_t kind = 0; kind < GroupPurposeRules::KIND_WORDS.size(); ++kind)
+    {
+        Request other = elite;
+        other.kind = static_cast<Kind>(kind);
+        bool none = true;
+        for (auto const& [step, persons] : expected)
+        {
+            other.step = step;
+            none = none && PersonGuids(Candidates(other, asker, who, {}, whoHeld, knows, tuning)).empty();
+        }
+        Check(none == (other.kind != Kind::EliteQuest) && OffersPersons(other.kind) == (other.kind == Kind::EliteQuest),
+              "GR19a: only an elite request offers a person; a dungeon, meet, questing or company request none (" +
+                  std::string(GroupPurposeRules::KindWord(other.kind)) + ")");
+    }
+
+    // The record: once per request (a new round keeps it), never in offered or asked
+    elite.step = Step::Zone;
+    uint32_t const ends = elite.stepEnds;
+    uint32_t const nextCheck = NextCheck(elite, now);
+    Check(RecordOffer(elite, {54, 0, true}) && elite.persons.count(54) && !elite.offered.count(54) &&
+              !elite.asked.count(54) && !RecordOffer(elite, {54, 0, true}),
+          "GR19a: a person's offer is recorded once, in persons only");
+    Check(elite.stepEnds == ends && elite.deadline == now + 600 && NextCheck(elite, now) == nextCheck,
+          "GR19a: a person's offer leaves the step's end and the deadline as they were");
+    Check(!Guids(Candidates(elite, asker, who, {}, whoHeld, knows, tuning)).count(54),
+          "GR19a: a person offered is no candidate again in the request");
+    StartRound(elite, now, tuning);
+    elite.step = Step::Zone;
+    Check(!RecordOffer(elite, {54, 0, true}) && elite.persons.count(54),
+          "GR19a: a new round does not offer the person again");
+    Check(Receive(elite, {54, elite.serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now) == Heard::NotOffered,
+          "GR19a: no planner answer counts for a person");
+
+    // A step never waits for a person: with only a person offered it is over at once; with a bot, at the bot's answer
+    elite.offersMade = false;
+    OffersMade(elite);
+    Check(StepOver(elite, now), "GR19a: a step whose only offer went to a person does not wait for it");
+    Check(RecordOffer(elite, {14, 0}) && !StepOver(elite, now) &&
+              Receive(elite, {14, elite.serial, false, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now) == Heard::Counted &&
+              StepOver(elite, now),
+          "GR19a: the step ends when its bots have answered, the person's offer open");
+
+    // The person's yes: a seat of its role while the request lives, else no_offer, full or over
+    Request seats = MakeRequest({Role::Any, Role::Tank}, 15, 25, Steps({Step::Zone}), now + 600);
+    seats.kind = Kind::EliteQuest;
+    Begin(seats, memory, now, tuning);
+    RecordOffer(seats, {60, 0, true});
+    RecordOffer(seats, {54, 0, true});
+    RecordOffer(seats, {61, 0, true});
+    Check(TakeSeat(seats, {99, 0, true, MAGE, 20}, now) == SeatTake::NoOffer,
+          "GR19a: a person never offered the request takes no seat (no_offer)");
+    Check(TakeSeat(seats, {60, 0, true, WARRIOR, 20, 0.0f, 0}, now) == SeatTake::Seated &&
+              seats.slots[1].member == 60 && !seats.slots[0].member && seats.slots[1].memberClass == WARRIOR &&
+              seats.slots[1].memberLevel == 20,
+          "GR19a: a warrior's yes takes the tank slot before the any slot (by its class's roles, no talents)");
+    Check(TakeSeat(seats, {60, 0, true, WARRIOR, 20}, now) == SeatTake::NoOffer && !seats.persons.count(60),
+          "GR19a: a seated person's second yes is no_offer");
+    Check(TakeSeat(seats, {54, 0, true, MAGE, 30}, now) == SeatTake::Full && !seats.slots[0].member,
+          "GR19a: a yes beyond every open slot's band is full");
+    Check(TakeSeat(seats, {54, 0, true, MAGE, 20}, now) == SeatTake::Seated && seats.slots[0].member == 54,
+          "GR19a: a mage's yes takes the any slot");
+    Check(TakeSeat(seats, {61, 0, true, MAGE, 20}, now) == SeatTake::Full, "GR19a: a late yes at a full party is full");
+    OffersMade(seats);
+    Check(StepOver(seats, now) && Advance(seats, now, tuning).taken.empty() && seats.state == State::Gathering,
+          "GR19a: the person's seat filling the last slot ends the step: the party gathers");
+    Check(TakeSeat(seats, {61, 0, true, MAGE, 20}, now) == SeatTake::Full, "GR19a: a yes at Gathering is full");
+    Request late = MakeRequest({Role::Damage}, 15, 25, Steps({Step::Zone}), now + 600);
+    late.kind = Kind::EliteQuest;
+    Begin(late, memory, now, tuning);
+    RecordOffer(late, {54, 0, true});
+    Check(TakeSeat(late, {54, 0, true, MAGE, 20}, now + 600) == SeatTake::Over && !late.slots[0].member,
+          "GR19a: a yes at the deadline is over");
+    Check(TakeSeat(late, {54, 0, true, PALADIN, 20, 0.0f, RoleBit(Role::Healer)}, now) == SeatTake::Full,
+          "GR19a: a yes by talents that fill no open role is full (a healer at a damage slot)");
+    End(late, EndReason::Cancelled);
+    Check(late.persons.empty() && TakeSeat(late, {54, 0, true, MAGE, 20}, now) == SeatTake::Over,
+          "GR19a: an ended request forgets its persons; a yes then is over");
+
+    // GR19b: a last step that is over while a person's offer is open waits for that yes until personSeconds after the
+    // latest person offer (never past the deadline), then fails; without a person's offer it fails at once
+    Request wait = MakeRequest({Role::Any}, 15, 25, Steps({Step::Earshot}), now + 600);
+    wait.kind = Kind::EliteQuest;
+    Begin(wait, memory, now, tuning);
+    RecordOffer(wait, {54, 0, true});
+    PersonsAsked(wait, now, tuning);
+    OffersMade(wait);
+    Request alone = wait;
+    alone.persons.clear();
+    alone.personUntil = 0;
+    Advance(alone, now, tuning);
+    Check(alone.state == State::Ended && alone.reason == EndReason::Failed,
+          "GR19b: a last step without a person's offer fails at its end");
+    Advance(wait, now, tuning);
+    Check(wait.state == State::Assembling && wait.personUntil == now + tuning.personSeconds &&
+              NextCheck(wait, now) == wait.personUntil,
+          "GR19b: a last step with a person's offer open waits for the yes until personSeconds");
+    Advance(wait, now + 1, tuning);
+    Check(wait.state == State::Assembling && TakeSeat(wait, {54, 0, true, MAGE, 20}, now + 1) == SeatTake::Seated,
+          "GR19b: the person's yes while the request waits takes the seat");
+    Check(Advance(wait, now + 1, tuning).taken.empty() && wait.state == State::Gathering,
+          "GR19b: the person's seat filling the last slot gathers the party");
+    Request lapse = MakeRequest({Role::Any}, 15, 25, Steps({Step::Earshot}), now + 30);
+    lapse.kind = Kind::EliteQuest;
+    Begin(lapse, memory, now, tuning);
+    RecordOffer(lapse, {54, 0, true});
+    PersonsAsked(lapse, now, tuning);
+    OffersMade(lapse);
+    Advance(lapse, now, tuning);
+    Check(lapse.state == State::Assembling && lapse.personUntil == std::min(now + tuning.personSeconds, now + 30),
+          "GR19b: the wait for a person ends at the deadline at the latest");
+    Advance(lapse, lapse.personUntil, tuning);
+    Check(!Live(lapse) && lapse.persons.empty(),
+          "GR19b: no yes by the wait's end: the request ends, its persons forgotten");
+    Check(SeatWord(SeatTake::Seated) == "seated" && SeatWord(SeatTake::Full) == "full" &&
+              SeatWord(SeatTake::Over) == "over" && SeatWord(SeatTake::NoOffer) == "no_offer",
+          "GR19a: the seat words");
+}
+
+// GR19a's search: each generated request runs twice, over the who data with persons and over the same bots without
+// them, every bot answering both alike and no person answering. The two must decide alike at every look (requests
+// without a person in reach decide exactly as before: the persons change no bot's offer, no step's end, no seat); the
+// persons offered must be exactly the truth's; no person is offered twice in a request, sits in offered, or outlives
+// its request's end; and no person reaches the bots' index
+void PersonSearch()
+{
+    int compared = 0;
+    int personOffers = 0;
+    int diverged = 0;
+    int wrongSet = 0;
+    int twice = 0;
+    int waited = 0;
+    int indexed = 0;
+    int kept = 0;
+    int holds = 0;
+    int unheld = 0;
+    std::string first;
+    for (int index = 0; index < CASES; ++index)
+    {
+        uint64_t const seed = SEED ^ (static_cast<uint64_t>(index + 1) * 0x2545F4914F6CDD1Dull);
+        Rng rng{seed ? seed : 1};
+        World world = MakeWorld(rng);
+        WhoSnapshot withPersons = world.who;
+        std::map<uint32_t, uint32_t> scores;
+        uint32_t const count = rng.Range(0, 6);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            WhoEntry person;
+            person.guid = 5000 + i;
+            person.person = true;
+            person.zoneId = rng.Range(12, 14);
+            person.mapId = rng.Chance(800) ? 0 : 1;
+            person.instanceId = rng.Chance(850) ? 0 : 3;
+            person.x = static_cast<float>(rng.Range(0, 1200)) - 600.0f;
+            person.y = static_cast<float>(rng.Range(0, 1200)) - 600.0f;
+            person.guildId = std::array<uint32_t, 3>{0, 7, 8}[rng.Below(3)];
+            person.level = static_cast<uint8_t>(rng.Range(10, 30));
+            person.classId = CLASSES[rng.Below(CLASSES.size())];
+            person.team = rng.Chance(750) ? 0 : 1;
+            person.purpose = rng.Chance(200);
+            person.purposeKind = static_cast<uint8_t>(rng.Below(GroupPurposeRules::KIND_WORDS.size()));
+            person.purposeState = static_cast<uint8_t>(rng.Below(3));
+            person.grouped = rng.Chance(200);
+            person.roles = std::array<uint8_t, 4>{0, RoleBit(Role::Tank), RoleBit(Role::Healer),
+                                                  RoleBit(Role::Damage)}[rng.Below(4)];
+            withPersons.Add(person);
+            scores[person.guid] = rng.Chance(500) ? rng.Range(0, 150) : 0;
+        }
+        for (WhoEntry const& person : withPersons.persons)
+        {
+            bool inZone = false;
+            for (uint32_t const at : withPersons.InZone(person.zoneId))
+                inZone = inZone || withPersons.entries[at].guid == person.guid;
+            if (withPersons.Find(person.guid) || inZone || withPersons.entries.size() != world.who.entries.size())
+                ++indexed;
+        }
+        auto const knows = [&scores](uint32_t guid)
+        {
+            auto const it = scores.find(guid);
+            return it == scores.end() ? uint32_t{0} : it->second;
+        };
+        auto const held = [](WhoEntry const& entry) { return WhoHeld(entry); };
+        Tuning const tuning = MakeTuning(rng);
+        uint32_t now = 1000;
+        Request a = GenerateRequest(rng, now);
+        a.kind =
+            rng.Chance(600) ? Kind::EliteQuest : static_cast<Kind>(rng.Below(GroupPurposeRules::KIND_WORDS.size()));
+        FailedMemory const memory;
+        if (Begin(a, memory, now, tuning) != Start::Ok)
+            continue;
+        Request b = a;
+        std::map<uint32_t, int> offeredPersons;
+        auto const fault = [&](int& counter, std::string const& what)
+        {
+            ++counter;
+            if (first.empty())
+                first = "case " + std::to_string(index) + ": " + what;
+        };
+        for (int turn = 0; turn < 16 && Live(a); ++turn)
+        {
+            if (a.state == State::Assembling && !a.offersMade)
+            {
+                std::vector<Offer> const offersA =
+                    Candidates(a, world.asker, withPersons, world.friends, held, knows, tuning);
+                std::vector<Offer> const offersB =
+                    Candidates(b, world.asker, world.who, world.friends, held, knows, tuning);
+                if (BotOffers(offersA) != BotOffers(offersB) || PersonGuids(offersB).size())
+                    fault(diverged, "the bots' offers differ with persons");
+                std::set<uint32_t> want;
+                for (WhoEntry const& person : withPersons.persons)
+                    if (TruthPersonOffered(a, world.asker, person, knows(person.guid), tuning))
+                        want.insert(person.guid);
+                if (PersonGuids(offersA) != want)
+                    fault(wrongSet, "the persons offered at " + std::string(StepWord(a.step)) + " are not the truth's");
+                for (Offer const& offer : offersA)
+                {
+                    if (offer.person &&
+                        offer.friendship != (knows(offer.guid) >= tuning.friendScore ? knows(offer.guid) : 0))
+                        fault(wrongSet, "a person's friendship is not its acquaintance score");
+                    if (RecordOffer(a, offer) && offer.person)
+                    {
+                        ++personOffers;
+                        PersonsAsked(a, now, tuning);
+                        if (++offeredPersons[offer.guid] > 1)
+                            fault(twice, "a person offered twice in a request");
+                    }
+                }
+                for (Offer const& offer : offersB)
+                    RecordOffer(b, offer);
+                OffersMade(a);
+                OffersMade(b);
+                std::vector<uint32_t> guids;
+                for (auto const& [guid, offered] : a.offered)
+                {
+                    guids.push_back(guid);
+                    if (a.persons.count(guid))
+                        fault(waited, "a person in offered");
+                }
+                std::sort(guids.begin(), guids.end());
+                for (uint32_t const guid : guids)
+                {
+                    WhoEntry const* entry = world.who.Find(guid);
+                    if (!entry || !rng.Chance(700))
+                        continue;
+                    Answer const answer{guid,
+                                        a.serial,
+                                        rng.Chance(500),
+                                        entry->classId,
+                                        entry->level,
+                                        static_cast<float>(rng.Below(500)),
+                                        ClassRoles(entry->classId)};
+                    uint32_t const at = now + rng.Below(4);
+                    if (Receive(a, answer, at) != Receive(b, answer, at))
+                        fault(diverged, "an answer heard differently");
+                }
+            }
+            if (StepOver(a, now) != StepOver(b, now))
+                fault(diverged, "the step's end differs");
+            if (!StepOver(a, now))
+                now = std::min(a.stepEnds, a.deadline);
+            bool const personOpen = !a.persons.empty() && now < std::min(a.personUntil, a.deadline);
+            Advance(a, now, tuning);
+            Change const change = Advance(b, now, tuning);
+            // GR19b: where the request without persons fails at its last step, the one with a person's offer open
+            // waits for the yes until personSeconds after that offer, then fails without one; else they stay alike
+            if (b.state == State::Ended && b.reason == EndReason::Failed)
+            {
+                if (personOpen != (Live(a) && a.state == State::Assembling))
+                    fault(unheld, personOpen ? "a person's open offer did not hold the request"
+                                             : "a request waited without a person's open offer");
+                if (personOpen)
+                {
+                    if (NextCheck(a, now) != std::min(a.personUntil, a.deadline))
+                        fault(unheld, "the wait for a person is not looked at its end");
+                    Advance(a, std::min(a.personUntil, a.deadline), tuning);
+                    if (Live(a))
+                        fault(unheld, "the wait for a person does not end");
+                    ++holds;
+                    break;
+                }
+            }
+            if (a.state == State::Gathering && rng.Chance(400) && !change.taken.empty())
+            {
+                Lose(a, change.taken.front(), now, tuning);
+                Lose(b, change.taken.front(), now, tuning);
+            }
+            ++compared;
+            std::vector<uint32_t> membersA;
+            std::vector<uint32_t> membersB;
+            for (Slot const& slot : a.slots)
+                membersA.push_back(slot.member);
+            for (Slot const& slot : b.slots)
+                membersB.push_back(slot.member);
+            if (a.state != b.state || a.reason != b.reason || a.step != b.step || a.serial != b.serial ||
+                a.stepEnds != b.stepEnds || a.deadline != b.deadline || membersA != membersB || a.asked != b.asked ||
+                NextCheck(a, now) != NextCheck(b, now))
+                fault(diverged, "the requests decided differently at " + std::to_string(now));
+            if (a.state == State::Gathering)
+                break;
+        }
+        if (!Live(a) && !a.persons.empty())
+            fault(kept, "an ended request kept its persons");
+    }
+    std::cout << "GR19a search: " << compared << " looks compared, " << personOffers << " person offers; diverged "
+              << diverged << ", wrong sets " << wrongSet << ", twice " << twice << ", waited " << waited << ", indexed "
+              << indexed << ", kept " << kept << ", held " << holds << ", unheld " << unheld
+              << (first.empty() ? "" : "; first: " + first) << "\n";
+    Check(diverged == 0, "GR19a: requests decide alike with and without persons in reach");
+    Check(wrongSet == 0, "GR19a: the persons offered are exactly the truth's, with their acquaintance scores");
+    Check(twice == 0 && waited == 0 && kept == 0,
+          "GR19a: a person is offered once per request, never waited for, forgotten at the end");
+    Check(indexed == 0, "GR19a: no person reaches the bots' index (entries, Find, InZone)");
+    Check(unheld == 0 && holds > 0, "GR19b: a person's open offer holds a failing request until personSeconds");
+    Check(compared > 1000 && personOffers > 100, "GR19a: the search compares looks and offers persons");
+}
+
 void Search()
 {
     questingOffered = 0;
@@ -1470,6 +2073,7 @@ int main()
     Cities();
     StepOrder();
     CandidatesTable();
+    SpecOffers();
     Answers();
     BestFits();
     SpecTakes();
@@ -1478,7 +2082,10 @@ int main()
     RequestMoves();
     Memory();
     Needs();
+    AskedRows();
+    PersonOffers();
     Search();
+    PersonSearch();
 
     std::cout << "assembly-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

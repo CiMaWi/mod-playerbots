@@ -147,6 +147,9 @@ void LadderRule()
     Check(LadderBot(true, team3v3), "ladder: a team in a real slot makes a ladder bot");
     Check(!LadderBot(false, team3v3), "ladder: not a random bot at the maximum level: no ladder bot");
     Check(!LadderBot(true, std::array<uint32_t, 3>{}), "ladder: no team: no ladder bot");
+    Check(!InArenaTeam(honorOnly), "arena team: honor in the fourth slot's field is no arena team");
+    Check(InArenaTeam(team3v3), "arena team: a team in a real slot is an arena team");
+    Check(!InArenaTeam(std::array<uint32_t, 3>{}), "arena team: no team: no arena team");
 }
 
 void SlotRule()
@@ -261,11 +264,44 @@ void DiscardWritesRule()
     Check(IndexIn(batch, LoadoutStoreRules::Write::StoreRow) < IndexIn(batch, LoadoutStoreRules::Write::DeleteStoreRow),
           "replace: a batch's row delete follows its row writes, so a replace is two batches");
 }
+
+// WLO.15: a test server's purchase raises the spent total and leaves the points; the wallet is points less the total
+void WalletRule()
+{
+    Check(WalletOf(1000, 300) == 700, "wallet: 1000 points less 300 spent is 700");
+    Check(WalletOf(1000, 0) == 1000, "wallet: nothing spent, the whole points");
+    Check(WalletOf(300, 300) == 0, "wallet: points equal to the total, nothing left");
+    Check(WalletOf(200, 300) == 0, "wallet: a copied-in value below the total is 0, never below");
+    Check(!(1 <= WalletOf(200, 300)), "wallet: below the total, not even a price of 1 is paid (nothing bought)");
+
+    // A purchase of 400 honor and 20 arena points off 1000 / 100 points with 300 / 50 already spent
+    uint32_t const honorPoints = 1000;
+    uint32_t const arenaPoints = 100;
+    Spent before;
+    before.Honor = 300;
+    before.ArenaPoints = 50;
+    Check(400 <= WalletOf(honorPoints, before.Honor) && 20 <= WalletOf(arenaPoints, before.ArenaPoints),
+          "purchase: the wallet pays the price");
+    Spent const after = Paid(before, 400, 20);
+    Check(honorPoints == 1000 && arenaPoints == 100, "purchase: the points stay as they were");
+    Check(after.Honor == before.Honor + 400 && after.ArenaPoints == before.ArenaPoints + 20,
+          "purchase: the total rises by the price");
+    Check(WalletOf(honorPoints, after.Honor) == 300 && WalletOf(arenaPoints, after.ArenaPoints) == 30,
+          "purchase: the wallet falls by exactly the price");
+    Spent const none = Paid(after, 0, 0);
+    Check(none.Honor == after.Honor && none.ArenaPoints == after.ArenaPoints, "purchase: a price of 0 keeps the total");
+
+    // Earned points after a purchase grow the wallet again; the total stays
+    Check(WalletOf(honorPoints + 500, after.Honor) == 800, "income: 500 earned honor after the purchase, wallet 800");
+    Check(SpentAfter(UINT32_MAX - 5, 10) == UINT32_MAX, "total: saturates at the maximum, never wraps");
+    Check(std::string(SpentEvent[0]) != SpentEvent[1], "events: honor and arena totals have their own names");
+}
 }  // namespace
 
 int main()
 {
     GateRule();
+    WalletRule();
     VendorRule();
     OverlayRule();
     LadderRule();

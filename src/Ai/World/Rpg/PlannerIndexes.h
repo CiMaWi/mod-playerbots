@@ -921,6 +921,9 @@ struct WhoEntry
     std::uint8_t level{0};
     std::uint8_t classId{0};
     std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
+    // The role its spec fills, one AssemblyRules::RoleBit (DungeonAsk::SpecRoles); 0: unknown, the offers then go by
+    // the class (AssemblyRules::ClassRoles)
+    std::uint8_t roles{0};
     // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own), with its kind
     // and state (GroupPurposeRules' numbers; groups-guilds WS20a: a questing group that plays holds nobody against an
     // offer, AssemblyRules::WhoHeld). The purpose view has its own update, so they may be one refresh old: a step that
@@ -928,21 +931,35 @@ struct WhoEntry
     bool purpose{false};
     std::uint8_t purposeKind{0};
     std::uint8_t purposeState{0};
+    // Groups-2 GR19a: a person (IsPersonPlayer: a client's player or the test player), never a bot: no planner answers
+    // for it. Its `roles` by its spec like a bot's, 0 (its class's) while it has no talent spent; whether it is in a
+    // group at all; a bot's entry leaves both flags false
+    bool person{false};
+    bool grouped{false};
 };
 
 // The online random bots per zone, filled in the crowding pass (no second pass over the players) and published with
-// it. Immutable after its publish; every guid listed in byZone resolves in byGuid
+// it. Immutable after its publish; every guid listed in byZone resolves in byGuid. The persons online (GR19a) are a
+// list of their own, outside entries, byGuid and byZone: Find, InZone and every walk over entries see the bots only
 struct WhoSnapshot
 {
     std::vector<WhoEntry> entries;
+    std::vector<WhoEntry> persons;  // WhoEntry::person; assembly offers them a seat (AssemblyRules::Candidates)
     std::unordered_map<std::uint32_t, std::uint32_t> byGuid;               // guid -> index in entries
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byZone;  // zone -> indexes in entries
     std::uint32_t takenMs{0};
     std::uint64_t sequence{0};  // the crowding snapshot's number
 
-    // A guid already listed is not added again
+    // A guid already listed is not added again; a person goes to persons
     void Add(WhoEntry const& entry)
     {
+        if (entry.person)
+        {
+            if (std::none_of(persons.begin(), persons.end(),
+                             [&entry](WhoEntry const& person) { return person.guid == entry.guid; }))
+                persons.push_back(entry);
+            return;
+        }
         std::uint32_t const index = static_cast<std::uint32_t>(entries.size());
         if (!byGuid.emplace(entry.guid, index).second)
             return;

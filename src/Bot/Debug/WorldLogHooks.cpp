@@ -30,10 +30,12 @@
 #include "QuestDef.h"
 #include "QuestFailRows.h"
 #include "QuestStatEvents.h"
+#include "Scene.h"
 #include "ScriptMgr.h"
 #include "SpecRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Stage.h"
 #include "Timer.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -554,6 +556,13 @@ public:
         if (!player)
             return;
 
+        // A recording player's frame at its death (awareness-4 AU42: a staged try that ends in death is written with
+        // it); the player's own recording, on the thread that updates its map
+        if (Scene::AnyPlayer())
+            Scene::SamplePlayer(player, true);
+        if (Stage::Any())
+            Stage::OnDied(player);
+
         DeathEdge::Killer unnamed;
         LifeKiller* named = player->CustomData.Get<LifeKiller>(LIFE_KILLER_KEY);
         WriteDeath(player, named ? named->killer : unnamed);
@@ -685,6 +694,12 @@ public:
     {
         if (!killer || !killed)
             return;
+
+        // A staging player's death is marked at the kill too (awareness-4 AU42): the death's edge waits for the
+        // player's next update, and a revive before it (the headless test player revives itself in the world tick)
+        // would hide the death from the stage
+        if (Stage::Any())
+            Stage::OnDied(killed);
 
         ObjectGuid const owner = killer->GetOwnerGUID();
         bool const pet = owner.IsPlayer();

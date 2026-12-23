@@ -20,6 +20,7 @@
 #include "AcquaintanceMgr.h"
 #include "AsyncCallbackProcessor.h"
 #include "BotKind.h"
+#include "BotPastMgr.h"
 #include "BotStores.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -31,9 +32,11 @@
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
+#include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -145,7 +148,7 @@ bool InArenaTeam(Player* bot)
     if (!bot)
         return false;
 
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
         if (bot->GetArenaTeamId(slot))
             return true;
 
@@ -241,7 +244,7 @@ constexpr uint32 RetireCandidates = 50;          // bots a pass checks against t
 constexpr uint32 RetireCreateAttempts = 3;       // tries per replacement before it is given up
 constexpr uint32 RetireSummarySeconds = 3600;    // between two summary lines
 constexpr size_t RetireRecordsKept = 5;          // the last retires and creations the status lists
-constexpr uint32 CreateConfirmRetrySeconds = 5;  // a missing row is looked for again (several async DB workers)
+constexpr uint32 CreateConfirmRetrySeconds = 5;  // a missing row is looked for again
 
 struct RetireRecord
 {
@@ -309,14 +312,7 @@ Retire& GetRetire()
 }
 
 // Whether the character cache has the character in an arena team
-bool InArenaTeam(CharacterCacheEntry const& entry)
-{
-    for (uint32 const teamId : entry.ArenaTeamId)
-        if (teamId)
-            return true;
-
-    return false;
-}
+bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::InArenaTeam(entry.ArenaTeamId); }
 
 // The protections the world thread knows without a query: online, away, a clone account, and the character cache's
 // arena teams and group (the pass's query checks those again in the DB)
@@ -646,7 +642,7 @@ void LogCreateFailure(PopulationPolicy::CreateEntry const& entry, PopulationPoli
     if (decision == PopulationPolicy::CreateDecision::GaveUp)
         LOG_ERROR("playerbots",
                   "[Population] create gave up: account {} class {} (replacing {} #{}) after {} attempts, last: {}; "
-                  "the roster is short by 1 until the next restart (the factory refills accounts at startup); "
+                  "the roster is short by 1 until the level-1 stream or a resize fills it (a restart does not); "
                   "retires pause until .reload config",
                   entry.account, entry.classId, entry.retiredName, entry.retiredGuid, entry.attempts + 1, why);
     else
@@ -1503,7 +1499,7 @@ void StreamNoteWait(Stream& stream, PopulationPolicy::StreamWait wait, uint32 ro
     stream.waitSince = now;
 }
 
-// The made bot joins the roster once its row is found; a missing row is looked for again (several async DB workers)
+// The made bot joins the roster once its row is found; a missing row is looked for again
 void StartStreamConfirm(Stream& stream)
 {
     uint32 const guid = stream.confirmGuid;
@@ -2094,7 +2090,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     facts.inBattlefield = bot->InBattlefield();
     facts.lfgActive = sLFGMgr->GetState(bot->GetGUID()) != lfg::LFG_STATE_NONE;
     // Logged in over the cap by a ladder move (PvP gear comes off before a depart), or its team arrives or departs
-    for (uint8 slot = 0; slot < MAX_ARENA_SLOT && !facts.ladderMoving; ++slot)
+    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS && !facts.ladderMoving; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
         facts.ladderMoving = teamId && LadderMgr::Instance().IsMoving(teamId);
@@ -2512,6 +2508,50 @@ bool Population::HandleResizeCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage(
         "Resize: roster toward {} characters{}; the plan and the result go to Playerbots.log ([Population] resize)",
         resize.target, planOnly ? " (plan only)" : "");
+    return true;
+}
+
+bool Population::HandleRetireCommand(ChatHandler* handler, char const* args)
+{
+    std::string const target = args ? args : "";
+    std::string name = target;
+    ObjectGuid guid = ObjectGuid::Empty;
+    if (normalizePlayerName(name))
+        guid = sCharacterCache->GetCharacterGuidByName(name);
+
+    CharacterCacheEntry const* entry = guid.IsEmpty() ? nullptr : sCharacterCache->GetCharacterCacheByGuid(guid);
+    if (!entry)
+    {
+        handler->PSendSysMessage("RETIRE {} refused missing", target);
+        return false;
+    }
+
+    // Copies: the core's delete drops the cache entry
+    std::string const botName = entry->Name;
+    uint32 const account = entry->AccountId;
+    std::vector<uint32> const& accounts = sPlayerbotAIConfig.RandomBotAccounts;
+    if (std::find(accounts.begin(), accounts.end(), account) == accounts.end())
+    {
+        handler->PSendSysMessage("RETIRE {} refused account", botName);
+        return false;
+    }
+
+    if (ObjectAccessor::FindConnectedPlayer(guid) && sRandomPlayerbotMgr.GetPlayerBot(guid))
+        sRandomPlayerbotMgr.LogoutPlayerBot(guid);
+    if (ObjectAccessor::FindConnectedPlayer(guid))
+    {
+        handler->PSendSysMessage("RETIRE {} refused online", botName);
+        return false;
+    }
+
+    uint32 const counter = guid.GetCounter();
+    std::size_t const statements = BotPastMgr::Instance().Statements(counter).size();
+    std::size_t const colours = BotPastMgr::Instance().Colours(counter).size();
+    BotStores::Delete(counter, account);
+    handler->PSendSysMessage("RETIRE {} #{} deleted, past {} statements {} colours", botName, counter, statements,
+                             colours);
+    LOG_INFO("playerbots", "[Population] test retire: {} (#{}, account {}), past {} statements {} colours", botName,
+             counter, account, statements, colours);
     return true;
 }
 

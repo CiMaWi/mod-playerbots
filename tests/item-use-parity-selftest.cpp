@@ -15,6 +15,7 @@
 // bot's own packed guid), synthetic lines transcribed from their builders before the scripts were changed.
 // Run: item-use-parity-selftest <module root>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -585,6 +586,15 @@ int main(int argc, char** argv)
     std::vector<std::uint8_t> const spotBytes = UsePacketBytes(spot);
     Check(spotBytes.size() == 20 + 4 + 1 + 12 && spotBytes[24] == 0 && spotBytes[28] == 0x3f,
           "a spot: mask, empty packed guid, three floats");
+
+    // the socket packet (WI22d): four full little-endian guids, an empty socket's 0 kept as 8 zero bytes
+    std::vector<std::uint8_t> const socketBytes =
+        SocketPacketBytes(0x4000000000000102ull, {0x0000000000000203ull, 0, 0x0000000000000304ull});
+    Check(socketBytes.size() == 32 && socketBytes[0] == 0x02 && socketBytes[1] == 0x01 && socketBytes[7] == 0x40 &&
+              socketBytes[8] == 0x03 && socketBytes[9] == 0x02 &&
+              std::all_of(socketBytes.begin() + 16, socketBytes.begin() + 24, [](std::uint8_t b) { return b == 0; }) &&
+              socketBytes[24] == 0x04 && socketBytes[25] == 0x03,
+          "the socket packet: the piece and three gem guids, 8 bytes each");
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

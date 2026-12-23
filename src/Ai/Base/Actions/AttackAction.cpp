@@ -199,7 +199,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     LastMovement& lastMovement = AI_VALUE(LastMovement&, "last movement");
     bool moveControlled = bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE;
-    if (lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && bot->isMoving() && !moveControlled &&
+    // AU12b: a step the steering layer takes between two casts goes on; "set facing" turns the bot after it
+    bool const steps = Steering::StepsBetweenCasts(botAI);
+    if (lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && bot->isMoving() && !moveControlled && !steps &&
         !Steering::Refuses(botAI))
     {
         AI_VALUE(LastMovement&, "last movement").clear();
@@ -208,7 +210,7 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     }
 
     // G2a: the natural turn where it applies (the swing waits for the core's arc), else the snap
-    if (botAI->CanMove() && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
+    if (!steps && botAI->CanMove() && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
         botAI->FaceTarget(target, TurnSnapSite::Attack);
 
     // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a

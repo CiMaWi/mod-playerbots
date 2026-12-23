@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
@@ -45,6 +46,7 @@
 #include "Log.h"
 #include "MoveSpline.h"
 #include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -55,6 +57,7 @@
 #include "SpellMgr.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "UpkeepNeedRules.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
@@ -70,6 +73,7 @@ constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a 
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
+constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
 
 constexpr std::array<std::string_view, 5> ROLE_WORDS = {"tank", "healer", "melee", "ranged", "caster"};
 
@@ -151,12 +155,13 @@ void Rebuild(PlayerbotAI* botAI, Player* bot, BotUsable& usable)
 
     usable.kinds = MaskOf(usable.entries);
     CopyFight(usable);
-    // what the bot's time is worth (the spend rule's death cost): its earning rate, as the errands read it
-    usable.earnCopperPerMinute = static_cast<std::uint32_t>(
-        WorldTravel::CurrentRates(
-            botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
-            sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())])
-            .EarnCopperPerMinute);
+    // what the bot's time is worth (the spend rule's death cost): its earning rate, as the errands read it; and the
+    // errand trip's minutes, what a repair bot spares (WI21e)
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+    usable.earnCopperPerMinute = static_cast<std::uint32_t>(rates.EarnCopperPerMinute);
+    usable.tripMinutes = std::max(rates.TripMinutes, 0.0f);
 
     usable.thrift = 0.0f;
     usable.daring = 0.0f;
@@ -282,7 +287,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.health = unit->GetHealth();
     listed.inFight = unit->IsInCombat();
     listed.onBot = unit->GetVictim() == bot;
-    listed.controlled = unit->HasBreakableByDamageCrowdControlAura();
+    listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
     listed.casts = unit->IsNonMeleeSpellCast(false);
@@ -300,9 +305,69 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
 // WI18: a member's body lies where it died (not released: a ghost stands at the graveyard)
 bool LiesDead(Player* member) { return member->getDeathState() == DeathState::Corpse; }
 
+// WI21a: the group auras the fight list's group items ask about; 0 (none held): no aura is read
+std::uint8_t CoverBitsOf(std::vector<UsableEntry> const& fight)
+{
+    std::uint8_t bits = 0;
+    for (UsableEntry const& entry : fight)
+        if (entry.partyArea)
+            bits |= entry.coverAuras;
+    return bits;
+}
+
+// WI21a: which of the asked group auras the unit carries
+std::uint8_t CoveredBy(Unit* unit, std::uint8_t bits)
+{
+    std::uint8_t covered = 0;
+    if (!bits)
+        return covered;
+    for (GroupAuraSpell const& row : GROUP_AURA_SPELLS)
+    {
+        std::uint8_t const bit = GroupAuraBit(row.aura);
+        if ((bits & bit) && !(covered & bit) && unit->HasAura(row.spell))
+            covered |= bit;
+    }
+    return covered;
+}
+
+// WI21f (WI.20): the member can raise a body now by its class resurrection: alive, out of a fight, the highest rank it
+// knows of CLASS_REZ_SPELLS off cooldown and paid for by its mana. At most 7 ranks a class
+bool RezReady(Player* member)
+{
+    if (!member->IsAlive() || member->IsInCombat() || member->getPowerType() != POWER_MANA)
+        return false;
+    for (std::uint32_t const first : CLASS_REZ_SPELLS)
+    {
+        std::uint32_t known = 0;
+        for (std::uint32_t id = first; id; id = sSpellMgr->GetNextSpellInChain(id))
+            if (member->HasSpell(id))
+                known = id;
+        SpellInfo const* info = known ? sSpellMgr->GetSpellInfo(known) : nullptr;
+        if (info && !member->GetSpellHistory()->HasCooldown(known) &&
+            info->CalcPowerCost(member, info->GetSchoolMask()) <=
+                static_cast<std::int32_t>(member->GetPower(POWER_MANA)))
+            return true;
+    }
+    return false;
+}
+
+// WI21f: a member of the group within the listing's yards (the bot too) with a ready class resurrection
+bool HealerRezReady(Player* bot, Group* group)
+{
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
+            (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) && RezReady(member))
+            return true;
+    }
+    return false;
+}
+
 // The group's members near; withDead (WI18: the fight list holds a resurrection) adds the bodies near too, a friendly
-// unit with no health that only the resurrection need reads
-void SampleGroup(Situation& situation, Player* bot, bool withDead)
+// unit with no health that only the resurrection need reads. WI21a: each with its party and the asked auras. WI21f:
+// a body with its pending resurrection, and with a body in the group whether a healer's resurrection is ready
+void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t coverBits)
 {
     Group* group = bot->GetGroup();
     if (!group)
@@ -317,10 +382,20 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead)
             ++situation.groupDead;
         else if (member->GetHealthPct() < HEAL_HEALTH_PCT)
             ++situation.groupHurt;
-        if ((member->IsAlive() || (withDead && LiesDead(member))) && bot->IsWithinDistInMap(member, FRIEND_YARDS) &&
-            AddUnit(situation, bot, member) && !member->IsAlive())
-            situation.units[situation.unitCount - 1].healthPct = 0.0f;
+        if (!(member->IsAlive() || (withDead && LiesDead(member))) || !bot->IsWithinDistInMap(member, FRIEND_YARDS) ||
+            !AddUnit(situation, bot, member))
+            continue;
+        NearUnit& listed = situation.units[situation.unitCount - 1];
+        if (!member->IsAlive())
+        {
+            listed.healthPct = 0.0f;
+            listed.rezPending = member->isResurrectRequested();
+        }
+        listed.party = group->SameSubGroup(bot, member);
+        listed.coveredAuras = CoveredBy(member, coverBits);
     }
+    if (withDead && situation.groupDead > 0)
+        situation.healerRezReady = HealerRezReady(bot, group);
 }
 
 // WI18: the fight list holds a gadget of the role (a summon's sub); ready: one whose cooldown is over
@@ -353,6 +428,27 @@ bool VendorNear(Player* bot)
     Acore::CreatureSearcher<RepairVendorCheck> searcher(bot, found, check);
     Cell::VisitObjects(bot, searcher, VENDOR_YARDS);
     return found != nullptr;
+}
+
+// WI21e: the other living group members on the bot's map within GROUP_OBJECT_WALK_YARDS whose gear wants a repair (the
+// walk a member makes to a repair bot); asked only with a ready repair gadget out of a fight, at most once a second
+// (the offer's sample): O(members x 19), the members on the bot's own map thread
+std::uint8_t MatesWorn(Player* bot)
+{
+    Group* group = bot->GetGroup();
+    if (!group)
+        return 0;
+    std::uint8_t worn = 0;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() ||
+            member->GetMap() != bot->GetMap() || !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
+            continue;
+        if (GearWantsRepair(member) && worn < 255)
+            ++worn;
+    }
+    return worn;
 }
 
 // WI17: how far from the bot an area item of the fight list can reach (its range and radius; a bot-centred one its
@@ -554,8 +650,28 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
                         {"skill", static_cast<float>(facts.skill)},
                         {"fight", std::floor(facts.fightS)},
                         {"place", place},
-                        {"ready", bot->HasSpellCooldown(spellId) ? 0.0f : 1.0f}},
+                        {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
                        spellId);
+}
+
+// The big cooldown rule's facts for a spell (info nullptr: an item's or a racial's burst) in this fight, as the press
+// and the leave (AU22b) both ask them; reads only
+CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellInfo const* info,
+                             FightDanger const& fight)
+{
+    Player* bot = botAI->GetBot();
+    CooldownRules::Facts facts;
+    facts.danger = std::max(fight.danger, fight.groupDanger);
+    facts.fightS = fight.fightS;
+    facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
+    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
+    facts.guid = bot->GetGUID().GetRawValue();
+    facts.serial = usable.fightSerial;
+    facts.caution = -usable.daring;
+    facts.instance = bot->GetMap()->Instanceable();
+    facts.recentHard = !TestConstraints::FirstFight(botAI->testConstraints) &&
+                       usable.hardMemory.Recent(usable.fightSerial, MemoryMs());
+    return facts;
 }
 
 // BurstsNow with the fight's danger handed in: the sample asks with its own, so it never asks GetFightDanger, which is
@@ -578,17 +694,7 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
         return true;  // a short spell is used when ready
 
     Player* bot = botAI->GetBot();
-    CooldownRules::Facts facts;
-    facts.danger = std::max(fight.danger, fight.groupDanger);
-    facts.fightS = fight.fightS;
-    facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
-    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
-    facts.guid = bot->GetGUID().GetRawValue();
-    facts.serial = usable.fightSerial;
-    facts.caution = -usable.daring;
-    facts.instance = bot->GetMap()->Instanceable();
-    facts.recentHard = !TestConstraints::FirstFight(botAI->testConstraints) &&
-                       usable.hardMemory.Recent(usable.fightSerial, MemoryMs());
+    CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
     CooldownRules::Result const result = CooldownRules::Decide(
         facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
     if (spellId)
@@ -633,7 +739,9 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
         if (other && other->IsAlive() && !other->IsTotem())
             AddUnit(situation, bot, other);
     }
-    SampleGroup(situation, bot, (usable.fightKinds & KindBit(Kind::Resurrect)) != 0);
+    std::uint8_t const coverBits = CoverBitsOf(usable.fight);
+    situation.selfCovered = CoveredBy(bot, coverBits);
+    SampleGroup(situation, bot, (usable.fightKinds & KindBit(Kind::Resurrect)) != 0, coverBits);
     // WI17: the units an area item could pull, only in a fight with one held
     if (situation.inFight)
         if (float const reach = AimReachOf(usable.fight); reach > 0.0f)
@@ -655,9 +763,15 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     situation.earnCopperPerMinute = usable.earnCopperPerMinute;
     situation.repairCopper = RepairCopperOf(bot, situation.gearBroken);
     // WI18: the vendor only when a repair gadget could be wanted; chases stays unset on purpose (a fleeing enemy is
-    // NearUnit::flees)
-    situation.vendorNear =
-        situation.gearBroken && !situation.inFight && HoldsSub(usable.fight, Sub::Repair, true) && VendorNear(bot);
+    // NearUnit::flees). WI21e: the wear of the bot and its mates near, by the same gate (a ready repair gadget out of
+    // a fight), so a whole member places one for worn mates; the trip it spares each of them is the spend's saving
+    situation.tripMinutes = usable.tripMinutes;
+    if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, true))
+    {
+        situation.selfWorn = GearWantsRepair(bot);
+        situation.matesWorn = MatesWorn(bot);
+        situation.vendorNear = (situation.gearBroken || situation.matesWorn > 0) && VendorNear(bot);
+    }
     FleeRules::Flight const& flight = context->GetValue<FleeRules::Flight&>("flee flight")->Get();
     SetFlight(situation, flight.active, FleeRules::Cornered(flight));
     situation.moving = bot->isMoving() || !bot->movespline->Finalized();
@@ -749,6 +863,13 @@ bool FightHoldsRepair(PlayerbotAI* botAI)
     return usable && (usable->fightKinds & KindBit(Kind::Summon)) && HoldsSub(usable->fight, Sub::Repair, false);
 }
 
+bool GearWantsRepair(Player* bot)
+{
+    // upkeep's one wear rule (RepairWear): any level of it is a repair wanted
+    Planner::GearWear const wear = Planner::ReadGearWear(bot);
+    return UpkeepNeeds::RepairWear(wear.broken, wear.lowestPercent) != WorldTravel::NeedLevel::None;
+}
+
 void NoteDamageTaken(PlayerbotAI* botAI, std::uint32_t amount)
 {
     if (botAI && amount)
@@ -815,7 +936,149 @@ void NoteSpend(Player* bot, BotUsable& usable, Offer const& offer)
         {{"saves", verdict.savesCopper}, {"cost", verdict.costCopper}, {"danger", verdict.danger * 100.0f}},
         entry.item.entry);
 }
+
+// WI21b: the item_group row (world-log.md): per fight and need, a held group item that answers a wanted need and is
+// not used for its group (alone, covered); at the first verdict and again when it changes (a use counts as one, with
+// no row: its ItemUse row and the reached row tell it); the offer's 1 s cache bounds the rate
+// The item_group rows' marks belong to one fight list (a new list starts them again)
+void FreshGroupNotes(BotUsable& usable)
+{
+    if (usable.groupFight != usable.fightSerial)
+    {
+        usable.groupFight = usable.fightSerial;
+        usable.groupNoted.fill(0);
+    }
+}
+
+void NoteGroup(Player* bot, BotUsable& usable, Situation const& situation)
+{
+    // CP6: a party Protect or Heal item not used for its group takes the user's own rule, no group skip (GroupOnly)
+    if (std::none_of(usable.fight.begin(), usable.fight.end(), [](UsableEntry const& e) { return GroupOnly(e); }))
+        return;
+    FreshGroupNotes(usable);
+    NeedMask const wanted = WantedNeeds(situation);
+    for (UsableEntry const& entry : usable.fight)
+    {
+        if (!GroupOnly(entry) || !EntryUsable(situation, entry))
+            continue;
+        for (std::size_t n = 0; n < NEED_COUNT; ++n)
+        {
+            Need const need = static_cast<Need>(n);
+            if (!(wanted & NeedBit(need)) || !OfferDetail::SelfNeed(need) || !EntryAnswers(entry, need))
+                continue;
+            GroupReach const reach = GroupGain(situation, entry);
+            GroupVerdict const verdict = GroupVerdictOf(reach);
+            std::uint8_t const mark = static_cast<std::uint8_t>(verdict) + 1;
+            if (std::exchange(usable.groupNoted[n], mark) == mark || verdict == GroupVerdict::Use ||
+                !WorldLog::Active())
+                continue;
+            std::string const choice = "skip:" + std::string(GroupVerdictWord(verdict));
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemGroup, choice, NeedWord(need), reach.inReach,
+                               {{"gain", static_cast<float>(reach.members)}, {"barred", reach.barred ? 1.0f : 0.0f}},
+                               entry.item.entry);
+        }
+    }
+}
+
+// WI21f (WI.20): the cables held back for the group's bodies, one item_group row skip:healer|skip:pending (reason
+// resurrect, value the bodies within CABLES_WALK_YARDS, the cables' entry) at the first verdict and again when it
+// changes; the use itself writes its ItemUse row and UseCablesAction's rez row
+void NoteRez(Player* bot, BotUsable& usable, Situation const& situation)
+{
+    if (!situation.groupDead || !WorldLog::Active())
+        return;
+    auto const cables = std::find_if(usable.fight.begin(), usable.fight.end(), [&situation](UsableEntry const& e)
+                                     { return e.kind == Kind::Resurrect && EntryUsable(situation, e); });
+    if (cables == usable.fight.end())
+        return;
+    FreshGroupNotes(usable);
+    std::uint8_t bodies = 0;
+    RezChoice const choice = RezChoiceOf(situation, cables->minRangeYards, bodies);
+    std::uint8_t const mark = static_cast<std::uint8_t>(choice) + 1;
+    std::size_t const slot = static_cast<std::size_t>(Need::Resurrect);
+    if (std::exchange(usable.groupNoted[slot], mark) == mark || choice == RezChoice::Use || choice == RezChoice::None)
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemGroup, std::string(RezChoiceWord(choice)),
+                       NeedWord(Need::Resurrect), bodies, {}, cables->item.entry);
+}
+
+// WI21b: the reached row's timer, on the user's own event processor (its map thread; dropped with the player): the
+// group's members on its map under the item's aura that the user cast, the user too, against those asked
+class GroupReachedEvent : public BasicEvent
+{
+public:
+    GroupReachedEvent(Player* bot, std::uint32_t spellId, std::uint8_t asked, std::uint32_t entry)
+        : bot_(bot), spellId_(spellId), asked_(asked), entry_(entry)
+    {
+    }
+
+    bool Execute(uint64 /*time*/, uint32 /*diff*/) override
+    {
+        ObjectGuid const caster = bot_->GetGUID();
+        std::uint32_t reached = bot_->HasAura(spellId_, caster) ? 1 : 0;
+        if (Group* group = bot_->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->GetSource();
+                if (member && member != bot_ && member->IsInWorld() && member->GetMap() == bot_->GetMap() &&
+                    member->HasAura(spellId_, caster))
+                    ++reached;
+            }
+        WorldLog::Decision(bot_, WorldLogFormat::DecisionKind::ItemGroup, "reached",
+                           reached < asked_ ? "short" : "full", static_cast<float>(reached),
+                           {{"asked", static_cast<float>(asked_)}}, entry_);
+        return true;
+    }
+
+private:
+    Player* bot_;
+    std::uint32_t spellId_;
+    std::uint8_t asked_;
+    std::uint32_t entry_;
+};
 }  // namespace
+
+GroupReach GroupReachNow(Player* bot, UsableEntry const& entry)
+{
+    Situation situation;
+    if (!bot)
+        return GroupReach{};
+    situation.level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
+    situation.healthPct = bot->GetHealthPct();
+    situation.x = bot->GetPositionX();
+    situation.y = bot->GetPositionY();
+    situation.z = bot->GetPositionZ();
+    situation.selfCovered = CoveredBy(bot, entry.coverAuras);
+    if (Group* group = bot->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref && situation.unitCount < MAX_NEAR; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap() ||
+                !member->IsAlive() || (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
+                continue;
+            NearUnit& unit = situation.units[situation.unitCount++];
+            unit.guid = member->GetGUID().GetRawValue();
+            unit.x = member->GetPositionX();
+            unit.y = member->GetPositionY();
+            unit.z = member->GetPositionZ();
+            unit.level = static_cast<std::uint8_t>(std::min<std::uint32_t>(member->GetLevel(), 255));
+            unit.healthPct = std::max(member->GetHealthPct(), 0.1f);
+            unit.friendly = true;
+            unit.party = group->SameSubGroup(bot, member);
+            unit.coveredAuras = CoveredBy(member, entry.coverAuras);
+        }
+    return GroupGain(situation, entry);
+}
+
+void FollowGroupUse(Player* bot, UsableEntry const& entry, std::uint32_t spellId, GroupReach const& asked)
+{
+    // CP6: a party Protect or Heal item used for the user alone (no member gained) reaches nobody else to count
+    if (!bot || !entry.partyArea || !asked.members || !spellId || !WorldLog::Active())
+        return;
+    std::uint8_t const count = static_cast<std::uint8_t>(std::min(asked.members + (asked.user ? 1 : 0), 255));
+    bot->m_Events.AddEvent(new GroupReachedEvent(bot, spellId, count, entry.item.entry),
+                           bot->m_Events.CalculateTime(REACHED_MS));
+}
 
 Offer const& FightOffer(PlayerbotAI* botAI)
 {
@@ -836,6 +1099,8 @@ Offer const& FightOffer(PlayerbotAI* botAI)
     usable->offer = MakeOffer(situation, usable->fight);
     usable->offerMs = nowMs ? nowMs : 1;
     NoteSpend(botAI->GetBot(), *usable, usable->offer);
+    NoteGroup(botAI->GetBot(), *usable, situation);
+    NoteRez(botAI->GetBot(), *usable, situation);
     return usable->offer;
 }
 
@@ -896,6 +1161,31 @@ void OnFightOpen(PlayerbotAI* botAI)
 {
     if (botAI && botAI->botUsable)
         ++botAI->botUsable->fightSerial;  // CF.208: the fight's open; its item_spend and big_cooldown rows begin again
+}
+
+FightDanger FightDangerKnown(PlayerbotAI* botAI)
+{
+    BotUsable* usable = Fresh(botAI);
+    if (!usable || !usable->dangerMs || getMSTimeDiff(usable->dangerMs, getMSTime()) >= DANGER_MS)
+        return FightDanger{};
+    return usable->danger;
+}
+
+bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
+{
+    if (target && target->ToPlayer())
+        return false;  // the leave's Player scope answers such a fight; the press asks the Defensive tactic
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (spellId && !CombatRecord::BigCooldown(info))
+        return true;
+    BotUsable* usable = Fresh(botAI);
+    if (!usable)
+        return false;
+    Player* bot = botAI->GetBot();
+    return CooldownRules::DecideForLeave(
+               FactsOf(botAI, *usable, info, FightDangerKnown(botAI)),
+               [bot, usable]() { return DeadlyGround(bot, *usable); }, [target]() { return Guarded(target); })
+        .use;
 }
 
 FightDanger const& GetFightDanger(PlayerbotAI* botAI)
@@ -1004,14 +1294,15 @@ void TakeUsablePrints(PlayerbotAI* botAI, Player* bot)
     LOG_INFO("playerbots",
              "ITEM usable: {} situation level {} role {} health {:.0f} mana {:.0f} usesMana {} loss {:.1f}/s fight {} "
              "ended {} bursts {} holds {} arena {} stake {} group {}/{}/{} dispel {:#x} rooted {} snared {} potion {} "
-             "thrift {:.2f} daring {:.2f} control {} units {} target {} wanted {} sight {:#x}",
+             "thrift {:.2f} daring {:.2f} control {} units {} target {} wanted {} sight {:#x} healerRez {}",
              name, situation.level, RoleWord(situation.role), situation.healthPct, situation.manaPct,
              situation.usesMana ? 1 : 0, situation.healthLossPerSecond, situation.inFight ? 1 : 0,
              situation.fightEnded ? 1 : 0, situation.bursts ? 1 : 0, situation.holdsBurst ? 1 : 0,
              situation.inArena ? 1 : 0, static_cast<int>(situation.stake), situation.groupSize, situation.groupHurt,
              situation.groupDead, situation.dispelMask, situation.rooted ? 1 : 0, situation.snared ? 1 : 0,
              situation.potionDrunk ? 1 : 0, situation.thrift, situation.daring, situation.control ? 1 : 0,
-             situation.unitCount, situation.target, NeedWords(wanted), situation.aimSight);
+             situation.unitCount, situation.target, NeedWords(wanted), situation.aimSight,
+             situation.healerRezReady ? 1 : 0);
     // what the bot's own AI does now (WI16b: a hurt bot after its fight that never ate)
     Engine* engine = botAI->GetCurrentEngine();
     LOG_INFO("playerbots",
@@ -1027,10 +1318,11 @@ void TakeUsablePrints(PlayerbotAI* botAI, Player* bot)
         NearUnit const& unit = situation.units[i];
         LOG_INFO("playerbots",
                  "ITEM usable: {} unit #{} guid {} level {} rank {} health {:.0f} fight {} onBot {} controlled {} "
-                 "flees {} casts {} friendly {} yards {:.1f}",
+                 "flees {} casts {} friendly {} yards {:.1f} rezPending {}",
                  name, i, ObjectGuid(unit.guid).GetCounter(), unit.level, static_cast<int>(unit.rank), unit.healthPct,
                  unit.inFight ? 1 : 0, unit.onBot ? 1 : 0, unit.controlled ? 1 : 0, unit.flees ? 1 : 0,
-                 unit.casts ? 1 : 0, unit.friendly ? 1 : 0, bot->GetExactDist(unit.x, unit.y, unit.z));
+                 unit.casts ? 1 : 0, unit.friendly ? 1 : 0, bot->GetExactDist(unit.x, unit.y, unit.z),
+                 unit.rezPending ? 1 : 0);
     }
 
     std::vector<UsableEntry> const& fight = usable->fight;

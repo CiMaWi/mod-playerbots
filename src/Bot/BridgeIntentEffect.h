@@ -37,12 +37,18 @@ namespace PlayerbotBridge
 // The social verbs (LC16d) are done at once: Emote (emote) a gesture, Roll (roll) a roll of 1-100, Ready (ready) the
 // answer to the group's open ready check, LeaveGroup (leave_group) the bot leaves its group. With a counterpart
 // (LC16e): JoinGroup (join_group) the bot joins the partner's group, ShareQuest (share_quest) shares a quest of its
-// log with its group, AcceptQuest (accept_quest) takes the quest a group member shared with it.
-// The fight verbs (LC17a): Attack (attack) an enemy creature by name, any the bot sees (AttackOwnTarget is the old
-// form's own-target attack, out of the catalogue); Pull (pull) one creature near the bot's group, by its tank or a
-// ranged attacker. Cast (cast, LC17b) a helpful spell of the bot's own on a friend by name, or on itself.
-// UseItem (use_item, WI10a) an item the bot wears or carries, on itself or on a unit by name, through the item-use
-// framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
+// log with its group, AcceptQuest (accept_quest) takes the quest a group member shared with it, by the quest log's own
+// accept rule (LC33). The fight verbs (LC17a): Attack (attack) an enemy creature by name, any the bot sees
+// (AttackOwnTarget is the old form's own-target attack, out of the catalogue); Pull (pull) one creature near the bot's
+// group, by its tank or a ranged attacker. Cast (cast, LC17b) a helpful spell of the bot's own on a friend by name, or
+// on itself. UseItem (use_item, WI10a) an item the bot wears or carries, on itself or on a unit by name, through the
+// item-use framework (ItemUse::Use, caller ability); a refusal is the framework's cause, collapsed onto these values.
+// The wish verbs (groups-2 GR16, GR.9): WishHold (wish_hold) the person asks a company member to wait with the wish it
+// said, WishGo (wish_go) the person agrees to it (CompanyWishes::Board::Answer); NoWish when it has said none now.
+// TakeSeat (take_seat, groups-2 GR19b) the person takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat):
+// GroupFull when no open slot takes it, Over when the request ended, NoOffer when it offered the person none.
+// GroupAim (group_aim, groups-2 GR20) the person names what its company is for, questing or an elite quest of the
+// bot's log (GroupPurposeMgr::SetAim): NoCompany when the bot's group holds none, NotWithYou when another owns it.
 enum class Intent : uint8_t
 {
     Follow,
@@ -54,7 +60,6 @@ enum class Intent : uint8_t
     Mark,
     FocusHealing,
     AssignRole,
-    SaveMana,
     Formation,
     DungeonClear,
     GoTo,
@@ -75,7 +80,11 @@ enum class Intent : uint8_t
     AcceptQuest,
     Attack,
     Cast,
-    UseItem
+    UseItem,
+    WishHold,
+    WishGo,
+    TakeSeat,
+    GroupAim
 };
 
 enum class Result : uint8_t
@@ -96,7 +105,7 @@ enum class Refusal : uint8_t
     Travelling,        // The bot is on a flight path.
     NotWithYou,        // Follow: the partner is not in the bot's group.
     TooFar,            // Follow: the partner is on another map or in another instance.
-    NotInGroup,        // Mark, focus healing: the bot has no group; formation, save mana: the partner is not in it.
+    NotInGroup,        // Mark, focus healing: the bot has no group; formation: the partner is not in it.
     Unreachable,       // No complete short path (kept as a refusal word; no act gives it since LC17e).
     TargetNotVisible,  // Attack, mark, focus healing: the bot does not see the target.
     NoTarget,          // Attack: the target is not the bot's own.
@@ -108,7 +117,27 @@ enum class Refusal : uint8_t
     NoSuchQuest,   // Quest: not in the bot's log, or failed.
     NothingHere,   // Errands, SetHearth, GrindHere, GatherHere: nothing to do here.
     AlreadyThere,  // GoTo, MeetAt: the bot is at the place.
-    UnknownName    // Attack, mark, focus healing, quest: nothing of that name the bot sees or has in its log.
+    UnknownName,   // Attack, mark, focus healing, quest: nothing of that name the bot sees or has in its log.
+    NoWish,        // WishHold, WishGo: the bot has no open wish (groups-2 GR16).
+    // JoinGroup, a person into a random bot's group of bots (groups-2 GR18, CompanyRules::PersonJoins), by its term:
+    GroupFull,   // a person is in it already, or it holds as many bots as a company may.
+    Busy,        // a seat holds the group (a dungeon or an elite party).
+    LevelApart,  // a bot's level is too far from the person's.
+    NoGain,      // a bot that knows the person would lose by it.
+    Stranger,    // a bot that does not know the person would lose by it.
+    // TakeSeat (groups-2 GR19b; full is GroupFull):
+    Over,     // the bot's call for its party ended.
+    NoOffer,  // the bot offered the person no seat.
+    // GroupAim (groups-2 GR20):
+    NoCompany,  // the bot's group holds no company.
+    // AcceptQuest (LC33), the quest log's one accept (QuestLogRules.h) by its reason; one word on the wire:
+    QuestGrey,         // beneath the bot by now.
+    QuestRepeats,      // daily, weekly or repeatable.
+    QuestHolidayOver,  // its holiday is not running.
+    QuestGivenUp,      // the bot gave it up before.
+    QuestImpossible,   // listed as one no bot can finish.
+    QuestOutranked,    // green while enough yellow quests wait.
+    QuestAbroad        // of another race's start zone.
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).
@@ -132,8 +161,6 @@ struct Order
     uint8_t Icon = 0;
     // Formation only: the shape; None on every other verb.
     FormationShape Shape = FormationShape::None;
-    // SaveMana only: true saves mana at the class level the "save mana *" command picks, false spends freely (1.0).
-    bool Enabled = false;
     // GoTo and MeetAt only: a known place's name or "x,y,z,map", at most MaxPlaceName characters; empty otherwise.
     std::string PlaceName = {};
     // Quest only: the quest id; 0 otherwise.
@@ -164,6 +191,13 @@ struct StepOutcome
     Result Outcome = Result::Rejected;
     Refusal Why = Refusal::None;
 };
+
+// The group the next step of an order checks (groups-2 GR21c): the captured one, or after an applied join_group the
+// bot's group then. The join is the order's own group change, not a stale scope; "join me and follow" follows.
+constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, uint64_t botGroup)
+{
+    return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
+}
 
 // Construct only on the stack in OllamaBotRandomChatter::OnUpdate, after MapMgr::Update joins its workers.
 // Friendship restricts ingress; that exact construction site remains a source-audited integration requirement.

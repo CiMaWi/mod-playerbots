@@ -101,7 +101,7 @@ void StartInterruptMatch(PlayerbotAI* botAI, Player* bot, InterruptBotState& sta
         facts.NeedsShield = info->EquippedItemClass == ITEM_CLASS_ARMOR &&
                             (info->EquippedItemSubClassMask & (1 << ITEM_SUBCLASS_ARMOR_SHIELD)) != 0;
         if (CastsKickSpell(facts))
-            state.AddKickSpell(spellId, nowMs + bot->GetSpellCooldownDelay(spellId));
+            state.AddKickSpell(spellId, nowMs + bot->GetSpellHistory()->GetRemainingCooldown(spellId));
     }
 }
 }  // namespace
@@ -283,7 +283,7 @@ void NoteInterruptKick(PlayerbotAI* botAI, Player* bot, SpellInfo const* spellIn
                        uint32 nowMs)
 {
     InterruptBotState& state = botAI->GetTactics().GetInterruptState();
-    uint32 cooldownMs = bot->GetSpellCooldownDelay(spellInfo->Id);
+    uint32 cooldownMs = bot->GetSpellHistory()->GetRemainingCooldown(spellInfo->Id);
     if (cooldownMs == 0)
         cooldownMs = std::max(spellInfo->RecoveryTime, spellInfo->CategoryRecoveryTime);
 

@@ -8,6 +8,7 @@
 #define _PLAYERBOT_LOADOUTRULES_H
 
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -279,7 +280,8 @@ enum class SwapStep : uint8_t
     Nothing,  // the active group is the wanted one, or the bot is not one whose build the server chooses
     Swap,     // activate the wanted group now
     Defer,    // dead, in combat or in a near teleport: the next moment (arrival, leave, login, map change) decides
-    Wait,     // between maps (a far teleport, not in the world): the map arrival that follows decides, no row
+    Wait,     // between maps (a far teleport, not in the world): the map arrival that follows decides, no row; or
+              // stunned or disarmed (the core refuses its equipment changes): the aura's end decides, no row
     Refuse,   // fewer than two groups: a fault row
 };
 
@@ -294,6 +296,8 @@ struct SwapInput
     bool inWorld = true;
     bool farTeleport = false;
     bool nearTeleport = false;
+    bool gearLocked = false;  // stunned or a weapon slot disarmed: the core lets no item off or on (a disarm cast in
+                              // a match's last seconds outlasts the leave's teleport)
 };
 
 // The swap's one decision; a convergence: whatever left the wrong group active (a chat command, a deferral, a logout
@@ -308,6 +312,8 @@ constexpr SwapStep SwapStepOf(SwapInput const& in)
         return SwapStep::Wait;
     if (!in.alive || in.inCombat || in.nearTeleport)
         return SwapStep::Defer;
+    if (in.gearLocked)
+        return SwapStep::Wait;
     return SwapStep::Swap;
 }
 
@@ -372,7 +378,7 @@ struct DisplayInput
     bool inCombat = false;
     bool wearsPvp = false;
     bool holdsPvp = true;
-    bool settled = true;  // in the world and in no teleport
+    bool settled = true;  // in the world, in no teleport, neither stunned nor disarmed
 };
 
 // Whether a show may start now: refused with the reason, else None. A set already worn is shown (the call is
@@ -464,8 +470,8 @@ constexpr ShowEnd ShowEndOf(SwapStep step, bool wrong)
     }
 }
 
-// Why a show's end did not swap now, in the refusal words (SwapStepOf's order): busy (not in the world, a teleport),
-// dead, combat
+// Why a show's end did not swap now, in the refusal words (SwapStepOf's order): busy (not in the world, a teleport,
+// stunned or disarmed), dead, combat
 constexpr DisplayRefusal DisplayDeferralOf(SwapInput const& in)
 {
     if (!in.inWorld || in.farTeleport)
@@ -505,6 +511,18 @@ constexpr char const* SwapStepName(SwapStep step)
         default:
             return "nothing";
     }
+}
+// WLO13: the lowest level the factory fills a slot from (the core's EquipmentSlots numbers, Player.h: 0 head, 1 neck,
+// 2 shoulders, 3 body, 4 chest, 5 waist, 6 legs, 7 feet, 8 wrists, 9 hands, 10-11 rings, 12-13 trinkets, 14 back,
+// 15 main hand, 16 off hand, 17 ranged, 18 tabard). Below it the factory leaves the slot empty: neck and head 30,
+// rings and shoulders 20 (no shoulder is searched below 20, as no ring), trinkets 50. Waist, wrists, hands and back
+// wait for 5; chest, legs, feet, the weapons and the ranged slot are filled from 1, as they were before. The body
+// and the tabard are never filled (0; the callers skip them). The factory's two gear loops and the fixture's
+// soft-slot rule (Fixture.cpp SlotsOf) all read this table.
+inline uint32_t FilledFromLevel(uint8_t slot)
+{
+    constexpr uint32_t FilledFrom[] = {30, 30, 20, 0, 1, 5, 1, 1, 5, 5, 20, 20, 50, 50, 5, 1, 1, 1, 0};
+    return slot < std::size(FilledFrom) ? FilledFrom[slot] : 1;
 }
 }  // namespace LoadoutRules
 

@@ -165,7 +165,6 @@ public:
         creators["follow"] = &ActionContext::follow;
         creators["follow aboard"] = &ActionContext::follow_aboard;
         creators["move from group"] = &ActionContext::move_from_group;
-        creators["runaway"] = &ActionContext::runaway;
         creators["stay"] = &ActionContext::stay;
         creators["sit"] = &ActionContext::sit;
         creators["aggressive target"] = &ActionContext::aggressive_target;
@@ -197,6 +196,7 @@ public:
         creators["ra"] = &ActionContext::ra;
         creators["give food"] = &ActionContext::give_food;
         creators["give water"] = &ActionContext::give_water;
+        creators["give healthstone"] = &ActionContext::give_healthstone;
         creators["mount"] = &ActionContext::mount;
         creators["war stomp"] = &ActionContext::war_stomp;
         creators["blood fury"] = &ActionContext::blood_fury;
@@ -206,6 +206,12 @@ public:
         creators["stoneform"] = &ActionContext::stoneform;
         creators["escape artist"] = &ActionContext::escape_artist;
         creators["use item fight"] = &ActionContext::use_item_fight;
+        creators["use cables"] = &ActionContext::use_cables;
+        creators["use group object"] = &ActionContext::use_group_object;
+        creators["repair at summoned"] = &ActionContext::repair_at_summoned;
+        creators["place feast"] = &ActionContext::place_feast;
+        creators["ritual of refreshment"] = &ActionContext::ritual_of_refreshment;
+        creators["ritual of souls"] = &ActionContext::ritual_of_souls;
         creators["auto talents"] = &ActionContext::auto_talents;
         creators["auto share quest"] = &ActionContext::auto_share_quest;
         creators["auto maintenance on levelup"] = &ActionContext::auto_maintenance_on_levelup;
@@ -320,6 +326,7 @@ public:
 private:
     static Action* give_water(PlayerbotAI* botAI) { return new GiveWaterAction(botAI); }
     static Action* give_food(PlayerbotAI* botAI) { return new GiveFoodAction(botAI); }
+    static Action* give_healthstone(PlayerbotAI* botAI) { return new GiveHealthstoneAction(botAI); }
     static Action* ra(PlayerbotAI* botAI) { return new RemoveAuraAction(botAI); }
     static Action* mark_rti(PlayerbotAI* botAI) { return new MarkRtiAction(botAI); }
     static Action* set_return_position(PlayerbotAI* botAI) { return new SetReturnPositionAction(botAI); }
@@ -377,7 +384,6 @@ private:
     static Action* attack_enemy_player(PlayerbotAI* botAI) { return new AttackEnemyPlayerAction(botAI); }
     static Action* stay(PlayerbotAI* botAI) { return new StayAction(botAI); }
     static Action* sit(PlayerbotAI* botAI) { return new SitAction(botAI); }
-    static Action* runaway(PlayerbotAI* botAI) { return new RunAwayAction(botAI); }
     static Action* follow(PlayerbotAI* botAI) { return new FollowAction(botAI); }
     static Action* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardAction(botAI); }
     static Action* move_from_group(PlayerbotAI* botAI) { return new MoveFromGroupAction(botAI); }
@@ -437,6 +443,21 @@ private:
     static Action* stoneform(PlayerbotAI* botAI) { return new CastStoneformAction(botAI); }
     static Action* escape_artist(PlayerbotAI* botAI) { return new CastEscapeArtistAction(botAI); }
     static Action* use_item_fight(PlayerbotAI* botAI) { return new UseItemFightAction(botAI); }
+    static Action* use_cables(PlayerbotAI* botAI) { return new UseCablesAction(botAI); }
+    static Action* use_group_object(PlayerbotAI* botAI) { return new UseGroupObjectAction(botAI); }
+    static Action* repair_at_summoned(PlayerbotAI* botAI) { return new RepairAtSummonedAction(botAI); }
+    static Action* place_feast(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "place feast", ItemUse::GroupObjectKind::Feast);
+    }
+    static Action* ritual_of_refreshment(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "ritual of refreshment", ItemUse::GroupObjectKind::Table);
+    }
+    static Action* ritual_of_souls(PlayerbotAI* botAI)
+    {
+        return new PlaceGroupObjectAction(botAI, "ritual of souls", ItemUse::GroupObjectKind::Soulwell);
+    }
     static Action* auto_talents(PlayerbotAI* botAI) { return new AutoSetTalentsAction(botAI); }
     static Action* auto_share_quest(PlayerbotAI* botAI) { return new AutoShareQuestAction(botAI); }
     static Action* auto_maintenance_on_levelup(PlayerbotAI* botAI) { return new AutoMaintenanceOnLevelupAction(botAI); }
