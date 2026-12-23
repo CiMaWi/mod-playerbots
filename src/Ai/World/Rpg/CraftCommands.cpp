@@ -102,7 +102,16 @@ bool HandleCraftVisitCommand(ChatHandler* handler, char const* args)
             order = crafts.front();
     }
     std::optional<StationSpot> spot;
-    if (order && order->focus)
+    if (order && owed)
+    {
+        // As the craft stop: a spawned station, a burning fire or the bot's own (guilds WGU4c)
+        if (!StationFor(bot, *order, VISIT_COMMAND_REACH_YARDS, spot))
+        {
+            refusal = "no station within reach";
+            order.reset();
+        }
+    }
+    else if (order && order->focus)
     {
         spot = FindStationSpot(bot, order->focus, refusal);
         // A test command (WB.12): the bot stands near a station; getting to a far one is the craft errand's job

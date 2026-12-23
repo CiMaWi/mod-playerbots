@@ -55,8 +55,8 @@ constexpr std::size_t STOP_PROCESSES = 4;
 constexpr uint32 STOP_PROCESS_CASTS = 10;
 constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
 
-// The station of an order with a focus within reach yards (CraftRules::ChooseStation): a spawned one (spot), a burning
-// fire or the bot's own (WR15; spot empty, the order says which). False: none
+}  // namespace
+
 bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot)
 {
     spot.reset();
@@ -76,6 +76,8 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
     return choice != CraftRules::StationChoice::None;
 }
 
+namespace
+{
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
 // recipe known, no record refusing it, an enchant's worn piece). The path's queue holds only the crafts the bags
 // allowed at its compute, so a craft from the run's purchases is not in it. Null: none, and why (economy EC61)

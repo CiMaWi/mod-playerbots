@@ -91,6 +91,9 @@ CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus);
 // The bot's map thread, a grid search, only at an order's station choice: a fire of the focus burns within its own
 // range
 bool FireBurnsNear(Player* bot, uint32 focus);
+// The station of an order with a focus within reach yards (CraftRules::ChooseStation): a spawned one (spot), a burning
+// fire or the bot's own (WR15; spot empty, the order says which). False: none
+bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot);
 // The craft errand's stop: starts a craft visit for the next queued craft from position tried on whose station (if
 // it needs one) CraftRules::ChooseStation finds within reach yards (a cook: a burning fire or its own, WR15). tried
 // moves past the crafts looked at. False: none started
