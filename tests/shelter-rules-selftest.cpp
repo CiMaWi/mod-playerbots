@@ -94,6 +94,7 @@ void Ends()
     state.Step(Trouble());
     Check(Run(state, Hidden(1500, 40.0f, 60.0f), 60000) == End::Time && state.Refused(14000), "end: time");
     Check(!state.Refused(30000), "refusal ends");
+    Check(!state.Refused(30000 + 0x80000000u), "an old refusal stays over");
 
     state = State();
     state.Step(Trouble());

@@ -100,7 +100,8 @@ public:
 
     bool Refused(std::uint32_t nowMs) const
     {
-        return _refused && static_cast<std::int32_t>(_refuseUntilMs - nowMs) > 0;
+        // by the time left, so an old end does not refuse again half a clock later
+        return _refused && _refuseUntilMs - nowMs - 1u < REFUSE_MS;
     }
 
     bool On() const { return _on; }

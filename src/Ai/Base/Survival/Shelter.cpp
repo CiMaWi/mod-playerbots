@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "Drinking.h"
+#include "FleeAttackersAction.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -33,8 +34,10 @@ constexpr float MELEE_YARDS = 8.0f;
 constexpr float SHOT_YARDS = 41.0f;
 constexpr float KILL_PCT = 15.0f;    // a target this low falls before the bot is behind a corner
 constexpr float MATE_YARDS = 40.0f;  // a mate farther off is no reason to come back
-constexpr uint32 GAP_MS = 1500;      // no look for this long: the bot was out of combat, the state is an old one
 constexpr float WAY_ROUND = 1.3f;    // the way to a place is longer than the line to it
+// No look for this long: the bot was out of combat, the state is an old one. The engine takes no look while the bot
+// casts, so the gap is longer than any heal; a younger old state ends by its own rule
+constexpr uint32 GAP_MS = ShelterRules::MOST_MS;
 
 Shelter* StateOf(PlayerbotAI* botAI)
 {
@@ -158,6 +161,8 @@ bool ShelterTrigger::IsActive()
     Read(botAI, *shelter);
     if (before ? !shelter->facts.atPlace : ShelterRules::Wants(shelter->facts))
         Seek(botAI, *shelter);
+    else if (!before)
+        shelter->found = false;  // as above: not wanted now
     bool const now = shelter->state.Step(shelter->facts);
     if (before != now)
         Row(bot, *shelter, now);
@@ -187,8 +192,9 @@ float ShelterMultiplier::GetValue(Action* action)
     ItemUse::BotUsable const* const usable = botAI->botUsable.get();
     if (!action || !usable || !usable->shelter || !usable->shelter->state.On() || dynamic_cast<ShelterAction*>(action))
         return 1.0f;
+    // a flight that begins takes the bot: the next look ends the shelter
     if (dynamic_cast<MovementAction*>(action))
-        return 0.0f;
+        return dynamic_cast<FleeAttackersAction*>(action) ? 1.0f : 0.0f;
     if (usable->shelter->facts.atPlace)
         return 1.0f;
     CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);

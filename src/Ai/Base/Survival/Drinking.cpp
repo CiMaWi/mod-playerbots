@@ -199,7 +199,10 @@ bool DrinkTrigger::IsActive()
         facts.place = true;
     else if (bot->HasUnitState(UNIT_STATE_ROOT))
         facts.place = drinking->found = false;
-    else if (running || (facts.mateSeconds > DrinkRules::PARTNER_SECONDS && !facts.enemyOn))
+    // a bot itself in trouble begins no plan, and the question is its shelter's then (Shelter.cpp): asked by both in
+    // turn, one of them may never get the answer
+    else if (running || (facts.mateSeconds > DrinkRules::PARTNER_SECONDS &&
+                         facts.ownSeconds > DrinkRules::PARTNER_SECONDS && !facts.enemyOn))
     {
         Position place;
         Steering::Asked const asked = Steering::HiddenPlace(botAI, place);
