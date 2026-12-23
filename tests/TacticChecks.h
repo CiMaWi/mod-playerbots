@@ -12,16 +12,16 @@
 #include <functional>
 #include <string>
 
-#include "ArenaFocusTarget.h"
+#include "ArenaFocusTargetChecks.h"
 #include "ArenaInterruptSim.h"
 #include "BotAttributesChecks.h"
-#include "FocusSample.h"
-#include "NaturalCast.h"
-#include "NaturalMove.h"
-#include "NaturalPath.h"
+#include "FocusSampleChecks.h"
+#include "NaturalCastChecks.h"
+#include "NaturalMoveChecks.h"
+#include "NaturalPathChecks.h"
 #include "NaturalReaction.h"
 #include "NaturalReactionChecks.h"
-#include "NaturalTurn.h"
+#include "NaturalTurnChecks.h"
 #include "SkillGrowthChecks.h"
 #include "TacticFollowersChecks.h"
 #include "TacticGate.h"
