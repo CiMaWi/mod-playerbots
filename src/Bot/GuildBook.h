@@ -108,6 +108,8 @@ public:
         // time). A restart forgets them until the member is seen again
         std::vector<uint32> recipes{};
         uint32 recipesAt = 0;
+        uint16 herbalism = 0;  // the skill values at the same look
+        uint16 mining = 0;
     };
 
     struct Entry
@@ -173,6 +175,8 @@ public:
     void PushWish(GuildOrderRules::Wish wish);
     // World thread. Finds the crafters of a wish and asks for its first order that is worth it
     GuildOrderRules::Chosen AskFor(GuildOrderRules::Wish const& wish);
+    // World thread, a fixture: the bot's open orders have run `seconds` longer; the number of them
+    uint32 AgeOrders(uint32 bot, uint32 seconds);
     // Any thread (the bot's own): GuildOrderBoard::Push
     void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event) { _orders.Push(order, bot, event); }
 
@@ -272,8 +276,10 @@ private:
     void TakeWishes();
     // Looks at the recipes of the online member that was looked at longest ago
     void LearnRecipes(Entry& entry, uint32 now);
-    // The members that can cast the recipe: read from who is online, remembered of the others
-    std::vector<GuildOrderRules::Crafter> CraftersOf(Entry const& entry, uint32 spell) const;
+    // The members that can cast the recipe, or have the skill to gather it: read from who is online, remembered of
+    // the others
+    std::vector<GuildOrderRules::Crafter> CraftersOf(Entry const& entry,
+                                                     GuildOrderRules::WishRecipe const& recipe) const;
     // Plans the next meeting when none stands, forms the standing one's parties in time, and keeps its announcement
     void Meet(uint32 id, uint32 now);
     // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason

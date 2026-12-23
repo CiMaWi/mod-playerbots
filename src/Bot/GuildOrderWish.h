@@ -37,6 +37,8 @@ void AddOrderLines(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine>& lines
 bool HandleOrderAskCommand(ChatHandler* handler, char const* args);
 // playerbots guild order list <bot>: its open orders, asked and to make
 bool HandleOrderListCommand(ChatHandler* handler, char const* args);
+// .playerbots guild order age <bot> <hours>: a fixture; its open orders have lasted so much longer
+bool HandleOrderAgeCommand(ChatHandler* handler, char const* args);
 }  // namespace Guilds
 
 #endif

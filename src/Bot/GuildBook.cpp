@@ -848,19 +848,39 @@ GuildOrderRules::Chosen GuildBook::AskFor(GuildOrderRules::Wish const& wish)
         return {};
 
     GuildOrderRules::Chosen chosen = GuildOrderRules::ChooseWish(
-        wish, *Guilds::OrdersOf(wish.asker), [&](uint32 spell) { return CraftersOf(found->second, spell); }, Now());
+        wish, *Guilds::OrdersOf(wish.asker),
+        [&](GuildOrderRules::WishRecipe const& recipe) { return CraftersOf(found->second, recipe); }, Now());
     if (chosen.answer == GuildOrderRules::Ask::Ask)
         chosen.answer = AskOrder(chosen.order);
     return chosen;
 }
 
-std::vector<GuildOrderRules::Crafter> GuildBook::CraftersOf(Entry const& entry, uint32 spell) const
+uint32 GuildBook::AgeOrders(uint32 bot, uint32 seconds)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AgeOrders");
+    uint32 const aged = _orders.Age(bot, seconds, Now());
+    Flush();
+    return aged;
+}
+
+std::vector<GuildOrderRules::Crafter> GuildBook::CraftersOf(Entry const& entry,
+                                                            GuildOrderRules::WishRecipe const& recipe) const
 {
     std::vector<GuildOrderRules::Crafter> crafters;
     for (auto const& [guid, member] : entry.members)
     {
         Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
-        if (bot ? !bot->HasSpell(spell) : !std::binary_search(member.recipes.begin(), member.recipes.end(), spell))
+        if (recipe.kind == GuildOrderRules::Kind::Gather)
+        {
+            uint32 const value = bot                               ? bot->GetSkillValue(recipe.skill)
+                                 : recipe.skill == SKILL_HERBALISM ? member.herbalism
+                                 : recipe.skill == SKILL_MINING    ? member.mining
+                                                                   : 0;
+            if (value < recipe.reqSkill)
+                continue;
+        }
+        else if (bot ? !bot->HasSpell(recipe.spell)
+                     : !std::binary_search(member.recipes.begin(), member.recipes.end(), recipe.spell))
             continue;
 
         auto const away = _away.find(guid);
@@ -887,6 +907,8 @@ void GuildBook::LearnRecipes(Entry& entry, uint32 now)
         return;
 
     oldest->recipes = Planner::KnownRecipes(online);
+    oldest->herbalism = online->GetSkillValue(SKILL_HERBALISM);
+    oldest->mining = online->GetSkillValue(SKILL_MINING);
     oldest->recipesAt = now;
 }
 

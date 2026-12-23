@@ -286,10 +286,11 @@ public:
             {"", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
         };
 
-        // Guilds WGU4c: the members' orders; ask makes one, list reads
+        // Guilds WGU4c: the members' orders; ask and age are fixtures, list reads
         static ChatCommandTable playerbotsGuildOrderCommandTable = {
             {"ask", Guilds::HandleOrderAskCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", Guilds::HandleOrderListCommand, SEC_PLAYER, Console::Yes},
+            {"age", Guilds::HandleOrderAgeCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Guilds WGU1b: the guild book. list, show and check read; the others are fixtures that change the world

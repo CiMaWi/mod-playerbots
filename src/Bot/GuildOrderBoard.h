@@ -49,6 +49,8 @@ public:
     void Load();
     // World thread. Ask::Ask: the order stands, else why not. The caller knows that both are members of a book guild
     GuildOrderRules::Ask Ask(GuildOrderRules::Order const& order, uint32 now);
+    // World thread, a fixture: GuildOrderRules::Ledger::Age
+    uint32 Age(uint32 bot, uint32 seconds, uint32 now);
     // Any thread (the bot's own): what the bot did for an order; queue only. Both ends of a mail tell the same event
     void Push(uint32 order, uint32 bot, GuildOrderRules::Event event);
     // World thread, once per tick

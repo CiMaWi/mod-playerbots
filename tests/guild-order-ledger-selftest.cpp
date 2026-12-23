@@ -195,6 +195,28 @@ void Looking()
           "and time ends it still");
 }
 
+void Ageing()
+{
+    Ledger ledger(T0);
+    Order order;
+    order.guild = 1;
+    order.kind = Kind::Gather;
+    order.asker = 10;
+    order.crafter = 11;
+    order.item = 100;
+    order.units = 1;
+    Check(ledger.Put(order, T0) == Ask::Ask, "a gather order stands");
+    Check(!ledger.Age(12, GATHER_WITHIN, T0), "another bot's age is none of it");
+    ledger.TakeWrites();
+    ledger.TakeChanges();
+    Check(ledger.Age(11, GATHER_WITHIN - 1, T0) == 1 && ledger.Size() == 1 && ledger.TakeWrites().size() == 1,
+          "short of the deadline it stands and is written");
+    Check(ledger.Age(11, 1, T0) == 1 && !ledger.Size(), "at the deadline it ends");
+    std::vector<Ledger::Change> const changes = ledger.TakeChanges();
+    Check(changes.size() == 1 && changes[0].order.end == End::Lapsed && changes[0].lasted == GATHER_WITHIN,
+          "it lapsed");
+}
+
 void AskingAgain()
 {
     Ledger ledger(T0);
@@ -462,6 +484,7 @@ int main()
     Asking();
     Telling();
     Looking();
+    Ageing();
     AskingAgain();
     Restarting();
     Servers();

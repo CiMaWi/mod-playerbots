@@ -156,6 +156,31 @@ std::optional<WishRecipe> RecipeFor(PlayerbotAI* botAI, Market const& market, Au
     return wish;
 }
 
+// A herb or an ore that a guildmate may gather; none when the bot can gather it itself
+std::optional<WishRecipe> GatherFor(Player const* bot, Recipes::RecipeIndex const& index,
+                                    AuctionRules::BuyLine const& line, uint32 stackSize)
+{
+    Recipes::NodeRow const* easiest = nullptr;
+    for (std::size_t const at : index.NodesOf(line.item))
+    {
+        Recipes::NodeRow const& node = index.Nodes()[at];
+        if ((node.skill == SKILL_HERBALISM || node.skill == SKILL_MINING) &&
+            (!easiest || node.reqSkill < easiest->reqSkill))
+            easiest = &node;
+    }
+    if (!easiest || !line.units)
+        return std::nullopt;
+
+    WishRecipe wish;
+    wish.kind = Kind::Gather;
+    wish.skill = easiest->skill;
+    wish.reqSkill = std::max<uint32>(easiest->reqSkill, 1);
+    if (bot->GetSkillValue(wish.skill) >= wish.reqSkill)
+        return std::nullopt;
+    wish.units = std::min(line.units, ORDER_STACKS * std::max<uint32>(stackSize, 1));
+    return wish;
+}
+
 // A material the bot's path uses only at a later skill is not wanted now
 bool WantedNow(Player const* bot, SkillPath::Path const* path, AuctionRules::BuyLine const& line)
 {
@@ -214,6 +239,9 @@ Wish WishOf(PlayerbotAI* botAI, std::vector<AuctionRules::BuyLine> const& lines,
             if (std::optional<WishRecipe> each = RecipeFor(botAI, market, line, recipe, purse))
                 made.recipes.push_back(std::move(*each));
         }
+        // Behind the recipes: a line is crafted before it is gathered
+        if (std::optional<WishRecipe> gather = GatherFor(bot, *index, line, proto->GetMaxStackSize()))
+            made.recipes.push_back(std::move(*gather));
         if (!ownWork && !made.recipes.empty())
             wish.lines.push_back(std::move(made));
     }
@@ -305,7 +333,7 @@ bool HandleOrderAskCommand(ChatHandler* handler, char const* args)
         {AuctionRules::LineOf(AuctionRules::LineOwner::Use, item, units, ANY_PRICE, -1.0, 1.0f, 0)}, bot->GetMoney());
     std::string reply;
     if (wish.lines.empty())
-        reply = Acore::StringFormat("FIXTURE order {}: gap, no recipe for a guildmate", bot->GetName());
+        reply = Acore::StringFormat("FIXTURE order {}: gap, no recipe or node for a guildmate", bot->GetName());
     else
     {
         Chosen const chosen = GuildBook::Instance().AskFor(wish);
@@ -314,6 +342,29 @@ bool HandleOrderAskCommand(ChatHandler* handler, char const* args)
                     : Acore::StringFormat("FIXTURE order {}: gap, {}; {}", bot->GetName(), AskWord(chosen.answer),
                                           Describe(chosen.order));
     }
+    LOG_INFO("playerbots", "{}", reply);
+    handler->SendSysMessage(reply);
+    return true;
+}
+
+bool HandleOrderAgeCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("HandleOrderAgeCommand");
+    std::vector<std::string_view> const words = Acore::Tokenize(args ? args : "", ' ', false);
+    Player* bot = OnlineBot(handler, "age", words);
+    if (!bot)
+        return false;
+
+    uint32 const hours = words.size() > 1 ? Acore::StringTo<uint32>(words[1]).value_or(0) : 0;
+    if (!hours || hours > 30 * 24)
+    {
+        handler->SendErrorMessage("GUILDS order age: wants <bot> <hours>, at most 720");
+        return false;
+    }
+
+    uint32 const aged = GuildBook::Instance().AgeOrders(bot->GetGUID().GetCounter(), hours * GuildRules::HOUR);
+    std::string const reply = Acore::StringFormat("FIXTURE order {}: {}, {} open orders aged {} h", bot->GetName(),
+                                                  aged ? "ok" : "gap", aged, hours);
     LOG_INFO("playerbots", "{}", reply);
     handler->SendSysMessage(reply);
     return true;

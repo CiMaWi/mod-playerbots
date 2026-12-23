@@ -147,8 +147,12 @@ std::vector<Case> Cases(Rules const& r)
     dear.weighed.worth = 180;
     WishRecipe rare = good;
     rare.spell = 201;
-    auto const crafters = [](uint32_t spell)
-    { return spell == 200 ? std::vector<Crafter>{{BOT, 0, 0}, {MATE, 0, 0}} : std::vector<Crafter>{}; };
+    auto const crafters = [](WishRecipe const& recipe)
+    {
+        return recipe.spell == 200 || (recipe.kind == Kind::Gather && recipe.skill == 182)
+                   ? std::vector<Crafter>{{BOT, 0, 0}, {MATE, 0, 0}}
+                   : std::vector<Crafter>{};
+    };
     BotOrders const none;
     Chosen chosen = ChooseWish({BOT, {{100, true, {rare, dear}}, {101, true, {good}}}}, none, crafters, 0);
     add("choose: the first worth it", chosen.answer == Ask::Ask && chosen.order.item == 101 &&
@@ -160,6 +164,24 @@ std::vector<Case> Cases(Rules const& r)
     add("choose: nothing", chosen.answer == Ask::Nobody);
     chosen = ChooseWish({BOT, {{100, true, {good}}}}, both, crafters, 0);
     add("choose: the item is on its way", chosen.answer == Ask::AlreadyOpen);
+
+    WishRecipe pick;
+    pick.units = 3;
+    pick.kind = Kind::Gather;
+    pick.skill = 182;
+    pick.reqSkill = 1;
+    chosen = ChooseWish({BOT, {{100, true, {good, pick}}}}, none, crafters, 0);
+    add("choose: crafted before gathered", chosen.answer == Ask::Ask && chosen.order.kind == Kind::Craft);
+    chosen = ChooseWish({BOT, {{100, true, {rare, pick}}}}, none, crafters, 0);
+    add("choose: gathered where nobody crafts", chosen.answer == Ask::Ask && chosen.order.kind == Kind::Gather &&
+                                                    chosen.order.crafter == MATE && chosen.order.units == 3 &&
+                                                    !chosen.order.spell && chosen.order.materials.empty());
+    add("a gather order holds the gatherer's product only", UnitsFor(chosen.order, MATE, 100) == 3 &&
+                                                                !UnitsFor(chosen.order, BOT, 100) &&
+                                                                !UnitsFor(chosen.order, MATE, 300));
+    pick.skill = 186;
+    chosen = ChooseWish({BOT, {{100, true, {pick}}}}, none, crafters, 0);
+    add("choose: nobody gathers it", chosen.answer == Ask::Nobody);
     return cases;
 }
 

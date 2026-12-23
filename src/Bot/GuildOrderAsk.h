@@ -192,7 +192,7 @@ inline uint64_t MaterialLimit(uint64_t worthEach, uint64_t materials, uint32_t p
                                  static_cast<double>(materials));
 }
 
-// One way to make a wanted item
+// One way to get a wanted item: a recipe to be cast, or a material to be gathered (no spell, no materials)
 struct WishRecipe
 {
     uint32_t spell = 0;
@@ -201,6 +201,9 @@ struct WishRecipe
     Weighed weighed;
     uint32_t postage = 0;
     uint64_t offer = 0;  // AskFacts::offer
+    Kind kind = Kind::Craft;
+    uint16_t skill = 0;     // gather: the gathering skill
+    uint32_t reqSkill = 0;  // gather: the lowest value that gathers it
 };
 
 struct WishLine
@@ -210,7 +213,8 @@ struct WishLine
     std::vector<WishRecipe> recipes;
 };
 
-// What a bot wants made, in its order, as it weighed it on its own thread. Who can make it the guild book knows
+// What a bot wants made or gathered, in its order, as it weighed it on its own thread. Who can make it the guild book
+// knows
 struct Wish
 {
     uint32_t asker = 0;
@@ -223,9 +227,9 @@ struct Chosen
     Order order;  // the one to ask for, or the one that came nearest to it
 };
 
-// The first that is worth asking. `craftersOf(spell)`: the members that can cast it
-template <typename CraftersOf>
-Chosen ChooseWish(Wish const& wish, BotOrders const& own, CraftersOf const& craftersOf, uint32_t now)
+// The first that is worth asking. `makersOf(recipe)`: the members that can cast it, or gather it
+template <typename MakersOf>
+Chosen ChooseWish(Wish const& wish, BotOrders const& own, MakersOf const& makersOf, uint32_t now)
 {
     Chosen nearest;
     bool any = false;
@@ -233,8 +237,9 @@ Chosen ChooseWish(Wish const& wish, BotOrders const& own, CraftersOf const& craf
         for (WishRecipe const& recipe : line.recipes)
         {
             AskFacts facts;
+            facts.kind = recipe.kind;
             facts.mailable = line.mailable;
-            facts.crafter = PickCrafter(craftersOf(recipe.spell), wish.asker);
+            facts.crafter = PickCrafter(makersOf(recipe), wish.asker);
             facts.supplied = recipe.weighed.supplied;
             facts.materials = recipe.weighed.worth;
             facts.postage = recipe.postage;
@@ -248,6 +253,7 @@ Chosen ChooseWish(Wish const& wish, BotOrders const& own, CraftersOf const& craf
             any = true;
             nearest.answer = answer;
             nearest.order = {};
+            nearest.order.kind = recipe.kind;
             nearest.order.asker = wish.asker;
             nearest.order.crafter = facts.crafter;
             nearest.order.item = line.item;

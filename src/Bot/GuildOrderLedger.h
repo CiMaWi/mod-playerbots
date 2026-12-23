@@ -180,6 +180,27 @@ public:
             _dirty.insert(id);
     }
 
+    // A fixture: the open orders the bot is part of have run `seconds` longer; the number of them
+    uint32_t Age(uint32_t bot, uint32_t seconds, uint32_t now)
+    {
+        uint32_t aged = 0;
+        for (auto each = _orders.begin(); each != _orders.end();)
+        {
+            auto const current = each++;
+            Held& held = current->second;
+            if (held.order.asker != bot && held.order.crafter != bot)
+                continue;
+
+            ++aged;
+            uint32_t const lasted = held.order.inState.seconds + seconds;
+            if (PassTime(held.order, seconds))
+                Note(current, Event::Lapsed, lasted, now);
+            else
+                _dirty.insert(current->first);
+        }
+        return aged;
+    }
+
     // The bot is deleted: its orders end
     void Forget(uint32_t bot, uint32_t now)
     {

@@ -108,6 +108,13 @@ GuildOrderRules::Ask GuildOrderBoard::Ask(GuildOrderRules::Order const& order, u
     return answer;
 }
 
+uint32 GuildOrderBoard::Age(uint32 bot, uint32 seconds, uint32 now)
+{
+    uint32 const aged = _ledger.Age(bot, seconds, now);
+    LogChanges();
+    return aged;
+}
+
 void GuildOrderBoard::Push(uint32 order, uint32 bot, GuildOrderRules::Event event)
 {
     std::lock_guard<std::mutex> const lock(_wordsLock);
