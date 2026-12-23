@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "ClassReagents.h"
+#include "ClassReagentTypes.h"
 #include "ProfessionRules.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"

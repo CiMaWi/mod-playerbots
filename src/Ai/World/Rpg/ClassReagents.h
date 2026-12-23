@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "ClassReagentTypes.h"
+
 // Which reagents a bot's class spells use and which of them it buys (economy EC64a, D2). Per rank chain only the
 // highest rank the bot can cast counts: the core leaves lower ranks of mana spells active, but nobody casts them.
 // Pure: ItemUsageValue.cpp reads the spell map and the SpellInfo fields.
@@ -89,13 +91,6 @@ struct Spell
     bool usable{false};           // SpellIdRules::Usable
     bool free{false};             // the server charges it no reagents (Player::CanNoReagentCast)
     std::array<Cost, 8> costs{};  // of PaidBy(spellId)
-};
-
-struct Purchase
-{
-    std::uint32_t item{0};
-    std::uint32_t units{0};  // what the dearest cast takes
-    bool spare{false};       // only spare spells take it
 };
 
 // Both sorted by item
