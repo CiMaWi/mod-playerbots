@@ -290,14 +290,17 @@ Value<Unit*>* GroupBuffOnPartyAction::GetTargetValue()
     return context->GetValue<Unit*>("party member without aura", MakeAuraQualifierForBuff(spell));
 }
 
-CastShootAction::CastShootAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0) {}
+CastShootAction::CastShootAction(
+    PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0)
+{
+    PickSpell();
+}
 
-// The action lives until the logout, the weapon may not
-void CastShootAction::ReadWeapon()
+// The weapon can change while the action lives (until the logout)
+void CastShootAction::PickSpell()
 {
     spell = "shoot";
     shootSpellId = 0;
-
     if (Item* const pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
         switch (pItem->GetTemplate()->SubClass)
@@ -324,7 +327,7 @@ void CastShootAction::ReadWeapon()
 
 bool CastShootAction::isUseful()
 {
-    ReadWeapon();
+    PickSpell();
 
     // The filler is useless while the weapon already shoots at the target (CF.80)
     if (AutoRepeatsAt(bot, GetTarget()))
@@ -335,7 +338,7 @@ bool CastShootAction::isUseful()
 
 bool CastShootAction::isPossible()
 {
-    ReadWeapon();
+    PickSpell();
 
     if (shootSpellId)
         return botAI->CanCastSpell(shootSpellId, GetTarget(), false);
@@ -345,7 +348,7 @@ bool CastShootAction::isPossible()
 
 bool CastShootAction::Execute(Event /*event*/)
 {
-    ReadWeapon();
+    PickSpell();
 
     if (shootSpellId)
         return botAI->CastSpell(shootSpellId, GetTarget());

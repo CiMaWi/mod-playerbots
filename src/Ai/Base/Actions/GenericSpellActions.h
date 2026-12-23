@@ -298,7 +298,7 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
 
 private:
-    void ReadWeapon();
+    void PickSpell();
 
     uint32 shootSpellId;
 };
