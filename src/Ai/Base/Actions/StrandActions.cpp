@@ -314,9 +314,9 @@ GameObject* StrandTaskAction::LaidCharge(BattlegroundSA& strand)
     constexpr uint32 looksEveryMs = 500;
     uint32 const now = getMSTime();
     GameObject* charge = _charge ? bot->GetMap()->GetGameObject(_charge) : nullptr;
-    if (!charge && now >= _nextLookMs)
+    if (!charge && getMSTimeDiff(_lookedMs, now) >= looksEveryMs)
     {
-        _nextLookMs = now + looksEveryMs;
+        _lookedMs = now;
         charge = bot->FindNearestGameObject(LAID_BOMB, sees);
         if (charge && !bot->IsWithinLOSInMap(charge))
             charge = nullptr;

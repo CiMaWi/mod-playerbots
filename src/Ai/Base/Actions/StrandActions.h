@@ -41,7 +41,7 @@ private:
     // The laid charge the bot sees, and since when
     ObjectGuid _charge;
     uint32 _chargeSinceMs = 0;
-    uint32 _nextLookMs = 0;
+    uint32 _lookedMs = 0;
 };
 
 #endif
