@@ -874,7 +874,7 @@ public:
 
     // WPC43: what a specialisation of a skill brings by itself, each recipe by its own nearness: the recipes only a
     // specialist learns, over their price, and its extra items on what the bot makes: the casts they save on its own
-    // stock, else what they fetch
+    // stock, else what they fetch. Pieces for one slot do not add up: the bot wears one and makes one (Claim)
     [[nodiscard]] Brings SpecialisationBrings(Recipes::Specialisation const& specialisation) const
     {
         Brings brings;
@@ -884,7 +884,8 @@ public:
         std::uint32_t const spell = specialisation.spell;
         std::uint32_t const reference = ReferenceOf(specialisation.skill);
         std::set<std::uint32_t> counted;
-        std::map<std::uint32_t, double> saved;  // by the wants' group: its entries share one stock
+        std::map<std::uint32_t, double> saved;                 // by the wants' group: its entries share one stock
+        std::vector<std::pair<std::uint32_t, Brings>> pieces;  // the slots each opened piece takes, what it brings
         for (std::size_t const position : found->second)
         {
             Recipes::Recipe const& recipe = _world.index.Recipes()[position];
@@ -896,8 +897,14 @@ public:
             std::uint32_t const at = std::max(learning.skill, SkillValue(recipe.skill));
             if (!now.ok)
             {
-                if (counted.insert(recipe.product ? recipe.product : recipe.spell).second)
-                    AddRecipe(brings, recipe, at, weight, spell, learning.value);
+                if (!counted.insert(recipe.product ? recipe.product : recipe.spell).second)
+                    continue;
+                Brings opened;
+                AddRecipe(opened, recipe, at, weight, spell, learning.value);
+                if (std::uint32_t const slots = SlotsOf(recipe))
+                    pieces.emplace_back(slots, opened);
+                else
+                    brings.Add(opened);
                 continue;
             }
             double const plain = UnitsPerCast(recipe);
@@ -922,6 +929,16 @@ public:
         }
         for (auto const& [group, worth] : saved)
             brings.useSoon += worth;
+        // the piece that brings most takes its slots
+        std::stable_sort(pieces.begin(), pieces.end(),
+                         [](auto const& a, auto const& b) { return a.second.Total() > b.second.Total(); });
+        std::uint32_t filled = 0;
+        for (auto const& [slots, opened] : pieces)
+            if (!(slots & filled))
+            {
+                filled |= slots;
+                brings.Add(opened);
+            }
         return brings;
     }
 
@@ -2534,6 +2551,15 @@ private:
                 worth +=
                     static_cast<double>(want.worthCopperEach) * _rates.exchange * UseWeight(want.level, _bot.level);
         return worth;
+    }
+
+    // The slots of a piece the recipe makes for the bot itself (UseWant::slots); 0: none
+    [[nodiscard]] std::uint32_t SlotsOf(Recipes::Recipe const& recipe) const
+    {
+        for (UseWant const& want : _uses)
+            if (want.item && want.item == recipe.product)
+                return want.slots;
+        return 0;
     }
 
     // What selling a few casts of a product would bring over its materials and casts, at the bot's copper weight. A

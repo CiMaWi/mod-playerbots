@@ -5496,6 +5496,30 @@ void CheckSpecialisations()
               !armour.queue.size(),
           "specialisations (a): the path climbs by another stretch, and buys nothing behind it");
 
+    {
+        // a second plate its trainer teaches armour smiths alone, worth less: nothing more for the same slot
+        World const before = world;
+        constexpr std::uint32_t SECOND = 9997;
+        world.items.push_back(Fact(SECOND));
+        Recipe second = world.recipes[1];
+        second.spell = 9006;
+        second.product = SECOND;
+        world.recipes.push_back(second);
+        PathBot dressed = bot;
+        dressed.uses[0].slots = 1;
+        dressed.uses.push_back({SECOND, 0, 40000.0f, 20, 1u});
+        double const one = taken ? taken->brings.useSoon : 0.0;
+        Path const same = pathOf(dressed);
+        dressed.uses[1].slots = 2;
+        Path const other = pathOf(dressed);
+        Stretch const* const shared = stretchOf(same, ARMORSMITH);
+        Stretch const* const apart = stretchOf(other, ARMORSMITH);
+        Check(shared && Near(shared->brings.useSoon, one) && apart &&
+                  Near(apart->brings.useSoon, one + (40000.0 - 500.0) * (1.0 - 10.0 / NEARNESS_SPAN)),
+              "specialisations (a): of two pieces for one slot the better counts, for two slots both");
+        world = before;
+    }
+
     PathBot modest = bot;
     modest.uses[0].worthCopperEach = 700.0f;
     Path const left = pathOf(modest);
