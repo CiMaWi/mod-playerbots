@@ -1357,6 +1357,13 @@
             "success": "pvp-record: \\d+ passed, 0 failed"
         },
         {
+            "file": "pvp-situation-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-situation: \\d+ passed, 0 failed"
+        },
+        {
             "file": "pvp-test-roster-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"

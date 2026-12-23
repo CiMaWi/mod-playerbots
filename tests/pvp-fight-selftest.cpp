@@ -1,4 +1,4 @@
-// Standalone check of the forced open-world fights' game-free parts (PvP test bench VT13): the counter table with
+// Standalone check of the forced open-world fights' game-free parts (PvP test bench VT13, VT14): the counter table with
 // several threads (src/Bot/Debug/PvpTestFightTable.h) and the place rules (PvpTestFightRules.h). Run from the
 // repository root.
 #include <cmath>
@@ -86,6 +86,7 @@ void TableUnderThreads()
               !table->Get(fights[fight], 3).Damage;
     }
 
+    Check(table->FirstHit(fights[0]) == 0 || table->FirstHit(fights[0]) == 1, "one side hit first");
     Check(own, "20 fights, 4 threads: each fight holds exactly its own damage and healing");
 }
 
@@ -112,6 +113,9 @@ void TableLifecycle()
     Check(rest, "the other fights keep their members");
     table->AddDamage(Guid(6, 0), Guid(6, 1), 50);
     Check(table->Begin({Guid(6, 0), 8}, 1) == PvpTestFightTable::NoFight, "a bot is in one fight only");
+    Check(table->FirstHit(fights[6]) == 0 && table->FirstHit(fights[7]) == -1, "the first hit is the fight's own");
+    table->AddDamage(Guid(6, 1), Guid(6, 0), 50);
+    Check(table->FirstHit(fights[6]) == 0, "a later hit back changes nothing");
     std::size_t const again = table->Begin({Guid(5, 0), Guid(5, 1)}, 1);
     Check(again != PvpTestFightTable::NoFight && !table->Get(again, 0).Damage, "a freed fight starts from zero");
     table->AddKill(Guid(5, 0), Guid(5, 1));
@@ -178,10 +182,29 @@ void Places()
     facts.Kind = "brawl";
     facts.At = here;
     facts.Swapped = true;
+    std::string const head =
+        "{\"kind\":\"brawl\",\"place\":{\"map\":0,\"x\":100.00,\"y\":100.00,\"z\":0.00,\"o\":0.000},\"gap\":8.0,"
+        "\"swap\":true,";
+    Check(FactsJson(facts) == head +
+                                  "\"situation\":null,\"opens\":\"both\",\"end\":\"dead\",\"endedBy\":null,"
+                                  "\"openedBy\":null,\"openedMs\":null,\"start\":[]}",
+          "the record's fight object of a plain brawl that did not start");
+
+    facts.Situation = "opened-on";
+    facts.Opens = "A";
+    facts.End = "dead+time:60";
+    facts.EndedBy = "time";
+    facts.OpenedBy = "A";
+    facts.OpenedMs = 1250;
+    facts.Start.push_back({12, 40.0f, 20.04f, 0, -1.0f, false, {1953, 42292}});
+    facts.Start.push_back({13, 100.0f, -1.0f, 29562, 50.0f, true, {}});
     Check(FactsJson(facts) ==
-              "{\"kind\":\"brawl\",\"place\":{\"map\":0,\"x\":100.00,\"y\":100.00,\"z\":0.00,\"o\":0.000},"
-              "\"gap\":8.0,\"swap\":true}",
-          "the record's fight object");
+              head +
+                  "\"situation\":\"opened-on\",\"opens\":\"A\",\"end\":\"dead+time:60\",\"endedBy\":\"time\","
+                  "\"openedBy\":\"A\",\"openedMs\":1250,\"start\":[{\"guid\":12,\"health\":40.0,\"mana\":20.0,"
+                  "\"cooldowns\":[1953,42292],\"creature\":null},{\"guid\":13,\"health\":100.0,\"mana\":null,"
+                  "\"cooldowns\":[],\"creature\":{\"entry\":29562,\"health\":50.0,\"onBot\":true}}]}",
+          "the record's fight object of a situation");
 }
 }  // namespace
 

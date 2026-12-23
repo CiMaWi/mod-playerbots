@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_PVPTESTFIGHT_H
 #define _PLAYERBOT_PVPTESTFIGHT_H
 
+#include <array>
 #include <set>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "PvpTestFightRules.h"
 #include "PvpTestFightTable.h"
 #include "PvpTestRecord.h"
+#include "PvpTestSituation.h"
 #include "PvpTestUtil.h"
 
 class Player;
@@ -35,6 +37,12 @@ struct PvpTestFightParams
     bool Swap = false;                            // swap=1: the sides change places
     uint32 Seed = 0;                              // seed=: the draw of a side asked for by faction
     std::vector<PvpTestFightRules::Place> Spots;  // side A, then side B; filled by PrepareSpots
+    // VT14: situation= (the record's name), stateA= / stateB2=, open=, end=. States[side][0] is the whole side's,
+    // [n] the n-th bot's
+    std::string Situation;
+    std::array<std::array<PvpTestSituation::StartState, PvpTestFightTable::MaxMembers + 1>, 2> States;
+    PvpTestSituation::Opener Opens = PvpTestSituation::Opener::Both;
+    PvpTestSituation::EndRule End;
 };
 
 // Damage, healing, killing blows and deaths of the bots of the running fights (the battleground scores do not exist in
@@ -131,12 +139,24 @@ private:
     void UpdateChallenge();
     void UpdateDuel();
     void UpdateBrawl();
+    void WatchOpening();
+    // Sets the start state of every bot and keeps it for the record; false when it failed the job
+    bool ApplyStartStates();
+    bool SpendCooldown(size_t index, Player* player, std::string const& name, uint32& spellId);
+    bool PutCreatureOn(size_t index, Player* player, PvpTestSituation::StartState const& state);
+    // Health and mana only, again on every tick of a duel's countdown
+    void HoldShares();
+    void DespawnCreatures();
+    PvpTestSituation::StartState StateOf(size_t index) const;
+    // The end rules besides a side's death, and the harness's time limit; true when one ended the fight
+    bool EndByRule();
     void EndFight();
     void CaptureStats();
     void EndCounters();
     void UpdateTearDown();
     void FinishTearDown(bool timedOut);
     void SetWinner(size_t winnerSide, std::string const& reason);
+    void SetDraw(std::string const& endedBy, std::string const& reason);
     size_t SideOf(size_t index) const { return index < _sideASize ? 0 : 1; }
     bool IsDuel() const { return _params.Kind == "duel"; }
 
@@ -165,6 +185,11 @@ private:
     bool _duelSeen = false;
     bool _duelStarted = false;
     bool _acceptSent = false;
+    // VT14: the creature on each bot (empty = none), and what the fight has seen so far
+    std::vector<ObjectGuid> _creatures;
+    PvpTestSituation::SightWatch _sight;
+    bool _statesSet = false;
+    bool _met = false;  // the sides are in combat with each other
     PvpTestResult _result;
     PvpTestMatchRecord _record;
 };

@@ -104,7 +104,7 @@ struct PvpTestSideRecord
 // asked otherwise; the ratings are null for them. Since M9 every arena match on every server writes a record.
 struct PvpTestMatchRecord
 {
-    // arena, duel or brawl
+    // arena, duel, brawl or situation (VT14: a duel or brawl with a name; Fight says which)
     std::string Kind = "arena";
     std::string Id;
     std::string PlanId;
@@ -130,7 +130,7 @@ struct PvpTestMatchRecord
     bool RatingsKnown = false;
     // VT6 (additive): the mean world tick of the fight in milliseconds (0 = unknown, written as null)
     uint32 TickMs = 0;
-    // VT13 (additive): the place of an open-world fight; null for an arena match
+    // VT13 (additive): the place, start and end of an open-world fight; null for an arena match
     std::optional<PvpTestFightRules::FightFacts> Fight;
     std::array<PvpTestSideRecord, 2> Sides;
 };

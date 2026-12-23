@@ -77,6 +77,7 @@ public:
         _fights[fight].Used = true;
         _fights[fight].SideASize.store(sideASize, std::memory_order_relaxed);
         _fights[fight].Duel.store(0, std::memory_order_relaxed);
+        _fights[fight].FirstHit.store(-1, std::memory_order_relaxed);
         for (std::size_t member = 0; member < members.size(); ++member)
         {
             std::size_t const index = fight * MaxMembers + member;
@@ -142,14 +143,26 @@ public:
         return end;
     }
 
+    // The side of the first hit on the other side: 0 = A, 1 = B, -1 = none yet
+    int FirstHit(std::size_t fight) const
+    {
+        return fight < MaxFights ? _fights[fight].FirstHit.load(std::memory_order_relaxed) : -1;
+    }
+
     bool Has(std::uint64_t guid) const { return Find(guid) != NoSlot; }
 
     // Counts for the source only when both are in one fight, on opposite sides (damage, kill) or on one side (heal)
     void AddDamage(std::uint64_t source, std::uint64_t victim, std::uint32_t amount)
     {
         std::uint16_t const from = Find(source);
-        if (from != NoSlot && Opposed(from, Find(victim)))
-            _slots[from].Damage.fetch_add(amount, std::memory_order_relaxed);
+        if (from == NoSlot || !Opposed(from, Find(victim)))
+            return;
+
+        _slots[from].Damage.fetch_add(amount, std::memory_order_relaxed);
+        std::atomic<int>& firstHit = _fights[from / MaxMembers].FirstHit;
+        int none = -1;
+        if (firstHit.load(std::memory_order_relaxed) == none)
+            firstHit.compare_exchange_strong(none, static_cast<int>(SideOf(from)), std::memory_order_relaxed);
     }
 
     void AddHealing(std::uint64_t source, std::uint64_t receiver, std::uint32_t amount)
@@ -210,6 +223,7 @@ private:
         bool Used = false;  // world thread only
         std::atomic<std::size_t> SideASize{0};
         std::atomic<std::uint32_t> Duel{0};
+        std::atomic<int> FirstHit{-1};
     };
 
     static std::size_t Bucket(std::uint64_t guid)
