@@ -2360,11 +2360,26 @@
             "success": "enemy-picture: \\d+ passed, 0 failed"
         },
         {
+            "file": "enemy-foresight-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "enemy-foresight: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enemy-habit-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"
             ],
             "success": "enemy-habit: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-opening-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Rogue"
+            ],
+            "success": "rogue-opening: \\d+ passed, 0 failed"
         }
     ]
 }

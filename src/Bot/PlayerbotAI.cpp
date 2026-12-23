@@ -36,7 +36,6 @@
 #include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "EnemyPicture.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
@@ -58,6 +57,7 @@
 #include "DispelFacts.h"
 #include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
+#include "EnemyPicture.h"
 #include "Engine.h"
 #include "EquipPushRecord.h"
 #include "EventLog.h"
@@ -123,8 +123,8 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PvpFlag.h"
-#include "PvpThreat.h"
 #include "PvpTestCounters.h"
+#include "PvpThreat.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
 #include "RaceMgr.h"
@@ -132,6 +132,7 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "ReactionEngine.h"
+#include "RogueOpeningRules.h"
 #include "SayAction.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
@@ -4323,6 +4324,20 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     return result;
 }
 
+bool PlayerbotAI::OpenerFirst(uint32 spellId) const
+{
+    if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
+        return false;
+    Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
+        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
+        return false;
+    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
+        ->RefGet()
+        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
+}
+
 bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
 {
     uint32 const kinds = Without::Kinds(this);
@@ -4340,7 +4355,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
     // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
         return false;
     if (!spellId)
         return false;
@@ -4775,7 +4790,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
         return false;
 
     if (!spellId)
