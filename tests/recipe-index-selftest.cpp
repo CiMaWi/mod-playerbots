@@ -143,6 +143,9 @@ Recipes::Gather HandGather()
     g.spells.push_back(Spell(7300, "Ranked Elixir", Effect::Make, 9007));
     g.spells.back().reagents = {{2447, 1}};
     g.trainers.push_back({107, 7300, 7300, 50, ALCHEMY, 100, 10, {3101, 0, 0}});
+    // EC63: 5100 stands for a research spell (no product); 5000 is found from 250, 5999 is no recipe of the index; the
+    // pool of a recipe with a product (a transmute's chance) and of a spell off the lines are not read
+    g.discoveries = {{5100, 5000, 250}, {5100, 5999, 300}, {1000, 5000, 0}, {61756, 5000, 0}};
     // The alchemy rank ladder, two rungs through a wrapper
     std::uint32_t const rungs[][3] = {{2259, 75, 1}, {3101, 150, 2}, {3464, 225, 3}, {11611, 300, 4}, {28596, 375, 5}};
     for (auto const& rung : rungs)
@@ -210,6 +213,17 @@ void CheckLearned(RecipeIndex const& index)
     Check(skill && HowLearned(*skill) == "skill", "a recipe learned with the skill");
     Recipe const* rod = Find(index, 2000);
     Check(rod && HowLearned(*rod) == "trainer", "a trainer wins over the rank rule");
+}
+
+void CheckDiscoveries(RecipeIndex const& index)
+{
+    Recipe const* research = Find(index, 5100);
+    std::size_t pools = 0;
+    for (Recipe const& recipe : index.Recipes())
+        pools += !recipe.discovers.empty();
+    Check(research && research->discovers.size() == 2 && research->discovers[0].spell == 5000 &&
+              research->discovers[0].skill == 250 && research->discovers[1].spell == 5999 && pools == 1,
+          "discoveries (EC63): a research spell's pool with each recipe's skill, a locked recipe kept; no other pool");
 }
 
 void CheckLadder(RecipeIndex const& index)
@@ -1373,6 +1387,7 @@ int main(int argc, char** argv)
     CheckThresholds(index);
     CheckLearned(index);
     CheckLadder(index);
+    CheckDiscoveries(index);
     CheckMadeBy(index);
     CheckLoot();
     CheckEconomyLoot();

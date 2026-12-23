@@ -385,6 +385,7 @@ std::string PathDiff(Path const& a, Path const& b)
         Same(diff, need + "spell", a.needs[at].spell, b.needs[at].spell);
         Same(diff, need + "copper", a.needs[at].copper, b.needs[at].copper);
         Same(diff, need + "item", a.needs[at].item, b.needs[at].item);
+        Same(diff, need + "skill", a.needs[at].skill, b.needs[at].skill);
     }
     Same(diff, "wants", a.wants.size(), b.wants.size());
     for (std::size_t at = 0; diff.empty() && at < a.wants.size(); ++at)
@@ -2310,6 +2311,157 @@ void CheckSaleAsks()
     Check(!castsOf(typicalOnly, R_BAG), "control asks_blind (f): the typical price alone makes no bag (caught)");
 }
 
+// Economy EC63 (EC.27): a research spell finds one of the recipes of its pool the bot lacks and its skill allows. A
+// scribe at 90 knows it, holds its ink and two parchments; its pool holds two recipes at 75 and one at 100, buyers ask
+// for the first's glyph. (a) asks whose worth over two recipes beats the reagents: one cast, last in the queue. (b)
+// asks that pay less: none. (c) nobody asks, or only for the glyph found at 100: none. (d) every recipe known: none,
+// and no climb casts it either. (e) a scribe without the spell buys it when the asks pay its fee too, with no stretch
+// chosen; none where they pay the reagents alone, nor below its trainer's rank. (f) reagents a use claims: none; a
+// reagent short: none
+void CheckResearch()
+{
+    constexpr std::uint16_t SCRIBE = static_cast<std::uint16_t>(Skill::Inscription);
+    constexpr std::uint32_t RESEARCH = 61288;
+    constexpr std::uint32_t R_FIRST = 58342;
+    constexpr std::uint32_t R_SECOND = 58343;
+    constexpr std::uint32_t R_LATER = 58305;
+    constexpr std::uint32_t R_TONIC = 9310;
+    constexpr std::uint32_t FIRST = 43395;
+    constexpr std::uint32_t SECOND = 43396;
+    constexpr std::uint32_t LATER = 43357;
+    constexpr std::uint32_t TONIC = 9311;
+    constexpr std::uint32_t INK = 39469;
+    constexpr std::uint32_t PARCHMENT = 39354;
+    constexpr std::uint32_t FEE = 950;
+    World world;
+    Recipe research = MakeRecipe(SCRIBE, RESEARCH, 0, {{INK, 1}, {PARCHMENT, 2}}, 125, 150, 3000);
+    Trainer(research, 75, FEE);
+    research.discovers = {{R_FIRST, 75}, {R_SECOND, 75}, {R_LATER, 100}};
+    world.recipes = {research, MakeRecipe(SCRIBE, R_TONIC, TONIC, {{INK, 1}}, 80, 90, 1000)};
+    for (auto const& [spell, glyph] :
+         {std::pair{R_FIRST, FIRST}, std::pair{R_SECOND, SECOND}, std::pair{R_LATER, LATER}})
+    {
+        world.recipes.push_back(MakeRecipe(SCRIBE, spell, glyph, {{PARCHMENT, 1}}, 80, 90, 3000));
+        world.recipes.back().acquire = 0;
+    }
+    for (std::uint32_t const id : {INK, PARCHMENT, FIRST, SECOND, LATER, TONIC})
+        world.items.push_back(Fact(id));
+    world.vendors = {{INK, 100, 1, 1, 0}, {PARCHMENT, 15, 1, 1, 0}};
+    RecipeIndex const index = world.Index();
+    PathBot knows = HandBot();
+    knows.skills = {{SCRIBE, 90, 90}};
+    knows.knownRecipes = {RESEARCH, R_TONIC};
+    knows.held = {{INK, 1}, {PARCHMENT, 2}};
+    auto const pathOf = [&](PathBot const& bot, std::uint32_t glyph, std::uint32_t limit, Fault fault)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        snapshot->items[INK].offers.units = 0;  // a market
+        if (glyph)
+        {
+            AuctionIndex::UnmetAsks& asks = snapshot->items[glyph].unmet;
+            asks.asks = asks.units = 2;
+            asks.limits = {limit, limit};
+            asks.topLimit = limit;
+        }
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = Market::View{snapshot, {}, {}, {}};
+        paths.own.drawId = 1;
+        Weigher const weigher(bot, paths);
+        Path path;
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return path;
+    };
+    auto const casts = [](Path const& path)
+    {
+        std::uint32_t sum = 0;
+        for (Craft const& craft : path.queue)
+            sum += craft.spell == RESEARCH && craft.forSale ? craft.casts : 0;
+        return sum;
+    };
+    auto const word = [](Path const& path) -> std::string
+    {
+        for (auto const& [spell, why] : path.saleSkips)
+            if (spell == RESEARCH)
+                return why;
+        return "";
+    };
+    auto const says = [&](std::string const& what, Path const& path)
+    {
+        std::cout << "research (EC63) " << what << ": queue " << QueueText(path.queue) << ", buys " << path.needs.size()
+                  << ", skip " << (word(path).empty() ? "none" : word(path)) << "\n";
+    };
+    constexpr std::uint32_t DEAR = 5000;
+    constexpr std::uint32_t CHEAP = 100;  // two glyphs at a silver over two recipes: under the 130 of the reagents
+
+    Path const asked = pathOf(knows, FIRST, DEAR, Fault::None);
+    says("asks at 50 silver", asked);
+    Check(casts(asked) == 1 && asked.queue.back().spell == RESEARCH && !SkillPath::ForOwnUse(asked, RESEARCH) &&
+              SkillPath::QueueWorth(asked) == 0.0 && asked.needs.empty(),
+          "research (a): one cast for the asks, which adds no worth to a stop");
+    Path const cheap = pathOf(knows, FIRST, CHEAP, Fault::None);
+    says("asks at 1 silver", cheap);
+    Check(!casts(cheap) && word(cheap) == "net", "research (b): none where the asks pay less than its reagents");
+    Check(casts(pathOf(knows, FIRST, CHEAP, Fault::ResearchUnasked)) == 1,
+          "control research_unasked (b): a cast whatever the asks pay (caught)");
+    Path const quiet = pathOf(knows, 0, 0, Fault::None);
+    says("no asks", quiet);
+    Check(!casts(quiet) && word(quiet) == "not_asked", "research (c): none without an ask");
+    Check(casts(pathOf(knows, 0, 0, Fault::ResearchUnasked)) == 1,
+          "control research_unasked (c): a cast nobody asked for (caught)");
+    Path const later = pathOf(knows, LATER, DEAR, Fault::None);
+    Check(!casts(later) && word(later) == "not_asked", "research (c): a glyph found at a higher skill does not count");
+
+    PathBot full = knows;
+    full.knownRecipes = {RESEARCH, R_TONIC, R_FIRST, R_SECOND};
+    full.held = {{INK, 1}, {PARCHMENT, 10}};  // the glyph it knows is made for the asks first
+    Path const found = pathOf(full, FIRST, DEAR, Fault::None);
+    says("every recipe known", found);
+    Check(!casts(found) && word(found) == "nothing_to_find", "research (d): none with nothing left to find");
+    Check(casts(pathOf(full, FIRST, DEAR, Fault::ResearchFound)) == 1,
+          "control research_found (d): a cast the core refuses (caught)");
+    auto const climbs = [&](PathBot const& bot, Fault fault)
+    {
+        PathWorld const paths = WorldOf(index, world, fault);
+        std::vector<Option> const options = Weigher(bot, paths).Options(SCRIBE, 90);
+        return std::any_of(options.begin(), options.end(), [](Option const& option) { return option.id == RESEARCH; });
+    };
+    Check(climbs(knows, Fault::None) && !climbs(full, Fault::None) && climbs(full, Fault::ResearchFound),
+          "research (d): a skill-up by it only while it finds something; control research_found (caught)");
+
+    PathBot lacks = knows;
+    lacks.knownRecipes = {R_TONIC};
+    Path const buys = pathOf(lacks, FIRST, DEAR, Fault::None);
+    says("the spell unknown", buys);
+    std::vector<UpkeepNeeds::PathPurchase> const purchases = SkillPathBridge::PurchasesOf(buys);
+    Check(!casts(buys) && buys.chosen == NONE && purchases.size() == 1 && purchases[0].spell == RESEARCH &&
+              purchases[0].skill == SCRIBE && purchases[0].copper == FEE && !purchases[0].rank,
+          "research (e): the unknown spell is a recipe to buy, with no stretch chosen");
+    // two glyphs at 6 silver over two recipes: over the 130 of the reagents, under them and the fee of 950
+    constexpr std::uint32_t MIDDLING = 600;
+    Path const short_ = pathOf(lacks, FIRST, MIDDLING, Fault::None);
+    says("the spell unknown, asks at 6 silver", short_);
+    Check(casts(pathOf(knows, FIRST, MIDDLING, Fault::None)) == 1 && short_.needs.empty() && word(short_) == "net",
+          "research (e): asks that pay the reagents but not the fee buy no spell");
+    Check(pathOf(lacks, FIRST, MIDDLING, Fault::ResearchFree).needs.size() == 1,
+          "control research_free (e): the fee left out buys the spell (caught)");
+    PathBot young = lacks;
+    young.skills = {{SCRIBE, 74, 75}};
+    Check(pathOf(young, FIRST, DEAR, Fault::None).needs.empty(), "research (e): not below its trainer's rank");
+
+    PathBot claims = knows;
+    claims.consumables = {{TONIC, 1, 0, 5000.0f}};
+    Path const claimed = pathOf(claims, FIRST, DEAR, Fault::None);
+    says("a tonic claims the ink", claimed);
+    Check(!casts(claimed) && word(claimed) == "no_spare" && claimed.queue.size() == 1 &&
+              claimed.queue[0].spell == R_TONIC,
+          "research (f): the ink the bot's own tonic takes is not cast away");
+    Check(casts(pathOf(claims, FIRST, DEAR, Fault::ResearchUnclaimed)) == 1,
+          "control research_unclaimed (f): the cast takes the tonic's ink (caught)");
+    PathBot lacking = knows;
+    lacking.held = {{INK, 1}, {PARCHMENT, 1}};
+    Check(word(pathOf(lacking, FIRST, DEAR, Fault::None)) == "no_spare", "research (f): one parchment short, no cast");
+}
+
 // AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
 // at the empty shelf's chance from its own record: the materials' cost raised by the crafter's mark-up is its first
 // ask. Eight bars held, a ring of one bar listed in lots of five. (a) one lot of rings for sale, the same under another
@@ -4034,6 +4186,7 @@ int main(int argc, char** argv)
     CheckSaleClaim();
     CheckFirstLot();
     CheckSaleAsks();
+    CheckResearch();
     CheckKeptReagent();
     CheckOtherLines();
     CheckSharedOthers();

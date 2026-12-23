@@ -300,6 +300,17 @@ Recipes::Gather GatherRecipes()
         gather.spells.push_back(std::move(row));
     }
 
+    // Economy EC63: what each research spell can find; the pools of recipes with a product (a transmute's chance) and
+    // of spells off the profession lines (the core's test copy 61756) have no reader (RecipeIndex::Build)
+    if (QueryResult result = WorldDatabase.Query(
+            "SELECT reqSpell, spellId, reqSkillValue FROM skill_discovery_template WHERE reqSpell > 0 AND chance > 0"))
+        do
+        {
+            Field* fields = result->Fetch();
+            gather.discoveries.push_back(
+                {fields[0].Get<uint32>(), fields[1].Get<uint32>(), uint32(fields[2].Get<uint16>())});
+        } while (result->NextRow());
+
     // Trainers: one object per trainer id; only rows that teach a gathered spell
     std::unordered_set<Trainer::Trainer const*> seen;
     CreatureTemplateContainer const* templates = sObjectMgr->GetCreatureTemplates();

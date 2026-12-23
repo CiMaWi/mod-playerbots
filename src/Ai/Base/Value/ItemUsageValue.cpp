@@ -108,6 +108,11 @@ ItemUsage ItemUsageValue::Calculate()
         if (material && bot->GetSkillValue(material->skill) >= material->dueSkill)
             return bot->GetItemCount(itemId, false) < material->used ? ITEM_USAGE_SKILL : ITEM_USAGE_KEEP;
 
+        // The inputs of its queued crafts for sale and research casts are kept until those are made (economy EC63): an
+        // errand's vendor before its craft bought the ink
+        if (Planner::SaleCraftUnits(path, itemId))
+            return ITEM_USAGE_KEEP;
+
         // A recipe item the path learns from is kept (economy EC20): bought at the house or a vendor before the
         // skill its item asks for, it is not sold again meanwhile
         if (path && proto->Class == ITEM_CLASS_RECIPE &&

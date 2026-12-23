@@ -598,29 +598,6 @@ uint32 TownRunUnits(BankMail::TownRun const& run, uint32 entry)
     return 0;
 }
 
-// Economy EC19: the units of an item the kept path's crafts for sale take, which no path material counts (they craft
-// the spare units, SkillPath::Weigher::SaleCrafts): the post pass never lists the inputs of a sale craft it queued.
-// except: a recipe left out (EC40b)
-uint32 SaleCraftUnits(SkillPath::Path const* path, uint32 entry, uint32 except = 0)
-{
-    if (!path)
-        return 0;
-    std::shared_ptr<Recipes::RecipeIndex const> index;
-    uint32 units = 0;
-    for (SkillPath::Craft const& craft : path->queue)
-    {
-        if (!craft.forSale || craft.source || craft.spell == except)
-            continue;
-        if (!index && !(index = Planner::CurrentRecipeIndex()))
-            return 0;
-        if (Recipes::Recipe const* const recipe = index->RecipeOf(craft.spell))
-            for (Recipes::ItemCount const& reagent : recipe->reagents)
-                if (reagent.item == entry)
-                    units += reagent.count * craft.casts;
-    }
-    return units;
-}
-
 // The units of a bag stack the visit lists (StockUnits): those beyond its claim of the kept skill path's use, claimed
 // over the entry's plain bag stacks as the keeps claim them (ClaimPathUnits), the stacks the visit already tried first;
 // the whole stack of an entry the path does not use (auction house WA7b). Read now, so a stack a craft used since the
@@ -633,7 +610,8 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
     SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, item->GetEntry()) : nullptr;
     uint32 const used =
         std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, item->GetEntry())) +
-        SaleCraftUnits(path, item->GetEntry()) + SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
+        Planner::SaleCraftUnits(path, item->GetEntry()) +
+        SaleInputs::HeldUnits(botAI->bankMail.saleRun, item->GetEntry());
     std::vector<BankItemIn> bags;
     std::vector<BankItemIn> bank;
     FirstBagItem(botAI->GetBot(),
@@ -1613,7 +1591,7 @@ void BuildSaleOrders(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot con
             SkillPath::Material const* const material = path ? SkillPath::MaterialOf(*path, reagent.item) : nullptr;
             uint32 const claimed =
                 std::max<uint32>(material ? material->used : 0, TownRunUnits(botAI->bankMail.townRun, reagent.item)) +
-                SaleCraftUnits(path, reagent.item, recipe.spell);
+                Planner::SaleCraftUnits(path, reagent.item, recipe.spell);
             uint32 const held = bot->GetItemCount(reagent.item, false);
             reagents.push_back({reagent.item, reagent.count, held > claimed ? held - claimed : 0,
                                 CheapestUnitHere(index.Find(reagent.item), houseId, memory, now),

@@ -111,13 +111,14 @@ struct Stretch
     std::vector<PathStep> steps;
 };
 
-// A recipe or rank to buy
+// A recipe or rank to buy: the chosen stretch's, or a research spell the asks pay for (EC63)
 struct Purchase
 {
     StepKind kind{StepKind::Learn};
     std::uint32_t spell{0};
     std::uint32_t copper{0};
-    std::uint32_t item{0};  // a recipe the path buys from a vendor (WR14b): its recipe item; 0: a trainer's, or none
+    std::uint32_t item{0};   // a recipe the path buys from a vendor (WR14b): its recipe item; 0: a trainer's, or none
+    std::uint16_t skill{0};  // its profession
 };
 
 // A material the chosen stretch wants beyond what the bot holds for it
@@ -155,8 +156,10 @@ struct Craft
     std::uint32_t spell{0};
     std::uint32_t casts{0};
     bool forSkill{false};
-    std::uint32_t source{0};      // a prospect or mill cast's item (spell: the processing spell); 0 = a recipe
-    bool forSale{false};          // auction house WA7b: products the bot sells, from what nothing else claims
+    std::uint32_t source{0};  // a prospect or mill cast's item (spell: the processing spell); 0 = a recipe
+    // auction house WA7b: products the bot sells, from what nothing else claims; economy EC63: a research cast for the
+    // recipes buyers ask for the products of
+    bool forSale{false};
     std::uint64_t copperEach{0};  // a sale's materials' cost per product unit, the made lot's (AH11g); 0 otherwise
     // WPC31: a cast of another held profession's next stretch (not the chosen one), from the units it keeps; it rides
     // on a stop made for the others and adds no worth
@@ -198,7 +201,7 @@ struct Path
     std::vector<Stretch> weighed;
     int chosen{NONE};
     Reason reason{Reason::NoStretch};  // Chosen, or why none is
-    std::vector<Purchase> needs;       // the chosen stretch's recipes and ranks at their full price
+    std::vector<Purchase> needs;       // the chosen stretch's recipes and ranks (and EC63's) at their full price
     std::vector<Want> wants;           // its materials beyond what the bags hold once the uses have claimed theirs
     std::vector<Craft> queue;          // the crafts the bags allow now
     SecondChoice second;
@@ -210,8 +213,8 @@ struct Path
     // Profession coverage WPC29: the held professions with their references, lags and dues (SkillPathBridge
     // FillReferences), what a checkpoint's session reads (Situation::session)
     std::vector<SessionRules::SkillState> session;
-    // Economy EC19: the known recipes the crafts for sale skipped, with the word why (the path print); spell 0 names
-    // why none was weighed
+    // Economy EC19: the known recipes the crafts for sale skipped (EC63: and the research spells), with the word why
+    // (the path print); spell 0 names why none was weighed
     std::vector<std::pair<std::uint32_t, char const*>> saleSkips;
     // Item use WI22 review: each perk use the claims weighed, with the word of its outcome (PerkNote), the path print
     std::vector<PerkNote> perks;

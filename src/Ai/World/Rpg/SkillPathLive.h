@@ -58,6 +58,11 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI);
 // The bot's thread: the path the bot keeps (BotGoals::path), or null before its first plan; valid during the call
 SkillPath::Path const* KeptPath(PlayerbotAI* botAI);
 
+// Any thread: the units of an item the path's queued crafts for sale and research casts take (economy EC19, EC63),
+// which no path material counts (they craft the spare units, SkillPath::Weigher::SaleCrafts): the item usage keeps such
+// an item from the vendor, and the post pass never lists those units. except: a recipe left out (EC40b)
+std::uint32_t SaleCraftUnits(SkillPath::Path const* path, std::uint32_t item, std::uint32_t except = 0);
+
 // Any thread: the market a decision away from the auctioneer sees (auction house WA7a, WA.4): the auction index's
 // published snapshot (typical prices only, through its lock-free pointer), the shared house's fee row (7, WA.9), the
 // poster's numbers and the item templates' stacks as the lot. Take one per computation, not one per item

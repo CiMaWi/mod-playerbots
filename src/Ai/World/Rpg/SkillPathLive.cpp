@@ -417,6 +417,26 @@ SkillPath::Path const* KeptPath(PlayerbotAI* botAI)
     return goals ? goals->path.get() : nullptr;
 }
 
+std::uint32_t SaleCraftUnits(SkillPath::Path const* path, std::uint32_t item, std::uint32_t except)
+{
+    if (!path)
+        return 0;
+    std::shared_ptr<Recipes::RecipeIndex const> index;
+    uint32 units = 0;
+    for (SkillPath::Craft const& craft : path->queue)
+    {
+        if (!craft.forSale || craft.source || craft.spell == except)
+            continue;
+        if (!index && !(index = CurrentRecipeIndex()))
+            return 0;
+        if (Recipes::Recipe const* const recipe = index->RecipeOf(craft.spell))
+            for (Recipes::ItemCount const& reagent : recipe->reagents)
+                if (reagent.item == item)
+                    units += reagent.count * craft.casts;
+    }
+    return units;
+}
+
 std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item)
 {
     // WPC35: the path counts a unit at the neutral exchange, a bought one at the bot's need factor, so a flush bot's

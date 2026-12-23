@@ -106,7 +106,11 @@ enum class Fault : std::uint8_t
     PerkSourceless,    // 27: a perk wants a reagent the bags lack that nothing sells or makes, counted free (before
                        // the WI22 review fix: the want waited forever)
     PieceEverySlot,    // 28: every piece of gear worth its materials is made, however many share a slot (EC55a)
-    PieceKept          // 29: a piece not worth making for itself is no craft for sale either (before EC55a)
+    PieceKept,         // 29: a piece not worth making for itself is no craft for sale either (before EC55a)
+    ResearchUnasked,   // 30: a research cast whatever the asks for what it can find pay (economy EC63)
+    ResearchFound,     // 31: a research cast counts the recipes the bot knows as found again (EC63)
+    ResearchFree,      // 32: a research spell's fee is left out of the comparison (EC63)
+    ResearchUnclaimed  // 33: a research cast takes reagents the path or a use claims (EC63)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -171,6 +175,14 @@ inline char const* FaultWord(Fault fault)
             return "piece_every_slot";
         case Fault::PieceKept:
             return "piece_kept";
+        case Fault::ResearchUnasked:
+            return "research_unasked";
+        case Fault::ResearchFound:
+            return "research_found";
+        case Fault::ResearchFree:
+            return "research_free";
+        case Fault::ResearchUnclaimed:
+            return "research_unclaimed";
         default:
             return "none";
     }
@@ -1004,7 +1016,8 @@ public:
             if (step.kind == StepKind::Learn || step.kind == StepKind::Rank ||
                 (step.kind == StepKind::Tool && !(step.casts > 0.0)))
                 path.needs.push_back({step.kind, step.id, static_cast<std::uint32_t>(step.copper),
-                                      step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u});
+                                      step.kind == StepKind::Learn ? BoughtRecipeItem(taken.skill, step) : 0u,
+                                      taken.skill});
         Claims const claims = Claim(path);
         TakeClaims(path, claims);
         return path;
@@ -1042,6 +1055,7 @@ public:
         }
         for (Craft const& craft : SaleCrafts(path, spare, &path.saleSkips))
             path.queue.push_back(craft);
+        QueueResearch(path, _world.fault == Fault::ResearchUnclaimed ? _held : spare);
     }
 
     // The chosen stretch's wants: what its casts and made tools use beyond what the uses leave, expanded through the
@@ -1808,9 +1822,8 @@ public:
             {
                 // a lot the asks price holds the units they asked for (EC19), another first lot the item's stack
                 std::uint32_t const each = std::max<std::uint32_t>(sale.recipe->productCount, 1);
-                std::uint32_t const lot = sale.forAsks ? _world.market.AskedLot(sale.recipe->product)
-                                                       : _world.market.LotOf(sale.recipe->product);
-                casts = std::min(casts, (lot + each - 1) / each);
+                casts = std::min(casts, sale.forAsks ? AskedCasts(*sale.recipe)
+                                                     : (_world.market.LotOf(sale.recipe->product) + each - 1) / each);
             }
             if (!casts)
             {
@@ -1824,6 +1837,100 @@ public:
             crafts.push_back({sale.recipe->spell, casts, false, 0, true, sale.copperEach});
         }
         return crafts;
+    }
+
+    // Economy EC63 (EC.27): a research spell finds one recipe of its pool the bot lacks and its skill allows, each as
+    // likely. One cast is queued, from the units nothing else claims, when what the open asks for the products of those
+    // recipes would leave over the materials (AskedCasts, as the crafts for sale count an ask), divided by their
+    // number, beats the reagents. A spell the bot lacks adds its fee once and is a recipe to buy instead. The found
+    // recipe is a known one at the next plan, whose crafts for sale serve the ask
+    void QueueResearch(Path& path, std::map<std::uint32_t, std::uint32_t> const& spare) const
+    {
+        for (auto const& [skill, positions] : *_recipesOf)
+        {
+            std::uint32_t const at = SkillValue(skill);
+            if (!at)
+                continue;
+            for (std::size_t const position : positions)
+            {
+                Recipes::Recipe const& recipe = _world.index.Recipes()[position];
+                if (recipe.discovers.empty())
+                    continue;
+                Learning const learning = LearnOf(recipe);
+                if (!learning.ok || at < learning.skill)
+                    continue;
+                double cost = 0.0;
+                if (char const* const word = ResearchBlocked(path, recipe, at, learning, spare, cost))
+                {
+                    path.saleSkips.emplace_back(recipe.spell, word);
+                    continue;
+                }
+                if (learning.known)
+                    path.queue.push_back({recipe.spell, 1, false, 0, true, MaterialsEach(cost, 1)});
+                else if (std::none_of(path.needs.begin(), path.needs.end(),
+                                      [&recipe](Purchase const& need) { return need.spell == recipe.spell; }))
+                    path.needs.push_back({StepKind::Learn, recipe.spell, learning.fee, 0, skill});
+            }
+        }
+    }
+
+    // Why a research spell is not cast for the asks (the path print's word), or null with the reagents' cost
+    [[nodiscard]] char const* ResearchBlocked(Path const& path, Recipes::Recipe const& research, std::uint32_t at,
+                                              Learning const& learning,
+                                              std::map<std::uint32_t, std::uint32_t> const& spare, double& cost) const
+    {
+        std::uint32_t unknown = 0;
+        std::vector<Recipes::Recipe const*> asked;
+        for (Recipes::Discovery const& discovery : research.discovers)
+        {
+            if (!Finds(discovery, at))
+                continue;
+            ++unknown;
+            Recipes::Recipe const* found = _world.index.RecipeOf(discovery.spell);
+            if (found && found->product && AskedProceeds(*found) > 0.0)
+                asked.push_back(found);
+        }
+        if (!unknown)
+            return "nothing_to_find";
+        if (asked.empty() && _world.fault != Fault::ResearchUnasked)
+            return "not_asked";
+        if (std::any_of(path.queue.begin(), path.queue.end(),
+                        [&research](Craft const& craft) { return craft.spell == research.spell; }))
+            return "queued";
+        if (!ToolsHeld(research))
+            return "no_tools";
+        for (Recipes::ItemCount const& reagent : research.reagents)
+            if (auto const units = spare.find(reagent.item);
+                reagent.count && (units == spare.end() || units->second < reagent.count))
+                return "no_spare";
+        Materials::Bot const bot = MaterialBot(research.skill, at);
+        Materials::Pricer const pricer(_world.index, bot);
+        auto const inputsOf = [&](Recipes::Recipe const& recipe)
+        {
+            double inputs = 0.0;
+            for (Recipes::ItemCount const& reagent : recipe.reagents)
+                inputs += InputCopper(pricer, reagent.item) * reagent.count;
+            return inputs;
+        };
+        cost = inputsOf(research);
+        double worth = 0.0;
+        for (Recipes::Recipe const* found : asked)
+            worth += std::max(AskedProceeds(*found) - inputsOf(*found), 0.0) * AskedCasts(*found);
+        double const fee = learning.known || _world.fault == Fault::ResearchFree ? 0.0 : learning.fee;
+        return worth / unknown > cost + fee || _world.fault == Fault::ResearchUnasked ? nullptr : "net";
+    }
+
+    // The core's own test of a recipe a research cast can find (SkillDiscovery.cpp CanDiscover)
+    [[nodiscard]] bool Finds(Recipes::Discovery const& discovery, std::uint32_t at) const
+    {
+        return discovery.skill <= at && (!_known.count(discovery.spell) || _world.fault == Fault::ResearchFound);
+    }
+
+    // The casts that make the units the open asks ask for of a recipe's product, at most a lot (EC19)
+    [[nodiscard]] std::uint32_t AskedCasts(Recipes::Recipe const& recipe) const
+    {
+        std::uint32_t const each = std::max<std::uint32_t>(recipe.productCount, 1);
+        return (_world.market.AskedLot(recipe.product) + each - 1) / each;
     }
 
     // What one cast's products are expected to fetch listed (WA7b, AH11g): a priced product its proceeds at the
@@ -2168,6 +2275,11 @@ private:
                 return false;
             chance = PER_MILLE;
         }
+        // the core refuses a research cast that finds nothing (EC63)
+        if (!recipe.discovers.empty() &&
+            std::none_of(recipe.discovers.begin(), recipe.discovers.end(),
+                         [this, at](Recipes::Discovery const& discovery) { return Finds(discovery, at); }))
+            return false;
         if (_world.fault != Fault::ToolFree)
         {
             for (std::uint32_t const tool : recipe.tools)
