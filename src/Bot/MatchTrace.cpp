@@ -56,6 +56,9 @@ constexpr uint64 CcMechanicMask =
     (1ULL << MECHANIC_FREEZE) | (1ULL << MECHANIC_KNOCKOUT) | (1ULL << MECHANIC_POLYMORPH) | (1ULL << MECHANIC_BANISH) |
     (1ULL << MECHANIC_SHACKLE) | (1ULL << MECHANIC_TURN) | (1ULL << MECHANIC_HORROR) | (1ULL << MECHANIC_SAPPED);
 
+// A Team row's Extra: a phase (TeamReadRules::Phase), or from here on a window's end and its opening
+constexpr uint8 TEAM_WINDOW = 8;
+
 // A running trace older than this belongs to a match that never ended (as MatchLog's captures)
 constexpr std::chrono::hours MaxAge{3};
 // As MatchLog's captures: no fewer than a run plays at once (256), since a match with trace=1 always keeps its trace
@@ -521,6 +524,9 @@ std::string TraceRowJson(TraceRow const& row)
         case TraceKind::Interrupt:
             return MatchTraceRules::InterruptJson(row.Ms, row.Guid, row.Other, row.Spell, row.With);
         case TraceKind::Team:
+            if (row.Extra >= TEAM_WINDOW)
+                return MatchTraceRules::WindowJson(row.Ms, row.Guid, row.Extra != TEAM_WINDOW, row.Other,
+                                                   static_cast<int32>(row.X * 10.0f), static_cast<uint32>(row.Y));
             return MatchTraceRules::TeamJson(row.Ms, row.Guid,
                                              TeamReadRules::PhaseName(static_cast<TeamReadRules::Phase>(row.Extra)),
                                              row.Other, static_cast<int32>(row.X * 10.0f),
@@ -747,6 +753,11 @@ void MatchTrace::OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ow
     row.X = ownS;
     row.Y = enemyS;
     PushRow(key, row);
+}
+
+void MatchTrace::OnTeamWindow(Player* bot, bool open, ObjectGuid victim, float points, uint8 why)
+{
+    OnTeamPhase(bot, TEAM_WINDOW + (open ? 1 : 0), victim, points, static_cast<float>(why));
 }
 
 std::string MatchTrace::StatusText()

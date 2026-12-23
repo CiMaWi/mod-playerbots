@@ -281,7 +281,14 @@ struct PvpTestCcCounters
     X(TrPushPrice, "trPushPrice") \
     /* VA3: readings compared with a mate's while both were free, and those that agreed */ \
     X(TrPairs, "trPairs") \
-    X(TrSame, "trSame")
+    X(TrSame, "trSame")                               \
+    X(TrWindowMs, "trWindowMs")                       \
+    X(TrWindows, "trWindows")                         \
+    X(TrWindowKills, "trWindowKills")                 \
+    X(TrWindowHeldMs, "trWindowHeldMs")               \
+    X(TrWindowOnMs, "trWindowOnMs")                   \
+    X(TrWindowPairs, "trWindowPairs")                 \
+    X(TrWindowSame, "trWindowSame")
 
 enum class TacticCounter : uint8
 {
