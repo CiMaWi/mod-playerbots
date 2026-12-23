@@ -178,7 +178,7 @@ struct Teleport
     std::uint32_t cooldownMs{0};  // 0 = ready
 };
 
-// The teleports the bot can cast now: those whose reagents (a mage's rune) are in its bags; has(spell) says so
+// The teleports the bot can cast: those it knows whose reagents (a mage's rune) are in its bags; has(spell) says so
 template <class Has>
 std::vector<Teleport> WithReagents(std::vector<Teleport> teleports, Has const& has)
 {

@@ -14,7 +14,8 @@
 // refuses no place. Pathing PA5: an approach (not a local piece, not on an instance map) asks the wide search, orders
 // the furthest point of its path within the lookahead (past a point by the bot), and takes that order only when the
 // point move's own path carries it. Each mutant (one rule broken on purpose) must fail the suite.
-// Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
+// Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Ai/Item /I
+// src/Mgr/Travel
 //   tests/go-to-selftest.cpp
 
 #include <algorithm>
@@ -33,6 +34,8 @@
 
 #include "FailedAttemptRules.h"
 #include "GoToRules.h"
+#include "PursuitRules.h"
+#include "QuestUseExecRules.h"
 #include "StandRules.h"
 #include "TravelLegRules.h"
 #include "WorldTravelRules.h"
@@ -957,6 +960,28 @@ void Causes(Counts& c)
     for (std::string_view const word : GoTo::RECORD_ONLY_WORDS)
         all = all && refused(word);
     c.Check(all, "causes: refused:<cause> keeps the cause and the outcome of every word");
+    // A quest status's end is judged by the cause (NewRpgStatusEnd.cpp): the prefix is a refused use's as well, whose
+    // word is a give-up with a failure row, also on an order
+    auto const sameFailure = [](std::string_view cause, auto const& judged)
+    {
+        bool same = true;
+        for (bool const order : {false, true})
+            for (std::uint32_t o = 0; o < StatusEnd::OUTCOME_COUNT; ++o)
+                same =
+                    same && Pursuit::WritesFailure(order, static_cast<Outcome>(o), judged(GoTo::RefusedWord(cause))) ==
+                                Pursuit::WritesFailure(order, static_cast<Outcome>(o), cause.data());
+        return same;
+    };
+    bool quest = true;
+    for (GoTo::CauseRow const& row : GoTo::CAUSES)
+        quest = quest && sameFailure(row.word, GoTo::WithoutRefusal);
+    c.Check(quest, "causes: a place the record refuses writes a quest's failure row where its bare cause does");
+    c.Check(!sameFailure("no_walk", [](char const* word) { return word; }),
+            "mutant killed: the refused word itself is judged (an order writes a give-up)");
+    bool uses = true;
+    for (char const* const word : Planner::QuestExec::REFUSED_WORDS)
+        uses = uses && std::string_view(GoTo::WithoutRefusal(word)) == word;
+    c.Check(uses && !GoTo::WithoutRefusal(nullptr), "causes: a refused use's word is no refusal of the record");
 }
 
 // A trip asked for and not begun (another holder's trip is held) is an end with its word, at once: no wait without a

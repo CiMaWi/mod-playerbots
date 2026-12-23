@@ -656,6 +656,7 @@
             "file": "go-to-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
+                "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"

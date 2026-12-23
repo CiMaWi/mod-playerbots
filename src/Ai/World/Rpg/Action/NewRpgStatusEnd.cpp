@@ -234,7 +234,7 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     // failed hand-ins (WQ19b, Pursuit::WritesFailure) and, at its own end below, for the planned takes it leaves open
     // at their giver (WQ18c, QuestGiveUp::OrderEnded)
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data);
-        quest && Pursuit::WritesFailure(quest->order.has_value(), outcome, word))
+        quest && Pursuit::WritesFailure(quest->order.has_value(), outcome, ::GoTo::WithoutRefusal(word)))
         QuestGiveUp::Noted(botAI, *quest, word);
     // An order's one QuestOrder row, whatever ended it (questing WQ19a); its own end goes on to the route it belongs
     // to (WQ18b: the route's next order follows; an end that says the place gave nothing or was not reached remembers

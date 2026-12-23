@@ -363,6 +363,17 @@ constexpr char const* RefusedWord(std::string_view cause)
     return cause.data();
 }
 
+// The cause of a RefusedWord, any other word as it is: a quest's refused use ends "refused:<cause>" too, with causes of
+// its own, and is a give-up (Pursuit::GIVE_UP_PREFIXES), which a place the record refuses is not
+constexpr char const* WithoutRefusal(char const* word)
+{
+    if (word)
+        for (RefusedText const& refused : REFUSED_WORDS)
+            if (std::string_view(refused.text) == word)
+                return refused.text + REFUSED_PREFIX.size();
+    return word;
+}
+
 // The table's outcome of a word; none for a word the table lacks (a bug: the selftest lists every source's words)
 constexpr std::optional<StatusEnd::Outcome> KnownOutcome(char const* word)
 {
