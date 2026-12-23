@@ -455,15 +455,22 @@ bool FightWantsPath(PlayerbotAI* botAI, std::uint64_t anchorId);
 // FP4 (CF13f): the action orders that path now (`on`: its move stamps no foreign stop), or has ordered it (`moved`):
 // the move it started is Fight's own while it runs to its end, so the step does not count it as another code's (FP3)
 void FightPathOrdering(PlayerbotAI* botAI, bool on, bool moved = false);
-// FP4 (CF13f): the bot sees the unit, asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
+// FP4 (CF13f): SeesToAct with a memo: asked of the engine at most every SIGHT_RECHECK_MS for each of the last two
 // units asked (the reach triggers and actions: an enemy, a patient). True with no layer
 bool Sees(PlayerbotAI* botAI, Unit* unit);
 // The floor walked straight from a place, up to `yards` (SteeringRules::GroundAgain): the one way the layer and the
 // search for places ask it
 SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
+// VP3: whether the bot acts on the unit by a cast, which trees and lamps (M2 models) do not stop: on a friend, and a
+// ranged bot (a healer is one) on everything. A melee bot's blow at an enemy needs the full sight
+bool ActsByCast(Player* bot, Unit const* unit);
+// VP3: whether the bot can act on the unit from where it stands, by sight alone: the one question of the choice, the
+// attack door, the reach and the cast. One ray, no memo (Sees has one). It says nothing about stealth: a caller that
+// picks an enemy asks CanSeeOrDetect as well
+bool SeesToAct(Player* bot, Unit const* unit);
 // CF.330: the bot would see the target from a path point: the map's sight from the point at the bot's eye height to
-// the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored: a friend's, the line-of-sight
-// tactic's); else as Sees (the full sight, an enemy's)
+// the target's eye, all checks. `castSight`: as a cast's check (M2 doodads ignored; ActsByCast says when), else the
+// full sight
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight);
 // AU12a: the bot sees a place from where it stands: from its eye to its eye height over the ground there, all checks
 bool SeesPoint(Player* bot, float x, float y, float z);

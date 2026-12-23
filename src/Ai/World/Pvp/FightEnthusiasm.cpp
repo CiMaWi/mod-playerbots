@@ -49,6 +49,7 @@
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "Steering.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -778,10 +779,10 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     return MayTakePlayer(facts);
 }
 
-bool Reaches(Unit const* bot, Unit const* enemy)
+bool Reaches(Player* bot, Unit const* enemy)
 {
     return InReach(bot->GetPositionZ() - enemy->GetPositionZ(),
-                   [bot, enemy]() { return bot->IsWithinLOSInMap(enemy, VMAP::ModelIgnoreFlags::M2); });
+                   [bot, enemy]() { return Steering::SeesToAct(bot, enemy); });
 }
 
 bool ScanSkipped(PlayerbotAI* botAI)

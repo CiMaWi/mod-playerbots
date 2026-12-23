@@ -19,6 +19,7 @@
 #include "PvpTestCounters.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "Timer.h"
 
 namespace
@@ -83,7 +84,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
                             }
                         });
         if (!CcDispelBetter(candidate, best) ||
-            (unit != bot && (!bot->IsWithinDistInMap(unit, CcDispelRangeYards) || !bot->IsWithinLOSInMap(unit))))
+            (unit != bot && (!bot->IsWithinDistInMap(unit, CcDispelRangeYards) || !Steering::SeesToAct(bot, unit))))
             return;
 
         best = candidate;

@@ -237,10 +237,9 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     float dist = FLT_MAX;
     PositionInfo dest;
     // CF.323, CF.330: a point is judged by the sight from the bot's eye there to the target's, with the flags of the
-    // check that judges the arrival: a friend's by the cast's (M2 doodads ignored), an enemy's by Steering::Sees's
-    // (the full sight); IsWithinLOS(x, y, z) would add a second height to the point
+    // check that judges the arrival (Steering::ActsByCast); IsWithinLOS(x, y, z) would add a second height to the point
     Unit const* unit = target->ToUnit();
-    bool const castSight = unit && bot->IsFriendlyTo(unit);
+    bool const castSight = unit && Steering::ActsByCast(bot, unit);
 
     if (!path.GetPath().empty())
     {
@@ -539,7 +538,7 @@ void FollowNaturalPath(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
                     PathEdgeClear(end, PATH_STRAFE_EDGE_YARDS, PATH_EDGE_DIRECTIONS, 1, PATH_EDGE_DROP,
                                   [bot](float hx, float hy, float hz, float& out)
                                   { return NaturalGround(bot, hx, hy, hz, out); }) &&
-                    Steering::SeesFromPoint(bot, end.X, end.Y, end.Z, target, false);
+                    Steering::SeesFromPoint(bot, end.X, end.Y, end.Z, target, true);  // a ranged bot
     // A refused strafe is tried again after half an interval
     state.NextStrafeMs = PathNextDueMs(nowMs, ok ? state.Params.StrafeEveryMs : state.Params.StrafeEveryMs / 2,
                                        PathHash(guid, nowMs, 5));

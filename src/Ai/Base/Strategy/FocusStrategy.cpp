@@ -31,6 +31,7 @@
 #include "SkillStrategy.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Tune.h"
 
@@ -237,7 +238,7 @@ void SampleSkullReach(PlayerbotAI* botAI)
     hold.ReachSampleMs = nowMs;
     bool const inReach = PlayerbotAI::IsMelee(bot) ? bot->IsWithinMeleeRange(current)
                                                    : bot->IsWithinDistInMap(current, sPlayerbotAIConfig.SpellDistance);
-    if (gap != 0 && (!inReach || !bot->IsWithinLOSInMap(current)))
+    if (gap != 0 && (!inReach || !Steering::SeesToAct(bot, current)))
     {
         hold.SkullOutOfReachMs += gap;
         botAI->CountTactic(TacticCounter::SkullOutOfReachMs, gap);
@@ -298,7 +299,7 @@ float TacticHoldMultiplier::GetValue(Action* action)
     if (!FocusBefore(nowMs, hold.SightCheckMs))
     {
         hold.SightCheckMs = nowMs + FOCUS_SIGHT_CHECK_MS;
-        if (bot->IsWithinLOSInMap(current))
+        if (Steering::SeesToAct(bot, current))
             hold.LastSeenMs = nowMs;
     }
 
@@ -671,7 +672,7 @@ bool ArenaPlanAction::Execute(Event /*event*/)
             if (own->IsWithinDistInMap(foe, config.SpellDistance))
                 ++info.InRangeCount;
 
-            if (own->IsWithinLOSInMap(foe) && own->CanSeeOrDetect(foe))
+            if (own->CanSeeOrDetect(foe) && Steering::SeesToAct(own, foe))
                 ++info.LosCount;
         }
 

@@ -33,6 +33,9 @@ public:
 protected:
     void FindUnits(std::list<Unit*>& targets) override;
     bool AcceptUnit(Unit* unit) override;
+    // A player by the sight the bot's role needs to act (Steering::SeesToAct), as the attack door asks it. Creatures
+    // are looked for by the full sight, which the picture's list has asked already
+    bool SeesUnit(Unit* unit) override;
 };
 
 class AllTargetsValue : public PossibleTargetsValue

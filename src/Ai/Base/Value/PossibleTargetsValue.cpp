@@ -22,6 +22,7 @@
 #include "SpellAuraDefines.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Unit.h"
 #include "WorldPvp.h"
@@ -44,6 +45,11 @@ void PossibleTargetsValue::FindUnits(std::list<Unit*>& targets)
     Acore::AnyUnfriendlyUnitInObjectRangeCheck u_check(bot, bot, range);
     Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, targets, u_check);
     Cell::VisitObjects(bot, searcher, range);
+}
+
+bool PossibleTargetsValue::SeesUnit(Unit* unit)
+{
+    return unit->IsPlayer() ? Steering::SeesToAct(bot, unit) : NearestUnitsValue::SeesUnit(unit);
 }
 
 bool PossibleTargetsValue::AcceptUnit(Unit* unit)

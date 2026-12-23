@@ -19,6 +19,7 @@
 #include "PvpValues.h"
 #include "ServerFacade.h"
 #include "SideTaskValue.h"
+#include "Steering.h"
 #include "Strategy.h"
 #include "TargetValue.h"
 #include "TestConstraints.h"
@@ -259,7 +260,7 @@ Unit* EnemyPlayerValue::Calculate()
     // bot's candidates passed MayEnter (nearest enemy players). Reach is asked in that order: it costs a sight check
     TargetPick::Order(botAI, targets);
     for (Unit* target : targets)
-        if (controllingCannon ? bot->IsWithinLOSInMap(target) : WorldPvp::Reaches(bot, target))
+        if (controllingCannon ? Steering::SeesToAct(bot, target) : WorldPvp::Reaches(bot, target))
             return target;
 
     // 3. Check party attackers. A bot entering by enthusiasm joins its group's fight by step 2 (the group row of its
@@ -279,9 +280,9 @@ Unit* EnemyPlayerValue::Calculate()
 
                 if (Unit* pAttacker = pMember->getAttackerForHelper())
                     if (!IsUnavailableCombatTarget(bot, pAttacker) && pAttacker->IsPlayer() &&
-                        bot->IsWithinDist(pAttacker, maxAggroDistance * 2.0f) && bot->IsWithinLOSInMap(pAttacker) &&
-                        pAttacker != pVictim && !exclusions.count(pAttacker->GetGUID()) &&
-                        bot->CanSeeOrDetect(pAttacker))
+                        bot->IsWithinDist(pAttacker, maxAggroDistance * 2.0f) && pAttacker != pVictim &&
+                        !exclusions.count(pAttacker->GetGUID()) && bot->CanSeeOrDetect(pAttacker) &&
+                        Steering::SeesToAct(bot, pAttacker))
                         return pAttacker;
             }
         }

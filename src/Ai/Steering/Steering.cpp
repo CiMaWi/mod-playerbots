@@ -1922,7 +1922,7 @@ void AttackWalk(PlayerbotAI* botAI, Player* bot, Store& store, SteeringRules::Wa
     bool const goal = targets.id[4] == out.lead || targets.Beside(out.lead);
     float const yards = bot->GetDistance(unit);
     bool const reach = yards <= SteeringRules::OPEN_YARDS;
-    bool const sight = reach && bot->IsWithinLOSInMap(unit);
+    bool const sight = reach && SeesToAct(bot, unit);
     SteeringRules::Opener const opener = SteeringRules::OpenerOf(SteeringRules::Opens(yards, sight), held,
                                                                  held && NewRpgDoQuestAction::KillsHeld(botAI), goal);
     if (opener == SteeringRules::Opener::Leave)
@@ -2484,7 +2484,7 @@ Store::BackAnswer const& BackNow(PlayerbotAI* botAI, Player* bot, Store& store, 
 }
 
 // FP4's sight of the anchor, asked of the engine at most every SIGHT_RECHECK_MS (the near fill's pace): CF.330's sight
-// of a point (SeesFromPoint) where the bot stands, eye to eye, with the arrival check's flags (a friend's the cast's).
+// of a point (SeesFromPoint) where the bot stands, eye to eye, with the arrival check's flags (ActsByCast).
 // IsWithinLOS(x, y, z + height) adds a second height and saw a heal draw's patient the pick could not. An anchor not
 // in the world keeps the default sight
 bool AnchorInSight(Player* bot, Store& store, SteeringRules::Unit const& anchor, std::uint32_t now)
@@ -2495,7 +2495,7 @@ bool AnchorInSight(Player* bot, Store& store, SteeringRules::Unit const& anchor,
     store.fightSightMs = now;
     Unit const* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(anchor.id));
     store.fightSight = !unit || SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), unit,
-                                              bot->IsFriendlyTo(unit));
+                                              ActsByCast(bot, unit));
     sightRaysAll.fetch_add(1, std::memory_order_relaxed);
     return store.fightSight;
 }
@@ -3018,7 +3018,7 @@ bool StandSees(Player* bot, Store& store, Unit const* anchor, std::uint32_t now,
         stand.sightId = id;
         stand.sightMs = now;
         stand.sight = SeesFromPoint(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), anchor,
-                                    bot->IsFriendlyTo(anchor));
+                                    ActsByCast(bot, anchor));
     }
     return stand.sight;
 }
@@ -3132,7 +3132,7 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
             if (yards > FightStandRules::NEAR_RADIUS)
             {
                 ++rays;
-                sees = SeesFromPoint(bot, held.at.x, held.at.y, held.z, anchor, bot->IsFriendlyTo(anchor));
+                sees = SeesFromPoint(bot, held.at.x, held.at.y, held.z, anchor, ActsByCast(bot, anchor));
             }
             f.heldFails = !sees || FightStandRules::OutOfRange(FightStandRules::Yards(held.at, wish.anchor), range);
             FightCoverRules::Sweep const& sweep = stand.cover->main.sweep;
@@ -4670,7 +4670,7 @@ bool Sees(PlayerbotAI* botAI, Unit* unit)
         memo = &store->seen[getMSTimeDiff(store->seen[0].ms, now) >= getMSTimeDiff(store->seen[1].ms, now) ? 0 : 1];
     memo->id = id;
     memo->ms = now;
-    memo->yes = botAI->GetBot()->IsWithinLOSInMap(unit);
+    memo->yes = SeesToAct(botAI->GetBot(), unit);
     sightRaysAll.fetch_add(1, std::memory_order_relaxed);
     return memo->yes;
 }
@@ -4692,6 +4692,14 @@ SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, f
         return answer;
     };
     return SteeringRules::GroundAgain(x, y, z, angle, yards, ask);
+}
+
+bool ActsByCast(Player* bot, Unit const* unit) { return PlayerbotAI::IsRanged(bot) || bot->IsFriendlyTo(unit); }
+
+bool SeesToAct(Player* bot, Unit const* unit)
+{
+    return bot->IsWithinLOSInMap(unit,
+                                 ActsByCast(bot, unit) ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
 }
 
 bool SeesFromPoint(Player* bot, float x, float y, float z, WorldObject const* target, bool castSight)

@@ -79,6 +79,7 @@ struct Asks : Ground
     Unit const* healer = nullptr;
     Cell spot;
     std::size_t& rays;
+    bool anchorByCast = false;  // Steering::ActsByCast on the anchor
 
     bool Ray(std::uint16_t cell, Unit const* unit, bool castSight) const
     {
@@ -95,7 +96,7 @@ struct Asks : Ground
     bool SeesAnchor(std::uint16_t cell) const
     {
         if (anchor)
-            return Ray(cell, anchor, bot->IsFriendlyTo(anchor));  // the flags of the fight's own look
+            return Ray(cell, anchor, anchorByCast);  // the flags of the fight's own look
         ++rays;
         Cell const& at = floor.cells[cell];
         return bot->GetMap()->isInLineOfSight(at.x, at.y, at.z + bot->GetCollisionHeight(), spot.x, spot.y,
@@ -258,6 +259,7 @@ std::size_t Unseen(Player* bot, Cell const& at, Unit const* anchor, std::size_t&
     constexpr float BESIDE_YARDS = 1.0f;  // ground that ends nearer than that leaves the anchor where it is
     Cell const from = CellOf(anchor);
     std::size_t unseen = 0;
+    bool const byCast = Steering::ActsByCast(bot, anchor);
     for (Point const side : FightCoverRules::SidesOf(FightCoverRules::Flat(at), FightCoverRules::Flat(from)))
     {
         SteeringRules::GroundAnswer const ground =
@@ -269,7 +271,7 @@ std::size_t Unseen(Player* bot, Cell const& at, Unit const* anchor, std::size_t&
         unseen += !bot->GetMap()->isInLineOfSight(
             at.x, at.y, at.z + bot->GetCollisionHeight(), ground.endX, ground.endY,
             ground.endZ + anchor->GetCollisionHeight(), bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
-            bot->IsFriendlyTo(anchor) ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
+            byCast ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing);
     }
     return unseen;
 }
@@ -382,7 +384,9 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     FightCoverRules::Sweep* const sweep = covers ? &store.main.sweep : nullptr;
     FightCoverRules::Wish asked = wish;
     asked.hasHealer = healerId != 0;
-    Asks const asks{{bot}, store.floor, enemy, anchor, healer, {wish.anchor.x, wish.anchor.y, wants.spotZ}, rays};
+    bool const anchorByCast = anchor && Steering::ActsByCast(bot, anchor);
+    Cell const spot{wish.anchor.x, wish.anchor.y, wants.spotZ};
+    Asks const asks{{bot}, store.floor, enemy, anchor, healer, spot, rays, anchorByCast};
     if (store.bestDue && left - rays >= STAND_RAYS)
     {
         std::span<FightCoverRules::Circle const> const beside = wants.beside.empty() ? shut : wants.beside;

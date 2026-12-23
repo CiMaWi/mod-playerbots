@@ -100,8 +100,6 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
             return "flight";
         if (cause)
             return cause.Word();
-        if (!bot->IsWithinLOSInMap(target))
-            return "sight";
         if (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true))
             return "vehicle";
         if (AlreadyAttacking(target, AI_VALUE(Unit*, "current target"), ShouldMelee(target)))

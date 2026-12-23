@@ -40,9 +40,9 @@ bool StartsByRules(PlayerbotAI* botAI);
 // NearestEnemyPlayersValue (a rule bot's scan), PossibleTargetsValue (the target lists) and
 // AttackEnemyPlayerAction::NoteStart (the pick)
 bool MayTake(PlayerbotAI* botAI, Unit* unit);
-// EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then its
-// line of sight)
-bool Reaches(Unit const* bot, Unit const* enemy);
+// EnemyPlayerValue: whether `bot` can attack `enemy` from where it is (InReach: the height between them, then the
+// sight its role needs, Steering::SeesToAct)
+bool Reaches(Player* bot, Unit const* enemy);
 
 // ScanSkipped, MayEnter and NoteEntering are a rule bot's reads of its enthusiasm and refresh it first: made on first
 // use from the saved value (PvpKeep.h) or at random, the engaged edge, the traits and, at the scan's cadence while the

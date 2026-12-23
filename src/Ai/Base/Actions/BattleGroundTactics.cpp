@@ -2145,7 +2145,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
            healTarget->GetMap() == player->GetMap() && player->IsFriendlyTo(healTarget) &&
            healTarget->GetHealthPct() < sPlayerbotAIConfig.MediumHealth &&
            player->IsWithinDistInMap(healTarget, sPlayerbotAIConfig.HealDistance) &&
-           player->IsWithinLOSInMap(healTarget);
+           Steering::SeesToAct(player, healTarget);
 }
 
 std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
@@ -5514,7 +5514,8 @@ bool ArenaTactics::Execute(Event /*event*/)
     Unit* target = bot->GetVictim();
     if (target && !IsHiddenEnemyPlayer(bot, target))
     {
-        bool losBlocked = !bot->IsWithinLOSInMap(target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
+        bool losBlocked =
+            !Steering::SeesToAct(bot, target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
 
         if (losBlocked)
         {
