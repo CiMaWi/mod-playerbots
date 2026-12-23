@@ -1889,6 +1889,15 @@ constexpr OrderFail FailOfOutcome(StatusEnd::Outcome outcome)
 
 constexpr bool FailsOrder(StatusEnd::Outcome outcome) { return FailOfOutcome(outcome) != OrderFail::None; }
 
+// Planner-7 PX1 (PX.5): the vendor a failed waiting share of the group's service stop reports (0: none). Its order has
+// no node, so the group takes the place by that id, as for a member with errands there (EndService). A stay that passed
+// at the place is no failure (FailOfEnd)
+inline std::uint32_t WaitingShareFailed(QuestOrder const& order, OrderFail cause)
+{
+    bool const waits = order.stop == QuestStopKind::Service && !order.services;
+    return waits && cause != OrderFail::None ? order.serviceEntry : 0;
+}
+
 // A failed order's node is remembered with its cause for the block time, and nothing around it (QT.11): the route
 // leaves out a dry node's field work and a danger or unreached node whole (NodeRoute::Choices, Offers::List,
 // AdvanceRoute). True: a new memory, which gets its one GoalStalled row (a quest goal's order, with the outcome and

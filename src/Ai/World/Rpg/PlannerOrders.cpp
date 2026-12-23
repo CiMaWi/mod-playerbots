@@ -354,7 +354,12 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order) &&
         (end == QuestOrderEnd::Time || end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger ||
          end == QuestOrderEnd::Stall))
-        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+    {
+        if (uint32 const vendor = GoalApply::WaitingShareFailed(order, GoalApply::FailOfEnd(end, reached)))
+            QuestGroupBoard::Instance().NoteServiceFailed(bot->GetGUID().GetRawValue(), vendor);
+        else
+            QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+    }
     if (route)
         EndAtSpot(botAI, bot, goals, spot.end, log, now);
     // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
@@ -372,7 +377,9 @@ void OnServiceEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool visited)
         return;
     GoalApply::BotGoals& goals = *state.goals;
     std::optional<QuestOrder> const& running = goals.route.running;
-    if (!running || running->stop != QuestStopKind::Service || !running->services)
+    // An errand trip under another goal (a sick bot's own errand) is not the route's service stop
+    if (!GoalApply::RunsRoute(goals.slot.Query()) || !running || running->stop != QuestStopKind::Service ||
+        !running->services)
         return;
     QuestOrder const order = *running;
     if (outcome == StatusEnd::Outcome::Finished)
@@ -405,7 +412,12 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
         NoteStalled(bot, goals);  // the remembered node's row
     // WS17c: as an order's own failed end; a help order's fails no stop (OnOrderEnd)
     if (route && (state.purposeBits & STATE_PURPOSE_KIND_BIT) && !QuestFieldExec::HelpOnly(order))
-        QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+    {
+        if (uint32 const vendor = GoalApply::WaitingShareFailed(order, GoalApply::FailOfOutcome(outcome)))
+            QuestGroupBoard::Instance().NoteServiceFailed(bot->GetGUID().GetRawValue(), vendor);
+        else
+            QuestGroupBoard::Instance().NoteOrderFailed(bot->GetGUID().GetRawValue(), order.node);
+    }
     if (route)
         EndAtSpot(botAI, bot, goals, spot.end, log, now);
 }
