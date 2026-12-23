@@ -68,6 +68,10 @@ void Opens()
     Window window = WindowOf({}, fight.own, fight.enemy, false, NOW);
     Check(window.open && window.why == (Burst | Spent), "opens: a burst into an enemy without its answers");
     Check(window.victim == 11 && window.shutOut == 12, "opens: the damage dealer dies, the healer is shut out");
+    Check(!window.lockVictim, "opens: nothing to stop on a victim without answers");
+    fight.enemy.members[0].answers = true;
+    Check(WindowOf({}, fight.own, fight.enemy, false, NOW).lockVictim,
+          "opens: a control stops the answers it has left");
     fight.enemy.members[0].spent = false;
     fight.own.members[1].bursting = true;
     Check(WindowOf({}, fight.own, fight.enemy, false, NOW).open, "opens: two bursts");

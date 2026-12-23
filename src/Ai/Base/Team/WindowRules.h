@@ -83,6 +83,7 @@ struct Window
     bool open = false;
     std::uint64_t victim = 0;   // whom the team kills; never the healer while another enemy lives
     std::uint64_t shutOut = 0;  // the healer who must not act meanwhile, 0: none
+    bool lockVictim = false;    // the victim may still defend itself or get away: a control on it has a purpose
     std::uint32_t sinceMs = 0;  // opened, or closed
     std::uint8_t why = 0;       // Why, at the last reading
     float points = 0.0f;
@@ -192,6 +193,7 @@ inline Window WindowOf(Window const& last, Side const& own, Side const& enemies,
     Member const* const healer = next.open ? ShutOutOf(enemies, *victim) : nullptr;
     next.victim = next.open ? victim->unit : 0;
     next.shutOut = healer ? healer->unit : 0;
+    next.lockVictim = next.open && victim->answers;
     return next;
 }
 }  // namespace WindowRules

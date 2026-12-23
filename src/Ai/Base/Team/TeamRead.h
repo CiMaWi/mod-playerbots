@@ -75,6 +75,7 @@ struct Window
     bool open = false;
     ObjectGuid victim;         // whom the team kills
     ObjectGuid shutOut;        // the healer who must not act meanwhile, empty: none
+    bool lockVictim = false;   // the victim may still defend itself or get away
     uint8 why = 0;             // WindowRules::Why, also while none is open
     uint32 openMs = 0;         // open for so long
     uint32 nextOwnMs = NEVER;  // until the bot's own next big cooldown is ready, 0: now, NEVER: it has none

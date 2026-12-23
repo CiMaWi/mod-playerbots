@@ -222,8 +222,11 @@ struct Reader
         }
         // Behind its buff a victim is none, in danger or not
         member.defended = member.defended || (!member.healer && Defended(player));
-        member.spent = EnemyPicture::KindsOf(botAI, player).spent &
-                       (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
+        EnemyPictureRules::Kinds const kinds = EnemyPicture::KindsOf(botAI, player);
+        member.spent =
+            kinds.spent & (EnemyPictureRules::BreakControl | EnemyPictureRules::Defence | EnemyPictureRules::Immunity);
+        member.answers =
+            kinds.ready & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity | EnemyPictureRules::Escape);
         for (std::size_t i = 0; i < ownCount; ++i)
             if (own[i]->IsAlive() && own[i]->GetTarget() == player->GetGUID())
                 ++member.reachedBy;
@@ -430,6 +433,7 @@ Window WindowOf(PlayerbotAI* botAI)
     window.open = store->window.open;
     window.victim = ObjectGuid(store->window.victim);
     window.shutOut = ObjectGuid(store->window.shutOut);
+    window.lockVictim = store->window.lockVictim;
     window.why = store->window.why;
     window.openMs = window.open ? getMSTime() - store->window.sinceMs : 0;
     window.nextOwnMs = store->nextOwnMs;
