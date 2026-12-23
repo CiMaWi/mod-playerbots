@@ -34,6 +34,7 @@
 #include "TravelLegRules.h"
 #include "TravelLifecycle.h"
 #include "TravelProgress.h"
+#include "TravelTransportGeometry.h"
 #include "WorldLog.h"
 #include "WorldTravelConfig.h"
 
@@ -312,6 +313,15 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
 {
     if (MeshMove::FlushDue(meshMoves, maintenanceMs))
         FlushMeshMoves(maintenanceMs);
+    // The get-off without a trip is stepped by the "new rpg" strategy alone: where that no longer runs (a battleground,
+    // a follower's engine, inside a run) nothing would end it, and it would keep the bot off its mount
+    if ((vesselOff.trip.offFirst.sinceMs || vesselOff.passengerMotion) &&
+        (bot->InBattleground() || !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) ||
+         (!bot->GetTransport() && bot->GetMap()->IsDungeon())))
+    {
+        TransportGeometry::DiscardMotion(*bot, vesselOff.passengerMotion);
+        vesselOff = HeldTrip{};
+    }
     // Economy EC9b: the pet held at a kill on the way, and given back however the pick ended
     GatherPassBy::KeepWayPet(botAI);
     bool const revalidateProgress = passengerCadence.Revalidate;
