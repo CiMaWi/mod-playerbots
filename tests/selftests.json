@@ -276,9 +276,17 @@
         {
             "file": "cast-veto-selftest.cpp",
             "includes": [
-                "src/Ai/Base/Strategy"
+                "src/Ai/Base/Strategy",
+                "src/Ai/Base/Value"
             ],
             "success": "cast-veto selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "life-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "life-rules selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "attack-door-selftest.cpp",
