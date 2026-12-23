@@ -2205,7 +2205,7 @@ Playerbots.Ladder.KeptTeams = 3
 # another is drawn, up to MaxPicks per queue. When the player leaves the queue the team leaves it too; its group is
 # dissolved then and after the match. A group with fewer players than the arena type is not answered. The recent
 # opponents are kept in memory only. Never on an arena server (Role = 2). Commands: .playerbots ladder matchmaker
-# status|candidates [2v2|3v3|5v5] [mmr]|selftest
+# status|candidates [2v2|3v3|5v5] [mmr]
 # On exactly at Playerbots.Ladder.Role = 1.
 
 # Seconds from the player's queue to the pick: a random value in this range (0-600)

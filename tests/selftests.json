@@ -998,6 +998,17 @@
             "success": "comp-strength: \\d+ passed, 0 failed"
         },
         {
+            "file": "matchmaker-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "{core}/src/common"
+            ],
+            "flags": [
+                "/utf-8"
+            ],
+            "success": "matchmaker: \\d+ passed, 0 failed"
+        },
+        {
             "file": "company-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

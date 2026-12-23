@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <limits>
-#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -48,6 +47,8 @@
 #include "World.h"
 #include "WorldLog.h"
 
+using MatchmakerRules::Distance;
+
 namespace
 {
 constexpr uint32 CheckIntervalMs = 500;
@@ -57,8 +58,6 @@ constexpr uint32 BringMaxMs = 60 * IN_MILLISECONDS;
 constexpr size_t MaxPickRecords = 20;
 
 uint32 UnixNow() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
-
-uint32 Distance(uint32 a, uint32 b) { return a > b ? a - b : b - a; }
 
 BattlegroundQueueTypeId ArenaQueueType(uint8 arenaType)
 {
@@ -92,85 +91,6 @@ uint32 AverageMmr(ArenaTeam* team)
     return team->GetMembersSize() ? sum / team->GetMembersSize() : 0;
 }
 }  // namespace
-
-MatchmakerPick Matchmaker::Pick(uint32 mmr, bool rated, uint32 waitSeconds,
-                                std::vector<MatchmakerCandidate> const& candidates, std::vector<uint32> const& recent,
-                                MatchmakerSettings const& settings, float roll)
-{
-    MatchmakerPick const ladder = PickAmong(mmr, rated, waitSeconds, candidates, recent, settings, roll, false);
-    return ladder.Index >= 0 ? ladder : PickAmong(mmr, rated, waitSeconds, candidates, recent, settings, roll, true);
-}
-
-MatchmakerPick Matchmaker::PickAmong(uint32 mmr, bool rated, uint32 waitSeconds,
-                                     std::vector<MatchmakerCandidate> const& candidates,
-                                     std::vector<uint32> const& recent, MatchmakerSettings const& settings, float roll,
-                                     bool world)
-{
-    MatchmakerPick result;
-    // First without every recent opponent; when only those are left, without the newest one
-    for (size_t const skipped : {recent.size(), std::min<size_t>(recent.size(), 1)})
-    {
-        auto const recentBegin = recent.end() - static_cast<std::ptrdiff_t>(skipped);
-        std::vector<std::pair<size_t, uint32>> eligible;  // index, MMR distance
-        uint32 nearest = std::numeric_limits<uint32>::max();
-        for (size_t i = 0; i < candidates.size(); ++i)
-        {
-            MatchmakerCandidate const& candidate = candidates[i];
-            if (candidate.Busy || candidate.Pinned || candidate.World != world ||
-                std::find(recentBegin, recent.end(), candidate.TeamId) != recent.end())
-                continue;
-
-            uint32 const distance = rated ? Distance(mmr, candidate.Mmr) : 0;
-            eligible.emplace_back(i, distance);
-            nearest = std::min(nearest, distance);
-        }
-
-        if (eligible.empty())
-            continue;
-
-        uint32 window = 0;
-        if (rated)
-        {
-            window = std::max<uint32>(settings.Window + settings.WindowGrowth * waitSeconds, 1);
-            result.Widened = window < nearest;
-            while (window < nearest)
-                window =
-                    window > std::numeric_limits<uint32>::max() / 2 ? std::numeric_limits<uint32>::max() : window * 2;
-        }
-
-        std::vector<std::pair<size_t, double>> weighted;
-        double total = 0.0;
-        for (auto const& [index, distance] : eligible)
-        {
-            if (rated && distance > window)
-                continue;
-
-            double const scaled = static_cast<double>(distance) / std::max<uint32>(settings.MmrWidth, 1);
-            double const weight = 1.0 / (1.0 + scaled * scaled);
-            weighted.emplace_back(index, weight);
-            total += weight;
-        }
-
-        result.Window = window;
-        result.Eligible = static_cast<uint32>(weighted.size());
-        result.Index = static_cast<int32>(weighted.back().first);
-        double target = std::clamp(static_cast<double>(roll), 0.0, 1.0) * total;
-        for (auto const& [index, weight] : weighted)
-        {
-            if (target < weight)
-            {
-                result.Index = static_cast<int32>(index);
-                break;
-            }
-
-            target -= weight;
-        }
-
-        return result;
-    }
-
-    return result;
-}
 
 void Matchmaker::OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating)
 {
@@ -516,8 +436,8 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
     BuildCandidates(ArenaBracket(leader->GetLevel()), request.Source.World, request.Source.ArenaType, candidates, teams,
                     nullptr);
     uint32 const waitSeconds = getMSTimeDiff(request.QueuedAtMs, now) / IN_MILLISECONDS;
-    MatchmakerPick const pick = Pick(request.Source.Mmr, request.Source.Rated, waitSeconds, candidates,
-                                     RecentFor(request), Settings(), frand(0.0f, 1.0f));
+    MatchmakerPick const pick = MatchmakerRules::Pick(request.Source.Mmr, request.Source.Rated, waitSeconds, candidates,
+                                                      RecentFor(request), Settings(), frand(0.0f, 1.0f));
     request.PhaseSinceMs = now;
     if (WaitsForLogin(request, leader, candidates, pick, now) || pick.Index < 0)
     {
@@ -906,159 +826,6 @@ bool Matchmaker::HandleCandidatesCommand(ChatHandler* handler, char const* args)
 
     handler->PSendSysMessage("{} {}v{} teams, {} free (no level bracket check without a player)", candidates.size(),
                              type, type, freeTeams);
-    return true;
-}
-
-bool Matchmaker::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
-{
-    uint32 checks = 0;
-    uint32 failures = 0;
-    auto const check = [&](bool ok, std::string const& what)
-    {
-        ++checks;
-        if (ok)
-            return;
-
-        ++failures;
-        handler->PSendSysMessage("MATCHMAKER selftest FAILED: {}", what);
-    };
-
-    constexpr uint32 Draws = 1000;
-    constexpr uint32 PlayerMmr = 1500;
-    MatchmakerSettings settings;
-    settings.MmrWidth = 100;
-    settings.Window = 200;
-    settings.WindowGrowth = 10;
-    // Teams 100-109 at MMR 1000-1900 (team 105 at the player's MMR), a busy team at 1500, a pinned one at 1510
-    std::vector<MatchmakerCandidate> candidates;
-    for (uint32 i = 0; i < 10; ++i)
-        candidates.push_back({100 + i, 1000 + i * 100, false, false});
-
-    candidates.push_back({200, 1500, true, false});
-    candidates.push_back({201, 1510, false, true});
-
-    // Evenly spread rolls: the counts are the weights' shares
-    auto const draw = [&](uint32 mmr, bool rated, uint32 wait, std::vector<uint32> const& recent,
-                          std::vector<MatchmakerCandidate> const& pool, uint32& maxDistance)
-    {
-        std::map<uint32, uint32> counts;
-        maxDistance = 0;
-        for (uint32 i = 0; i < Draws; ++i)
-        {
-            MatchmakerPick const pick =
-                Pick(mmr, rated, wait, pool, recent, settings, (static_cast<float>(i) + 0.5f) / Draws);
-            if (pick.Index < 0)
-                continue;
-
-            MatchmakerCandidate const& picked = pool[pick.Index];
-            ++counts[picked.TeamId];
-            maxDistance = std::max(maxDistance, Distance(mmr, picked.Mmr));
-        }
-
-        return counts;
-    };
-
-    uint32 maxDistance = 0;
-    std::map<uint32, uint32> counts = draw(PlayerMmr, true, 0, {}, candidates, maxDistance);
-    check(!counts.contains(200) && !counts.contains(201), "a busy or pinned team was picked");
-    check(counts[105] > counts[104] && counts[105] > counts[106], "the nearest team is not the most likely");
-    check(counts[104] > counts[103] && counts[106] > counts[107], "the weight does not fall off with the distance");
-    check(maxDistance <= 200, Acore::StringFormat("a pick at distance {} outside the window 200", maxDistance));
-    check(Pick(PlayerMmr, true, 0, candidates, {}, settings, 0.5f).Window == 200, "window at wait 0 is not 200");
-    check(Pick(PlayerMmr, true, 30, candidates, {}, settings, 0.5f).Window == 500, "window at wait 30 s is not 500");
-    uint32 maxDistanceLater = 0;
-    draw(PlayerMmr, true, 30, {}, candidates, maxDistanceLater);
-    check(maxDistanceLater > 200 && maxDistanceLater <= 500,
-          Acore::StringFormat("after 30 s the farthest pick is at {} (want 201-500)", maxDistanceLater));
-    handler->PSendSysMessage(
-        "MATCHMAKER selftest weights, mmr {} wait 0: #103 {} #104 {} #105 {} #106 {} #107 {}; "
-        "wait 30 s: farthest pick at distance {}",
-        PlayerMmr, counts[103], counts[104], counts[105], counts[106], counts[107], maxDistanceLater);
-
-    // An empty window doubles until it holds a team: 200 -> 1600 reaches 1400-1900 from 3000
-    MatchmakerPick const distant = Pick(3000, true, 0, candidates, {}, settings, 0.5f);
-    check(distant.Index >= 0 && distant.Window == 1600 && distant.Eligible == 6,
-          Acore::StringFormat("distant player: index {} window {} eligible {}", distant.Index, distant.Window,
-                              distant.Eligible));
-
-    counts = draw(PlayerMmr, true, 0, {105, 104, 106}, candidates, maxDistance);
-    check(!counts.contains(104) && !counts.contains(105) && !counts.contains(106) && counts.size() == 2,
-          "a recent opponent was picked");
-
-    // Only recent teams free: every one but the newest may be drawn
-    std::vector<MatchmakerCandidate> const recentOnly = {
-        {1, 1500, false, false}, {2, 1500, false, false}, {3, 1500, false, false}, {4, 1500, true, false}};
-    counts = draw(PlayerMmr, true, 0, {1, 2, 3}, recentOnly, maxDistance);
-    check(!counts.contains(3) && !counts.contains(4) && counts[1] > 0 && counts[2] > 0,
-          "with only recent teams free the newest was picked, or none");
-
-    std::vector<MatchmakerCandidate> busyOnly = candidates;
-    for (MatchmakerCandidate& candidate : busyOnly)
-        candidate.Busy = true;
-
-    check(Pick(PlayerMmr, true, 600, busyOnly, {}, settings, 0.5f).Index < 0, "a pick among busy teams only");
-
-    // A team of the world only while no ladder team is free, and a far one counts as such
-    std::vector<MatchmakerCandidate> mixed = {{1, 2500, false, false}, {2, 1500, false, false, true}};
-    MatchmakerPick const ladderFirst = Pick(PlayerMmr, true, 0, mixed, {}, settings, 0.5f);
-    check(ladderFirst.Index == 0 && ladderFirst.Widened, "a world team was picked before a free ladder team");
-    mixed[0].Busy = true;
-    MatchmakerPick const world = Pick(PlayerMmr, true, 0, mixed, {}, settings, 0.5f);
-    check(world.Index == 1 && !world.Widened, "no world team was picked with every ladder team busy");
-
-    // Skirmish: no MMR weight, every free team equally likely
-    counts = draw(0, false, 0, {}, candidates, maxDistance);
-    bool even = counts.size() == 10;
-    for (auto const& [teamId, count] : counts)
-        even = even && count >= 90 && count <= 110;
-
-    check(even, "skirmish picks are not uniform over the free teams");
-
-    // Variety: picks in a row with the last 3 opponents skipped, random rolls (fixed seed)
-    uint32 seed = 12345;
-    auto const roll = [&seed]()
-    {
-        seed = seed * 1664525u + 1013904223u;
-        return static_cast<float>(seed >> 8) / static_cast<float>(1u << 24);
-    };
-
-    std::vector<uint32> recent;
-    std::map<uint32, uint32> variety;
-    uint32 repeats = 0;
-    uint32 distanceSum = 0;
-    for (uint32 i = 0; i < Draws; ++i)
-    {
-        MatchmakerPick const pick = Pick(PlayerMmr, true, 0, candidates, recent, settings, roll());
-        if (pick.Index < 0)
-            continue;
-
-        uint32 const teamId = candidates[pick.Index].TeamId;
-        if (!recent.empty() && recent.back() == teamId)
-            ++repeats;
-
-        ++variety[teamId];
-        distanceSum += Distance(PlayerMmr, candidates[pick.Index].Mmr);
-        recent.push_back(teamId);
-        if (recent.size() > 3)
-            recent.erase(recent.begin());
-    }
-
-    uint32 most = 0;
-    std::string listing;
-    for (auto const& [teamId, count] : variety)
-    {
-        most = std::max(most, count);
-        listing += Acore::StringFormat(" #{} (mmr {}): {}", teamId, 1000 + (teamId - 100) * 100, count);
-    }
-
-    check(repeats == 0, Acore::StringFormat("{} picks repeated the previous opponent", repeats));
-    check(variety.size() >= 5 && most <= Draws / 2,
-          Acore::StringFormat("{} distinct opponents, the most frequent {} times", variety.size(), most));
-    handler->PSendSysMessage(
-        "MATCHMAKER selftest variety, {} picks in a row (mmr {}, 3 recent skipped, mean distance "
-        "{}):{}",
-        Draws, PlayerMmr, distanceSum / Draws, listing);
-    handler->PSendSysMessage("MATCHMAKER selftest: {} checks, {} failed", checks, failures);
     return true;
 }
 
