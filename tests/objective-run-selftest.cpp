@@ -203,6 +203,22 @@ int main()
           "carrying: as long as a quest wants a delivery");
     Check(Failed(Outcome::Abandoned, "no_quest"), "a giver that gave nothing keeps it away for a while");
 
+    // A party's visit (WOP22b)
+    PartyFacts party{true, 5, 3, true};
+    Check(!JudgeParty(party), "a running party's visit goes on");
+    party.members = 3;
+    Check(!JudgeParty(party), "also with the fewest it needs");
+    party.members = 2;
+    Check(JudgeParty(party) && std::string(JudgeParty(party)->word) == PARTY_BROKEN,
+          "too few are left: it falls apart");
+    party.members = 0;
+    Check(JudgeParty(party) && JudgeParty(party)->outcome == Outcome::Abandoned, "a bot out of the group goes too");
+    party.members = 5;
+    party.askerHere = false;
+    Check(JudgeParty(party) && std::string(JudgeParty(party)->word) == PARTY_BROKEN, "the asker logged out");
+    party.runs = false;
+    Check(JudgeParty(party) && JudgeParty(party)->outcome == Outcome::Finished, "the party's work is done: no failure");
+
     std::cout << "objective-run: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

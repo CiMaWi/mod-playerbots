@@ -78,7 +78,6 @@ constexpr float SITE_REACH_YARDS = 12.0f;             // the walk to a roost end
 constexpr float SITE_SEARCH_YARDS = 40.0f;            // its wagon and its ruin stand beside it
 constexpr uint32 BOMB_MS = 1000;                      // between two bombs
 constexpr uint32 BURN_MS = 6 * IN_MILLISECONDS;       // a bomb's fall and its burn
-constexpr char const* PARTY_BROKEN = "party_broken";  // too few members are left, or the asker is gone
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
 constexpr uint32 SPOT_MAX_MS = 45 * IN_MILLISECONDS;
 constexpr uint32 STAND_MIN_MS = 2 * IN_MILLISECONDS;
@@ -380,16 +379,17 @@ bool NewRpgOutdoorPvpAction::PartyOver(Visit& data, Objectives::AreaRow const& r
         return false;
     data.partyMs = now;
     std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
-    if (!purpose || purpose->asker != data.party || !GroupPurposeRules::RunsObjective(purpose->kind, purpose->state))
-    {
-        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "party_over"});
-        return true;
-    }
     Group const* const group = bot->GetGroup();
-    if (group && group->GetMembersCount() >= GroupPurposeRules::LeastMembers(row.party) &&
-        ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(data.party)))
+    Objectives::PartyFacts facts;
+    facts.runs =
+        purpose && purpose->asker == data.party && GroupPurposeRules::RunsObjective(purpose->kind, purpose->state);
+    facts.members = group ? group->GetMembersCount() : 0;
+    facts.least = GroupPurposeRules::LeastMembers(row.party);
+    facts.askerHere = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(data.party)) != nullptr;
+    std::optional<Objectives::Verdict> const over = Objectives::JudgeParty(facts);
+    if (!over)
         return false;
-    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = PARTY_BROKEN});
+    RpgStatus::End(botAI, over->outcome, {.word = over->word});
     return true;
 }
 
@@ -1137,7 +1137,7 @@ void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, Sta
     // the other members' visits
     Player* const bot = botAI->GetBot();
     if (Group const* const group = data.party ? bot->GetGroup() : nullptr;
-        group && (data.party == bot->GetGUID().GetCounter() || end == std::string_view(PARTY_BROKEN)))
+        group && (data.party == bot->GetGUID().GetCounter() || end == std::string_view(Objectives::PARTY_BROKEN)))
         GroupPurposeMgr::Instance().QueueRunEnd(group->GetGUID().GetCounter(), outcome == StatusEnd::Outcome::Finished);
     Objectives::AreaMemory& memory = botAI->objectiveMemory.Of(data.area);
     memory.leftMs = Now();

@@ -132,6 +132,27 @@ inline bool WantedLeft(AreaRow const& row, AreaState const& state, std::uint8_t 
     return false;
 }
 
+// What a member of a party at an area sees of it (WOP22b)
+struct PartyFacts
+{
+    bool runs{false};          // the bot still has the party's purpose, and it runs
+    std::uint32_t members{0};  // in the bot's group; 0: it has none
+    std::uint32_t least{0};    // fewer cannot do it
+    bool askerHere{false};     // the asker is in the world
+};
+
+inline constexpr char const* PARTY_BROKEN = "party_broken";  // too few members are left, or the asker is gone
+
+// Whether the visit ends with its party; empty: it goes on. The asker's own end is the purpose's (party_over)
+inline std::optional<Verdict> JudgeParty(PartyFacts const& party)
+{
+    if (!party.runs)
+        return Verdict{Step::End, StatusEnd::Outcome::Finished, "party_over"};
+    if (party.members < party.least || !party.askerHere)
+        return Verdict{Step::End, StatusEnd::Outcome::Abandoned, PARTY_BROKEN};
+    return std::nullopt;
+}
+
 // Whether the visit goes on to another point after a result: a quest still wants one, or it has not taken enough yet
 constexpr bool GoesOn(std::uint32_t taken, bool wantedLeft, RunTuning const& tuning = {})
 {
