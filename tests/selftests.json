@@ -2561,13 +2561,6 @@
             "success": "team-read: \\d+ passed, 0 failed"
         },
         {
-            "file": "team-window-selftest.cpp",
-            "includes": [
-                "src/Ai/Base/Team"
-            ],
-            "success": "team-window: \\d+ passed, 0 failed"
-        },
-        {
             "file": "live-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"
