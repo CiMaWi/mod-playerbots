@@ -707,7 +707,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask & ~savedOn(index), comboMask, unit), use),
                            state, unit);
         if (!rows || CcImmuneAll(unit))
-            return say(CcIdle::Immune);
+            return say(use == ControlChoice::Use::Solid && CcRowsThatTake(state.ReadyMask, state, unit) ? CcIdle::Hit
+                                                                                                        : CcIdle::Immune);
 
         uint32 netMs = 0;
         CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
@@ -1682,8 +1683,8 @@ bool TeamCcAction::Execute(Event /*event*/)
 
     // The trap row casts the trap spell (it goes down at the hunter's feet; the row's reach is 5 yd). G4d-c: the CC
     // immune line (PlayerbotAI::CastSpell) names a cast of this action as the tactic's
-    if (CcFormBlocks(bot, state.KnownSpell[row]))
-        botAI->RemoveShapeshift();
+    if (CcFormBlocks(bot, state.KnownSpell[row]) && !bot->isMoving())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
     state.TeamCcCasting = true;
     bool const cast = botAI->CastSpell(state.KnownSpell[row], target);
     state.TeamCcCasting = false;
