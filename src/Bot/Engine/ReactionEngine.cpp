@@ -31,6 +31,7 @@
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "Value.h"
+#include "Without.h"
 
 void Reaction::SetAction(Action* inAction)
 {
@@ -118,6 +119,9 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 if (reactionNode)
                 {
                     Action* reaction = InitializeAction(reactionNode);
+                    // VT17: a test's side plays without this action
+                    if (Without::LeavesAction(botAI, *reactionNode))
+                        reaction = nullptr;
                     // A cast reaction breaks the own cast: a Defensive always, an Interrupt where note 1 says so. An
                     // answer the pet casts plays at once and breaks nothing; note 1 weighs a break, so it is not asked
                     CastBreak::Reason breakWhy = CastBreak::Reason::None;

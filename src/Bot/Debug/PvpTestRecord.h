@@ -96,6 +96,8 @@ struct PvpTestSideRecord
     // VT5b (additive): the settings forced for the side (tuneA= / tuneB=, Tune.h's text in the order of its keys;
     // written as null when none)
     std::optional<std::string> ForcedTune;
+    // VT17 (additive): what the side played without (withoutA= / withoutB=, Without.h's text), unset = not given
+    std::optional<std::string> ForcedWithout;
     std::vector<PvpTestBotRecord> Bots;
 };
 

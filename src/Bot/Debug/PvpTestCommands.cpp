@@ -8,6 +8,7 @@
 #include <limits>
 #include <set>
 
+#include "AiObjectContext.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundRV.h"
@@ -31,6 +32,7 @@
 #include "StringFormat.h"
 #include "Tactics.h"
 #include "Tune.h"
+#include "Without.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -45,7 +47,8 @@ constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
     "[pool=random|teams:<teamA>;<teamB>;...|bots:<name>,<name>,...|comps:<class>/<spec>+<class>/<spec>[;...]] "
     "[level=<n>|<lo>-<hi>] [skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] "
-    "[tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [trace=0|1] (quote a token that contains spaces; tactics edits "
+    "[tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [withoutA=<action>+kind:<kind>] [withoutB=..] [trace=0|1] "
+    "(quote a token that contains spaces; tactics edits "
     "start from the empty mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
@@ -53,7 +56,8 @@ constexpr char const* Usage =
     "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|random] (ws, ab, ey: "
     "Warsong Gulch, Arathi Basin, Eye of the Storm) [rated=0|1] "
     "[level=<n>|<lo>-<hi>] [seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] "
-    "[tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [trace=0|1] "
+    "[tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [withoutA=<action>+kind:<kind>] "
+    "[withoutB=..] [trace=0|1] "
     "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
     "[state=<name>] (ws, ab: starts from the set state <LogsDir>/pvptest/states/<name>.txt, BgStartState.h) "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
@@ -106,6 +110,8 @@ struct MatchOptions
     std::optional<std::string> TacticsB;
     std::optional<std::string> TuneA;
     std::optional<std::string> TuneB;
+    std::optional<std::string> WithoutA;
+    std::optional<std::string> WithoutB;
     bool Trace = false;
     PvpTestLevels Levels;
 };
@@ -153,6 +159,18 @@ OptionResult ParseMatchOption(std::string const& token, std::string const& key, 
         }
 
         (key == "tunea" ? options.TuneA : options.TuneB) = value;
+    }
+    else if (key == "withouta" || key == "withoutb")
+    {
+        Without::Set set;
+        std::string withoutError;
+        if (!AiObjectContext::ParseWithout(value, set, withoutError))
+        {
+            error = Acore::StringFormat("Bad option '{}': {}", token, withoutError);
+            return OptionResult::Bad;
+        }
+
+        (key == "withouta" ? options.WithoutA : options.WithoutB) = value;
     }
     else if (key == "trace" && (value == "0" || value == "1"))
     {
@@ -315,6 +333,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     params.TacticsB = options.TacticsB;
     params.TuneA = options.TuneA;
     params.TuneB = options.TuneB;
+    params.WithoutA = options.WithoutA;
+    params.WithoutB = options.WithoutB;
     params.Trace = options.Trace;
     params.Levels = options.Levels;
 
@@ -476,6 +496,8 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     plan->TacticsB = options.TacticsB;
     plan->TuneA = options.TuneA;
     plan->TuneB = options.TuneB;
+    plan->WithoutA = options.WithoutA;
+    plan->WithoutB = options.WithoutB;
     plan->Trace = options.Trace;
     plan->Levels = options.Levels;
 

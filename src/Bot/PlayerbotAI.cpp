@@ -157,6 +157,7 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
+#include "Without.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -4300,11 +4301,24 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     return result;
 }
 
+bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
+{
+    uint32 const kinds = Without::Kinds(this);
+    if (!kinds)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    uint32 const spellKinds =
+        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
+    return (spellKinds & kinds) != 0;
+}
+
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
-    // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints))
+    // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
         return false;
     if (!spellId)
         return false;
@@ -4739,7 +4753,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
         return false;
 
     if (!spellId)

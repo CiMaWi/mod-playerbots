@@ -1394,6 +1394,12 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "bg-start-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ]
+        },
+        {
             "file": "pvp-record-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"
@@ -1811,6 +1817,15 @@
                 "src/Ai/World/Rpg"
             ],
             "success": "tune: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "without-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg",
+                "src/Bot/Engine"
+            ],
+            "success": "without: \\d+ passed, 0 failed"
         },
         {
             "file": "step-stamp-selftest.cpp",
