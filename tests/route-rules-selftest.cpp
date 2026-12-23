@@ -865,6 +865,15 @@ std::uint32_t FreeRideSelftest(std::vector<std::string>& failures)
     TravelRoute::Result const walked = TravelRoute::Search(graph, plain, TravelRoute::StuckEdges{}, {});
     check(error.empty() && walked.ok && rides(walked) == 0 && walked.totalSeconds < RIDE_SECONDS,
           "case 18: without freeride the walk (40 s) beats the ride (60 s): " + error);
+    // A test's straight: the walk the mesh found is the route at any distance; without the mesh's word it changes nothing
+    TravelRoute::Request straight = riding;
+    straight.straight = true;
+    check(rides(TravelRoute::Search(graph, straight, TravelRoute::StuckEdges{}, {})) == 1,
+          "case 18: straight without a walk of the mesh leaves the route as it is");
+    straight.direct = {true, WALK_YARDS + 20.0f};
+    TravelRoute::Result const direct = TravelRoute::Search(graph, straight, TravelRoute::StuckEdges{}, {});
+    check(WALK_YARDS > TravelRoute::DIRECT_YARDS && direct.ok && direct.legs.size() == 1 && rides(direct) == 0,
+          "case 18: with straight the bot walks the mesh's way past the lift");
     TravelRoute::Result const ridden = TravelRoute::Search(graph, riding, TravelRoute::StuckEdges{}, {});
     auto const lift = std::find_if(ridden.legs.begin(), ridden.legs.end(), [](TravelRoute::Leg const& leg)
                                    { return leg.type == TravelRoute::LegType::Transport; });

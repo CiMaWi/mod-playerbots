@@ -382,6 +382,12 @@ bool RowWorks(Row const& row)
         return untouched && RidesFree(FREERIDE) && RidesFree(HOLD | FREERIDE) && !RidesFree(0) &&
                !RidesFree(STATES & ~FREERIDE) && !RidesFree(HOLD) && TaxiAllowed(FREERIDE) &&
                OwnFlyingAllowed(FREERIDE) && (FREERIDE & HOLD) == 0 && !EndsStatus(0, FREERIDE);
+    // Only straight walks a trip directly at any distance; nothing on the bot changes, the hold never sets it, it ends
+    // no status, the rides keep their price
+    if (name == "straight")
+        return untouched && WalksStraight(STRAIGHT) && WalksStraight(HOLD | STRAIGHT) && !WalksStraight(0) &&
+               !WalksStraight(STATES & ~STRAIGHT) && !WalksStraight(HOLD) && !RidesFree(STRAIGHT) &&
+               !WalksFree(STRAIGHT) && !(STRAIGHT & HOLD) && !EndsStatus(0, STRAIGHT);
     // Only freewalk ends a walk leg by a teleport; nothing on the bot changes, the hold never sets it, it ends no
     // status, the rides keep their price
     if (name == "freewalk")
@@ -669,7 +675,7 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw",
+              "asks, earnhour, tactics, shortbound, nozonedraw, straight",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
     Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
@@ -988,7 +994,7 @@ void TestWidth()
         if (!((CHOICES | STATES) & Bit(b)))
             free += (free.empty() ? "" : " ") + std::to_string(b);
     std::printf("free bits: %d of %d (%s)\n", FREE_BITS, SET_BITS, free.c_str());
-    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 63,
+    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 62,
           "width: the free bits are the rows' rest");
 }
 }  // namespace

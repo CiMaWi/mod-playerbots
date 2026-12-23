@@ -197,6 +197,9 @@ constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 // the far taste reads no zone balance draws (groups-2 GR24e), so a case's far choice does not hang on where the run's
 // other bots stand; the bot's own draw is nodraw's (bit 64)
 constexpr Set NOZONEDRAW = Bit(64);
+// an ordered trip walks to its goal by the mesh's own way however far it is, where the graph's roads would lead it round
+// (world PvP WP67a: a case's bot must pass the player its case puts on the way; bit 65)
+constexpr Set STRAIGHT = Bit(65);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -345,6 +348,7 @@ constexpr Row ROWS[] = {
      "apply"},
     {"nozonedraw", Kind::Other, NOZONEDRAW,
      "planner route build (DrawsFor, QuestGroupBoard): the bot's far taste reads no zone balance draws"},
+    {"straight", Kind::Other, STRAIGHT, "route request: a goal the mesh reaches is walked to directly at any distance"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -500,6 +504,9 @@ inline bool OwnFlyingAllowed(Set set) { return !(set & NOFLY); }
 // freeride, read by the trip's route request (NewRpgRoute.cpp; nothing to apply or undo): the search prices every ride
 // of a transport link at no time, so a transport case's bot rides where a walk would be quicker
 inline bool RidesFree(Set set) { return (set & FREERIDE) != 0; }
+// straight, read there too (nothing to apply or undo): the mesh is asked for a direct walk at any distance, and where it
+// has one the route is that walk
+inline bool WalksStraight(Set set) { return (set & STRAIGHT) != 0; }
 // freewalk, read by the route follower's walk step (NewRpgTravelAction::StepTravel, TravelLegs::FreeWalkEnd; nothing
 // to apply or undo): the walk leg's rest is one teleport, and the next step ends the leg as a walk's
 inline bool WalksFree(Set set) { return (set & FREEWALK) != 0; }

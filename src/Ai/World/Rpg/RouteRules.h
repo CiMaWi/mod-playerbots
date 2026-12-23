@@ -265,6 +265,8 @@ struct Request
     // links with its ride, so a crossing is the cheapest way between its two ends, also where the direct walk is
     // shorter (WT70g: a lift's wait point stands up to 85 yd from its stop). Its leg keeps the links' own seconds
     bool freeRides{false};
+    // A test's straight (TestConstraints::WalksStraight): the direct walk the mesh found is the route, at any distance
+    bool straight{false};
 };
 
 // The search's own closures of a request: a failed air link and flying after FLY_TRIES failed flights (Search),
@@ -946,9 +948,12 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     };
     bool const startAtNode = atNode(startNodes, startYards, start, true);
     bool const goalAtNode = atNode(goalNodes, goalYards, goal, false);
-    bool const direct = !costs && !(startAtNode && goalAtNode) && start.mapId == goal.mapId &&
-                        Distance(start, goal) <= DIRECT_YARDS && !refusals.AvoidsWalk(start, goal) &&
+    bool const straight = request.straight && request.direct.yards;
+    bool const direct = !costs && (straight || !(startAtNode && goalAtNode)) && start.mapId == goal.mapId &&
+                        (straight || Distance(start, goal) <= DIRECT_YARDS) && !refusals.AvoidsWalk(start, goal) &&
                         (!request.direct.known || request.direct.yards);
+    if (straight && direct)
+        startNodes.clear();
     result.counts = CountsOf(
         refusals, startNodes.size(), goalNodes.size(),
         !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!bot.takeoffHere || refusals.NoTakeoffAt(start)));
