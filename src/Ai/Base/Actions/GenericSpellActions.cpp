@@ -12,11 +12,8 @@
 #include "Awareness.h"
 #include "CcTacticStrategy.h"
 #include "Chat.h"
-<<<<<<< HEAD
 #include "DispelFacts.h"
-=======
 #include "EstimatedLifetimeValue.h"
->>>>>>> af757e15 (fix(PvP): effects over time and debuffs are cast on players)
 #include "Event.h"
 #include "FoodActions.h"
 #include "GenericBuffUtils.h"
