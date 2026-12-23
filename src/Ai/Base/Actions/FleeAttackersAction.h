@@ -59,7 +59,7 @@ private:
     uint32 Foes(float& x, float& y, float& nearestYards);
     // The flight's tools against its pursuers (HinderRules.h), in its first moment and when one is on the bot again:
     // true while it holds the turn (the press, or the turn towards the pursuer); the fight_answer rows
-    bool Hinder(FleeRules::Flight& flight, float nearestYards, uint32 nowMs);
+    bool HinderPursuer(FleeRules::Flight& flight, float nearestYards, uint32 nowMs);
     void End(FleeRules::Flight& flight, FleeRules::Outcome outcome, uint32 foes, float nearestYards, uint32 nowMs);
     // One turn of stepping away from (fromX, fromY): true while it holds the turn
     bool StepAway(FleeRules::Flight& flight, float fromX, float fromY, uint32 nowMs);
