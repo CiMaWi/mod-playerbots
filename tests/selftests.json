@@ -2415,6 +2415,13 @@
                 "src/Ai/Class/Rogue"
             ],
             "success": "rogue-opening: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "encounter-book-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "encounter-book: \\d+ passed, 0 failed"
         }
     ]
 }

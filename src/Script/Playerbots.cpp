@@ -47,6 +47,7 @@
 #include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
 #include "EarnFeed.h"
+#include "EncounterBook.h"
 #include "EnemyPicture.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
@@ -928,7 +929,8 @@ class PlayerbotsGlobalScript : public GlobalScript
 {
 public:
     PlayerbotsGlobalScript() : GlobalScript("PlayerbotsGlobalScript", {
-        GLOBALHOOK_CAN_CREATE_LFG_PROPOSAL
+        GLOBALHOOK_CAN_CREATE_LFG_PROPOSAL,
+        GLOBALHOOK_ON_AFTER_UPDATE_ENCOUNTER_STATE
     }) {}
 
     // Never form a dungeon group made only of bots
@@ -943,6 +945,25 @@ public:
         }
 
         return false;
+    }
+
+    // The instance's map thread, at every credited kill or spell of an encounter
+    void OnAfterUpdateEncounterState(Map* map, EncounterCreditType type, uint32 creditEntry, Unit* /*source*/,
+                                     Difficulty /*difficulty*/, std::list<DungeonEncounter const*> const* encounters,
+                                     uint32 /*dungeonCompleted*/, bool /*updated*/) override
+    {
+        if (!map || !encounters)
+            return;
+
+        // The entries the core credited (Map::UpdateEncounterState). Its `updated` is no help: it is false without a
+        // source or an instance script too
+        std::vector<uint32> credited;
+        for (DungeonEncounter const* encounter : *encounters)
+            if (encounter->creditType == type && encounter->creditEntry == creditEntry)
+                credited.push_back(encounter->dbcEntry->id);
+
+        if (!credited.empty())
+            EncounterBook::Instance().OnCredit(map, credited);
     }
 };
 
@@ -1013,6 +1034,7 @@ public:
         BotCircleMgr::Instance().Load();  // Who knew whom (LC20d): one query, after the pasts; registers its forget
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
+        EncounterBook::Instance().Load();    // The encounters a person cleared (WPE21): one query before any map runs
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
         GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in

@@ -502,6 +502,14 @@ Playerbots.DropObsoleteQuests = 1
 # Auto add dungeon/raid strategies when entering the instance if implemented
 Playerbots.ApplyInstanceStrategies = 1
 
+# Which dungeon and raid encounters the bots know. The server stores each encounter that a person cleared, in the
+# instance's group or alone. One clear opens the encounter for all bots at every size and difficulty.
+# Console: .playerbots encounter list | learn <id> | forget <id> (learn and forget: GM)
+# cleared = only the opened encounters
+# all = every encounter
+# Default: cleared
+Playerbots.EncounterKnowledge = cleared
+
 # Only avoid aoe spells with a radius smaller than this value
 Playerbots.MaxAoeAvoidRadius = 15.0
 

@@ -33,6 +33,7 @@
 #include "DungeonAsk.h"
 #include "DungeonCatalog.h"
 #include "DungeonRunMgr.h"
+#include "EncounterBook.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "FightListValue.h"
@@ -311,6 +312,13 @@ public:
             {"runs", DungeonRunMgr::HandleRunsCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // PvE development WPE21: the encounters a person cleared; list prints the opened ones only
+        static ChatCommandTable playerbotsEncounterCommandTable = {
+            {"list", EncounterBook::HandleListCommand, SEC_PLAYER, Console::Yes},
+            {"learn", EncounterBook::HandleLearnCommand, SEC_GAMEMASTER, Console::Yes},
+            {"forget", EncounterBook::HandleForgetCommand, SEC_GAMEMASTER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
@@ -365,6 +373,7 @@ public:
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
             {"dungeon", playerbotsDungeonCommandTable},
+            {"encounter", playerbotsEncounterCommandTable},
             {"qgroup", playerbotsQuestGroupCommandTable},
             // Outdoor PvP objectives WOP11: the areas as a player there sees them (read only)
             {"objectives", ObjectiveBoard::HandleCommand, SEC_PLAYER, Console::Yes},
