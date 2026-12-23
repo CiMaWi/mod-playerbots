@@ -65,6 +65,10 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (rest; a sick bot keeps the sick gate): every other option is dropped with this word. A questing group's member
 // (WS13a, WS.33) keeps every option: GroupPurposeRules::Kind::Questing's number (PlannerService checks both agree)
 constexpr char const* PURPOSE_REASON = "purpose";
+// The reasons of a Join: an assembly offer, one a test forces, the way to its own party's meeting place
+constexpr char const* OFFER_REASON = "offer";
+constexpr char const* FORCED_OFFER_REASON = "joins";
+constexpr char const* GATHERING_REASON = "gathering";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
 // Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
 constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;

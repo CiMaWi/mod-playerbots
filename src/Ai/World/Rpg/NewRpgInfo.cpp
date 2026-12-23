@@ -148,7 +148,7 @@ std::string NewRpgInfo::ToString(HeldTrip const* trip)
         else if constexpr (std::is_same_v<T, DoJoin>)
         {
             out << "DO_JOIN";
-            out << "\nasker: " << arg.asker << "\nserial: " << arg.serial << "\ndeadline: " << arg.deadline
+            out << "\nasker: " << arg.asker << "\ndeadline: " << arg.deadline
                 << "\njoined: " << arg.joined;
         }
         else if constexpr (std::is_same_v<T, Travel>)

@@ -2302,7 +2302,8 @@ void OrderToItsEnd()
         return replan;
     };
 
-    // Groups and guilds WS19b (WS.72): an offer's Join against the running order, ranked first and second
+    // Groups and guilds WS19b (WS.72), PX2b: the way to its party's meeting place against the running order, ranked
+    // first and second
     Goals::Option const join = option(Goals::GoalKind::Join, 42, 200.0f);
     Goals::Ranked offered;
     offered.ok = true;
@@ -2332,7 +2333,7 @@ void OrderToItsEnd()
               OrderReplaced(free) && holds.verdict == Goals::ReplanVerdict::Stay && holds.deferred &&
               !OrderReplaced(held) && held.route.switchWaits && ranksSecond.chosen &&
               ranksSecond.chosen->kind == Goals::GoalKind::Errand,
-          "order: an offer's Join ranked first replaces the running order; with its target in hand it waits for the "
+          "order: a Join ranked first replaces the running order; with its target in hand it waits for the "
           "order's end; ranked behind a due errand it is not taken (mutant: the Join always waits)");
 
     BotGoals goes = walking(a);
@@ -3283,11 +3284,10 @@ void KindEnds()
           "counts the work at the place (mutant: a flight counts toward a stall)");
 }
 
-// Groups-guilds WS20a (WS.78, WS.72), invariant 4: what a fresh plan may do to the running status, over every status,
-// aboard a transport or not, a target in hand or not and an offer's Join leading the plan or not. The statuses a switch
-// broke before break as before; a trip and an errand's walk break for a leading Join, but not aboard a transport or
-// with the errand's vendor or trainer in hand, where the Join waits and is declined target; a Join that does not lead
-// is declined outranked; a status that never breaks declines a leading Join busy
+// Planner-7 PX2b (PX.2) over groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status, over
+// every status, aboard a transport or not, with the errand's stop or the order's target in hand or not. A plan that
+// takes an offer does what the plan without it does: a trip, an errand's walk and an objective's visit go on. Only the
+// seat (the way to the meeting place leads) breaks them, and it waits aboard and with the target in hand, whatever runs
 void JoinEndsTrip()
 {
     using namespace StatusEnd;
@@ -3301,54 +3301,81 @@ void JoinEndsTrip()
     Goals::Option join;
     join.kind = Goals::GoalKind::Join;
     join.target = ASKER;
-    join.reason = "offer";
+    join.reason = Goals::OFFER_REASON;
     Goals::Option route;
     route.kind = Goals::GoalKind::Quest;
     route.targetType = Goals::TargetType::Route;
-    Goals::OfferAnswer taken;
-    taken.asker = ASKER;
-    Goals::Ranked leads;
-    leads.ok = true;
-    leads.options = {join, route};
-    leads.offerAnswers = {taken};
-    Goals::Ranked behind = leads;
-    behind.options = {route, join};
-    Goals::Ranked own = leads;  // the purpose's own Join to its meeting place; the offer of its asker declined
-    own.offerAnswers.front().reason = "purpose";
-    Check(Goals::OfferJoinLeads(leads) && !Goals::OfferJoinLeads(behind) && !Goals::OfferJoinLeads(own) &&
-              !Goals::OfferJoinLeads(Goals::Ranked{}),
-          "WS20a: an offer's Join leads only first and with its offer taken");
+    Goals::OfferAnswer answer;
+    answer.asker = ASKER;
+    Goals::Ranked none;
+    none.ok = true;
+    none.options = {route};
+    Goals::Ranked takes = none;
+    takes.options = {join, route};
+    takes.offerAnswers = {answer};
+    Goals::Ranked seated = none;
+    join.reason = Goals::GATHERING_REASON;
+    join.forced = true;
+    seated.options = {join, route};
 
-    int cells = 0;
-    std::string wrong;
-    for (std::uint32_t status = 0; status <= STATUS_COUNT; ++status)
-        for (bool const aboard : {false, true})
-            for (bool const inHand : {false, true})
-                for (bool const led : {false, true})
-                {
-                    Goals::Ranked const& ranked = led ? leads : behind;
-                    StatusYield const yield = YieldAtPlan({status, Goals::OfferJoinLeads(ranked), aboard, inHand});
-                    bool const trip =
-                        status == STATUS_TRAVEL || status == STATUS_ERRANDS || status == STATUS_OUTDOOR_PVP;
-                    StatusYield expected = StatusYield::Keeps;
-                    if (before(status))
-                        expected = StatusYield::Breaks;
-                    else if (trip && led)
-                        expected = aboard || inHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
-                    std::string const word = Goals::UntakenWord(ranked, ASKER, yield == StatusYield::KeepsTarget);
-                    char const* const expectedWord =
-                        !led ? "outranked" : (expected == StatusYield::KeepsTarget ? "target" : "busy");
-                    ++cells;
-                    if (yield != expected || word != expectedWord)
-                        wrong += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") + (led ? "l" : "") +
-                                 ":" + std::to_string(static_cast<int>(yield)) + word + " ";
-                }
-    Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
-          "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip, an errand's "
-          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
-          "(mutant: a trip never breaks)");
+    struct Rule
+    {
+        void (*settle)(Goals::Ranked&);
+        bool (*leads)(Goals::Ranked const&);
+        bool aboardCounts;
+        bool handCounts;
+    };
+    auto const wrongCells = [&](Rule const& rule)
+    {
+        std::string wrong;
+        for (std::uint32_t status = 0; status <= STATUS_COUNT; ++status)
+            for (bool const aboard : {false, true})
+                for (bool const inHand : {false, true})
+                    for (Goals::Ranked const* const plan : {&none, &takes, &seated})
+                    {
+                        Goals::Ranked ranked = *plan;
+                        rule.settle(ranked);
+                        StatusYield const yield = YieldAtPlan(
+                            {status, rule.leads(ranked), aboard && rule.aboardCounts, inHand && rule.handCounts});
+                        bool const seat = plan == &seated;
+                        bool const trip =
+                            status == STATUS_TRAVEL || status == STATUS_ERRANDS || status == STATUS_OUTDOOR_PVP;
+                        StatusYield expected = StatusYield::Keeps;
+                        if (before(status))
+                            expected = seat && (aboard || inHand) ? StatusYield::KeepsTarget : StatusYield::Breaks;
+                        else if (trip && seat)
+                            expected = aboard || inHand ? StatusYield::KeepsTarget : StatusYield::Breaks;
+                        // What starts over a status that breaks is the plan's first option: never the offer's Join
+                        bool const starts = !ranked.options.empty() && Goals::IsOfferJoin(ranked.options.front());
+                        if (yield != expected || starts)
+                            wrong += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") +
+                                     (seat ? "s" : (plan == &takes ? "o" : "")) + ":" +
+                                     std::to_string(static_cast<int>(yield)) + " ";
+                    }
+        return wrong;
+    };
+    Rule const rule{Goals::SettleOffers, Goals::GatheringLeads, true, true};
+    std::string const wrong = wrongCells(rule);
+    Check(
+        wrong.empty(),
+        "PX2b: a take leaves the running status as the plan without it does; only the seat breaks a trip, an errand's "
+        "walk and an objective's visit, and it waits aboard or with the target in hand");
     if (!wrong.empty())
         std::printf("  yield wrong: %s\n", wrong.c_str());
+    Rule takeBreaks = rule;
+    takeBreaks.settle = [](Goals::Ranked&) {};
+    takeBreaks.leads = [](Goals::Ranked const& ranked)
+    { return !ranked.options.empty() && ranked.options.front().kind == Goals::GoalKind::Join; };
+    Rule seatKeeps = rule;
+    seatKeeps.leads = [](Goals::Ranked const&) { return false; };
+    Rule aboardIgnored = rule;
+    aboardIgnored.aboardCounts = false;
+    Rule handIgnored = rule;
+    handIgnored.handCounts = false;
+    Check(!wrongCells(takeBreaks).empty(), "PX2b mutant: the take breaks");
+    Check(!wrongCells(seatKeeps).empty(), "PX2b mutant: the seat does not break");
+    Check(!wrongCells(aboardIgnored).empty(), "PX2b mutant: aboard is ignored");
+    Check(!wrongCells(handIgnored).empty(), "PX2b mutant: the target in hand is ignored");
 }
 
 // Groups-2 GR15 (GR.9, plan 3.5): a company member's leave is its wish to leave in state going (GroupLeave wish),
@@ -3390,14 +3417,16 @@ void CompanyWish()
                     StatusYield const asJoin = YieldAtPlan({status, true, aboard, inHand, false});
                     StatusYield const without = YieldAtPlan({status, led, aboard, inHand, false});
                     ++yields;
-                    if (going != asJoin)
+                    // A status any switch breaks yields as without the wish; only the seat waits there (PX2b)
+                    bool const any = status < STATUS_COUNT && STATUS_BREAKS[status] == StatusBreak::Any;
+                    if (going != (any ? without : asJoin))
                         differs += std::to_string(status) + (aboard ? "a" : "") + (inHand ? "t" : "") + " ";
                     if (status == STATUS_TRAVEL && !aboard && !inHand && !led &&
                         (going != StatusYield::Breaks || without != StatusYield::Keeps))
                         differs += "travel ";
                 }
     Check(yields == 8 * (STATUS_COUNT + 1) && differs.empty(),
-          "GR15: an own need that went yields the running status as a leading Join (the way to the person breaks, "
+          "GR15: an own need that went yields a trip as the way to its party does (the way to the person breaks, "
           "aboard or with the target in hand it keeps the target)");
     if (!differs.empty())
         std::printf("  yield differs: %s\n", differs.c_str());
@@ -4664,7 +4693,8 @@ int main()
         Check(full.size() == 8 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
                   has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && has(full, STATUS_DO_QUEST) &&
                   has(full, STATUS_DO_GATHER) && has(full, STATUS_REST),
-              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor PvP");
+              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor "
+              "PvP");
         bool same = true;
         for (std::uint32_t status = 0; status < STATUS_COUNT; ++status)
             same = same && FallbackStatus(status) == has(narrow, status);

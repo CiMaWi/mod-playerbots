@@ -154,9 +154,15 @@ struct Dropped
     std::string reason;
 };
 
-// A plan's answer to one offer (groups and guilds WS12c): no reason when its Join option stands in the ranking (a take
-// when the plan follows it), else why the bot declines: OfferRefusal's, no_way, or what Add dropped it for (no_value:
-// no provider prices the kind)
+// A Join made for an assembly offer, not the way to the bot's own party
+inline bool IsOfferJoin(Option const& option)
+{
+    return option.kind == GoalKind::Join && (option.reason == OFFER_REASON || option.reason == FORCED_OFFER_REASON);
+}
+
+// A plan's answer to one offer (groups and guilds WS12c): no reason when its Join option stands in the ranking (the
+// plan's take once SettleOffers ran), else why the bot declines: OfferRefusal's, no_way, or what Add dropped it for
+// (no_value: no provider prices the kind)
 struct OfferAnswer
 {
     std::uint32_t asker{0};
@@ -191,6 +197,7 @@ struct Ranked
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
     std::vector<OfferAnswer> offerAnswers;  // one per offer of the situation, in its order
+    std::optional<Option> take;             // planner-7 PX2b: the offer's Join the plan takes (SettleOffers)
     // Questing-4 QU37c: the best option of the bot's profession (Option::profession), kept beside the first RANK_KEEP,
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;

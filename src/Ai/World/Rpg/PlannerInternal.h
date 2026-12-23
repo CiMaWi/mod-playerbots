@@ -114,7 +114,8 @@ private:
 };
 
 constexpr char const* SWITCH_WORD = "switch";  // the Status row of a planner start over a running status
-// Groups-guilds WS20a2 (WS.78): the Status row of an offer's Join that ends a trip or an errand's walk
+// Groups-guilds WS20a2 (WS.78): the Status row of the way to its party's meeting place that ends a trip or an errand's
+// walk
 constexpr char const* JOIN_REPLACES_WORD = "replaced";
 constexpr char const* RESUME_WORD = "resume";  // the Status row of the goal an interlude interrupted, going on
 // The same once its interludes passed the bound (GoalApply::INTERLUDE_SHIFT_MAX_MS): the excess counted against it
@@ -166,6 +167,7 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs);
 uint32 StateKey(Player* bot, bool const sick);
 uint32 PurposeKey(Planner::BotState& state, Player* bot);
 bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial);
+bool TakeOpen(Planner::BotState const& state);
 std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& inbox, Player* bot);
 bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set constraints, uint32 crew);
 void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,

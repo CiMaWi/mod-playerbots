@@ -1691,9 +1691,10 @@ private:
     }
 
     // Assembly's offers (groups and guilds WS12c, plan section 3.6): a Join option per offer the bot may take, at the
-    // meeting place, its minutes the way there and the wait, its worth the kind's provider's, so it competes with the
-    // bot's other goals by worth per minute. A test's joins makes each a forced option at the band's rate (a value
-    // without a provider). Every offer gets its answer (Ranked::offerAnswers)
+    // meeting place, its minutes the way there and the wait, its worth the kind's provider's. The tier Offer ranks it
+    // after the forced and the due options and before every other goal; the worth per minute orders only the offers
+    // among themselves. SettleOffers takes them out of the ranking. A test's joins makes each a forced option at the
+    // band's rate (a value without a provider). Every offer gets its answer (Ranked::offerAnswers)
     void AddOffers()
     {
         for (JoinOffer const& offer : _situation.offers)
@@ -1708,7 +1709,7 @@ private:
             option.target = offer.asker;
             option.place = offer.place;
             option.minutes = offer.walkMinutes + std::max(offer.waitMinutes, 0.0f) + std::max(offer.workMinutes, 0.0f);
-            option.reason = "offer";
+            option.reason = OFFER_REASON;
             if (char const* const refusal = OfferRefusal(offer, _bot, _situation))
                 answer.reason = refusal;
             else if (!std::isfinite(offer.walkMinutes) || offer.walkMinutes < 0.0f || !std::isfinite(option.minutes))
@@ -1717,7 +1718,7 @@ private:
             {
                 float const rate = BandRate();
                 option.forced = true;
-                option.reason = "joins";
+                option.reason = FORCED_OFFER_REASON;
                 option.expected = rate * std::max(option.minutes, MIN_OPTION_MINUTES);
                 option.value = option.expected;
                 option.valuePerMinute = rate;
@@ -1795,7 +1796,7 @@ private:
         option.target = _bot.purposeAsker;
         option.place = place;
         option.minutes = MIN_OPTION_MINUTES;
-        option.reason = gathering ? "gathering" : "city";
+        option.reason = gathering ? GATHERING_REASON : "city";
         option.forced = true;
         option.expected = rate * option.minutes;
         option.value = option.expected;
@@ -1868,14 +1869,17 @@ private:
             _ranked.variationChance = VariationChance(static_cast<std::uint32_t>(_bot.bot),
                                                       trip->kind == GoalKind::Fish && FishingInterest());
         }
+        std::size_t kept = 0;  // offers take no room: SettleOffers removes them
         for (Option& option : _options)
         {
-            if (_ranked.options.size() >= RANK_KEEP)
+            if (kept >= RANK_KEEP)
                 break;
             bool const seen = std::any_of(_ranked.options.begin(), _ranked.options.end(),
                                           [&option](Option const& kept) { return SameTarget(kept, option); });
-            if (!seen)
-                _ranked.options.push_back(std::move(option));
+            if (seen)
+                continue;
+            kept += IsOfferJoin(option) ? 0 : 1;
+            _ranked.options.push_back(std::move(option));
         }
         // While sick the only rest is the sickness rest (AddSickRest): any other best option passed the sick gate
         _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::SickWait;
@@ -2258,27 +2262,33 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
     FillStrengthDungeon(bot, situation);
 }
 
-// The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
-// the Join led the plan (target when the running order's target is in hand (WS19b) or a trip keeps it aboard or with
-// the errand's target in hand (WS20a, GoalApply::YieldAtPlan), busy when the bot's status kept it or its start was
-// refused), else outranked (a goal worth more led)
-inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker, bool targetInHand = false)
+// Planner-7 PX2b (PX.2): an answer is no start. The offer's Join that leads the ranking is the plan's take, every other
+// one is declined outranked, and all of them leave the ranking: its first option is what the bot does meanwhile. Only
+// the seat, its party's own Join to the meeting place (AddOwnJoin), ends what runs
+inline void SettleOffers(Ranked& ranked)
 {
-    Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
-    if (!best || best->kind != GoalKind::Join || best->target != asker)
-        return "outranked";
-    return targetInHand ? "target" : "busy";
+    if (!ranked.options.empty() && IsOfferJoin(ranked.options.front()))
+        ranked.take = ranked.options.front();
+    for (OfferAnswer& answer : ranked.offerAnswers)
+        if (answer.reason.empty() && !(ranked.take && ranked.take->target == answer.asker))
+            answer.reason = "outranked";
+    std::erase_if(ranked.options, IsOfferJoin);
 }
 
-// Groups-guilds WS20a (WS.78): the plan's first option is the Join of an offer it took (its answer has no reason),
-// which may end a trip or an errand's walk; a purpose's own Join to its meeting place is none
-inline bool OfferJoinLeads(Ranked const& ranked)
+// Why the bot declines a settled offer; empty: it takes it. A bot that could not come is busy: an earlier take is open
+// (its step still runs), it is asking for a party of its own, or a goal from outside holds it
+inline std::string_view DeclineWord(OfferAnswer const& answer, bool busy)
 {
-    if (ranked.options.empty() || ranked.options.front().kind != GoalKind::Join)
-        return false;
-    std::uint32_t const asker = ranked.options.front().target;
-    return std::any_of(ranked.offerAnswers.begin(), ranked.offerAnswers.end(),
-                       [asker](OfferAnswer const& answer) { return answer.asker == asker && answer.reason.empty(); });
+    if (!answer.reason.empty())
+        return answer.reason;
+    return busy ? "busy" : "";
+}
+
+// Planner-7 PX2b: the bot has its seat and the party gathers: the way to the meeting place leads the plan
+inline bool GatheringLeads(Ranked const& ranked)
+{
+    return !ranked.options.empty() && ranked.options.front().kind == GoalKind::Join &&
+           ranked.options.front().reason == GATHERING_REASON;
 }
 
 // The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight
@@ -2355,6 +2365,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     FillObjectiveWays(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);
+    SettleOffers(plan.ranked);
     // The circuit of the gather goal the plan may start (the executor runs it only when its first stop is the goal's
     // target): the session's gather option, else the best ranked one, else the variation's; the first node with stops
     // when none matches. Economy EC6b: a checkpoint offers a lap and catch-up trips side by side, so the first node
@@ -2476,7 +2487,7 @@ struct ReplanInput
     // switch, but no stop either)
     bool orderReplacedNow{false};
     // Groups and guilds WS19b (WS.72): the executor holds a target of the running order (a creature it fights, loot,
-    // an object it uses): an offer's Join waits for the order's end
+    // an object it uses): the way to the party's meeting place waits for it (PlannerService's JoinWaits)
     bool targetInHand{false};
     // Questing-4 QU37c: the variation's draw: the bot's guid counter, its quest orders done and whether a variation
     // was taken since the last one (GoalApply::BotGoals)
@@ -2673,8 +2684,8 @@ inline Replan ReplanDecision(ReplanInput const& in)
     {
         Option const& next = options[best];
         bool const rides = next.kind == GoalKind::Errand && (in.orderRuns || in.orderReplacedNow) && !stops;
-        // Groups and guilds WS19b (WS.72): an offer's Join leading the rank replaces the running order as a route
-        // change does (GoalApply::NoteReplan), unless its target is in hand
+        // Groups and guilds WS19b (WS.72), planner-7 PX2b: the way to its own party's meeting place replaces the
+        // running order as a route change does (GoalApply::NoteReplan), unless its target is in hand
         bool const joins = next.kind == GoalKind::Join && !in.targetInHand;
         if ((!orderRuns || joins) && !rides)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);

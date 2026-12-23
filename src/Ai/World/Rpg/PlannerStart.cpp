@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -556,51 +555,24 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         case GoalApply::Executor::Join:
         {
             // Its own purpose's way (groups and guilds WS12d): a bot whose purpose gathers, the asker or a member,
-            // walks to the meeting place; no offer stands behind it, so nothing is answered
-            if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
-                purpose && purpose->asker == goal.target)
-            {
-                // The asker's step city (WS12e): the same status walks to the capital the plan picked
-                bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
-                                  purpose->state == GroupPurposeRules::State::Assembling &&
-                                  purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
-                // Dungeons WD6a: a set-out party's member on its way in takes the same status again
-                if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
-                    !GroupPurposeMgr::GoesIn(*purpose, bot) && (!city || !Placed(bot, goal.place, false)))
-                    return false;
-                NewRpgInfo::DoJoin join;
-                if (city)
-                    join.city = PositionOf(goal.place);
-                join.asker = purpose->asker;
-                join.deadline = purpose->deadline + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
-                join.joined = true;
-                RpgStatus::Start(botAI, std::move(join), word);
-                return true;
-            }
-            // The take (groups and guilds WS12c): the asker's offer still in the bot's inbox and not answered yet; the
-            // world thread seats the takers at the step's end and joins them, DO_JOIN waits for that. The way the
-            // take names is the yards to the meeting place (shorter is seated first); another map is farthest
-            std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
-            std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
-            AssemblyMgr::OfferNote const* note = nullptr;
-            for (std::size_t index = 0; notes && !note && index < notes->size(); ++index)
-                if ((*notes)[index].asker == goal.target)
-                    note = &(*notes)[index];
-            if (!note || Answered(botAI->planner, note->asker, note->serial))
+            // walks to the meeting place. An offer's Join never starts: its take is a message (AnswerOffers)
+            std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+            if (!purpose || purpose->asker != goal.target)
                 return false;
-            float const way = note->map == bot->GetMapId() ? bot->GetExactDist(note->x, note->y, note->z)
-                                                           : std::numeric_limits<float>::max();
+            // The asker's step city (WS12e): the same status walks to the capital the plan picked
+            bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
+                              purpose->state == GroupPurposeRules::State::Assembling &&
+                              purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
+            // Dungeons WD6a: a set-out party's member on its way in takes the same status again
+            if (!GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step) &&
+                !GroupPurposeMgr::GoesIn(*purpose, bot) && (!city || !Placed(bot, goal.place, false)))
+                return false;
             NewRpgInfo::DoJoin join;
-            join.asker = note->asker;
-            join.serial = note->serial;
-            join.deadline = note->ends + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
-            Goals::OfferAnswer const* answer = nullptr;
-            if (goals.plan)
-                for (Goals::OfferAnswer const& planned : goals.plan->ranked.offerAnswers)
-                    if (planned.asker == note->asker && planned.serial == note->serial)
-                        answer = &planned;
-            SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
-                       goal.valuePerMinute * goal.minutes, answer);
+            if (city)
+                join.city = PositionOf(goal.place);
+            join.asker = purpose->asker;
+            join.deadline = purpose->deadline + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            join.joined = true;
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
@@ -759,12 +731,16 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // Planner-3 PV3 (PV.1): the route cannot start while a live entry refuses a start where the bot stands (its
     // order's walk would be refused at once, SpotEnd::Refused): no failure and no block, the next plan tries again
     bool const startRefused = executor == GoalApply::Executor::Route && StartRefusedHere(botAI, bot);
+    // Planner-7 PX2b: while its take of an offer is open the bot asks for no party of its own (its purpose would refuse
+    // the seat); the next plan tries again
+    bool const asksParty = executor == GoalApply::Executor::Ask || executor == GoalApply::Executor::Dungeon ||
+                           (executor == GoalApply::Executor::Objective && goal.slots);
+    bool const notYet = blocked || startRefused || (asksParty && TakeOpen(botAI->planner));
     // Strength SG8 (PLAN 3.6): an interlude keeps the strength goal it interrupts (the needs' trip does not end an
     // earning): its run is set aside while the goal's status hands over and given back once the interlude holds
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
     GoalApply::StartResult const result = GoalApply::StartActive(
-        goals, goal.kind, executor,
-        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), blocked != nullptr || startRefused},
+        goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), notYet},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)

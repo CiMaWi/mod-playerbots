@@ -965,6 +965,7 @@ struct BotGoals
     Fallback lastFallback{Fallback::None};
     std::uint32_t lastFallbackMs{0};
     std::uint32_t planVersion{0};  // the bot's state version its plan answers (Planner::BotState::stateVersion)
+    bool joinWaits{false};         // PX2b: the way to its party waits for the bot's hands (PlannerService's JoinWaits)
     bool situationChanged{false};  // level, zone, life or group changed since the last plan decided (MomentsOf)
     StoneRefused stoneRefused{StoneRefused::None};  // PY25: waits for its next try (NoteStoneStart, StoneWaits)
     bool orderEnded{false};                         // questing-4 QU34: the order a switch waited for ended since then
@@ -1456,8 +1457,8 @@ inline void BreakOrder(RouteGoal& goal)
 }
 
 // What the plan's switch (Goals::ReplanDecision) does to the running order: a deferred switch waits for its end
-// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or an offer's Join
-// (WS19b) that started breaks it
+// (EndRouteOrder sets BotGoals::orderEnded), and a forced option, a pressing or blocking need or the way to its
+// party's meeting place (WS19b) that started breaks it
 inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool started)
 {
     if (replan.deferred)
@@ -2987,10 +2988,11 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
 
 // Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
 // quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
-// a trip, an objective's visit and an errand's walk only for an offer's Join that leads the plan
-// (Goals::OfferJoinLeads), and not while the bot is aboard a ship, zeppelin or tram or holds the errand's vendor or
-// trainer: the Join waits, declined `target` (Goals::UntakenWord). Idle (the idle step applies the plan), a flight
-// master's trip and a join under way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+// a trip, an objective's visit and an errand's walk only for the way to the meeting place of the party that seated the
+// bot (planner-7 PX2b: Goals::GatheringLeads; an answer to an offer ends nothing). That way waits, whatever runs, while
+// the bot is aboard a ship, zeppelin or tram or holds a target: the errand's vendor or trainer, the quest order's
+// (WS19b; here and not in ReplanDecision, where a forced option always breaks). Idle (the idle step applies the plan),
+// a flight master's trip and a join under way keep their status
 enum class StatusYield : std::uint8_t
 {
     Breaks,
@@ -3001,9 +3003,9 @@ enum class StatusYield : std::uint8_t
 struct StatusAtPlan
 {
     std::uint32_t status{StatusEnd::STATUS_IDLE};
-    bool joinLeads{false};
+    bool joinLeads{false};     // Goals::GatheringLeads
     bool aboard{false};        // on a transport
-    bool targetInHand{false};  // the errand's vendor or trainer
+    bool targetInHand{false};  // the errand's vendor or trainer, the quest order's target
     bool wishGoes{false};      // groups-2 GR15: a company member's own need just went (CompanyRules::Passes)
 };
 
@@ -3011,7 +3013,7 @@ enum class StatusBreak : std::uint8_t
 {
     Never,
     Any,
-    Join  // a leading offer's Join
+    Join  // the way to its party's meeting place
 };
 
 // One row per status, in StatusEnd's numbers
@@ -3037,7 +3039,7 @@ inline StatusYield YieldAtPlan(StatusAtPlan const& at)
 {
     StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
     if (row == StatusBreak::Any)
-        return StatusYield::Breaks;
+        return at.joinLeads && (at.aboard || at.targetInHand) ? StatusYield::KeepsTarget : StatusYield::Breaks;
     // Groups-2 GR15: an own need's wish that just went yields as a leading Join (its errand is the member's interlude)
     if (row == StatusBreak::Never || !(at.joinLeads || at.wishGoes))
         return StatusYield::Keeps;

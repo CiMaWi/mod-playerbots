@@ -68,7 +68,7 @@ namespace Planner
 void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,
                 float worth, Goals::OfferAnswer const* plan)
 {
-    botAI->planner.offersAnswered.emplace_back(asker, serial);
+    botAI->planner.offersAnswered.push_back({asker, serial, take});
     AssemblyRules::Answer answer;
     answer.guid = bot->GetGUID().GetCounter();
     answer.serial = serial;
@@ -409,8 +409,8 @@ bool CompanyWishStep(PlayerbotAI* botAI, Player* bot, Group* group, bool& asks)
 }  // namespace
 
 // Groups and guilds WS13c (WS.36): a questing member's verdict (QuestGroupBoard::Leaving). Its chosen goal by questing
-// 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest, an offer of another
-// purpose) leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
+// 4's kinds: an activity (the class quest, grind, a zone move or a trip elsewhere, an interest)
+// leaves at once; an interlude keeps it up to AwaySeconds; the quest goal stays while the one rule holds at
 // its breaks; groups-2 GR26b: its own trip to another continent than the group's stop leaves `apart` (the class quest
 // here, the stone home before its cast: StartSickHearth). Writes `decision:qgroup` (stay or leave, the cause; value the
 // shared rate over its own, alternatives both rates and the margin; ref the group) and, on a leave, the GroupLeave row
@@ -430,15 +430,10 @@ bool QuestGroupLeave(PlayerbotAI* botAI, Player* bot, Group* group, GoalApply::B
     {
         GoalApply::Active const& goal = goals->slot.Query();
         bool const classQuest = QuestGroupRules::IsClassQuest(goal);
-        // WS3b: a Join to its own purpose's asker is the way to its own group's meeting place (an elite request)
-        std::optional<GroupPurposeMgr::ViewEntry> const purpose =
-            goal.kind == Goals::GoalKind::Join ? GroupPurposeMgr::Instance().PurposeOf(bot) : std::nullopt;
-        bool const ownPurpose = purpose && purpose->asker == goal.target;
-        // WS20a2 (WS.77): a Join to another asker is an activity, but its leave is the take's (AssemblyMgr::Join,
-        // GroupLeave offer), on the world thread once the seat is still there: a refused take keeps the group
-        bool const offerJoin = goal.kind == Goals::GoalKind::Join && !ownPurpose;
-        activity = !offerJoin && QuestGroupRules::Classify(goal.kind, classQuest, false, ownPurpose) ==
-                                     QuestGroupRules::Use::Activity;
+        // WS3b, PX2b: a Join is the way to its own party's meeting place, never an activity of its own. A member that
+        // took an offer leaves its group at the seat (AssemblyMgr::Join, GroupLeave offer)
+        activity = goal.kind != Goals::GoalKind::Join &&
+                   QuestGroupRules::Classify(goal.kind, classQuest, false, false) == QuestGroupRules::Use::Activity;
         started = goal.startedMs;
         ownTrip = QuestGroupRules::OwnTripMap(goal);
         kind = Goals::KindWord(goal.kind);

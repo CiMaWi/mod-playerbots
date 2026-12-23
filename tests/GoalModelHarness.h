@@ -2485,13 +2485,14 @@ inline void HiddenStops(std::vector<Check>& checks)
 
     in.delta = Delta{};
     in.delta.situation = true;
-    // QU37: an offer ranks before the quest goal whatever their figures
-    Option offer = Made(GoalKind::Join, 3, 50.0f);
-    offer.reason = "offer";
-    Ranked const clear = Fresh({offer, Made(GoalKind::Quest, 40, 100.0f)});
+    // QU37, PX2b: the way to its party's meeting place ranks before the quest goal whatever their figures
+    Option meeting = Made(GoalKind::Join, 3, 50.0f);
+    meeting.reason = GATHERING_REASON;
+    meeting.forced = true;
+    Ranked const clear = Fresh({meeting, Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &clear;
     Replan const switched = ReplanDecision(in);
-    Add(checks, "replan: an offer ranked above the quest goal wins at a situation moment",
+    Add(checks, "replan: the way to its party's meeting place wins over the quest goal at a situation moment",
         switched.verdict == ReplanVerdict::Switch && switched.chosen && switched.chosen->kind == GoalKind::Join,
         ReplanWord(switched.verdict));
 }

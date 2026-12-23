@@ -581,6 +581,28 @@ Change Close(Request& request, std::vector<Answer> const& answers, uint32_t now,
     return Advance(request, now, tuning);
 }
 
+// Planner-7 PX2b: an answer is not a seat. Two takers of one slot are both counted; at the step's end only the nearer one
+// holds a slot of the gathering party and is told to join, the other stands in none, so nothing ends what it does
+void OneSeat()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    Request request = MakeRequest({Role::Damage}, 10, 30, Steps({Step::Zone}), now + 100);
+    Begin(request, memory, now, tuning);
+    RecordOffer(request, {20, 0});
+    RecordOffer(request, {21, 0});
+    OffersMade(request);
+    Heard const far = Receive(request, {20, request.serial, true, MAGE, 20, 400.0f, ClassRoles(MAGE)}, now);
+    bool const unseated = request.state == State::Assembling && request.slots.front().member == 0;
+    Heard const near = Receive(request, {21, request.serial, true, MAGE, 20, 40.0f, ClassRoles(MAGE)}, now);
+    Change const change = Advance(request, now, tuning);
+    Check(far == Heard::Counted && near == Heard::Counted && unseated, "PX2b: a take alone seats nobody");
+    Check(request.state == State::Gathering && change.taken == std::vector<uint32_t>{21} &&
+              request.slots.front().member == 21,
+          "PX2b: of two takers of one slot the nearer is seated, the other holds nothing");
+}
+
 void BestFits()
 {
     Tuning const tuning;
@@ -2075,6 +2097,7 @@ int main()
     CandidatesTable();
     SpecOffers();
     Answers();
+    OneSeat();
     BestFits();
     SpecTakes();
     FitPicks();

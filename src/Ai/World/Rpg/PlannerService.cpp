@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -117,18 +118,42 @@ struct FirstRefusal
     GoalApply::NotStarted why;  // planner-4 PW1: the path that refused the best option
 };
 
-// Assembly's offers the plan answered and the bot has not (groups and guilds WS12c): declined with the plan's reason,
-// or for a ranked Join that did not start with Goals::UntakenWord's. A ranked Join waits while the plan is still to be
-// applied (waitForApply: the idle step applies it after TakeGoals; answered there it could not start)
-void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked, bool waitForApply,
-                   bool targetInHand = false)
+// A take now would find no bot to seat, or one that does not come: Goals::DeclineWord's busy. Its own request counts
+// from the walk to the ask's place until its purpose lives; from then on the plan's answer is `purpose`
+bool BusyForOffers(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
+{
+    NewRpgInfo::DoJoin const* join = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    return TakeOpen(botAI->planner) || (join && !join->joined) || goals.slot.HasExternal() || goals.paused;
+}
+
+// The plan's answers to assembly's offers (groups and guilds WS12c), sent as the plan is taken: a take is a message and
+// starts nothing (planner-7 PX2b, Goals::SettleOffers). The way a take names is the yards to the meeting place (the
+// shorter is seated first); another map is farthest
+void AnswerOffers(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals, Goals::Ranked const& ranked)
 {
     for (Goals::OfferAnswer const& offer : ranked.offerAnswers)
-        if (!(waitForApply && offer.reason.empty()) && !Answered(botAI->planner, offer.asker, offer.serial))
-            SendAnswer(
-                botAI, bot, offer.asker, offer.serial, false, 0.0f,
-                offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker, targetInHand) : offer.reason.c_str(),
-                offer.worth, &offer);
+    {
+        if (Answered(botAI->planner, offer.asker, offer.serial))
+            continue;
+        std::string const declined(Goals::DeclineWord(offer, BusyForOffers(botAI, goals)));
+        if (!declined.empty())
+        {
+            SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f, declined.c_str(), offer.worth, &offer);
+            continue;
+        }
+        std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+        std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
+        if (!notes)
+            continue;
+        auto const note = std::find_if(notes->begin(), notes->end(), [&offer](AssemblyMgr::OfferNote const& open)
+                                       { return open.asker == offer.asker && open.serial == offer.serial; });
+        if (note == notes->end())
+            continue;  // its step ended meanwhile
+        float const way = note->map == bot->GetMapId() ? bot->GetExactDist(note->x, note->y, note->z)
+                                                       : std::numeric_limits<float>::max();
+        SendAnswer(botAI, bot, offer.asker, offer.serial, true, way, ranked.take->reason.c_str(),
+                   ranked.take->valuePerMinute * ranked.take->minutes, &offer);
+    }
 }
 
 // The plan's best option that can start; a plan starts at most one new goal
@@ -150,7 +175,6 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
             StartOption(botAI, bot, goals, ranked.options[i], i, now, log, tests, word);
         if (result == GoalApply::StartResult::Started)
         {
-            DeclineOffers(botAI, bot, ranked, false);
             return true;
         }
         if (!first)
@@ -163,7 +187,6 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         }
         first->stalled = first->stalled || result == GoalApply::StartResult::Stalled;
     }
-    DeclineOffers(botAI, bot, ranked, false);
     return false;
 }
 
@@ -175,16 +198,17 @@ bool TargetInHand(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
            SameOrder(doing->order->order, *goals.route.running);
 }
 
-// Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: an
-// offer's Join that leads, a transport under the bot, an errand at its stop (its vendor or trainer in hand)
+// Groups-guilds WS20a2 (WS.78): the running status against the fresh plan (GoalApply::YieldAtPlan) with its inputs: the
+// way to its party's meeting place that leads, a transport under the bot, an errand at its stop (its vendor or trainer
+// in hand), the running quest order's target
 GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals)
 {
     GoalApply::StatusAtPlan at;
     at.status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::OfferJoinLeads(goals.plan->ranked);
+    at.joinLeads = goals.plan && goals.plan->ranked.ok && Goals::GatheringLeads(goals.plan->ranked);
     at.aboard = bot->GetTransport() != nullptr;
     NewRpgInfo::Errands const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
-    at.targetInHand = errands && errands->arrived;
+    at.targetInHand = (errands && errands->arrived) || TargetInHand(botAI, goals);
     // Groups-2 GR16 (GR.9): a company member's own need whose wish went leads the fresh plan and is not running yet;
     // the board is read for a company member only (U2: a bot whose company ended keeps an inert entry)
     Group const* group = bot->GetGroup();
@@ -201,6 +225,14 @@ GoalApply::StatusYield YieldOf(PlayerbotAI* botAI, Player* bot, GoalApply::BotGo
                           !(running.kind == first.kind && running.reason == first.reason);
         }
     return GoalApply::YieldAtPlan(at);
+}
+
+// Planner-7 PX2b: the bot has its seat, but the way to the meeting place waits until it is off the transport, done at
+// the errand's stop or done with the order's target; the hook then decides on the held plan again
+bool JoinWaits(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals const& goals)
+{
+    return goals.plan && goals.plan->ranked.ok && Goals::GatheringLeads(goals.plan->ranked) &&
+           YieldOf(botAI, bot, goals) == GoalApply::StatusYield::KeepsTarget;
 }
 
 // What the plan's switch weighs (Goals::ReplanDecision): the current goal, the held plan, the moments, the bot's
@@ -314,9 +346,8 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     bool const sickRest = status == RPG_REST && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     // Groups-guilds WS20a: the status rule (YieldAtPlan)
     bool const breaks = YieldOf(botAI, bot, goals) == GoalApply::StatusYield::Breaks;
-    // WS20a2 (WS.78): a trip or an errand's walk breaks only for a leading offer's Join, which starts now whoever
-    // started the trip (the planner, a fallback, an order); the status ends `replaced`. A start that is refused (a
-    // bridge goal) answers busy below
+    // WS20a2 (WS.78): a trip or an errand's walk breaks only for the way to its party's meeting place, which starts now
+    // whoever started the trip (the planner, a fallback, an order); the status ends `replaced`
     bool const joinEnds = breaks && GoalApply::STATUS_BREAKS[status] == GoalApply::StatusBreak::Join;
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, breaks, sickRest);
     char const* const before = goals.slot.Query().Is() ? Goals::KindWord(goals.slot.Query().kind) : "none";
@@ -385,7 +416,6 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         // What a started SickWait records, without a start: the rest is already under way
         LogStrength(bot, goals);
         adoptRest(false);
-        DeclineOffers(botAI, bot, goals.plan->ranked, false);
         SpendPlanMoments(botAI, goals);
         WriteSickAnswer(bot, goals, "adopt", before, "", 0, true);
         probe(-1, "adopt", &goals.plan->ranked.options[GoalApply::SickWaitIndex(goals.plan->ranked)], 0);
@@ -557,16 +587,11 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         default:
             break;
     }
+    AnswerOffers(botAI, bot, goals, ranked);
     ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), replaced && !wasReplaced);
+    goals.joinWaits = JoinWaits(botAI, bot, goals);
     if (GoalApply::RouteRowDue(replaced, wasReplaced, changesAtPlan, goals.slot))
         goals.route.rowDue = true;  // planner-2 PT9: written when the new route's first order starts (WriteRouteRow)
-    // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan
-    // answered is declined now (DeclineOffers). A bot in a status the plan does not break answers so too: late is
-    // declined. An idle bot's unused plan is applied by the idle step next (ApplyPlan), which takes or declines its
-    // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered). A trip
-    // aboard or an errand at its stop keeps its status: `target` (WS20a2, YieldOf)
-    DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE,
-                  TargetInHand(botAI, goals) || YieldOf(botAI, bot, goals) == GoalApply::StatusYield::KeepsTarget);
     // Groups-2 GR18: a person's invitation is answered by the plan taken after it came (one atomic load while none)
     if (PersonInvites::Instance().Any())
         if (std::optional<PersonInvites::Note> const note = PersonInvites::Instance().Take(bot->GetGUID().GetCounter()))
@@ -805,6 +830,14 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
             ++state.stateVersion;
             state.AskPlan(ASK_OTHER);
         }
+        // Planner-7 PX2b: nothing holds the seated bot any more: the held plan's way to its party starts. A plan from
+        // before a change of the situation waits for the one asked at the change
+        if (GoalApply::BotGoals& goals = *state.goals;
+            goals.joinWaits && goals.planVersion == state.stateVersion && !JoinWaits(botAI, bot, goals))
+        {
+            goals.joinWaits = false;
+            ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable), false);
+        }
     }
 
     if (state.pending)
@@ -1028,10 +1061,6 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             QuestGroupBoard::Instance().NoteNoOptions(bot->GetGUID().GetRawValue()))
             botAI->planner.AskPlan(ASK_SITUATION);
     }
-    // A fallback the plan did not go through (groups and guilds WS12d): its offers are answered here, as ApplyPlan
-    // would, so no asker waits out the step for a bot that will not come
-    else if (goals.plan)
-        DeclineOffers(botAI, bot, goals.plan->ranked, false);
     // The no-option loop's bound (WN4, planner-4 PW1): no option, refused and stalled answers count; from the
     // NO_OPTION_BOUND-th in a row the plan offers the stone home and the fallback leaves out rest unless it cools
     GoalApply::Fallback const unstarted = reason;

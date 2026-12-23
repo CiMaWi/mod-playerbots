@@ -160,8 +160,16 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
 
 bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial)
 {
-    return std::find(state.offersAnswered.begin(), state.offersAnswered.end(), std::make_pair(asker, serial)) !=
-           state.offersAnswered.end();
+    return std::any_of(state.offersAnswered.begin(), state.offersAnswered.end(),
+                       [asker, serial](Planner::BotState::OfferAnswered const& answered)
+                       { return answered.asker == asker && answered.serial == serial; });
+}
+
+// The bot took an offer whose step still runs: the world thread has not seated its takers yet
+bool TakeOpen(Planner::BotState const& state)
+{
+    return std::any_of(state.offersAnswered.begin(), state.offersAnswered.end(),
+                       [](Planner::BotState::OfferAnswered const& answered) { return answered.take; });
 }
 
 // The bot's offers in the published inbox (a guid lookup); null when it holds none
@@ -189,11 +197,11 @@ bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set c
             if (TestConstraints::ReadsOffer(constraints, crew, note.crew))
                 signature = (signature ^ ((static_cast<uint64>(note.asker) << 32) | note.serial)) * SIGNATURE_PRIME;
     std::erase_if(state.offersAnswered,
-                  [notes](std::pair<uint32, uint32> const& answered)
+                  [notes](Planner::BotState::OfferAnswered const& answered)
                   {
                       return !notes ||
                              std::none_of(notes->begin(), notes->end(), [&answered](AssemblyMgr::OfferNote const& note)
-                                          { return note.asker == answered.first && note.serial == answered.second; });
+                                          { return note.asker == answered.asker && note.serial == answered.serial; });
                   });
     if (signature == state.offerSignature)
         return false;
