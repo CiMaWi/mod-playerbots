@@ -118,6 +118,8 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
+    // Economy EC9b: below the loot looks (5.0) and the loot actions, above the grind pick (4.0) and every status action
+    triggers.push_back(new TriggerNode("kill on the way", {NextAction("kill on the way", 4.5f)}));
     // Above the status update (11), which would otherwise pick the next status first
     triggers.push_back(
         new TriggerNode(

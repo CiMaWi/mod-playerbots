@@ -296,6 +296,7 @@ public:
         creators["quest scene"] = &TriggerContext::quest_scene;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
+        creators["kill on the way"] = &TriggerContext::kill_on_the_way;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
         creators["visit active"] = &TriggerContext::visit_active;
@@ -539,6 +540,7 @@ private:
     static Trigger* quest_scene(PlayerbotAI* botAI) { return new QuestSceneTrigger(botAI); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
+    static Trigger* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }

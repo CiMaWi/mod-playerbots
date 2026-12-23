@@ -10,23 +10,29 @@
 #include <array>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 
 #include "AiObjectContext.h"
 #include "AuctionIndex.h"
+#include "AuctionPricing.h"
+#include "AuctionReference.h"
+#include "BankMailService.h"
 #include "GameTime.h"
 #include "GearWorthInput.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
 #include "LoadoutSwap.h"
 #include "ObjectMgr.h"
+#include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "StrengthRead.h"
 
 static_assert(EQUIPMENT_SLOT_END == GearWorth::EQUIPMENT_SLOTS, "the pure rule numbers the core's equipment slots");
 static_assert(EQUIPMENT_SLOT_BODY == GearWorth::SLOT_SHIRT && EQUIPMENT_SLOT_OFFHAND == GearWorth::SLOT_OFF_HAND &&
@@ -66,6 +72,15 @@ std::vector<uint8> NoOfferSlotsOf(Player* bot, uint32 filled)
     return GearWorth::NoOfferSlots(worn, blocked);
 }
 
+// As the vendor (BuyAction::BuyGearByWorth): a bought item is worn at once (R4), so nothing is bought or asked for
+// where the equip pass would refuse
+bool BuysGear(PlayerbotAI* botAI, Player* bot)
+{
+    return botAI->KeepsPossessions() &&
+           (sPlayerbotAIConfig.AutoEquipUpgradeLoot || sRandomPlayerbotMgr.IsRandomBot(bot)) &&
+           !Loadout::GearUpkeepHeld(bot);
+}
+
 // One entry's reads by suffix: the lots of an entry share them
 struct SuffixRead
 {
@@ -80,11 +95,7 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
 {
     AuctionGear out;
     Player* bot = botAI->GetBot();
-    // As the vendor (BuyAction::BuyGearByWorth): a bought item is worn at once (R4), so nothing is bought where the
-    // equip pass would refuse
-    if (!botAI->KeepsPossessions() ||
-        (!sPlayerbotAIConfig.AutoEquipUpgradeLoot && !sRandomPlayerbotMgr.IsRandomBot(bot)) ||
-        Loadout::GearUpkeepHeld(bot))
+    if (!BuysGear(botAI, bot))
         return out;
     // A test's filter naming no weapon or armour asks nothing of gear: no line and no no_offer row
     if (!only.empty() && std::none_of(only.begin(), only.end(),
@@ -167,8 +178,79 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
         line.excessUnitWorth = protos[i]->SellPrice;
         out.lines.push_back(line);
         out.slots.push_back(offers[i].slot);
+        if (offers[i].price <= offers[i].ceiling)
+            out.offered |= offers[i].slots;
     }
+    out.offered |= filled;
     if (out.lines.empty())
         out.noOfferSlots = NoOfferSlotsOf(bot, filled);
     return out;
+}
+
+std::vector<CraftedUses::Piece> const& GearWorth::PiecesNow()
+{
+    thread_local std::weak_ptr<Recipes::RecipeIndex const> source;
+    thread_local std::weak_ptr<AuctionRules::Table const> priced;
+    thread_local std::vector<CraftedUses::Piece> pieces;
+    std::shared_ptr<Recipes::RecipeIndex const> const recipes =
+        Planner::RecipeIndexReady() ? Planner::CurrentRecipeIndex() : nullptr;
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    if (!recipes || !reference)
+        pieces.clear();
+    else if (source.lock() != recipes || priced.lock() != reference)
+        pieces = CraftedUses::Pieces(*recipes, reference.get());
+    source = recipes;
+    priced = reference;
+    return pieces;
+}
+
+uint64 GearWorth::CheapestLotHere(AuctionIndex::Snapshot const& snapshot, uint32 item, uint8 houseId, uint64 ownGuid)
+{
+    AuctionIndex::ItemEntry const* entry = snapshot.Find(item);
+    if (!entry)
+        return 0;
+    int64 const now = static_cast<int64>(GameTime::GetGameTime().count());
+    uint64 cheapest = 0;
+    for (AuctionIndex::OfferLine const& lot : entry->offers.cheapest)
+    {
+        if (lot.houseId != houseId || lot.endTime < now || AuctionIndex::Gone(lot.id))
+            continue;
+        uint64 const price = lot.bidder == ownGuid ? 1 : std::max<uint64>(AuctionRules::RankPrice(lot), 1);
+        cheapest = cheapest ? std::min(cheapest, price) : price;
+    }
+    return cheapest;
+}
+
+std::optional<CraftedAsks::Ask> GearWorth::AskAt(PlayerbotAI* botAI, AuctionIndex::Snapshot const& snapshot,
+                                                 uint8 houseId, std::vector<uint32> const& only, std::uint32_t offered,
+                                                 uint64 spendable)
+{
+    Player* bot = botAI->GetBot();
+    if (!BuysGear(botAI, bot))
+        return std::nullopt;
+    Strength::GearLagResult const lag = Strength::ReadGear(bot).lag;
+    std::array<float, EQUIPMENT_SLOTS> lags{};
+    for (std::uint8_t slot = 0; slot < EQUIPMENT_SLOTS; ++slot)
+        lags[slot] = lag.slots[slot].lag;
+
+    uint64 const ownGuid = bot->GetGUID().GetRawValue();
+    std::optional<InputReader> reader;  // set up at the first piece the bot can wear
+    auto const read = [&](CraftedUses::Piece const& piece)
+    {
+        CraftedAsks::Read out;
+        if (!only.empty() && std::find(only.begin(), only.end(), piece.item) == only.end())
+            return out;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(piece.item);
+        if (!proto || bot->CanUseItem(proto) != EQUIP_ERR_OK || bot->HasItemCount(piece.item, 1, true) ||
+            BankMail::UnitsOf(botAI->bankMail.mail.units, piece.item))
+            return out;
+        if (!reader)
+            reader.emplace(botAI);
+        if (std::optional<LiveInput> const input = reader->Read(proto, 0))
+            out = {Worth(input->worth), input->slot, CheapestLotHere(snapshot, piece.item, houseId, ownGuid)};
+        return out;
+    };
+    return CraftedAsks::GearAsk(PiecesNow(), {bot->GetLevel(), spendable, Planner::CopperWeightOf(botAI)}, lags,
+                                offered, read,
+                                [botAI](CraftedUses::Piece const& piece) { return Wears(botAI, piece.item, 0); });
 }

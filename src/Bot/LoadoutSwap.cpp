@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "EventLog.h"
+#include "GlyphReader.h"
 #include "Item.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
@@ -162,6 +163,7 @@ void Activate(Player* bot, uint8 want)
     factory.LearnTalentSpellRanks();
     if (want == 1)
         factory.InitGlyphs(true);
+    GlyphReader::RefreshSoon(bot);
     bot->SendTalentsInfoData(false);
 }
 
@@ -184,7 +186,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
     out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
-    out.score = calc.CalculateItem(out.entry, item->GetItemRandomPropertyId(), slot);
+    out.score = calc.CalculatePiece(item, slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;
 }

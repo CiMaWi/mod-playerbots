@@ -89,6 +89,9 @@ bool AddAllLootAction::Execute(Event /*event*/)
     for (GuidVector::iterator i = corpses.begin(); i != corpses.end(); i++)
         added |= AddLoot(*i);
 
+    // The same look offers a living creature that gives a material the skill path lacks (economy EC9b)
+    GatherPassBy::LookForKill(botAI);
+
     return added;
 }
 

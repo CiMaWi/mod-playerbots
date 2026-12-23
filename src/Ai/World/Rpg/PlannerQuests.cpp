@@ -1531,8 +1531,9 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 gatherRates = std::make_shared<Materials::Rates const>(SkillPathBridge::RatesOf(
                     snapshot, SkillPathBridge::ReserveBeforeProfession(needs), rates.earnCopperPerMinute));
                 // Economy EC6b: a checkpoint's catch-up trips price their travel on a search allowance of their own
+                uint32 const tripSearches = TripSearches(snapshot, filled.sessionAsked);
                 TravelCost const tripTravel =
-                    filled.sessionAsked ? JobTravel(route, snapshot.route, CatchUp::TRIP_SEARCHES) : TravelCost{};
+                    tripSearches ? JobTravel(route, snapshot.route, tripSearches) : TravelCost{};
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
                                   SkillPathBridge::ShortOfGold(snapshot, needs, rates.earnCopperPerMinute), tripTravel,
                                   filled);

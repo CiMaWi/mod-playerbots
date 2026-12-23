@@ -25,6 +25,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
 #include "NewRpgInfo.h"
+#include "PlaceFeed.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -269,13 +270,20 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     }
     // A gather status given up for danger (a refused way, a way blocked at its third stop, the leaving after a rise):
     // its zone, the planned circuit's, plans no circuit for the planner's block time (professions WPC27c,
-    // Gather::DangerStall), so the next plan does not build it again from another of its stops
+    // Gather::DangerStall), so the next plan does not build it again from another of its stops. A trip to a greedy
+    // bot's place stalls that place's zone (economy EC36b): the span has the zone the trip began in
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data);
         gather && outcome == StatusEnd::Outcome::Danger)
-        info.gatherStall.Note(gather->span.zone ? gather->span.zone : botAI->GetBot()->GetZoneId(), getMSTime());
+    {
+        uint32 const planned = gather->visit.key.zone ? gather->visit.key.zone : gather->span.zone;
+        info.gatherStall.Note(planned ? planned : botAI->GetBot()->GetZoneId(), getMSTime());
+    }
     // A planned circuit's span enters the observed rate's tally (professions WPC13b)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
+    {
         Planner::NoteGatherSpan(gather->span, gather->spanStartMs);
+        PlaceFeed::End(botAI->GetBot(), gather->visit);  // economy EC36b
+    }
     RpgStatusCore::Replace(botAI, info, std::move(next), {outcome, endWord});
     info.picked = word && std::string_view(word) == "pick";
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), word);
@@ -317,9 +325,9 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     if (auto const* const fish = std::get_if<NewRpgInfo::DoFish>(&info.data))
         fishing = *fish;
     // A planned circuit the reset drops is a span of the observed rate as at a status change (professions WPC13b)
-    std::optional<std::pair<GatherRate::Span, uint32>> gathering;
+    std::optional<NewRpgInfo::DoGather> gathering;
     if (auto const* const gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
-        gathering.emplace(gather->span, gather->spanStartMs);
+        gathering = *gather;
     // An errand trip the reset drops writes its end row as at every end; its minutes run from the status's start
     if (auto const* const errands = std::get_if<NewRpgInfo::Errands>(&info.data);
         errands && list.status == StatusEnd::ResetEffect::Fresh && botAI->GetBot())
@@ -331,7 +339,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
         NewRpgDoFishAction::EndTrip(botAI, *fishing, StatusEnd::Outcome::Interrupted,
                                     farTeleport ? "teleport" : "reset");
     if (gathering && !std::holds_alternative<NewRpgInfo::DoGather>(info.data))
-        Planner::NoteGatherSpan(gathering->first, gathering->second);
+    {
+        Planner::NoteGatherSpan(gathering->span, gathering->spanStartMs);
+        PlaceFeed::End(botAI->GetBot(), gathering->visit);
+    }
     Planner::ResetPlanner(botAI, list);
     StatusEnd::ApplyReset(list.rpgMemos, botAI->rpgMemos);
     botAI->GetTravel().ResetFailures(list.rpgMemos);  // the record of failed attempts with the memos
