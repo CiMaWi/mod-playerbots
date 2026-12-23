@@ -1544,9 +1544,16 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
             snapshot.purposePlace = Place{entry->outsideMapId, entry->x, entry->y, entry->z};
         if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
             purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
-            for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))
-                snapshot.cities.push_back(
-                    Place{spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
+        {
+            // PX2d: only the capitals assembly found somebody in (Inbox::cities)
+            std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+            auto const worth = inbox->cities.find(purpose->asker);
+            std::vector<WorldLocation> const spots = sTravelMgr.CapitalSpots(bot->GetTeamId());
+            for (size_t index = 0; worth != inbox->cities.end() && index < spots.size(); ++index)
+                if (worth->second & (1u << index))
+                    snapshot.cities.push_back(Place{spots[index].GetMapId(), spots[index].GetPositionX(),
+                                                    spots[index].GetPositionY(), spots[index].GetPositionZ()});
+        }
     }
     FillUpkeep(bot, snapshot);
     // Strength SG3: the gear part of the bot's lag (19 slots); training and riding come from the needs list

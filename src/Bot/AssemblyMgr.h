@@ -67,6 +67,9 @@ public:
     struct Inbox
     {
         std::unordered_map<uint32, std::vector<OfferNote>> byBot;
+        // Planner PX2d: asker -> its city step's capitals worth the walk (Request::cities), a bit per spot of its
+        // side's TravelMgr::CapitalSpots; read only while its purpose assembles at that step
+        std::unordered_map<uint32, uint8> cities;
         uint64 sequence = 0;
         // Dungeons WD5e-ii: the memory's blocks of dungeon requests, (asker << 32 | catalogue id) -> until (game
         // time); an expired one may stay until the next copy, so a reader compares with its now
@@ -194,6 +197,7 @@ private:
     AssemblyRules::FailedMemory _memory;
     std::unordered_map<uint32, std::vector<OfferNote>> _inbox;   // bot -> its offers
     std::unordered_map<uint32, std::vector<uint32>> _offeredBy;  // asker -> the bots of its step
+    std::unordered_map<uint32, uint8> _cities;                   // Inbox::cities
     std::unordered_set<uint32> _resume;  // loaded requests: their step starts again once the asker is seen
     std::vector<uint32> _unreadable;     // loaded purposes whose request could not be read: ended at the first pass
     std::vector<std::pair<uint32, AssemblyRules::Answer>> _taking;
