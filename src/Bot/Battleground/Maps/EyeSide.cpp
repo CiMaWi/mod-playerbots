@@ -35,7 +35,7 @@ MapRules EyeRules()
     MapRules rules;
     rules.Middle = STAND;
     rules.AssaultSeconds = 0.0f;  // heads turn a tower
-    rules.PlacesForFlag = EY_POINTS_MAX;  // before that a third tower earns more than flags do
+    rules.PlacesForFlag = EY_POINTS_MAX;  // a third and a fourth tower earn more than flags do
     rules.QuietGuards = 1;
     rules.Reliefs = 0;
     rules.Yields = 2;
