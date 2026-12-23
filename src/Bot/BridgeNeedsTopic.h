@@ -149,8 +149,15 @@ inline std::string NeedLine(NeedsInput const& in, UpkeepNeeds::Need const& need)
 // The first need the bot's gold does not cover, else the riding rank in the reserve that is not bought yet
 inline std::string ShortFor(NeedsInput const& in, UpkeepNeeds::NeedList const& list)
 {
+    using UpkeepNeeds::NeedOrder;
+    // The needs paid from the gold above the reserve are never what the shortfall is for
+    auto const inReserve = [](NeedOrder order)
+    {
+        return order != NeedOrder::Use && order != NeedOrder::Market && order != NeedOrder::PvpGear &&
+               order != NeedOrder::Pet;
+    };
     for (UpkeepNeeds::Need const& need : list.needs)
-        if (need.funded < need.copper)
+        if (inReserve(need.order) && need.funded < need.copper)
         {
             std::string const what = NeedWhat(in, need);
             return what.empty() ? UpkeepNeeds::OrderWord(need.order) : what;
