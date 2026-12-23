@@ -2356,6 +2356,9 @@ void PlayerbotAI::ChangeEngineOnCombat()
 void PlayerbotAI::ChangeEngineOnNonCombat()
 {
     Steering::EndFight(this);
+    // A shot that repeats on after the fight would count as a cast wherever one is asked about
+    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
     if (HasStrategy("wait for attack", BOT_STATE_COMBAT))
         aiObjectContext->GetValue<time_t>("combat start time")->Set(0);
 
