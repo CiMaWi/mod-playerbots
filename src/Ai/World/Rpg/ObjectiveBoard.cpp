@@ -18,6 +18,7 @@
 #include "ObjectiveMemory.h"
 #include "OutdoorPvP.h"
 #include "OutdoorPvPMgr.h"
+#include "PerfMonitor.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -108,11 +109,14 @@ void ObjectiveBoard::Update(std::uint32_t diff)
         return;
     _sinceRefresh = 0;
     PLAYERBOT_CHECK_WORLD_THREAD("ObjectiveBoard::Update");
+    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "objective board");
     auto next = std::make_shared<Board>();
     for (AreaRow const& row : AREAS)
         if (ObjectiveCatalog::Usable(row.area))
             (*next)[static_cast<std::size_t>(row.area)] = StateOf(row);
     _slot.Publish(std::move(next));
+    if (pmo)
+        pmo->finish();
 }
 
 std::shared_ptr<ObjectiveBoard::Board const> ObjectiveBoard::Current() { return _slot.Current(); }

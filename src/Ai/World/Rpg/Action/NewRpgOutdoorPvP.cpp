@@ -942,12 +942,11 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
     if (verdict.step == TownStep::Ride)
         return ThrowBomb(data, row, now);
     Objectives::RoostSite const& site = row.garrison.sites[verdict.site];
-    // The time at the roost counts from the last arrival, and not through a fight or a corpse run: both make no tick
-    uint32 const sinceMs = std::exchange(data.siteMs, 0);
-    uint32 const lastMs = std::exchange(data.tickMs, now);
     // A failed walk ends the status, and `data` with it
     if (std::optional<bool> const walk = Away(WorldPosition(row.map, site.x, site.y, site.z), SITE_REACH_YARDS))
         return *walk;
+    // The last tick at the roost: a fight, a corpse run or a walk back since then does not count as time there
+    uint32 const atSiteMs = std::exchange(data.tickMs, now);
     if (!data.arrivedMs)
         data.arrivedMs = now;
     if (!data.guardMs)
@@ -956,7 +955,7 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
     if (verdict.step == TownStep::Near)
         return ForceToWait(LOOK_MS);
     // A roost that keeps the bot without a flight is given up
-    data.siteMs = sinceMs ? Objectives::Paused(sinceMs, lastMs, now) : now;
+    data.siteMs = data.siteMs ? Objectives::Paused(data.siteMs, atSiteMs, now) : now;
     if (getMSTimeDiff(data.siteMs, now) >= AT_SITE_MS)
     {
         data.sitesTried |= static_cast<uint8>(1u << verdict.site);
