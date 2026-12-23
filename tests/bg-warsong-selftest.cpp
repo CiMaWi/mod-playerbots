@@ -22,6 +22,7 @@ constexpr Point THEIR_STAND = {916.0f, 1434.0f};
 constexpr Point FIELD = {1227.0f, 1476.0f};
 constexpr std::array<Point, 2> SPOTS = {Point{1529.0f, 1456.0f}, Point{1496.0f, 1467.0f}};
 constexpr uint32_t MINUTE_MS = 60000;
+constexpr uint32_t PRESS_FROM_MS = 8 * MINUTE_MS;
 constexpr size_t TEN = 10;
 constexpr Aim EVEN;
 constexpr Aim MUST = {AimKind::MustScore, 0};
@@ -163,11 +164,12 @@ void TestNumbers()
           "before the danger grows the others go");
     Check(escorts(MINUTE_MS, MUST) == 1, "must score: everybody but one goes");
     Check(escorts(MINUTE_MS, LEAD) == 4 && escorts(PRESS_FROM_MS, LEAD) == 4, "a lead to keep: five with the flag");
-    Check(RoomPurpose(MINUTE_MS, EVEN) == Purpose::Room && RoomPurpose({}, MUST) == Purpose::Room,
-          "with time left one more than the defenders");
+    Check(
+        RoomPurpose(MapRules(), MINUTE_MS, EVEN) == Purpose::Room && RoomPurpose(MapRules(), {}, MUST) == Purpose::Room,
+        "with time left one more than the defenders");
     Check(WarsongRulesFor(base, MINUTE_MS, LEAD, 5).Escorts == base.Escorts, "five a side cannot spare four");
-    Check(RoomPurpose(MINUTE_MS, MUST) == Purpose::Fight, "who must score goes in when even");
-    Check(RoomPurpose(PRESS_FROM_MS, EVEN) == Purpose::Fight, "late even is enough");
+    Check(RoomPurpose(MapRules(), MINUTE_MS, MUST) == Purpose::Fight, "who must score goes in when even");
+    Check(RoomPurpose(MapRules(), PRESS_FROM_MS, EVEN) == Purpose::Fight, "late even is enough");
 }
 
 // Both flags out, ten alive: the numbers as tasks

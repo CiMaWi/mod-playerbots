@@ -26,13 +26,18 @@ struct MapRules
     uint8_t Runners = 3;  // for a flag: the carrier, a healer, one who controls
     uint8_t Escorts = 2;
     uint8_t TakeSpare = 0;      // Task::Spare of their flag
+    bool FittestTakes = false;  // Task::FittestTakes of their flag at its stand
     uint8_t Hunters = 4;        // after the carrier of our flag
     uint8_t FallenHands = 2;    // at a flag that lies on the ground
     bool RestEscorts = false;   // on a map without places: who is left goes with our carrier, else to the middle
     bool Trades = false;        // there: with ours out and theirs at home, who is left goes for theirs, else after ours
-    uint8_t PlacesForFlag = 0;  // held before a flag is worth the trip
-    float KillSeconds = 22.0f;  // one player needs for one other
-    float CastSeconds = 8.0f;   // of the capture
+    uint8_t EscortsBothOut = 2;  // while both flags are out
+    uint8_t EscortsPressing = 1;
+    uint8_t EscortsKeeping = 4;    // with a lead
+    uint8_t PressMinutes = 8;      // both flags out for so long: at ten a carrier begins to take more damage
+    uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
+    float KillSeconds = 22.0f;     // one player needs for one other
+    float CastSeconds = 8.0f;      // of the capture
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
     float HeadSeconds = 60.0f;     // there: until a place turns with one enemy more than ours
     float GoalStick = 200.0f;      // yards another goal must be nearer by to replace the one under way
@@ -270,6 +275,7 @@ private:
     void MarkFlag(Task& task, Flag const& flag, uint32_t endsAtMs = 0)
     {
         task.Key.AboutFlag = true;
+        task.FittestTakes = _rules.FittestTakes && task.Key.Kind == TaskKind::Take;
         task.Key.FlagOf = flag.Owner;
         task.EndsAtMs = endsAtMs;
     }

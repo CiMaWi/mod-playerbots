@@ -34,14 +34,24 @@ struct ChoiceRule
     bool MapRules::*Field;
 };
 
-constexpr std::array HEADS_RULES = {
-    HeadsRule{"quietguards", &MapRules::QuietGuards}, HeadsRule{"onlyplaceguards", &MapRules::OnlyPlaceGuards},
-    HeadsRule{"groupleast", &MapRules::GroupLeast},   HeadsRule{"unseenforce", &MapRules::UnseenForce},
-    HeadsRule{"homeguards", &MapRules::HomeGuards},   HeadsRule{"leadhomeguards", &MapRules::LeadHomeGuards},
-    HeadsRule{"hunters", &MapRules::Hunters},         HeadsRule{"fallenhands", &MapRules::FallenHands},
-    HeadsRule{"runners", &MapRules::Runners},         HeadsRule{"escorts", &MapRules::Escorts},
-    HeadsRule{"takespare", &MapRules::TakeSpare},     HeadsRule{"placesforflag", &MapRules::PlacesForFlag}};
+constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGuards},
+                                    HeadsRule{"onlyplaceguards", &MapRules::OnlyPlaceGuards},
+                                    HeadsRule{"groupleast", &MapRules::GroupLeast},
+                                    HeadsRule{"unseenforce", &MapRules::UnseenForce},
+                                    HeadsRule{"homeguards", &MapRules::HomeGuards},
+                                    HeadsRule{"leadhomeguards", &MapRules::LeadHomeGuards},
+                                    HeadsRule{"hunters", &MapRules::Hunters},
+                                    HeadsRule{"fallenhands", &MapRules::FallenHands},
+                                    HeadsRule{"escortsbothout", &MapRules::EscortsBothOut},
+                                    HeadsRule{"escortspressing", &MapRules::EscortsPressing},
+                                    HeadsRule{"escortskeeping", &MapRules::EscortsKeeping},
+                                    HeadsRule{"pressminutes", &MapRules::PressMinutes},
+                                    HeadsRule{"runners", &MapRules::Runners},
+                                    HeadsRule{"escorts", &MapRules::Escorts},
+                                    HeadsRule{"takespare", &MapRules::TakeSpare},
+                                    HeadsRule{"placesforflag", &MapRules::PlacesForFlag}};
 constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEscorts},
+                                     ChoiceRule{"fittesttakes", &MapRules::FittestTakes},
                                      ChoiceRule{"trades", &MapRules::Trades}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};

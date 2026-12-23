@@ -143,6 +143,7 @@ struct Task
     uint8_t Wanted = 0;
     uint8_t Least = 0;  // fewer than this are not worth sending
     uint8_t Spare = 0;  // a flag at its stand: this many more of ours than of theirs, less one; 0 takes it at once
+    bool FittestTakes = false;  // who is hurt or heals leaves the flag to a better carrier beside it
     float Worth = 0.0f;
     bool Together = false;  // go in as a group
     TaskEnd End = TaskEnd::Time;

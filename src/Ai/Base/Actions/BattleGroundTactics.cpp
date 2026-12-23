@@ -4531,6 +4531,28 @@ bool BGTactics::startNewPathFree(std::vector<BattleBotPath*> const& vPaths)
     return moveToObjectiveWp(currentPath, currentPoint, reverse);
 }
 
+bool BGTactics::LeavesFlagToFitter(GameObject const* flag)
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->FittestTakes)
+        return false;
+    constexpr float besideFlag = 10.0f;
+    // How much a player can take on the way home; who heals is worth more beside the carrier
+    auto const fitness = [](Player* player) {
+        return player->GetHealth() * (PlayerbotAI::IsHeal(player) ? 0.5f : PlayerbotAI::IsTank(player) ? 1.5f : 1.0f);
+    };
+    auto const own = std::pair(fitness(bot), bot->GetGUID());
+    GuidVector const friends = AI_VALUE(GuidVector, "nearest friendly players");
+    return std::any_of(friends.begin(), friends.end(),
+                       [&](ObjectGuid const& guid)
+                       {
+                           Player* const player = ObjectAccessor::GetPlayer(*bot, guid);
+                           return player && player != bot && player->IsAlive() && GET_PLAYERBOT_AI(player) &&
+                                  !player->HasUnitState(UNIT_STATE_CONTROLLED) &&
+                                  player->IsWithinDist(flag, besideFlag) && std::pair(fitness(player), guid) > own;
+                       });
+}
+
 bool BGTactics::FightsForFlagFirst(GameObject const* flag)
 {
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
@@ -4877,7 +4899,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                         return true;
                     }
 
-                    if (go->GetEntry() == vFlagsWS[bg->GetOtherTeamId(bot->GetTeamId())] && FightsForFlagFirst(go))
+                    if (go->GetEntry() == vFlagsWS[bg->GetOtherTeamId(bot->GetTeamId())] &&
+                        (FightsForFlagFirst(go) || LeavesFlagToFitter(go)))
                         return false;
 
                     // Dismount before picking up flag

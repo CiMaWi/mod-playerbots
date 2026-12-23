@@ -16,38 +16,36 @@
 // (tests/bg-warsong-selftest.cpp).
 namespace BgSide
 {
-constexpr uint32_t PRESS_FROM_MS = 8 * 60 * 1000;  // at ten minutes a carrier begins to take more damage
-constexpr uint32_t SPOT_LEAST_MS = 12000;          // at one spot, before the carrier leaves it again
-constexpr float RETURN_REACH = 10.0f;              // who is this near a dropped flag returns it now
+constexpr uint32_t SPOT_LEAST_MS = 12000;  // at one spot, before the carrier leaves it again
+constexpr float RETURN_REACH = 10.0f;      // who is this near a dropped flag returns it now
 constexpr float RETURN_SPARE_SECONDS = 2.0f;
 
 // `bothOutMs`: how long both flags have been away from their stands, nothing when one is at home
-inline bool Presses(std::optional<uint32_t> bothOutMs, Aim const& aim)
+inline bool Presses(MapRules const& rules, std::optional<uint32_t> bothOutMs, Aim const& aim)
 {
     return bothOutMs && aim.Kind != AimKind::KeepLead &&
-           (*bothOutMs >= PRESS_FROM_MS || aim.Kind == AimKind::MustScore);
+           (*bothOutMs >= rules.PressMinutes * 60u * 1000u || aim.Kind == AimKind::MustScore);
 }
 
 // With both flags out three stay together with ours and the others go together after theirs. Who presses leaves one
 // with the carrier; who keeps a lead leaves four.
 inline MapRules WarsongRulesFor(MapRules rules, std::optional<uint32_t> bothOutMs, Aim const& aim, size_t hands)
 {
-    constexpr uint8_t pressing = 1;
-    constexpr uint8_t keeping = 4;
     if (!bothOutMs)
         return rules;
     rules.BothOut = true;
-    if (Presses(bothOutMs, aim))
-        rules.Escorts = pressing;
+    rules.Escorts = rules.EscortsBothOut;
+    if (Presses(rules, bothOutMs, aim))
+        rules.Escorts = rules.EscortsPressing;
     else if (aim.Kind == AimKind::KeepLead && hands >= rules.SmallSide)
-        rules.Escorts = keeping;
+        rules.Escorts = rules.EscortsKeeping;
     return rules;
 }
 
 // Who presses goes into their room when even, else only with one more than its defenders
-inline Purpose RoomPurpose(std::optional<uint32_t> bothOutMs, Aim const& aim)
+inline Purpose RoomPurpose(MapRules const& rules, std::optional<uint32_t> bothOutMs, Aim const& aim)
 {
-    return Presses(bothOutMs, aim) ? Purpose::Fight : Purpose::Room;
+    return Presses(rules, bothOutMs, aim) ? Purpose::Fight : Purpose::Room;
 }
 
 // Which of the hiding places the carrier uses

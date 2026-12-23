@@ -833,7 +833,7 @@ private:
         Side const last = _last == NO_TASK ? Side::Nobody : _last == team ? Side::Us : Side::Them;
         Aim const aim = AimForCaptures(static_cast<uint8_t>(_score[team]), static_cast<uint8_t>(_score[1 - team]), last,
                                        (LIMIT - _now) * SECOND, LATE * SECOND);
-        _rooms[team] = RoomPurpose(BothOutMs(), aim);
+        _rooms[team] = RoomPurpose(_rules, BothOutMs(), aim);
         std::vector<Task> const tasks =
             ListTasks(state, WarsongRulesFor(_rules, BothOutMs(), aim, state.Members.size()), aim);
         std::vector<int> const given = AssignTasks(state, tasks);
