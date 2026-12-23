@@ -82,6 +82,9 @@ constexpr float HEAL_FIRST_PCT = 50.0f;    // ... and one under this from a walk
 constexpr std::uint32_t CIRCLE_MS = 3000;
 constexpr std::uint32_t CIRCLE_GAP_MS = 1000;  // a watch not fed for this long begins anew
 constexpr float CIRCLE_SHRINK_YARDS = 2.0f;
+constexpr std::uint32_t CIRCLE_WAIT_MS = 4000;  // [E] so long a bot waits for a circler to come out ...
+constexpr std::uint32_t CIRCLE_REST_MS = 5000;  // [E] ... and so long it then follows before a chase is judged anew
+constexpr std::uint32_t LET_GO_MS = 6000;       // a circler left for another target is out for the choice this long
 // A walk longer than STAND_WALK_YARDS (the far keys; without one none of this runs)
 constexpr float FAR_YARDS = 14.0f;
 constexpr float FARTHER_YARDS = 20.0f;
@@ -136,7 +139,10 @@ enum class Mutant : std::uint8_t
     LimitsUnasked,     // VP19: the healer's key makes a melee bot let go
     LeavesOrdered,     // VP19: a target somebody ordered is let go too
     TrailsUnseen,      // VP19: a place counts whether the healer saw the bot there or not
-    TrustsHealer       // VP19: a place counts though the healer no longer sees it
+    TrustsHealer,      // VP19: a place counts though the healer no longer sees it
+    WaitsForever,      // VP19: the wait for a circler has no end
+    DetourCircles,     // VP19: a way round a wall counts as a circle though it gets shorter
+    ForgetsLetGo       // VP19: a circler left for another target counts again at once
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -194,7 +200,7 @@ enum class End : std::uint8_t
     Broken,  // the cast ended with the bot out of the caster's sight
     Landed,  // ... in it
     Needed,  // the anchor needs the bot
-    Long,    // HIDE_MAX_MS
+    Long,    // HIDE_MAX_MS; a circler: CIRCLE_WAIT_MS
     Seen,    // the place is in sight again, no other fits
     // Both
     Shut,   // an area or a creature lies on the place
@@ -295,7 +301,8 @@ struct Facts
     bool sawBot = false;     // ... and the caster had the bot in sight then
     // The melee limit (§1.10)
     bool circled = false;
-    Place healerSaw;  // the last place where the own healer had the bot in sight; not found without a healer
+    bool waited = false;  // it has waited long enough for the circler: after it
+    Place healerSaw;      // the last place where the own healer had the bot in sight; not found without a healer
 };
 
 // A cast looked at, and whether it is decided: hidden from, or not
@@ -895,6 +902,7 @@ struct Chased  // the target of a melee bot, one it perceives; id 0: none
     bool ordered = false;  // somebody named it: followed round every corner
     bool inSight = false;
     float yards = 0.0f;
+    Point at;
 };
 
 struct Chase
@@ -904,30 +912,101 @@ struct Chase
     FightCoverRules::Cell at;  // the last place where that healer had the bot in sight and in its reach
     bool known = false;
     std::uint32_t askedMs = 0;
+    // The ground both covered since the watch began
+    Point botAt;
+    Point targetAt;
+    float ran = 0.0f;
+    float fled = 0.0f;
+    // The wait for the target `waitsFor`
+    std::uint64_t waitsFor = 0;
+    std::uint32_t waitedMs = 0;
+    std::uint32_t heldMs = 0;   // the last step the limit had the bot; 0: never
+    std::uint32_t restsMs = 0;  // no limit until then; 0: none is kept from it
+    // The circler the bot turned away from
+    std::uint64_t left = 0;
+    std::uint32_t leftMs = 0;
 };
 
 // The melee limit has the bot
 inline bool Circling(State const& state) { return state.stance == Stance::Near && state.why == Why::Circler; }
 
-// ... and this is the target it let go
-inline bool LetGo(State const& state, Chase const& chase, std::uint64_t target)
+// ... and this is the target it let go, or the one it left for another a moment ago: else the choice would go back to
+// it as soon as the limit ends with the change
+inline bool LetGo(State const& state, Chase const& chase, std::uint64_t target, std::uint32_t nowMs)
 {
-    return target && Circling(state) && chase.watch.target == target;
+    if (!target)
+        return false;
+    return (Circling(state) && chase.watch.target == target) ||
+           (chase.left == target && nowMs - chase.leftMs < LET_GO_MS && !Wrong(Mutant::ForgetsLetGo));
+}
+
+// Whether the target led the bot on since the watch began. The way to it is shorter by at least what the bot ran more
+// than the target did, however far off it is in a straight line: a long way round a wall to one that stands still or
+// is slow is no circle
+inline bool Leads(Chase const& chase)
+{
+    return Wrong(Mutant::DetourCircles) ||
+           (chase.fled >= CIRCLE_SHRINK_YARDS && chase.ran < chase.fled + CIRCLE_SHRINK_YARDS);
+}
+
+// The wait for a circler, as long as the limit has the bot; true: it is over in this step, and the limit rests. Waits
+// that follow each other within CIRCLE_REST_MS are one
+inline bool WaitEnds(Chase& chase, bool holds, std::uint64_t target, std::uint32_t nowMs)
+{
+    if (target && chase.waitsFor != target)
+    {
+        chase.waitsFor = target;
+        chase.waitedMs = chase.heldMs = chase.restsMs = 0;
+    }
+    if (chase.restsMs && SteeringRules::Ended(chase.restsMs, nowMs))
+        chase.restsMs = 0;
+    if (chase.heldMs && nowMs - chase.heldMs >= CIRCLE_REST_MS)
+        chase.waitedMs = chase.heldMs = 0;
+    if (!holds)
+        return false;
+    // The first step of a hold has no time of its own yet
+    if (chase.heldMs && nowMs - chase.heldMs <= CIRCLE_GAP_MS)
+        chase.waitedMs += nowMs - chase.heldMs;
+    chase.heldMs = Stamp(nowMs);
+    if (chase.waitedMs < CIRCLE_WAIT_MS || Wrong(Mutant::WaitsForever))
+        return false;
+    chase.waitedMs = chase.heldMs = 0;
+    chase.restsMs = Stamp(nowMs + CIRCLE_REST_MS);
+    return true;
 }
 
 // One step's look at the chase: the facts `circled` and `healerSaw`, and the held place's. While the target is out of
 // sight the own healer's sight of the bot is asked each CHECK_MS, and in the step it turns out to circle; the place is
 // asked again before the bot goes back to it and while it stands there, for the healer walks too. asks.Serves(cell): a
-// ray, the healer sees the cell and reaches it; asks.Way(cell): the way there, asked only of a circler. Returns the
-// rays
+// ray, the healer sees the cell and reaches it; asks.Way(cell): the way there, asked only of a circler. After
+// CIRCLE_WAIT_MS the bot follows all the same: with nobody else to fight it would stand for good. Returns the rays
 template <class Asks>
 std::size_t Track(Chase& chase, State const& state, Chased const& target, std::uint64_t healer,
                   FightCoverRules::Cell bot, Facts& f, Asks const& asks)
 {
     bool const may = target.player && (!target.ordered || Wrong(Mutant::LeavesOrdered));
     bool const circled = chase.watch.circles;
-    f.circled =
-        Circles(chase.watch, may ? target.id : 0, target.inSight, target.yards, f.nowMs) && !Wrong(Mutant::ChasesOn);
+    if (Circling(state))
+    {
+        chase.left = chase.watch.target;
+        chase.leftMs = f.nowMs;
+    }
+    else if (chase.left == target.id)
+        chase.left = 0;
+    f.waited = WaitEnds(chase, Circling(state) && chase.watch.target == target.id, target.id, f.nowMs);
+    chase.ran += Yards(chase.botAt, FightCoverRules::Flat(bot));
+    chase.fled += Yards(chase.targetAt, target.at);
+    chase.botAt = FightCoverRules::Flat(bot);
+    chase.targetAt = target.at;
+    f.circled = Circles(chase.watch, may && !chase.restsMs ? target.id : 0, target.inSight, target.yards, f.nowMs) &&
+                !Wrong(Mutant::ChasesOn);
+    if (f.circled && !circled && !Leads(chase))
+    {
+        chase.watch = Circler{};
+        f.circled = false;
+    }
+    if (chase.watch.sinceMs == f.nowMs)
+        chase.ran = chase.fled = 0.0f;
     if (chase.healer != healer)
     {
         chase.healer = healer;
@@ -1262,7 +1341,7 @@ struct Stepper
             End const end = PlaceEnds(!f.healerSaw.found);
             if (end != End::None || !f.circled)
             {
-                Ends(end != End::None ? end : End::Better);
+                Ends(end != End::None ? end : f.waited ? End::Long : End::Better);
                 return false;
             }
         }

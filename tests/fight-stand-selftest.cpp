@@ -1898,7 +1898,10 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::LimitsUnasked, CHASE, "the healer's key lets a circler go"},
                                {FS::Mutant::LeavesOrdered, CHASE, "an ordered target is let go"},
                                {FS::Mutant::TrailsUnseen, CHASE, "a place counts that the healer did not see"},
-                               {FS::Mutant::TrustsHealer, CHASE, "a place counts that the healer no longer sees"}};
+                               {FS::Mutant::TrustsHealer, CHASE, "a place counts that the healer no longer sees"},
+                               {FS::Mutant::WaitsForever, CHASE, "the wait for a circler has no end"},
+                               {FS::Mutant::DetourCircles, CHASE, "a way that gets shorter is a circle"},
+                               {FS::Mutant::ForgetsLetGo, CHASE, "a circler left counts again at once"}};
 
 void Streams(std::uint32_t streams, Counts& counts)
 {
@@ -2319,6 +2322,8 @@ struct ChaseSum
     std::uint32_t staleMs = 0;  // the longest time in a row at a place the healer does not see
     std::uint32_t unseenTaken = 0;
     std::uint32_t reachMs = 0;  // the fight's reach had the bot
+    std::uint32_t idleMs = 0;   // the longest time in a row at the place, with nobody to hit
+    std::uint32_t idleAllMs = 0;
     std::uint32_t caughtMs = 0;
     std::uint32_t wrongAsks = 0;
     long rays = 0;
@@ -2333,6 +2338,8 @@ struct ChaseSet
     bool player = true;
     bool circles = true;       // else the enemy runs straight on
     bool healerMoves = false;  // it goes to the other side after a while
+    std::uint32_t healerDies = 0;
+    std::uint32_t stops = 0;  // from then on the enemy stands still
     float enemySpeed = 7.0f;
 };
 
@@ -2347,8 +2354,9 @@ ChaseSum RunChase(ChaseSet const& set, std::uint32_t seed)
     arena.Ready();
     float const ring = set.pillar + 1.2f;
     auto const onRing = [ring](float angle) { return Point{ring * std::cos(angle), ring * std::sin(angle)}; };
-    // The way round the pillar to an angle, or straight where the ground leaves that
-    auto const walk = [&](Point from, Point to, float yards)
+    // The way round the pillar to an angle, or straight where the ground leaves that. `side`: the way round it began
+    // with; at the far side both are as long, and a bot that chose anew in each step would not get away
+    auto const walk = [&](Point from, Point to, float yards, float* side = nullptr)
     {
         if (arena.Straight(from, to))
         {
@@ -2356,10 +2364,14 @@ ChaseSum RunChase(ChaseSet const& set, std::uint32_t seed)
             return apart <= yards ? to : SR::Add(from, SR::Scale(SR::Sub(to, from), yards / apart));
         }
         float const angle = std::atan2(from.y, from.x);
-        float const turn = std::remainder(std::atan2(to.y, to.x) - angle, 6.2831853f);
+        float turn = std::remainder(std::atan2(to.y, to.x) - angle, 6.2831853f);
+        if (side && (*side == 0.0f || std::fabs(turn) < 2.2f))
+            *side = std::copysign(1.0f, turn);
+        else if (side && *side * turn < 0.0f)
+            turn += *side * 6.2831853f;
         return onRing(angle + std::copysign(std::min(std::fabs(turn), yards / ring), turn));
     };
-    Point healer{-draw.In(11.0f, 18.0f), draw.In(-6.0f, 6.0f)};
+    Point healer{-draw.In(set.pillar + 7.0f, set.pillar + 14.0f), draw.In(-6.0f, 6.0f)};
     float const start = draw.In(-3.1f, 3.1f);
     Point bot = onRing(start);
     Point enemy = onRing(start + 2.4f);
@@ -2367,14 +2379,17 @@ ChaseSum RunChase(ChaseSet const& set, std::uint32_t seed)
     FS::Chase chase;
     FS::Result r;
     FC::Place way;
-    std::uint32_t blind = 0, stale = 0;
+    std::uint32_t blind = 0, stale = 0, idle = 0;
+    float side = 0.0f;
     for (std::uint32_t now = 1000; now < 61000; now += STEP)
     {
         currentStep = static_cast<int>(now / STEP);
-        if (set.healerMoves && now == 21000)
+        if (set.healerMoves && now == 21000 + seed % 12 * 1000)
             healer = {-healer.x, healer.y};
         // It runs from the bot, round the pillar's shorter side away from it
-        if (!set.circles)
+        if (set.stops && now >= set.stops)
+            ;
+        else if (!set.circles)
             enemy = walk(enemy, {20.0f, 20.0f}, set.enemySpeed * 0.2f);
         else
         {
@@ -2391,9 +2406,9 @@ ChaseSum RunChase(ChaseSet const& set, std::uint32_t seed)
         f.speed = 7.0f;
         f.at = bot;
         f.watched = Watched::Healer;
-        f.anchorId = set.healer ? 7 : 0;
+        f.anchorId = set.healer && (!set.healerDies || now < set.healerDies) ? 7 : 0;
         ChaseAsks const asks{arena, bot, healer};
-        FS::Chased const target{9, set.player, set.ordered, arena.Sees(bot, enemy), FS::Yards(bot, enemy)};
+        FS::Chased const target{9, set.player, set.ordered, arena.Sees(bot, enemy), FS::Yards(bot, enemy), enemy};
         sum.rays += static_cast<long>(FS::Track(chase, r.state, target, f.anchorId, {bot.x, bot.y, 0.0f}, f, asks));
         ++sum.steps;
         sum.wrongAsks += asks.ways > 0 && !f.circled;
@@ -2406,13 +2421,26 @@ ChaseSum RunChase(ChaseSet const& set, std::uint32_t seed)
             way = r.state.place;
             sum.unseenTaken += !asks.Serves({way.at.x, way.at.y, 0.0f});
         }
-        sum.wrongAsks += holds != r.stopsReach || FS::LetGo(r.state, chase, 9) != holds || FS::LetGo(r.state, chase, 8);
+        sum.wrongAsks +=
+            holds != r.stopsReach || (holds && !FS::LetGo(r.state, chase, 9, now)) || FS::LetGo(r.state, chase, 8, now);
+        bool const rests = holds && FS::Yards(bot, r.state.place.at) <= FS::NEAR_RADIUS && FS::Yards(bot, enemy) > 5.0f;
+        idle = rests ? idle + STEP : 0;
+        sum.idleMs = std::max(sum.idleMs, idle);
+        sum.idleAllMs += rests ? STEP : 0;
         if (holds)
         {
             sum.heldMs += STEP;
+            side = 0.0f;
             if (FS::Yards(bot, r.state.place.at) > FS::NEAR_RADIUS)
             {
-                FC::Aimed const aimed = FC::Aim(way, {bot.x, bot.y, 0.0f}, FS::NEAR_RADIUS, asks);
+                FC::Aimed aimed = FC::Aim(way, {bot.x, bot.y, 0.0f}, FS::NEAR_RADIUS, asks);
+                // Off its way it is drawn anew, as Steering's KeepStand does
+                if (!aimed.straight)
+                    if (FC::Place const again = asks.Way({r.state.place.at.x, r.state.place.at.y, 0.0f}); again.found)
+                    {
+                        way = again;
+                        aimed = FC::Aim(way, {bot.x, bot.y, 0.0f}, FS::NEAR_RADIUS, asks);
+                    }
                 Point const to = aimed.straight ? aimed.at : bot;
                 float const apart = FS::Yards(bot, to);
                 bot = apart <= 1.4f ? to : SR::Add(bot, SR::Scale(SR::Sub(to, bot), 1.4f / apart));
@@ -2422,7 +2450,7 @@ ChaseSum RunChase(ChaseSet const& set, std::uint32_t seed)
         {
             sum.reachMs += STEP;
             if (FS::Yards(bot, enemy) > 3.0f)
-                bot = walk(bot, enemy, 1.4f);
+                bot = walk(bot, enemy, 1.4f, &side);
         }
         sum.caughtMs += FS::Yards(bot, enemy) <= 5.0f ? STEP : 0;
         bool const seen = arena.Sees(bot, healer);
@@ -2470,16 +2498,21 @@ void Chases(bool prints)
         expect(!inside.found || arena.Stands(inside.at), "... but not within the pillar");
     }
 
+    std::uint32_t leastCaught = 0;  // of the last set's runs
     auto const all = [&](ChaseSet const& set, char const* what)
     {
         currentCase = what;
         ChaseSum most;
+        leastCaught = 60000;
         for (std::uint32_t seed = 1; seed <= RUNS; ++seed)
         {
             ChaseSum const one = RunChase(set, seed);
             most.blindMs = std::max(most.blindMs, one.blindMs);
             most.blindAllMs += one.blindAllMs;
             most.staleMs = std::max(most.staleMs, one.staleMs);
+            most.idleMs = std::max(most.idleMs, one.idleMs);
+            most.idleAllMs += one.idleAllMs;
+            leastCaught = std::min(leastCaught, one.caughtMs);
             most.begins += one.begins;
             most.heldMs += one.heldMs;
             most.unseenTaken += one.unseenTaken;
@@ -2492,14 +2525,17 @@ void Chases(bool prints)
         if (prints)
             std::printf(
                 "chase, %s: %.0f %% of the time out of the healer's sight, at most %.1f s in a row; let go %.1f times "
-                "a minute, %.0f %% of "
-                "the time; %.2f rays a second\n",
+                "a minute, %.0f %% of the time; idle %.0f %%, at most %.1f s in a row; beside it %.0f %%; "
+                "%.2f rays a second\n",
                 what, 100.0 * most.blindAllMs / static_cast<double>(most.heldMs + most.reachMs), most.blindMs / 1000.0,
                 static_cast<double>(most.begins) / RUNS,
                 100.0 * most.heldMs / static_cast<double>(most.heldMs + most.reachMs),
+                100.0 * most.idleAllMs / static_cast<double>(most.heldMs + most.reachMs), most.idleMs / 1000.0,
+                100.0 * most.caughtMs / static_cast<double>(most.heldMs + most.reachMs),
                 5.0 * static_cast<double>(most.rays) / static_cast<double>(most.steps));
         expect(!most.wrongAsks, "a way is asked only of a circler; the reach, the let-go target and the stance agree");
         expect(!most.unseenTaken, "a place is taken that the healer does not see");
+        expect(most.idleMs <= FS::CIRCLE_WAIT_MS + 200, "the wait for a circler has an end");
         return most;
     };
     ChaseSum const round = all({}, "round a pillar");
@@ -2513,7 +2549,59 @@ void Chases(bool prints)
     expect(all({.healer = false}, "without a healer").begins == 0, "without a healer it follows");
     ChaseSum const ordered = all({.ordered = true}, "an ordered target");
     expect(ordered.begins == 0, "an ordered target is followed");
-    expect(round.blindAllMs * 2 < ordered.blindAllMs, "letting go does not keep the bot in its healer's sight");
+    expect(round.blindAllMs * 5 < ordered.blindAllMs * 4, "letting go does not keep the bot in its healer's sight");
+    ChaseSum const far = all({.pillar = 12.0f, .stops = 1}, "a long way round to one that stands");
+    expect(!far.begins && leastCaught > 45000, "a way that gets shorter is no circle: it goes to its target");
+    expect(all({.pillar = 12.0f, .healer = false, .stops = 1}, "... without a healer").caughtMs == far.caughtMs,
+           "... as fast as without the limit");
+    ChaseSum const stays = all({.stops = 11000}, "a circler stops behind the pillar");
+    expect(stays.begins && leastCaught > 35000, "one left behind the pillar is gone after");
+    ChaseSum const dies = all({.healerDies = 5400}, "the healer dies");
+    expect(dies.begins && dies.idleMs <= 2400, "without its healer nothing keeps it");
+
+    // Along a wall away from its target, which grows farther off in a straight line until the wall ends
+    currentCase = "chase detour";
+    for (float const pace : {0.0f, 0.5f, 1.0f})
+    {
+        FS::Chase chase;
+        ChaseAsks const asks{{}, {}, {5.0f, 0.0f}};
+        bool circled = false;
+        for (std::uint32_t ms = 0; ms < 8000; ms += 200)
+        {
+            float const run = static_cast<float>(ms) * 0.007f;
+            FC::Cell const bot{run, 0.0f, 0.0f};
+            Point const target{-run * pace, 6.0f};
+            FS::Facts f;
+            f.nowMs = 1000 + ms;
+            FS::Track(chase, {}, {9, true, false, false, FS::Yards(FC::Flat(bot), target), target}, 7, bot, f, asks);
+            circled = circled || f.circled;
+        }
+        expect(circled == (pace == 1.0f), "one that stands or is slow does not circle, one as fast does");
+    }
+
+    // It turns to another target: the circler is not taken again at once, but it is when the bot is on it again
+    currentCase = "chase let go";
+    {
+        FS::Chase chase;
+        FS::State state;
+        ChaseAsks const asks{{}, {}, {5.0f, 0.0f}};
+        FS::Facts f;
+        chase.watch.target = 9;
+        state.stance = Stance::Near;
+        state.why = Why::Circler;
+        f.nowMs = 1000;
+        FS::Track(chase, state, {8, true, false, true, 5.0f, {5.0f, 0.0f}}, 7, {}, f, asks);
+        state = FS::State{};
+        for (f.nowMs = 1200; f.nowMs < 7000; f.nowMs += 200)
+        {
+            FS::Track(chase, state, {8, true, false, true, 5.0f, {5.0f, 0.0f}}, 7, {}, f, asks);
+            expect(FS::LetGo(state, chase, 9, f.nowMs) && !FS::LetGo(state, chase, 8, f.nowMs),
+                   "the circler it left stays out for the choice");
+        }
+        expect(!FS::LetGo(state, chase, 9, 7000), "... for a while");
+        FS::Track(chase, state, {9, true, false, true, 5.0f, {5.0f, 0.0f}}, 7, {}, f, asks);
+        expect(!FS::LetGo(state, chase, 9, 6800), "... or until the bot is after it again");
+    }
     expect(all({.player = false}, "a creature").begins == 0, "a creature is followed");
     expect(all({.enemySpeed = 4.0f}, "a slower enemy").caughtMs > 0, "a slower enemy is caught");
     expect(all({.circles = false}, "an enemy that runs away").begins == 0, "one that runs in sight is no circler");

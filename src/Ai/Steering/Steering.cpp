@@ -3025,6 +3025,7 @@ void ChaseFacts(PlayerbotAI* botAI, Player* bot, Store& store, std::span<FightCo
             botAI->GetAiObjectContext()->GetValue<ObjectGuid>("ordered target")->Get() == target->GetGUID();
         chased.inSight = StandSees(bot, store, target, now, rays);
         chased.yards = target->GetExactDist2d(bot);
+        chased.at = PointOf(target);
     }
     Player const* const healer = OwnHealerNow(bot, store, now);
     f.watched = healer ? FightStandRules::Watched::Healer : FightStandRules::Watched::None;
@@ -3257,7 +3258,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         if (!aimed.straight && stand.cover && getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS)
         {
             stand.drawnMs = now;
-            stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut);
+            stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut, circling);
             if (!stand.noWay)
                 aimed = FightCover::AimOn(bot, stand.way, r.entry.range);
         }
@@ -4433,7 +4434,7 @@ bool CannotReach(PlayerbotAI* botAI, ObjectGuid target)
 {
     Store const* const store = botAI ? botAI->steering.get() : nullptr;
     return store && store->stand &&
-           FightStandRules::LetGo(store->stand->state, store->stand->chase, target.GetRawValue());
+           FightStandRules::LetGo(store->stand->state, store->stand->chase, target.GetRawValue(), getMSTime());
 }
 
 bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info)

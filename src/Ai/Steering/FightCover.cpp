@@ -369,7 +369,8 @@ FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, f
     return FightCoverRules::Aim(place, CellOf(bot), radius, Ground{bot});
 }
 
-bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut)
+bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span<FightCoverRules::Circle const> shut,
+               bool exact)
 {
     using FightCoverRules::Drawn;
     PerfMonitorScope const scope(RowOf("steering cover"));
@@ -386,7 +387,8 @@ bool DrawAgain(Player* bot, Store& store, FightCoverRules::Place& way, std::span
         Drawn const drawn = FightCoverRules::Draw(store.floor, walks, cell, shut, Ground{bot}, ground, place);
         if (drawn == Drawn::Yes)
         {
-            FightCoverRules::EndAt(place, {way.at.x, way.at.y, way.z}, shut, Ground{bot});
+            if (exact)
+                FightCoverRules::EndAt(place, {way.at.x, way.at.y, way.z}, shut, Ground{bot});
             way = place;
         }
         if (drawn != Drawn::Closed)
@@ -402,7 +404,7 @@ FightCoverRules::Place WayTo(Player* bot, Store& store, FightCoverRules::Cell to
     FightCoverRules::Place place;
     place.at = FightCoverRules::Flat(to);
     place.z = to.z;
-    place.found = store.hasFloor && DrawAgain(bot, store, place, shut);
+    place.found = store.hasFloor && DrawAgain(bot, store, place, shut, true);
     return place;
 }
 
