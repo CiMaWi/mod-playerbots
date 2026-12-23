@@ -141,7 +141,8 @@ public:
     bool IsActive() override;
 };
 
-// The current target stands frozen by whatever effect (the core's aura state), or it does not
+// The current target stands frozen by whatever effect (the core's aura state) that is no control to spare, or it does
+// not stand frozen
 class TargetFrozenTrigger : public Trigger
 {
 public:

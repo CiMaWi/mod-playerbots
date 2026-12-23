@@ -144,5 +144,9 @@ bool FlamestrikeNearbyTrigger::IsActive()
 bool TargetFrozenTrigger::IsActive()
 {
     Unit* const target = AI_VALUE(Unit*, "current target");
-    return target && target->HasAuraState(AURA_STATE_FROZEN) == frozen;
+    if (!target || target->HasAuraState(AURA_STATE_FROZEN) != frozen)
+        return false;
+    // A root is there to be used up; a stun or a sheep that damage ends is a mate's control
+    return !frozen || (!target->HasBreakableByDamageAuraType(SPELL_AURA_MOD_STUN, 0) &&
+                       !target->HasBreakableByDamageAuraType(SPELL_AURA_MOD_CONFUSE, 0));
 }
