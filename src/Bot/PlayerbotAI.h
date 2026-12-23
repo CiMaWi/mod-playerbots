@@ -85,6 +85,10 @@ namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
 }
+namespace Objectives
+{
+struct Memory;  // ObjectiveMemory.h
+}
 namespace EngineRules
 {
 // EngineRules.h
@@ -120,6 +124,7 @@ namespace WorldPvp
 struct PvpMemory;
 struct BotEnthusiasm;
 struct FlagState;
+struct ThreatMemo;
 }
 
 namespace ItemUse
@@ -882,6 +887,8 @@ public:
     // The RPG actions' memos (RpgMemos.h): the inn checks, the move-far progress, the ghost's and the quest
     // giver's; a reset starts them fresh
     RpgMemos& rpgMemos;
+    // What the bot saw of the outdoor PvP areas and when it left them (ObjectiveMemory.h); a reset keeps it; not saved
+    Objectives::Memory& objectiveMemory;
     // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
     // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
     Pursuit::Clocks& pursuitClocks;
@@ -893,6 +900,10 @@ public:
     std::unique_ptr<WorldPvp::BotEnthusiasm> enthusiasm;
     // Why the bot wants its PvP flag up and how far the way down is (PvpFlag.h), lazily; not saved
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
+    // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
+    std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The last search for one near the bot (WorldPvp::LookForThreats)
+    std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};

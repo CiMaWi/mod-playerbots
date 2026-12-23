@@ -5,11 +5,16 @@
  */
 
 #include "Playerbots.h"
+
+#include <mysqld_error.h>
+
 #include "AcquaintanceMgr.h"
+#include "ArenaOnlyConfig.h"
 #include "ArenaTeamFormation.h"
 #include "AssemblyMgr.h"
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
+#include "Awareness.h"
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
@@ -24,17 +29,16 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
-#include "EarnFeed.h"
 #include "BridgeNameIndex.h"
+#include "BuiltInConfig.h"
 #include "CcTacticStrategy.h"
-#include "CombatRecord.h"
 #include "Channel.h"
 #include "ChatCommandLine.h"
 #include "CheckMountStateAction.h"
+#include "CombatRecord.h"
 #include "Config.h"
-#include "BuiltInConfig.h"
+#include "CornerSearchTally.h"
 #include "DBUpdater.h"
-#include "Awareness.h"
 #include "DangerRules.h"
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
@@ -42,14 +46,10 @@
 #include "DungeonOffer.h"
 #include "DungeonRunMgr.h"
 #include "DungeonVisits.h"
+#include "EarnFeed.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
-#include "PlayerbotsDatabase.h"
-#include "RouteCheck.h"
-#include "PlayerbotsRequiredTables.h"
-#include <mysqld_error.h>
-#include "ArenaOnlyConfig.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
@@ -69,43 +69,48 @@
 #include "Matchmaker.h"
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
+#include "ObjectiveBoard.h"
+#include "ObjectiveCatalog.h"
+#include "ObjectiveTokens.h"
 #include "PathGenerator.h"
-#include "CornerSearchTally.h"
-#include "TestOrders.h"
 #include "PerfMonitor.h"
+#include "PlannerFishing.h"
+#include "PlannerRecipes.h"
+#include "PlannerService.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
 #include "PlayerbotGuildMgr.h"
 #include "PlayerbotSpellRepository.h"
-#include "PlannerFishing.h"
-#include "PlannerRecipes.h"
-#include "PlannerService.h"
 #include "PlayerbotWorldThreadProcessor.h"
+#include "PlayerbotsDatabase.h"
+#include "PlayerbotsRequiredTables.h"
 #include "PvpGearMgr.h"
 #include "PvpKeep.h"
 #include "PvpTest.h"
+#include "PvpTestUtil.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupBoard.h"
-#include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
+#include "RouteCheck.h"
+#include "RouteService.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SidePlan.h"
 #include "SessionScript.h"
 #include "Stage.h"
-#include "Steering.h"
 #include "StallLog.h"
+#include "Steering.h"
 #include "StepTrace.h"
-#include "WorldLogBotState.h"
-#include "WorldLogWriter.h"
+#include "TestOrders.h"
 #include "TestPlayer.h"
-#include "WorldThread.h"
-#include "RouteService.h"
 #include "TravelGraph.h"
 #include "UnreachedSpawns.h"
+#include "WorldLogBotState.h"
+#include "WorldLogWriter.h"
 #include "WorldScript.h"
+#include "WorldThread.h"
 #include "WorldTravelConfig.h"
 #include "cmath"
 
@@ -1030,6 +1035,9 @@ public:
             Planner::StartUpkeepIndex();        // and for the upkeep index
             // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
             DungeonCatalog::Load();
+            // The outdoor PvP objectives' table against the loaded world (outdoor-pvp-objectives WOP10)
+            ObjectiveCatalog::Load();
+            ObjectiveTokens::Load();
             // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
             DungeonOffer::Register();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
@@ -1095,6 +1103,13 @@ public:
             TimeHookCall("WorldHook LoadoutBuy", [diff] { Loadout::UpdateBuyPicks(diff); });
             // The dungeon catalogue's provisions places: once, when the indexes are built; afterwards one bool
             TimeHookCall("WorldHook DungeonCatalog", [] { DungeonCatalog::TryResolve(); });
+            // The outdoor PvP areas as a player there sees them, once a second; the table's ways once at the start
+            TimeHookCall("WorldHook Objectives",
+                         [diff]
+                         {
+                             ObjectiveBoard::Update(diff);
+                             ObjectiveCatalog::TryResolve();
+                         });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs

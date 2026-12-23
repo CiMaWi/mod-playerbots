@@ -23,10 +23,10 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "Unit.h"
-#include "WarlockTriggers.h"
 #include "Upkeep.h"
 #include "WarlockShards.h"
 #include "WarlockTap.h"
+#include "WarlockTriggers.h"
 
 // Affliction drains as its execute while under 26 shards. The other specs drain only for a shard (upkeep WU7b): a
 // warlock not granted the handed-out shard gets its shards from Drain Soul alone, up to a few for its pet, stones

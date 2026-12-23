@@ -309,6 +309,9 @@ bool RestToFullAction::Execute(Event event)
     bool const needMeal = (needHealth && (Eating(bot) || AI_VALUE2(uint32, "item count", "food") > 0)) ||
                           (needMana && (Drinking(bot) || AI_VALUE2(uint32, "item count", "drink") > 0)) ||
                           ((needHealth || needMana) && Upkeep::FoodCheat(botAI));
+    // WP67a: a player the bot keeps away from came near: the steering layer leads it off first
+    if (needMeal)
+        Steering::GuardRest(botAI);
     // recover's meal has none of these holds: its stay is itself a layer entry
     bool const moving = bot->isMoving();
     bool const layer = Steering::Active(botAI);

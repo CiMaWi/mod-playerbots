@@ -17,9 +17,11 @@
 #include "BankMailState.h"
 #include "BotTravel.h"
 #include "Log.h"
+#include "MapMgr.h"
 #include "NewRpgInfo.h"
 #include "NewRpgStatusEnd.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTable.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
@@ -34,11 +36,12 @@
 namespace
 {
 // `route start` (tests, WT64e): a status started at the order's place with what its own pick would give it. grind,
-// camp: the spot; quest: the quest in the bot's log, its first open objective at the place; gather, pvp: the node's or
-// capture point's spawn; flight: the bot's nearest flight master, which must be the order's (the case starts the bot
-// at that master's town), and one of its flights; vendor, trainer, banker, mail: an errand trip of one stop;
-// wander_npc, roam: no place (the status picks around the bot's start); fish: a fishing trip at the place, the entry
-// its minutes (0: Fish::TRIP_MINUTES)
+// camp: the spot; quest: the quest in the bot's log, its first open objective at the place; gather: the node's spawn;
+// pvp: the capture point's object entry, or a load's source object for one delivery (0: the area of the place's zone);
+// flight: the bot's nearest flight master, which must be the order's (the case starts the bot at that master's town),
+// and one of its flights; vendor, trainer, banker, mail: an errand trip of one stop; wander_npc, roam: no place (the
+// status picks around the bot's start); fish: a fishing trip at the place, the entry its minutes (0:
+// Fish::TRIP_MINUTES)
 constexpr char const* STATUS_WORDS[] = {"grind",   "camp",   "quest", "gather",     "pvp",  "flight", "vendor",
                                         "trainer", "banker", "mail",  "wander_npc", "roam", "fish"};
 
@@ -96,7 +99,24 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
     if (word == "gather")
         return NewRpgInfo::DoGather{.nodeSpawnId = order.entry, .nodePos = order.dest};
     if (word == "pvp")
-        return NewRpgInfo::OutdoorPvP{order.entry};
+    {
+        // The area of the capture point (its game object's entry), or of the place's zone without one
+        for (Objectives::AreaRow const& row : Objectives::AREAS)
+            for (std::size_t at = 0; at < row.points.size(); ++at)
+                if (order.entry && row.points[at].entry == order.entry)
+                    return NewRpgInfo::OutdoorPvP{.area = row.area, .point = static_cast<uint8>(at), .single = true};
+        for (Objectives::AreaRow const& row : Objectives::AREAS)
+            if (order.entry && row.load.source == order.entry)
+                return NewRpgInfo::OutdoorPvP{.area = row.area, .single = true};
+        Objectives::AreaRow const* const row =
+            order.entry ? nullptr : Objectives::RowOfZone(sMapMgr->GetZoneId(PHASEMASK_NORMAL, order.dest));
+        if (!row)
+        {
+            refusal = order.entry ? "no such capture point" : "no objective in the zone";
+            return std::nullopt;
+        }
+        return NewRpgInfo::OutdoorPvP{.area = row->area, .quests = true};
+    }
     if (word == "fish")
         return NewRpgInfo::DoFish{.shore = order.dest, .planMs = order.entry * MINUTE * IN_MILLISECONDS};
     if (word == "quest")

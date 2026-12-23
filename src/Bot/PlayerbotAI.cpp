@@ -120,6 +120,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PvpFlag.h"
+#include "PvpThreat.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
@@ -391,6 +392,7 @@ PlayerbotAI::PlayerbotAI()
       castRefusal(rpgState->castRefusal),
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
+      objectiveMemory(rpgState->objectiveMemory),
       pursuitClocks(rpgState->pursuitClocks),
       bot(nullptr),
       master(nullptr),
@@ -421,6 +423,7 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       castRefusal(rpgState->castRefusal),
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
+      objectiveMemory(rpgState->objectiveMemory),
       pursuitClocks(rpgState->pursuitClocks),
       forceRebuff(bot),
       bot(bot),
@@ -7400,7 +7403,11 @@ uint32 PlayerbotAI::GetReactDelay()
     // asked for by a bot without a status. A wait an action asked for is longer and stays (YieldThread only raises)
     NewRpgStatus const status = rpgInfo.GetStatus();
     if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
-        (status == RPG_DO_QUEST || status == RPG_ERRANDS || (planner.pending && status == RPG_IDLE)))
+        (status == RPG_DO_QUEST || status == RPG_ERRANDS || status == RPG_OUTDOOR_PVP ||
+         (planner.pending && status == RPG_IDLE)))
+        return BotEvents::STEP_CHECK_MS;
+    // The rider of a town's attack throws its bombs in the flight (outdoor-pvp-objectives WOP24)
+    if (status == RPG_OUTDOOR_PVP && bot->IsInFlight())
         return BotEvents::STEP_CHECK_MS;
     // In combat the regular check is the scheduler's fallback (BotEvents.h): events and timers wake the bot before
     // it. Not where the natural cadence sets the check, in a battleground, or for a real player's bot

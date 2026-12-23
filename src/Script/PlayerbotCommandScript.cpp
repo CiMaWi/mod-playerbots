@@ -51,6 +51,7 @@
 #include "Metric.h"
 #include "MoveSplineInit.h"
 #include "NaturalTrace.h"
+#include "ObjectiveBoard.h"
 #include "PerfMonitor.h"
 #include "PlannerCommands.h"
 #include "PlayerbotAI.h"
@@ -59,6 +60,7 @@
 #include "Population.h"
 #include "PvpFlag.h"
 #include "PvpGearMgr.h"
+#include "PvpThreat.h"
 #include "QuestGroupBoard.h"
 #include "RandomPlayerbotMgr.h"
 #include "Scene.h"
@@ -208,11 +210,13 @@ public:
 
         // World PvP (WP23): enthusiasm shows a bot's value and thresholds and sets the value. list (VW5): who is in a
         // bot's fight, with the names of players around it, so it is for game masters. flag (WP58): the bot's PvP flag
-        // and why; it also raises the flag for a test, and the bot's own choice (WP59)
+        // and why; it also raises the flag for a test, and the bot's own choice (WP59). threats (WP66): which enemy
+        // players around the bot it keeps away from
         static ChatCommandTable playerbotsFightCommandTable = {
             {"enthusiasm", HandleFightEnthusiasmCommand, SEC_GAMEMASTER, Console::Yes},
             {"list", HandleFightListCommand, SEC_GAMEMASTER, Console::Yes},
             {"flag", HandleFightFlagCommand, SEC_GAMEMASTER, Console::Yes},
+            {"threats", HandleFightThreatsCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -350,6 +354,8 @@ public:
             {"assembly", playerbotsAssemblyCommandTable},
             {"dungeon", playerbotsDungeonCommandTable},
             {"qgroup", playerbotsQuestGroupCommandTable},
+            // Outdoor PvP objectives WOP11: the areas as a player there sees them (read only)
+            {"objectives", ObjectiveBoard::HandleCommand, SEC_PLAYER, Console::Yes},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
@@ -441,6 +447,14 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && WorldPvp::HandleFlagCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots fight threats <bot> [expect=..]` (WP66): the enemy players the bot sees and what each is to it
+    // (PvpThreat.h)
+    static bool HandleFightThreatsCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && WorldPvp::HandleThreatsCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots combat mark <bot> <word> <id> <amount>`: a test's mark (combat-foundation CFM3b, MEASURES §1 and §4),

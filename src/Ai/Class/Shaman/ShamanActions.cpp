@@ -5,6 +5,9 @@
  */
 
 #include "ShamanActions.h"
+
+#include <list>
+
 #include "Action.h"
 #include "AreaRules.h"
 #include "AttackersValue.h"
@@ -14,7 +17,6 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "TotemsShamanStrategy.h"
-#include <list>
 
 // Only the bot's own standing totem makes the drop useless. An aura of the totem's name says nothing about it: a
 // glyph's buff (Totem of Wrath, 63283) outlasts the totem, and a race passive carries a resistance totem's name

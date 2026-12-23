@@ -5,20 +5,22 @@
  */
 
 #include "ShamanTriggers.h"
+
+#include <array>
+#include <ctime>
+#include <utility>
+
 #include "Creature.h"
 #include "InstanceScript.h"
 #include "ItemTemplate.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
-#include "TotemsShamanStrategy.h"
-#include "Unit.h"
 #include "ReachRule.h"
 #include "Timer.h"
 #include "TotemRecallRules.h"
-#include <array>
-#include <ctime>
-#include <utility>
+#include "TotemsShamanStrategy.h"
+#include "Unit.h"
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
 {

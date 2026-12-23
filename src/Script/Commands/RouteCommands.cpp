@@ -27,6 +27,7 @@
 #include "MapMgr.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
 #include "Opcodes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"

@@ -725,6 +725,20 @@
             "success": "pvp-flag: \\d+ passed, 0 failed"
         },
         {
+            "file": "pvp-threat-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp",
+                "src/Ai/Awareness",
+                "src/Ai/Steering",
+                "src/Ai/Base/Table",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Bot/Engine/Table",
+                "src/Mgr/Travel"
+            ],
+            "success": "pvp-threat: \\d+ passed, 0 failed"
+        },
+        {
             "file": "ghost-wait-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
@@ -1543,6 +1557,48 @@
             "success": "stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "objective-run-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-run: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-state-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-state: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-table-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-table: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-token-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-token: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-town-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-town: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "objective-wish-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "objective-wish: \\d+ passed, 0 failed"
+        },
+        {
             "file": "perf-monitor-selftest.cpp",
             "includes": [
                 "tests/stubs/perf-monitor",
@@ -1629,6 +1685,16 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "threat-walk-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "threat-walk: \\d+ passed, 0 failed"
         },
         {
             "file": "steering-rules-selftest.cpp",

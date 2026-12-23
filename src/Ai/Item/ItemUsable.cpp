@@ -817,9 +817,9 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->Get())
         if (Unit* const attacker = botAI->GetUnit(guid); HiddenMemory::Shown(botAI, attacker))
             AddUnit(situation, bot, attacker);
-    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster, or
-    // the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy,
-    // so "won")
+    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster,
+    // or the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no
+    // enemy, so "won")
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;

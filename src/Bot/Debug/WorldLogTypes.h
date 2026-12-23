@@ -138,9 +138,12 @@ enum class DecisionKind : uint8_t
     SidePlace,        // battlegrounds (VB10b): every flag and place of a match when one of them changed (choice the
                       // side it belongs to, reason who assaults it or the flag's state, value the alliance's members
                       // there), ref the match
+    Objective,        // outdoor PvP objectives (WOP13b): a visit's steps, choice go (value the yards), arrive (the
+                      // bar, 0 horde to 100 alliance), taken (the count in this visit), each with the point's word as
+                      // reason, and end (reason the end's word, value the count taken); the area; ref the point's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 65;
+constexpr size_t DECISION_KIND_COUNT = 66;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -155,10 +158,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "shift",           "fight_answer",    "survive",         "side_task",       "side_place"};
+    "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
+    "objective"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::SidePlace) + 1 == DECISION_KIND_COUNT,
-              "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Objective) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

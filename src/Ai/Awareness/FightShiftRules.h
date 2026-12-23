@@ -537,8 +537,13 @@ Judged LookAround(Facts const& f, Asks const& asks)
     judged.picture = asks.Look();
     for (std::size_t i = 0; judged.picture && i < judged.picture->count; ++i)
     {
-        std::size_t const u = Find(f, judged.picture->units[i].guid);
-        judged.own[i] = u < f.unitCount && IsEnemy(f, u);
+        AwarenessRules::Seen const& seen = judged.picture->units[i];
+        std::size_t const u = Find(f, seen.guid);
+        // World PvP WP67a: a player whose reach the fight stands in already leaves no clear ground near it: its reach
+        // keeps no shift from a creature's
+        bool const over = seen.type == AwarenessRules::UnitType::Player && seen.reachYards > 0.0f &&
+                          AwarenessRules::PlanarDistance(seen.x, seen.y, f.x, f.y) <= seen.reachYards;
+        judged.own[i] = over || (u < f.unitCount && IsEnemy(f, u));
     }
     return judged;
 }
