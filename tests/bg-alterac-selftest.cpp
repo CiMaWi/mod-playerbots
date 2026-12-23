@@ -87,7 +87,12 @@ void TestOpening()
 {
     std::vector<Task> const tasks = Alterac::Tasks(Army(40, {0, 0}), Opening());
     Check(Hands(tasks) == 40, "everybody has something to do at the start");
-    Check(Find(tasks, TaskKind::Take, Alterac::MINE) && Find(tasks, TaskKind::Take, MIDDLE), "mine and middle");
+    Task const* const middle = Find(tasks, TaskKind::Take, MIDDLE);
+    Check(middle && middle->Presses, "the middle, and one of them captures while the others fight");
+    Check(!Find(tasks, TaskKind::Take, Alterac::MINE), "nobody goes into a mine by default");
+    Alterac::Rules miners;
+    miners.MineHands = 2;
+    Check(Find(Alterac::Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
     Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&

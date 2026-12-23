@@ -46,7 +46,7 @@ struct Field
 
 struct Rules
 {
-    int MineHands = 2;
+    int MineHands = 0;  // two of a side for a point a minute, and a mine is full of their miners
     int MiddleHands = 5;
     int TowerHands = 6;  // stay at a tower of theirs until it burns
     int GraveyardHands = 4;
@@ -93,7 +93,7 @@ public:
         for (Node const& node : _field.Ours)
             WinBack(node);
 
-        if (!_field.MineIsOurs)
+        if (_rules.MineHands && !_field.MineIsOurs)
             Add(TaskKind::Take, MINE, _field.Mine, Share(_rules.MineHands), 1, WORTH_MINE);
 
         TakeMiddle();
@@ -132,6 +132,8 @@ private:
         task.Least = static_cast<uint8_t>(std::clamp<int>(least, 1, task.Wanted));
         task.Worth = worth;
         task.End = TaskEnd::Turned;
+        // Where they stand up again a banner is never quiet
+        task.Presses = place < NODES;
         _tasks.push_back(std::move(task));
         return _tasks.back();
     }

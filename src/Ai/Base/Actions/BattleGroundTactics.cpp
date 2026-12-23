@@ -4953,7 +4953,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
         return true;
 
     constexpr float pressReach = 25.0f;
-    bool const presses = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_IC) && PressesFlag();
+    bool const presses =
+        (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_IC || bgType == BATTLEGROUND_AV) && PressesFlag();
     if (presses)
         closeObjects = AI_VALUE(GuidVector, "nearest game objects no los");
 
