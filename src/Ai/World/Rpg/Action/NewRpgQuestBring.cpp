@@ -233,10 +233,16 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         return false;
     std::shared_ptr<Planner::QuestIndex const> index;
     Planner::QuestObjective const* const objective = WorkedObjective(data, index);
-    if (!objective || Planner::BringsAtTarget(objective->bring.how) || objective->bring.entries.empty() ||
-        TurnNow(data, objective->bring.how) == Turn::Wait)
+    if (!objective || Planner::BringsAtTarget(objective->bring.how) || objective->bring.entries.empty())
         return false;
     Planner::QuestBring const& bring = objective->bring;
+    uint32 const held = bot->GetItemCount(objective->target);
+    if (data.broughtAt && Planner::QuestBrings::ActOver(
+                              bring.how == BringHow::Item && ItemUse::LastInterrupted(bot, bring.entries.front()),
+                              held > data.broughtHeld, GetMSTimeDiffToNow(data.broughtAt)))
+        data.broughtAt = 0;
+    if (TurnNow(data, bring.how) == Turn::Wait)
+        return false;
     float const yards = bot->GetDistance(place);
     bool const first = !data.broughtAt;
     uint32 via = bring.entries.front();
@@ -292,9 +298,11 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             return true;
         }
     }
-    // The first act gives the place a new look round; the next ones do not, so the place ends when nothing comes
+    // The first act, and one after a source that gave its item, gives the place a new look round; the others do not, so
+    // the place ends when nothing comes
     if (first)
         data.lastEngage = getMSTime();
+    data.broughtHeld = held;
     ResetWalk(data);
     StandWorked(data);
     NoteBrought(bot, data, bring.how, via);

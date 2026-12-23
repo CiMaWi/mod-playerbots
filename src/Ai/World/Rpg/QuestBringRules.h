@@ -133,6 +133,13 @@ inline Turn TurnOf(BringHow how, bool brought, std::uint32_t sinceMs)
     return sinceMs < SETTLE_MS || !many ? Turn::Wait : Turn::Act;
 }
 
+// Whether an act at a place is over, so that the next one is a first one: a fight broke it off, or its source gave its
+// item. The settle time lets the bot see a second source of the same act first
+inline bool ActOver(bool interrupted, bool gained, std::uint32_t sinceMs)
+{
+    return interrupted || (gained && sinceMs >= SETTLE_MS);
+}
+
 // How long the bot stays where it did the act before it walks on to a place. A creature that a walk up to another one
 // or an accept brings out may wait there until the bot is ready for it, and a walk would lead past it
 inline std::uint32_t StayMs(BringHow how)

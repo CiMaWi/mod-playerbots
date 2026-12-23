@@ -233,6 +233,9 @@ void Turns()
               name + ": the stay ends before the act is due again");
         Check(TurnOf(how, true, AGAIN_MS) == Turn::Again, name + ": nothing came: once more");
     }
+    Check(!ActOver(false, false, AGAIN_MS) && ActOver(true, false, 0), "an act that a fight broke off is over at once");
+    Check(!ActOver(false, true, SETTLE_MS - 1) && ActOver(false, true, SETTLE_MS),
+          "an act whose source gave its item is over after the settle time");
 }
 }  // namespace
 

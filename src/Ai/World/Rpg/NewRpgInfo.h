@@ -131,9 +131,10 @@ struct NewRpgInfo
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
         // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
-        // act's time (0: none)
+        // act's time (0: none) and how many of the objective's items the bot held at it
         bool bringing{false};
         uint32 broughtAt{0};
+        uint32 broughtHeld{0};
         uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
         uint8 useStep{0};        // the uses done at the held target (HandUse::step)
         bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)
