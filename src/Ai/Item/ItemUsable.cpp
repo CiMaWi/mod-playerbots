@@ -293,7 +293,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.health = unit->GetHealth();
     listed.inFight = unit->IsInCombat();
     listed.onBot = unit->GetVictim() == bot;
-    listed.controlled = unit->HasBreakableByDamageCrowdControlAura();
+    listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
     listed.casts = unit->IsNonMeleeSpellCast(false);

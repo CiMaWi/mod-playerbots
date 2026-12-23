@@ -274,7 +274,7 @@ Word ReliefOracle(ReliefInput const& in)
     std::array<std::pair<Word, bool>, 8> tests = {{
         {Word::Target, in.kind == ReliefKind::None || !in.victimOk},
         {Word::Immune, !in.lands},
-        {Word::Cast, !in.castOk},
+        {Word::Cast, !in.castOk || !in.inRange},
         {Word::Still, snare && !in.onItsWay},
         {Word::Controlled, in.controlled || (snare && in.anySnare)},
         {Word::Dr, in.dr == DrStep::Quarter || in.dr == DrStep::Immune},
@@ -306,7 +306,7 @@ void Relief()
     std::uint64_t cells = 0;
     bool oracleOk = true;
     for (int kind = 0; kind < 3; ++kind)
-        for (int bits = 0; bits < 256; ++bits)
+        for (int bits = 0; bits < 512; ++bits)
             for (DrStep step : {DrStep::Full, DrStep::Half, DrStep::Quarter, DrStep::Immune})
             {
                 ReliefInput in;
@@ -319,11 +319,12 @@ void Relief()
                 in.anySnare = bits & 32;
                 in.claimed = bits & 64;
                 in.kept = bits & 128;
+                in.inRange = bits & 256;
                 in.dr = step;
                 ++cells;
                 oracleOk = oracleOk && ReliefDue(in) == ReliefOracle(in);
             }
-    Check(cells == 3u * 256 * 4, "the relieve grid has every cell");
+    Check(cells == 3u * 512 * 4, "the relieve grid has every cell");
     Check(oracleOk, "the relieve word is the oracle's in every cell");
     ReliefInput in = Ready();
     Check(ReliefDue(in) == Word::None, "a stun at a free attacker standing in reach is due");
@@ -338,6 +339,13 @@ void Relief()
     Check(ReliefDue(in) == Word::None, "a stun over a snare is due");
     in.controlled = true;
     Check(ReliefDue(in) == Word::Controlled, "a stun on a controlled unit");
+    // KC32: the cast test passes a unit out of the tool's range
+    in = Ready();
+    in.inRange = false;
+    Check(ReliefDue(in) == Word::Cast, "an attacker out of the tool's range is not due");
+    in.controlled = true;
+    Check(ReliefDue(in) == Word::Cast, "out of range before controlled");
+    Check(!EndsPick(ReliefDue(in), false), "out of range the pick goes on to the next attacker");
     in = Ready();
     in.victimOk = false;
     Check(ReliefDue(in) == Word::Target, "the victim is no candidate: nothing is written");
@@ -431,18 +439,18 @@ void Relief()
 void Shared()
 {
     std::array<EffectKind, 3> e{};
-    Check(!ControlBreaks(e, true), "no effect, no control");
+    Check(!ControlBreaks(e, true, false), "no effect, no control");
     e[1] = {true, AuraKind::Stun};
-    Check(ControlBreaks(e, true), "a stun damage breaks");
-    Check(!ControlBreaks(e, false), "a spell damage does not interrupt breaks nothing");
+    Check(ControlBreaks(e, true, false), "a stun damage breaks");
+    Check(!ControlBreaks(e, false, false), "a spell damage does not interrupt breaks nothing");
     for (AuraKind k : {AuraKind::Confuse, AuraKind::Fear, AuraKind::Root, AuraKind::Transform})
     {
         e[1] = {true, k};
-        Check(ControlBreaks(e, true), "a breakable kind");
+        Check(ControlBreaks(e, true, false), "a breakable kind");
     }
     e[1] = {true, AuraKind::Other};
     e[2] = {false, AuraKind::Stun};
-    Check(!ControlBreaks(e, true), "another aura, or an effect that applies none");
+    Check(!ControlBreaks(e, true, false), "another aura, or an effect that applies none");
     Check(ReadsClaims(false, true) && !ReadsClaims(true, true) && !ReadsClaims(false, false),
           "the claims are read for a grouped bot and a unit without a breaking aura");
     // I-CC2 and I-CC3 over the four inputs
@@ -462,6 +470,39 @@ void Shared()
     Check(cc3, "I-CC3: with no claim, or alone, the core's answer");
     Check(!ControlledBy(false, false, true), "alone no claim is read");
 }
+
+// KC.74: Hex (51514) transforms and pacifies and silences its unit under the core's damage cap, with no take-damage
+// flag. Each mutant is refused by a spell of the client data
+void Capped()
+{
+    using Effects = std::array<EffectKind, 3>;
+    Effects const hex = {{{true, AuraKind::Transform}, {true, AuraKind::PacifySilence}, {}}};
+    Effects const fear = {{{true, AuraKind::Fear}, {true, AuraKind::Other}, {}}};
+    Effects const roots = {{{true, AuraKind::Root}, {true, AuraKind::Other}, {}}};
+    Effects const coldStun = {{{true, AuraKind::Stun}, {true, AuraKind::Other}, {}}};
+    Effects const disguise = {{{true, AuraKind::Other}, {true, AuraKind::Transform}, {}}};
+    Effects const silence = {{{true, AuraKind::PacifySilence}, {}, {}}};
+
+    Check(CappedHold(hex, true) && ControlBreaks(hex, false, true), "a hexed unit is held and damage breaks it");
+    Check(!CappedHold(hex, false) && !ControlBreaks(hex, false, false), "without a cap no damage ends it");
+    Check(!ControlBreaks(fear, false, true), "a capped fear is no control to spare (CF.141 (2))");
+    Check(!ControlBreaks(roots, false, true), "nor are Entangling Roots");
+    Check(!ControlBreaks(coldStun, false, true), "nor is a capped stun (Hungering Cold)");
+    Check(!ControlBreaks(disguise, false, true), "a capped disguise holds nothing: its unit fights on");
+    Check(!ControlBreaks(silence, false, true) && !ControlBreaks(silence, true, false),
+          "a pacify-silence alone is none of the core's five kinds");
+    Effects notApplied = hex;
+    notApplied[1].applies = false;
+    Check(!CappedHold(notApplied, true), "both effects have to apply");
+
+    auto const flagOnly = [](Effects const& e, bool flag, bool) { return ControlBreaks(e, flag, false); };
+    Check(flagOnly(hex, false, true) != ControlBreaks(hex, false, true), "mutant refused: the take-damage flag alone");
+    auto const anyCap = [](Effects const& e, bool flag, bool cap) { return ControlBreaks(e, flag || cap, cap); };
+    Check(anyCap(fear, false, true) != ControlBreaks(fear, false, true), "mutant refused: every capped control");
+    auto const anyTransform = [](Effects const& e, bool cap)
+    { return cap && (e[0].kind == AuraKind::Transform || e[1].kind == AuraKind::Transform); };
+    Check(anyTransform(disguise, true) != CappedHold(disguise, true), "mutant refused: every capped transform");
+}
 }  // namespace
 
 int main()
@@ -472,6 +513,7 @@ int main()
     Picks();
     Relief();
     Shared();
+    Capped();
     std::cout << "control-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

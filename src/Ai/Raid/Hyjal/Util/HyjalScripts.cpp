@@ -6,6 +6,7 @@
 
 #include "AllCreatureScript.h"
 #include "HyjalHelpers.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "ScriptMgr.h"
@@ -16,12 +17,12 @@ using namespace HyjalHelpers;
 namespace
 {
 
-Player* GetTargetedPlayer(Spell* spell)
+Player* GetTargetedPlayer(Spell* spell, Unit* caster)
 {
-    if (!spell)
+    if (!spell || !caster)
         return nullptr;
 
-    if (Unit* unitTarget = spell->m_targets.GetUnitTarget())
+    if (Unit* unitTarget = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID()))
         return unitTarget->ToPlayer();
 
     return nullptr;
@@ -52,12 +53,12 @@ public:
     AnetheronInfernoSpellListenerScript() :
         AllSpellScript("AnetheronInfernoSpellListenerScript") {}
 
-    void OnSpellPrepare(Spell* spell, Unit* /*caster*/, SpellInfo const* spellInfo) override
+    void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* spellInfo) override
     {
         if (spellInfo->Id != Id(HyjalSpells::SPELL_INFERNO))
             return;
 
-        Player* target = GetTargetedPlayer(spell);
+        Player* target = GetTargetedPlayer(spell, caster);
         if (!target)
             return;
 
@@ -81,7 +82,7 @@ public:
         if (!caster || spellInfo->Id != Id(HyjalSpells::SPELL_AIR_BURST))
             return;
 
-        Player* target = GetTargetedPlayer(spell);
+        Player* target = GetTargetedPlayer(spell, caster);
         if (!target)
             return;
 
