@@ -301,7 +301,9 @@ struct QuestRecord
     std::uint32_t suggestedPlayers{0};
     std::uint16_t flags{0};  // QuestFlag
     std::uint32_t xpBase{0};
-    // A quest of a holiday that runs this session and pays an item: it counts as a quest without XP too (Counts)
+    // A quest of a holiday that runs this session (NewRpgHelpers::HolidayRuns)
+    bool holidayRuns{false};
+    // Such a quest that pays an item: it counts as a quest without XP too (Counts)
     bool holidayPays{false};
     std::int32_t copperReward{0};  // negative: the quest takes money
     std::int32_t prev{0};          // > 0 must be rewarded first, < 0 must be active

@@ -1520,8 +1520,11 @@ void FirstZoneTakes()
         QuestRecord crumbClass = quest(130, {6});
         crumbClass.classMask = classQuest.classMask;
         crumbClass.breadcrumbFor = 127;
+        QuestRecord holiday = quest(131, {6});
+        holiday.holidayRuns = true;
         QuestIndex index = FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}),
-                                       quest(125, {6}), isleClass, homeClass, onlyClass, narrowedClass, crumbClass},
+                                       quest(125, {6}), isleClass, homeClass, onlyClass, narrowedClass, crumbClass,
+                                       holiday},
                                       SourceGather{});
         index.places = {place(HOME_GIVER, ELWYNN, Mid(0)),   place(CITY_GIVER, STORMWIND, Mid(9)),
                         place(TRAINER, STORMWIND, Mid(9)),   place(CITY_ENDER, STORMWIND, Mid(9)),
@@ -1530,9 +1533,9 @@ void FirstZoneTakes()
         ClassQuests::MarkAbroad(index);
         return index;
     };
-    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124, 125, 126, 127, 128, 129};
+    std::vector<std::uint32_t> takeable = {120, 121, 122, 124, 125, 126, 127, 128, 129};
     std::array<std::uint32_t, 1> const inLog = {123};
-    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124, 125, 126, 127, 128, 129};
+    std::vector<std::uint32_t> candidates = {120, 121, 122, 123, 124, 125, 126, 127, 128, 129};
     auto const takes =
         [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds, std::uint8_t race = HUMAN)
     {
@@ -1567,6 +1570,16 @@ void FirstZoneTakes()
           "no version of elsewhere; a draenei takes there and not in Elwynn (" +
               human + "| " + draenei + ")");
 
+    candidates.push_back(131);
+    takeable.push_back(131);
+    std::string const guest = takes(10, MAP_A, true);
+    std::string const child = takes(9, MAP_A, true);
+    std::string const foe = takes(12, MAP_A, true, ORC);
+    Check(guest == ten + "131:1:765 " && child == home && foe.find("131:") == std::string::npos,
+          "foreign start zone takes (WHE.21): from 10 a human takes a running holiday's quest from the Azuremyst giver, "
+          "at 9 not, an orc never (" +
+              guest + "| " + child + "| " + foe + ")");
+
     QuestIndex const marks = build(12);
     Check(marks.Find(128)->abroadRaces && !marks.Find(130)->abroadRaces,
           "foreign start zone takes (QU6): a class breadcrumb is no step and is never taken abroad");
@@ -1594,7 +1607,10 @@ void FirstZoneTakes()
         TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false) && !TakesIn(AZUREMYST, HUMAN, 12, false) &&
         !TakesIn(AZUREMYST, HUMAN, 80, true) && !TakesIn(AZUREMYST, HUMAN, 0, false) &&
         TakesIn(AZUREMYST, DRAENEI, 12, false) && TakesIn(AZUREMYST, 0, 12, false) &&
-        TakesIn(AZUREMYST, HUMAN, 12, true, true) && !TakesIn(STORMWIND, HUMAN, 9, false, false);
+        TakesIn(AZUREMYST, HUMAN, 12, true, true) && !TakesIn(STORMWIND, HUMAN, 9, false, false) &&
+        TakesIn(AZUREMYST, HUMAN, 10, false, false, true) && !TakesIn(AZUREMYST, HUMAN, 9, false, false, true) &&
+        !TakesIn(STORMWIND, HUMAN, 9, false, false, true) && !TakesIn(AZUREMYST, ORC, 80, false, false, true) &&
+        TakesIn(215, ORC, 10, false, false, true) && !TakesIn(ELWYNN, 10, 80, false, false, true);
     Check(table,
           "first zone takes (LT1a2, QU6): the start zone table, class quests, level 0 and a race without a start "
           "zone unbound, an unknown giver zone outside, another race's start zone refused at every level");

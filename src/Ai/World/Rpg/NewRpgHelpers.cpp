@@ -192,7 +192,7 @@ Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
     Planner::QuestRecord const* record = _index ? _index->Find(quest->GetQuestId()) : nullptr;
     if (!Planner::FarTaste::TakesIn(_bot->GetZoneId(), _bot->getRace(), _bot->GetLevel(),
                                     quest->GetRequiredClasses() != 0,
-                                    record && (record->abroadRaces & _bot->getRaceMask())))
+                                    record && (record->abroadRaces & _bot->getRaceMask()), HolidayRuns(quest)))
         return Planner::QuestLog::Refusal::Abroad;
     Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes};
     return Planner::QuestLog::Refuses(OfferOf(_bot, quest, _index.get()), facts);

@@ -146,8 +146,8 @@ QuestRecord RecordOf(Quest const* quest)
     int32 const level = record.level > 0 ? record.level : static_cast<int32>(record.minLevel);
     uint8 const at = static_cast<uint8>(std::clamp<int32>(level, 1, std::numeric_limits<uint8>::max()));
     record.xpBase = quest->XPValue(at);
-    record.holidayPays =
-        NewRpgHelpers::HolidayRuns(quest) && (quest->GetRewItemsCount() || quest->GetRewChoiceItemsCount());
+    record.holidayRuns = NewRpgHelpers::HolidayRuns(quest);
+    record.holidayPays = record.holidayRuns && (quest->GetRewItemsCount() || quest->GetRewChoiceItemsCount());
     record.copperReward = quest->GetRewOrReqMoney(at);
     record.prev = quest->GetPrevQuestId();
     record.prevAny.assign(quest->prevQuests.begin(), quest->prevQuests.end());
