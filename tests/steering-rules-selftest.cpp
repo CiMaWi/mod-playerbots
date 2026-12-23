@@ -1997,7 +1997,7 @@ void CaseGroundAgain()
     float const west = TWO_PI / 2.0f;
     auto const tilted = open([](float, float z) { return std::fabs(z - FLOOR_Z) > 0.05f; });
     GroundAnswer answer = GroundAgain(0.0f, 0.0f, FLOOR_Z + 0.2f, west, 3.0f, tilted);
-    Check(61, Passes(answer, 3.0f) && asked == 2, "ground-again: at the floor's height the walk is found");
+    Check(61, Passes(answer, 3.0f) && asked == 3, "ground-again: at the floor's height the walk is found");
     auto const near = open([](float x, float) { return x > -0.07f; });
     answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, near);
     Check(61, Passes(answer, 3.0f) && std::fabs(answer.endX + 3.0f) < EPS,
@@ -2019,6 +2019,26 @@ void CaseGroundAgain()
                              return none;
                          });
     Check(61, answer.status == Ground::NoFloor && asked == 1, "ground-again: a bot on no floor is asked once");
+    // A real edge at x = 0 with more floor `gap` beyond it, `drop` lower: from a little ahead the walk begins there
+    auto const beyond = [](float gap, float drop)
+    {
+        return [gap, drop](float x, float y, float, float angle, float yards)
+        {
+            bool const far = x < -gap + EPS;
+            float const step = std::cos(angle) * yards;
+            GroundAnswer walk;
+            walk.status = Ground::Floor;
+            walk.endX = far ? std::min(x + step, -gap) : std::max(x + step, 0.0f);
+            walk.endY = y;
+            walk.endZ = far ? FLOOR_Z - drop : FLOOR_Z;
+            walk.reached = std::fabs(walk.endX - x);
+            return walk;
+        };
+    };
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, beyond(0.08f, 0.0f));
+    Check(61, answer.reached == 0.0f, "ground-again: a walk from beyond a gap does not count");
+    answer = GroundAgain(0.0f, 0.0f, FLOOR_Z, west, 3.0f, beyond(0.03f, 2.0f));
+    Check(61, answer.reached == 0.0f, "ground-again: a walk from the foot of a ledge does not count");
 }
 
 // Positioning §1.7: the stand's two rows beside each row they can meet; both want the bot, in opposite directions, and
@@ -6053,7 +6073,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 71> MUTANTS{{
+constexpr std::array<MutantRow, 72> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -6127,6 +6147,7 @@ constexpr std::array<MutantRow, 71> MUTANTS{{
     {Mutant::NoCloseWay, "rests short of a close point", 58},
     {Mutant::CloseWayFirst, "walks to a close point whatever a higher rank wants", 58},
     {Mutant::GroundAskedOnce, "takes a walk begun on a polygon's edge for a blocked one", 61},
+    {Mutant::GroundNotWalkedBack, "walks on from beyond a real edge", 61},
 }};
 
 void Mutants()
