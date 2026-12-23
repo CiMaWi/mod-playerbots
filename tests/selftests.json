@@ -1336,6 +1336,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "quest-use-credits-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-use-exec-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

@@ -11,12 +11,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "QuestUseCredits.h"
 
 // Quest items and spells, what to use where (upkeep plan WU20b, PLAN 3.11): the world thread gathers each quest's
 // source items with an on-use spell, what each spell can target, the creatures and objects named for it (conditions,
@@ -75,6 +78,9 @@ struct UseSpell
     std::vector<std::uint32_t> credits;
     std::uint32_t creates{0};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> reagents;
+    std::vector<std::uint32_t>
+        triggers;                // the spells its effects cast, theirs too (QuestUseCredits.h's hits), ascending
+    std::uint32_t completes{0};  // the quest its quest-complete effect completes
 };
 
 // A quest's source item (StartItem, ItemDrop1-4) with an on-use spell
@@ -115,6 +121,21 @@ struct KillCreditSource
     std::uint32_t credited{0};
 };
 
+// A use only a script's code credits, by hand (QuestHandUses.h): the goal is the kill goal's entry, 0 the quest's
+// event. `step`: the uses done at the same target before it (a heal, then a blessing)
+struct HandUse
+{
+    std::uint32_t questId{0};
+    std::uint32_t goal{0};
+    std::uint32_t itemId{0};  // 0: the bot's own spell
+    std::uint32_t spellId{0};
+    UseKind kind{UseKind::UnitAlive};
+    std::vector<std::uint32_t> entries;
+    float rangeYards{0.0f};
+    std::uint32_t waitMs{0};
+    std::uint8_t step{0};
+};
+
 struct QuestUseGather
 {
     std::vector<UseSpell> spells;
@@ -123,6 +144,8 @@ struct QuestUseGather
     std::vector<CreatorObject> creators;
     std::vector<UseTransform> transforms;
     std::vector<KillCreditSource> killCredits;
+    std::vector<HitCredit> hitCredits;
+    std::vector<HandUse> handUses;
 };
 
 enum class UseGoalKind : std::uint8_t
@@ -139,6 +162,8 @@ struct UseQuest
     std::uint32_t id{0};
     std::uint32_t classMask{0};
     std::vector<std::pair<UseGoalKind, std::uint32_t>> goals;
+    std::uint32_t giver{0};  // a giver's template: where the bot uses an item that needs no place
+    bool giverIsObject{false};
 };
 
 // WT35g: what a use brings forth for its kill objective: nothing (the use itself credits), the objective's creature
@@ -165,7 +190,15 @@ struct QuestUseRule
     std::uint32_t focusId{0};
     bool classSpell{false};  // the bot must know the spell; the quest executor checks it at use time (WT35b)
     UseBrings brings{UseBrings::Credit};
+    // The use itself gives its objective's credit or completes the quest: a script's hit, the spell's own effect or a
+    // hand row (HandUse). Nothing is brought forth
+    bool credits{false};
+    std::uint32_t waitMs{0};  // how long the script takes to credit after the use
+    std::uint8_t step{0};     // HandUse::step
 };
+
+// The yards from the giver within which the bot uses an item that needs no place
+constexpr float USE_ANYWHERE_YARDS = 10.0f;
 
 // WT35g: what a use brings forth for a kill objective's creature: the rule's own word where the gather names it, else
 // a use whose targets are not the objective's unspawned creature brings it forth (a script's summon or transform no
@@ -174,7 +207,7 @@ inline UseBrings BringsFor(QuestUseRule const& rule, std::uint32_t creature, boo
 {
     if (rule.brings != UseBrings::Credit)
         return rule.brings;
-    if (spawned || std::find(rule.entries.begin(), rule.entries.end(), creature) != rule.entries.end())
+    if (rule.credits || spawned || std::find(rule.entries.begin(), rule.entries.end(), creature) != rule.entries.end())
         return UseBrings::Credit;
     return rule.kind == UseKind::Object || rule.kind == UseKind::Focus ? UseBrings::Summon : UseBrings::Transform;
 }
@@ -228,6 +261,8 @@ struct QuestUseStats
     std::uint32_t violations{0};
     std::uint32_t summons{0};     // WT35g: rules that bring forth by a named summon
     std::uint32_t transforms{0};  // and by a named transform
+    std::uint32_t credits{0};     // rules whose use itself credits (QuestUseRule::credits)
+    std::uint32_t handLost{0};    // hand rows whose quest or goal the index does not hold
 };
 
 // Whether a spell with these targets can be used in the kind of rule
@@ -273,14 +308,18 @@ public:
             for (std::size_t k = 0; k < USE_KINDS; ++k)
                 table.stats.byKind[k] += seen[k] ? 1 : 0;
         }
-        std::stable_sort(table.rules.begin(), table.rules.end(), [](QuestUseRule const& a, QuestUseRule const& b)
-                         { return std::tie(a.questId, a.objective) < std::tie(b.questId, b.objective); });
+        std::stable_sort(
+            table.rules.begin(), table.rules.end(), [](QuestUseRule const& a, QuestUseRule const& b)
+            { return std::tie(a.questId, a.objective, a.step) < std::tie(b.questId, b.objective, b.step); });
         table.stats.rules = static_cast<std::uint32_t>(table.rules.size());
         for (QuestUseRule const& rule : table.rules)
         {
             table.stats.summons += rule.brings == UseBrings::Summon ? 1 : 0;
             table.stats.transforms += rule.brings == UseBrings::Transform ? 1 : 0;
+            table.stats.credits += rule.credits ? 1 : 0;
         }
+        for (auto const& [questId, use] : table._handByQuest)
+            table.stats.handLost += table.HandGoal(questId, use) ? 0 : 1;
         table.stats.violations = static_cast<std::uint32_t>(table.Violations().size());
         return table;
     }
@@ -387,6 +426,8 @@ private:
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> _turnsInto;
     std::unordered_map<std::uint32_t, std::vector<std::pair<std::uint32_t, std::uint32_t>>> _transformsInto;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> _creditsOf;
+    std::unordered_map<std::uint32_t, std::vector<HitCredit>> _hitCredits;  // per credited entry
+    std::unordered_multimap<std::uint32_t, HandUse> _handByQuest;
 
     static std::uint64_t Pair(std::uint32_t a, std::uint32_t b) { return (static_cast<std::uint64_t>(a) << 32) | b; }
 
@@ -430,6 +471,14 @@ private:
         for (KillCreditSource const& source : input.killCredits)
             if (source.creature != source.credited)
                 _creditsOf[source.credited].push_back(source.creature);
+        for (HitCredit const& hit : input.hitCredits)
+            _hitCredits[hit.credited].push_back(hit);
+        for (HandUse& use : input.handUses)
+        {
+            SortUnique(use.entries);
+            std::uint32_t const questId = use.questId;
+            _handByQuest.emplace(questId, std::move(use));
+        }
         for (auto& [creature, list] : _spellsHitting)
             SortUnique(list);
         for (auto& [creature, list] : _creatorsOf)
@@ -508,9 +557,137 @@ private:
         return USE_COMPLETES_QUEST;
     }
 
+    bool HasHand(std::uint32_t questId, std::uint32_t goal) const
+    {
+        auto const [first, last] = _handByQuest.equal_range(questId);
+        return std::any_of(first, last, [goal](auto const& row) { return row.second.goal == goal; });
+    }
+
+    // The hand row's objective in its quest: the goal's index or USE_COMPLETES_QUEST; none without the quest or goal
+    std::optional<std::uint32_t> HandGoal(std::uint32_t questId, HandUse const& use) const
+    {
+        auto const quest = _quests.find(questId);
+        if (quest == _quests.end())
+            return std::nullopt;
+        if (!use.goal)
+            return USE_COMPLETES_QUEST;
+        std::uint32_t const goal = GoalOf(quest->second, UseGoalKind::Kill, {use.goal});
+        return goal != USE_COMPLETES_QUEST ? std::optional<std::uint32_t>(goal) : std::nullopt;
+    }
+
+    static QuestUseRule RuleOfHand(HandUse const& use, std::uint32_t objective)
+    {
+        QuestUseRule rule;
+        rule.questId = use.questId;
+        rule.objective = objective;
+        rule.itemId = use.itemId;
+        rule.spellId = use.spellId;
+        rule.kind = use.kind;
+        rule.entries = use.entries;
+        rule.rangeYards = use.rangeYards;
+        rule.mustBeDead = use.kind == UseKind::UnitDead;
+        rule.standAtFocus = use.kind == UseKind::Focus;
+        rule.classSpell = !use.itemId;
+        rule.credits = true;
+        rule.waitMs = use.waitMs;
+        rule.step = use.step;
+        return rule;
+    }
+
+    // The hand rows first: an objective or an event that has one gets no other rule. Whether the event has one
+    bool AddHandRules(UseQuest const& quest, std::vector<bool>& covered)
+    {
+        bool event = false;
+        auto const [first, last] = _handByQuest.equal_range(quest.id);
+        for (auto it = first; it != last; ++it)
+            if (std::optional<std::uint32_t> const goal = HandGoal(quest.id, it->second))
+            {
+                rules.push_back(RuleOfHand(it->second, *goal));
+                if (*goal < covered.size())
+                    covered[*goal] = true;
+                else
+                    event = true;
+            }
+        return event;
+    }
+
+    // Whether the spell or one it casts is the hit's
+    static bool Casts(UseSpell const& spell, std::uint32_t hit)
+    {
+        return spell.spellId == hit || std::binary_search(spell.triggers.begin(), spell.triggers.end(), hit);
+    }
+
+    // The creatures, or else the objects, whose script credits the goal when the item's spell hits them; empty: none
+    bool HitCreditRule(UseQuest const& quest, std::uint32_t goal, UseItem const& item, UseSpell const& spell,
+                       QuestUseRule& rule) const
+    {
+        auto const credits = _hitCredits.find(quest.goals[goal].second);
+        if (credits == _hitCredits.end())
+            return false;
+        std::array<std::vector<std::uint32_t>, USE_KINDS> entries;
+        for (HitCredit const& hit : credits->second)
+            if (Casts(spell, hit.spellId))
+                entries[static_cast<std::size_t>(KindOf(hit))].push_back(hit.entry);
+        for (UseKind const kind : {UseKind::UnitAlive, UseKind::UnitDead, UseKind::Object})
+        {
+            std::vector<std::uint32_t>& list = entries[static_cast<std::size_t>(kind)];
+            if (list.empty())
+                continue;
+            SortUnique(list);
+            rule = BaseRule(quest.id, item.itemId, spell);
+            rule.objective = goal;
+            rule.kind = kind;
+            rule.mustBeDead = kind == UseKind::UnitDead;
+            rule.entries = std::move(list);
+            rule.credits = true;
+            return true;
+        }
+        return false;
+    }
+
+    static UseKind KindOf(HitCredit const& hit)
+    {
+        return hit.isObject ? UseKind::Object : hit.dead ? UseKind::UnitDead : UseKind::UnitAlive;
+    }
+
+    // Whether the spell's own effect gives the objective: the credit of its kill goal, or the quest's completion
+    static bool SpellGives(UseQuest const& quest, UseSpell const& spell, std::uint32_t objective)
+    {
+        if (objective >= quest.goals.size())
+            return objective == USE_COMPLETES_QUEST && spell.completes == quest.id;
+        return quest.goals[objective].first == UseGoalKind::Kill &&
+               std::binary_search(spell.credits.begin(), spell.credits.end(), quest.goals[objective].second);
+    }
+
+    // The objective the spell's own effect gives, none when it gives none
+    static std::optional<std::uint32_t> GivenBySpell(UseQuest const& quest, UseSpell const& spell)
+    {
+        for (std::uint32_t g = 0; g < quest.goals.size(); ++g)
+            if (SpellGives(quest, spell, g))
+                return g;
+        return spell.completes == quest.id ? std::optional<std::uint32_t>(USE_COMPLETES_QUEST) : std::nullopt;
+    }
+
+    // An item whose spell gives the credit or the quest and names no target is used where the quest was taken
+    static bool AnywhereRule(UseQuest const& quest, UseItem const& item, UseSpell const& spell, QuestUseRule& rule)
+    {
+        std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
+        if (!given || !quest.giver || spell.focusId || !item.lockObjects.empty() ||
+            (spell.targets & (UseTarget::OBJECT | UseTarget::DEAD)) != 0)
+            return false;
+        rule = BaseRule(quest.id, item.itemId, spell);
+        rule.objective = *given;
+        rule.kind = quest.giverIsObject ? UseKind::Object : UseKind::UnitAlive;
+        rule.entries = {quest.giver};
+        rule.rangeYards = USE_ANYWHERE_YARDS;
+        rule.credits = true;
+        return true;
+    }
+
     void AddRules(UseQuest const& quest)
     {
         std::vector<bool> covered(quest.goals.size(), false);
+        bool const handEvent = AddHandRules(quest, covered);
         std::vector<std::uint32_t> itemSpells;
         auto const range = _itemsByQuest.equal_range(quest.id);
         std::vector<std::size_t> order;
@@ -527,7 +704,7 @@ private:
                 continue;
             QuestUseRule rule;
             std::vector<std::uint32_t> named;
-            if (!ItemRule(quest, item, *spell, rule, named))
+            if (!ItemRule(quest, item, *spell, rule, named) && !AnywhereRule(quest, item, *spell, rule))
             {
                 ++stats.unnamed;
                 continue;
@@ -540,6 +717,9 @@ private:
                 SetBrings(quest, *spell, other);
                 more.push_back(std::move(other));
             }
+            // A hand row's objective keeps that row alone
+            if (rule.objective < covered.size() ? HasHand(quest.id, quest.goals[rule.objective].second) : handEvent)
+                continue;
             SetBrings(quest, *spell, rule);
             if (rule.objective < covered.size())
                 covered[rule.objective] = true;
@@ -551,6 +731,17 @@ private:
             {
                 covered[rule.objective] = true;
                 rules.push_back(std::move(rule));
+            }
+        for (std::uint32_t g = 0; g < quest.goals.size(); ++g)
+            for (std::size_t i = 0; !covered[g] && quest.goals[g].first == UseGoalKind::Kill && i < order.size(); ++i)
+            {
+                UseItem const& item = _items[order[i]];
+                UseSpell const* spell = Spell(item.spellId);
+                QuestUseRule rule;
+                if (!spell || !HitCreditRule(quest, g, item, *spell, rule))
+                    continue;
+                rules.push_back(std::move(rule));
+                covered[g] = true;
             }
         for (std::size_t g = 0; g < quest.goals.size(); ++g)
         {
@@ -646,6 +837,16 @@ private:
         UseKind const unitKind = dead ? UseKind::UnitDead : UseKind::UnitAlive;
         if (!units.empty() && UseFits(unitKind, spell))
         {
+            // A use at the named creature that completes the quest is its event's, not the creature's kill goal's
+            // (q9666: the banner on the slain lord)
+            if (spell.completes == quest.id)
+            {
+                rule.kind = unitKind;
+                rule.mustBeDead = dead;
+                rule.entries = std::move(units);
+                rule.credits = true;
+                return true;
+            }
             named = units;
             return Named(quest, UseGoalKind::Kill, unitKind, std::move(units), dead, rule);
         }
@@ -661,7 +862,9 @@ private:
             rule.standAtFocus = true;
             rule.focusId = spell.focusId;
             rule.rangeYards = spell.focusYards;
-            rule.objective = FollowingGoal(quest, item.itemId);
+            std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
+            rule.credits = given.has_value();
+            rule.objective = given ? *given : FollowingGoal(quest, item.itemId);
             return true;
         }
         if (!item.lockObjects.empty() && UseFits(UseKind::Object, spell))
@@ -669,7 +872,8 @@ private:
             rule.kind = UseKind::Object;
             rule.entries = item.lockObjects;
             rule.objective = GoalOf(quest, UseGoalKind::Object, rule.entries);
-            if (rule.objective == USE_COMPLETES_QUEST)
+            rule.credits = spell.completes == quest.id;
+            if (rule.objective == USE_COMPLETES_QUEST && !rule.credits)
                 rule.objective = FollowingGoal(quest, item.itemId);
             return true;
         }
@@ -690,6 +894,35 @@ private:
         return true;
     }
 
+    // A rule whose use itself credits: a hand row, else a source item whose spell gives the objective or hits each
+    // target whose script credits it
+    std::string CheckCredits(UseQuest const& quest, QuestUseRule const& rule) const
+    {
+        auto const [first, last] = _handByQuest.equal_range(rule.questId);
+        for (auto it = first; it != last; ++it)
+            if (HandUse const& use = it->second;
+                std::tie(use.itemId, use.spellId, use.kind, use.entries, use.step) ==
+                    std::tie(rule.itemId, rule.spellId, rule.kind, rule.entries, rule.step) &&
+                HandGoal(rule.questId, use) == rule.objective)
+                return {};
+        UseSpell const* spell = Spell(rule.spellId);
+        std::vector<UseItem const*> const items = ItemsOf(rule.questId);
+        if (!spell || std::none_of(items.begin(), items.end(), [&rule](UseItem const* item)
+                                   { return item->itemId == rule.itemId && item->spellId == rule.spellId; }))
+            return "a use that credits without a hand row or a source item of the quest with this spell";
+        if (SpellGives(quest, *spell, rule.objective))
+            return {};
+        if (rule.objective >= quest.goals.size())
+            return "a use that credits what neither its spell nor a hand row completes";
+        auto const credits = _hitCredits.find(quest.goals[rule.objective].second);
+        for (std::uint32_t const entry : rule.entries)
+            if (credits == _hitCredits.end() ||
+                std::none_of(credits->second.begin(), credits->second.end(), [&](HitCredit const& hit)
+                             { return hit.entry == entry && KindOf(hit) == rule.kind && Casts(*spell, hit.spellId); }))
+                return "entry " + std::to_string(entry) + " does not credit the objective for the spell";
+        return {};
+    }
+
     std::string Check(QuestUseRule const& rule) const
     {
         auto const quest = _quests.find(rule.questId);
@@ -698,6 +931,8 @@ private:
         std::vector<std::pair<UseGoalKind, std::uint32_t>> const& goals = quest->second.goals;
         if (rule.entries.empty())
             return "no target entry";
+        if (rule.credits)
+            return CheckCredits(quest->second, rule);
         if (!rule.spellId)
         {
             if (rule.itemId || rule.kind != UseKind::Object)

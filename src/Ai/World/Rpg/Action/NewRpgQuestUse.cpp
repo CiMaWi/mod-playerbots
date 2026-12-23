@@ -47,7 +47,6 @@ namespace
 using Planner::QuestExec::UseAct;
 using Planner::QuestExec::UseSeen;
 
-constexpr uint32 QUEST_USE_HOLD_MS = 2500;   // after a use: the credit
 constexpr uint32 QUEST_USE_RETRY_MS = 1500;  // between two requests at one target after a retriable refusal
 
 // A quest_exec decision row (world-log.md): ref is the quest
@@ -82,9 +81,19 @@ Planner::QuestUseRule const* RuleFor(Player* bot, NewRpgInfo::DoQuest const& dat
     Planner::QuestExec::UsePick const pick = Planner::QuestExec::PickRule(
         first, last, objective < record->objectives.size() ? objective : Planner::USE_COMPLETES_QUEST,
         Planner::QuestExec::ObjectiveAt(*record, objective).useKind, [bot](uint32 item)
-        { return bot->HasItemCount(item, 1); }, [bot](uint32 spell) { return bot->HasSpell(spell); });
+        { return bot->HasItemCount(item, 1); }, [bot](uint32 spell) { return bot->HasSpell(spell); }, data.useStep);
     word = pick.word;
     return pick.rule;
+}
+
+// Whether the uses at the held target go on after the one just done (HandUse::step)
+bool GoesOn(NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return false;
+    auto const [first, last] = index->uses.RulesFor(data.questId);
+    return Planner::QuestExec::HasNextStep(first, last, Planner::QuestExec::ObjectiveOf(data.place), data.useStep);
 }
 
 // WT35g: what the use of the step's objective brings forth (QuestObjective::brings); Credit without the index
@@ -265,6 +274,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.useStep = 0;
     data.sightPoints = 0;
     data.repointAt = 0;
     Trace(bot, "hold", "use", nearestYards, data.questId,
@@ -302,7 +312,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     {
         // Used: held for the credit, then written off; the log says whether it counted, the seek takes the next
         uint32 const since = GetMSTimeDiffToNow(data.actedAt);
-        if (since < QUEST_USE_HOLD_MS || bot->IsNonMeleeSpellCast(false))
+        if (since < Planner::QuestExec::HoldMs(data.useHoldMs) || bot->IsNonMeleeSpellCast(false))
             return true;
         // the target as the hold leaves it: a use whose credit transforms its target shows the script ran
         Unit const* held = botAI->GetUnit(data.targetGuid);
@@ -310,6 +320,16 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
                   bot->GetName(), data.questId, entry, since, held ? held->GetEntry() : 0,
                   held ? (held->IsAlive() ? "alive" : "dead") : "gone", held ? bot->GetDistance(held) : 0.0f);
         uint32 const now = held ? held->GetEntry() : 0;
+        if (held && GoesOn(data))
+        {
+            ++data.useStep;
+            data.actedAt = 0;
+            data.useTries = 0;
+            data.useAskedAt = 0;
+            Trace(bot, "use_step", "use", since / 1000.0f, data.questId,
+                  {{"entry", static_cast<float>(entry)}, {"step", static_cast<float>(data.useStep)}});
+            return true;
+        }
         Trace(bot, "use_done", "use", since / 1000.0f, data.questId,
               {{"entry", static_cast<float>(entry)}, {"now", static_cast<float>(now)}});
         if (Planner::QuestExec::PassesUsed(BringsOf(data), entry, now))
@@ -409,6 +429,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     }
     data.useAskedAt = getMSTime();
     data.useWaitMs = 0;
+    data.useHoldMs = rule->waitMs;
     if (!rule->itemId)
     {
         // A class spell: the bot's own cast at the creature (custom logic, item-use INTERFACE 6.6); the hold waits out

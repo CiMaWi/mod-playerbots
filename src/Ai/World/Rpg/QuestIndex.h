@@ -453,8 +453,7 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
     {
         auto const inArea =
             std::remove_if(input.pois.begin(), input.pois.end(),
-                           [&locks](PoiInput const& poi)
-                           {
+                           [&locks](PoiInput const& poi) {
                                return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
                                                                                 poi.points.front().second);
                            });
@@ -1298,13 +1297,20 @@ private:
         list.reserve(quests.size());
         for (QuestRecord const& quest : quests)
         {
-            UseQuest use{quest.id, quest.classMask, {}};
+            UseQuest use{quest.id, quest.classMask, {}, 0, false};
             for (QuestObjective const& objective : quest.objectives)
                 use.goals.emplace_back(objective.kind == ObjectiveKind::Kill     ? UseGoalKind::Kill
                                        : objective.kind == ObjectiveKind::Object ? UseGoalKind::Object
                                        : objective.kind == ObjectiveKind::Item   ? UseGoalKind::Item
                                                                                  : UseGoalKind::Other,
                                        objective.target);
+            for (std::uint32_t const giver : quest.givers)
+                if (!places[giver].otherPhase)
+                {
+                    use.giver = places[giver].entry;
+                    use.giverIsObject = places[giver].isObject;
+                    break;
+                }
             list.push_back(std::move(use));
         }
         uses = QuestUseTable::Build(std::move(input), list);
