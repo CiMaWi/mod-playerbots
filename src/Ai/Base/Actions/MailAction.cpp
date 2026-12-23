@@ -206,14 +206,9 @@ std::map<uint32, Mail*> filterList(std::vector<Mail*> src, std::string const fil
         if (ss.size() > 1 && !ss[1].empty())
             to = atoi(ss[1].c_str()) - 1;
 
-        if (from < 0)
-            from = 0;
-
-        if (from > static_cast<int32>(src.size()) - 1)
-            from = static_cast<int32>(src.size()) - 1;
-
-        if (to < 0)
-            to = 0;
+        // A word or a number outside the list names no mail
+        if (from < 0 || to < 0)
+            return result;
 
         if (to > static_cast<int32>(src.size()) - 1)
             to = static_cast<int32>(src.size()) - 1;
@@ -229,11 +224,8 @@ std::map<uint32, Mail*> filterList(std::vector<Mail*> src, std::string const fil
     {
         int32 idx = atoi(i->c_str()) - 1;
 
-        if (idx < 0)
-            idx = 0;
-
-        if (idx > static_cast<int32>(src.size()) - 1)
-            idx = static_cast<int32>(src.size()) - 1;
+        if (idx < 0 || idx >= static_cast<int32>(src.size()))
+            continue;
 
         result[static_cast<uint32>(idx)] = src[idx];
     }
