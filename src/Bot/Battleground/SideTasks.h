@@ -35,6 +35,7 @@ struct MapRules
     uint8_t CarrierWaits = 0;   // Task::WaitsFor
     uint8_t Muster = 0;         // so many wait for each other before they go for their flag (SideMuster.h); 0: nobody
     uint8_t MusterSeconds = 20;
+    uint8_t MusterKeeps = 0;  // who has fewer on the way with it turns back to the point (SideMuster.h). 0: never
     // So do those who go after the carrier of our flag, once it has crossed the middle. 1: always, 2: while both are
     // out
     uint8_t MusterHunt = 0;

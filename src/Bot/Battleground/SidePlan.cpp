@@ -490,7 +490,8 @@ void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rul
         if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
             goers.push_back({member.Id, member.At, member.Alive, task->At});
     for (MemberId const id :
-         side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
+         side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs,
+                             rules.MusterKeeps))
         side.Holders[id].Task->WaitsAt = rules.MusterAt;
 }
 

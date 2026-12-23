@@ -19,6 +19,7 @@ constexpr float MUSTER_PASSED = 40.0f;      // this much nearer to the goal than
 constexpr float MUSTER_NEAR_GOAL = 150.0f;  // from here on nobody turns back
 constexpr int MUSTER_FEWEST = 3;            // who go on without the others
 constexpr uint32_t MUSTER_PATIENCE = 3;     // times longestMs: then fewer go, too
+constexpr float MUSTER_COMPANY = 45.0f;     // who is this near on the way belongs together
 
 // What somebody on the way knows of the next fight
 struct Meeting
@@ -53,9 +54,10 @@ public:
 
     // Who of the goers waits at the point or is on its way there; the others are to go on. They set out when `least` of
     // them (or all, when they are fewer) are there, or, once a few are, `longestMs` after the first came. After a few
-    // times as long whoever is there goes: the others are held up elsewhere.
+    // times as long whoever is there goes: the others are held up elsewhere. With `keeps`, only who has so many past
+    // the point near it, with itself, goes on; the others turn back, even while others of the side are far ahead.
     std::vector<MemberId> Waiting(std::vector<Goer> const& goers, Point const& at, int least, uint32_t longestMs,
-                                  uint32_t nowMs)
+                                  uint32_t nowMs, int keeps = 0)
     {
         std::erase_if(_gone,
                       [&](MemberId id) {
@@ -64,29 +66,40 @@ public:
                       });
         int const all = static_cast<int>(goers.size());
         if (_gone.empty())
-            _fewest = MUSTER_FEWEST;
+            _fewest = _size = MUSTER_FEWEST;
         int const fewest = std::min(_fewest, all);
         auto const isPast = [&](Goer const& goer)
         { return _gone.contains(goer.Id) || Straight(goer.At, goer.Goal) < Straight(at, goer.Goal) - MUSTER_PASSED; };
         auto const isNear = [&](Goer const& goer) { return Straight(goer.At, goer.Goal) < MUSTER_NEAR_GOAL; };
         bool const manyPast = std::count_if(goers.begin(), goers.end(),
                                             [&](Goer const& goer) { return goer.Alive && isPast(goer); }) >= fewest;
+        int const company = std::min({keeps, all, _size});
+        auto const goesOn = [&](Goer const& goer)
+        {
+            if (!keeps)
+                return manyPast;
+            return std::count_if(
+                       goers.begin(), goers.end(), [&](Goer const& other)
+                       { return other.Alive && isPast(other) && Straight(other.At, goer.At) <= MUSTER_COMPANY; }) >=
+                   company;
+        };
         int here = 0;
         std::vector<MemberId> waiting;
+        std::vector<MemberId> going;
         for (Goer const& goer : goers)
         {
             if (!goer.Alive)
                 continue;
-            if (isNear(goer) || (isPast(goer) && manyPast))
+            if (isNear(goer) || (isPast(goer) && goesOn(goer)))
             {
-                _gone.insert(goer.Id);
+                going.push_back(goer.Id);
                 continue;
             }
             // One or two who are left of a group turn back for the next one
-            _gone.erase(goer.Id);
             waiting.push_back(goer.Id);
             here += Straight(goer.At, at) <= MUSTER_RADIUS;
         }
+        _gone = {going.begin(), going.end()};
         if (!here)
         {
             _firstMs.reset();
@@ -99,6 +112,7 @@ public:
         if (!isFull && (here < MUSTER_FEWEST || waited < longestMs) && waited < MUSTER_PATIENCE * longestMs)
             return waiting;
         _fewest = std::min(here, MUSTER_FEWEST);
+        _size = here;
         for (Goer const& goer : goers)
             if (goer.Alive && Straight(goer.At, at) <= MUSTER_RADIUS)
                 _gone.insert(goer.Id);
@@ -111,6 +125,7 @@ private:
     std::unordered_set<MemberId> _gone;
     std::optional<uint32_t> _firstMs;
     int _fewest = MUSTER_FEWEST;  // of the group that set out last
+    int _size = MUSTER_FEWEST;
 };
 }  // namespace BgSide
 
