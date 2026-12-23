@@ -2956,9 +2956,14 @@ bool BGTactics::selectObjective(bool reset)
                 float sampleZ = bot->GetPositionZ();
                 if (enemyBase.GetExactDist2d(x, y) < flagRoomMarkerRadius)
                     sampleZ = enemyBase.GetPositionZ();
-                // Use known terrain/flag-room height, not the hidden EFC's Z.
-                float groundZ = bot->GetMap()->GetHeight(x, y, sampleZ);
-                if (groundZ != VMAP_INVALID_HEIGHT_VALUE)
+                // Use known terrain/flag-room height, not the hidden EFC's Z. The search goes down only, and a room's
+                // floor is not level; where the terrain has a hole it answers INVALID_HEIGHT.
+                constexpr float aboveFloor = 5.0f;
+                constexpr float aboveTerraces = 45.0f;
+                float groundZ = bot->GetMap()->GetHeight(x, y, sampleZ + aboveFloor);
+                if (groundZ <= INVALID_HEIGHT)
+                    groundZ = bot->GetMap()->GetHeight(x, y, WS_ROAM_POS.GetPositionZ() + aboveTerraces);
+                if (groundZ > INVALID_HEIGHT)
                     target.Relocate(x, y, groundZ);
                 else if (enemyFlagState == BG_WS_FLAG_STATE_ON_PLAYER)
                     target.Relocate(enemyBase);
