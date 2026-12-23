@@ -787,6 +787,8 @@ struct Meeting
 
 inline bool IsStanding(Meeting const& meeting, uint32_t now) { return now < meeting.end; }
 
+constexpr Meeting MeetingFrom(uint32_t start) { return {start, start + MEETING_WAIT + MEETING_LASTS}; }
+
 // What the guild's message of the day needs: `shown`, it is the last meeting's announcement
 enum class NoticeStep : uint8_t
 {
@@ -830,7 +832,7 @@ inline std::optional<Meeting> PlanMeeting(MeetingFacts const& facts)
     uint64_t state = facts.guild;
     uint32_t const start = facts.last.end ? std::max(facts.last.end + gap, soonest)
                                           : soonest + static_cast<uint32_t>(TraitRules::NextRandom(state) % gap);
-    return Meeting{start, start + MEETING_WAIT + MEETING_LASTS};
+    return MeetingFrom(start);
 }
 
 struct MeetingSpot
@@ -924,6 +926,9 @@ enum class Attendance : uint8_t
 constexpr std::array<std::string_view, 10> ATTENDANCE_WORDS = {
     "", "comes", "dead", "sick", "purpose", "grouped", "instance", "too_far", "not_inclined", "too_late"};
 
+// The member stands at the place: the word of its row beside the answers above
+constexpr std::string_view ATTEND_ARRIVED = "arrived";
+
 constexpr std::string_view AttendanceWord(Attendance attendance)
 {
     return ATTENDANCE_WORDS[static_cast<std::size_t>(attendance)];
@@ -951,21 +956,28 @@ inline bool IsInclined(float sociability, float loyalty, double walkMinutes)
     return 0.5 * (sociability + loyalty) >= -ATTEND_SLACK * nearness;
 }
 
+// Whether there is something to decide: from the time a member so far away sets out (one that did stays on its way)
+// until the wait at the place is over
+inline bool IsTimeToCome(Meeting const& meeting, uint32_t now, std::optional<float> walkMinutes, bool setOut)
+{
+    double const start = meeting.start;
+    if (!IsStanding(meeting, now) || now >= start + MEETING_WAIT)
+        return false;
+
+    double const walk = walkMinutes && *walkMinutes >= 0.0f ? *walkMinutes : ATTEND_WALK_LIMIT;
+    double const lead = std::min(walk, ATTEND_WALK_LIMIT) * ATTEND_DETOUR * SECONDS_PER_WALK_MINUTE + ATTEND_EARLY;
+    return setOut || now >= start - lead;
+}
+
 // Whether a member goes to its guild's meeting; its level does not matter. One that set out does not change its mind,
 // whatever its way looks like meanwhile: only what holds it back ends the way
 inline Attendance JudgeAttendance(AttendFacts const& facts)
 {
-    double const now = facts.now;
-    double const start = facts.meeting.start;
-    double const waitEnds = start + MEETING_WAIT;
-    if (!IsStanding(facts.meeting, facts.now) || now >= waitEnds)
+    if (!IsTimeToCome(facts.meeting, facts.now, facts.walkMinutes, facts.setOut))
         return Attendance::Silent;
 
     bool const hasWay = facts.walkMinutes && *facts.walkMinutes >= 0.0f;
     double const walk = hasWay ? *facts.walkMinutes : std::numeric_limits<double>::infinity();
-    double const lead = std::min(walk, ATTEND_WALK_LIMIT) * ATTEND_DETOUR * SECONDS_PER_WALK_MINUTE + ATTEND_EARLY;
-    if (!facts.setOut && now < start - lead)
-        return Attendance::Silent;
     if (facts.dead)
         return Attendance::Dead;
     if (facts.sick)
@@ -980,7 +992,8 @@ inline Attendance JudgeAttendance(AttendFacts const& facts)
         return Attendance::TooFar;
     if (!facts.setOut && !IsInclined(facts.sociability, facts.loyalty, walk))
         return Attendance::NotInclined;
-    return now + walk * SECONDS_PER_WALK_MINUTE >= waitEnds ? Attendance::TooLate : Attendance::Comes;
+    double const waitEnds = static_cast<double>(facts.meeting.start) + MEETING_WAIT;
+    return facts.now + walk * SECONDS_PER_WALK_MINUTE >= waitEnds ? Attendance::TooLate : Attendance::Comes;
 }
 
 // ---- Leftover guilds

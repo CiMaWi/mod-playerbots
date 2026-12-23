@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -365,6 +366,10 @@ struct Meter;
 // The live Situation a goals job gets (health, mana, vendor, repairer, bag offers, the inns when the bind is far); map
 // thread, or the world thread while no map updates (`playerbots planner goals <bot>`)
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
+// Guilds WGU3b: the row `decision guild attend <word>` of the bot's answer to its guild's meeting (its start in game
+// time), written when the word changed since the last row of that meeting. Map thread
+void NoteAttendance(PlayerbotAI* botAI, Player* bot, std::string_view word, std::uint32_t guild, std::uint32_t start,
+                    std::optional<float> walkMinutes);
 // Questing-3 QT24: a goals job's inputs (GoalsJobInputs.h), the one builder of the job's (SubmitGoals) and of the
 // print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the situation with what is
 // closed, the need rates and the skill path's inputs. Map thread, or the world thread while no map updates. It

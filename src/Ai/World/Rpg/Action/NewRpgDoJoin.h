@@ -28,7 +28,8 @@
 // before its want reached the world thread (DoJoin::asking): it waits until its purpose assembles, else ends not_asked.
 // WS20b2 (WS.80): the asker walks to the offer's place, its target's node, first (DoJoin::walk) and queues its want on
 // arrival, the place it then stands at the meeting place, so earshot hears the bots that work there; a walk refused
-// or given up ends the goal by the walk's typed end (or no_walk), with no request
+// or given up ends the goal by the walk's typed end (or no_walk), with no request. Guilds WGU3b: a member's way to its
+// guild's meeting and its wait there (DoJoin::meet) are the same status without a party
 class NewRpgDoJoinAction : public NewRpgBaseAction
 {
 public:
@@ -63,6 +64,10 @@ private:
     // WS20b2: the asker's walk to the offer's place; on arrival its want goes to the world thread
     // (AssemblyMgr::PushWant) and the wait for its purpose begins (DoJoin::asking)
     bool WalkToAsk(NewRpgInfo::DoJoin& data);
+    // The guild's meeting: the way there, then the wait until GuildRules::MEETING_WAIT after its start (wait_over). It
+    // ends early when the meeting or the membership does (meeting_over), in a group (grouped), carried into an instance
+    // (instance) and without a way (cannot_come)
+    bool Meet(NewRpgInfo::DoJoin::GuildMeet& meet);
     // In the party: the way to the meeting place and the wait there, by the purpose's state
     bool Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z);
     // A dungeon party waiting to set out: the walk into the vendor's reach, the takes of the dungeon's quests (the

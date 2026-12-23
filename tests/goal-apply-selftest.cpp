@@ -3232,7 +3232,7 @@ void KindEnds()
         {GoalKind::Join, STATUS_DO_JOIN, false, true},            // the join's deadline
         {GoalKind::EliteQuest, STATUS_DO_JOIN, false, true},      // the asker's wait: the join's deadline (WS3b)
         {GoalKind::Dungeon, STATUS_DO_JOIN, false, true},         // the asker's join deadline (WD5e-ii)
-        {GoalKind::GuildMeet, STATUS_IDLE, false, true},          // the end of the wait (its status: WGU3b-ii)
+        {GoalKind::GuildMeet, STATUS_DO_JOIN, false, true},       // the end of the wait (guilds WGU3b)
     }};
     std::string wrong;
     for (std::size_t index = 0; index < rows.size(); ++index)
@@ -3393,6 +3393,22 @@ void CompanyWish()
           "aboard or with the target in hand it keeps the target)");
     if (!differs.empty())
         std::printf("  yield differs: %s\n", differs.c_str());
+    bool meets = true;
+    for (bool const led : {false, true})
+        meets = meets && YieldAtPlan({STATUS_DO_JOIN, led, false, false, false}) == StatusYield::Keeps &&
+                YieldAtPlan({STATUS_DO_JOIN, led, false, false, false, true}) ==
+                    (led ? StatusYield::Breaks : StatusYield::Keeps);
+    Goals::Ranked meeting;
+    meeting.ok = true;
+    meeting.options.resize(2);
+    meeting.options[0].kind = GoalKind::GuildMeet;
+    meeting.options[1].kind = GoalKind::Errand;
+    Goals::Ranked behind = meeting;
+    std::swap(behind.options[0], behind.options[1]);
+    Check(Goals::AwaitedLeads(meeting, false) && !Goals::AwaitedLeads(meeting, true) &&
+              !Goals::AwaitedLeads(behind, false) && !Goals::AwaitedLeads({}, false),
+          "WGU3b: a leading meeting ends a trip and an errand's walk, not itself, and an errand before it goes on");
+    Check(meets, "WGU3b: the guild's meeting ends for a leading offer's Join and for nothing else, a join never");
 }
 
 // Groups-guilds WS17b (WS.48), invariant 4: a questing group's share replaces a running order at another node than its

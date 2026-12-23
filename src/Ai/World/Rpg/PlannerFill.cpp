@@ -204,6 +204,82 @@ bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set c
 
 namespace
 {
+constexpr uint32 MEETING_LOOK_MS = 5 * IN_MILLISECONDS;
+
+// The way to the guild's meeting, straight on foot; none from another map
+std::optional<float> WalkToMeeting(Player* bot, Guilds::GuildMeeting const& meeting)
+{
+    if (bot->GetMapId() != meeting.map)
+        return std::nullopt;
+    return WorldTravel::WalkMinutes(bot->GetExactDist(meeting.x, meeting.y, meeting.z), bot->GetSpeed(MOVE_RUN));
+}
+
+uint32 GameNow() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
+
+// Guilds WGU3b: the meeting of the bot's guild for its situation
+Goals::GuildMeeting GuildMeetingOf(PlayerbotAI* botAI, Player* bot)
+{
+    Goals::GuildMeeting facts;
+    uint32 const guild = bot->GetGuildId();
+    if (!guild)
+        return facts;
+
+    uint32 const now = GameNow();
+    std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(guild, now);
+    if (!meeting)
+        return facts;
+
+    facts.guild = guild;
+    facts.start = meeting->time.start;
+    facts.end = meeting->time.end;
+    facts.now = now;
+    facts.place = {meeting->map, meeting->x, meeting->y, meeting->z};
+    facts.walkMinutes = WalkToMeeting(bot, *meeting);
+    facts.instance = bot->GetMap()->Instanceable();
+    if (GoalApply::BotGoals const* goals = botAI->planner.goals.get())
+    {
+        GoalApply::Active const& current = goals->slot.Query();
+        facts.setOut = current.kind == Goals::GoalKind::GuildMeet && current.target == guild;
+    }
+    return facts;
+}
+}  // namespace
+
+// Guilds WGU3b: it became time to decide on the guild's meeting, which nothing in the state key shows. Looked at every
+// few seconds, by a bot in a guild only
+bool MeetingDue(Planner::BotState& state, Player* bot, uint32 nowMs)
+{
+    uint32 const guild = bot->GetGuildId();
+    if (!guild || (state.meetingLookMs && getMSTimeDiff(state.meetingLookMs, nowMs) < MEETING_LOOK_MS))
+        return false;
+
+    state.meetingLookMs = nowMs;
+    uint32 const now = GameNow();
+    std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(guild, now);
+    bool const due = meeting && GuildRules::IsTimeToCome(meeting->time, now, WalkToMeeting(bot, *meeting), false);
+    uint32 const start = due ? meeting->time.start : 0;
+    if (start == state.meetingDue)
+        return false;
+
+    state.meetingDue = start;
+    return due;
+}
+
+void NoteAttendance(PlayerbotAI* botAI, Player* bot, std::string_view word, uint32 guild, uint32 start,
+                    std::optional<float> walkMinutes)
+{
+    Planner::BotState& state = botAI->planner;
+    if (state.attendStart == start && state.attendWord == word)
+        return;
+
+    state.attendStart = start;
+    state.attendWord = word;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Guild, "attend", word, walkMinutes.value_or(-1.0f),
+                       {{"start_in", static_cast<float>(int64(start) - GameNow())}}, guild);
+}
+
+namespace
+{
 // Dungeons WD5d: whether the asker is a friend of the bot (the friend view's score at the friend threshold) or a mate
 // of its guild (the character cache's guild of the asker)
 bool FriendOrGuildMate(Player* bot, uint32 asker)
@@ -1043,6 +1119,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.offers =
         OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
     situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
+    situation.meeting = GuildMeetingOf(botAI, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);

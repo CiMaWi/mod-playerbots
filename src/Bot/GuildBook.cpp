@@ -47,6 +47,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "SocialMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -64,6 +65,8 @@ constexpr uint32 SWEEP_EVERY_SECONDS = 5;    // between two sweeps: one place pe
 constexpr uint32 FIRST_CENSUS_SECONDS = 60;  // after the start
 constexpr uint32 CENSUS_EVERY_SECONDS = GuildRules::HOUR;
 constexpr uint32 MAX_FIXTURE_DAYS = 3650;
+constexpr std::string_view EVENT_AT = "at=";
+constexpr std::string_view EVENT_END = "end";
 constexpr size_t MOTD_LENGTH = 128;  // characters: the client's limit and the core's column
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
@@ -80,7 +83,7 @@ constexpr char const* TARGET_USAGE = "GUILDS target: wants <member or guild name
 constexpr char const* AGE_USAGE = "GUILDS age: wants <member> <days> and maybe <played hours>";
 constexpr char const* AWAY_USAGE = "GUILDS away: wants <member> <days>";
 constexpr char const* REVIEW_USAGE = "GUILDS review: wants <member>";
-constexpr char const* EVENT_USAGE = "GUILDS event: wants <member or guild name>";
+constexpr char const* EVENT_USAGE = "GUILDS event: wants <member or guild name> and maybe at=<seconds> or end";
 constexpr char const* CHARTER_USAGE = "GUILDS charter: wants <bot> <guild name>";
 
 Planner::SharedSlot<Guilds::GuildView> guildViewSlot;
@@ -514,6 +517,16 @@ std::shared_ptr<Guilds::GuildView const> Guilds::View()
     static std::shared_ptr<GuildView const> const empty = std::make_shared<GuildView const>();
     std::shared_ptr<GuildView const> view = guildViewSlot.Current();
     return view ? view : empty;
+}
+
+std::optional<Guilds::GuildMeeting> Guilds::StandingMeeting(uint32 guild, uint32 now)
+{
+    std::shared_ptr<GuildView const> const view = View();
+    auto const row = view->find(guild);
+    if (row == view->end() || !GuildRules::IsStanding(row->second.meeting.time, now))
+        return std::nullopt;
+
+    return row->second.meeting;
 }
 
 GuildRules::MasterTask Guilds::MasterTaskOf(uint32 bot)
@@ -2520,8 +2533,14 @@ bool GuildBook::HandleReviewCommand(ChatHandler* handler, char const* args)
 bool GuildBook::HandleEventCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::HandleEventCommand");
-    std::vector<std::string_view> const words = Words(args);
-    if (words.empty())
+    std::vector<std::string_view> words = Words(args);
+    std::string_view const last = words.size() > 1 ? words.back() : std::string_view();
+    bool const ends = last == EVENT_END;
+    bool const moves = last.starts_with(EVENT_AT);
+    std::optional<int32> const shift = moves ? Acore::StringTo<int32>(last.substr(EVENT_AT.size())) : 0;
+    if (ends || moves)
+        words.pop_back();
+    if (words.empty() || !shift || std::abs(int64(*shift)) > GuildRules::DAY)
     {
         handler->SendErrorMessage(EVENT_USAGE);
         return false;
@@ -2538,9 +2557,20 @@ bool GuildBook::HandleEventCommand(ChatHandler* handler, char const* args)
     }
 
     uint32 const now = Now();
-    std::string_view const why = book.PlanNext(subject.id, {}, now);
-    if (why.empty())
-        KeepNotice(*subject.guild, subject.entry->meeting, now);
+    Guilds::GuildMeeting& meeting = book._entries.at(subject.id).meeting;
+    bool const standing = GuildRules::IsStanding(meeting.time, now);
+    std::string_view why;
+    if (ends)
+        why = standing ? "" : "none stands";
+    else if (!moves || !standing)
+        why = book.PlanNext(subject.id, {}, now);
+    if (why.empty() && ends)
+        meeting.time.end = now;  // the book's pass clears the message, as at any end
+    if (why.empty() && moves)
+        meeting.time = GuildRules::MeetingFrom(static_cast<uint32>(int64(now) + *shift));
+    if (why.empty() && !ends)
+        KeepNotice(*subject.guild, meeting, now);
+    book._dirty.insert(subject.id);
     book.Flush();
     std::string const reply = Acore::StringFormat("FIXTURE event {}: {}{}; {}", name, why.empty() ? "ok" : "gap, ", why,
                                                   book.Describe(book.Find(name)));

@@ -172,7 +172,8 @@ struct MeetingAnswer
 {
     std::uint32_t guild{0};
     std::uint32_t start{0};
-    std::string word;  // GuildRules::AttendanceWord, or what Add dropped the option for
+    std::string word;                  // GuildRules::AttendanceWord, or what Add dropped the option for
+    std::optional<float> walkMinutes;  // the situation's
 };
 
 // Strength (SG6): a checkpoint's choice and the parts it read. The plan taken forgets the parts that read fine in the

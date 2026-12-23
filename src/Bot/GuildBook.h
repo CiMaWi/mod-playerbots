@@ -58,6 +58,8 @@ using GuildView = std::unordered_map<uint32, ViewRow>;  // by guild id
 // Any thread: the view the world thread published last; never null (empty before Load and with
 // Playerbots.Guilds.Enable = 0). A reader keeps its copy alive
 std::shared_ptr<GuildView const> View();
+// Any thread, from that view: the guild's meeting that stands at this game time
+std::optional<GuildMeeting> StandingMeeting(uint32 guild, uint32 now);
 
 using MasterTasks = std::unordered_map<uint32, GuildRules::MasterTask>;  // by the bot's guid counter
 
@@ -139,7 +141,8 @@ public:
     // updates
     void Load();
     // World thread, once per world tick: judges one guild (its end, leader and ranks, its next meeting, and lets it
-    // look for a member when that is due), one charter and a slice of the bots' wishes to found or change, writes what changed
+    // look for a member when that is due), one charter and a slice of the bots' wishes to found or change, writes what
+    // changed
     void Update();
     // World thread, server shutdown: queues the last write behind the earlier ones
     void Shutdown();
@@ -189,8 +192,9 @@ public:
     static bool HandleAwayCommand(ChatHandler* handler, char const* args);
     // .playerbots guild review <member>: its guild's end, leader and ranks are judged now, then whether it changes
     static bool HandleReviewCommand(ChatHandler* handler, char const* args);
-    // .playerbots guild event <member | guild name>: its next meeting is planned now, as if it had none yet, and
-    // announced. A FIXTURE check that one is planned
+    // .playerbots guild event <member | guild name> [at=<seconds> | end]: its next meeting is planned now, as if it had
+    // none yet, and announced. at=: the standing one, else a planned one, starts so many seconds from now (or before
+    // now), at the same place. end: the standing one is over. A FIXTURE check that it was done
     static bool HandleEventCommand(ChatHandler* handler, char const* args);
     // .playerbots guild charter <bot> <guild name>: it is granted a place under that name, whatever its wish
     static bool HandleCharterCommand(ChatHandler* handler, char const* args);

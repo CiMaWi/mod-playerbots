@@ -31,6 +31,7 @@
 #include "GatherRules.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBook.h"
 #include "NewRpgDoJoin.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
@@ -529,6 +530,25 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                         answer = &planned;
             SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
                        goal.valuePerMinute * goal.minutes, answer);
+            RpgStatus::Start(botAI, std::move(join), word);
+            return true;
+        }
+        case GoalApply::Executor::Meet:
+        {
+            // The guild's meeting (guilds WGU3b): the way there and the wait, bounded by the book's meeting, which the
+            // status reads again at each step
+            uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+            std::optional<Guilds::GuildMeeting> const meeting = Guilds::StandingMeeting(goal.target, now);
+            if (!meeting || bot->GetGuildId() != goal.target || !Placed(bot, goal.place, true) ||
+                !GuildRules::IsTimeToCome(meeting->time, now, std::nullopt, true))
+                return false;
+            NewRpgInfo::DoJoin join;
+            join.meet = {goal.target, meeting->time.start};
+            join.deadline = meeting->time.start + GuildRules::MEETING_WAIT + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            NoteAttendance(botAI, bot, GuildRules::AttendanceWord(GuildRules::Attendance::Comes), goal.target,
+                           meeting->time.start,
+                           WorldTravel::WalkMinutes(bot->GetExactDist(goal.place.x, goal.place.y, goal.place.z),
+                                                    bot->GetSpeed(MOVE_RUN)));
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }

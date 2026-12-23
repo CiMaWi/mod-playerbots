@@ -2826,10 +2826,12 @@ inline FreshPlan OnFreshPlan(BotGoals const& goals, bool preemptible, bool sickR
 
 // Groups-guilds WS20a (WS.78, WS.72): what a fresh plan may do to the running status (OnFreshPlan's `preemptible`). A
 // quest order, a walk to a grind or a camp, a gather circuit, a rest, a wander and a fishing trip break for any switch;
-// a trip and an errand's walk only for an offer's Join that leads the plan (Goals::OfferJoinLeads), and not while the
-// bot is aboard a ship, zeppelin or tram or holds the errand's vendor or trainer: the Join waits, declined `target`
-// (Goals::UntakenWord). Idle (the idle step applies the plan), a flight master's trip, outdoor PvP and a join under
-// way keep their status. A quest order's target in hand is ReplanDecision's (WS19b)
+// a trip and an errand's walk only for an offer's Join or the guild's meeting that leads the plan
+// (Goals::AwaitedLeads), and not while the bot is aboard a ship, zeppelin or tram or holds the errand's vendor or
+// trainer: it waits, a Join declined `target` (Goals::UntakenWord). Idle (the idle step applies the plan), a flight
+// master's trip, outdoor PvP and a join under way keep their status; guilds WGU3b: a member's way to its guild's
+// meeting and its wait there (meets) are a join that ends for a leading offer's Join as a trip does. A quest order's
+// target in hand is ReplanDecision's (WS19b)
 enum class StatusYield : std::uint8_t
 {
     Breaks,
@@ -2844,6 +2846,7 @@ struct StatusAtPlan
     bool aboard{false};        // on a transport
     bool targetInHand{false};  // the errand's vendor or trainer
     bool wishGoes{false};      // groups-2 GR15: a company member's own need just went (CompanyRules::Passes)
+    bool meets{false};         // the running join is the guild's meeting
 };
 
 enum class StatusBreak : std::uint8_t
@@ -2874,7 +2877,9 @@ static_assert(sizeof(STATUS_BREAKS) / sizeof(STATUS_BREAKS[0]) == StatusEnd::STA
 
 inline StatusYield YieldAtPlan(StatusAtPlan const& at)
 {
-    StatusBreak const row = at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status] : StatusBreak::Never;
+    StatusBreak const row = at.meets                              ? StatusBreak::Join
+                            : at.status < StatusEnd::STATUS_COUNT ? STATUS_BREAKS[at.status]
+                                                                  : StatusBreak::Never;
     if (row == StatusBreak::Any)
         return StatusYield::Breaks;
     // Groups-2 GR15: an own need's wish that just went yields as a leading Join (its errand is the member's interlude)

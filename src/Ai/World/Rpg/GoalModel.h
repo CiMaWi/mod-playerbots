@@ -1680,7 +1680,8 @@ private:
         if (attendance == GuildRules::Attendance::Silent)
             return;
 
-        MeetingAnswer answer{meeting.guild, meeting.start, std::string(GuildRules::AttendanceWord(attendance))};
+        MeetingAnswer answer{meeting.guild, meeting.start, std::string(GuildRules::AttendanceWord(attendance)),
+                             meeting.walkMinutes};
         if (attendance == GuildRules::Attendance::Comes)
         {
             Option option;
@@ -2091,6 +2092,14 @@ inline bool OfferJoinLeads(Ranked const& ranked)
     std::uint32_t const asker = ranked.options.front().target;
     return std::any_of(ranked.offerAnswers.begin(), ranked.offerAnswers.end(),
                        [asker](OfferAnswer const& answer) { return answer.asker == asker && answer.reason.empty(); });
+}
+
+// The option a trip and an errand's walk end for (GoalApply::YieldAtPlan): an offer's Join, or the guild's meeting
+// (guilds WGU3b), which does not end itself (meets: its status runs)
+inline bool AwaitedLeads(Ranked const& ranked, bool meets)
+{
+    return OfferJoinLeads(ranked) ||
+           (!meets && !ranked.options.empty() && ranked.options.front().kind == GoalKind::GuildMeet);
 }
 
 // The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight

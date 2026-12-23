@@ -167,6 +167,7 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot);
 bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial);
 std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& inbox, Player* bot);
 bool OffersChanged(Planner::BotState& state, Player* bot, TestConstraints::Set constraints, uint32 crew);
+bool MeetingDue(Planner::BotState& state, Player* bot, uint32 nowMs);
 void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,
                 float worth, Goals::OfferAnswer const* plan);
 void AnswerPersonInvite(Player* bot, PersonInvites::Note const& note, Goals::Ranked const* ranked,

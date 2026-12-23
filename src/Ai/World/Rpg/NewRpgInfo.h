@@ -316,6 +316,15 @@ struct NewRpgInfo
         // and the want it queues on arrival with the place it then stands at as the meeting place; empty: no walk
         std::optional<WorldPosition> walk;
         std::shared_ptr<AssemblyRules::WantOrder const> want;
+        // Guilds WGU3b: the bot goes to its guild's meeting and waits there; no asker and no offer stand behind it.
+        // Its place and times are read from the guild book's view
+        struct GuildMeet
+        {
+            uint32 guild{0};
+            uint32 start{0};
+            bool arrived{false};
+        };
+        std::optional<GuildMeet> meet;
     };
     struct Errands
     {

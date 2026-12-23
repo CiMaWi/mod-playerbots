@@ -670,6 +670,13 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
            "attend: it sets out half its way again and five minutes before the start");
     expect(attends([&](AttendFacts& f) { untilStart(f, 900), f.setOut = true; }) == Attendance::Comes,
            "attend: on the way it does not turn back for being early");
+    uint32_t const start = member.meeting.start;
+    expect(!IsTimeToCome(member.meeting, start - 1651, std::nullopt, false) &&
+               IsTimeToCome(member.meeting, start - 1650, std::nullopt, false) &&
+               IsTimeToCome(member.meeting, start - 1650, 40.0f, false),
+           "attend: from too far away it is asked when one from the limit sets out");
+    expect(MeetingFrom(start).start == start && MeetingFrom(start).end == member.meeting.end,
+           "meeting: the end follows the start");
     expect(attends([&](AttendFacts& f) { untilStart(f, -659); }) == Attendance::Comes &&
                attends([&](AttendFacts& f) { untilStart(f, -660); }) == Attendance::TooLate,
            "attend: not when it would arrive after the wait");
