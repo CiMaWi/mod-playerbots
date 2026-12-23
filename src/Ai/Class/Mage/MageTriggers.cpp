@@ -74,18 +74,23 @@ bool ArcaneIntellectTrigger::IsActive()
     return BuffTrigger::IsActive() && !botAI->HasAura("arcane brilliance", GetTarget());
 }
 
+// The action falls back to the next armor of the chain, so any one of them known will do
+static bool KnowsArmorFromMage(PlayerbotAI* botAI)
+{
+    return botAI->HasSpell("mage armor") || botAI->HasSpell("ice armor") || botAI->HasSpell("frost armor");
+}
+
 bool MageArmorTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return botAI->HasSpell("mage armor") && !botAI->HasAura("mage armor", target) &&
-           !botAI->HasAura("ice armor", target) && !botAI->HasAura("frost armor", target) &&
-           !botAI->HasAura("molten armor", target);
+    return KnowsArmorFromMage(botAI) && !botAI->HasAura("mage armor", target) && !botAI->HasAura("ice armor", target) &&
+           !botAI->HasAura("frost armor", target) && !botAI->HasAura("molten armor", target);
 }
 
 bool MoltenArmorTrigger::IsActive()
 {
     Unit* target = GetTarget();
-    return botAI->HasSpell("molten armor") && !botAI->HasAura("molten armor", target) &&
+    return (botAI->HasSpell("molten armor") || KnowsArmorFromMage(botAI)) && !botAI->HasAura("molten armor", target) &&
            !botAI->HasAura("ice armor", target) && !botAI->HasAura("frost armor", target) &&
            !botAI->HasAura("mage armor", target);
 }
