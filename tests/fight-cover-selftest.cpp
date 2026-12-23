@@ -737,6 +737,12 @@ void Hand(Tally& tally)
     FC::Begin(both[0], floor, walks, 1, enemy, 0.0f);
     FC::Advance(both[0], floor, walks, 1000, 1,
                 [&](std::uint16_t c) { return wall.Sees(FC::Flat(floor.cells[c]), enemy); });
+    // The sweep of an enemy that casts stays while the bot walks; of one that moved, or of another, it does not
+    tally.Check(14, FC::KeptInCast(both[0], 1, enemy), "a cast's sweep is made anew while the cast runs");
+    tally.Check(14, !FC::KeptInCast(both[0], 1, {enemy.x + FC::SWEEP_MOVED_YARDS, enemy.y}),
+                "the sweep of a place the caster left stays");
+    tally.Check(14, !FC::KeptInCast(both[0], 2, enemy) && !FC::KeptInCast(both[0], 0, enemy),
+                "another enemy's sweep stays for a cast");
     FC::Wish wish;
     wish.anchor = {-10.0f, 0.0f};
     wish.most = 30.0f;
@@ -1427,6 +1433,7 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::TrustsSweep, 13, "TrustsSweep", few);
     missed += !Caught(FC::Mutant::WayUnseen, 13, "WayUnseen", few);
     missed += !Caught(FC::Mutant::SweepsNearFirst, 14, "SweepsNearFirst", few);
+    missed += !Caught(FC::Mutant::SweepsInCast, 14, "SweepsInCast", 0);
     missed += !Caught(FC::Mutant::RaysUnbounded, 16, "RaysUnbounded", few);
     missed += !Caught(FC::Mutant::ShutByChaser, 19, "ShutByChaser", 0);
     missed += !Caught(FC::Mutant::ForgetsPace, 19, "ForgetsPace", 0);

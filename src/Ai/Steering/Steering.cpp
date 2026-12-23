@@ -2359,6 +2359,15 @@ bool HoldEnds(Unit const* unit)
     return held;
 }
 
+// What is left of the bot's global cooldown in seconds. The core keeps one a category, and every class spell that has
+// one shares Frostbolt's
+float GlobalLeft(Player const* bot)
+{
+    constexpr std::uint32_t FROSTBOLT = 116;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(FROSTBOLT);
+    return info ? static_cast<float>(bot->GetSpellHistory()->GetRemainingGlobalCooldown(info)) / 1000.0f : 0.0f;
+}
+
 // AU60c: how the enemy moves, for FightBack's step. Of its slows only the strongest counts (Unit::UpdateSpeed)
 void FillEnemyPace(FightPlaceRules::Facts& f, Unit const* enemy)
 {
@@ -2766,6 +2775,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
             FillEnemyPace(f, enemy);
             if (store.fightCastMs)
                 f.nextCastSeconds = static_cast<float>(store.fightCastMs) / 1000.0f;
+            f.globalSeconds = GlobalLeft(bot);
             AwarenessRules::FightAnswer const* const judged = Awareness::FightJudgement(botAI);
             f.hardFight = FightPlaceRules::HardFight(judged && judged->scope == AwarenessRules::FightScope::Judged,
                                                      judged ? judged->stayEnd : 1.0f, store.fightBack.playerCanHurt);
@@ -3153,16 +3163,17 @@ void StandPlaces(Player* bot, Store& store, std::span<FightCoverRules::Circle co
         rays += HidePlace(bot, stand, shut, now, f, wants);
     if (f.cast.caster && FightStandRules::WorthHiding(f.cast))
         wants.caster = f.cast.caster;
-    // A bot that only hides looks for no place near cover
-    wants.mainEnemy = f.budget > 0.0f ? f.mainEnemy : 0;
-    wants.stand = anchor && wants.mainEnemy;
+    // A bot that only hides looks for no place near cover, but keeps its main enemy swept too: a sweep takes a second,
+    // too long to begin with a cast of 1.5 s
+    wants.mainEnemy = f.budget > 0.0f || f.mayHide ? f.mainEnemy : 0;
+    wants.stand = anchor && f.mainEnemy && f.budget > 0.0f;
     wants.anchor = f.anchorId;
     wants.healer = healer ? healer->GetGUID().GetRawValue() : 0;
     wants.standAgain = stand.again;
     wants.walk = f.walk;
     wants.underway = farWay && stand.state.pulled;
     wants.beside = beside;
-    if ((wants.stand || wants.caster) && !stand.cover)
+    if ((wants.mainEnemy || wants.caster) && !stand.cover)
         stand.cover = std::make_unique<FightCover::Store>();
     // Without an enemy to leave it only drops its old answers
     if (stand.cover)
@@ -3592,7 +3603,9 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     if (!round && FightStandRules::Yards(f.at, r.state.place.at) > entry.range)
     {
         FightCoverRules::Aimed aimed = FightCover::AimOn(bot, stand.way, r.entry.range);
-        if (!aimed.straight && stand.cover && getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS)
+        // A new place's way at once: how lately another's was drawn says nothing about it
+        if (!aimed.straight && stand.cover &&
+            (r.changed || getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS))
         {
             stand.drawnMs = now;
             stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut, circling);

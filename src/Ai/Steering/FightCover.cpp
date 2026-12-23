@@ -322,7 +322,9 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     bool const wide = wish.sideCost > 0.0f;
     bool const solving =
         (wide || wants.walk >= FightCoverRules::SOLVE_FIRST_YARDS) && store.bestDue && store.main.sweep.done;
-    bool const holds = (wants.underway || solving) && store.main.live && store.main.sweep.enemy == wants.mainEnemy;
+    bool const casts = caster && !own && FightCoverRules::KeptInCast(store.main.sweep, wants.caster, PointOf(caster));
+    bool const holds =
+        (wants.underway || solving || casts) && store.main.live && store.main.sweep.enemy == wants.mainEnemy;
     if (enemy && ((!holds && Worn(bot, store.main, enemy, nowMs)) || againMain))
     {
         // Until a larger floor is whole the last answers stand
