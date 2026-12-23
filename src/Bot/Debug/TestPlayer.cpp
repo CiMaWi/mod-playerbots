@@ -634,6 +634,16 @@ bool TestPlayerMgr::Character::ChannelChat(ChatHandler* handler, std::string con
     if (!player)
         return Fail(handler, "No test player is online");
 
+    // A client joins its zone's channels by itself and this session has none: join them as it would (silently, so
+    // Trade outside a city says nothing). The core names each one after the zone, so no name is sent.
+    for (uint32 const id : {static_cast<uint32>(ChatChannelId::GENERAL), static_cast<uint32>(ChatChannelId::TRADE),
+                            static_cast<uint32>(ChatChannelId::LOCAL_DEFENSE)})
+    {
+        WorldPacket join(CMSG_JOIN_CHANNEL);
+        join << id << uint8(1) << uint8(0) << std::string() << std::string();
+        _session->HandleJoinChannel(join);
+    }
+
     uint32 const lang = player->GetTeamId() == TEAM_ALLIANCE ? LANG_COMMON : LANG_ORCISH;
     WorldPacket packet(CMSG_MESSAGECHAT, 4 + 4 + channel.size() + 1 + text.size() + 1);
     packet << uint32(CHAT_MSG_CHANNEL);
