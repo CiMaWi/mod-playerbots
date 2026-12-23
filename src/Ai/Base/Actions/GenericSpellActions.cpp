@@ -264,7 +264,16 @@ CastHealingSpellAction::CastHealingSpellAction(PlayerbotAI* botAI, std::string c
     range = botAI->GetRange("heal");
 }
 
-bool CastHealingSpellAction::isUseful() { return CastAuraSpellAction::isUseful(); }
+bool CastHealingSpellAction::isUseful()
+{
+    // The aura test is for what a heal leaves on the patient. A heal that leaves nothing of its own (Flash of Light)
+    // asks no such test: another effect may bear its name (Sacred Shield's heal over time after a Flash of Light,
+    // 66922)
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", spell));
+    if (info && !info->HasEffect(SPELL_EFFECT_APPLY_AURA) && !info->HasEffect(SPELL_EFFECT_PERSISTENT_AREA_AURA))
+        return GetTarget() && CastSpellAction::isUseful();
+    return CastAuraSpellAction::isUseful();
+}
 
 bool CastAoeHealSpellAction::isUseful() { return CastSpellAction::isUseful(); }
 
