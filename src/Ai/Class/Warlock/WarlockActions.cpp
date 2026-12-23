@@ -46,9 +46,12 @@ bool CastSoulFireAction::isUseful()
                                          botAI->HasAura("decimation", bot));
 }
 
-// Life Tap costs health: allowed while health stands above the medium line (KC.33)
+// Life Tap costs health: allowed while health stands above the medium line (KC.33), and with enemy players about only
+// once the mana runs out
 bool CastLifeTapAction::isUseful()
 {
+    if (EnemyPicture::Around(botAI).may && !WarlockTap::ManaAsksAmongPlayers(AI_VALUE2(uint8, "mana", "self target")))
+        return false;
     return WarlockTap::HealthAllows(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
 }
 

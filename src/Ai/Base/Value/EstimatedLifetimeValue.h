@@ -42,7 +42,6 @@ public:
     float OwnDps() const { return ownDps; }
 
 protected:
-    float GetBasicDps(uint32 level);
     float GetBasicGs(uint32 level);
 
     float ownDps = 0.0f;
