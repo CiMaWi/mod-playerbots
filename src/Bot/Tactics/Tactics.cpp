@@ -1822,12 +1822,14 @@ void RunCcSelftest(ChatHandler* handler)
         bool const spells = CcOldActionName("polymorph", true) && CcOldActionName("cyclone", true) &&
                             CcOldActionName("hibernate", true) && CcOldActionName("entangling roots", true) &&
                             CcOldActionName("fear", true) && CcOldActionName("banish", true) &&
-                            CcOldActionName("repentance", true);
+                            CcOldActionName("repentance", true) && CcOldActionName("blind", true) &&
+                            CcOldActionName("gouge", true);
         check(spells, "a crowd control spell action of the old cc strategies is not muted");
         check(CcOldActionName("scare beast", false) && CcOldActionName("freezing trap", false),
               "the hunter's scare beast or freezing trap action is not muted");
         check(!CcOldActionName("entangling roots", false) && !CcOldActionName("hibernate", false) &&
-                  !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false),
+                  !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false) &&
+                  !CcOldActionName("blind", false) && !CcOldActionName("gouge", false),
               "a spell-named action that is no crowd control class is muted");
         check(!CcOldActionName("cyclone on cc", true) && !CcOldActionName("fear on cc", true) &&
                   !CcOldActionName("scare beast on cc", true) && !CcOldActionName("scare beast on cc", false) &&

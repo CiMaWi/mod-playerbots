@@ -76,6 +76,29 @@ bool CastTest(PlayerbotAI* botAI, uint32 spellId, Unit* unit, CombatTally::CastR
     botAI->castRefusal = saved;
     return castOk;
 }
+
+// KC32: the unit stands within the tool's range as the core's cast tests it (Spell::CheckRange, strict); a tool
+// cast at the bot itself (a cone or a circle round it) reaches as far as its widest effect, as the core's area
+// search measures it. The minimum range is the cast test's
+bool InToolRange(Player* bot, SpellInfo const* tool, Unit* unit)
+{
+    float const range = tool->GetMaxRange(false, bot);
+    if (range <= 0.0f)
+    {
+        float radius = 0.0f;
+        for (SpellEffectInfo const& effect : tool->Effects)
+            if (effect.IsEffect() && effect.HasRadius())
+                radius = std::max(radius, effect.CalcRadius(bot));
+        if (radius <= 0.0f)
+            return true;
+        radius += bot->GetLeewayBonusRadius() + (unit->IsControlledByPlayer() ? 0.0f : unit->GetCombatReach());
+        return bot->GetExactDist(unit) <= radius;
+    }
+    if (tool->RangeEntry->Flags != SPELL_RANGE_MELEE)
+        return bot->IsWithinCombatRange(unit, range);
+    float const bonus = bot->GetLeewayBonusRange(unit) > 0.0f ? MIN_MELEE_REACH : 2.0f * MIN_MELEE_REACH;
+    return bot->IsWithinMeleeRange(unit, std::max(range - bonus, 0.0f));
+}
 }  // namespace
 
 Unit* UpdatePickValue::Get()
@@ -230,6 +253,14 @@ private:
         in.castOk = CastTest(botAI, spellId, unit, refusal);
         if (!in.castOk)
             return ControlRules::HoldDue(in);
+
+        // Nobody walks to the unit for a hold
+        in.inRange = trapReach > 0.0f || InToolRange(bot, tool, unit);
+        if (!in.inRange)
+        {
+            refusal = CombatTally::CastRefusal::Range;
+            return ControlRules::HoldDue(in);
+        }
 
         if (!in.marked)
         {
@@ -470,7 +501,7 @@ private:
         if (!in.castOk)
             return ControlRules::ReliefDue(in);
 
-        in.inRange = InToolRange(unit);
+        in.inRange = InToolRange(bot, tool, unit);
         if (!in.inRange)
         {
             refusal = CombatTally::CastRefusal::Range;
@@ -500,29 +531,6 @@ private:
             return word;
         in.kept = ControlRules::KeptForCasts(true, CasterInReach());
         return ControlRules::ReliefDue(in);
-    }
-
-    // KC32: the unit stands within the tool's range as the core's cast tests it (Spell::CheckRange, strict); a tool
-    // cast at the bot itself (a cone or a circle round it) reaches as far as its widest effect, as the core's area
-    // search measures it. The minimum range is the cast test's
-    bool InToolRange(Unit* unit) const
-    {
-        float const range = tool->GetMaxRange(false, bot);
-        if (range <= 0.0f)
-        {
-            float radius = 0.0f;
-            for (SpellEffectInfo const& effect : tool->Effects)
-                if (effect.IsEffect() && effect.HasRadius())
-                    radius = std::max(radius, effect.CalcRadius(bot));
-            if (radius <= 0.0f)
-                return true;
-            radius += bot->GetLeewayBonusRadius() + (unit->IsControlledByPlayer() ? 0.0f : unit->GetCombatReach());
-            return bot->GetExactDist(unit) <= radius;
-        }
-        if (tool->RangeEntry->Flags != SPELL_RANGE_MELEE)
-            return bot->IsWithinCombatRange(unit, range);
-        float const bonus = bot->GetLeewayBonusRange(unit) > 0.0f ? MIN_MELEE_REACH : 2.0f * MIN_MELEE_REACH;
-        return bot->IsWithinMeleeRange(unit, std::max(range - bonus, 0.0f));
     }
 
     // An attacker alive, in the tool's reach as the interrupt pick reads it, with mana (CF.318); read once a pick
