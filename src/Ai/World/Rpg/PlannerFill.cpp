@@ -217,8 +217,8 @@ bool FriendOrGuildMate(Player* bot, uint32 asker)
 
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
 // takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. A
-// test's bot reads only its crew's offers (TestConstraints::ReadsOffer)
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
+// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
                                        uint32 crew)
 {
@@ -269,7 +269,7 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
 // fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
-// snapshot. A bot under a test's constraints asks only under asks (TestConstraints::MayAskDungeon)
+// snapshot. An isolated test bot asks only under asks (TestConstraints::MayAskDungeon)
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Set constraints)
 {
     std::vector<Goals::DungeonCandidate> candidates;

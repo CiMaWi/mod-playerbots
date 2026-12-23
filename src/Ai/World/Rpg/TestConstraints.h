@@ -197,6 +197,9 @@ constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 // the far taste reads no zone balance draws (groups-2 GR24e), so a case's far choice does not hang on where the run's
 // other bots stand; the bot's own draw is nodraw's (bit 64)
 constexpr Set NOZONEDRAW = Bit(64);
+// a test bot is set apart from free play: it forms no questing group, asks for no dungeon party and reads only its
+// crew's offers by itself. The test tools post it on every bot they hold or constrain; no other row does it (bit 65)
+constexpr Set ISOLATED = Bit(65);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -342,6 +345,9 @@ constexpr Row ROWS[] = {
      "apply"},
     {"nozonedraw", Kind::Other, NOZONEDRAW,
      "planner route build (DrawsFor, QuestGroupBoard): the bot's far taste reads no zone balance draws"},
+    {"isolated", Kind::Other, ISOLATED,
+     "questing groups (FormsQuestGroups), dungeon candidates (MayAskDungeon) and assembly offers (ReadsOffer): the "
+     "bot takes no part by itself; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -596,10 +602,12 @@ inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
 // redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
 inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
-// qgroups (groups and guilds WS13c, WS.31), read where a questing group is asked for or joined: a bot without
-// constraints forms freely while freeForming (Playerbots.QuestGroup.FreeForming), any other only under qgroups
-// (nothing to apply or undo)
-inline bool FormsQuestGroups(Set set, bool freeForming) { return (freeForming && set == 0) || (set & QGROUPS) != 0; }
+// qgroups (groups and guilds WS13c, WS.31), read where a questing group is asked for or joined: a bot forms freely
+// while freeForming (Playerbots.QuestGroup.FreeForming), an isolated one only under qgroups (nothing to apply or undo)
+inline bool FormsQuestGroups(Set set, bool freeForming)
+{
+    return (freeForming && !(set & ISOLATED)) || (set & QGROUPS) != 0;
+}
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
 // noleave, read where a questing member's break asks the one rule's review (nothing to apply)
@@ -614,13 +622,13 @@ inline bool PullWaitForced(Set set) { return (set & PULLWAIT) != 0; }
 // notaunt, read by a Taunt row's trigger (SpecRowTrigger RuleHolds; nothing to apply or undo)
 inline bool Taunts(Set set) { return !(set & NOTAUNT); }
 // asks, read where the planner's dungeon candidates are listed (PlannerService DungeonsOf; nothing to apply or undo):
-// a bot without constraints asks freely
-inline bool MayAskDungeon(Set set) { return set == 0 || (set & ASKS) != 0; }
-// The offer rule (test-tools-4 TV.8), read where the planner lists the bot's assembly offers: a bot without constraints
-// reads the offers made with no crew, a bot under constraints only its own crew's (a case without a crew reads none)
+// an isolated bot asks only under asks
+inline bool MayAskDungeon(Set set) { return !(set & ISOLATED) || (set & ASKS) != 0; }
+// The offer rule (test-tools-4 TV.8), read where the planner lists the bot's assembly offers: a free bot reads the
+// offers made with no crew, an isolated one only its own crew's (a case without a crew reads none)
 inline bool ReadsOffer(Set set, std::uint32_t botCrew, std::uint32_t offerCrew)
 {
-    return set == 0 ? offerCrew == 0 : (botCrew != 0 && botCrew == offerCrew);
+    return !(set & ISOLATED) ? offerCrew == 0 : (botCrew != 0 && botCrew == offerCrew);
 }
 // earnhour, read where the money hook feeds the income record (EarnFeed::OnMoney; nothing to apply or undo)
 inline bool ClosesEarnHour(Set set) { return (set & EARNHOUR) != 0; }
