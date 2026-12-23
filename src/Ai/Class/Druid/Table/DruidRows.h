@@ -27,15 +27,21 @@ inline constexpr auto BarkskinRow = spec::Rows(spec::Defensive("barkskin", Healt
 // Survive, feral: Survival Instincts at low health
 inline constexpr auto InstinctsRows = spec::Rows(spec::Defensive("survival instincts", HealthTier::Low));
 
-// Dispel, option "cure": Remove Curse, then Abolish Poison on the party (Cure Poison is its action's alternative)
+// Dispel, option "cure": Remove Curse, then Abolish Poison on the party, Cure Poison until that is known
 inline constexpr auto CureRows =
     spec::Rows(spec::Dispel("remove curse on party", DispelOn::Party, DispelType::Curse).Option("cure"),
-               spec::Dispel("abolish poison on party", DispelOn::Party, DispelType::Poison).Option("cure"));
+               spec::Dispel("abolish poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
+               spec::Dispel("cure poison on party", DispelOn::Party, DispelType::Poison)
+                   .Requires(spec::NotKnows("abolish poison"))
+                   .Option("cure"));
 
 // Dispel, feral: the same while solo, with no option (a grouped feral has a healer; KC.219)
 inline constexpr auto FeralCureRows =
     spec::Rows(spec::Dispel("remove curse on party", DispelOn::Party, DispelType::Curse).When(spec::Solo()),
-               spec::Dispel("abolish poison on party", DispelOn::Party, DispelType::Poison).When(spec::Solo()));
+               spec::Dispel("abolish poison on party", DispelOn::Party, DispelType::Poison).When(spec::Solo()),
+               spec::Dispel("cure poison on party", DispelOn::Party, DispelType::Poison)
+                   .Requires(spec::NotKnows("abolish poison"))
+                   .When(spec::Solo()));
 
 // Heal: Regrowth on the bot at low health, Healing Touch before Regrowth is known; the heal steps out of the form
 // through its action's prerequisites, which wait for the mana of the heal and the form's return (KC.219)
