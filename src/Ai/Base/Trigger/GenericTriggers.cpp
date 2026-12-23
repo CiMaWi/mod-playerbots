@@ -85,6 +85,9 @@ bool PetAttackTrigger::IsActive()
     facts.botAttacksTarget = bot->GetVictim() == target && target->IsAlive();
     facts.dungeonOutOfCombat = bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat();
 
+    Creature const* const creature = target->ToCreature();
+    bool const untouched = creature && !creature->IsDamagedByPlayer();
+
     // One unit of the pet's kind that the order is due for is enough (Feral Spirit's second wolf)
     auto const due = [&](Unit* unit)
     {
@@ -97,6 +100,9 @@ bool PetAttackTrigger::IsActive()
         facts.returning = charmInfo->IsReturning();
         facts.commandFollow = charmInfo->IsCommandFollow();
         facts.channelling = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+        float const swing =
+            (unit->GetFloatValue(UNIT_FIELD_MINDAMAGE) + unit->GetFloatValue(UNIT_FIELD_MAXDAMAGE)) / 2.0f;
+        facts.weakUntouched = untouched && PetRules::Weak(static_cast<float>(target->GetHealth()), swing);
         return PetRules::Orders(facts);
     };
     // The units' own state first: the control reading (an aura, then the group's claims) only when it decides

@@ -12,7 +12,6 @@
 #include "EnemyPicture.h"
 #include "FoodActions.h"
 #include "GameTime.h"
-#include "GatherPassBy.h"
 #include "Group.h"
 #include "ItemUse.h"
 #include "Live.h"
@@ -127,12 +126,7 @@ public:
 
         Player const* const player = victim->ToPlayer();
         if (!player)
-        {
-            // Economy EC9b: the bot's own hit on its kill on the way
-            if (PlayerbotAI* const botAI = BotOf(attacker))
-                GatherPassBy::NoteWayHit(botAI, victim->GetGUID());
             return;
-        }
         bool const crosses = BotEvents::CrossesHealthBand(victim->GetHealth(), damage, victim->GetMaxHealth());
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
         {
