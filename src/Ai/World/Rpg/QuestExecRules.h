@@ -430,8 +430,9 @@ inline bool StallTries(QuestRecord const& quest, std::uint32_t mapId, float x, f
 }
 
 // What a seek or an engagement sees of an object (WT35e): spawned and ready (not in use, selectable, active for the
-// bot's quests), passed over in this run, a container and whether it holds an item the bot needs, in reach, and for
-// a container in reach whether the loot path can open it (its key or skill, LootObject::IsLootPossible)
+// bot's quests), passed over in this run, a container and whether it holds an item the bot needs, in reach, and
+// whether the bot in reach can open it: a container by the loot path (its key or skill, LootObject::IsLootPossible),
+// any other object by its lock (OpeningOf)
 struct ObjectSeen
 {
     bool present{false};
@@ -454,10 +455,68 @@ enum class ObjectAct : std::uint8_t
     Skip,    // gone, passed over, or a container with nothing the bot needs: the next object
     Wait,    // in use (another's use, a goober's close time): not held, but the place is not tried while it lasts
     Walk,    // into reach
-    Locked,  // a container the bot cannot open: passed over, and the run remembers it
+    Locked,  // one the bot cannot open: passed over, and the run remembers it
     Loot,    // a container: the loot path opens and loots it
-    Use      // any other object: one use through its handler
+    Use      // any other object: one use as a client makes it (OpeningOf)
 };
+
+// Planner-5 PY23: one case of an object's lock, as the bot meets it (ObjectUse.cpp reads it from the lock and the bags)
+struct LockCase
+{
+    enum class Kind : std::uint8_t
+    {
+        None,  // no case (a lock of only these is free)
+        Key,
+        Skill,
+        Other  // a lock's spell or an unknown kind: never opened here
+    };
+    Kind kind{Kind::None};
+    bool held{false};        // a key: in the bags
+    bool opensLocks{false};  // a key: its own use casts at the lock
+    bool needsSkill{false};  // a skill case with a skill line behind it (picking, herbs, ore): its value counts
+    bool hasSpell{false};    // a skill case: an opening spell for its lock type exists
+};
+
+// How a client opens an object: the plain use, the lock's opening spell cast at it, or the key used on it
+enum class ObjectWay : std::uint8_t
+{
+    Use,
+    Spell,
+    Key,
+    Locked
+};
+
+struct ObjectOpening
+{
+    ObjectWay way{ObjectWay::Locked};
+    std::size_t slot{0};  // the lock case that opens it (Spell, Key)
+};
+
+// Planner-5 PY23: the core takes the plain use only of an object without a lock case, or when the first key held opens
+// no lock by its use (GameObject::CanBeUsedDirectlyBy); it drops every other one without a word
+template <std::size_t N>
+constexpr ObjectOpening OpeningOf(std::array<LockCase, N> const& lock)
+{
+    bool any = false;
+    std::size_t key = N;
+    std::size_t spell = N;
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        LockCase const& entry = lock[i];
+        any = any || entry.kind != LockCase::Kind::None;
+        if (key == N && entry.kind == LockCase::Kind::Key && entry.held)
+            key = i;
+        if (spell == N && entry.kind == LockCase::Kind::Skill && !entry.needsSkill && entry.hasSpell)
+            spell = i;
+    }
+    if (!any || (key < N && !lock[key].opensLocks))
+        return {ObjectWay::Use, 0};
+    if (spell < N)
+        return {ObjectWay::Spell, spell};
+    if (key < N)
+        return {ObjectWay::Key, key};
+    return {};
+}
 
 inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
 {
@@ -471,7 +530,7 @@ inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
         return ObjectAct::Walk;
     if (seen.chest)
         return seen.opens ? ObjectAct::Loot : ObjectAct::Locked;
-    return ObjectAct::Use;
+    return seen.opens ? ObjectAct::Use : ObjectAct::Locked;
 }
 
 // What a seek or an engagement sees of a talk creature (WT35f): alive and in the world, passed over in this run, one

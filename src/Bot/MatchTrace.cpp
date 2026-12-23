@@ -27,6 +27,7 @@
 #include "MatchLog.h"
 #include "MatchLogConfig.h"
 #include "NaturalTrace.h"
+#include "NewRpgAction.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -873,6 +874,7 @@ public:
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
+        NewRpgDoQuestAction::NoteOpened(spell, caster);
         Awareness::OnSpellCast(spell, caster);
         if (NaturalTrace::Any())
             NaturalTrace::OnSpellCast(spell, caster, spellInfo);

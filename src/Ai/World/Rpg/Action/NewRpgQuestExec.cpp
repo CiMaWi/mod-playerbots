@@ -1221,6 +1221,7 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.openSpell = 0;
     data.sightPoints = 0;  // QS29: per hold; the left set stays for the status
     data.repointAt = 0;
     ResetWalk(data);

@@ -404,6 +404,38 @@ void SeekSources()
     Check(capped.size() == SEEK_ENTRIES && capped.front() == 119, "at most SEEK_ENTRIES, the likeliest kept");
 }
 
+// Planner-5 PY23: how a client opens an object by its lock (OpeningOf); the core drops the plain use of the others
+void ObjectOpenings()
+{
+    using Kind = LockCase::Kind;
+    using Lock = std::array<LockCase, 8>;
+    auto const way = [](Lock const& lock) { return OpeningOf(lock).way; };
+    LockCase const skill{.kind = Kind::Skill, .hasSpell = true};
+    LockCase const picked{.kind = Kind::Skill, .needsSkill = true, .hasSpell = true};
+    LockCase const plainKey{.kind = Kind::Key, .held = true};
+    LockCase const openingKey{.kind = Kind::Key, .held = true, .opensLocks = true};
+    LockCase const noKey{.kind = Kind::Key};
+    LockCase const noOpeningKey{.kind = Kind::Key, .opensLocks = true};
+
+    Check(way(Lock{}) == ObjectWay::Use, "no lock case: the plain use");
+    // Quest 953's objects (lock 43), quest 1884's heaps (lock 99) and the raid's objects (lock 1635: its case names a
+    // skill value of 1, but no skill line stands behind its type)
+    Check(way(Lock{skill}) == ObjectWay::Spell, "a skill case without a skill line: its opening spell at the object");
+    Check(OpeningOf(Lock{noKey, skill}).slot == 1 && way(Lock{noKey, skill}) == ObjectWay::Spell,
+          "a key case not held beside such a skill case: the spell of the skill's case");
+    Check(way(Lock{LockCase{.kind = Kind::Skill}}) == ObjectWay::Locked, "a skill case no spell opens is locked");
+    Check(OpeningOf(Lock{LockCase{.kind = Kind::Skill}, skill}).slot == 1, "either skill case serves (lock 57)");
+    Check(way(Lock{picked}) == ObjectWay::Locked, "a skill case that asks a skill's value is locked");
+    Check(way(Lock{noKey}) == ObjectWay::Locked, "a key not held is locked");
+    Check(way(Lock{noOpeningKey}) == ObjectWay::Locked, "an opening key not held is locked");
+    Check(way(Lock{plainKey}) == ObjectWay::Use, "a key held whose use opens no lock: the plain use");
+    Check(way(Lock{openingKey}) == ObjectWay::Key && OpeningOf(Lock{picked, openingKey}).slot == 1,
+          "a key held whose use opens locks: the key used on the object");
+    Check(way(Lock{skill, plainKey}) == ObjectWay::Use, "a plain key held decides before the skill case, as the core");
+    Check(way(Lock{openingKey, plainKey}) == ObjectWay::Key, "the first key held decides, as the core");
+    Check(way(Lock{LockCase{.kind = Kind::Other}}) == ObjectWay::Locked, "a lock's own spell is locked");
+}
+
 // WT35e: what the executor does with an object it sees, and the locked end. The seek of a chest objective takes its
 // item's object sources, the likeliest first
 void ObjectVerdicts()
@@ -413,6 +445,8 @@ void ObjectVerdicts()
     goober.ready = true;
     Check(ObjectVerdict(goober) == ObjectAct::Walk, "an object out of reach is walked to");
     goober.inReach = true;
+    Check(ObjectVerdict(goober) == ObjectAct::Locked, "an object whose lock the bot cannot open is locked");
+    goober.opens = true;
     Check(ObjectVerdict(goober) == ObjectAct::Use, "an object in reach is used once through its handler");
     // G352: Syrise used the Shrine 2.6 yd short of her stand point, in reach while her approach still walked
     ObjectSeen early = goober;
@@ -1309,6 +1343,7 @@ void All(Maker const& make)
     Dispatch(make);
     RefusalAtStart(make);
     SeekSources();
+    ObjectOpenings();
     ObjectVerdicts();
     TalkVerdicts();
     MetNeverWorked(make);

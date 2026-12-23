@@ -188,15 +188,6 @@ ItemUse::Request RequestFor(Item* item, Creature* creature, GameObject* go, Plan
     return request;
 }
 
-// The result word of the bot's last ItemUse row (the framework's ring), empty when it has none
-std::string LastUseResult(PlayerbotAI* botAI)
-{
-    if (!botAI->botItems || !botAI->botItems->lastCount)
-        return {};
-    ItemUse::BotItems const& items = *botAI->botItems;
-    return items.lastUses[(items.lastHead + ItemUse::LAST_USES - 1) % ItemUse::LAST_USES].result;
-}
-
 // Questing-2 QS29: the held object goes into the status's left set (its pass-over follows)
 void LeaveObject(NewRpgInfo::DoQuest& data)
 {
@@ -299,7 +290,7 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         if (ItemUse::Pending(bot))
             return true;
         data.usePending = false;
-        if (LastUseResult(botAI).rfind("interrupted", 0) == 0 && ++data.useTries < Planner::QuestExec::USE_RETRIES)
+        if (ItemUse::LastInterrupted(bot) && ++data.useTries < Planner::QuestExec::USE_RETRIES)
         {
             data.useAskedAt = getMSTime();  // stands still and asks again
             return true;
