@@ -13,6 +13,7 @@
 #include "Awareness.h"
 #include "CcTacticStrategy.h"
 #include "Chat.h"
+#include "DispelFacts.h"
 #include "Event.h"
 #include "FoodActions.h"
 #include "GenericBuffUtils.h"
