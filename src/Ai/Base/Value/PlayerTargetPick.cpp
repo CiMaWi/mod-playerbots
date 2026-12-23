@@ -435,6 +435,11 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     TargetRules::Bar const bar = BarOf(unit);
     sight.heals += bar == TargetRules::Bar::Heal ? 1 : 0;
     sight.damages += bar == TargetRules::Bar::Damage ? 1 : 0;
+    if (sight.heals + sight.damages >= TargetRules::HEALER_READINGS)
+    {
+        sight.heals /= 2;
+        sight.damages /= 2;
+    }
     Player const* const player = unit->ToPlayer();
     facts.healer = player && LooksLikeHealer(player, sight);
     facts.tough = TargetRules::ToughShare(static_cast<float>(unit->GetHealth()), sides.averageHealth,

@@ -529,10 +529,12 @@ void Kinds()
     Check(!IsHealer({false, false, 9.0f, 5, 0}), "a class that cannot heal is no healer");
     Check(IsHealer({true, false, HEALER_MANA, 0, 0}), "a healer's class with a caster's mana looks like one");
     Check(!IsHealer({true, false, 1.5f, 0, 0}), "with a fighter's mana it does not");
-    Check(IsHealer({true, false, 1.5f, 1, 0}), "until it is seen healing");
-    Check(!IsHealer({true, false, 9.0f, 0, 1}), "nor one that casts damage");
-    Check(IsHealer({true, false, 9.0f, 2, 6}) && !IsHealer({true, false, 9.0f, 1, 9}),
-          "a healer casts some damage, one heal makes none");
+    Check(!IsHealer({true, false, 1.5f, 3, 0}) && IsHealer({true, false, 1.5f, HEALER_GUESS, 0}),
+          "one heal changes nothing, a few seconds of healing do");
+    Check(IsHealer({true, false, 9.0f, 0, 6}) && !IsHealer({true, false, 9.0f, 0, 60}),
+          "one damage spell changes nothing with a caster's mana, a rotation does");
+    Check(IsHealer({true, false, 9.0f, 20, 60}) && !IsHealer({true, false, 9.0f, 2, 60}),
+          "a healer casts some damage, a damage dealer heals now and then");
     Check(!IsHealer({true, true, 9.0f, 5, 0}), "nor one in a form that does not heal");
 
     Check(ToughShare(20000.0f, 20000.0f, 1.0f, 0.0f) == 1.0f, "armour does not stop spells");

@@ -27,9 +27,11 @@ constexpr float LOW_HEALTH_TOP = 0.45f;   // [E] the finish bonus starts here
 constexpr float LOW_HEALTH_FULL = 0.25f;  // [E] and is whole from here down
 constexpr float TOUGH_TOP = 4.0f;         // [E] no enemy counts as tougher
 constexpr float HEALER_MANA = 3.5f;       // [E] a mana bar this much larger belongs to a caster
-constexpr std::uint32_t HEALER_DAMAGES = 3;  // [E] a healer is seen casting damage up to so much more often
-constexpr float NEAR_S = 3.0f;               // [E] a player within this goes before creatures (VG.5)
-constexpr float NEAR_CURRENT_S = 6.0f;       // [E] the same for the current target and a human's wish
+constexpr std::uint32_t HEALER_DAMAGES = 3;     // [E] a healer is seen casting damage up to so much more often
+constexpr std::uint32_t HEALER_GUESS = 8;       // [E] readings of cast bars that its mana bar is worth
+constexpr std::uint32_t HEALER_READINGS = 120;  // [E] with so many the older ones count half
+constexpr float NEAR_S = 3.0f;                  // [E] a player within this goes before creatures (VG.5)
+constexpr float NEAR_CURRENT_S = 6.0f;          // [E] the same for the current target and a human's wish
 
 enum class Armour : std::uint8_t
 {
@@ -235,10 +237,12 @@ constexpr bool IsHealer(HealerSigns const& signs)
 {
     if (!signs.healerClass || signs.damageForm)
         return false;
-    // Healers cast damage spells too, the others hardly a heal
-    if (!signs.heals && !signs.damages)
-        return signs.mana >= HEALER_MANA;
-    return signs.heals * HEALER_DAMAGES >= signs.damages;
+    // The mana bar is the first guess, a few seconds of cast bars outweigh it. Healers cast damage spells too, the
+    // others hardly a heal
+    bool const caster = signs.mana >= HEALER_MANA;
+    std::uint32_t const heals = signs.heals + (caster ? HEALER_GUESS : 0);
+    std::uint32_t const damages = signs.damages + (caster ? 0 : HEALER_GUESS);
+    return heals * HEALER_DAMAGES >= damages * (caster ? 1 : HEALER_DAMAGES);
 }
 
 // What armour of its kind takes off a physical hit, over what is left: an estimate from what the enemy wears

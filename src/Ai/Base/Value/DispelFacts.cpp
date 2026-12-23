@@ -65,11 +65,16 @@ bool IsMark(SpellInfo const* spell)
     return DispelRules::IsMark(auras);
 }
 
-// Whether the unit is, or belongs to, a player the bot fights: not itself, nor a mate, whom a creature may control
+// Whether the unit is, or belongs to, a player the bot fights: not itself, nor a mate, whom a creature may control, but
+// for a duel
 bool OfEnemyPlayer(Player* bot, Unit* unit)
 {
     Player* const player = unit ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-    return player && player != bot && !player->IsInSameRaidWith(bot) && !player->IsFriendlyTo(bot);
+    if (!player || player == bot)
+        return false;
+    if (bot->duel && bot->duel->State == DUEL_STATE_IN_PROGRESS && bot->duel->Opponent == player)
+        return true;
+    return !player->IsInSameRaidWith(bot) && !player->IsFriendlyTo(bot);
 }
 
 // The types a cast takes off a unit, those of the spells its aura keeps casting (Abolish Disease) included
@@ -208,7 +213,7 @@ void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit)
 
 bool MarkWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit)
 {
-    SpellInfo const* const info = unit->IsPlayer() ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    SpellInfo const* const info = OfEnemyPlayer(botAI->GetBot(), unit) ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!info || !IsMark(info))
         return false;
     ObjectGuid const marked(RemovedBy(botAI).MarkWaitsFor(spellId, getMSTime()));
