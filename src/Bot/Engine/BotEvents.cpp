@@ -204,6 +204,10 @@ public:
     {
         if (Player* const player = victim ? victim->ToPlayer() : nullptr)
             Live::NoteDamage(player, damage, absorbed, (schoolMask & SPELL_SCHOOL_MASK_NORMAL) != 0);
+        // OnDamage hears only of what is left of a hit
+        if (!damage && absorbed)
+            if (PlayerbotAI* const botAI = BotOf(victim))
+                botAI->Notify(BotEvents::Damage);
     }
 
     void OnAuraApply(Unit* unit, Aura* aura) override

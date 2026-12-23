@@ -8,6 +8,7 @@
 
 #include <algorithm>
 
+#include "BotSkill.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "RogueOpeningRules.h"

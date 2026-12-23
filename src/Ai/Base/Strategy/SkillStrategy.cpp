@@ -93,6 +93,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"pain suppression on party", C::Defensive},
         {"guardian spirit on party", C::Defensive},
         {"hand of freedom on party", C::Defensive},
+        {"master's call on party", C::Defensive},
         {"dispersion", C::Defensive},
         {"blink back", C::Defensive},
         {"stoneform", C::Defensive},
@@ -169,6 +170,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"heroic fury", C::CrowdControlBreak},
         {"lichborne", C::CrowdControlBreak},
         {"hand of freedom", C::CrowdControlBreak},
+        {"master's call", C::CrowdControlBreak},
         // Freeing a party member from crowd control (G5a's Dispel tactic)
         {"dispel cc on party", C::Dispel},
         // Target switches ("attack my target" is a command from the master and is not delayed)
@@ -226,7 +228,8 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
 {
     // What only helps the feet
     static std::unordered_set<std::string> const movement = {"hand of freedom", "hand of freedom on party",
-                                                             "escape artist", "heroic fury"};
+                                                             "escape artist", "heroic fury",
+                                                             "master's call", "master's call on party"};
     if (movement.count(name))
         return ReactionAnswer::BreakMovement;
 
