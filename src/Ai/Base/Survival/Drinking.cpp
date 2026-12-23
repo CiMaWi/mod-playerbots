@@ -199,7 +199,7 @@ bool DrinkTrigger::IsActive()
         {
             LookIntoBags(botAI, *drinking, nowMs);
             facts.drink = drinking->drink;
-            facts.food = drinking->food && !facts.healer && !HealerNear(bot);
+            facts.food = drinking->food && !facts.healer && facts.healthPct < DrinkRules::FULL_PCT && !HealerNear(bot);
             wants = (DrinkRules::WantsMana(facts) || DrinkRules::WantsHealth(facts)) && !Flees(botAI);
         }
         if (!wants)
@@ -278,11 +278,16 @@ bool FightDrinkAction::Execute(Event /*event*/)
         bot->AttackStop();
     if (drinking->state.Now() == DrinkRules::Phase::Sit && !drinking->facts.seated)
     {
-        // food that gives both counts as a drink too
-        bool const mana = drinking->facts.drink && drinking->facts.manaPct < DrinkRules::FULL_PCT;
-        Action* const drink = context->GetAction(mana ? "drink" : "eat");
+        // both at once when both are low, as a player sits down to them
+        auto const start = [this](char const* name)
+        {
+            Action* const action = context->GetAction(name);
+            return action && action->isPossible() && action->Execute(Event("fight drink"));
+        };
+        bool const drank = drinking->facts.drink && drinking->facts.manaPct < DrinkRules::FULL_PCT && start("drink");
+        bool const ate = drinking->facts.food && drinking->facts.healthPct < DrinkRules::FULL_PCT && start("eat");
         // refused: again at the next look, until the rule ends the plan (DrinkRules::SIT_MS)
-        if (!drink || !drink->isPossible() || !drink->Execute(Event("fight drink")))
+        if (!drank && !ate)
             return false;
         drinking->facts.seated = true;
     }

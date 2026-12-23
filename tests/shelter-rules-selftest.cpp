@@ -74,6 +74,15 @@ void Begins()
     Check(stays.Step(behind), "alone: no mate waits, it stays until it is healed up");
     behind.healthPct = 96.0f;
     Check(!stays.Step(behind) && stays.LastEnd() == End::Well, "alone: healed up");
+    State chased;
+    chased.Step(last);
+    Facts next = last;
+    next.nowMs = 1000 + WALK_MS;
+    Check(!chased.Step(next) && chased.LastEnd() == End::Place, "alone: no way there in time");
+    next.nowMs += 100;
+    Check(!chased.Step(next), "alone: a walk that failed is refused too");
+    next.nowMs += REFUSE_MS;
+    Check(chased.Step(next), "alone: and tried again later");
     refuses([](Facts& f) { f.healthPct = 80.0f; }, "begin: healthy");
     refuses([](Facts& f) { f.mends = false; }, "begin: nothing heals it there");
     refuses([](Facts& f) { f.shooters = 0; }, "begin: nobody shoots");

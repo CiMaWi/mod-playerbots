@@ -112,6 +112,7 @@ void Read(PlayerbotAI* botAI, Shelter& shelter)
     facts.healer = PlayerbotAI::IsHeal(bot);
     facts.alone = LastHealer(bot);
     ItemUse::BotUsable const* const usable = botAI->botUsable.get();
+    // food counts once the drinking rule has looked into the bags: without that rule nothing would make the bot eat
     facts.mends = facts.healer || HealerNear(bot) || (usable->drinking && usable->drinking->food);
     facts.mateSeconds = facts.healer ? MateSeconds(botAI) : LiveRules::NO_LOSS_SECONDS;
     facts.held = bot->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT);

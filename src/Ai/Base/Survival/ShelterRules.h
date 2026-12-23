@@ -12,7 +12,8 @@
 #include <string_view>
 
 // PvP survival (VR14): when a bot in trouble leaves the sight of the enemies who shoot at it, and when it comes back.
-// Pure: the game side reads the facts and walks
+// The last healer of an arena side goes sooner and stays until it is healed. Pure: the game side reads the facts and
+// walks
 namespace ShelterRules
 {
 constexpr float TROUBLE_SECONDS = 8.0f;        // it begins under this ...
@@ -26,8 +27,8 @@ constexpr float MATE_SECONDS = 6.0f;           // a healer comes back for a mate
 constexpr std::uint32_t HOLD_MS = 2000;        // it lasts at least this long
 constexpr std::uint32_t WALK_MS = 5000;        // the way to the place
 constexpr std::uint32_t FOLLOWED_MS = 2000;    // seen or hit this long at a stretch, no new place: no shelter
-constexpr std::uint32_t MOST_MS = 12000;       // the enemies have the mates alone for this long at most
-constexpr std::uint32_t REFUSE_MS = 8000;      // no new one after an end other than Well
+constexpr std::uint32_t MOST_MS = 12000;       // the enemies have the mates alone for so long; no limit without mates
+constexpr std::uint32_t REFUSE_MS = 8000;  // no new one after an end other than Well; the last healer: Followed, Place
 
 struct Facts
 {
@@ -87,8 +88,7 @@ public:
     {
         if (!_on)
         {
-            if ((facts.alone || !Refused(facts.nowMs)) && Wants(facts) && facts.place &&
-                facts.walkSeconds + ARRIVAL_SPARE_SECONDS < facts.liveS)
+            if (!Bars(facts) && Wants(facts) && facts.place && facts.walkSeconds + ARRIVAL_SPARE_SECONDS < facts.liveS)
                 Begin(facts.nowMs);
             return _on;
         }
@@ -108,6 +108,12 @@ public:
     {
         // by the time left, so an old end does not refuse again half a clock later
         return _refused && _refuseUntilMs - nowMs - 1u < REFUSE_MS;
+    }
+
+    // The last healer goes again at once, unless the last walk did not get it out of sight
+    bool Bars(Facts const& facts) const
+    {
+        return Refused(facts.nowMs) && !(facts.alone && _end != End::Followed && _end != End::Place);
     }
 
     bool On() const { return _on; }
