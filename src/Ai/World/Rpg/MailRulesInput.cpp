@@ -13,6 +13,7 @@
 #include "GameTime.h"
 #include "GuildBankStore.h"
 #include "GuildOrderBoard.h"
+#include "GuildOrderWork.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -103,6 +104,11 @@ std::vector<MailIn> BuildMailIn(PlayerbotAI* botAI)
         in.unread = !(mail->checked & MAIL_CHECK_MASK_READ);
         in.hasText = (mail->checked & MAIL_CHECK_MASK_HAS_BODY) != 0;
         in.money = mail->money;
+        uint32 order = 0;
+        GuildOrderRules::MailRead const read = Guilds::ReadOrderMail(bot, mail, order);
+        in.orderPending = read.step == GuildOrderRules::MailStep::Tell;
+        in.orderOver = read.step == GuildOrderRules::MailStep::SendBack;
+        in.order = read.tell ? order : 0;
         bool unresolved = false;
         for (MailItemInfo const& info : mail->items)
         {

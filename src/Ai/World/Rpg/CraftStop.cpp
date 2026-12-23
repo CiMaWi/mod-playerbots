@@ -5,8 +5,8 @@
  */
 
 // A craft errand's stop: which crafts it starts (the skill path's queue, then the disenchant outlet) and the disenchant
-// row. A craft for the bot itself leaves what it holds for a guild order (Guilds::OwnInBags). The visit itself, its
-// casts and its record are CraftVisit.cpp's
+// row. A guildmate's order comes before them (guilds WGU4c). A craft for the bot itself leaves what it holds for a
+// guild order (Guilds::OwnInBags). The visit itself, its casts and its record are CraftVisit.cpp's
 
 #include <algorithm>
 #include <memory>
@@ -22,14 +22,17 @@
 #include "GoalInterface.h"
 #include "GuildBankStore.h"
 #include "GuildOrderBoard.h"
+#include "GuildOrderWork.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
+#include "ItemWorthRules.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "SaleInputRules.h"
@@ -37,6 +40,7 @@
 #include "SkillPathTypes.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
+#include "WorldTravelConfig.h"
 
 namespace BankMail
 {
@@ -112,6 +116,20 @@ std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleIn
 }
 }  // namespace
 
+std::vector<CraftOrder> GuildOrderCrafts(PlayerbotAI* botAI)
+{
+    std::vector<CraftOrder> crafts;
+    std::vector<Guilds::OrderCraft> const owed = Guilds::OrderCrafts(botAI);
+    std::shared_ptr<Recipes::RecipeIndex const> const index = owed.empty() ? nullptr : Planner::CurrentRecipeIndex();
+    for (Guilds::OrderCraft const& each : owed)
+        if (Recipes::Recipe const* recipe = index ? index->RecipeOf(each.spell) : nullptr)
+        {
+            CraftOrder& order = crafts.emplace_back(CraftOrder{each.spell, 0, recipe->focus, each.casts});
+            order.guildOrder = each.order;
+        }
+    return crafts;
+}
+
 bool CanCraftHere(PlayerbotAI* botAI, Recipes::Recipe const& recipe, float reach)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
@@ -176,6 +194,14 @@ std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWor
 {
     // Economy EC60: no trip for a craft at the bot's own fire while its spell cools
     Player* bot = botAI ? botAI->GetBot() : nullptr;
+    for (CraftOrder const& order : GuildOrderCrafts(botAI))
+        if (order.focus && OwnFireOf(bot, order.focus) != CraftRules::OwnFire::Cooling)
+        {
+            queueWorthCopper = WorldTravel::FavourWorth(WorldTravel::CurrentRates(
+                botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+                sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]));
+            return order;
+        }
     std::size_t at = 0;
     std::optional<CraftOrder> order = QueuedCraft(botAI, 0, at, queueWorthCopper);
     while (order && (!order->focus || OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling))
@@ -196,7 +222,16 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     char const* reason = "no_craft";
     TownRun& run = botAI->bankMail.townRun;
     std::optional<StationSpot> spot;
-    // Economy EC15b: the town run's own craft first, once
+    for (CraftOrder& order : GuildOrderCrafts(botAI))
+    {
+        if (std::find(run.orders.begin(), run.orders.end(), order.guildOrder) != run.orders.end() ||
+            !StationFor(bot, order, reach, spot) || !BeginCraftVisit(botAI, order, spot ? &*spot : nullptr))
+            continue;
+        run.orders.push_back(order.guildOrder);
+        run.began = true;
+        return true;
+    }
+    // Economy EC15b: then the town run's own craft, once
     char const* runRefusal = nullptr;
     if (first && run.recipe && !run.crafted)
     {
@@ -266,7 +301,7 @@ bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach)
     }
     tried = static_cast<uint8>(CRAFT_STOP_QUEUE + STOP_PROCESSES);
     // Only the stop's first look writes its row: a later one ends the crafts the stop did (the town run's too)
-    if (first && !run.crafted)
+    if (first && !run.crafted && run.orders.empty())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "craft", runRefusal ? runRefusal : reason, 0.0f);
     return false;
 }

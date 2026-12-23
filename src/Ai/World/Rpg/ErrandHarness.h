@@ -2518,6 +2518,19 @@ inline void GuildBankJoins(std::vector<Check>& checks)
         PlanHasKind(last, ErrandKind::GuildBank) && far.Stops.empty() && far.Refused.size() == 1,
         Describe(last) + " / " + Describe(far));
 
+    // Guilds WGU4c: a guildmate waits for a mail
+    ErrandSnapshot owing = GovernedBot(20, 0);
+    WithServices(owing, {}, {{MAILBOX_ID, At(310.0f, 10.0f), SERVICE_MAILBOX}});
+    TripPlan const idle = Plan(owing, Request(owing), TripProviders());
+    owing.OrderMail = true;
+    TripPlan const near = Plan(owing, Request(owing), TripProviders());
+    WithServices(owing, {}, {{MAILBOX_ID, At(3000.0f, 0.0f), SERVICE_MAILBOX}});
+    TripPlan const distant = Plan(owing, Request(owing), TripProviders());
+    Add(checks, "guild order: a mail owed makes a trip to a near mailbox, none to a far one",
+        !PlanHasKind(idle, ErrandKind::Mail) && PlanHasKind(near, ErrandKind::Mail) && distant.Stops.empty() &&
+            distant.Refused.size() == 1,
+        Describe(near) + " / " + Describe(distant));
+
     Add(checks, "guild bank: the errand kind is named guild_bank and appended last, its service bit distinct",
         std::string(ErrandKindName(ErrandKind::GuildBank)) == "guild_bank" && ERRAND_KIND_COUNT == 21 &&
             ServiceBitsDistinct() && SERVICE_GUILD_BANK < (1u << SERVICE_STOCK_SHIFT) &&

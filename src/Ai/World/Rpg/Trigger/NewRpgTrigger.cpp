@@ -15,6 +15,7 @@
 #include "GoalModel.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InventorySlots.h"
 #include "ItemWorthRules.h"
 #include "NewRpgErrandInternal.h"
@@ -80,6 +81,16 @@ char const* ErrandRefusal(PlayerbotAI* botAI, bool sickErrandOpen)
     if (bot->GetMap()->Instanceable())
         return "instance";
     return nullptr;
+}
+
+// A trip the bot owes a guildmate (guilds WGU4c): 1 a mail, 2 a craft at a station, 0 none
+uint8 FavourOf(PlayerbotAI* botAI)
+{
+    if (Guilds::HasOrderMail(botAI))
+        return 1;
+    std::vector<BankMail::CraftOrder> const crafts = BankMail::GuildOrderCrafts(botAI);
+    return std::any_of(crafts.begin(), crafts.end(), [](BankMail::CraftOrder const& craft) { return craft.focus; }) ? 2
+                                                                                                                    : 0;
 }
 
 // The test probe (planning WT63c): the errand check's answer of a test-constrained bot, one line per check
@@ -253,5 +264,9 @@ bool InventoryPressureTrigger::IsActive()
     if (probe)
         ProbeCheck(botAI, Acore::StringFormat("look repair {} need {} index {}", WorldTravel::NeedLevelWord(repair),
                                               needed ? 1 : 0, Planner::UpkeepIndexReady() ? 1 : 0));
-    return repairRose || needsRose;
+    // What a guildmate waits for speaks at each new step of it: the mail, then the craft, then the mail (guilds WGU4c)
+    uint8 const favour = FavourOf(botAI);
+    bool const favourNew = favour && favour != measure.FavourSpoken;
+    measure.FavourSpoken = favour;
+    return repairRose || needsRose || favourNew;
 }

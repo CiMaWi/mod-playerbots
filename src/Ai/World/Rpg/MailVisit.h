@@ -40,6 +40,10 @@ class PlayerbotAI;
 // Guilds WGU4a: a visit can carry one mail to send. It goes after the takes (their money may pay the postage), is
 // checked by JudgeSend, tried once, and read back from the bags and the purse. Its end is one `mail` decision row of
 // choice `send` and BotBankMail::lastSend, whatever ended the visit.
+//
+// Guilds WGU4c: then the mails the bot owes for its guild orders, each with the same check and row (GuildOrderWork.h).
+// A mail takes whole stacks, so a stack may be split before one. A mail of materials for an order that is over goes
+// back to its sender unopened.
 namespace BankMail
 {
 // A mailbox's spawn: the planner's service index entry nearest the bot on its map (no entry: the mailbox is looked
@@ -51,6 +55,7 @@ bool QueueMarkRead(Player* bot, ObjectGuid const& mailbox, uint32 mailId);
 bool QueueTakeMoney(Player* bot, ObjectGuid const& mailbox, uint32 mailId);
 bool QueueTakeItem(Player* bot, ObjectGuid const& mailbox, uint32 mailId, uint32 itemLowGuid);
 bool QueueDelete(Player* bot, ObjectGuid const& mailbox, uint32 mailId);
+bool QueueReturn(Player* bot, ObjectGuid const& mailbox, uint32 mailId);
 bool QueueMailStep(Player* bot, ObjectGuid const& mailbox, Step const& step);
 
 // World thread or the bot's map thread: the nearest mailbox spawn on the bot's map; refusal names why there is none

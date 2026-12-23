@@ -18,7 +18,10 @@
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GameTime.h"
+#include "GuildBook.h"
+#include "GuildOrderWork.h"
 #include "InventorySlots.h"
+#include "Item.h"
 #include "Log.h"
 #include "Mail.h"
 #include "MailRulesInput.h"
@@ -89,6 +92,19 @@ bool QueueSend(Player* bot, ObjectGuid const& mailbox, MailSendOrder const& orde
 
 static_assert(SEND_ITEMS_MAX == MAX_MAIL_ITEMS);
 
+// CMSG_SPLIT_ITEM as the client writes it: a part of a bag stack onto an empty slot
+bool QueueSplit(Player* bot, Guilds::SplitOff const& split)
+{
+    WorldSession* session = bot->GetSession();
+    if (!session)
+        return false;
+
+    WorldPacket* packet = new WorldPacket(CMSG_SPLIT_ITEM, 4 * sizeof(uint8) + sizeof(uint32));
+    *packet << split.fromBag << split.fromSlot << split.toBag << split.toSlot << split.units;
+    session->QueuePacket(packet);
+    return true;
+}
+
 bool SameStep(Step const& left, Step const& right)
 {
     return left.kind == right.kind && left.mailId == right.mailId && left.itemGuid == right.itemGuid;
@@ -142,6 +158,10 @@ void TakeAnswer(Player* bot, MailVisitData& visit)
                 ++verdict->itemsTaken;
         }
     }
+    // The materials of an open order went back; one that is over hears nothing
+    else if (step.kind == StepKind::Return && shows && step.order)
+        GuildBook::Instance().TellOrder(step.order, bot->GetGUID().GetCounter(),
+                                        GuildOrderRules::Event::MaterialsReturned);
     visit.answered.push_back(step);
 }
 
@@ -153,8 +173,11 @@ void WriteMailRows(Player* bot, MailVisitData const& visit, VisitPlan const& las
         MailVerdict row = first;
         auto now = std::find_if(last.verdicts.begin(), last.verdicts.end(),
                                 [&first](MailVerdict const& known) { return known.mailId == first.mailId; });
-        row.choice = now != last.verdicts.end() ? now->choice : MailChoice::Take;
-        row.reason = now != last.verdicts.end() ? now->reason : MailReason::Emptied;
+        // Gone from the list: emptied, or returned to its sender
+        bool const returned = std::any_of(visit.answered.begin(), visit.answered.end(), [&first](Step const& step)
+                                          { return step.kind == StepKind::Return && step.mailId == first.mailId; });
+        row.choice = now != last.verdicts.end() ? now->choice : returned ? MailChoice::Return : MailChoice::Take;
+        row.reason = now != last.verdicts.end() ? now->reason : returned ? MailReason::OrderOver : MailReason::Emptied;
         row.itemsLeft = now != last.verdicts.end() ? now->itemsLeft : 0;
         row.worthLeft = now != last.verdicts.end() ? now->worthLeft : 0;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Mail, ChoiceWord(row.choice), ReasonWord(row.reason),
@@ -185,7 +208,9 @@ void FinishSend(PlayerbotAI* botAI, Player* bot, SendWord word)
             EventLog::Emit(bot, EventLog::EventType::ItemOut, "mail", sent.entry, sent.units);
     LOG_DEBUG("playerbots", "[Bank mail] {} mail to {}: {}, {} items and {} copper, {} paid", bot->GetName(),
               order.receiverName, SendWordOf(word), order.items.size(), order.money, paid);
+    Guilds::NoteOrderSend(botAI, order, word);
     visit.sendAwaited = false;
+    visit.sendUnits.clear();
     visit.send.reset();
 }
 
@@ -217,8 +242,46 @@ VisitTurn StartSend(PlayerbotAI* botAI, Player* bot)
             return VisitTurn{VisitNext::Await};
         word = SendWord::Core;
     }
+    // Another guild order's mail may follow a refused one
+    bool const ordered = order.order != 0;
     FinishSend(botAI, bot, word);
-    return VisitTurn{VisitNext::End, VisitEnd::Done};
+    return ordered ? VisitTurn{VisitNext::Pending} : VisitTurn{VisitNext::End, VisitEnd::Done};
+}
+
+// The next mail the bot owes for a guild order: sent, or a stack split for it; none: the visit is done
+VisitTurn StartOrderMail(PlayerbotAI* botAI, Player* bot)
+{
+    MailVisitData& visit = botAI->bankMail.mailData;
+    std::optional<Guilds::OrderMail> const next = Guilds::NextOrderMail(botAI, visit.ordersTried);
+    if (!next)
+        return VisitTurn{VisitNext::End, VisitEnd::Done};
+    if (next->split)
+    {
+        Item const* stack = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(next->split->guid));
+        if (stack && QueueSplit(bot, *next->split))
+        {
+            visit.splitGuid = next->split->guid;
+            visit.splitOrder = next->order;
+            visit.splitBefore = stack->GetCount();
+            visit.stepTick = static_cast<uint32>(GameTime::GetGameTimeMS().count());
+            return VisitTurn{VisitNext::Await};
+        }
+        visit.ordersTried.push_back(next->order);
+        return VisitTurn{VisitNext::Pending};
+    }
+    visit.ordersTried.push_back(next->order);
+    visit.send = next->send;
+    return StartSend(botAI, bot);
+}
+
+// The awaited split: a stack the core did not split would be asked again and again, so its order waits for a later
+// visit
+void TakeSplit(Player* bot, MailVisitData& visit)
+{
+    Item const* stack = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(visit.splitGuid));
+    if (!stack || stack->GetCount() >= visit.splitBefore)
+        visit.ordersTried.push_back(visit.splitOrder);
+    visit.splitGuid = 0;
 }
 
 // The drain that answers the step queued last has not run
@@ -253,6 +316,8 @@ VisitTurn AwaitAnswer(PlayerbotAI* botAI, Player* bot)
         return VisitTurn{VisitNext::Pending};
     if (visit.sendAwaited)
         FinishSend(botAI, bot, ReadSend(bot, visit));
+    else if (visit.splitGuid)
+        TakeSplit(bot, visit);
     else
         TakeAnswer(bot, visit);
     return VisitTurn{VisitNext::Continue};
@@ -263,6 +328,8 @@ VisitTurn AwaitAnswer(PlayerbotAI* botAI, Player* bot)
 VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
 {
     MailVisitData& visit = botAI->bankMail.mailData;
+    if (!visit.planned)
+        Guilds::TellOrderMails(bot);
     VisitPlan const plan = PlanMailVisit(BuildMailIn(botAI), BuildBagSpace(bot), visit.options);
     if (!visit.planned)
     {
@@ -283,7 +350,7 @@ VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
                                                      [&planned](Step const& done) { return SameStep(planned, done); });
                              });
     if (next == plan.steps.end())
-        return visit.send ? StartSend(botAI, bot) : VisitTurn{VisitNext::End, VisitEnd::Done};
+        return visit.send ? StartSend(botAI, bot) : StartOrderMail(botAI, bot);
 
     visit.moneyBefore = bot->GetMoney();
     if (!QueueMailStep(bot, botAI->bankMail.visit.object, *next))
@@ -377,6 +444,18 @@ bool QueueDelete(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
     return Queue(bot, CMSG_MAIL_DELETE, mailbox, mailId, NO_MAIL_TEMPLATE);
 }
 
+bool QueueReturn(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
+{
+    WorldSession* session = bot ? bot->GetSession() : nullptr;
+    if (!session)
+        return false;
+
+    WorldPacket* packet = new WorldPacket(CMSG_MAIL_RETURN_TO_SENDER, MAIL_PACKET_BYTES + sizeof(uint64));
+    *packet << mailbox << mailId << uint64(0);  // the sender, which the core reads from the mail
+    session->QueuePacket(packet);
+    return true;
+}
+
 bool QueueMailStep(Player* bot, ObjectGuid const& mailbox, Step const& step)
 {
     switch (step.kind)
@@ -387,6 +466,8 @@ bool QueueMailStep(Player* bot, ObjectGuid const& mailbox, Step const& step)
             return QueueTakeMoney(bot, mailbox, step.mailId);
         case StepKind::TakeItem:
             return QueueTakeItem(bot, mailbox, step.mailId, step.itemGuid);
+        case StepKind::Return:
+            return QueueReturn(bot, mailbox, step.mailId);
         default:
             return QueueDelete(bot, mailbox, step.mailId);
     }

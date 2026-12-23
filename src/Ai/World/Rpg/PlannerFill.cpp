@@ -644,7 +644,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // a trip made anyway, or a lagging line's town run takes it: economy EC15a); no session crafts (economy EC42)
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    if (!goals || !goals->path || !craft || !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
+    // A guildmate's order needs no path (guilds WGU4c)
+    if (!goals || !craft || (!goals->path && !craft->guildOrder) ||
+        !NewRpgInternal::QueuedCraftFindsRoom(botAI, *craft))
         return;
     auto const station = [&](Service const& spot)
     { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
@@ -655,7 +657,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.stationCraft.safe = sick && SafeWalk(bot, indexes, *sick, indexes.services[stations.front().index]);
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
     Recipes::Recipe const* recipe = recipes ? recipes->RecipeOf(craft->spell) : nullptr;
-    situation.stationCraft.worth = static_cast<float>(SkillPath::QueueWorth(*goals->path));
+    situation.stationCraft.worth = !craft->guildOrder   ? static_cast<float>(SkillPath::QueueWorth(*goals->path))
+                                   : goals->gatherRates ? worthCopper * static_cast<float>(goals->gatherRates->exchange)
+                                                        : 0.0f;
     situation.stationCraft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;

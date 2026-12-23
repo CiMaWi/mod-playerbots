@@ -59,6 +59,10 @@ struct MailIn
     bool hasText = false;
     uint32_t money = 0;
     std::vector<MailItemIn> items;
+    // Guilds WGU4c: a mail of materials the bot is to make something of is left alone or goes back (GuildOrderLegs.h)
+    bool orderPending = false;
+    bool orderOver = false;
+    uint32_t order = 0;  // Step::order of its return
 };
 
 // How many more of an entry fit on the partial stacks in the bot's bags
@@ -99,6 +103,8 @@ inline char const* ChoiceWord(MailChoice choice)
             return "take";
         case MailChoice::Leave:
             return "leave";
+        case MailChoice::Return:
+            return "return";
         default:
             return "skip";
     }
@@ -122,6 +128,10 @@ inline char const* ReasonWord(MailReason reason)
             return "later";
         case MailReason::Unique:
             return "unique";
+        case MailReason::OrderPending:
+            return "order_pending";
+        case MailReason::OrderOver:
+            return "order_over";
         default:
             return "deleted";
     }
@@ -273,6 +283,14 @@ inline VisitPlan PlanMailVisit(std::vector<MailIn> const& mails, BagSpace const&
             verdict.reason = MailReason::NotDelivered;
         else if (mail.cod)
             verdict.reason = MailReason::Cod;
+        else if (mail.orderPending)
+            verdict.reason = MailReason::OrderPending;
+        else if (mail.orderOver)
+        {
+            verdict.choice = MailChoice::Return;
+            verdict.reason = MailReason::OrderOver;
+            plan.steps.push_back({StepKind::Return, mail.id, 0, mail.order});
+        }
         else if (HoldsOnlyHeldCopies(mail) && Contains(options.uniqueMails, mail.id))
             verdict.reason = MailReason::Unique;
         else if (plan.mailsOpened < options.mailsPerVisit)

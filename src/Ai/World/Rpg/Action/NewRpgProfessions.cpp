@@ -273,6 +273,14 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     std::size_t at = 0;
     float worth = 0.0f;
     std::optional<BankMail::CraftOrder> order = BankMail::QueuedStationCraft(botAI, worth);
+    // A guildmate's order without a station of its own joins the trip (guilds WGU4c)
+    if (!order)
+        for (BankMail::CraftOrder const& owed : BankMail::GuildOrderCrafts(botAI))
+            if (!owed.focus)
+            {
+                order = owed;
+                break;
+            }
     if (!order)
     {
         // Economy EC60: a craft with a focus left here waits for the bot's own fire to cool down: no trip takes it
@@ -458,6 +466,7 @@ void NoteTownRun(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandSnapshot co
     run.post = at && WorldTravel::PostsAfterCraft(*at) && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     run.crafted = run.postDue = run.began = run.open = run.cut = false;
     run.planned = at ? WorldTravel::CraftTriedOf(snapshot) : WorldTravel::CraftTried{};
+    run.orders.clear();
     run.held.clear();
     run.vendor.clear();
     if (at)

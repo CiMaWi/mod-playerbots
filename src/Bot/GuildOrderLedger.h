@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@ struct BotOrders
     std::vector<Order> asked;        // open, by it
     std::vector<Order> toMake;       // open, for it to fill or to return
     std::vector<Unfilled> unfilled;  // asked by it and ended unfilled since the start, not older than ASK_AGAIN_AFTER
+    std::map<uint32_t, std::string> names;  // of the other ends, for the mails: the guild book's to fill
 };
 using OrderView = std::unordered_map<uint32_t, BotOrders>;  // by guid counter
 

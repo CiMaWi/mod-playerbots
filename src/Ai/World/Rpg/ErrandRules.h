@@ -365,6 +365,7 @@ struct ErrandSnapshot
     uint32_t MailDefaultWorth = 100;  // copper per unopened mail (the config's MailDefaultWorthCopper)
     uint32_t MailSeenCopper = 0;      // what the bot saw and left in the mail
     uint32_t MailExpectedCopper = 0;  // what it expects from its own sales
+    bool OrderMail = false;           // a guildmate waits for a mail, or one of an order lies unopened (guilds WGU4c)
     uint32_t BankDueCount = 0;        // kept items that have come due
     uint32_t BankDueWorth = 0;        // their worth
     uint32_t BankDepositSlots = 0;    // bag slots kept items hold that a deposit would free
@@ -433,6 +434,11 @@ inline float RoundTripCost(SlotRates const& rates, float walkMinutes)
 
 // A due need is worth a trip of its own: more than the round trip to any stop within the walk limit
 inline float DueWorth(SlotRates const& rates) { return RoundTripCost(rates, ERRAND_MAX_WALK_MINUTES) + 1.0f; }
+
+// What a guildmate waits for (an order's mail or craft, guilds WGU4c) earns the bot nothing: worth a stop a few minutes
+// away, a trip of its own too
+constexpr float FAVOUR_WALK_MINUTES = 5.0f;
+inline float FavourWorth(SlotRates const& rates) { return DetourCost(rates, FAVOUR_WALK_MINUTES, true) + JOIN_WORTH; }
 
 // The services of a vendor stop: repairing, the stock kinds it sells the bot (UpkeepNeeds::VendorCover), the mount
 inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEntry, bool repairs, uint16_t stockKinds)
@@ -1004,14 +1010,14 @@ inline float MailWorth(ErrandSnapshot const& snapshot)
 inline void ProvideMail(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     bool const supply = snapshot.Governed && CraftTownOf(snapshot).Mail;
-    if (!supply &&
-        (!snapshot.Governed || (!snapshot.MailWaiting && !snapshot.MailSeenCopper && !snapshot.MailExpectedCopper)))
+    if (!supply && (!snapshot.Governed || (!snapshot.MailWaiting && !snapshot.MailSeenCopper &&
+                                           !snapshot.MailExpectedCopper && !snapshot.OrderMail)))
         return;
 
     ErrandOffer offer;
     offer.Kind = ErrandKind::Mail;
     offer.Service = SERVICE_MAILBOX;
-    offer.WorthCopper = MailWorth(snapshot);
+    offer.WorthCopper = MailWorth(snapshot) + (snapshot.OrderMail ? FavourWorth(snapshot.Rates) : 0.0f);
     offer.Supply = supply;
     offers.push_back(offer);
 }
@@ -1070,8 +1076,6 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
     offers.push_back(offer);
 }
 
-constexpr float GUILD_END_WALK_MINUTES = 5.0f;
-
 // The guild's bank (guilds WGU2b): what a guildmate could use goes there instead of to the vendor, so the bot earns
 // nothing by it. It joins a stop the trip makes anyway and pays no detour, but for the last member of a guild: what it
 // can use would be lost, so a vault within a few minutes is worth a trip (WGU2c)
@@ -1083,8 +1087,7 @@ inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandO
     ErrandOffer offer;
     offer.Kind = ErrandKind::GuildBank;
     offer.Service = SERVICE_GUILD_BANK;
-    offer.WorthCopper =
-        snapshot.GuildBankEnds ? DetourCost(snapshot.Rates, GUILD_END_WALK_MINUTES, true) + JOIN_WORTH : JOIN_WORTH;
+    offer.WorthCopper = snapshot.GuildBankEnds ? FavourWorth(snapshot.Rates) : JOIN_WORTH;
     offers.push_back(offer);
 }
 

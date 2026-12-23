@@ -81,7 +81,8 @@ enum class StepKind : uint8_t
     MarkRead,
     TakeMoney,
     TakeItem,
-    Delete
+    Delete,
+    Return  // the mailbox's own return to the sender, unopened (guilds WGU4c)
 };
 
 struct Step
@@ -89,6 +90,7 @@ struct Step
     StepKind kind = StepKind::MarkRead;
     uint32_t mailId = 0;
     uint32_t itemGuid = 0;  // TakeItem only
+    uint32_t order = 0;     // Return only: the open guild order whose materials go back; 0: it is over
 };
 
 // The mail decision row's choice and reason (world log kind `mail`)
@@ -96,7 +98,8 @@ enum class MailChoice : uint8_t
 {
     Take,   // opened, nothing stays: the mail is deleted
     Leave,  // opened, something stays in it
-    Skip    // not opened
+    Skip,   // not opened
+    Return  // not opened, back to its sender
 };
 
 enum class MailReason : uint8_t
@@ -108,7 +111,10 @@ enum class MailReason : uint8_t
     NotDelivered,
     Later,   // beyond the mails one visit opens
     Unique,  // the core's test says the bot cannot take the item (a second copy of a unique item, a limit)
-    Deleted
+    Deleted,
+    // Guilds WGU4c, a mail of materials for a guild order
+    OrderPending,  // the order does not know yet that they were sent
+    OrderOver      // the order is over, or its crafter owes them back
 };
 
 struct MailVerdict

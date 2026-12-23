@@ -32,6 +32,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
 #include "GuildOrderWish.h"
+#include "GuildOrderWork.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -154,6 +155,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.MailWaiting = known.mail.waiting;
     snapshot.MailDefaultWorth = sPlayerbotAIConfig.BankMail.MailDefaultWorthCopper;
     snapshot.MailExpectedCopper = known.mail.expectedCopper;
+    snapshot.OrderMail = Guilds::HasOrderMail(botAI);
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
     bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
@@ -190,7 +192,8 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
         snapshot.AuctionStockWorth = snapshot.AuctionWantedWorth = snapshot.AuctionGearWorth = snapshot.BankStockWorth =
             0;
 
-    bool const mail = snapshot.MailWaiting || snapshot.MailSeenCopper || snapshot.MailExpectedCopper;
+    bool const mail =
+        snapshot.MailWaiting || snapshot.MailSeenCopper || snapshot.MailExpectedCopper || snapshot.OrderMail;
     bool const bank = snapshot.BankDueCount || snapshot.BankDepositSlots || snapshot.BankStockWorth;
     // The auction plan's worths (WA3b stock; WA4b wanted lines; NR12b banked stock): an auctioneer joins the stops only
     // for them (and the strength buy trip's claim, SG7)
@@ -606,8 +609,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                          (weapon && weapon->trainer) || (professionDue && profession->trainer));
     // A trip for the mail or the bank needs no vendor either (WB8b)
     bool const bankMailWanted =
-        !botAI->HasGameClientMaster() &&
-        BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(), [bot] { return WorldTravel::FreeGeneralSlots(bot); });
+        !botAI->HasGameClientMaster() && (BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel(),
+                                                                [bot] { return WorldTravel::FreeGeneralSlots(bot); }) ||
+                                          Guilds::HasOrderMail(botAI));
     uint8 const masterTask = visit ? PayableMasterTask(bot, UpkeepNeeds::MarketKept(needs)) : 0;
     if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet || masterTask))
     {

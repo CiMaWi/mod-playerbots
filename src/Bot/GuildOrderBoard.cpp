@@ -184,6 +184,13 @@ void GuildOrderBoard::PublishView(bool enabled)
 
     _viewEnabled = enabled;
     OrderView view = _ledger.View();
+    for (auto& [bot, orders] : view)
+        for (std::vector<Order> const* side : {&orders.asked, &orders.toMake})
+            for (Order const& order : *side)
+            {
+                uint32 const mate = bot == order.asker ? order.crafter : order.asker;
+                sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(mate), orders.names[mate]);
+            }
     orderViewSlot.Publish(std::make_shared<OrderView const>(enabled ? std::move(view) : OrderView{}));
 }
 

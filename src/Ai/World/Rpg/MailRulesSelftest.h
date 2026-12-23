@@ -548,6 +548,42 @@ inline void CheckSend(Checker& checker)
 }
 }  // namespace MailSelftestDetail
 
+// Guilds WGU4c: a mail of an order's materials is left for the order's word or goes back, nothing taken from it
+namespace MailSelftestDetail
+{
+inline void CheckOrderMail(Checker& checker)
+{
+    std::vector<MailIn> mails = {MakeMail(1, 5, {MakeItem(11, 40)}), MakeMail(2, 5, {MakeItem(21, 40)}),
+                                 MakeMail(3, 5, {MakeItem(31, 40)}), MakeMail(4, 5, {MakeItem(41, 40)})};
+    mails[0].orderPending = true;
+    mails[1].orderOver = true;
+    mails[1].order = 77;
+    mails[2].orderOver = true;
+    mails[2].delivered = false;
+    BagSpace space;
+    space.freeSlots = 5;
+    VisitPlan const plan = PlanMailVisit(mails, space, MailOptions{});
+    checker.Show("order mail", plan);
+    checker.Check(plan.verdicts[0].choice == MailChoice::Skip && plan.verdicts[0].reason == MailReason::OrderPending,
+                  "materials of an order that waits for the word stay in the mail");
+    checker.Check(plan.verdicts[1].choice == MailChoice::Return && plan.verdicts[1].reason == MailReason::OrderOver,
+                  "materials of an order that is over go back");
+    checker.Check(plan.verdicts[2].reason == MailReason::NotDelivered, "not before the mail is delivered");
+    checker.Check(plan.verdicts[3].itemsTaken == 1 && plan.itemsTaken == 1 && plan.money == 5 && plan.mailsOpened == 1,
+                  "another mail is taken as ever");
+    bool const once =
+        std::count_if(plan.steps.begin(), plan.steps.end(), [](Step const& step)
+                      { return step.kind == StepKind::Return && step.mailId == 2 && step.order == 77; }) == 1;
+    bool const only = std::all_of(plan.steps.begin(), plan.steps.end(), [](Step const& step)
+                                  { return step.mailId == 4 || (step.mailId == 2 && step.kind == StepKind::Return); });
+    checker.Check(once && only, "one return with its order, no other step on the order mails");
+    checker.Check(std::string(ChoiceWord(MailChoice::Return)) == "return" &&
+                      std::string(ReasonWord(MailReason::OrderPending)) == "order_pending" &&
+                      std::string(ReasonWord(MailReason::OrderOver)) == "order_over",
+                  "the order mail's words");
+}
+}  // namespace MailSelftestDetail
+
 // Runs every scenario; returns the checks run and failed
 inline MailSelftestDetail::Result RunMailRulesSelftest(std::vector<std::string>& lines)
 {
@@ -566,6 +602,7 @@ inline MailSelftestDetail::Result RunMailRulesSelftest(std::vector<std::string>&
     CheckUnspentMail(checker);
     CheckUnspentAuction(checker);
     CheckSend(checker);
+    CheckOrderMail(checker);
     lines.push_back("MAIL selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;
