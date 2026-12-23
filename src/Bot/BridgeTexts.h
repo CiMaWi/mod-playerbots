@@ -957,6 +957,8 @@ inline constexpr char const* QUEST_GIVEN_UP = "You tried that quest before and g
 inline constexpr char const* QUEST_IMPOSSIBLE = "That is a quest you cannot finish.";
 inline constexpr char const* QUEST_OUTRANKED = "You have other quests that come first.";
 inline constexpr char const* QUEST_ABROAD = "The quests of this land are for its own young folk, not for you.";
+inline constexpr char const* QUEST_CRAFT_CHOICE =
+    "That quest binds you to one branch of your craft for life, and you have not chosen it.";
 
 // What the model is told when the reason is only_talk (LC29a): the one who asked is another bot, and the act is more
 // than speech.

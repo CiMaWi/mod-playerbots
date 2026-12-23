@@ -35,7 +35,8 @@ constexpr QuestRefusalRow QuestRefusalRows[] = {
     {Planner::QuestLog::Refusal::GivenUp, Refusal::QuestGivenUp, BridgeTexts::Refusals::QUEST_GIVEN_UP},
     {Planner::QuestLog::Refusal::Listed, Refusal::QuestImpossible, BridgeTexts::Refusals::QUEST_IMPOSSIBLE},
     {Planner::QuestLog::Refusal::GreenBesideYellow, Refusal::QuestOutranked, BridgeTexts::Refusals::QUEST_OUTRANKED},
-    {Planner::QuestLog::Refusal::Abroad, Refusal::QuestAbroad, BridgeTexts::Refusals::QUEST_ABROAD}};
+    {Planner::QuestLog::Refusal::Abroad, Refusal::QuestAbroad, BridgeTexts::Refusals::QUEST_ABROAD},
+    {Planner::QuestLog::Refusal::CraftChoice, Refusal::QuestCraftChoice, BridgeTexts::Refusals::QUEST_CRAFT_CHOICE}};
 
 constexpr bool QuestRefusalRowsInOrder()
 {

@@ -126,7 +126,8 @@ inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& c
             .taste = bot.traits ? depth.taste : nullptr,
             .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level),
             .chainUpgrades = bot.chainUpgrades,
-            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine};
+            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine,
+            .craftQuest = bot.craftQuest};
 }
 
 // Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
@@ -257,7 +258,8 @@ inline Take::Facts FactsOf(Snapshot const& bot, Goals::Situation const& situatio
             .inLog = listing.inLog,
             .givenUp = situation.givenUpQuests,
             .takeable = bot.takeable,
-            .supplied = bot.supplied};
+            .supplied = bot.supplied,
+            .craftQuest = bot.craftQuest};
 }
 
 // Groups and guilds WS3a (plan 3.9 point 8): the elite and group quests the listing's party lacks the fight strength
@@ -306,7 +308,7 @@ inline void ListEliteOffers(Listing& listing, QuestIndex const& index, Snapshot 
     {
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
         if (!quest || (slot.state & QuestPlan::SLOT_COMPLETE) || !(quest->flags & Take::GROUP_FLAGS) ||
-            Take::Holds(listing.notWorked, quest->id) || Take::IsRed(*quest, bot.level) ||
+            Take::Holds(listing.notWorked, quest->id) || Take::IsRed(*quest, bot.level, bot.craftQuest) ||
             RefusedFor(*quest, bot.team) || Listed(*quest))
             continue;
         offer(*quest, &slot);
@@ -330,12 +332,13 @@ inline void ListNeeds(Listing& listing, QuestIndex const& index, Snapshot const&
     std::vector<QuestFields::Need> takes = QuestFields::TakeNeeds(index, facts, mapId, candidates, listing.pricing);
     listing.yellowTakes = static_cast<std::uint32_t>(
         std::count_if(takes.begin(), takes.end(), [&index, &bot](QuestFields::Need const& take)
-                      { return NodeRoute::Yellow(take.quest, index, bot.level); }));
+                      { return NodeRoute::Yellow(take.quest, index, bot.level, bot.craftQuest); }));
     auto const green = [&index, &bot, yellow = listing.yellowTakes](QuestFields::Need const& take)
     {
         QuestRecord const* quest = index.Find(take.quest);
-        return quest && QuestLog::GreenBesideYellow(
-                            QuestLog::GreenWork(*quest, bot.level, QuestFields::WorkLeft(*quest, {})), yellow);
+        return quest &&
+               QuestLog::GreenBesideYellow(
+                   QuestLog::GreenWork(*quest, bot.level, bot.craftQuest, QuestFields::WorkLeft(*quest, {})), yellow);
     };
     std::erase_if(takes, green);
     for (QuestFields::Need& take : takes)

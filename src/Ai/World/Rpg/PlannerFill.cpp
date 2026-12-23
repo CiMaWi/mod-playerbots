@@ -468,6 +468,7 @@ Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& go
 {
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
+    snapshot.craftQuest = CraftQuestOf(bot);
     AnswerTakes(bot, snapshot, goals);
     FillSupplied(bot, snapshot, goals.path.get());
     AnswerUpgrades(bot, snapshot, goals);

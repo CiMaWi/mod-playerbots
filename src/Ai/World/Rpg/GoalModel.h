@@ -2013,7 +2013,8 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
         return ClassQuests::Route::Unknown;
-    float const count = record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
+    float const count =
+        record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level, bot.craftQuest)) : 0.0f;  // QU38
     bool unknown = false;
     std::vector<ClassTrip> const places = ClassPlaces(bot, *context.quests, *record, unknown);
     std::uint32_t ways = 0;
@@ -2063,6 +2064,7 @@ inline bool RouteWorks(Snapshot const& bot, QuestIndex const& quests, Situation 
         return false;
     QuestFields::Pricing pricing;
     pricing.level = bot.level;
+    pricing.craftQuest = bot.craftQuest;
     // WS3a: the bot's own fight strength, as its route's listing reads it (GoalRoute::ListingOf)
     std::array<EliteQuest::Fighter, 1> const self{EliteQuest::Fighter{bot.worthHundredths, bot.healthPct, bot.level}};
     pricing.party = EliteQuest::FightStrength(self);
@@ -2145,8 +2147,9 @@ inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, st
                                 Place const& place, bool capital, std::uint32_t* quests = nullptr)
 {
     auto const hasSkill = [&bot](std::uint16_t id) { return HasSkill(bot, id); };
-    std::uint32_t const calling = QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.groupSize,
-                                                          givenUp, place, WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
+    std::uint32_t const calling =
+        QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.craftQuest, bot.groupSize, givenUp, place,
+                                WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
     if (quests)
         *quests = calling;
     return capital ? std::max(calling, HOME_RATING_MIN) : calling;

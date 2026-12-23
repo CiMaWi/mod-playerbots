@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "Bag.h"
-#include "Formulas.h"
 #include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "Log.h"
@@ -32,13 +31,22 @@
 #include "StrengthRead.h"
 #include "Timer.h"
 
-// What a snapshot holds of the quests the bot could take: the game's answer, the ones whose items the bags hold and the
-// gear their rewards improve, each asked again only when what it depends on changed
+// What a snapshot holds of the quests the bot could take: the one its skill path chose, the game's answer, the ones
+// whose items the bags hold and the gear their rewards improve, each asked again only when what it depends on changed
 namespace Planner
 {
+std::uint32_t CraftQuestOf(Player* bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    GoalApply::BotGoals const* const goals = botAI ? botAI->planner.goals.get() : nullptr;
+    std::uint32_t const id = goals && goals->path ? SkillPath::ReadyQuest(*goals->path) : 0;
+    Quest const* const quest = id ? sObjectMgr->GetQuestTemplate(id) : nullptr;
+    return quest && bot->SatisfyQuestSkill(quest, false) ? id : 0;
+}
+
 // The game's answer (questing WQ41a, decision WQ.47): the planner reads it at any distance, on every map. The filter
 // before the ask only saves work: the core refuses a quest of the other side or below its minimum level itself, and
-// a quest at or below GetGrayLevel is grey to Take::IsGrey too (one line since WQ34). A quest whose availability reads
+// a grey quest (Take::IsGrey) is refused by the plan and the accept alike. A quest whose availability reads
 // the world's events or states is not asked (QuestRecord::worldState, CONTRACT C3); the index walks in id order, so the
 // answer is sorted. questing-4 QU5: the record's race mask is not the core's own where the index narrowed a class
 // quest version to its home's races, so that test (QuestRecord::AllowsRaces, as the accept's) decides; it covers the
@@ -53,13 +61,12 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
     if (!quests)
         return;
     std::uint8_t const level = bot->GetLevel();
-    std::int32_t const grey = Acore::XP::GetGrayLevel(level);
     std::uint32_t const races = bot->getRaceMask();
     for (QuestRecord const& record : quests->quests)
     {
         if (record.minLevel > level || record.worldState || !record.AllowsRaces(races))
             continue;
-        if (record.level > 0 && record.level <= grey)
+        if (Take::IsGrey(record, level, snapshot.craftQuest))
             continue;
         if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false))
             snapshot.takeable.push_back(record.id);
@@ -182,12 +189,12 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
     for (std::uint32_t const id : asked)
     {
         QuestRecord const* record = quests->Find(id);
-        if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
+        if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level, snapshot.craftQuest)) > 0.0f))
             continue;
         if (std::uint32_t const tenths = lagOf(*record))
             snapshot.upgrades.emplace_back(id, tenths);
-        if (std::uint32_t const tenths =
-                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, lagOf))
+        if (std::uint32_t const tenths = Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.craftQuest,
+                                                            snapshot.race, snapshot.cls, lagOf))
             snapshot.chainUpgrades.emplace_back(id, tenths);
     }
 }
@@ -195,8 +202,8 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
 namespace
 {
 // What the game's answer depends on, as the plan text names it (WQ41a): the level, the log (its quests and their
-// states), the rewarded quests, the skills (every skill a quest asks for is a snapshot skill) and the standings, and
-// the index it walks. The full pass costs more than the snapshot's other gathers together (lab13, run
+// states), the path's quest, the rewarded quests, the skills (every skill a quest asks for is a snapshot skill) and the
+// standings, and the index it walks. The full pass costs more than the snapshot's other gathers together (lab13, run
 // scenario-1795758758745: 628 of 839 us per snapshot), so it runs only when this key changed. What else the game
 // reads (items, auras, the bot's zone or area, spells, achievements, the daily and weekly resets) waits for the next
 // change, at most TAKE_ANSWER_MS (WQ41b: every answer has an exit), or an order's end at a giver (AskTakesAgain); the
@@ -213,6 +220,7 @@ std::uint64_t TakeKey(Player* bot, Snapshot const& snapshot, QuestIndex const* q
     };
     mix(reinterpret_cast<std::uintptr_t>(quests));
     mix(snapshot.level);
+    mix(snapshot.craftQuest);  // a grey one is asked for as soon as the path has it ready
     for (QuestSlot const& slot : snapshot.quests)
         mix((static_cast<std::uint64_t>(slot.quest) << 32) | slot.state);
     mix(snapshot.rewardedQuests.size());
@@ -249,8 +257,8 @@ void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
 
 namespace
 {
-// What the reward upgrades depend on: the level, the worn items, the quests asked (the log's and the takeable). The
-// earn rate and the proficiencies wait for the next change, at most TAKE_ANSWER_MS
+// What the reward upgrades depend on: the level, the path's quest, the worn items, the quests asked (the log's and the
+// takeable). The earn rate and the proficiencies wait for the next change, at most TAKE_ANSWER_MS
 std::uint64_t UpgradeKey(Player* bot, Snapshot const& snapshot)
 {
     std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
@@ -260,6 +268,7 @@ std::uint64_t UpgradeKey(Player* bot, Snapshot const& snapshot)
         key *= 1099511628211ull;
     };
     mix(snapshot.level);
+    mix(snapshot.craftQuest);  // its colour's share
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
     {
         Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);

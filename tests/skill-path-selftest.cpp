@@ -5290,6 +5290,8 @@ void CheckQuestHandIns()
     Check(ready.quest.ready && ready.quest.first == QuestBill::First::Quest && ready.quest.firstId == FIRST_QUEST &&
               ready.quest.lacking.empty(),
           "hand-ins (c): all in the bags: the quest is its own first step, ready");
+    Check(ReadyQuest(ready) == FIRST_QUEST && ReadyQuest(half) == 0 && ReadyQuest(Path{}) == 0,
+          "hand-ins (c): the path's quest is named once it is ready, not before (WPC45a)");
     Check(!takenOf(ready, R_CHAIN, true) && MaterialOf(ready, BRACERS) && MaterialOf(ready, BRACERS)->used >= 4 &&
               MaterialOf(ready, BRACERS)->copperEach > 0,
           "hand-ins (c): no skill craft takes one, and they are a material the bot keeps");

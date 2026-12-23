@@ -264,6 +264,9 @@ struct Path
     PathQuest quest;  // WPC7e
 };
 
+// WPC45a: the quest the path's bill does next, once the bags hold all it asks for; 0: none
+inline std::uint32_t ReadyQuest(Path const& path) { return path.quest.id && path.quest.ready ? path.quest.firstId : 0; }
+
 // The units the path uses of an item for its chosen quest's hand-ins
 inline std::uint32_t HandInUnits(Path const& path, std::uint32_t item)
 {

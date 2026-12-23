@@ -1219,6 +1219,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // holds, QS24a); a take has no count in the log
     QuestFields::Pricing colour{};
     colour.level = snapshot.level;  // as the route's build: a red quest gives no need
+    colour.craftQuest = snapshot.craftQuest;
     std::vector<QuestFields::Need> const needs =
         QuestFields::Needs(*data.quests, snapshot.quests, snapshot.team, colour, snapshot.groupSize, givenUp);
     auto const needText = [](QuestOrderNeed const& need)
@@ -1267,7 +1268,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // questing-2 QS5 (d), strength SG9: the snapshot's reward upgrades (tenths of a weighted level the item closes) and
     // what each adds to its quest's worth in quests (Take::Worth, doubled while the gear part is behind; without the
     // class bonus)
-    QuestFields::Pricing const without{{}, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
+    QuestFields::Pricing const without{
+        .level = snapshot.level, .race = snapshot.race, .cls = snapshot.cls, .craftQuest = snapshot.craftQuest};
     QuestFields::Pricing with = without;
     with.gearBehind = Strength::LevelOf(Strength::Part::Gear, snapshot.strength) != Strength::PartLevel::Fine;
     with.upgrades = snapshot.upgrades;
@@ -1286,7 +1288,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         QuestRecord const* record = data.quests ? data.quests->Find(id) : nullptr;
         if (!record)
             continue;
-        std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
+        std::size_t const colour =
+            static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level, snapshot.craftQuest));
         float const base = QuestFields::QuestWorth(*record, without, *data.quests);
         handler->PSendSysMessage("  {} upgrade {} ({}): {} tenths, chain {} tenths, worth {:.2f} -> {:.2f}",
                                  player->GetName(), id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",

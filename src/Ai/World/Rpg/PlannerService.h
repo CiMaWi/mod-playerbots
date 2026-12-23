@@ -74,9 +74,14 @@ void StopPlanner();
 Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // Map thread only: the game's answer about takes into snapshot.takeable (questing WQ41a): the core's CanTakeQuest for
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
-// (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
+// (Take::IsGrey with snapshot.craftQuest, which is set before); PerfMonitor row `planner take set`. The goals job's
+// snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
 struct QuestIndex;
+// Map thread only: the quest the bot's skill path does next, ready to be done (SkillPath::ReadyQuest over the last
+// plan's path), if the bot has the skill the quest asks (Player::SatisfyQuestSkill: the path may have chosen it for a
+// later climb); 0: none. One answer for the plan (Snapshot::craftQuest), the accept and the log's drop (WPC45a). O(1)
+std::uint32_t CraftQuestOf(Player* bot);
 // Map thread only: of `takeable` (ascending), the quests that ask only for items and whose items the bags hold in full,
 // less the units `path` uses (null: no path), and whose price and standing the bot has (Take::Supplied). One answer for
 // the plan (FillSupplied) and the accept (LogAccept, WPC44b)

@@ -865,7 +865,7 @@ constexpr Refusal QuestShareRefusals[] = {Refusal::NotInGroup, Refusal::UnknownN
 constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownName,     Refusal::CannotNow,
                                       Refusal::QuestGrey,    Refusal::QuestRepeats,    Refusal::QuestHolidayOver,
                                       Refusal::QuestGivenUp, Refusal::QuestImpossible, Refusal::QuestOutranked,
-                                      Refusal::QuestAbroad};
+                                      Refusal::QuestAbroad,  Refusal::QuestCraftChoice};
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
 constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer, Refusal::CannotNow};
@@ -910,7 +910,8 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::QuestImpossible, "quest_declined", BridgeTexts::Refusals::QUEST_IMPOSSIBLE},
     {Refusal::QuestOutranked, "quest_declined", BridgeTexts::Refusals::QUEST_OUTRANKED},
     {Refusal::QuestAbroad, "quest_declined", BridgeTexts::Refusals::QUEST_ABROAD},
-    {Refusal::OnlyTalk, "only_talk", BridgeTexts::Refusals::ONLY_TALK}};
+    {Refusal::OnlyTalk, "only_talk", BridgeTexts::Refusals::ONLY_TALK},
+    {Refusal::QuestCraftChoice, "quest_declined", BridgeTexts::Refusals::QUEST_CRAFT_CHOICE}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -918,7 +919,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::OnlyTalk) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::QuestCraftChoice) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
