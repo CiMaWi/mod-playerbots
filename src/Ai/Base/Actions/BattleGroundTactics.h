@@ -15,6 +15,7 @@
 
 namespace BgSide
 {
+struct Point;
 struct Task;
 }
 
@@ -200,6 +201,7 @@ private:
     WsgJumpResult WsJumpDown();
     bool eyJumpDown();
     bool PressesFlag();
+    void WaitForCompany(BgSide::Point const& at);
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
     bool StopCapture();
     bool ReturnToPlace();
@@ -214,6 +216,8 @@ private:
 protected:
     WsgRouteState& _wsgState;
     BattleBotPath*& _wsgPath;
+    uint32 _pressedMs = 0;
+    bool _waited = false;  // for others, before it set out
     BattleBotPath*& _wsgApproachPath;
     BattleBotPath*& _wsgMidfieldPath;
     Position& _wsgMidfieldGoal;

@@ -6,6 +6,7 @@
 
 #include "WarWatch.h"
 
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -30,6 +31,8 @@ constexpr char const* NON_COMBAT =
     "-start duel,-grind,-new rpg,-rpg,-travel,-move random,-quest,-loot,-gather,-follow,-lfg,-bg";
 
 std::unordered_set<ObjectGuid> fighters;
+// Whose gear and talents are still to change, and to which group: 1 for the war, 0 after it
+std::unordered_map<ObjectGuid, uint8> changing;
 
 // A bot of a person's, or in a person's group, goes where its person goes
 bool Joins(Player* bot, Battlefield const& war)
@@ -86,9 +89,8 @@ void KeepFighting(Player* bot)
             botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
     }
 
-    // By the time it is carried out the bot has its place in the side's plan
     if (fighters.insert(bot->GetGUID()).second)
-        Loadout::QueueConverge(bot);
+        changing[bot->GetGUID()] = 1;
 }
 
 void Release(Battlefield const& war)
@@ -107,10 +109,22 @@ void Release(Battlefield const& war)
                       if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
                       {
                           botAI->ResetStrategies();
-                          Loadout::QueueConverge(player);
+                          changing[guid] = 0;
                       }
 
                       return true;
+                  });
+}
+
+// Nobody changes while dead or in a fight
+void ChangeLoadouts()
+{
+    std::erase_if(changing,
+                  [](auto const& entry)
+                  {
+                      // One that is gone changes at its next login
+                      Player* const player = ObjectAccessor::FindConnectedPlayer(entry.first);
+                      return !player || Loadout::ConvergeWhenAble(player, entry.second);
                   });
 }
 }  // namespace
@@ -138,4 +152,5 @@ void WarWatch::Update(uint32 diff)
 
     SidePlans::UpdateWar(*war);
     Release(*war);
+    ChangeLoadouts();
 }

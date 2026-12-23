@@ -123,7 +123,7 @@ bool WarTaskAction::Execute(Event /*event*/)
     switch (task->Key.Kind)
     {
         case TaskKind::Crew:
-            return BoardLeft() || GoTo(task->At, INTERACTION_DISTANCE) || Build();
+            return (!Wintergrasp::HillUnder(*bot) && BoardLeft()) || GoTo(task->At, INTERACTION_DISTANCE) || Build();
         case TaskKind::Gunner:
             return Man(task->At) || GoTo(task->At, AT_SPOT);
         case TaskKind::HuntEngine:
@@ -139,8 +139,13 @@ bool WarTaskAction::BoardLeft()
     constexpr float near = 40.0f;
     std::list<Creature*> engines;
     bot->GetCreatureListWithEntryInGrid(engines, {Wintergrasp::ENGINES.begin(), Wintergrasp::ENGINES.end()}, near);
-    auto const left = std::ranges::find_if(
-        engines, [&](Creature const* engine) { return IsEmpty(engine) && engine->GetHealthPct() > 2 * BURNS; });
+    auto const left =
+        std::ranges::find_if(engines,
+                             [&](Creature const* engine)
+                             {
+                                 return IsEmpty(engine) && engine->GetHealthPct() >= BURNS &&
+                                        Wintergrasp::IsInside(At(*engine)) == Wintergrasp::IsInside(At(*bot));
+                             });
     return left != engines.end() && Board(*left);
 }
 

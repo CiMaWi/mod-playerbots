@@ -578,6 +578,24 @@ void QueueConverge(Player* bot)
     PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<LoadoutSwapOperation>(bot->GetGUID()));
 }
 
+bool ConvergeWhenAble(Player* bot, uint8_t group)
+{
+    using LoadoutRules::SwapStep;
+    if (!OwnsBuild(bot))
+        return true;
+
+    LoadoutRules::SwapInput const in = InputOf(bot, -1);
+    if (in.want != group)
+        return false;
+
+    bool const holds = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
+    SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(in.want, WearsPvpSet(bot), holds));
+    if (step == SwapStep::Swap)
+        QueueConverge(bot);
+
+    return step != SwapStep::Defer && step != SwapStep::Wait;
+}
+
 void OnMapChanged(Player* bot)
 {
     if (!bot)

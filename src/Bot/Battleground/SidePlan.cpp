@@ -576,7 +576,7 @@ SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const&
     order.Leads = person->GetGroup() && person->GetGroup()->IsLeader(person->GetGUID());
     order.At = {person->GetPositionX(), person->GetPositionY()};
     order.Number = number;
-    if (!place.empty())
+    if (!place.empty() && kind != OrderKind::Free && kind != OrderKind::WithMe)
     {
         std::vector<MapSide::Landmark> const marks = _map->Landmarks(person->GetBgTeamId());
         std::vector<PlayerbotBridge::NameCandidate> names;

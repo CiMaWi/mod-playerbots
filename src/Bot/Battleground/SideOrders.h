@@ -113,12 +113,17 @@ private:
         if (order.Place != NO_PLACE || order.Kind == OrderKind::WithMe)
             return;
 
+        float nearest = AT_PLACE;
         for (std::vector<Place> const* const places : {&state.Places, &state.Named})
         {
             for (Place const& place : *places)
             {
-                if (Straight(place.At, order.At) <= AT_PLACE)
-                    order.Place = place.Id;
+                float const yards = Straight(place.At, order.At);
+                if (yards > nearest)
+                    continue;
+
+                nearest = yards;
+                order.Place = place.Id;
             }
         }
     }

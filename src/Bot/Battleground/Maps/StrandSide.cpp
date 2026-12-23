@@ -97,6 +97,7 @@ public:
         }
 
         field.Relic = Strand::ObjectAt(BG_SA_TITAN_RELIC);
+        state.Named.push_back({Strand::RELIC, field.Relic, field.Attack ? Side::Them : Side::Us});
         if (field.Runs)
             state.Extra = Strand::Tasks(state, field);
 

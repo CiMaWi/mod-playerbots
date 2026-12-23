@@ -1837,7 +1837,8 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
     if (bot->IsInFlight())
         return Refuse(why, Refusal::Travelling);
 
-    if (!bot->IsAlive())
+    // An order to the side is for others too
+    if (!bot->IsAlive() && !row.InBattleground)
         return Refuse(why, Refusal::Dead);
 
     // Following and the group settings are group play: the partner shares the bot's group. Stay, flee,

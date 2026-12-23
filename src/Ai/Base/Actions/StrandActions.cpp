@@ -102,8 +102,13 @@ bool StrandTaskAction::Execute(Event /*event*/)
     {
         case TaskKind::Take:
         {
+            // A person may name any spot
+            bool const isBanner = place >= Strand::GRAVEYARD && place < Strand::PARK;
+            if (!isBanner && place != Strand::RELIC)
+                return GoTo(strand, task->At, AT_SPOT);
+
             uint32 const number =
-                place == Strand::RELIC ? uint32(BG_SA_TITAN_RELIC) : Strand::FLAG_OBJECTS[place - Strand::GRAVEYARD];
+                isBanner ? Strand::FLAG_OBJECTS[place - Strand::GRAVEYARD] : uint32(BG_SA_TITAN_RELIC);
             return Click(strand.GetBGObject(number), OPENS) || GoTo(strand, task->At, CONTACT_DISTANCE);
         }
         case TaskKind::Crew:

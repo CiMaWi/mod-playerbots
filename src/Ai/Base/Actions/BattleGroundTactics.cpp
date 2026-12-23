@@ -2173,7 +2173,8 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
         GameObject const* const dropped = bot->GetMap()->GetGameObject(warsong->GetDroppedFlagGUID(owner));
         return dropped && dropped->isSpawned() ? std::optional(dropped->GetPosition()) : std::nullopt;
     }
-    if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve)
+    bool const isOrdered = task.Key.OrderedBy != BgSide::NO_MEMBER;
+    if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve && !isOrdered)
         return std::nullopt;
 
     constexpr float roomRadius = 80.0f;
@@ -2187,6 +2188,14 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     return goal;
 }
 
+void BGTactics::WaitForCompany(BgSide::Point const& at)
+{
+    constexpr float above = 30.0f;
+    PositionInfo pos;
+    pos.Set(at.X, at.Y, bot->GetMap()->GetHeight(at.X, at.Y, bot->GetPositionZ() + above), bot->GetMapId());
+    AI_VALUE(PositionMap&, "position")["bg objective"] = pos;
+}
+
 bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
 {
     namespace Isle = BgSide::Isle;
@@ -2196,6 +2205,12 @@ bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
 
     TeamId const team = bot->GetBgTeamId();
     BgSide::PlaceId const place = task->Key.Place;
+    if (task->WaitsAt)
+    {
+        WaitForCompany(*task->WaitsAt);
+        return true;
+    }
+
     if (place < Isle::NODES && task->Key.Kind != BgSide::TaskKind::Crew)
         objective = isle->GetBGObject(isle->GetICNodePoint(place).gameobject_type);
     else if (place == Isle::BOSS || place == Isle::OUR_KEEP)
@@ -2232,6 +2247,12 @@ bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
 
     TeamId const team = bot->GetBgTeamId();
     BgSide::PlaceId const place = task->Key.Place;
+    if (task->WaitsAt)
+    {
+        WaitForCompany(*task->WaitsAt);
+        return true;
+    }
+
     if (place < Alterac::NODES)
     {
         // The banner of whoever has the node now
@@ -3789,10 +3810,16 @@ bool BGTactics::moveToObjective(bool ignoreDist)
 
     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
     // The side has another task for this bot than the one it is under way for
-    std::optional<BgSide::Task> const task = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY) && pos.isSet()
-                                                 ? AI_VALUE(std::optional<BgSide::Task>, "side task")
-                                                 : std::nullopt;
-    if (task && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)
+    std::optional<BgSide::Task> const task =
+        pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
+    // The other maps' goals may lie away from the task's own spot
+    bool const isWaiting = task && task->WaitsAt;
+    bool const isByTask = bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY || isWaiting ||
+                          (task && bgType == BATTLEGROUND_WS && task->Key.OrderedBy != BgSide::NO_MEMBER);
+    bool const setsOut = _waited && !isWaiting;
+    _waited = isWaiting;
+    if (task && (setsOut ||
+                 (isByTask && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)))
     {
         resetObjective();
         pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
@@ -4768,7 +4795,10 @@ bool BGTactics::FightsForFlagFirst(GameObject const* flag)
 bool BGTactics::PressesFlag()
 {
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    if (!task || !task->Presses || !bot->getAttackers().empty() ||
+    // One whose capture was broken fights for a while: the capture takes ten seconds
+    constexpr uint32 fightsFor = 20000;
+    if (!task || !task->Presses || (_pressedMs && GetMSTimeDiffToNow(_pressedMs) < fightsFor) ||
+        !bot->getAttackers().empty() ||
         BgSide::Straight(task->At, {bot->GetPositionX(), bot->GetPositionY()}) > BgSide::AT_PLACE)
         return false;
 
@@ -4895,13 +4925,13 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     if (ReturnToPlace() || (bgType != BATTLEGROUND_WS && StopCapture()))
         return true;
 
-    if (closeObjects.empty())
-        return false;
-
     constexpr float pressReach = 25.0f;
     bool const presses = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_IC) && PressesFlag();
     if (presses)
         closeObjects = AI_VALUE(GuidVector, "nearest game objects no los");
+
+    if (closeObjects.empty())
+        return false;
 
     // First identify which flag/base we're trying to interact with
     GameObject* targetFlag = nullptr;
@@ -4946,7 +4976,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
         {
             if (bot->GetDistance(targetFlag) > flagRange)
                 return MoveTo(bot->GetMapId(), targetFlag->GetPositionX(), targetFlag->GetPositionY(),
-                              targetFlag->GetPositionZ());
+                              targetFlag->GetPositionZ()) ||
+                       bot->isMoving();
         }
         else if (targetFlag)
         {
@@ -5097,6 +5128,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                 Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
                 spell->m_targets.SetGOTarget(go);
                 spell->prepare(&spell->m_targets);
+                if (presses)
+                    _pressedMs = getMSTime();
 
                 botAI->WaitForSpellCast(spell);
 
