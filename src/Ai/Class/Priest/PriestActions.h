@@ -10,6 +10,7 @@
 #include "GenericSpellActions.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "Ward.h"
 
 class PlayerbotAI;
 
@@ -234,11 +235,11 @@ public:
 // KC13e-1: the channel at a hostile target (the heal on a friend stays CastPenanceOnPartyAction)
 SPELL_ACTION(CastPenanceAction, "penance");
 
-// KC13e-1: the shield on the main tank; Weakened Soul stops it, the core refuses it
-class CastPowerWordShieldOnMainTankAction : public BuffOnMainTankAction
+// KC13e-1: the shield on the main tank, against players on the ward (VR15); Weakened Soul stops it, the core refuses it
+class CastPowerWordShieldOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastPowerWordShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "power word: shield") {}
+    CastPowerWordShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "power word: shield", false) {}
 
     bool isUseful() override;
 };

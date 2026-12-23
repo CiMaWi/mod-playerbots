@@ -43,7 +43,7 @@ bool CastBindingHealAction::isUseful()
 bool CastPowerWordShieldOnMainTankAction::isUseful()
 {
     Unit* const target = GetTarget();
-    return target && !botAI->HasAura("weakened soul", target) && BuffOnMainTankAction::isUseful();
+    return target && !botAI->HasAura("weakened soul", target) && BuffOnWardAction::isUseful();
 }
 
 bool CastPowerWordShieldOnPartyAction::isUseful()
