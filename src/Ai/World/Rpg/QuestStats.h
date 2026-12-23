@@ -38,8 +38,9 @@ constexpr std::array<std::uint32_t, MINUTE_BUCKETS> MINUTE_BUCKET_TOPS = {1,  2,
 constexpr std::uint64_t MS_PER_MINUTE = 60000;
 // A longer accept-to-turn-in (a logout between, a lost start) counts the turn-in but adds no minutes sample
 constexpr std::uint64_t SAMPLE_CAP_MS = MINUTE_BUCKET_TOPS[MINUTE_BUCKETS - 1] * MS_PER_MINUTE;
-// Open quests (bot, quest) older than this are forgotten at the next flush: retired or logged-out bots
-constexpr std::uint64_t OPEN_QUEST_MAX_AGE_MS = SAMPLE_CAP_MS;
+// Open quests (bot, quest) older than this are forgotten at the next flush: retired or logged-out bots. Far above the
+// sample's cap: a quest often stays in the log for hours, and its turn-in counts in the band of its accept
+constexpr std::uint64_t OPEN_QUEST_MAX_AGE_MS = 7ull * 24 * 60 * MS_PER_MINUTE;
 // Open quests kept at most; beyond, an accept counts but keeps no start
 constexpr std::size_t OPEN_QUESTS_MAX = 200000;
 
