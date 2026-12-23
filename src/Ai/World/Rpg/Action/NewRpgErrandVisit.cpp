@@ -745,9 +745,12 @@ std::optional<NewRpgInfo::ErrandStop> NewRpgInternal::OrderedSpot(PlayerbotAI* b
     }
     if (order.forge)
     {
+        // A plan taken before the runes were cast still names the forge: no trip for a weapon that has its rune
+        if (BankMail::RunesToCast(botAI, botAI->GetBot()).empty() || PlaceRefused(botAI, order.forgePlace))
+            return std::nullopt;
         stop.pos = order.forgePlace;
         stop.rune = true;
-        return PlaceRefused(botAI, stop.pos) ? std::nullopt : std::optional(stop);
+        return stop;
     }
     if (!order.vendor)
         return std::nullopt;
