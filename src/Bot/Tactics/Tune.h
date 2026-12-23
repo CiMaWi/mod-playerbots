@@ -33,10 +33,15 @@
 //    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
 //  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
 //    by skill, Playerbots.Tactics.Defensive.HpPctAtSkill*); counter defSelf; tactic `defensive`
-#define TUNE_KEYS(X)                          \
-    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f) \
-    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f) \
-    X(DefHp, "def.hp", "%", 10.0f, 90.0f)
+//  target.healer: what a healing enemy is worth in the choice of a target (0: no more than another, below: less);
+//    for the bench's opponents
+//  target.keep: how much better another enemy must be before a bot leaves the one it fights; for the same
+#define TUNE_KEYS(X)                                            \
+    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
+    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
+    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \
+    X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
+    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)
 
 namespace Tune
 {

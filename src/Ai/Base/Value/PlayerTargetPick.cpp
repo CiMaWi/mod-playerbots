@@ -33,6 +33,7 @@
 #include "Steering.h"
 #include "TargetValue.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -577,6 +578,14 @@ bool LeftAside(PlayerbotAI* botAI, State& state, Facts const& facts, bool curren
     return TargetRules::OutOfReach(SightOf(state, ObjectGuid(facts.unit), nowMs).chase, facts.reachS, current, nowMs);
 }
 
+TargetRules::Weights WeightsOf(PlayerbotAI* botAI)
+{
+    TargetRules::Weights weights;
+    weights.healer = Tune::Value(botAI, Tune::Key::TargetHealer, weights.healer);
+    weights.current = Tune::Value(botAI, Tune::Key::TargetKeep, weights.current);
+    return weights;
+}
+
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
     state.players = false;
@@ -636,8 +645,8 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
-    TargetRules::Choice const choice =
-        TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs);
+    TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),
+                                                         weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
     state.players = true;
     state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
@@ -739,8 +748,9 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     weighed.reserve(count);
     for (std::size_t i = 0; i < count; ++i)
         weighed.emplace_back(facts[i], enemies[i]);
-    std::sort(weighed.begin(), weighed.end(), [](auto const& left, auto const& right)
-              { return TargetRules::Before(left.first, false, right.first, false, {}); });
+    TargetRules::Weights const weights = WeightsOf(botAI);
+    std::sort(weighed.begin(), weighed.end(), [&weights](auto const& left, auto const& right)
+              { return TargetRules::Before(left.first, false, right.first, false, weights); });
     for (std::size_t i = 0; i < count; ++i)
         enemies[i] = weighed[i].second;
     // Whom the attack door refuses goes behind: the bot would stand before it. Asked only until one passes
