@@ -938,6 +938,41 @@ enum class StoneRefused : std::uint8_t
     Bound
 };
 
+// Profession coverage WPC45b: what a bot's plans found of the trips to its skill path's quests. Memory only
+struct CraftTrips
+{
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> noWay;  // (quest, when a plan found no way to its next place)
+    std::uint32_t toldFar{0};                                    // the quest last told as too far
+};
+
+// So long a quest without a way stays out of the path's bills; then a plan may choose it and ask again [E]
+constexpr std::uint32_t CRAFT_NO_WAY_MS = 60 * 60 * 1000;
+
+// The quests out of the path's bills now, ascending
+inline std::vector<std::uint32_t> CraftNoWay(CraftTrips const& trips, std::uint32_t now)
+{
+    std::vector<std::uint32_t> quests;
+    for (auto const& [quest, since] : trips.noWay)
+        if (now - since < CRAFT_NO_WAY_MS)
+            quests.push_back(quest);
+    std::sort(quests.begin(), quests.end());
+    return quests;
+}
+
+// A plan taken found no way to the quest's next place; the ones whose time is over are forgotten
+inline void NoteCraftNoWay(CraftTrips& trips, std::uint32_t quest, std::uint32_t now)
+{
+    std::erase_if(trips.noWay, [quest, now](auto const& seen)
+                  { return seen.first == quest || now - seen.second >= CRAFT_NO_WAY_MS; });
+    trips.noWay.emplace_back(quest, now);
+}
+
+// Whether a plan's too far quest is to be told: once, until another one is
+inline bool TellCraftFar(CraftTrips& trips, std::uint32_t quest)
+{
+    return quest && std::exchange(trips.toldFar, quest) != quest;
+}
+
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
 struct BotGoals
 {
@@ -1042,6 +1077,7 @@ struct BotGoals
     // The skill path the newest plan brought (professions WR11), rebuilt with every plan; null: none yet
     std::shared_ptr<SkillPath::Path const> path;
     std::uint32_t pathMs{0};  // its snapshot's time
+    CraftTrips craftTrips;    // WPC45b
     // The newest plan's gather rates (professions WR13c), null: none yet, so nothing is gated; and the nodes and
     // hides the pass-by gate judged in the running status (GatherPassBy.h)
     std::shared_ptr<Materials::Rates const> gatherRates;

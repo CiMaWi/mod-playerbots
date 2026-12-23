@@ -418,6 +418,8 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
         QuestFailRecord::GivenUpQuests(botAI->GetBot()->GetGUID().GetCounter(), ClassQuests::GIVE_UP_LIMIT);
     if (SkillPath::Path const* const kept = KeptPath(botAI))
         inputs.keptQuest = kept->quest.id;
+    if (GoalApply::BotGoals const* const goals = botAI->planner.goals.get())
+        inputs.noWayQuests = GoalApply::CraftNoWay(goals->craftTrips, getMSTime());
     return inputs;
 }
 
@@ -708,9 +710,9 @@ std::string QuestText(SkillPath::PathQuest const& quest)
     std::string lacks;
     for (SkillPath::Units const& lack : quest.lacking)
         lacks += Acore::StringFormat("{}{} x{}", lacks.empty() ? "" : ", ", lack.item, lack.units);
-    return Acore::StringFormat("{} (worth {:.0f}, {} quests), first: {} {}{}; lacks: {}", quest.id, quest.worth,
-                               quest.quests.size(), step, quest.firstId, quest.ready ? ", ready" : "",
-                               lacks.empty() ? "nothing" : lacks);
+    return Acore::StringFormat("{} (worth {:.0f}, {:.0f} minutes, {} quests), first: {} {}{}; lacks: {}", quest.id,
+                               quest.worth, quest.minutes, quest.quests.size(), step, quest.firstId,
+                               quest.ready ? ", ready" : "", lacks.empty() ? "nothing" : lacks);
 }
 }  // namespace
 

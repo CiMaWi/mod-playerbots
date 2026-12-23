@@ -126,9 +126,10 @@ enum class Reason : std::uint8_t
     PlaceStored,  // the memory a login found (value: its places)
     Wanted,       // WPC41: the path taken names a recipe item to buy that the one before did not (value: its price)
     Settled,      // WPC41: the path taken no longer names it: learned, or left out
-    Cooling       // WPC42: a craft visit made nothing, the recipe's wait runs
+    Cooling,      // WPC42: a craft visit made nothing, the recipe's wait runs
+    TooFar        // WPC45b: the way to the path's quest takes longer than it is worth (value: its minutes)
 };
-constexpr std::size_t REASON_COUNT = 40;
+constexpr std::size_t REASON_COUNT = 41;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -150,6 +151,7 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "place_haul",     "place_sold",
     "place_stored",   "wanted",
     "settled",        "cooling",
+    "too_far",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

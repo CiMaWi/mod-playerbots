@@ -149,6 +149,7 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
             bot.quests.active.push_back(slot.quest);
     std::sort(bot.quests.active.begin(), bot.quests.active.end());
     bot.quests.givenUp = inputs.givenUpQuests;
+    bot.quests.noWay = inputs.noWayQuests;
     bot.keptQuest = inputs.keptQuest;
     return bot;
 }

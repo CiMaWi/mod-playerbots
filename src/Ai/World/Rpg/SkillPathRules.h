@@ -1206,6 +1206,7 @@ public:
         quest.id = take;
         quest.skill = taken->second.skill;
         quest.worth = taken->second.value;
+        quest.minutes = quest.worth / std::max(static_cast<double>(_rates.minuteValue), 1.0);
         quest.first = bill.first;
         quest.firstId = bill.firstId;
         quest.quests = bill.quests;

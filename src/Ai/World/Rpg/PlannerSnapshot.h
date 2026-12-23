@@ -146,6 +146,7 @@ struct Snapshot
     // WPC45a: the quest the last plan's skill path does next, ready to be done (CraftQuestOf); 0: none. It counts as
     // yellow at every level (Take::ColourOf), and a quest that teaches a specialisation is taken as this one only
     std::uint32_t craftQuest{0};
+    float craftMinutes{0.0f};  // WPC45b: the minutes it may still cost (SkillPath::PathQuest::minutes)
     // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
     // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
     // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it

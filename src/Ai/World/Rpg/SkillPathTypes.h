@@ -230,6 +230,7 @@ struct PathQuest
     std::uint32_t id{0};                // 0: none chosen
     std::uint16_t skill{0};             // the profession that learns by it
     double worth{0.0};                  // the best net worth of a stretch that learns by it, value units
+    double minutes{0.0};                // WPC45b: that worth in the bot's minutes, the most a trip for it may take
     QuestBill::First first{};           // the bill's first open step: what the bot does next
     std::uint32_t firstId{0};           // that step's recipe, item or quest
     bool ready{false};                  // the first step is a quest, and the bags hold all it asks for
@@ -386,6 +387,7 @@ struct PathInputs
     OwnSales own{};
     std::vector<std::uint32_t> givenUpQuests;  // WPC7b, sorted: the planner's record
     std::uint32_t keptQuest{0};                // WPC7e: the quest the plan before chose
+    std::vector<std::uint32_t> noWayQuests;    // WPC45b, sorted: no way led to their next place (CraftTrips)
 };
 }  // namespace SkillPath
 

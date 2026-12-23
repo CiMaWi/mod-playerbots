@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "AssemblyRules.h"
+#include "CraftQuestHarness.h"
 #include "GoalDungeonHarness.h"
 #include "GoalModelHarness.h"
 #include "GoalObjectiveHarness.h"
@@ -74,6 +75,9 @@ void PrintTable()
     strength.strength = true;
     rows.emplace_back("strength: the remedy Strength::Choose names at a checkpoint (SG7's buy trip, SG8's earning)",
                       strength);
+    Option craft = Made(GoalKind::Quest, 0, TargetType::Camp);
+    craft.craftQuest = true;
+    rows.emplace_back("quest:camp, quest:step of the skill path's quest (WPC45b)", craft);
     rows.emplace_back("quest:route_0, quest:route_<node> (far)", Made(GoalKind::Quest, 0, TargetType::Route));
     rows.emplace_back("move_zone", Made(GoalKind::MoveZone, 0, TargetType::Camp));
     rows.emplace_back("travel", Made(GoalKind::TravelElsewhere, 0, TargetType::Default));
@@ -359,6 +363,8 @@ int main(int argc, char** argv)
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::PlacesChecks())
         checks.push_back(std::move(check));
     checks.push_back(SuppliedTake());
+    for (Planner::GoalHarness::Check& check : Planner::GoalHarness::CraftQuestChecks())
+        checks.push_back(std::move(check));
     // The model's copy of assembly's roles (GoalModel.h OfferRoleFits) agrees with the manager's (groups and guilds
     // WS12c), every purpose kind has a provider entry, and its Gathering number is the manager's (WS12d)
     bool rolesAgree =

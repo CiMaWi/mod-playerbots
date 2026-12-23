@@ -3345,7 +3345,8 @@ void JoinEndsTrip()
                 }
     Check(cells == 2 * 2 * 2 * (STATUS_COUNT + 1) && wrong.empty(),
           "WS20a: every status keeps or breaks as before for a plan without a leading Join; a trip, an errand's "
-          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; not leading, outranked "
+          "walk and an objective's visit break for one, but aboard or with the target in hand wait and decline target; "
+          "not leading, outranked "
           "(mutant: a trip never breaks)");
     if (!wrong.empty())
         std::printf("  yield wrong: %s\n", wrong.c_str());
@@ -4403,8 +4404,34 @@ void NoOptionHome()
     }
 }
 
+// Profession coverage WPC45b: a quest without a way stays out of the path's bills for its time, a too far one is told
+// once
+void CraftTripMemory()
+{
+    using namespace GoalApply;
+    std::uint32_t const start = 0xffffff00u;  // the clock turns over inside the wait
+    CraftTrips trips;
+    NoteCraftNoWay(trips, 5283, start);
+    NoteCraftNoWay(trips, 5301, start + 1000);
+    NoteCraftNoWay(trips, 5283, start + 2000);
+    using Ids = std::vector<std::uint32_t>;
+    Check(CraftNoWay(trips, start + 2000) == Ids{5283, 5301} && trips.noWay.size() == 2 &&
+              CraftNoWay(trips, start + 1000 + CRAFT_NO_WAY_MS) == Ids{5283} &&
+              CraftNoWay(trips, start + 2000 + CRAFT_NO_WAY_MS).empty() && CraftNoWay({}, start).empty(),
+          "craft trips: a quest without a way is out of the bills an hour from the last plan that found none");
+    NoteCraftNoWay(trips, 6000, start + 2000 + CRAFT_NO_WAY_MS);
+    Check(trips.noWay.size() == 1, "craft trips: the ones whose time is over are forgotten");
+    bool const first = TellCraftFar(trips, 5283);
+    bool const again = TellCraftFar(trips, 5283);
+    bool const nothing = TellCraftFar(trips, 0);
+    bool const later = TellCraftFar(trips, 5283);
+    bool const other = TellCraftFar(trips, 5301);
+    Check(first && !again && !nothing && !later && other, "craft trips: a too far quest is told once");
+}
+
 int main()
 {
+    CraftTripMemory();
     QuestingMember();
     NoOptionHome();
     StoneRefusedRetry();
@@ -4664,7 +4691,8 @@ int main()
         Check(full.size() == 8 && has(full, STATUS_TRAVEL_FLIGHT) && !has(full, STATUS_OUTDOOR_PVP) &&
                   has(full, STATUS_GO_GRIND) && has(full, STATUS_GO_CAMP) && has(full, STATUS_DO_QUEST) &&
                   has(full, STATUS_DO_GATHER) && has(full, STATUS_REST),
-              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor PvP");
+              "the weighted pick (a bot that keeps no possessions, a held planner) keeps upstream's list but outdoor "
+              "PvP");
         bool same = true;
         for (std::uint32_t status = 0; status < STATUS_COUNT; ++status)
             same = same && FallbackStatus(status) == has(narrow, status);

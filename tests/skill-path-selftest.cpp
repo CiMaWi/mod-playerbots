@@ -468,6 +468,7 @@ std::string PathDiff(Path const& a, Path const& b)
     Same(diff, "quest.id", a.quest.id, b.quest.id);
     Same(diff, "quest.skill", a.quest.skill, b.quest.skill);
     Same(diff, "quest.worth", a.quest.worth, b.quest.worth);
+    Same(diff, "quest.minutes", a.quest.minutes, b.quest.minutes);
     Same(diff, "quest.firstId", a.quest.firstId, b.quest.firstId);
     Same(diff, "quest.ready", a.quest.ready, b.quest.ready);
     for (auto const units : {&PathQuest::lacking, &PathQuest::claimed})
@@ -5292,6 +5293,15 @@ void CheckQuestHandIns()
           "hand-ins (c): all in the bags: the quest is its own first step, ready");
     Check(ReadyQuest(ready) == FIRST_QUEST && ReadyQuest(half) == 0 && ReadyQuest(Path{}) == 0,
           "hand-ins (c): the path's quest is named once it is ready, not before (WPC45a)");
+    PathBot slower = full;
+    slower.rates.minuteValue = full.rates.minuteValue * 2.0f;
+    Path const slow = pathOf(slower);
+    Check(ready.quest.minutes > 0.0 && Near(ready.quest.minutes * full.rates.minuteValue, ready.quest.worth) &&
+              slow.quest.id == FIRST_QUEST && Near(slow.quest.minutes * slower.rates.minuteValue, slow.quest.worth),
+          "hand-ins (c): the quest may still cost its net worth in the bot's minutes (WPC45b)");
+    PathBot stranded = full;
+    stranded.quests.noWay = {FIRST_QUEST};
+    Check(!pathOf(stranded).quest.id, "hand-ins (c): a quest no way leads to is on no bill (WPC45b)");
     Check(!takenOf(ready, R_CHAIN, true) && MaterialOf(ready, BRACERS) && MaterialOf(ready, BRACERS)->used >= 4 &&
               MaterialOf(ready, BRACERS)->copperEach > 0,
           "hand-ins (c): no skill craft takes one, and they are a material the bot keeps");
@@ -5323,12 +5333,14 @@ void CheckQuestHandIns()
         snapshot.materials = {{BRACERS, bags, bank}};
         PathInputs inputs;
         inputs.keptQuest = FIRST_QUEST;
+        inputs.noWayQuests = {SECOND_QUEST};
         return SkillPathBridge::BotOf(snapshot, inputs, {}, {}, {}, 1.0f);
     };
     PathBot const bridged = snapshotBot(3, 2);
     Check(bridged.held[0].count == 5 && bridged.banked.size() == 1 && bridged.banked[0].count == 2 &&
-              bridged.keptQuest == FIRST_QUEST && snapshotBot(3, 0).banked.empty(),
-          "hand-ins (d): the bridge hands on the bank's units and the kept quest");
+              bridged.keptQuest == FIRST_QUEST && bridged.quests.noWay == std::vector<std::uint32_t>{SECOND_QUEST} &&
+              snapshotBot(3, 0).banked.empty(),
+          "hand-ins (d): the bridge hands on the bank's units, the kept quest and the ones without a way");
     Check(world.Index().IsHandIn(BRACERS) && !world.Index().IsHandIn(THREAD),
           "hand-ins (e): the index names the items its quests ask for");
 

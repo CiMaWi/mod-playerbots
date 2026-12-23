@@ -53,7 +53,7 @@ enum class Why : std::uint8_t
     GivenUp,
     Listed,   // known to be impossible for another cause than its items
     Refused,  // an objective beside the items that the executor does not do
-    NoWay,    // a hand-in without any way
+    NoWay,    // a hand-in without any way, or a quest whose next place none leads to (BotQuests::noWay)
     Circle,
     TooMany,  // more than MAX_QUESTS
     TooLong,  // no plan within MAX_STATES
@@ -93,6 +93,7 @@ struct BotQuests
     std::vector<std::uint32_t> rewarded;
     std::vector<std::uint32_t> active;   // in the log
     std::vector<std::uint32_t> givenUp;  // GIVE_UP_LIMIT times or more
+    std::vector<std::uint32_t> noWay;    // WPC45b: a plan found no way to the next place (GoalApply::CraftNoWay)
 };
 
 // A unit of an item by its cheapest source with the recipes the bot knows
@@ -281,6 +282,8 @@ private:
             return Why::LeftOut;
         if (Has(_world.bot.givenUp, row.quest))
             return Why::GivenUp;
+        if (Has(_world.bot.noWay, row.quest))
+            return Why::NoWay;
         if (work.listed)
             return Why::Listed;
         if (work.refused)

@@ -1305,6 +1305,7 @@ void Wiring()
         G::Model const model{};
         Planner::RouteGaps gaps;
         std::optional<G::ClassTrip> best;
+        constexpr Planner::RouteCaller ASKER = Planner::RouteCaller::ClassQuest;
         Planner::RouteContext capped = farContext;
         capped.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_CAPPED; };
         Planner::RouteContext none = farContext;
@@ -1314,12 +1315,12 @@ void Wiring()
             place.mapId += 1;
         Planner::RouteContext noGraph;
         noGraph.quests = &otherMap;
-        Route const walk = G::ClassQuestRoute(bot, farContext, model, CLASS_QUEST, gaps, best);
+        Route const walk = G::ClassQuestRoute(bot, farContext, model, CLASS_QUEST, ASKER, gaps, best);
         bool const trip = best.has_value();
-        Route const cut = G::ClassQuestRoute(bot, capped, model, CLASS_QUEST, gaps, best);
-        Route const no = G::ClassQuestRoute(bot, none, model, CLASS_QUEST, gaps, best);
-        Route const graph = G::ClassQuestRoute(bot, noGraph, model, CLASS_QUEST, gaps, best);
-        Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, gaps, best);
+        Route const cut = G::ClassQuestRoute(bot, capped, model, CLASS_QUEST, ASKER, gaps, best);
+        Route const no = G::ClassQuestRoute(bot, none, model, CLASS_QUEST, ASKER, gaps, best);
+        Route const graph = G::ClassQuestRoute(bot, noGraph, model, CLASS_QUEST, ASKER, gaps, best);
+        Route const giverless = G::ClassQuestRoute(bot, farContext, model, 42, ASKER, gaps, best);
         std::size_t const at = static_cast<std::size_t>(Planner::RouteCaller::ClassQuest);
         Check(walk == Route::Yes && trip && cut == Route::Unknown && no == Route::No && graph == Route::Unknown &&
                   giverless == Route::Unknown && gaps.capped[at] == 1 && gaps.noRoute[at] == 1,

@@ -469,6 +469,8 @@ Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& go
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
     snapshot.craftQuest = CraftQuestOf(bot);
+    if (snapshot.craftQuest)
+        snapshot.craftMinutes = static_cast<float>(goals.path->quest.minutes);
     AnswerTakes(bot, snapshot, goals);
     FillSupplied(bot, snapshot, goals.path.get());
     AnswerUpgrades(bot, snapshot, goals);
@@ -1073,7 +1075,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {
-            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen) {
+            auto const serve = [&situation](WorldTravel::ErrandKind kind, Goals::StopSeen const& seen)
+            {
                 situation.servicePlaces.push_back(
                     {kind, {seen.place.map, seen.place.x, seen.place.y, seen.place.z}, seen.entry});
             };

@@ -210,7 +210,8 @@ Goals::ReplanInput ReplanInputOf(PlayerbotAI* botAI, Player* bot, GoalApply::Bot
 {
     GoalApply::Active const& current = goals.slot.Query();
     Goals::ReplanInput in;
-    in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
+    in.current = {current.kind, current.target,     current.valuePerMinute, false,
+                  false,        current.targetType, current.craftQuest};
     in.fresh = &goals.plan->ranked;
     in.delta = moments;
     // NQ8, NQ32: the plan's errand for a need at hand is the opportunity the replan picks up (a plan holds one errand)
@@ -528,6 +529,15 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     // A doable class quest the plan found failed (no way to its giver): completed here, on the bot's map thread (WU21a)
     if (!answer->plan->classFailed.empty())
         ClassQuestCompletion::CompleteFailed(bot, answer->plan->classFailed);
+    // WPC45b: the skill path's quest whose next place no way leads to is left out of the next bills (its route_gap row
+    // names it as craft_quest); one farther than it is worth is told once
+    if (taken.craftNoWay)
+        GoalApply::NoteCraftNoWay(goals.craftTrips, taken.craftNoWay, now);
+    if (GoalApply::TellCraftFar(goals.craftTrips, taken.ranked.craftTooFar) && WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                           Professions::ChoiceWord(Professions::Choice::Skip),
+                           Professions::ReasonWord(Professions::Reason::TooFar), taken.ranked.craftFarMinutes, {},
+                           taken.ranked.craftTooFar);
     std::shared_ptr<SkillPath::Path const> const before = std::exchange(goals.path, answer->path);  // WR11
     goals.pathMs = answer->path ? result.takenMs : 0;
     goals.gatherRates = answer->gatherRates;  // WR13c: the pass-by gate's rates
