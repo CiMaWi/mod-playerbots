@@ -325,7 +325,7 @@ inline bool CcTeamCastingCcAt(Player const* bot, ObjectGuid target)
     for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player const* const member = ref->GetSource();
-        if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsInMap(bot))
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
 
         Spell const* const spell = member->GetCurrentSpell(CURRENT_GENERIC_SPELL);

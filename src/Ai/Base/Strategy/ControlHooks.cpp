@@ -68,7 +68,7 @@ void CcForEachTeamBot(Unit* unit, Player* caster, Fn const& fn)
 {
     auto const visit = [&](Player* member)
     {
-        if (!ReachRule::InReach(caster, member) || !member->IsInMap(unit))
+        if (!ReachRule::InReach(caster, member))
             return;
 
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
@@ -388,7 +388,7 @@ void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
     for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && ReachRule::InReach(player, member) && member->IsInMap(player))
+        if (member && member != player && ReachRule::InReach(player, member))
             visit(member);
     }
 }

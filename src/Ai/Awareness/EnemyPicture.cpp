@@ -490,8 +490,8 @@ bool MateBurstsOn(Player* bot, Player const* enemy)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const mate = ref->GetSource();
-        if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->IsInMap(bot) &&
-            mate->GetTarget() == enemy->GetGUID() && ShowsBurst(mate))
+        if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->GetTarget() == enemy->GetGUID() &&
+            ShowsBurst(mate))
             return true;
     }
     return false;

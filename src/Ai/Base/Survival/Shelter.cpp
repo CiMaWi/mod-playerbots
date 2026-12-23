@@ -93,7 +93,7 @@ bool LastHealer(Player* bot)
         return false;
     bool dead = false;
     for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
-        if (Player const* const member = ref->GetSource(); member && member != bot && member->IsInMap(bot))
+        if (Player const* const member = ref->GetSource(); member && member != bot && ReachRule::InReach(bot, member))
         {
             if (member->IsAlive())
                 return false;
