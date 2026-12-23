@@ -25,6 +25,7 @@
 #include "EventLog.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GuildBankVisit.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -121,9 +122,9 @@ Creature* SpawnedVendor(Player* bot, NewRpgInfo::ErrandStop const& stop)
     return nullptr;
 }
 
-// A bank, mail or auction errand at the stop: the visit's own action (relevance 13, any status) walks to the box or
-// NPC and holds the bot until the visit ends with its row; the trip goes on after it. One beyond the stop's reach or a
-// refused start skips the errand with a row, so the trip never waits for it
+// A bank, guild bank, mail or auction errand at the stop: the visit's own action (relevance 13, any status) walks to
+// the box or NPC and holds the bot until the visit ends with its row; the trip goes on after it. One beyond the stop's
+// reach or a refused start skips the errand with a row, so the trip never waits for it
 bool StartStopVisit(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandKind kind)
 {
     auto const* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
@@ -150,6 +151,15 @@ bool StartStopVisit(PlayerbotAI* botAI, Player* bot, WorldTravel::ErrandKind kin
             reason = "no_mailbox";
         else
             started = BankMail::BeginMailVisit(botAI, *spot);
+    }
+    else if (kind == WorldTravel::ErrandKind::GuildBank)
+    {
+        std::optional<BankMail::VisitSpot> const spot = BankMail::GuildBankSpotNear(
+            bot, place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ(), joinYards);
+        if (!spot)
+            reason = "no_guild_bank";
+        else
+            started = BankMail::BeginGuildBankVisit(botAI, *spot);
     }
     else
     {
@@ -299,6 +309,16 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             data->visited = true;
             return true;
         }
+    }
+
+    // The guild's bank before the vendor, which would buy what a guildmate could use (guilds WGU2b)
+    if (stop.guildBank)
+    {
+        stop.guildBank = false;
+        data->needs.reset();  // as after a withdrawal
+        if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::GuildBank))
+            data->visited = true;
+        return true;
     }
 
     // The vendor visit of the npc wander: sell by worth, buy (a bag by worth) and repair, all paid. A vendor that is
@@ -707,7 +727,7 @@ bool NewRpgInternal::OrderedStop(ErrandOrder const& order, std::optional<NewRpgI
         {
             return !other.vendorEntry && !other.trainerEntry && !other.mountRank && !other.tameEntry &&
                    !other.stableEntry && !other.guildMasterEntry && other.turnIns.empty() && !other.bankBefore &&
-                   !other.bankAfter && !other.mail && !other.craft && !other.auction;
+                   !other.bankAfter && !other.guildBank && !other.mail && !other.craft && !other.auction;
         };
         return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, spot ? &*spot : nullptr, bare, lead);
     }

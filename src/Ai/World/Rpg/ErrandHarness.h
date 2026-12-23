@@ -69,6 +69,7 @@ constexpr uint32_t CRAFT_FOCUS = 1;          // the anvil's spell focus
 constexpr uint32_t WEAPON_SPELL = 198;       // One-Handed Maces
 constexpr uint32_t BEAST = 299;              // a tameable beast's creature entry (WU21b)
 constexpr uint32_t GUILD_MASTER = 9989;      // sells guild charters (guilds WGU1c)
+constexpr uint32_t GUILD_VAULT = 9990;       // a guild vault (guilds WGU2b)
 constexpr uint32_t STABLE_MASTER = 9988;     // a stable master's creature entry (WU21c)
 constexpr uint8_t RACE_HUMAN = 1;
 constexpr uint8_t RACE_ORC = 2;
@@ -994,23 +995,25 @@ inline int RankOf(ErrandKind kind)
     {
         case ErrandKind::BankWithdraw:
             return 0;
-        case ErrandKind::Sell:
+        case ErrandKind::GuildBank:
             return 1;
-        case ErrandKind::Auction:
+        case ErrandKind::Sell:
             return 2;
-        case ErrandKind::Mail:
+        case ErrandKind::Auction:
             return 3;
-        case ErrandKind::Craft:
+        case ErrandKind::Mail:
             return 4;
-        case ErrandKind::BankDeposit:
+        case ErrandKind::Craft:
             return 5;
+        case ErrandKind::BankDeposit:
+            return 6;
         default:
             return -1;
     }
 }
 
 // The order at a stop that has them all (economy EC15a, the town run's: the tip had the deposit before the mailbox):
-// banker withdrawal, sale, auction, mailbox, craft, deposit
+// banker withdrawal, guild bank, sale, auction, mailbox, craft, deposit
 inline bool OrderHolds(TripPlan const& plan)
 {
     for (TripStop const& stop : plan.Stops)
@@ -2476,10 +2479,40 @@ inline void GuildMasterTrip(std::vector<Check>& checks)
             refused.Refused[0].Offer.Kind == ErrandKind::Charter,
         Describe(none) + " / " + Describe(refused));
 
-    Add(checks, "guild master: the errand kind is named charter and appended last, its service bit distinct",
-        std::string(ErrandKindName(ErrandKind::Charter)) == "charter" && ERRAND_KIND_COUNT == 20 &&
-            ServiceBitsDistinct() && SERVICE_GUILD_MASTER < (1u << SERVICE_STOCK_SHIFT) &&
-            !(TRAINER_SERVICES & SERVICE_GUILD_MASTER),
+    Add(checks, "guild master: the errand kind is named charter and appended, its service bit distinct",
+        std::string(ErrandKindName(ErrandKind::Charter)) == "charter" &&
+            static_cast<uint8_t>(ErrandKind::Charter) == 19 && ServiceBitsDistinct() &&
+            SERVICE_GUILD_MASTER < (1u << SERVICE_STOCK_SHIFT) && !(TRAINER_SERVICES & SERVICE_GUILD_MASTER),
+        "");
+}
+
+// Guilds WGU2b: the guild's bank joins a stop with a vault beside it, before the vendor; alone it makes no trip, and a
+// closed bank (no tab, nothing to do there) or a bot outside the trip rules is offered none
+inline void GuildBankJoins(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = GovernedBot(0, 12);
+    bot.GuildBankOpen = true;
+    WithServices(bot, {{HUB_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR}},
+                 {{GUILD_VAULT, At(310.0f, 10.0f), SERVICE_GUILD_BANK}});
+    TripPlan const plan = Plan(bot, Request(bot), TripProviders());
+    bool const joined = plan.Stops.size() == 1 && HasErrand(plan.Stops[0], ErrandKind::GuildBank) &&
+                        HasErrand(plan.Stops[0], ErrandKind::Sell) && OrderHolds(plan);
+    Add(checks, "guild bank: joins the stop at the vendor, before the sale", joined, Describe(plan));
+
+    ErrandSnapshot closed = bot;
+    closed.GuildBankOpen = false;
+    TripPlan const none = Plan(closed, Request(closed), TripProviders());
+    ErrandSnapshot content = GovernedBot(20, 0);
+    content.GuildBankOpen = true;
+    WithServices(content, {}, {{GUILD_VAULT, At(310.0f, 10.0f), SERVICE_GUILD_BANK}});
+    TripPlan const alone = Plan(content, Request(content), TripProviders());
+    Add(checks, "guild bank: closed to the bot, no errand; alone, no trip",
+        !PlanHasKind(none, ErrandKind::GuildBank) && alone.Stops.empty(), Describe(none) + " / " + Describe(alone));
+
+    Add(checks, "guild bank: the errand kind is named guild_bank and appended last, its service bit distinct",
+        std::string(ErrandKindName(ErrandKind::GuildBank)) == "guild_bank" && ERRAND_KIND_COUNT == 21 &&
+            ServiceBitsDistinct() && SERVICE_GUILD_BANK < (1u << SERVICE_STOCK_SHIFT) &&
+            !(TRAINER_SERVICES & SERVICE_GUILD_BANK),
         "");
 }
 
@@ -3785,6 +3818,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     RidingCrowded(checks);
     PvpGearTrip(checks);
     GuildMasterTrip(checks);
+    GuildBankJoins(checks);
     WeaponTrip(checks);
     WeaponAtVendor(checks);
     ProfessionTrips(checks);

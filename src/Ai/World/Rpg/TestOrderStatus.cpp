@@ -138,6 +138,8 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
         stop.mail = true;
     else if (word == "auction")
         stop.auction = true;
+    else if (word == "guildbank")
+        stop.guildBank = true;
     else
     {
         refusal = "unknown status";

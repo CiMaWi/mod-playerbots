@@ -72,6 +72,7 @@
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
 #include "ItemBuffRules.h"
@@ -2116,6 +2117,10 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
                 visit.bidError = error;
             return;
         }
+        case SMSG_GUILD_BANK_LIST:
+        case MSG_GUILD_PERMISSIONS:
+            BankMail::NoteGuildBankAnswer(this, packet);  // guilds WGU2b
+            return;
         case SMSG_ITEM_PUSH_RESULT:
             NoteItemPush(this, packet);  // PW18: a wearable push noted for the upgrade check; the trigger reads it too
             [[fallthrough]];

@@ -27,6 +27,8 @@ std::vector<GuildBankRules::Mark> Marks(uint32 guid);
 uint32 Marked(uint32 guid, uint32 entry);
 // The stacks taken since the core's last guild reset
 uint32 TakenToday(uint32 guid);
+// The core's next guild reset, unix seconds: the members' withdrawals of the day begin again
+uint32 DayEnds();
 
 // After the slots showed the move, in the same step: one stack (or a part of it) came into the bags. One went back
 void NoteTaken(Player* bot, uint32 entry, uint32 units);

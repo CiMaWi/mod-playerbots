@@ -297,6 +297,7 @@ struct NewRpgInfo
         // the vendor part when it withdraws (it deposits in the same visit), after it when it only deposits; the
         // mailbox last, once the sale has made room
         bool bankBefore{false};
+        bool guildBank{false};  // the guild's bank, before the vendor part (guilds WGU2b)
         bool bankAfter{false};
         bool mail{false};
         // The craft errand (professions WR14): the skill path's queued crafts done here, before the deposit; the

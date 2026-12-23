@@ -1067,6 +1067,32 @@ void Recorded()
         Check(taken <= StacksADay(owner.rank), "recorded: at most the rank's stacks a day, " + owner.name);
     }
 }
+
+// What a move did, from the readings before and after it
+void Moves()
+{
+    MoveSeen const put = CompareMove({{1, 5}, {2, 3}}, {{1, 20}}, {{2, 3}}, {{1, 25}});
+    Check(put.even && put.taken.empty() && MarkedUnits(put.put, 1) == 5 && put.put.size() == 1,
+          "a stack put in: its units, nothing else");
+    MoveSeen const part = CompareMove({}, {{7, 20}}, {{7, 4}}, {{7, 16}});
+    Check(part.even && part.put.empty() && MarkedUnits(part.taken, 7) == 4, "a part taken out");
+    MoveSeen const refused = CompareMove({{1, 5}}, {{1, 20}}, {{1, 5}}, {{1, 20}});
+    Check(refused.even && refused.put.empty() && refused.taken.empty(), "a refused move: nothing");
+    MoveSeen const swapped = CompareMove({{1, 5}}, {{2, 1}}, {{2, 1}}, {{1, 5}});
+    Check(swapped.even && MarkedUnits(swapped.put, 1) == 5 && MarkedUnits(swapped.taken, 2) == 1,
+          "a slot taken meanwhile: both items are seen, the one that came is known");
+    Check(!CompareMove({{1, 5}}, {}, {}, {}).even && !CompareMove({}, {{1, 5}}, {{1, 5}}, {{1, 5}}).even,
+          "lost and doubled units do not add up");
+
+    std::vector<TabStack> tab;
+    for (uint32_t slot = 0; slot < TAB_SLOTS; ++slot)
+        tab.push_back({slot, slot ? 3u : 4u, slot ? 20u : 15u});
+    Check(HasRoom(tab, 4, 5, 20) && !HasRoom(tab, 4, 6, 20) && !HasRoom(tab, 3, 1, 20) && !HasRoom(tab, 9, 1, 20),
+          "a full tab: only the open stack of the item has room, for all or nothing");
+    tab.pop_back();
+    Check(HasRoom(tab, 9, 20, 20) && HasRoom(tab, 4, 25, 20) && !HasRoom(tab, 4, 26, 20), "one empty slot");
+    Check(MarkedUnits({{3, UnitsIn(tab)[3]}}, 3) == 96 * 20, "a tab's units by item");
+}
 }  // namespace
 
 int main()
@@ -1091,6 +1117,7 @@ int main()
 
     RunControls();
     Recorded();
+    Moves();
 
     std::cout << "\nguild-bank-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

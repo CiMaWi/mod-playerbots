@@ -134,9 +134,11 @@ enum class DecisionKind : uint8_t
                       // change (reason stay, friends, raiding or what stopped it, value the other guild's worth to the
                       // bot): ref that guild. attend (a member's answer to a meeting, reason the answer) and party (one
                       // dungeon party split off a meeting, or why none was): ref the guild id
+    GuildBank,  // guilds (WGU2b): a move at the guild's bank, choice put, back, take or refused, reason why or what
+                // stopped it, value the units seen to move (refused: asked for); tab; ref the item's entry
 };
 
-constexpr size_t DECISION_KIND_COUNT = 62;
+constexpr size_t DECISION_KIND_COUNT = 63;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -151,9 +153,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "shift",           "guild"};
+    "shift",           "guild",           "guild_bank"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Guild) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::GuildBank) + 1 == DECISION_KIND_COUNT,
+              "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

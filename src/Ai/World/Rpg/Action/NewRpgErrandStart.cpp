@@ -30,6 +30,7 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankVisit.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -198,36 +199,37 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     bool const town = run && TestConstraints::AuctionStopsOffered(botAI->testConstraints);
     bool const townBank = run && std::any_of(line.Reagents.begin(), line.Reagents.end(),
                                              [](WorldTravel::CraftReagent const& unit) { return unit.Bank > 0; });
+    snapshot.GuildBankOpen = BankMail::GuildBankOffers(botAI);
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-    if (!indexes || (!mail && !bank && !auction && !town && !townBank))
+    if (!indexes || (!mail && !bank && !auction && !town && !townBank && !snapshot.GuildBankOpen))
         return;
 
     std::vector<WorldTravel::ServiceStop> extras;
-    // NQ21: the cap counts only what the bot may use; a mailbox has no faction, only a zone
+    // NQ21: the cap counts only what the bot may use; a mailbox or a guild vault has no faction, only a zone
     auto const mailboxUsable = [&](Planner::Service const& spot)
     { return Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
     auto const npcUsable = [&](Planner::Service const& spot)
     { return Planner::Usable(bot, spot.factionTemplate, spot.zoneId); };
     auto const nearestOf = [&](Planner::ServiceKind kind)
     {
-        return kind == Planner::ServiceKind::Mailbox
+        return kind == Planner::ServiceKind::Mailbox || kind == Planner::ServiceKind::GuildBank
                    ? indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                            bot->GetPositionZ(), BANK_MAIL_STOPS, mailboxUsable, reachYards)
                    : indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                            bot->GetPositionZ(), BANK_MAIL_STOPS, npcUsable, reachYards);
     };
-    auto const push = [&](Planner::ServiceKind kind, Planner::Service const& spot, uint32 service)
-    {
-        extras.push_back(
-            {kind == Planner::ServiceKind::Mailbox ? 0 : spot.entry, {spot.mapId, spot.x, spot.y, spot.z}, service});
-    };
+    auto const push = [&](Planner::Service const& spot, uint32 service)
+    { extras.push_back({spot.IsObject() ? 0 : spot.entry, {spot.mapId, spot.x, spot.y, spot.z}, service}); };
     if (mail)
         for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::Mailbox))
-            push(Planner::ServiceKind::Mailbox, indexes->services[found.index], WorldTravel::SERVICE_MAILBOX);
+            push(indexes->services[found.index], WorldTravel::SERVICE_MAILBOX);
+    if (snapshot.GuildBankOpen)
+        for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::GuildBank))
+            push(indexes->services[found.index], WorldTravel::SERVICE_GUILD_BANK);
     if (bank || townBank)
         for (Planner::Nearby const& found : nearestOf(Planner::ServiceKind::Banker))
-            push(Planner::ServiceKind::Banker, indexes->services[found.index], WorldTravel::SERVICE_BANKER);
+            push(indexes->services[found.index], WorldTravel::SERVICE_BANKER);
     if (auction || town)
     {
         // EC15b: a town run's auctioneer brings the mailbox nearest it within STOP_JOIN_YARDS, whatever mailboxes
@@ -245,11 +247,11 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
                                           mailboxUsable, WorldTravel::STOP_JOIN_YARDS);
                 if (box.empty())
                     continue;
-                push(Planner::ServiceKind::Mailbox, indexes->services[box.front().index], WorldTravel::SERVICE_MAILBOX);
+                push(indexes->services[box.front().index], WorldTravel::SERVICE_MAILBOX);
                 joined.push_back(found);
             }
         for (Planner::Nearby const& found : joined.empty() ? auctioneers : joined)
-            push(Planner::ServiceKind::Auctioneer, indexes->services[found.index], WorldTravel::SERVICE_AUCTIONEER);
+            push(indexes->services[found.index], WorldTravel::SERVICE_AUCTIONEER);
     }
     WorldTravel::MergeServiceStops(snapshot.Stops, extras);
 }
@@ -870,6 +872,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                 case WorldTravel::ErrandKind::BankDeposit:
                     stop.bankAfter = true;
                     continue;
+                case WorldTravel::ErrandKind::GuildBank:
+                    stop.guildBank = true;
+                    continue;
                 case WorldTravel::ErrandKind::Mail:
                     stop.mail = true;
                     continue;
@@ -922,6 +927,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                 if (errand.Kind == WorldTravel::ErrandKind::Mail ||
                     errand.Kind == WorldTravel::ErrandKind::BankWithdraw ||
                     errand.Kind == WorldTravel::ErrandKind::BankDeposit ||
+                    errand.Kind == WorldTravel::ErrandKind::GuildBank ||
                     errand.Kind == WorldTravel::ErrandKind::Auction)
                     bankMail.push_back({errand, joined ? "joined" : "detour", stopCost});
         }

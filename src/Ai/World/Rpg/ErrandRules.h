@@ -49,10 +49,11 @@ enum class ErrandKind : uint8_t
     Craft,         // a craft at a station: an anvil, a forge or a fire (professions plan)
     Auction,       // listing and buying at an auctioneer (auction plan)
     PvpGear,       // a PvP item bought at a PvP vendor into the PvP set (loadouts WLO6b)
-    Charter        // a guild charter bought or turned in, or an emblem bought, at a guild master (guilds WGU1c)
+    Charter,       // a guild charter bought or turned in, or an emblem bought, at a guild master (guilds WGU1c)
+    GuildBank      // things into and out of the guild's bank (guilds WGU2b)
 };
-constexpr uint8_t ERRAND_KIND_COUNT = 20;
-static_assert(static_cast<uint8_t>(ErrandKind::Charter) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
+constexpr uint8_t ERRAND_KIND_COUNT = 21;
+static_assert(static_cast<uint8_t>(ErrandKind::GuildBank) + 1 == ERRAND_KIND_COUNT, "a count for every errand kind");
 
 inline char const* ErrandKindName(ErrandKind kind)
 {
@@ -98,6 +99,8 @@ inline char const* ErrandKindName(ErrandKind kind)
             return "pvp_gear";
         case ErrandKind::Charter:
             return "charter";
+        case ErrandKind::GuildBank:
+            return "guild_bank";
     }
     return "other";
 }
@@ -117,9 +120,9 @@ constexpr uint32_t SERVICE_WEAPON_MASTER = 1u << 10;  // teaches the weapon skil
 constexpr uint32_t SERVICE_PROFESSION_TRAINER = 1u << 12;  // teaches the bot's professions (professions plan)
 constexpr uint32_t TRAINER_SERVICES =
     SERVICE_TRAINER | SERVICE_RIDING_TRAINER | SERVICE_WEAPON_MASTER | SERVICE_PROFESSION_TRAINER;
-// A vendor that sells the bot a stock kind: the kind's bit (Planner::StockBit) from this bit on; 14 bits are left
-// for the kinds (9 used), the services below take bits 0 to 17
-constexpr uint32_t SERVICE_STOCK_SHIFT = 18;
+// A vendor that sells the bot a stock kind: the kind's bit (Planner::StockBit) from this bit on; 13 bits are left
+// for the kinds (9 used), the services below take bits 0 to 18
+constexpr uint32_t SERVICE_STOCK_SHIFT = 19;
 
 constexpr uint32_t StockServices(uint16_t stockKinds)
 {
@@ -133,13 +136,14 @@ constexpr uint32_t SERVICE_AUCTIONEER = 1u << 14;     // an auctioneer: the one 
 constexpr uint32_t SERVICE_PVP_VENDOR = 1u << 15;     // sells the PvP item the bot buys (loadouts WLO6b)
 constexpr uint32_t SERVICE_SUPPLY_VENDOR = 1u << 16;  // sells a lagging craft's vendor-sold reagents (economy EC15a)
 constexpr uint32_t SERVICE_GUILD_MASTER = 1u << 17;   // sells guild charters and emblems (guilds WGU1c)
+constexpr uint32_t SERVICE_GUILD_BANK = 1u << 18;     // a guild vault (guilds WGU2b)
 // Every service has a bit of its own: two services merged onto one bit fail here
 constexpr uint32_t SERVICE_BITS[] = {
-    SERVICE_QUEST_ENDER,        SERVICE_VENDOR,      SERVICE_REPAIR,         SERVICE_INNKEEPER,
-    SERVICE_FLIGHT_MASTER,      SERVICE_TRAINER,     SERVICE_RIDING_TRAINER, SERVICE_MOUNT_VENDOR,
-    SERVICE_WEAPON_MASTER,      SERVICE_MAILBOX,     SERVICE_BANKER,         SERVICE_STABLE_MASTER,
-    SERVICE_PROFESSION_TRAINER, SERVICE_STATION,     SERVICE_AUCTIONEER,     SERVICE_PVP_VENDOR,
-    SERVICE_SUPPLY_VENDOR,      SERVICE_GUILD_MASTER};
+    SERVICE_QUEST_ENDER,        SERVICE_VENDOR,       SERVICE_REPAIR,         SERVICE_INNKEEPER,
+    SERVICE_FLIGHT_MASTER,      SERVICE_TRAINER,      SERVICE_RIDING_TRAINER, SERVICE_MOUNT_VENDOR,
+    SERVICE_WEAPON_MASTER,      SERVICE_MAILBOX,      SERVICE_BANKER,         SERVICE_STABLE_MASTER,
+    SERVICE_PROFESSION_TRAINER, SERVICE_STATION,      SERVICE_AUCTIONEER,     SERVICE_PVP_VENDOR,
+    SERVICE_SUPPLY_VENDOR,      SERVICE_GUILD_MASTER, SERVICE_GUILD_BANK};
 constexpr bool ServiceBitsDistinct()
 {
     uint32_t seen = 0;
@@ -378,6 +382,9 @@ struct ErrandSnapshot
     PvpAt Pvp;  // one PvP item per trip, the pick of the largest gain
     // What the bot has to do at a guild master and can pay (GuildRules::MasterTask, guilds WGU1c); 0 = nothing
     uint8_t MasterTask = 0;
+    // The guild's bank has a tab open to the bot, and it has something to put in or has not looked into it today
+    // (guilds WGU2b)
+    bool GuildBankOpen = false;
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
@@ -1061,6 +1068,20 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
     offers.push_back(offer);
 }
 
+// The guild's bank (guilds WGU2b): what a guildmate could use goes there instead of to the vendor, so the bot earns
+// nothing by it. It joins a stop the trip makes anyway and never pays a detour
+inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
+{
+    if (!snapshot.Governed || !snapshot.GuildBankOpen)
+        return;
+
+    ErrandOffer offer;
+    offer.Kind = ErrandKind::GuildBank;
+    offer.Service = SERVICE_GUILD_BANK;
+    offer.WorthCopper = JOIN_WORTH;
+    offers.push_back(offer);
+}
+
 // Auction stock in the bags (WA3b) and the buy list's wanted lines (WA4b): worth what listing the stock fetches above
 // a vendor's payout plus what the wanted lines save under their ceilings at their typical prices, against the detour
 // like any errand (selling and buying share one stop); an auctioneer beside a stop the bot makes anyway joins it. It
@@ -1157,14 +1178,16 @@ inline std::vector<ProviderRow> const& TravelProviders()
 
 // The trip's providers with the bank and mail rows. A stop does its errands in the order the offers come, the town
 // run's order (economy EC15a, EC.12): a banker's withdrawal first (it may bring gear, sellable items or a craft's
-// units), then selling and the rest, the auction (listing and buying), the mailbox (where a purchase arrives at once),
-// the supply vendor's reagents and the craft, then the deposit, which would bank the stock and may bank the products.
-// A craft at a stop with an auctioneer posts what it made after it (PostsAfterCraft)
+// units), the guild's bank before the vendor gets what a guildmate could use, then selling and the rest, the auction
+// (listing and buying), the mailbox (where a purchase arrives at once), the supply vendor's reagents and the craft,
+// then the deposit, which would bank the stock and may bank the products. A craft at a stop with an auctioneer posts
+// what it made after it (PostsAfterCraft)
 inline std::vector<ProviderRow> const& TripProviders()
 {
     static std::vector<ProviderRow> const rows = []
     {
-        std::vector<ProviderRow> all = {{ErrandKind::BankWithdraw, "bank_withdraw", &ProvideBankWithdraw}};
+        std::vector<ProviderRow> all = {{ErrandKind::BankWithdraw, "bank_withdraw", &ProvideBankWithdraw},
+                                        {ErrandKind::GuildBank, "guild_bank", &ProvideGuildBank}};
         all.insert(all.end(), TravelProviders().begin(), TravelProviders().end());
         all.push_back({ErrandKind::Auction, "auction", &ProvideAuction});
         all.push_back({ErrandKind::Mail, "mail", &ProvideMail});
@@ -2146,7 +2169,8 @@ inline bool UsesVendor(TripStop const& stop)
                        [](ErrandOffer const& errand)
                        {
                            return errand.Kind != ErrandKind::Mail && errand.Kind != ErrandKind::BankWithdraw &&
-                                  errand.Kind != ErrandKind::BankDeposit && errand.Kind != ErrandKind::Auction;
+                                  errand.Kind != ErrandKind::BankDeposit && errand.Kind != ErrandKind::Auction &&
+                                  errand.Kind != ErrandKind::GuildBank;
                        });
 }
 

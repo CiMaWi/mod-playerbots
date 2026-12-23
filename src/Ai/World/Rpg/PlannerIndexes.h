@@ -70,6 +70,7 @@ enum class ServiceKind : std::uint8_t
     StableMaster,  // no hub input: the travel planner's hubs stay as they were (BuildHubs)
     Station,       // a spell focus gameobject (forge, anvil, cooking fire ...): no hub input either
     GuildMaster,   // sells guild charters and emblems: no hub input either
+    GuildBank,     // a guild vault, a gameobject (guilds WGU2b): no hub input either
     Count
 };
 constexpr std::size_t SERVICE_KINDS = static_cast<std::size_t>(ServiceKind::Count);
@@ -88,7 +89,8 @@ constexpr std::array<char const*, SERVICE_KINDS> SERVICE_NAMES = {
     "questgiver",
     "stablemaster",
     "station",
-    "guildmaster"};
+    "guildmaster",
+    "guildbank"};
 // clang-format on
 
 inline char const* ServiceName(ServiceKind kind) { return SERVICE_NAMES[static_cast<std::size_t>(kind)]; }
@@ -223,6 +225,7 @@ struct SpawnRecord
     std::uint32_t spawnId{0};  // NR9: its spawn in creature or gameobject data (the map's spawn id store finds it)
     bool civilian{false};      // a creature the core flags civilian: it does not attack
     float pathFarYards{0.0f};  // PY19: the farthest point of its waypoint path from the spawn (2D), 0 = none
+    bool guildBank{false};     // a guild vault
 };
 
 struct ZoneRecord
@@ -304,6 +307,9 @@ struct Service
                                       // neutral outside one
     std::uint32_t spawnId{0};         // NR9: the spawn's id (SpawnRecord::spawnId)
     bool civilian{false};             // SpawnRecord::civilian
+    bool guildBank{false};            // SpawnRecord::guildBank
+
+    bool IsObject() const { return mailbox || focus || guildBank; }
 };
 
 struct Hub
@@ -393,9 +399,14 @@ inline float Distance(float ax, float ay, float az, float bx, float by, float bz
 
 // The kinds a spawn serves
 inline std::vector<ServiceKind> KindsOf(std::uint32_t flags, std::uint8_t bagSlots, bool mailbox,
-                                        std::uint32_t focus = 0)
+                                        std::uint32_t focus = 0, bool guildBank = false)
 {
     std::vector<ServiceKind> kinds;
+    if (guildBank)
+    {
+        kinds.push_back(ServiceKind::GuildBank);
+        return kinds;
+    }
     if (focus)
     {
         kinds.push_back(ServiceKind::Station);
@@ -435,8 +446,8 @@ inline std::vector<ServiceKind> KindsOf(std::uint32_t flags, std::uint8_t bagSlo
 
 inline bool SpawnLess(SpawnRecord const& a, SpawnRecord const& b)
 {
-    return std::tie(a.mapId, a.x, a.y, a.z, a.entry, a.npcFlags, a.mailbox, a.focus) <
-           std::tie(b.mapId, b.x, b.y, b.z, b.entry, b.npcFlags, b.mailbox, b.focus);
+    return std::tie(a.mapId, a.x, a.y, a.z, a.entry, a.npcFlags, a.mailbox, a.focus, a.guildBank) <
+           std::tie(b.mapId, b.x, b.y, b.z, b.entry, b.npcFlags, b.mailbox, b.focus, b.guildBank);
 }
 
 template <typename T>
@@ -752,17 +763,17 @@ private:
         for (SpawnRecord const& spawn : spawns)
         {
             std::vector<ServiceKind> const kinds =
-                Detail::KindsOf(spawn.npcFlags, spawn.bagSlots, spawn.mailbox, spawn.focus);
+                Detail::KindsOf(spawn.npcFlags, spawn.bagSlots, spawn.mailbox, spawn.focus, spawn.guildBank);
             if (kinds.empty())
                 continue;
             std::uint32_t const index = static_cast<std::uint32_t>(services.size());
             services.push_back({spawn.mapId, spawn.x, spawn.y, spawn.z, spawn.entry, spawn.npcFlags,
                                 spawn.factionTemplate, spawn.zoneId, spawn.areaId, NO_HUB, spawn.bagSlots,
                                 spawn.mailbox, spawn.orientation, spawn.focus, spawn.range,
-                                spawn.mailbox || spawn.focus
+                                spawn.mailbox || spawn.focus || spawn.guildBank
                                     ? PlaceSide::Neutral
                                     : SideOfReactions(spawn.answered, spawn.hostileToAlliance, spawn.hostileToHorde),
-                                spawn.spawnId, spawn.civilian});
+                                spawn.spawnId, spawn.civilian, spawn.guildBank});
             std::int32_t const cx = Detail::Cell(spawn.x, SERVICE_CELL_YARDS);
             std::int32_t const cy = Detail::Cell(spawn.y, SERVICE_CELL_YARDS);
             for (ServiceKind const kind : kinds)
@@ -823,7 +834,7 @@ private:
                 sz += s.z;
                 ++zoneVotes[s.zoneId];
                 ++areaVotes[s.areaId];
-                if (!s.mailbox && !s.focus)
+                if (!s.IsObject())
                     ++hub.votes[static_cast<std::size_t>(s.side)];
                 for (ServiceKind const kind : Detail::KindsOf(s.npcFlags, s.bagSlots, s.mailbox))
                 {
@@ -849,7 +860,7 @@ private:
             {
                 Service& s = services[index];
                 s.hub = hubIndex;
-                if (s.mailbox || s.focus)
+                if (s.IsObject())
                     s.side = hub.side;
                 hub.radius = std::max(hub.radius, Detail::Distance(hub.x, hub.y, hub.z, s.x, s.y, s.z));
             }

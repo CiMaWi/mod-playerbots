@@ -582,7 +582,7 @@ Knowledge::NpcFact NpcOf(Planner::PlannerIndexes const& index, CreatureTemplate 
         npc.side = Knowledge::SideOfFactionGroup(faction->ourMask);
     for (Planner::Service const& service : index.services)
     {
-        if (service.mailbox || service.entry != creature.Entry)
+        if (service.IsObject() || service.entry != creature.Entry)
             continue;
         npc.what = Knowledge::ServiceWhat(KindOf(service));
         npc.place = AreaName(service.hub < index.hubs.size() ? index.hubs[service.hub].zoneId : service.zoneId);

@@ -11,6 +11,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -180,7 +182,8 @@ struct BagStack
     uint32_t auction = 0;  // units the auction visit would list
     uint32_t vendor = 0;   // units the vendor visit would sell
     bool refused =
-        false;  // the core or the bot keeps it out of a guild bank: bound, quest, conjured, timed, a full bag
+        false;        // the core or the bot keeps it out of a guild bank: bound, quest, conjured, timed, a full bag
+    uint32_t id = 0;  // the caller's name of the stack
 };
 
 // One item and every bag stack of it
@@ -339,6 +342,73 @@ inline std::vector<Take> PlanTakes(Taker const& taker, std::vector<BankStack> st
         filled |= stack.places;
     }
     return takes;
+}
+
+// ---- A move, as the bags and the bank showed it
+
+using Units = std::map<uint32_t, uint32_t>;  // by entry
+
+// The core answers a move it refuses with nothing or an error that names no cause: what the bot has and what the tab
+// holds, each read directly before and after the move, tell what happened
+struct MoveSeen
+{
+    std::vector<Mark> put;    // left the bot, lies in the bank
+    std::vector<Mark> taken;  // left the bank, the bot has it
+    bool even = true;         // no unit came from nowhere or was lost
+};
+
+inline MoveSeen CompareMove(Units const& heldBefore, Units const& bankBefore, Units const& heldAfter,
+                            Units const& bankAfter)
+{
+    auto const unitsOf = [](Units const& units, uint32_t entry) -> int64_t
+    {
+        auto const found = units.find(entry);
+        return found == units.end() ? 0 : found->second;
+    };
+    std::set<uint32_t> entries;
+    for (Units const* units : {&heldBefore, &bankBefore, &heldAfter, &bankAfter})
+        for (auto const& [entry, count] : *units)
+            entries.insert(entry);
+
+    MoveSeen seen;
+    for (uint32_t const entry : entries)
+    {
+        int64_t const held = unitsOf(heldAfter, entry) - unitsOf(heldBefore, entry);
+        int64_t const bank = unitsOf(bankAfter, entry) - unitsOf(bankBefore, entry);
+        if (held + bank)
+            seen.even = false;
+        if (held < 0)
+            seen.put.push_back({entry, static_cast<uint32_t>(-held)});
+        else if (held > 0)
+            seen.taken.push_back({entry, static_cast<uint32_t>(held)});
+    }
+    return seen;
+}
+
+struct TabStack
+{
+    uint32_t slot = 0;
+    uint32_t entry = 0;
+    uint32_t count = 0;
+};
+constexpr uint32_t TAB_SLOTS = 98;
+
+inline Units UnitsIn(std::vector<TabStack> const& tab)
+{
+    Units units;
+    for (TabStack const& stack : tab)
+        units[stack.entry] += stack.count;
+    return units;
+}
+
+// The core stores all of a stack or nothing: on the stacks of its item that have room, then in empty slots
+inline bool HasRoom(std::vector<TabStack> const& tab, uint32_t entry, uint32_t units, uint32_t stackSize)
+{
+    uint64_t room = static_cast<uint64_t>(TAB_SLOTS - std::min<std::size_t>(tab.size(), TAB_SLOTS)) * stackSize;
+    for (TabStack const& stack : tab)
+        if (stack.entry == entry && stack.count < stackSize)
+            room += stackSize - stack.count;
+    return room >= units;
 }
 
 // ---- A guild's bags, as recorded

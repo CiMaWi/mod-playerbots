@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -251,6 +252,8 @@ struct TownRun
     bool cut{false};
 };
 
+struct GuildBankState;  // GuildBankVisit.h
+
 struct BotBankMail
 {
     MailKnowledge mail;
@@ -274,6 +277,9 @@ struct BotBankMail
     // oldest first; item use gives them to the disenchant outlet, never to a vendor, the auction or a slot, and a
     // disenchant visit that takes every held unit of one drops it (CraftVisit.cpp NoteDisenchant). In memory only
     std::vector<uint32> disenchantBought;
+    // Guilds WGU2b: what the bot knows of its guild's bank, the question it has on its way there and its visit; null
+    // until it asks for the first time. It outlives a reset: a move queued before one still ends with its mark
+    std::shared_ptr<GuildBankState> guildBank;
 };
 
 // WPC18: the greens bought to disenchant the bot remembers at most; the oldest is dropped

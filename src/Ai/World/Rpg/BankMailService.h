@@ -54,6 +54,7 @@ inline BotBankMail AfterReset(BotBankMail const& before)
     after.failedCrafts = before.failedCrafts;
     after.unspent = before.unspent;
     after.triedRun = before.triedRun;
+    after.guildBank = before.guildBank;
     return after;
 }
 

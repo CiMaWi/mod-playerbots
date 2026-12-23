@@ -44,12 +44,6 @@ using LedgerStore = BotRowStore<Ledger, GuildBankRowPolicy>;
 LedgerStore& Rows() { return LedgerStore::Instance(); }
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
-
-// The core's own boundary: World::ResetGuildCap lets the members' withdrawals of the day begin again
-uint32 NextReset()
-{
-    return static_cast<uint32>(sWorldState->getWorldState(WORLD_STATE_CUSTOM_GUILD_DAILY_RESET_TIME));
-}
 }  // namespace
 
 void GuildBankStore::Load()
@@ -89,13 +83,19 @@ uint32 GuildBankStore::TakenToday(uint32 guid)
     return Rows().Read(guid, uint32(0), [](Ledger const& row) { return GuildBankRules::TakenToday(row, Now()); });
 }
 
+// The core's own boundary: World::ResetGuildCap lets the members' withdrawals of the day begin again
+uint32 GuildBankStore::DayEnds()
+{
+    return static_cast<uint32>(sWorldState->getWorldState(WORLD_STATE_CUSTOM_GUILD_DAILY_RESET_TIME));
+}
+
 void GuildBankStore::NoteTaken(Player* bot, uint32 entry, uint32 units)
 {
     Rows().Replace(bot->GetGUID().GetCounter(),
                    [entry, units](Ledger const* known)
                    {
                        Ledger row = known ? *known : Ledger();
-                       GuildBankRules::CountStack(row, Now(), NextReset());
+                       GuildBankRules::CountStack(row, Now(), GuildBankStore::DayEnds());
                        GuildBankRules::NoteTaken(row.marks, entry, units);
                        return row;
                    });

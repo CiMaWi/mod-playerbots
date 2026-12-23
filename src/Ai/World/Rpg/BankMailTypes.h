@@ -255,8 +255,9 @@ enum class VisitKind : uint8_t
 {
     Mail,
     Bank,
-    Craft,   // the professions plan's craft visit (WR7 drives it)
-    Auction  // the auction plan's visit to an auctioneer (WA3b drives it)
+    Craft,     // the professions plan's craft visit (WR7 drives it)
+    Auction,   // the auction plan's visit to an auctioneer (WA3b drives it)
+    GuildBank  // a guild vault (guilds WGU2b, GuildBankVisit.h)
 };
 
 // How a visit ended: the row's source word (VisitEndWord) and the counter it moves
@@ -270,6 +271,7 @@ enum class VisitEnd : uint8_t
     NoMaterials,  // the materials were not in the bags
     NoStation,    // no station the craft needs where the index put it
     BagsFull,     // no bag space for what the craft makes
+    NoTab,        // the guild bank visit's own: the guild has no bank tab the bot may look into
     Combat,       // the deadline passed in combat (the stepping engine runs out of combat only)
     Teleport,     // a teleport, far or near (PlayerbotAI::HandleTeleportAck)
     Reset,        // PlayerbotAI::Reset(true)

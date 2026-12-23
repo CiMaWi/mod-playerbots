@@ -139,6 +139,9 @@ void Services(PlannerIndexes const& idx)
     Check(ParseServiceKind("stablemaster") == ServiceKind::StableMaster, "the kind parses by name");
     Check(count(ServiceKind::GuildMaster) == 1 && ParseServiceKind("guildmaster") == ServiceKind::GuildMaster,
           "the town's guild master");
+    std::vector<ServiceKind> const vault = Detail::KindsOf(0, 0, false, 0, true);
+    Check(vault.size() == 1 && vault[0] == ServiceKind::GuildBank && ParseServiceKind("guildbank") == vault[0],
+          "a guild vault is one service, and parses by name");
     Check(NpcFlag::IsService(NpcFlag::GUILDMASTER) && !NpcFlag::IsService(NpcFlag::PETITIONER) &&
               !NpcFlag::IsService(NpcFlag::TABARDDESIGNER) && NpcFlag::IsService(NpcFlag::BANKER) &&
               Detail::KindsOf(NpcFlag::PETITIONER | NpcFlag::VENDOR, 0, false).size() == 1,

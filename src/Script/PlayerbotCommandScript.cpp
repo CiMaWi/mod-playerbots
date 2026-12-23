@@ -39,6 +39,7 @@
 #include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankCommands.h"
 #include "GuildBankReport.h"
 #include "GuildBook.h"
 #include "GuildTaskMgr.h"
@@ -273,12 +274,22 @@ public:
             {"", FriendMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Guilds WGU2b: the guild's bank. The report by guild name and check read; the others change the world
+        static ChatCommandTable playerbotsGuildBankCommandTable = {
+            {"visit", BankMail::HandleGuildBankVisitCommand, SEC_GAMEMASTER, Console::Yes},
+            {"ask", BankMail::HandleGuildBankAskCommand, SEC_GAMEMASTER, Console::Yes},
+            {"tab", BankMail::HandleGuildBankTabCommand, SEC_GAMEMASTER, Console::Yes},
+            {"fill", BankMail::HandleGuildBankFillCommand, SEC_GAMEMASTER, Console::Yes},
+            {"check", BankMail::HandleGuildBankCheckCommand, SEC_PLAYER, Console::Yes},
+            {"", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
+        };
+
         // Guilds WGU1b: the guild book. list, show and check read; the others are fixtures that change the world
         static ChatCommandTable playerbotsGuildCommandTable = {
             {"list", GuildBook::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"show", GuildBook::HandleShowCommand, SEC_PLAYER, Console::Yes},
             {"check", GuildBook::HandleCheckCommand, SEC_PLAYER, Console::Yes},
-            {"bank", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
+            {"bank", playerbotsGuildBankCommandTable},
             {"found", GuildBook::HandleFoundCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", GuildBook::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", GuildBook::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
