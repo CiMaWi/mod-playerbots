@@ -35,6 +35,7 @@ bool DropQuestAction::Execute(Event event)
         {
             WorldLog::NoteQuestAbandon(bot, logQuest, WorldLog::QUEST_ABANDON_MASTER);
             bot->SetQuestSlot(slot, 0);
+            bot->RemoveTimedQuest(logQuest);
 
             // we ignore unequippable quest items in this case, its' still be equipped
             bot->TakeQuestSourceItem(logQuest, false);
@@ -123,6 +124,7 @@ bool CleanQuestLogAction::Execute(Event event)
             botAI->RecordQuestDropped(questId, QuestDropReason::Trivial);
             WorldLog::NoteQuestAbandon(bot, questId, QuestDropReasonName(QuestDropReason::Trivial));
             bot->SetQuestSlot(slot, 0);
+            bot->RemoveTimedQuest(questId);
             bot->TakeQuestSourceItem(questId, false);
             bot->SetQuestStatus(questId, QUEST_STATUS_NONE);
             bot->RemoveRewardedQuest(questId);
@@ -217,6 +219,7 @@ void CleanQuestLogAction::DropQuestType(uint8& numQuest, uint8 wantNum, bool isG
         // Drop quest.
         WorldLog::NoteQuestAbandon(bot, questId, WorldLog::QUEST_ABANDON_CLEANUP);
         bot->SetQuestSlot(slot, 0);
+        bot->RemoveTimedQuest(questId);
 
         // We ignore unequippable quest items in this case, its' still be equipped
         bot->TakeQuestSourceItem(questId, false);
