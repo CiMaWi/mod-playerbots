@@ -1225,6 +1225,20 @@ std::vector<uint32> parseBrackets(std::string const& str)
     return brackets;
 }
 
+namespace
+{
+void LeaveBgQueue(Player& bot, BattlegroundTypeId bgTypeId)
+{
+    constexpr uint8 noArena = 0;
+    constexpr uint8 unknown = 0;
+    constexpr uint16 always = 0x1F90;
+    constexpr uint8 leaves = 0;
+    WorldPacket* const packet = new WorldPacket(CMSG_BATTLEFIELD_PORT, 20);
+    *packet << noArena << unknown << uint32(bgTypeId) << always << leaves;
+    bot.GetSession()->QueuePacket(packet);
+}
+}  // namespace
+
 void RandomPlayerbotMgr::CheckBgQueue()
 {
     if (!BgCheckTimer)
@@ -1392,6 +1406,15 @@ void RandomPlayerbotMgr::CheckBgQueue()
                 continue;
 
             BattlegroundBracketId bracketId = pvpDiff->GetBracketId();
+            // Who has outgrown the bracket would play those far below
+            PvPDifficultyEntry const* const own = GetBattlegroundBracketByLevel(mapId, bot->GetLevel());
+            if (!BattlegroundMgr::BGArenaType(queueTypeId) && !bot->InBattleground() && !bot->GetGroup() &&
+                !bot->IsInvitedForBattlegroundInstance() && own && own->GetBracketId() != bracketId)
+            {
+                LeaveBgQueue(*bot, bgTypeId);
+                continue;
+            }
+
             BattlegroundData[queueTypeId][bracketId].minLevel = pvpDiff->minLevel;
             BattlegroundData[queueTypeId][bracketId].maxLevel = pvpDiff->maxLevel;
 
@@ -1420,6 +1443,9 @@ void RandomPlayerbotMgr::CheckBgQueue()
                     BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount++;
                 else
                     BattlegroundData[queueTypeId][bracketId].bgHordeBotCount++;
+
+                if (PlayerbotAI::IsHeal(bot))
+                    ++BattlegroundData[queueTypeId][bracketId].BgHealers[teamId];
             }
 
             if (bot->InBattleground() && bot->GetCurrentBattlegroundQueueSlot() == queueType)
@@ -1480,12 +1506,14 @@ void RandomPlayerbotMgr::CheckBgQueue()
         uint32 randomBotAutoJoinBGRatedArena5v5Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena5v5Count;
 
         uint32 randomBotAutoJoinBGICCount = sPlayerbotAIConfig.RandomBotAutoJoinBGICCount;
+        uint32 const saCount = sPlayerbotAIConfig.RandomBotAutoJoinBGSACount;
         uint32 randomBotAutoJoinBGEYCount = sPlayerbotAIConfig.RandomBotAutoJoinBGEYCount;
         uint32 randomBotAutoJoinBGAVCount = sPlayerbotAIConfig.RandomBotAutoJoinBGAVCount;
         uint32 randomBotAutoJoinBGABCount = sPlayerbotAIConfig.RandomBotAutoJoinBGABCount;
         uint32 randomBotAutoJoinBGWSCount = sPlayerbotAIConfig.RandomBotAutoJoinBGWSCount;
 
         std::vector<uint32> icBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinICBrackets);
+        std::vector<uint32> const saBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinSABrackets);
         std::vector<uint32> eyBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinEYBrackets);
         std::vector<uint32> avBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinAVBrackets);
         std::vector<uint32> abBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinABBrackets);
@@ -1530,13 +1558,42 @@ void RandomPlayerbotMgr::CheckBgQueue()
 
         // Update battleground instance counts
         updateBGInstanceCount(BATTLEGROUND_QUEUE_IC, icBrackets, randomBotAutoJoinBGICCount);
+        updateBGInstanceCount(BATTLEGROUND_QUEUE_SA, saBrackets, saCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_EY, eyBrackets, randomBotAutoJoinBGEYCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_AV, avBrackets, randomBotAutoJoinBGAVCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_AB, abBrackets, randomBotAutoJoinBGABCount);
         updateBGInstanceCount(BATTLEGROUND_QUEUE_WS, wsBrackets, randomBotAutoJoinBGWSCount);
     }
 
+    NoteOpenSides();
     LogBattlegroundInfo();
+}
+
+void RandomPlayerbotMgr::NoteOpenSides()
+{
+    uint32 const now = std::max<uint32>(getMSTime(), 1);
+    for (auto& [queueType, brackets] : BattlegroundData)
+    {
+        BattlegroundQueueTypeId const queueTypeId = BattlegroundQueueTypeId(queueType);
+        Battleground const* const bg =
+            sBattlegroundMgr->GetBattlegroundTemplate(BattlegroundMgr::BGTemplateId(queueTypeId));
+        if (!bg || BattlegroundMgr::BGArenaType(queueTypeId))
+            continue;
+
+        for (auto& [bracket, info] : brackets)
+        {
+            std::array<uint32, PVP_TEAMS_COUNT>& since = _bgOpenSinceMs[{queueType, bracket}];
+            for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+            {
+                if (info.BgMembers(team) >= info.DemandedBgSlotsPerTeam(bg->GetMaxPlayersPerTeam(), team))
+                    since[team] = 0;
+                else if (!since[team])
+                    since[team] = now;
+            }
+
+            info.BgOpenSinceMs = since;
+        }
+    }
 }
 
 void RandomPlayerbotMgr::LogBattlegroundInfo()

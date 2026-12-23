@@ -41,6 +41,8 @@ struct BattlegroundInfo
     // Bots (Battleground)
     uint32 bgHordeBotCount = 0;
     uint32 bgAllianceBotCount = 0;
+    std::array<uint32, PVP_TEAMS_COUNT> BgHealers{};
+    std::array<uint32, PVP_TEAMS_COUNT> BgOpenSinceMs{};  // since when a side has free spots, 0 when it is full
 
     // Players (Arena)
     uint32 ratedArenaPlayerCount = 0;
@@ -54,6 +56,12 @@ struct BattlegroundInfo
     std::map<uint32, uint32> bgInstanceCapacity;
     std::map<uint32, std::array<uint32, 2>> bgInstanceBots;
     uint32 bgAutoJoinTarget = 0;
+
+    uint32 BgMembers(TeamId team) const
+    {
+        return team == TEAM_ALLIANCE ? bgAllianceBotCount + bgAlliancePlayerCount
+                                     : bgHordeBotCount + bgHordePlayerCount;
+    }
 
     uint32 DemandedBgSlotsPerTeam(uint32 queueTeamSize, TeamId team) const
     {
@@ -337,6 +345,8 @@ private:
     void GetBots();
     std::vector<uint32> GetBgBots(uint32 bracket);
     time_t BgCheckTimer;
+    void NoteOpenSides();
+    std::map<std::pair<uint32, uint32>, std::array<uint32, PVP_TEAMS_COUNT>> _bgOpenSinceMs;  // by queue and bracket
     time_t LfgCheckTimer;
     time_t PlayersCheckTimer;
     time_t RealPlayerLastTimeSeen = 0;

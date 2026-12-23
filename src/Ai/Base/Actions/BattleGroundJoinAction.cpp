@@ -5,12 +5,14 @@
  */
 
 #include "BattleGroundJoinAction.h"
+
 #include "ArenaOnlyConfig.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamConfig.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
 #include "BattlegroundMgr.h"
+#include "BgQueueRules.h"
 #include "Event.h"
 #include "GameTime.h"
 #include "LadderConfig.h"
@@ -46,6 +48,24 @@ Player* BusyArenaGroupMember(Player* captain, ArenaType type)
     }
 
     return nullptr;
+}
+
+// Of the bot and the group it leads into the queue
+uint32 HealersToCome(Player& bot)
+{
+    Group* const group = bot.GetGroup();
+    if (!group)
+        return PlayerbotAI::IsHeal(&bot) ? 1 : 0;
+
+    uint32 healers = 0;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        Player* const member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (member && PlayerbotAI::IsHeal(member))
+            ++healers;
+    }
+
+    return healers;
 }
 
 constexpr uint32 BG_JOIN_LOGIN_DELAY_MS = 120 * IN_MILLISECONDS;
@@ -319,25 +339,15 @@ bool BGJoinAction::shouldJoinBg(BattlegroundQueueTypeId queueTypeId, Battlegroun
     }
 
     // Check if bots should join Battleground
-    uint32 bgAllianceBotCount = sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount;
-    uint32 bgAlliancePlayerCount = sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAlliancePlayerCount;
-    uint32 bgHordeBotCount = sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgHordeBotCount;
-    uint32 bgHordePlayerCount = sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgHordePlayerCount;
-    uint32 demandedSlots =
-        sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].DemandedBgSlotsPerTeam(TeamSize, teamId);
+    BattlegroundInfo const& info = sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId];
+    BgQueue::SideCount side;
+    side.Slots = info.DemandedBgSlotsPerTeam(TeamSize, teamId);
+    side.Members = info.BgMembers(teamId);
+    side.Healers = info.BgHealers[teamId];
+    if (info.BgOpenSinceMs[teamId])
+        side.OpenMs = getMSTimeDiff(info.BgOpenSinceMs[teamId], getMSTime());
 
-    if (teamId == TEAM_ALLIANCE)
-    {
-        if ((bgAllianceBotCount + bgAlliancePlayerCount) < demandedSlots)
-            return true;
-    }
-    else
-    {
-        if ((bgHordeBotCount + bgHordePlayerCount) < demandedSlots)
-            return true;
-    }
-
-    return false;
+    return BgQueue::Ask(side, HealersToCome(*bot) > 0) == BgQueue::Answer::Join;
 }
 
 bool BGJoinAction::isUseful()
@@ -554,14 +564,17 @@ bool BGJoinAction::JoinQueue(uint32 type)
             sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].skirmishArenaBotCount++;
         }
     }
-    else if (!joinAsGroup)
+    else
+        sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].BgHealers[teamId] += HealersToCome(*bot);
+
+    if (!isArena && !joinAsGroup)
     {
         if (teamId == TEAM_ALLIANCE)
             sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount++;
         else
             sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgHordeBotCount++;
     }
-    else
+    else if (!isArena)
     {
         if (teamId == TEAM_ALLIANCE)
             sRandomPlayerbotMgr.BattlegroundData[queueTypeId][bracketId].bgAllianceBotCount +=
