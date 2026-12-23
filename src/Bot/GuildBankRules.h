@@ -411,6 +411,67 @@ inline bool HasRoom(std::vector<TabStack> const& tab, uint32_t entry, uint32_t u
     return room >= units;
 }
 
+// ---- The tabs and the gold they cost
+
+constexpr uint32_t MAX_TABS = 6;
+constexpr uint32_t NEARLY_FULL = TAB_SLOTS - 7;  // stacks in the last tab
+constexpr double GIFT_SHARE = 0.03;              // of the spare gold, at a middling generosity
+constexpr uint64_t LEAST_GIFT = 10000;           // copper: the share rises to it when the spare gold holds it
+
+struct Funds
+{
+    uint32_t members = 0;
+    uint32_t tabs = 0;
+    uint32_t lastStacks = 0;  // in the last tab, 0 when it was not seen
+    uint64_t price = 0;       // of the next tab, 0: none to buy
+    uint64_t money = 0;       // the guild's
+};
+
+// A guild of one wants none: it ends soon, and its bank with it
+constexpr bool TabWanted(Funds const& funds)
+{
+    return funds.members > 1 && funds.price && funds.tabs < MAX_TABS &&
+           (!funds.tabs || funds.lastStacks >= NEARLY_FULL);
+}
+
+// The copper a member gives. `spare`: its money above what its own needs keep; `generosity`: the trait, -1..1. Never
+// more than the price still lacks, so `funds` must be read in the same moment the gift moves
+inline uint64_t GiftOf(Funds const& funds, uint64_t spare, float generosity)
+{
+    if (!TabWanted(funds) || funds.money >= funds.price || spare < LEAST_GIFT || generosity <= -1.0f)
+        return 0;
+    uint64_t const share = static_cast<uint64_t>(static_cast<double>(spare) * GIFT_SHARE * (1.0 + generosity));
+    return std::min({std::max(share, LEAST_GIFT), spare, funds.price - funds.money});
+}
+
+// The leader takes the price out and pays with it. `room`: what its purse can still hold
+constexpr bool BuysTab(Funds const& funds, bool leader, uint64_t room)
+{
+    return leader && TabWanted(funds) && funds.money >= funds.price && room >= funds.price;
+}
+
+// Read directly before and after a move of gold
+struct Gold
+{
+    uint64_t purse = 0;
+    uint64_t bank = 0;
+    uint32_t tabs = 0;
+
+    bool operator==(Gold const&) const = default;
+};
+
+// The purse paid what the bank got, and nothing else changed
+constexpr bool GiftArrived(Gold const& before, Gold const& after, uint64_t copper)
+{
+    return before.purse == after.purse + copper && after.bank == before.bank + copper && after.tabs == before.tabs;
+}
+
+// The guild paid the tab, and the leader's purse is as it was
+constexpr bool TabPaid(Gold const& before, Gold const& after, uint64_t price)
+{
+    return after.purse == before.purse && before.bank == after.bank + price && after.tabs == before.tabs + 1;
+}
+
 // ---- A guild's bags, as recorded
 
 struct OwnedItem

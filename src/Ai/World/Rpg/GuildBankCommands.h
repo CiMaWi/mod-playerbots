@@ -22,9 +22,11 @@ bool HandleGuildBankAskCommand(ChatHandler* handler, char const* args);
 bool HandleGuildBankTabCommand(ChatHandler* handler, char const* args);
 // Fixture: playerbots guild bank fill <member> <entry> [stacks=N] [units=N] [tab=N]: new items into the bank
 bool HandleGuildBankFillCommand(ChatHandler* handler, char const* args);
-// Test check: playerbots guild bank check <member> [tabs=N] [taken=N] [<entry>=N] [bags:<entry>=N] [marked:<entry>=N]
-// [all:<entry>=N]: the bank's units of an item, the member's (worn, bags, own bank), its marked ones, and those of the
-// bank and all online members. Answers `FIXTURE check <member>: ok|gap, ..`
+// Test check: playerbots guild bank check <member> [tabs=N] [money=N] [gifts=N] [slots=N] [taken=N] [<entry>=N]
+// [bags:<entry>=N] [marked:<entry>=N] [all:<entry>=N]: the bank's units of an item, the member's (worn, bags, own
+// bank), its marked ones, and those of the bank and all online members. money: the guild's copper; gifts: what the
+// online members gave since they logged in; slots: the stacks the core lets the member take today from the last tab
+// (none of a leader's: no limit). Answers `FIXTURE check <member>: ok|gap, ..`
 bool HandleGuildBankCheckCommand(ChatHandler* handler, char const* args);
 }  // namespace BankMail
 

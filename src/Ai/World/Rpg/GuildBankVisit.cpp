@@ -8,11 +8,13 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 #include "Bag.h"
 #include "BankMailConfig.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "BotTraitMgr.h"
 #include "ChatHelper.h"
 #include "EventLog.h"
 #include "GameObject.h"
@@ -20,11 +22,14 @@
 #include "Guild.h"
 #include "GuildBankFacts.h"
 #include "GuildBankStore.h"
+#include "GuildBook.h"
 #include "GuildMgr.h"
 #include "GuildsConfig.h"
 #include "Item.h"
+#include "Language.h"
 #include "Log.h"
 #include "Map.h"
+#include "NewRpgErrandInternal.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PlaceFeed.h"
@@ -37,6 +42,7 @@
 #include "PlayerbotTextMgr.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "World.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldPacket.h"
@@ -57,7 +63,8 @@ constexpr uint32 SILENCE_MS = 1000;
 constexpr uint32 RIGHTS_MS = 10 * MINUTE * IN_MILLISECONDS;
 
 static_assert(TAB_SLOTS == GUILD_BANK_MAX_SLOTS &&
-              std::tuple_size_v<decltype(GuildBankState::tab)> == static_cast<size_t>(GUILD_BANK_MAX_TABS));
+              std::tuple_size_v<decltype(GuildBankState::tab)> == static_cast<size_t>(GUILD_BANK_MAX_TABS) &&
+              MAX_TABS == GUILD_BANK_MAX_TABS);
 
 std::string_view Word(GuildBankWord word) { return GUILD_BANK_WORDS[static_cast<size_t>(word)]; }
 
@@ -76,9 +83,16 @@ GuildBankState& KnownOf(PlayerbotAI* botAI, Player const* bot)
     {
         state.guild = bot->GetGuildId();
         state.tabs = 0;
+        state.ofBots = false;
+        state.leads = false;
+        state.members = 0;
+        state.money = 0;
         state.rightsMs = 0;
+        state.rightsOnWay = 0;
         state.tab = {};
         state.lookedUntil = 0;
+        state.gaveUntil = 0;
+        state.given = 0;
         state.stayed.clear();
     }
     return state;
@@ -98,6 +112,7 @@ void Queue(Player* bot, WorldPacket&& packet) { bot->GetSession()->QueuePacket(n
 void QueueRights(Player* bot, GuildBankState& state)
 {
     state.rightsMs = std::max<uint32>(getMSTime(), 1);
+    ++state.rightsOnWay;
     Queue(bot, WorldPacket(MSG_GUILD_PERMISSIONS, 0));
 }
 
@@ -120,6 +135,20 @@ void QueueMove(Player* bot, ObjectGuid vault, GuildBankMove const& move, Item co
            << NAMED_SLOTS << static_cast<uint8>(item ? item->GetBagSlot() : NULL_BAG)
            << static_cast<uint8>(item ? item->GetSlot() : NULL_SLOT) << static_cast<uint8>(move.take)
            << static_cast<int32>(item && move.units == stack ? 0 : move.units);
+    Queue(bot, std::move(packet));
+}
+
+void QueueGold(Player* bot, ObjectGuid vault, Opcodes what, uint64 copper)
+{
+    WorldPacket packet(what, GUILD_BANK_PACKET_BYTES);
+    packet << vault << static_cast<uint32>(copper);
+    Queue(bot, std::move(packet));
+}
+
+void QueueBuyTab(Player* bot, ObjectGuid vault, uint8 tab)
+{
+    WorldPacket packet(CMSG_GUILD_BANK_BUY_TAB, GUILD_BANK_PACKET_BYTES);
+    packet << vault << tab;
     Queue(bot, std::move(packet));
 }
 
@@ -282,6 +311,186 @@ void Settle(PlayerbotAI* botAI, Player* bot, GuildBankState& state)
     ask.answered = true;
 }
 
+// ---- The tabs and the gold they cost
+
+Funds FundsOf(GuildBankState const& state)
+{
+    Funds funds{state.members, state.tabs, 0, 0, state.money};
+    if (state.tabs && state.tab[state.tabs - 1].listed)
+        funds.lastStacks = static_cast<uint32>(state.tab[state.tabs - 1].stacks.size());
+    if (state.tabs < MAX_TABS)
+        funds.price = sWorld->getIntConfig(static_cast<ServerConfigs>(CONFIG_GUILD_BANK_TAB_COST_0 + state.tabs));
+    return funds;
+}
+
+float GenerosityOf(Player const* bot)
+{
+    return BotTraitMgr::instance().Trait(bot->GetGUID().GetCounter(), TraitRules::Trait::Generosity);
+}
+
+uint64 PurseRoom(Player const* bot) { return MAX_MONEY_AMOUNT - std::min<uint64>(bot->GetMoney(), MAX_MONEY_AMOUNT); }
+
+// The bot's own thread: what it could give today, none when it gave already or no tab is wanted
+uint64 SpareGold(PlayerbotAI* botAI, Player const* bot, GuildBankState const& state)
+{
+    // The needs behind the kept gold are the dear part: asked last
+    uint64 const copper = bot->GetMoney();
+    if (copper < LEAST_GIFT || GameTime::GetGameTime().count() < state.gaveUntil ||
+        !GiftOf(FundsOf(state), copper, GenerosityOf(bot)))
+        return 0;
+    uint64 const kept = NewRpgInternal::CopperKept(botAI);
+    return copper > kept ? copper - kept : 0;
+}
+
+// The bot's own thread: `spare` gets what the bot could give of
+bool GoldIsDue(PlayerbotAI* botAI, Player const* bot, GuildBankState const& state, uint64& spare)
+{
+    if (!state.ofBots || botAI->HasGameClientMaster())
+        return false;
+    spare = SpareGold(botAI, bot, state);
+    return GiftOf(FundsOf(state), spare, GenerosityOf(bot)) || BuysTab(FundsOf(state), state.leads, PurseRoom(bot));
+}
+
+Gold GoldNow(Player const* bot, GuildBankState const& state) { return {bot->GetMoney(), state.money, state.tabs}; }
+
+void WriteGold(Player* bot, GuildBankState const& state, char const* choice, GuildBankWord word, uint64 copper)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::GuildBank, choice, Word(word), static_cast<float>(copper),
+                       {{"bank", static_cast<float>(state.money)}, {"tabs", static_cast<float>(state.tabs)}});
+}
+
+// A new tab gives the ranks below the leader nothing: each may look and put in, and take its stacks of the day. Also
+// for a tab a person bought: closed is one that no member but the leader may look into
+void OpenClosedTabs(Player* leader, Guild& guild, uint8 tabs)
+{
+    std::array<bool, GUILD_BANK_MAX_TABS> closed{};
+    bool any = false;
+    for (uint8 tab = 0; tab < tabs && guild.GetMemberCount() > 1; ++tab)
+    {
+        auto const& members = guild.GetUnorderedMembers();
+        closed[tab] = std::none_of(members.begin(), members.end(),
+                                   [&guild, tab](auto const& member)
+                                   {
+                                       ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(member.first);
+                                       return guid != guild.GetLeaderGUID() &&
+                                              guild.MemberHasTabRights(guid, tab, GUILD_BANK_RIGHT_VIEW_TAB);
+                                   });
+        any = any || closed[tab];
+    }
+    if (any)
+        SetRankTabRights(guild, leader,
+                         [&closed](Rank rank, uint8 tab)
+                         {
+                             return closed[tab]
+                                        ? GuildBankRightsAndSlots(tab, GUILD_BANK_RIGHT_DEPOSIT_ITEM, StacksADay(rank))
+                                        : GuildBankRightsAndSlots();
+                         });
+}
+
+ObjectGuid VaultOf(PlayerbotAI* botAI, GuildBankVisitData const& visit)
+{
+    return visit.asked ? visit.vault : botAI->bankMail.visit.object;
+}
+
+// The next packet of the gold's question, and the rights after it: their answer is the next step's reading
+void SendGold(PlayerbotAI* botAI, Player* bot, GuildBankState& state, GuildGoldStep step, uint64 copper)
+{
+    GuildBankAsk& ask = state.ask;
+    ObjectGuid const vault = VaultOf(botAI, state.visit);
+    ask.step = step;
+    ask.copper = copper;
+    if (step == GuildGoldStep::Buy)
+        QueueBuyTab(bot, vault, state.tabs);
+    else
+        QueueGold(bot, vault,
+                  step == GuildGoldStep::Withdraw ? CMSG_GUILD_BANK_WITHDRAW_MONEY : CMSG_GUILD_BANK_DEPOSIT_MONEY,
+                  copper);
+    QueueRights(bot, state);
+}
+
+void BeginPurchase(PlayerbotAI* botAI, Player* bot, GuildBankState& state)
+{
+    Funds const funds = FundsOf(state);
+    if (!BuysTab(funds, state.leads, PurseRoom(bot)))
+    {
+        state.ask.answered = true;
+        return;
+    }
+    state.ask.goldBefore = GoldNow(bot, state);
+    SendGold(botAI, bot, state, GuildGoldStep::Withdraw, funds.price);
+}
+
+// World thread, at each answer of the rights
+void StepGold(PlayerbotAI* botAI, Player* bot, GuildBankState& state)
+{
+    GuildBankAsk& ask = state.ask;
+    Gold const now = GoldNow(bot, state);
+    auto const count = [botAI, &state]
+    {
+        if (VisitRunsOf(botAI->bankMail.visit, VisitKind::GuildBank))
+            ++state.visit.goldMoves;
+    };
+    switch (ask.step)
+    {
+        case GuildGoldStep::Look:
+        {
+            if (!VisitRunsOf(botAI->bankMail.visit, VisitKind::GuildBank))
+            {
+                ask.answered = true;
+                return;
+            }
+            uint64 const gift = GiftOf(FundsOf(state), std::min(ask.spare, now.purse), GenerosityOf(bot));
+            if (!gift)
+            {
+                BeginPurchase(botAI, bot, state);
+                return;
+            }
+            ask.goldBefore = now;
+            SendGold(botAI, bot, state, GuildGoldStep::Gift, gift);
+            return;
+        }
+        case GuildGoldStep::Gift:
+            state.gaveUntil = GuildBankStore::DayEnds();
+            if (GiftArrived(ask.goldBefore, now, ask.copper))
+            {
+                state.given += ask.copper;
+                count();
+                WriteGold(bot, state, "gift", GuildBankWord::TabWanted, ask.copper);
+            }
+            else
+                WriteGold(bot, state, "refused", GuildBankWord::NoGift, ask.copper);
+            BeginPurchase(botAI, bot, state);
+            return;
+        case GuildGoldStep::Withdraw:
+            if (now.bank + ask.copper == ask.goldBefore.bank && now.purse == ask.goldBefore.purse + ask.copper)
+            {
+                SendGold(botAI, bot, state, GuildGoldStep::Buy, ask.copper);
+                return;
+            }
+            break;
+        case GuildGoldStep::Buy:
+            if (!TabPaid(ask.goldBefore, now, ask.copper))
+            {
+                SendGold(botAI, bot, state, GuildGoldStep::PutBack, ask.copper);
+                return;
+            }
+            count();
+            WriteGold(bot, state, "buy_tab", GuildBankWord::TabPaid, ask.copper);
+            if (Guild* guild = sGuildMgr->GetGuildById(state.guild))
+                OpenClosedTabs(bot, *guild, state.tabs);
+            ask.answered = true;
+            return;
+        case GuildGoldStep::PutBack:
+            break;
+    }
+    if (now != ask.goldBefore)
+        LOG_ERROR("playerbots",
+                  "[Guild bank] {}: a tab of {} copper was not bought, and purse and bank are not as before",
+                  bot->GetName(), ask.copper);
+    WriteGold(bot, state, "refused", GuildBankWord::NoTab, ask.copper);
+    ask.answered = true;
+}
+
 // ---- The visit
 
 // What the bot gives instead of selling, and what it once took and uses no more
@@ -377,11 +586,6 @@ bool PickTab(GuildBankState const& state, GuildBankMove& move, uint32 stackSize,
     return found;
 }
 
-ObjectGuid VaultOf(PlayerbotAI* botAI, GuildBankVisitData const& visit)
-{
-    return visit.asked ? visit.vault : botAI->bankMail.visit.object;
-}
-
 // Queues the move, or tells why it is not worth asking the core
 GuildBankWord StartMove(PlayerbotAI* botAI, Player* bot, GuildBankState& state, GuildBankMove& move)
 {
@@ -468,8 +672,6 @@ VisitTurn ActAtVault(PlayerbotAI* botAI, Player* bot)
     }
     if (visit.stage == GuildBankStage::List)
     {
-        if (!AnyTab(state, [](GuildBankTab const& tab) { return tab.view; }))
-            return VisitTurn{VisitNext::End, VisitEnd::NoTab};
         while (visit.nextTab < state.tabs && !state.tab[visit.nextTab].view)
             ++visit.nextTab;
         if (visit.nextTab < state.tabs)
@@ -478,6 +680,17 @@ VisitTurn ActAtVault(PlayerbotAI* botAI, Player* bot)
             QueueList(bot, VaultOf(botAI, visit), tab);
             return Ask(state, GuildBankQuestion::List, tab);
         }
+        // With every tab seen; a tab bought is then looked into as the others
+        if (!visit.asked && !std::exchange(visit.goldAsked, true))
+            if (uint64 spare = 0; GoldIsDue(botAI, bot, state, spare))
+            {
+                VisitTurn const turn = Ask(state, GuildBankQuestion::Gold, 0);
+                state.ask.spare = spare;
+                QueueRights(bot, state);
+                return turn;
+            }
+        if (!AnyTab(state, [](GuildBankTab const& tab) { return tab.view; }))
+            return VisitTurn{VisitNext::End, visit.goldMoves ? VisitEnd::Done : VisitEnd::NoTab};
         visit.stage = GuildBankStage::Put;
         if (!visit.asked && AnyTab(state, [](GuildBankTab const& tab) { return tab.deposit; }))
             AddMoves(visit, PlanPuts(botAI, bot, state));
@@ -599,7 +812,8 @@ bool WriteVaultEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     }
     if (end == VisitEnd::Done)
     {
-        known.lookedUntil = GuildBankStore::DayEnds();
+        if (visit.nextTab)
+            known.lookedUntil = GuildBankStore::DayEnds();
         for (GuildBankMove const& move : visit.moves)
             if (!move.take && IsRefusal(move.word))
                 known.stayed.push_back(move.entry);
@@ -667,6 +881,8 @@ bool GuildBankOffers(PlayerbotAI* botAI)
     GuildBankState& state = KnownOf(botAI, bot);
     if (!state.rightsMs || getMSTimeDiff(state.rightsMs, getMSTime()) >= RIGHTS_MS)
         QueueRights(bot, state);
+    if (uint64 spare = 0; GoldIsDue(botAI, bot, state, spare))
+        return true;
     if (!state.tabs)
         return false;
 
@@ -678,6 +894,30 @@ bool GuildBankOffers(PlayerbotAI* botAI)
             return true;
     }
     return AnyTab(state, [](GuildBankTab const& tab) { return tab.deposit; }) && !PlanPuts(botAI, bot, state).empty();
+}
+
+bool GuildBankEnds(PlayerbotAI* botAI)
+{
+    GuildBankState const& state = GuildBankOf(botAI);
+    return state.ofBots && state.members == 1 && GameTime::GetGameTime().count() >= state.lookedUntil &&
+           AnyTab(state, [](GuildBankTab const& tab)
+                  { return tab.view && tab.takes && (!tab.listed || !tab.stacks.empty()); });
+}
+
+void SetRankTabRights(Guild& guild, Player* leader, RankTabRights const& rights)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("SetRankTabRights");
+    LocaleConstant const locale = leader->GetSession()->GetSessionDbLocaleIndex();
+    for (uint8 rank = GR_OFFICER; rank <= GR_INITIATE; ++rank)
+    {
+        std::array<GuildBankRightsAndSlots, GUILD_BANK_MAX_TABS> ofRank;
+        for (uint8 tab = 0; tab < GUILD_BANK_MAX_TABS; ++tab)
+            ofRank[tab] = rights(static_cast<Rank>(rank), tab);
+        // The core sets a rank's tabs only with its name, which it does not tell: the one it gave the rank
+        guild.HandleSetRankInfo(leader->GetSession(), rank,
+                                sObjectMgr->GetAcoreString(LANG_GUILD_OFFICER + rank - GR_OFFICER, locale),
+                                guild.GetRankRights(rank), 0, ofRank);
+    }
 }
 
 std::optional<VisitSpot> GuildBankSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards)
@@ -739,7 +979,24 @@ void NoteGuildBankAnswer(PlayerbotAI* botAI, WorldPacket const& packet)
     if (packet.GetOpcode() == MSG_GUILD_PERMISSIONS)
     {
         ReadRights(state, answer);
-        ask.answered = ask.answered || (!state.peeking && ask.what == GuildBankQuestion::Rights);
+        Guild* guild = sGuildMgr->GetGuildById(state.guild);
+        state.ofBots = guild && Guilds::View()->contains(state.guild);
+        state.leads = guild && guild->GetLeaderGUID() == bot->GetGUID();
+        state.members = guild ? guild->GetMemberCount() : 0;
+        state.money = guild ? guild->GetTotalBankMoney() : 0;
+        if (state.peeking)
+            return;
+        state.rightsOnWay -= std::min(state.rightsOnWay, 1u);
+        if (ask.answered)
+            return;
+        if (ask.what == GuildBankQuestion::Rights)
+        {
+            if (state.ofBots && state.leads)
+                OpenClosedTabs(bot, *guild, state.tabs);
+            ask.answered = true;
+        }
+        else if (ask.what == GuildBankQuestion::Gold && !state.rightsOnWay)
+            StepGold(botAI, bot, state);
         return;
     }
 

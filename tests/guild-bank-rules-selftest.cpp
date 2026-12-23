@@ -19,8 +19,11 @@
 // The bot also sells without going to the guild bank first: by the live sale's own keep (SaleKeeps) at the vendor and
 // the auction visit's own units (BankRules.h StockUnits). Between any two steps the server may stop: the bot's row
 // (Ledger) is written and read again.
-// The vendor's answers come from the server's own sale walk (ItemWorthRules.h SaleWalk). Recorded() replays the bags
-// of a guild of bots read on a lab and prints what would move.
+// The gold (WGU2c) has a world of its own, GoldWorld: members give at their visits while a tab is wanted, and the
+// leader buys. No copper comes from nowhere, no gift reaches into what the giver's needs keep, the guild never holds
+// more than the price it saves for, and a tab costs its leader nothing. The vendor's answers come from the server's own
+// sale walk (ItemWorthRules.h SaleWalk). Recorded() replays the bags of a guild of bots read on a lab and prints what
+// would move.
 
 #include <algorithm>
 #include <array>
@@ -1068,6 +1071,252 @@ void Recorded()
     }
 }
 
+// ---- The tabs and the gold they cost
+
+struct GoldRules
+{
+    bool (*tabWanted)(Funds const&) = [](Funds const& funds) { return TabWanted(funds); };
+    uint64_t (*giftOf)(Funds const&, uint64_t, float) = GiftOf;
+    bool (*buysTab)(Funds const&, bool, uint64_t) = [](Funds const& funds, bool leader, uint64_t room)
+    { return BuysTab(funds, leader, room); };
+    // What a visit does with the money it read when it was planned, and the money there is at the move
+    uint64_t (*moneyRead)(uint64_t, uint64_t) = [](uint64_t, uint64_t atTheMove) { return atTheMove; };
+};
+
+constexpr uint64_t PRICE = 1000000;  // the core's first tab
+constexpr uint64_t NO_ROOM_LIMIT = 0x7FFFFFFE;
+
+std::vector<Case> GoldCases(GoldRules const& rules)
+{
+    std::vector<Case> cases;
+    auto const add = [&cases](std::string name, bool ok) { cases.push_back({std::move(name), ok}); };
+
+    Funds const none{5, 0, 0, PRICE, 0};
+    Funds const open{5, 1, NEARLY_FULL - 1, PRICE, 0};
+    Funds const full{5, 1, NEARLY_FULL, PRICE, 0};
+    add("a guild without a tab wants one", rules.tabWanted(none));
+    add("the last tab nearly full: another", rules.tabWanted(full));
+    add("room in the last tab, or not looked into yet: none",
+        !rules.tabWanted(open) && !rules.tabWanted({5, 1, 0, PRICE}));
+    add("six tabs, or none for sale: none",
+        !rules.tabWanted({5, MAX_TABS, TAB_SLOTS, PRICE}) && !rules.tabWanted({5, 0, 0, 0}));
+    add("a leader alone wants none", !rules.tabWanted({1, 0, 0, PRICE}));
+
+    add("a middling member gives 3 % of what it can spare", rules.giftOf(none, 10000000, 0.0f) == 300000);
+    add("a generous one twice that, a greedy one nothing",
+        rules.giftOf(none, 10000000, 1.0f) == 600000 && rules.giftOf(none, 10000000, -1.0f) == 0);
+    add("the least gift is a gold, which it must have to spare",
+        rules.giftOf(none, 20000, 0.0f) == LEAST_GIFT && rules.giftOf(none, LEAST_GIFT - 1, 1.0f) == 0);
+    add("no more than the price lacks, however little",
+        rules.giftOf({5, 0, 0, PRICE, PRICE - 7}, 10000000, 1.0f) == 7 &&
+            rules.giftOf({5, 0, 0, PRICE, PRICE}, 10000000, 1.0f) == 0);
+    add("no gift for a tab nobody wants", rules.giftOf(open, 10000000, 1.0f) == 0);
+
+    Funds const paid{5, 0, 0, PRICE, PRICE};
+    add("the leader buys when the guild has the price", rules.buysTab(paid, true, NO_ROOM_LIMIT));
+    add("nobody else does", !rules.buysTab(paid, false, NO_ROOM_LIMIT));
+    add("a copper short: nobody", !rules.buysTab({5, 0, 0, PRICE, PRICE - 1}, true, NO_ROOM_LIMIT));
+    add("a purse that cannot hold the price: not", !rules.buysTab(paid, true, PRICE - 1));
+    add("old money buys no tab nobody wants", !rules.buysTab({5, 1, 3, PRICE, 2 * PRICE}, true, NO_ROOM_LIMIT));
+    return cases;
+}
+
+struct GoldTotals
+{
+    uint32_t gifts = 0;
+    uint32_t tabs = 0;
+    uint32_t poor = 0;  // guilds that never bought
+};
+
+// One guild over some weeks: who visits, what it earns, how the tabs fill and who comes and goes is random. Several
+// members plan at once and move one after the other
+std::string GoldWorld(uint32_t seed, GoldRules const& rules, GoldTotals& totals)
+{
+    struct Member
+    {
+        uint64_t purse = 0;
+        uint64_t kept = 0;
+        float generosity = 0.0f;
+    };
+    std::mt19937 random(seed);
+    auto const upTo = [&random](uint32_t most) { return static_cast<uint32_t>(random() % (most + 1)); };
+
+    uint32_t const wealth = seed % 4 ? 3000000 : 9000;
+    std::vector<Member> members(2 + upTo(20));
+    uint64_t world = 0;
+    for (Member& member : members)
+    {
+        member = {upTo(wealth), upTo(wealth) / 2, static_cast<float>(upTo(200)) / 100.0f - 1.0f};
+        world += member.purse;
+    }
+    uint64_t bank = 0;
+    uint64_t spent = 0;
+    uint64_t given = 0;  // since the last tab
+    uint32_t tabs = 0;
+    uint32_t stacks = 0;  // in the last tab
+    auto const funds = [&](uint64_t money)
+    { return Funds{static_cast<uint32_t>(members.size()), tabs, stacks, PRICE * (tabs + 1), money}; };
+
+    for (uint32_t step = 0; step < 400; ++step)
+    {
+        if (tabs)
+            stacks = std::min(stacks + upTo(6), TAB_SLOTS);
+        Member& lucky = members[upTo(static_cast<uint32_t>(members.size()) - 1)];
+        uint64_t const earned = upTo(wealth / 20);
+        lucky.purse += earned;
+        world += earned;
+
+        uint64_t const planned = bank;
+        for (uint32_t visit = 0; visit < 3; ++visit)
+        {
+            uint32_t const who = upTo(static_cast<uint32_t>(members.size()) - 1);  // the first is the leader
+            Member& member = members[who];
+            uint64_t const purse = member.purse;
+            uint64_t const spare = purse > member.kept ? purse - member.kept : 0;
+            uint64_t const gift = rules.giftOf(funds(rules.moneyRead(planned, bank)), spare, member.generosity);
+            bool const wanted = !tabs || stacks >= TAB_SLOTS - 7;
+            if (gift > purse)
+                return "gold from nowhere";
+            if (gift > spare)
+                return "a gift out of what the giver's needs keep";
+            if (gift && !wanted)
+                return "a gift for no tab";
+            member.purse -= gift;
+            bank += gift;
+            given += gift;
+            totals.gifts += gift > 0;
+            if (given > PRICE * (tabs + 1))
+                return "more given than the tab costs";
+
+            if (rules.buysTab(funds(bank), who == 0, NO_ROOM_LIMIT))
+            {
+                uint64_t const price = PRICE * (tabs + 1);
+                if (who)
+                    return "a member that is not the leader bought";
+                if (bank < price)
+                    return "a tab the guild could not pay";
+                if (!wanted)
+                    return "a tab nobody wanted";
+                bank -= price;
+                spent += price;
+                given = 0;
+                ++tabs;
+                stacks = 0;
+                ++totals.tabs;
+            }
+        }
+        uint64_t sum = bank + spent;
+        for (Member const& member : members)
+            sum += member.purse;
+        if (sum != world)
+            return "gold from nowhere";
+    }
+    totals.poor += !tabs;
+    return {};
+}
+
+std::string SearchGold(GoldRules const& rules, uint32_t worlds, GoldTotals& totals)
+{
+    for (uint32_t seed = 1; seed <= worlds; ++seed)
+        if (std::string const seen = GoldWorld(seed, rules, totals); !seen.empty())
+            return seen + " (seed " + std::to_string(seed) + ")";
+    return {};
+}
+
+struct GoldControl
+{
+    char const* name;
+    void (*breaks)(GoldRules&);
+    char const* seen;  // as Control's
+};
+
+constexpr GoldControl GOLD_CONTROLS[] = {
+    {"a tab is always wanted", [](GoldRules& r) { r.tabWanted = [](Funds const&) { return true; }; }, nullptr},
+    {"a gift is planned with the money seen before the others gave", [](GoldRules& r)
+     { r.moneyRead = [](uint64_t planned, uint64_t) { return planned; }; }, "more given than the tab costs"},
+    {"a gift does not look at the price",
+     [](GoldRules& r)
+     {
+         r.giftOf = [](Funds const& funds, uint64_t spare, float generosity)
+         { return GiftOf({funds.members, funds.tabs, funds.lastStacks, funds.price, 0}, spare, generosity); };
+     },
+     "more given than the tab costs"},
+    {"the least gift is given whatever can be spared",
+     [](GoldRules& r)
+     {
+         r.giftOf = [](Funds const& funds, uint64_t spare, float generosity)
+         { return GiftOf(funds, std::max(spare, LEAST_GIFT), generosity); };
+     },
+     "a gift out of what the giver's needs keep"},
+    {"gifts go on while no tab is wanted",
+     [](GoldRules& r)
+     {
+         r.giftOf = [](Funds const& funds, uint64_t spare, float generosity)
+         { return GiftOf({funds.members, 0, 0, funds.price, funds.money}, spare, generosity); };
+     },
+     "a gift for no tab"},
+    {"generosity is not asked", [](GoldRules& r)
+     { r.giftOf = [](Funds const& funds, uint64_t spare, float) { return GiftOf(funds, spare, 0.0f); }; }, nullptr},
+    {"anyone buys", [](GoldRules& r)
+     { r.buysTab = [](Funds const& funds, bool, uint64_t room) { return BuysTab(funds, true, room); }; },
+     "a member that is not the leader bought"},
+    {"a tab is bought on credit",
+     [](GoldRules& r)
+     {
+         r.buysTab = [](Funds const& funds, bool leader, uint64_t room)
+         { return BuysTab({funds.members, funds.tabs, funds.lastStacks, funds.price, funds.price}, leader, room); };
+     },
+     "a tab the guild could not pay"},
+    {"a full purse buys", [](GoldRules& r)
+     { r.buysTab = [](Funds const& funds, bool leader, uint64_t) { return BuysTab(funds, leader, NO_ROOM_LIMIT); }; },
+     nullptr},
+    {"money alone buys",
+     [](GoldRules& r)
+     {
+         r.buysTab = [](Funds const& funds, bool leader, uint64_t room)
+         { return BuysTab({funds.members, 0, 0, funds.price, funds.money}, leader, room); };
+     },
+     nullptr},
+};
+
+void GoldRulesHold()
+{
+    for (Case const& each : GoldCases(GoldRules()))
+        Check(each.ok, each.name);
+
+    GoldTotals totals;
+    std::string const seen = SearchGold(GoldRules(), 2000, totals);
+    Check(seen.empty(), "the gold's invariants hold: " + seen);
+    Check(totals.gifts && totals.tabs && totals.poor, "guilds bought tabs, and poor ones none");
+    std::cout << "\n2000 guilds: " << totals.gifts << " gifts, " << totals.tabs << " tabs bought, " << totals.poor
+              << " guilds too poor for one\n";
+
+    std::cout << "\nGold controls, each with one rule broken:\n";
+    for (GoldControl const& control : GOLD_CONTROLS)
+    {
+        GoldRules rules;
+        control.breaks(rules);
+        std::vector<Case> const cases = GoldCases(rules);
+        bool const refused = std::any_of(cases.begin(), cases.end(), [](Case const& each) { return !each.ok; });
+        GoldTotals broken;
+        std::string const found = SearchGold(rules, 200, broken);
+        std::cout << "  " << control.name << ": " << (refused ? "a case" : "no case")
+                  << ", the world: " << (found.empty() ? "nothing" : found) << "\n";
+        Check(control.seen ? found.starts_with(control.seen) : refused,
+              std::string("refused: ") + control.name + ", saw '" + found + "'");
+    }
+
+    // The readings around a move of gold
+    Gold const before{500, 100, 0};
+    Check(GiftArrived(before, {460, 140, 0}, 40), "a gift: from the purse into the bank");
+    Check(!GiftArrived(before, before, 40) && !GiftArrived(before, {460, 100, 0}, 40) &&
+              !GiftArrived(before, {500, 140, 0}, 40),
+          "nothing moved, gold lost or gold from nowhere is no gift");
+    Check(TabPaid(before, {500, 0, 1}, 100), "a tab: paid by the bank, the leader's purse as before");
+    Check(!TabPaid(before, {600, 0, 0}, 100) && !TabPaid(before, {400, 100, 1}, 100) && !TabPaid(before, before, 100),
+          "the price still in the purse, a tab out of the leader's own pocket, or nothing: not paid");
+}
+
 // What a move did, from the readings before and after it
 void Moves()
 {
@@ -1118,6 +1367,7 @@ int main()
     RunControls();
     Recorded();
     Moves();
+    GoldRulesHold();
 
     std::cout << "\nguild-bank-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

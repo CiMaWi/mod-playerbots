@@ -385,6 +385,8 @@ struct ErrandSnapshot
     // The guild's bank has a tab open to the bot, and it has something to put in or has not looked into it today
     // (guilds WGU2b)
     bool GuildBankOpen = false;
+    // Its last member may take something before the guild and its bank end (guilds WGU2c)
+    bool GuildBankEnds = false;
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
@@ -1068,8 +1070,11 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
     offers.push_back(offer);
 }
 
+constexpr float GUILD_END_WALK_MINUTES = 5.0f;
+
 // The guild's bank (guilds WGU2b): what a guildmate could use goes there instead of to the vendor, so the bot earns
-// nothing by it. It joins a stop the trip makes anyway and never pays a detour
+// nothing by it. It joins a stop the trip makes anyway and pays no detour, but for the last member of a guild: what it
+// can use would be lost, so a vault within a few minutes is worth a trip (WGU2c)
 inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     if (!snapshot.Governed || !snapshot.GuildBankOpen)
@@ -1078,7 +1083,8 @@ inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandO
     ErrandOffer offer;
     offer.Kind = ErrandKind::GuildBank;
     offer.Service = SERVICE_GUILD_BANK;
-    offer.WorthCopper = JOIN_WORTH;
+    offer.WorthCopper =
+        snapshot.GuildBankEnds ? DetourCost(snapshot.Rates, GUILD_END_WALK_MINUTES, true) + JOIN_WORTH : JOIN_WORTH;
     offers.push_back(offer);
 }
 

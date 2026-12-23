@@ -135,7 +135,8 @@ enum class DecisionKind : uint8_t
                       // bot): ref that guild. attend (a member's answer to a meeting, reason the answer) and party (one
                       // dungeon party split off a meeting, or why none was): ref the guild id
     GuildBank,  // guilds (WGU2b): a move at the guild's bank, choice put, back, take or refused, reason why or what
-                // stopped it, value the units seen to move (refused: asked for); tab; ref the item's entry
+                // stopped it, value the units seen to move (refused: asked for); tab; ref the item's entry. Of gold
+                // (WGU2c, ref 0): gift and buy_tab, or refused with no_gift, no_tab: value copper; bank, tabs after it
 };
 
 constexpr size_t DECISION_KIND_COUNT = 63;

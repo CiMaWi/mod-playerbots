@@ -106,6 +106,16 @@ uint32 UnitsOfGuild(Guild const* guild, GuildBankState const& state, uint32 entr
             units += UnitsOf(UnitsHeld(player), entry);
     return units;
 }
+// What the online members gave for the tabs since they logged in, copper
+uint64 GiftsOf(Guild const* guild)
+{
+    uint64 copper = 0;
+    for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+        if (PlayerbotAI* botAI = player && player->GetGuildId() == guild->GetId() ? GET_PLAYERBOT_AI(player) : nullptr)
+            if (botAI->bankMail.guildBank && botAI->bankMail.guildBank->guild == guild->GetId())
+                copper += botAI->bankMail.guildBank->given;
+    return copper;
+}
 }  // namespace
 
 bool HandleGuildBankVisitCommand(ChatHandler* handler, char const* args)
@@ -192,16 +202,17 @@ bool HandleGuildBankTabCommand(ChatHandler* handler, char const* args)
     uint8 const before = ReadBank(member).tabs;
     uint32 const money = leader->GetMoney();
     leader->SetMoney(MAX_MONEY_AMOUNT);
+    // The core tells the buyer its rights unasked
+    PlayerbotAI* leaderAI = GET_PLAYERBOT_AI(leader);
+    if (leaderAI)
+        GuildBankOf(leaderAI).peeking = true;
     member.guild->HandleBuyBankTab(leader->GetSession(), before);
+    if (leaderAI)
+        GuildBankOf(leaderAI).peeking = false;
     leader->SetMoney(money);
 
-    std::array<GuildBankRightsAndSlots, GUILD_BANK_MAX_TABS> granted;
-    for (uint8 tab = 0; tab < GUILD_BANK_MAX_TABS; ++tab)
-        granted[tab] = GuildBankRightsAndSlots(tab, rights, slots);
-    for (uint8 rank = GR_OFFICER; rank <= GR_INITIATE; ++rank)
-        member.guild->HandleSetRankInfo(leader->GetSession(), rank,
-                                        GuildRules::RankWord(static_cast<GuildRules::Rank>(rank)),
-                                        member.guild->GetRankRights(rank), 0, granted);
+    SetRankTabRights(*member.guild, leader, [rights, slots](GuildBankRules::Rank, uint8 tab)
+                     { return GuildBankRightsAndSlots(tab, rights, slots); });
     handler->PSendSysMessage("GUILDS bank tab {}: {} tabs, {} stacks a day", member.bot->GetName(),
                              ReadBank(member).tabs, slots);
     return true;
@@ -280,6 +291,12 @@ bool HandleGuildBankCheckCommand(ChatHandler* handler, char const* args)
         std::optional<uint32> is;
         if (key == "tabs")
             is = state.tabs;
+        else if (key == "money")
+            is = static_cast<uint32>(std::min<uint64>(state.money, UINT32_MAX));
+        else if (key == "gifts")
+            is = static_cast<uint32>(std::min<uint64>(GiftsOf(member.guild), UINT32_MAX));
+        else if (key == "slots" && state.tabs && state.tab[state.tabs - 1].takes >= 0)
+            is = state.tab[state.tabs - 1].takes;
         else if (key == "taken")
             is = GuildBankStore::TakenToday(guid);
         else if (entry && where.empty())
