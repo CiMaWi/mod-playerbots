@@ -72,6 +72,8 @@ constexpr float LEAST_SPARE_YARDS = 1.0f;  // ... and this far outside a hunter'
 constexpr float HEALER_YARDS = 60.0f;      // the own healer is looked for this far
 constexpr float HEALER_COST_YARDS = 4.0f;  // what a place costs more that the own healer does not see or reach
 static_assert(HEALER_COST_YARDS > NEAR_GAIN_YARDS, "else no bot moves for its healer");
+constexpr float SIDE_COST_YARDS = 4.0f;  // ... and for each side of its anchor it does not see (Keys::wide)
+static_assert(SIDE_COST_YARDS > NEAR_GAIN_YARDS, "else no bot moves for a wider sight");
 constexpr float MOVED_YARDS = 8.0f;
 constexpr float SAME_PLACE_YARDS = 0.5f;  // half a cell: nearer than that it is the same place
 constexpr float MAIN_NEARER_YARDS = 5.0f;
@@ -88,6 +90,7 @@ constexpr std::uint32_t LET_GO_MS = 6000;       // a circler left for another ta
 // A walk longer than STAND_WALK_YARDS (the far keys; without one none of this runs)
 constexpr float FAR_YARDS = 14.0f;
 constexpr float FARTHER_YARDS = 20.0f;
+constexpr float FARTHEST_YARDS = 28.0f;
 constexpr float FAR_HEAL_YARDS = 20.0f;      // from here on the walk needs everybody over PATIENT_LINE_PCT (HealLine)
 constexpr std::uint32_t FAR_REST_MS = 8000;  // no other long walk for so long after one that came to nothing
 constexpr std::uint8_t BARE_LOOKS = 2;       // so many looks in a row at a seen exit end the walk to its place
@@ -142,7 +145,9 @@ enum class Mutant : std::uint8_t
     TrustsHealer,      // VP19: a place counts though the healer no longer sees it
     WaitsForever,      // VP19: the wait for a circler has no end
     DetourCircles,     // VP19: a way round a wall counts as a circle though it gets shorter
-    ForgetsLetGo       // VP19: a circler left for another target counts again at once
+    ForgetsLetGo,      // VP19: a circler left for another target counts again at once
+    BlamesCover,       // WORDS: a bot without a caster to leave says that there is no cover
+    HidesTheWalk       // WORDS: ... and one that waits for a long walk
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -176,11 +181,12 @@ enum class Why : std::uint8_t
 {
     None,
     // Open
-    NoEnemy,   // no enemy player
-    Off,       // the budget is 0
-    NoAnchor,  // nothing to watch
-    NoCover,   // no place is better
-    Rest,      // an order, the fight's own walk or a heal has the bot
+    NoEnemy,    // no enemy player
+    Off,        // the budget is 0
+    NoAnchor,   // nothing to watch
+    NoShooter,  // no caster or shooter to leave
+    NoCover,    // no place is better
+    Rest,       // an order, the fight's own walk or a heal has the bot, or a place is too far for now
     // Near
     Here,     // the bot stood well
     Better,   // a better place
@@ -587,6 +593,8 @@ struct Keys
     bool far14 = false;  // with one of the first two alone; the larger wins
     bool far20 = false;
     bool noChase = false;
+    bool far28 = false;
+    bool wide = false;  // with one of the first two: a place that sees where its anchor may go is worth more
 };
 
 // Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
@@ -618,7 +626,10 @@ inline float WalkOf(FightPlaceRules::Role role, Keys keys)
 {
     if (BudgetOf(role, keys) <= 0.0f)
         return FightCoverRules::STAND_WALK_YARDS;
-    return keys.far20 ? FARTHER_YARDS : keys.far14 ? FAR_YARDS : FightCoverRules::STAND_WALK_YARDS;
+    return keys.far28   ? FARTHEST_YARDS
+           : keys.far20 ? FARTHER_YARDS
+           : keys.far14 ? FAR_YARDS
+                        : FightCoverRules::STAND_WALK_YARDS;
 }
 
 // A long walk costs a healer the heals with a cast time for as long as it takes. So it waits for a moment in which the
@@ -647,6 +658,12 @@ inline float WalkNow(float walk, float lowestPct, bool rests)
 inline float HealerCostOf(FightPlaceRules::Role role, Keys keys)
 {
     return role == FightPlaceRules::Role::Ranged && keys.healer ? HEALER_COST_YARDS : 0.0f;
+}
+
+// What a place costs more for each side of its anchor that it does not see; 0: nothing
+inline float SideCostOf(FightPlaceRules::Role role, Keys keys)
+{
+    return keys.wide && BudgetOf(role, keys) > 0.0f ? SIDE_COST_YARDS : 0.0f;
 }
 
 // How far from its anchor the bot serves it: within the reach, and farther than the least range of a hunter's shots
@@ -793,8 +810,8 @@ inline bool Circles(Circler& watch, std::uint64_t target, bool inSight, float ya
 inline char const* WordOf(Why why)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(Why::Count)> WORDS{
-        "none",   "noenemy", "off",   "noanchor", "nocover", "rest",   "here",
-        "better", "failed",  "named", "circler",  "cast",    "control"};
+        "none", "noenemy", "off",    "noanchor", "noshooter", "nocover", "rest",
+        "here", "better",  "failed", "named",    "circler",   "cast",    "control"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
@@ -1400,7 +1417,9 @@ struct Stepper
             return Open(Why::NoAnchor);
         if (Quiet() && !Wrong(Mutant::NearPulls))
             return Open(Why::Rest);
-        if (!f.searched || (!f.mainEnemy && !named))
+        if (!f.mainEnemy && !named)
+            return Open(Wrong(Mutant::BlamesCover) ? Why::NoCover : Why::NoShooter);
+        if (!f.searched)
             return Open(Why::NoCover);
         bool const here = Free(f.here) && (named || f.here.exitYards <= f.budget);
         bool const covers = Free(f.best) && (named || f.best.exitYards < FightCoverRules::EXIT_FAR_YARDS);
@@ -1413,7 +1432,11 @@ struct Stepper
         else if (best && (gains || named))
             Take(Stance::Near, named ? Why::Named : failed ? Why::Failed : Why::Better, f.best.place);
         else
-            return Open(covers && gains && !best ? Why::Rest : Why::NoCover);
+        {
+            // One beyond the walk that allows now is not asked for (WalkNow), only seen in the sweep
+            bool const farther = f.best.farther <= f.here.cost - f.gain && !Wrong(Mutant::HidesTheWalk);
+            return Open((covers && gains && !best) || farther ? Why::Rest : Why::NoCover);
+        }
         GiveNear();
     }
 

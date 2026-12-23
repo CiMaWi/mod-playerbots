@@ -49,6 +49,7 @@ constexpr float CLIMB_YARDS = 0.4f;  // over 0.1 yd of way: more is an edge
 
 constexpr int HEALER = 24;  // the own healer's sight (positioning VP16), beside the invariants' numbers
 constexpr int FAR = 25;     // stands farther away than STAND_WALK_YARDS
+constexpr int WIDE = 27;    // stands that also see where their anchor may go
 constexpr int HIDDEN = 26;  // a place out of the sight of all: how far, from whom, whether it still serves
 
 struct Tally
@@ -259,6 +260,21 @@ World Draw(Kind kind, Random& random)
 
 // ---- The asks ----
 
+// As FightCover::Unseen: each side as far as the ground goes
+std::size_t UnseenFrom(World const& world, Point at, Point anchor, long& rays)
+{
+    std::size_t unseen = 0;
+    for (Point const side : FC::SidesOf(at, anchor))
+    {
+        float const yards = world.Reached(anchor, side, FC::SIDE_YARDS);
+        if (yards < 1.0f)
+            continue;
+        ++rays;
+        unseen += !world.Sees(at, SR::Add(anchor, SR::Scale(side, yards)));
+    }
+    return unseen;
+}
+
 struct Asks
 {
     World const& world;
@@ -278,6 +294,7 @@ struct Asks
     bool Hidden(std::uint16_t cell, std::size_t sweep) const { return !Ray(cell, enemies[sweep]); }
     bool SeesAnchor(std::uint16_t cell) const { return Ray(cell, anchor); }
     bool SeesHealer(std::uint16_t cell) const { return Ray(cell, healer); }
+    std::size_t Unseen(std::uint16_t cell) const { return UnseenFrom(world, Of(cell), anchor, rays); }
     bool Straight(Cell from, Cell to) const
     {
         ++ground;
@@ -966,6 +983,219 @@ void FarWalks(Tally& tally, int seeds, bool prints)
     }
 }
 
+// ---- A stand that sees where its anchor may go ----
+
+// A solve as FightCover::Step makes it, a call a step
+FC::Stand Over(FC::Floor& floor, FC::Walks const& walks, FC::Sweep& sweep, std::vector<FC::Circle> const& shut,
+               FC::Wish const& wish, Asks const& asks, Tally& tally, long& steps)
+{
+    FC::Solve solve;
+    FC::Stand stand;
+    for (steps = 1;; ++steps)
+    {
+        long const before = asks.rays;
+        long const ground = asks.ground;
+        bool const done = FC::BestOver(floor, walks, &sweep, shut, wish, asks, solve, stand);
+        tally.Check(16, asks.rays - before <= static_cast<long>(FC::RAYS_STEP),
+                    "a step of a wide solve asked more than its rays");
+        tally.Check(16, asks.ground - ground <= static_cast<long>(FC::GROUND_MAX),
+                    "a step of a wide solve asked more than its ground questions");
+        if (done)
+            break;
+        if (steps == 20)
+        {
+            tally.Check(16, false, "a wide solve has no end");
+            break;
+        }
+    }
+    tally.Check(16, steps <= static_cast<long>(FC::SOLVE_STEPS), "a wide solve takes more than its steps");
+    return stand;
+}
+
+struct WideCount
+{
+    long places = 0;                // both solves found one ...
+    std::array<long, 2> unseen{};   // ... sides those do not see: a solve without the cost, one with it
+    std::array<double, 2> lasts{};  // ... and yards the anchor can walk until it is out of sight, in all directions
+    std::array<double, 2> walks{};
+    std::array<long, 2> found{};
+    long steps = 0;
+    long rays = 0;
+    double us = 0.0;
+};
+
+void PlayWide(std::uint32_t seed, float walk, WideCount& count, Tally& tally)
+{
+    Random random{std::mt19937(seed)};
+    World world;
+    // A pillar more than on an arena floor in each direction: here many places see their anchor through a gap
+    for (int i = 0; i < 9; ++i)
+    {
+        Point const at{static_cast<float>(i % 3 - 1) * 11.0f + random.In(-3.0f, 3.0f),
+                       static_cast<float>(i / 3 - 1) * 11.0f + random.In(-3.0f, 3.0f)};
+        world.blocks.push_back({at, at, random.In(1.0f, 3.5f)});
+    }
+    Point bot;
+    Point enemy;
+    Point anchor;
+    if (!PointOf(world, random, {0.0f, 0.0f}, 0.0f, 20.0f, bot) ||
+        !PointOf(world, random, {0.0f, 0.0f}, 0.0f, 14.0f, anchor) ||
+        !PointOf(world, random, anchor, 2.0f, 20.0f, enemy) || !world.Sees(bot, anchor))
+        return;
+    std::vector<FC::Circle> const shut{{enemy, 6.0f}};
+    FC::Floor floor;
+    FC::Walks walks;
+    FC::Sweep sweep;
+    BuildFloor(world, bot, floor, FC::FloorYards(walk));
+    FC::WalkFrom(floor, world.At(bot), shut, walks, FC::SearchYards(walk));
+    FC::Begin(sweep, floor, walks, 1, enemy, 0.0f);
+    FC::Advance(sweep, floor, walks, 1000, 1,
+                [&](std::uint16_t cell) { return world.Sees(FC::Flat(floor.cells[cell]), enemy); });
+    FC::Wish wish;
+    wish.anchor = anchor;
+    wish.most = 38.0f;
+    wish.budget = 6.0f;
+    wish.walk = walk;
+    FC::Sweep plain = sweep;
+    std::array<FC::Stand, 2> stands;
+    stands[0] = FC::Best(floor, walks, &plain, shut, wish, Asks{world, floor, {enemy}, anchor, {}});
+    wish.sideCost = 4.0f;
+    Asks const asks{world, floor, {enemy}, anchor, {}};
+    long steps = 0;
+    auto const start = Clock::now();
+    stands[1] = Over(floor, walks, sweep, shut, wish, asks, tally, steps);
+    count.us += Us(start);
+    count.steps += steps;
+    count.rays += asks.rays;
+    FC::Stand const& stand = stands[1];
+    for (std::size_t i = 0; i < 2; ++i)
+        count.found[i] += stands[i].place.found;
+    if (!stand.place.found)
+        return;
+    long none = 0;
+    tally.Check(WIDE, stand.unseen == UnseenFrom(world, stand.place.at, anchor, none), "a stand's sides are not asked");
+    tally.Check(13, world.Sees(stand.place.at, anchor), "a wide stand without its anchor in sight");
+    tally.Check(13, !stand.exitKnown || !world.Sees(FC::Flat(stand.exit), enemy), "a wide stand's exit is in sight");
+    tally.Check(1, KeepsOut(stand.place, shut), "a wide stand or its way in shut ground");
+    // The held place is judged as it was chosen, but for its walk: else the two would take turns
+    FC::Stand const held = FC::Judge(floor, &sweep, world.At(stand.place.at), true, wish, shut, stand.unseen);
+    tally.Check(WIDE, held.cost <= stand.cost - FC::WALK_WEIGHT * stand.place.walk + FC::EXIT_WEIGHT * 1.5f,
+                "a place is worth less once the bot is there");
+    if (!stands[0].place.found)
+        return;
+    ++count.places;
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        Point const at = stands[i].place.at;
+        count.unseen[i] += static_cast<long>(UnseenFrom(world, at, anchor, none));
+        count.walks[i] += static_cast<double>(stands[i].place.walk);
+        for (std::size_t k = 0; k < 8; ++k)
+        {
+            Point const way = SR::Direction(k * 3);
+            float const most = world.Reached(anchor, way, 10.0f);
+            float yards = 0.0f;
+            while (yards < most && world.Sees(at, SR::Add(anchor, SR::Scale(way, yards))))
+                yards += 0.5f;
+            count.lasts[i] += yards >= most ? 10.0 : static_cast<double>(yards);
+        }
+    }
+}
+
+void Wide(Tally& tally, int seeds, bool prints)
+{
+    // Two covers beside the bot, the nearer one behind a wall's end that leaves its anchor alone in sight
+    {
+        Point const bot{0.0f, 0.0f};
+        Point const enemy{25.0f, 0.0f};
+        Point const anchor{22.0f, 0.0f};
+        World world;
+        world.blocks = {{{3.0f, 7.0f}, {3.0f, 13.0f}, 0.5f},
+                        {{3.0f, -11.5f}, {3.0f, -5.5f}, 0.5f},
+                        {{12.0f, -9.0f}, {12.0f, -3.4f}, 0.3f}};
+        FC::Floor floor;
+        FC::Walks walks;
+        FC::Sweep sweep;
+        auto const solve = [&](float sideCost, std::vector<FC::Circle> const& shut)
+        {
+            BuildFloor(world, bot, floor);
+            FC::WalkFrom(floor, world.At(bot), shut, walks);
+            FC::Begin(sweep, floor, walks, 1, enemy, 0.0f);
+            FC::Advance(sweep, floor, walks, 1000, 1,
+                        [&](std::uint16_t c) { return world.Sees(FC::Flat(floor.cells[c]), enemy); });
+            FC::Wish wish;
+            wish.anchor = anchor;
+            wish.most = 30.0f;
+            wish.budget = 3.5f;
+            wish.sideCost = sideCost;
+            long steps = 0;
+            return Over(floor, walks, sweep, shut, wish, Asks{world, floor, {enemy}, anchor, {}}, tally, steps);
+        };
+        FC::Stand const without = solve(0.0f, {});
+        FC::Stand const with = solve(4.0f, {});
+        FC::Stand const alone = solve(4.0f, {{{0.0f, 9.0f}, 8.0f}});
+        if (prints)
+            for (FC::Stand const* stand : {&without, &with, &alone})
+                std::printf("wide, two covers: %d at %.1f %.1f, %zu sides unseen, cost %.1f\n", stand->place.found,
+                            static_cast<double>(stand->place.at.x), static_cast<double>(stand->place.at.y),
+                            stand->unseen, static_cast<double>(stand->cost));
+        tally.Check(WIDE, without.place.found && without.place.at.y < 0.0f && without.unseen,
+                    "without the cost the nearer side is taken");
+        tally.Check(WIDE, with.place.found && with.place.at.y > 0.0f && !with.unseen,
+                    "of two places the one that sees beside its anchor is taken");
+        tally.Check(WIDE, alone.place.found && alone.unseen, "a place that does not is still a place");
+        tally.Check(WIDE,
+                    FC::Judge(floor, nullptr, {}, true, {}).cost == FC::Judge(floor, nullptr, {}, true, {}, {}, 2).cost,
+                    "without the cost the sides count for nothing");
+    }
+    // A place beyond the walk that allows now is told, not taken
+    {
+        World world;
+        world.blocks = {{{-14.0f, -3.0f}, {-14.0f, 3.0f}, 0.5f}};
+        Point const enemy{15.0f, 0.0f};
+        Point const anchor{5.0f, 5.0f};
+        FC::Floor floor;
+        FC::Walks walks;
+        FC::Sweep sweep;
+        BuildFloor(world, {}, floor, FC::FloorYards(20.0f));
+        FC::WalkFrom(floor, {}, {}, walks, FC::SearchYards(20.0f));
+        FC::Begin(sweep, floor, walks, 1, enemy, 0.0f);
+        FC::Advance(sweep, floor, walks, 1000, 1,
+                    [&](std::uint16_t c) { return world.Sees(FC::Flat(floor.cells[c]), enemy); });
+        FC::Wish wish;
+        wish.anchor = anchor;
+        wish.most = 38.0f;
+        wish.budget = 3.0f;
+        wish.walk = 8.0f;
+        Asks const asks{world, floor, {enemy}, anchor, {}};
+        tally.Check(WIDE, FC::Best(floor, walks, &sweep, {}, wish, asks).farther == FC::NO_WAY,
+                    "a bot that never walks farther has no farther place");
+        wish.longest = 20.0f;
+        FC::Stand const stand = FC::Best(floor, walks, &sweep, {}, wish, asks);
+        tally.Check(WIDE, stand.farther < 9.0f && (!stand.place.found || stand.place.walk <= 8.01f),
+                    "a place beyond the walk that allows now is not told");
+    }
+    for (float const walk : FAR_WALKS)
+    {
+        WideCount count;
+        for (int seed = 0; seed < seeds; ++seed)
+            PlayWide(static_cast<std::uint32_t>(seed), walk, count, tally);
+        double const places = static_cast<double>(std::max(1L, count.places));
+        double const solves = static_cast<double>(std::max(1, seeds));
+        if (prints)
+            std::printf(
+                "wide, walk %2.0f: found %ld without, %ld with; sides unseen %.2f, %.2f; the anchor goes %.1f, %.1f yd "
+                "until out of sight; walk %.1f, %.1f yd; %.1f steps, %.1f rays, %.0f us a solve\n",
+                static_cast<double>(walk), count.found[0], count.found[1],
+                static_cast<double>(count.unseen[0]) / places, static_cast<double>(count.unseen[1]) / places,
+                count.lasts[0] / places / 8.0, count.lasts[1] / places / 8.0, count.walks[0] / places,
+                count.walks[1] / places, static_cast<double>(count.steps) / solves,
+                static_cast<double>(count.rays) / solves, count.us / solves);
+        tally.Check(WIDE, !seeds || count.found[1] * 100 >= count.found[0] * 95, "a wide solve finds too few places");
+        tally.Check(WIDE, !seeds || count.unseen[1] * 10 <= count.unseen[0] * 8,
+                    "a wide solve's places see no more than others");
+    }
+}
+
 // ---- A place out of the sight of all (Steering::HiddenPlace) ----
 
 // A search as FightCover::Ask makes it: a sweep an enemy, one after the other, then the place
@@ -1126,6 +1356,8 @@ bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
         FarWalks(tally, 300, false);
     if (invariant == HIDDEN)
         Hidden(tally, 0, false);
+    if (invariant == WIDE || mutant == FC::Mutant::SolvesAtOnce)
+        Wide(tally, 300, false);
     FC::mutant = FC::Mutant::None;
     long const by = tally.failedBy[invariant];
     std::printf("  mutant %-16s invariant %2d: %s (%ld)\n", name, invariant, by ? "caught" : "NOT CAUGHT", by);
@@ -1146,6 +1378,7 @@ int main(int argc, char** argv)
             Play(static_cast<Kind>(k), static_cast<std::uint32_t>(seed), counts[k], tally, true);
     Judge(counts, tally);
     FarWalks(tally, seeds, true);
+    Wide(tally, seeds, true);
     Hidden(tally, seeds, true);
 
     std::printf("%-8s %6s %6s %6s %6s %6s %6s | %5s %4s %5s %6s %4s | %6s | %5s %6s %6s %6s\n", "floor", "pairs",
@@ -1200,6 +1433,9 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::GuessesHealer, HIDDEN, "GuessesHealer", 0);
     missed += !Caught(FC::Mutant::HoldsInShut, HIDDEN, "HoldsInShut", 0);
     missed += !Caught(FC::Mutant::HoldsHalfSeen, HIDDEN, "HoldsHalfSeen", 0);
+    missed += !Caught(FC::Mutant::ForgetsSides, WIDE, "ForgetsSides", 0);
+    missed += !Caught(FC::Mutant::ForgetsAnswers, WIDE, "ForgetsAnswers", 0);
+    missed += !Caught(FC::Mutant::SolvesAtOnce, 16, "SolvesAtOnce", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;
