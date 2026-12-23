@@ -27,6 +27,13 @@
 namespace
 {
 constexpr uint32 BG_JOIN_LOGIN_DELAY_MS = 120 * IN_MILLISECONDS;
+
+// An arena is joined from anywhere in the open world, not from inside an instance
+bool InOpenWorld(Player const* player)
+{
+    Map const* const map = player->FindMap();
+    return map && !map->Instanceable();
+}
 }  // namespace
 
 bool BGJoinAction::Execute(Event /*event*/)
@@ -67,8 +74,6 @@ bool BGJoinAction::Execute(Event /*event*/)
             botAI->GetAiObjectContext()->GetValue<uint32>("arena type")->Set(isRated);
         }
 
-        // set bg type and bm guid
-        // botAI->GetAiObjectContext()->GetValue<ObjectGuid>("bg master")->Set(bmGUID);
         botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(queueTypeId);
         queueType = queueTypeId;
     }
@@ -138,7 +143,7 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
             if (member->GetGUID() == bot->GetGUID())
                 continue;
 
-            if (member->InBattleground())
+            if (member->InBattleground() || !InOpenWorld(member))
                 continue;
 
             if (member->InBattlegroundQueue())
@@ -186,6 +191,9 @@ bool BGJoinAction::canJoinBg(BattlegroundQueueTypeId queueTypeId, BattlegroundBr
 
     // check if already in queue
     if (bot->InBattlegroundQueueForBattlegroundQueueType(queueTypeId))
+        return false;
+
+    if (BattlegroundMgr::BGArenaType(queueTypeId) != ARENA_TYPE_NONE && !InOpenWorld(bot))
         return false;
 
     // check too low/high level
@@ -424,9 +432,7 @@ bool BGJoinAction::JoinQueue(uint32 type)
     bool const isArena = BattlegroundMgr::BGArenaType(queueTypeId) != ARENA_TYPE_NONE;
     std::string _bgType;
 
-    // An arena is joined from anywhere in the open world, not from inside an instance
-    Map const* const map = bot->FindMap();
-    if (isArena && (!map || map->Instanceable()))
+    if (isArena && !InOpenWorld(bot))
     {
         botAI->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(0);
         return false;
