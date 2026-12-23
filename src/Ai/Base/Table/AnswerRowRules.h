@@ -29,6 +29,8 @@ inline constexpr ActionAnswer BREAK{SkillNoticeCategory::CrowdControlBreak, Reac
 inline constexpr ActionAnswer BREAK_MOVEMENT{SkillNoticeCategory::CrowdControlBreak, ReactionAnswer::BreakMovement};
 inline constexpr ActionAnswer FREE_FRIEND{SkillNoticeCategory::Defensive, ReactionAnswer::BreakMovement};
 inline constexpr ActionAnswer HEAL{SkillNoticeCategory::Heal, ReactionAnswer::Heal};
+inline constexpr ActionAnswer HEAL_GROUP{SkillNoticeCategory::Heal, ReactionAnswer::HealGroup};
+inline constexpr ActionAnswer WARD{SkillNoticeCategory::Defensive, ReactionAnswer::CastAtMe};
 inline constexpr ActionAnswer SWITCH_TARGET{SkillNoticeCategory::TargetSwitch, ReactionAnswer::SwitchTarget};
 inline constexpr ActionAnswer LEAVE_GROUND{SkillNoticeCategory::Movement, ReactionAnswer::LeaveGround};
 
@@ -53,6 +55,7 @@ constexpr ActionAnswer OfRow(spec::Row const& row)
     switch (row.kind)
     {
         case spec::Kind::Defensive:
+            return AnswersCastAtMe(row) ? WARD : DEFEND;
         case spec::Kind::Shed:
             return DEFEND;
         case spec::Kind::Dispel:
@@ -66,12 +69,14 @@ constexpr ActionAnswer OfRow(spec::Row const& row)
             return row.frees & ~MOVEMENT_HOLDS ? BREAK : BREAK_MOVEMENT;
         case spec::Kind::Heal:
             // a ward on a friend who is about to die, no heal
-            return row.scope == spec::HealScope::Protect ? DEFEND : HEAL;
+            if (row.scope == spec::HealScope::Protect)
+                return DEFEND;
+            return row.scope == spec::HealScope::Group || row.scope == spec::HealScope::GroupHard ? HEAL_GROUP : HEAL;
         case spec::Kind::Control:
             return CONTROL;
         case spec::Kind::Renewal:
             // a ward against the cast at the bot answers it; whatever else is kept up answers nothing
-            return AnswersCastAtMe(row) ? DEFEND : NO_ANSWER;
+            return AnswersCastAtMe(row) ? WARD : NO_ANSWER;
         case spec::Kind::Opener:  // starting to fight is not delayed (VS.17)
         case spec::Kind::Form:
         case spec::Kind::Proc:
@@ -114,14 +119,15 @@ constexpr RowAnswer OfTable(spec::TableView const& table, std::string_view actio
 }
 
 // A spell no row names: `kinds` are CombatKinds::Classify's, `heals` whether its action is a healing one (a shield or
-// Prayer of Mending shows no heal in the spell data)
-constexpr ActionAnswer OfSpell(std::uint32_t kinds, bool heals)
+// Prayer of Mending shows no heal in the spell data), `cleans` whether it ends a type of aura on the bot by making it
+// immune (Stoneform)
+constexpr ActionAnswer OfSpell(std::uint32_t kinds, bool heals, bool cleans = false)
 {
     using namespace CombatKinds;
     if (kinds & Kind::INTERRUPT)
         return AnswerRowRules::INTERRUPT;
-    if (kinds & (Kind::DISPEL_MAGIC | Kind::DISPEL_CURSE | Kind::DISPEL_DISEASE | Kind::DISPEL_POISON | Kind::PURGE |
-                 Kind::STEAL))
+    if (cleans || kinds & (Kind::DISPEL_MAGIC | Kind::DISPEL_CURSE | Kind::DISPEL_DISEASE | Kind::DISPEL_POISON |
+                           Kind::PURGE | Kind::STEAL))
         return DISPEL;
     // Arcane Torrent, pressed for the power it gives
     if (kinds & Kind::RECOVER)

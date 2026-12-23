@@ -38,7 +38,9 @@ enum class ReactionAnswer : std::uint8_t
     LeaveGround,    // the ground effect that hurts the bot
     Defend,         // the bot's own danger, or the friend's health
     SwitchTarget,   // the better target
-    Heal            // the patient's health
+    Heal,           // the patient's health
+    HealGroup,      // the same; one cast on the bot for all: the health of the friend who needs it most
+    CastAtMe        // the current target's cast at the bot
 };
 
 // Whether an action waits for the bot's reaction, and what it answers. AnswerRowRules.h says it

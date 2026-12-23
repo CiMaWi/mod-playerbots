@@ -124,6 +124,10 @@ public:
     PerformanceData* perfRow = nullptr;
     PerformanceData const* perfRowParent = nullptr;
 
+    // The name the context made the action under, as the table rows and the nodes say it; getName() can be another one
+    // ("hamstring" calls itself "hamstring on snare target"). Empty for an action no context made
+    std::string registeredName;
+
     // Skill-reaction VS14: what the action answers, kept by SkillAnswers::Of
     KeptAnswer keptAnswer;
 

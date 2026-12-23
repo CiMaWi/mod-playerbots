@@ -73,9 +73,9 @@ void Check(bool pass, std::string const& name)
 
 constexpr std::array<char const*, 9> CATEGORY_WORDS = {
     "none", "interrupt", "defensive", "dispel", "crowd control", "cc break", "target switch", "movement", "heal"};
-constexpr std::array<char const*, 10> ANSWER_WORDS = {"none",       "its cast",  "its target", "its aura",
-                                                      "the hold",   "the root",  "the ground", "danger",
-                                                      "new target", "its health"};
+constexpr std::array<char const*, 12> ANSWER_WORDS = {
+    "none",       "its cast", "its target", "its aura",   "the hold",           "the root",
+    "the ground", "danger",   "new target", "its health", "the group's health", "the cast at the bot"};
 
 std::string Word(ActionAnswer answer)
 {
@@ -347,8 +347,9 @@ std::vector<Difference> const& Accepted()
          "Waits now, its standing row too: a shield put on under attack answers the attack; both rows are one button"},
         {{"anti-magic shell", "fire ward", "frost ward", "shadow ward"},
          NO_ANSWER,
-         DEFEND,
-         "Waits now: a ward against a cast at the bot, as Spell Reflection always did"},
+         WARD,
+         "Waits now: a ward against a cast at the bot, dated from that cast's bar"},
+        {{"spell reflection"}, DEFEND, WARD, "Another date: the cast it answers, not the bot's danger"},
         {{"hand of protection on party"},
          NO_ANSWER,
          DEFEND,
@@ -366,7 +367,17 @@ std::vector<Difference> const& Accepted()
          NO_ANSWER,
          BREAK_MOVEMENT,
          "Waits now: the form taken again is an answer to a root or slow, as Hand of Freedom is"},
-        {{"divine hymn", "drain life", "enraged regeneration", "health funnel", "mend pet"},
+        {{"divine hymn"},
+         NO_ANSWER,
+         HEAL_GROUP,
+         "Waits now: a heal by its row, dated from the friend who needs it most"},
+        {{"chain heal on party", "circle of healing on party", "power word: shield on not full",
+          "prayer of healing on party", "prayer of mending on party", "riptide on party", "tranquility",
+          "wild growth on party"},
+         HEAL,
+         HEAL_GROUP,
+         "Same date, its patient's health; Tranquility, cast on the bot, from the friend who needs it most"},
+        {{"drain life", "enraged regeneration", "health funnel", "mend pet"},
          NO_ANSWER,
          HEAL,
          "Waits now: a heal by its row, whose action is no healing class; dated from the health of the bot or its pet"},
@@ -513,7 +524,8 @@ void TestRules()
     Check(OfSpell(Kind::INTERRUPT | Kind::CONTROL, false) == INTERRUPT && OfSpell(Kind::PURGE, false) == DISPEL &&
               OfSpell(Kind::DISPEL_CURSE, false) == DISPEL &&
               OfSpell(Kind::CONTROL | Kind::COOLDOWN, false) == CONTROL &&
-              OfSpell(Kind::DEFENSIVE | Kind::COOLDOWN, false) == DEFEND && OfSpell(Kind::HEAL, false) == HEAL,
+              OfSpell(Kind::DEFENSIVE | Kind::COOLDOWN, false) == DEFEND && OfSpell(Kind::HEAL, false) == HEAL &&
+              OfSpell(Kind::COOLDOWN, false, true) == DISPEL,
           "a spell without a row answers by what its spell data can do");
     Check(OfSpell(0, true) == HEAL && OfSpell(0, false) == NO_ANSWER && OfSpell(Kind::SELF_HEAL, false) == NO_ANSWER &&
               OfSpell(Kind::CLOSE | Kind::AREA, false) == NO_ANSWER,

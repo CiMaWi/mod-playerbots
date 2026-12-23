@@ -78,12 +78,24 @@ bool RemovesFromOne(uint32 spellId)
     return RemovedTypes(spellId) && !sSpellMgr->GetSpellInfo(spellId)->IsTargetingArea();
 }
 
+// The types of aura a spell ends on its caster by making it immune to them (Stoneform)
+uint32 CleanedTypes(SpellInfo const* info)
+{
+    uint32 mask = 0;
+    if (info)
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.IsAura(SPELL_AURA_DISPEL_IMMUNITY))
+                mask |= SpellInfo::GetDispelMask(DispelType(effect.MiscValue));
+
+    return mask;
+}
+
 // The types; every type the bot can remove for one that does not say
 uint32 DispelMaskOf(uint32 spellId)
 {
     constexpr uint32 AnyType = (1u << DISPEL_MAGIC) | (1u << DISPEL_CURSE) | (1u << DISPEL_DISEASE) |
                                (1u << DISPEL_POISON) | (1u << DISPEL_ENRAGE);
-    uint32 const mask = RemovedTypes(spellId);
+    uint32 const mask = RemovedTypes(spellId) | CleanedTypes(spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr);
     return mask ? mask : AnyType;
 }
 
@@ -148,7 +160,7 @@ ActionAnswer SkillAnswers::Of(PlayerbotAI* botAI, Action* action)
 
     kept.Build = build;
     kept.RetryMs = 0;
-    std::string const name = action->getName();
+    std::string const name = action->registeredName.empty() ? action->getName() : action->registeredName;
     AnswerRowRules::RowAnswer row;
     if (SpecTableStrategy const* const strategy = SpecTableStrategy::Of(botAI))
         row = AnswerRowRules::OfTable(strategy->Table(), name);
@@ -160,8 +172,9 @@ ActionAnswer SkillAnswers::Of(PlayerbotAI* botAI, Action* action)
     {
         uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", cast->getSpell())->Get();
         SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-        kept.Answer = AnswerRowRules::OfSpell(info ? CombatRecord::KnownOf(botAI->GetBot(), info).kinds : 0,
-                                              dynamic_cast<CastHealingSpellAction*>(action) != nullptr);
+        kept.Answer =
+            AnswerRowRules::OfSpell(info ? CombatRecord::KnownOf(botAI->GetBot(), info).kinds : 0,
+                                    dynamic_cast<CastHealingSpellAction*>(action) != nullptr, CleanedTypes(info) != 0);
         // Learned later, it says what it is
         if (!info)
             kept.RetryMs = std::max(getMSTime() + spec::SPELL_ID_REFRESH_MS, 1u);
@@ -236,7 +249,7 @@ bool SkillMultiplier::AnswersFight(ActionClass const& actionClass, Action* actio
     if (botAI->GetState() == BOT_STATE_COMBAT)
         return true;
 
-    if (actionClass.Answer != ReactionAnswer::Heal && actionClass.Answer != ReactionAnswer::Dispel &&
+    if (actionClass.Category != SkillNoticeCategory::Heal && actionClass.Answer != ReactionAnswer::Dispel &&
         actionClass.Answer != ReactionAnswer::Defend)
         return false;
 
@@ -321,12 +334,23 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
 
             return open({Kind::Danger, 0, dangerId, firstLookMs});
         }
+        case ReactionAnswer::CastAtMe:
+            if (std::optional<SkillReaction::Key> const cast =
+                    ReactionKeys::OnCast(AI_VALUE(Unit*, "current target"), nowMs))
+                return open(*cast);
+
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
         case ReactionAnswer::Defend:
             if (!target || target == bot || bot->IsHostileTo(target))
                 return open({Kind::Danger, target == bot ? 0 : unit, dangerId, firstLookMs});
 
             [[fallthrough]];
         case ReactionAnswer::Heal:
+        case ReactionAnswer::HealGroup:
+            if (actionClass.Answer == ReactionAnswer::HealGroup && target == bot)
+                if (Unit* const patient = AI_VALUE(Unit*, "party member to heal"))
+                    target = patient;
+
             // Drain Life strikes an enemy to heal the bot
             if (target && bot->IsHostileTo(target))
                 target = bot;
@@ -462,6 +486,12 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
             return passes;
         }
 
+    // A defence that cools down answers nothing. Asked for all the same (a shield that is down, a tool of an earlier
+    // health line), it would keep the bot's one event of danger answered, and the next tool would need no reaction
+    if (actionClass.Answer == ReactionAnswer::Defend && actionClass.SpellId)
+        if (uint32 const spellId = actionClass.SpellId->Get(); spellId && bot->GetSpellHistory()->HasCooldown(spellId))
+            return true;
+
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for
     // something to remove; whatever else has no event goes at once
@@ -506,7 +536,7 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     // No heal leaves during the global cooldown. The event stays unanswered until it ends, so a patient that falls
     // further meanwhile is the same trouble and not a new one with a reaction of its own
-    if (actionClass.Answer == ReactionAnswer::Heal && !event->Answered && SkillReaction::Ready(*event, now) &&
+    if (actionClass.Category == SkillNoticeCategory::Heal && !event->Answered && SkillReaction::Ready(*event, now) &&
         OnGlobalCooldown(actionClass))
         return true;
 
