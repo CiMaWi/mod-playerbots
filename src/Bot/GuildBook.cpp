@@ -684,9 +684,12 @@ void GuildBook::Load()
         } while (result->NextRow());
     }
 
+    _orders.Load();
+
     PublishView();
-    LOG_INFO("server.loading", ">> Loaded {} bot guilds ({} entries dropped) and {} guild charters in {} ms",
-             _entries.size(), _deletes.size(), _charters.size(), GetMSTimeDiffToNow(start));
+    LOG_INFO("server.loading",
+             ">> Loaded {} bot guilds ({} entries dropped), {} guild charters and {} guild orders in {} ms",
+             _entries.size(), _deletes.size(), _charters.size(), _orders.Size(), GetMSTimeDiffToNow(start));
 }
 
 void GuildBook::DisbandLeftovers()
@@ -755,6 +758,7 @@ void GuildBook::Update()
         JudgeCharter(_charterCursor, now);
     }
 
+    _orders.Update(now, [this](uint32 id) { return _entries.contains(id); });
     Sweep(now);
     Flush();
 }
@@ -771,6 +775,7 @@ void GuildBook::Shutdown()
             if (member.absent.seconds != member.absent.stored)
                 _dirtyMembers.insert({id, bot});
     }
+    _orders.Shutdown(Now());
     Flush();
     LOG_INFO("playerbots", "Guilds: {} entries, {} rows written and {} deleted since startup", _entries.size(),
              _rowsWritten, _rowsDeleted);
@@ -798,6 +803,17 @@ void GuildBook::ForgetBot(uint32 bot)
     _dirtyCharters.erase(bot);
     _reserved.erase(bot);
     _away.erase(bot);
+    _orders.ForgetBot(bot, Now());
+}
+
+GuildOrderRules::Ask GuildBook::AskOrder(GuildOrderRules::Order order)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AskOrder");
+    order.guild = sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(order.asker));
+    if (!GuildsConfigStorage().Enable || !_entries.contains(order.guild) ||
+        sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(order.crafter)) != order.guild)
+        return GuildOrderRules::Ask::Nobody;
+    return _orders.Ask(order, Now());
 }
 
 bool GuildBook::IsOpen(uint32 bot) const
@@ -1975,8 +1991,10 @@ void GuildBook::Drop(uint32 id, char const* why)
 
 void GuildBook::Flush()
 {
-    if (_dirty.empty() && _deletes.empty() && _dirtyCharters.empty() && _deletedCharters.empty() &&
-        _dirtyMembers.empty() && _deletedMembers.empty())
+    bool const bookChanged = !_dirty.empty() || !_deletes.empty() || !_dirtyCharters.empty() ||
+                             !_deletedCharters.empty() || !_dirtyMembers.empty() || !_deletedMembers.empty();
+    _viewStale = _viewStale || bookChanged;
+    if (!bookChanged && !_orders.HasWrites())
     {
         if (_viewStale)
             PublishView();
@@ -1984,6 +2002,7 @@ void GuildBook::Flush()
     }
 
     PlayerbotsDatabaseTransaction transaction = PlayerbotsDatabase.BeginTransaction();
+    _orders.Write(transaction);
     for (uint32 const id : _deletes)
     {
         PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GUILD_BOOK);
@@ -2072,7 +2091,9 @@ void GuildBook::Flush()
     _deletedCharters.clear();
     _dirtyCharters.clear();
     PlayerbotsDatabase.CommitTransaction(transaction);
-    PublishView();
+    if (_viewStale)
+        PublishView();
+    _orders.PublishView(_viewEnabled);
 }
 
 void GuildBook::PublishView()
@@ -2098,6 +2119,7 @@ void GuildBook::PublishView()
                 tasks->emplace(entry.emblemFor, GuildRules::MasterTask::BuyEmblem);
     }
     masterTaskSlot.Publish(std::move(tasks));
+    _orders.PublishView(_viewEnabled);
 }
 
 GuildBook::Subject GuildBook::Find(std::string_view text) const

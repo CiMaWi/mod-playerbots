@@ -1146,10 +1146,10 @@ public:
         // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
         for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
             WorldLog::WriteLogoutCarry(player);
+        GuildBook::Instance().Shutdown();  // the last words of the guild orders write rows too
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();
-        GuildBook::Instance().Shutdown();
         // The natural traces end before the writer they share with the pvptest records stops
         NaturalTrace::Shutdown();
         PvpTestMgr::Instance().Shutdown();

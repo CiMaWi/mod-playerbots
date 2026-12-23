@@ -890,6 +890,14 @@
             "success": "guild-order-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "guild-order-ledger-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "guild-order-ledger: \\d+ passed, 0 failed"
+        },
+        {
             "file": "goal-apply-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

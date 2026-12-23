@@ -7,6 +7,8 @@
 #include "GuildBankFacts.h"
 
 #include <algorithm>
+#include <map>
+#include <memory>
 #include <set>
 #include <string>
 
@@ -17,6 +19,7 @@
 #include "CharacterCache.h"
 #include "Guild.h"
 #include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "ItemDemand.h"
 #include "ItemDemandRules.h"
 #include "ItemUsageValue.h"
@@ -65,7 +68,8 @@ uint32 PlacesOf(ItemTemplate const* proto)
     }
 }
 
-// The buy list's units (its skill path lines only for a material used now, WGU.7), and demand's food, water and poison
+// The buy list's units (its skill path lines only for a material used now, WGU.7), demand's food, water and poison, and
+// what the bot still lacks of the materials it has to mail for its guild orders
 std::map<uint32, uint32> WantedOf(PlayerbotAI* botAI)
 {
     std::map<uint32, uint32> wanted;
@@ -89,6 +93,17 @@ std::map<uint32, uint32> WantedOf(PlayerbotAI* botAI)
                 wanted[want.items[i]] += want.itemUnits[i];
         }
     }
+
+    Player* bot = botAI->GetBot();
+    std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
+    std::map<uint32, uint32> materials;
+    for (GuildOrderRules::Order const& order : orders->asked)
+        if (order.state == GuildOrderRules::State::Asked)
+            for (GuildOrderRules::Material const& material : order.materials)
+                materials[material.entry] += material.units;
+    for (auto const& [entry, units] : materials)
+        if (uint32 const carried = bot->GetItemCount(entry); carried < units)
+            wanted[entry] += units - carried;
     return wanted;
 }
 

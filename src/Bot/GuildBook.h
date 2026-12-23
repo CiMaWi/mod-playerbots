@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "GuildOrderBoard.h"
 #include "GuildRules.h"
 #include "ObjectGuid.h"
 
@@ -90,6 +91,8 @@ GuildRules::MasterTask MasterTaskOf(uint32 bot);
 // message of the day; while the leader is offline the message waits. Who comes is not decided here. Shortly before the
 // wait at the meeting ends it splits the members that came into dungeon parties and asks assembly for each, once per
 // meeting; a restart within that minute may ask again.
+// Its GuildOrderBoard holds the members' orders to each other. An order outlives its guild's entry: materials may be on
+// their way back.
 class GuildBook
 {
 public:
@@ -157,6 +160,12 @@ public:
 
     // Any thread (the bot's own): the bot stands at its guild's meeting; queue only
     void PushArrival(uint32 guild, uint32 bot);
+
+    // World thread. An order of `asker` to `crafter`, both members of one guild of the book; the guild, the id and the
+    // state are set here. Ask::Ask: it stands, else why not. The caller judged the rest (GuildOrderRules::JudgeAsk)
+    GuildOrderRules::Ask AskOrder(GuildOrderRules::Order order);
+    // Any thread (the bot's own): GuildOrderBoard::Push
+    void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event) { _orders.Push(order, bot, event); }
 
     // World thread. The bot stands at a guild master: it does there what it has to do (Guilds::MasterTaskOf), through
     // the core's handlers and for its own money
@@ -313,6 +322,7 @@ private:
     std::vector<std::pair<uint32, uint32>> _arrivals;  // under the lock: the guild and the bot
     std::atomic<bool> _arrivalsQueued{false};
     uint32 _cursor = 0;
+    GuildOrderBoard _orders;
     std::map<uint32, Charter> _charters;  // by the founder's guid counter; ordered as _entries
     std::unordered_set<uint32> _dirtyCharters;
     std::unordered_set<uint32> _deletedCharters;
