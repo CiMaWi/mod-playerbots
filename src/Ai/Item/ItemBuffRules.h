@@ -870,7 +870,8 @@ inline CoatPick PickCoating(BuffBot const& bot, std::span<UsableEntry const> lis
         pick.verdict = Spend(CoatSpendCase(bot, list[index]));
         if (pick.verdict.reason == SpendReason::Control)
             pick.reason = BuffReason::Control;
-        else if (!pick.verdict.spend)
+        // a rogue meets players with its poisons on, whatever it thinks of their price
+        else if (!pick.verdict.spend && !(bot.slows && records[index].needs.classMask))
             pick.reason = BuffReason::NotWorth;
         else
         {
