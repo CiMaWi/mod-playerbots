@@ -45,14 +45,15 @@ Unit* WardValue::Calculate()
     for (Player* const player : ReachRule::MembersInReach(bot))
     {
         if (!player || !player->IsAlive() || !player->IsInWorld() || player->GetMap() != bot->GetMap() ||
-            (player == bot && mates) ||
-            (player != bot &&
-             (!bot->IsWithinDistInMap(player, WARD_YARDS) || !PartyMemberValue::CastSees(bot, player))))
+            (mates && player->getClass() == CLASS_SHAMAN))
             continue;
         WardRules::Member member;
-        member.enemies = Survival::PlayersOn(player);
-        member.toughness = Toughness(player);
         member.ward = player->GetGUID() == ward;
+        member.seen =
+            player == bot || (bot->IsWithinDistInMap(player, WARD_YARDS) && PartyMemberValue::CastSees(bot, player));
+        // a ward out of sight counts as left alone: after a moment another one takes its place
+        member.enemies = member.seen ? Survival::PlayersOn(player) : 0;
+        member.toughness = Toughness(player);
         if (member.ward)
         {
             if (member.enemies)

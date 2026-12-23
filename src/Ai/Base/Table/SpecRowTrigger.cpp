@@ -382,7 +382,8 @@ std::string RowEffectOf(AiObjectContext* context, spec::Row const& row)
 // with at most the lead of the row's spell left (spec::RenewalDue). Party reads the member the old trigger picked, Pet
 // the bot's pet (KC.19), Attacker the unit its action's own target value names, set at Resolve (KC.20, ActOn); the
 // target's life time stays the action's (CF.18). KC.21 (b): a missing effect the unit's other effects exclude is not
-// due. KC.22: Tank reads the `main tank` value and counts the bot's own effect where the spell stacks from two casters;
+// due. KC.22: Tank reads its action's own target value (the main tank, or against players the ward) and counts the
+// bot's own effect where the spell stacks from two casters;
 // a Party row of a single-target effect is due only while the bot's own is on no unit
 class RenewalTrigger : public Trigger
 {

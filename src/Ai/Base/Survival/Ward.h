@@ -12,7 +12,8 @@
 #include "Value.h"
 
 // PvP survival (VR15): the member who gets the bot's lasting protections (WardRules.h). Against players the one they go
-// for, elsewhere the main tank. The qualifier "mate" leaves out the bot itself
+// for, elsewhere the main tank. The qualifier "mate" leaves out the shamans, the bot
+// itself among them
 class WardValue : public UnitCalculatedValue, public Qualified
 {
 public:
@@ -25,8 +26,7 @@ private:
     uint32 aimedAtMs{0};  // when an enemy last aimed at it
 };
 
-// Who may be the ward of a protection: Mate where the bot's own takes its place on the bot (Earth Shield and Water
-// Shield)
+// Who may be the ward of a protection. Mate, for Earth Shield: a shaman's own shield and it take each other away
 enum class WardOf : uint8
 {
     Side = 0,
