@@ -596,6 +596,17 @@ public:
         if (TeamActivity::Instance().IsQueueBlocked(bot))
             return false;
 
+        // Nobody is taken for an arena out of an instance, a member of a standing group neither
+        auto const inOpenWorld = [](Player const* player)
+        { return player && player->FindMap() && !player->FindMap()->Instanceable(); };
+        if (!inOpenWorld(bot))
+            return false;
+
+        if (Group* group = m_asGroup ? bot->GetGroup() : nullptr)
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (!inOpenWorld(ref->GetSource()))
+                    return false;
+
         bool const joined = ArenaJoins::Instance().Join(bot, m_arenaType, m_rated, m_asGroup).empty();
         if (m_rated)
             RandomPlayerbotMgr::NoteArenaOnlyJoin(joined);

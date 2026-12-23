@@ -467,7 +467,7 @@ void UpdateBuyPicks(uint32 diff)
     sinceFill += diff;
     if (pickQueue.empty())
     {
-        if (sinceFill < PICK_REFRESH_MS || !PvpCatalogue::Instance().IsLoaded())
+        if (sinceFill < PICK_REFRESH_MS)
             return;
 
         sinceFill = 0;

@@ -154,7 +154,7 @@ std::unordered_set<ObjectGuid::LowType> AbsentEventSpawns(Guids const& guids)
 }
 
 // World thread, at the build: the spawns of the arena season that runs, its vendors. The season is a game event of its
-// own, started before the indexes are built and kept until a game master changes it
+// own, started before the indexes are built and running for the 30 days the core gives it
 std::unordered_set<ObjectGuid::LowType> ArenaSeasonSpawns()
 {
     std::unordered_set<ObjectGuid::LowType> spawns;
