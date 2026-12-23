@@ -28,7 +28,7 @@ private:
     bool BoardLeft();
     bool Man(BgSide::Point const& guns);
     bool Hunt(BgSide::Task const& task);
-    bool GoTo(BgSide::Point const& at, float near);
+    bool GoTo(BgSide::Point const& at, float within);
     bool SwimTo(BgSide::Wintergrasp::Stop const& stop);
     bool Hop(Position const& edge, Position const& down);
     bool IsGateWhole(Unit const& mover);
