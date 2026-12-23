@@ -1921,7 +1921,7 @@ Playerbots.Natural.Reaction.FocusTimeoutMs = 2000
 Playerbots.Natural.Reaction.PingMs = 60
 Playerbots.Natural.Reaction.DisplayMs = 30
 
-# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Queue, Reeval, Memory) are tuning
+# Reaction types (G0h3): their prices (Choice, Load, Ease, Think, Anticipate, Reeval, Memory) are tuning
 # values without a line here; they are documented at ReactionParams (src/Bot/Skill/NaturalReactionConfig.h) and
 # `playerbots config Playerbots.Natural.Reaction` prints each with its default and bounds. Listed: FocusDexterity
 # (1-99: below it an action on the focus target costs a new target's price) and Reeval.Enable (an opt-in stand-in until
