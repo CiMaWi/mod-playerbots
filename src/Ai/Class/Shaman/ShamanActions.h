@@ -334,6 +334,7 @@ public:
 };
 
 inline constexpr uint32 SPELL_GLYPH_OF_THUNDERSTORM = 62132;
+inline constexpr uint32 SPELL_GLYPH_OF_STONECLAW_TOTEM = 63298;
 
 class CastThunderstormAction : public CastKnockbackSpellAction
 {
