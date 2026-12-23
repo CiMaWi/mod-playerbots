@@ -571,10 +571,10 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         float const more = item.taken - standing;
         // All standing: the kills beyond the standing spawns come in waves of respawns, w waves after the first
         // (Planner-4 PW7): 7 kills at 1 spawn wait six respawns, not one
-        float const seconds = QuestFields::SecondsPerTarget(row.kind, rough);
         float const waves = std::ceil(item.taken / weight) - 1.0f;
-        work = std::max(work, share < 1.0f || crowd < 1.0f ? more * respawn / weight
-                                                           : waves * respawn + (item.taken - waves * weight) * seconds);
+        work = std::max(work, share < 1.0f || crowd < 1.0f
+                                  ? more * respawn / weight
+                                  : waves * respawn + (item.taken - waves * weight) * item.seconds);
     }
     offer.visitOnly = visitOnly && !offer.needs.empty();
     // A stay shorter than the floor bounds its own price

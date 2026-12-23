@@ -3027,6 +3027,14 @@ void PricedByWork()
           "kills, 8), at four spawns 6.5 minutes, the node with more spawns is worth more a minute (mutant: the old "
           "expression): " +
               OfferText(one) + " / " + OfferText(four));
+    // Two members share the kills: the last wave takes the half seconds too, 300 + 3 * 15 = 345 s
+    std::vector<Need> shared = {KillNeed(87, PACK, 7, 10.0f)};
+    shared[0].members = 3;
+    shared[0].seconds /= 2.0f;
+    NodeRoute::Offer const pair = NodeRoute::OfferAlone(*lone.targets, shared, 2, 60.0f);
+    Check(Near(CreditsOf(pair, 0), 7.0) && Near(pair.pricedMinutes, 5.75),
+          "priced waves: a kill two members share takes half the seconds in the last wave too: 5.75 minutes, not " +
+              std::to_string(pair.pricedMinutes));
 }
 
 // Planner PN34 (PN.50): a look that sees its node empty stamps the order's need nodes in sight at the same moment, so
