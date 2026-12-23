@@ -23,6 +23,7 @@
 #include "ReachRule.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TeamRead.h"
 #include "Timer.h"
 #include "Tune.h"
 
@@ -162,6 +163,16 @@ CcWindow const& Of(PlayerbotAI* botAI)
         return window;
 
     window.ReadUntilMs = nowMs + CC_READY_REFRESH_MS;
+    if (mode == 4)
+    {
+        // The arena team's reading
+        TeamRead::Window const read = TeamRead::WindowOf(botAI);
+        window.Victim = read.victim;
+        window.ShutOut = read.shutOut;
+        window.OpenedMs = nowMs - read.openMs;
+        window.OpenUntilMs = read.open ? nowMs + KEEP_MS : 0;
+        return window;
+    }
     Player* const bot = botAI->GetBot();
     // A window that a mate called holds for all: they turn together
     if (!(window.Open() && FocusBefore(nowMs, window.OpenUntilMs)))

@@ -35,9 +35,10 @@
 //  cc.stun: 1 and the bot's own target gets a stun too, for cc.choice 1; both count in the counters of cc.cast
 //  cc.walk: a bot with a control ready walks up to this many yards more to reach a free enemy healer (default 0)
 //  cc.window: trial of the burst window (ControlWindow.h): 0 none, 1 it opens on a chance (the victim low or under a
-//    mate's burst), 2 also when the team has cc.tools ms of control ready for the enemy healer, 3 always open
+//    mate's burst), 2 also when the team has cc.tools ms of control ready for the enemy healer, 3 always open, 4 the arena team's reading (TeamRead.h)
 //  cc.chain: 1 and in the window the healer to shut out is held by one control after the other
 //  cc.reserve: which controls wait for the window: 0 none .. 1 all with a cooldown
+//  ic.reserve: outside the window an interrupt goes only to a cast of this rank (GroupClaims::Rank)
 //  cc.low: the victim's health at or below which it is a chance
 //  cc.kill: in the window the healer to shut out is worth so much less as a target
 //  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
@@ -64,9 +65,10 @@
     X(CcNet, "cc.net", "ms", 0.0f, 6000.0f)                 \
     X(CcHold, "cc.hold", Tune::ON_OFF, 0.0f, 1.0f)          \
     X(CcWalk, "cc.walk", "yd", 0.0f, 40.0f)                 \
-    X(CcWindow, "cc.window", "mode", 0.0f, 3.0f)            \
+    X(CcWindow, "cc.window", "mode", 0.0f, 4.0f)            \
     X(CcChain, "cc.chain", Tune::ON_OFF, 0.0f, 1.0f)        \
     X(CcReserve, "cc.reserve", "share", 0.0f, 1.0f)         \
+    X(IcReserve, "ic.reserve", "rank", 0.0f, 2.0f)          \
     X(CcTools, "cc.tools", "ms", 0.0f, 40000.0f)            \
     X(CcLow, "cc.low", "%", 0.0f, 100.0f)                   \
     X(CcKill, "cc.kill", "points", 0.0f, 150.0f)            \

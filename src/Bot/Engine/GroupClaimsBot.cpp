@@ -15,6 +15,7 @@
 #include "AiObjectContext.h"
 #include "BotTactics.h"
 #include "ControlRules.h"
+#include "ControlWindow.h"
 #include "DispelRules.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -32,6 +33,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 namespace GroupClaims
 {
@@ -526,6 +528,9 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         c.healTargetPct = static_cast<uint32>(std::clamp(castTarget->GetHealthPct() + 0.5f, 0.0f, 100.0f));
         c.control = castTarget != unit && ControlCast(info) && Ours(bot, castTarget);
         c.botTarget = unit == target;
+        // Trial: outside the burst window an interrupt goes only to a cast of this rank
+        if (int const reserve = Tune::Value(botAI, Tune::Key::IcReserve, 0); reserve > 0 && castTarget->IsPlayer())
+            c.stoppable = Rank(c) >= (ControlWindow::Of(botAI).Open() && c.heal ? 0 : reserve);
         units[count++] = unit;
     };
 
