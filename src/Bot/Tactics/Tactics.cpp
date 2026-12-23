@@ -2297,13 +2297,13 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         TurnBotState const& turn = botAI->GetTactics().GetTurnState();
         TurnParams const& params = turn.Params;
         handler->PSendSysMessage(
-            "  turn: {}, mode {}, 180 in {} ms, error {:.1f} deg, correction {} %, keyboard {} %; turns {} (keyboard "
-            "{}), corrections {}, packets {}, splines {}, snaps {}, abandoned {}, cast waits {} ({} ms); last {} deg "
+            "  turn: {}, 180 in {} ms, error {:.1f} deg, correction {} %, keyboard {} %; turns {} (keyboard "
+            "{}), corrections {}, packets {}, snaps {}, abandoned {}, cast waits {} ({} ms); last {} deg "
             "in {} ms, error {:.1f} deg, {} ms ago; turning {}",
-            NaturalFacingHere(botAI, nowMs) ? "on here" : "off here", params.Mode, params.MsFor180, params.ErrorDeg,
+            NaturalFacingHere(botAI, nowMs) ? "on here" : "off here", params.MsFor180, params.ErrorDeg,
             params.CorrectionPct, params.KeyboardPct, turn.Turns, turn.KeyboardTurns, turn.Corrections, turn.Packets,
-            turn.Splines, turn.Snaps, turn.Abandons, turn.CastWaits, turn.CastWaitMs, turn.LastTurnDeg,
-            turn.LastTurnDurMs, turn.LastErrorDeg, turn.LastTurnMs ? getMSTimeDiff(turn.LastTurnMs, nowMs) : 0u,
+            turn.Snaps, turn.Abandons, turn.CastWaits, turn.CastWaitMs, turn.LastTurnDeg, turn.LastTurnDurMs,
+            turn.LastErrorDeg, turn.LastTurnMs ? getMSTimeDiff(turn.LastTurnMs, nowMs) : 0u,
             turn.Active() ? "yes" : "no");
     }
     // G2b: the natural tracking (its numbers, how the bot chased)

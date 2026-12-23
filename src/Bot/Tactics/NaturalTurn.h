@@ -25,10 +25,9 @@
 // Dexterity, ending off the target by an aim error drawn once per turn (log-normal, smaller for a narrow turn), then
 // with a chance a correction sub-flick 120-250 ms later that leaves a quarter of the error; low Dexterity sometimes
 // turns like a keyboard (a constant rate). The pre-gate stepper writes the server orientation every step and sends
-// a heartbeat only on a change of more than PacketMinDeg at most every PacketMinMs (Mode 1), or one facing spline per
-// leg of at least SplineMinDeg (Mode 2). Every draw comes from a hash of the bot, the turn's start and its number (no
-// RNG state). The game side is in NaturalTurn.cpp (FaceTarget) and BotTactics.cpp (StepNaturalPreGate); the numbers
-// are TurnConfig's.
+// a heartbeat only on a change of more than PacketMinDeg at most every PacketMinMs. Every draw comes from a hash of the
+// bot, the turn's start and its number (no RNG state). The game side is in NaturalTurn.cpp (PlayerbotAI::Face, the one
+// door of a fighting bot's turns) and BotTactics.cpp (StepNaturalPreGate); the numbers are TurnConfig's.
 
 constexpr float TURN_PI = 3.14159265358979323846f;
 constexpr float TURN_TWO_PI = 2.0f * TURN_PI;
@@ -44,11 +43,10 @@ constexpr float TURN_DIRECTION_READY_DEG = 10.0f;   // a direction turn: the bot
 constexpr float TURN_DIRECTION_DONE_DEG = 50.0f;    // ... or its flick ended within this (the error cap and a margin)
 constexpr uint32 TURN_DIRECTION_HOLD_MS = 1000;     // ... after its flick it keeps other turns away this long
 constexpr uint32 TURN_DIRECTION_GIVE_UP_MS = 2000;  // ... an attempt not ready this long takes the instant write
-constexpr uint32 TURN_MODE_SPLINE = 2;
 constexpr uint32 TURN_PERCENT = 100;
 constexpr uint32 TURN_SELFTEST_DRAWS = 4000;  // turns drawn per skill in RunTurnChecks
 
-// G2a measurement (13e-decide): why FaceTarget snapped instead of turning, and its caller, on the snap's trace line
+// G2a measurement (13e-decide): why Face snapped instead of turning, and its caller, on the snap's trace line
 // ("Turn: X snaps N deg to Y (why, site)"), so a run can attribute instant 180s to their writer
 enum class TurnSnapWhy : uint8
 {
@@ -78,7 +76,12 @@ enum class TurnSnapSite : uint8
     CastUpdate,   // the bot's own cast in progress (the AI update)
     Attack,       // AttackAction's swing
     CastCommand,  // the "cast" chat command
-    SetFacing     // the "set facing" action
+    SetFacing,    // the "set facing" action
+    GroundCast,   // a cast at a place on the ground
+    Leap,         // a leap that goes the way the bot faces, or the other way (NaturalTurnForCast)
+    UseObject,    // a chest, door or flag it opens
+    UseItem,      // an item used on a unit
+    Emote         // an emote answered
 };
 
 inline char const* TurnSnapSiteName(TurnSnapSite site)
@@ -95,10 +98,81 @@ inline char const* TurnSnapSiteName(TurnSnapSite site)
             return "cast command";
         case TurnSnapSite::SetFacing:
             return "set facing";
+        case TurnSnapSite::GroundCast:
+            return "ground cast";
+        case TurnSnapSite::Leap:
+            return "leap";
+        case TurnSnapSite::UseObject:
+            return "use object";
+        case TurnSnapSite::UseItem:
+            return "use item";
+        case TurnSnapSite::Emote:
+            return "emote";
         default:
             return "other";
     }
 }
+
+// How the door turns a bot (VP24). Keep: not at all, since a stunned, feared or confused bot cannot turn, and a bot
+// knows no direction to an enemy it cannot see (VP.1). Natural: the flick, for a bot that stands in control where the
+// natural facing is on. Instant: the rest; a moving bot's path writes its facing at the next update anyway.
+enum class TurnWay : uint8
+{
+    Keep,
+    Natural,
+    Instant,
+};
+
+// controlled: stunned, feared or confused; airborne: a jump or a charge carries the bot; here: NaturalFacingHere
+struct TurnFacts
+{
+    bool Controlled = false;
+    bool Hidden = false;  // the goal is given by an enemy player the bot cannot see
+    bool Airborne = false;
+    bool Moving = false;
+    bool Here = false;
+};
+
+constexpr TurnWay TurnWayOf(TurnFacts const& facts)
+{
+    if (facts.Controlled || facts.Hidden)
+        return TurnWay::Keep;
+
+    return facts.Here && !facts.Moving && !facts.Airborne ? TurnWay::Natural : TurnWay::Instant;
+}
+
+// Where the door turns to (VP24). An object is kept in front: the flick is corrected on it, and the answer is the
+// core's arc. The others are directions, held until their cast goes: off an object's bearing (pi: the back to it), a
+// point, or an orientation.
+class WorldObject;
+struct TurnGoal
+{
+    enum class Kind : uint8
+    {
+        Object,
+        Off,
+        Point,
+        Direction,
+    };
+
+    Kind What = Kind::Object;
+    WorldObject* Target = nullptr;  // Object, Off
+    float X = 0.0f;                 // Point
+    float Y = 0.0f;
+    float Rad = 0.0f;  // Off: from the bearing; Direction: the orientation
+
+    static TurnGoal At(WorldObject* target) { return {Kind::Object, target, 0.0f, 0.0f, 0.0f}; }
+    static TurnGoal OffFrom(WorldObject* target, float rad) { return {Kind::Off, target, 0.0f, 0.0f, rad}; }
+    static TurnGoal ToPoint(float x, float y) { return {Kind::Point, nullptr, x, y, 0.0f}; }
+    static TurnGoal To(float rad) { return {Kind::Direction, nullptr, 0.0f, 0.0f, rad}; }
+
+    bool NeedsTarget() const { return What == Kind::Object || What == Kind::Off; }
+
+    // The orientation to turn to; bearingRad: from the bot to the target or the point (not read for a direction)
+    float GoalRad(float bearingRad) const { return TurnGoalRad(What, Rad, bearingRad); }
+
+    static float TurnGoalRad(Kind what, float rad, float bearingRad);
+};
 
 constexpr uint64 TURN_ERROR_SALT = 0x452821E638D01377ULL;
 constexpr uint64 TURN_SIGN_SALT = 0xBE5466CF34E90C6CULL;
@@ -132,6 +206,19 @@ inline float MinimumJerk(float u)
     return t * t * t * (10.0f + t * (6.0f * t - 15.0f));
 }
 
+inline float TurnGoal::TurnGoalRad(Kind what, float rad, float bearingRad)
+{
+    switch (what)
+    {
+        case Kind::Off:
+            return TurnWrap(bearingRad + rad);
+        case Kind::Direction:
+            return TurnWrap(rad);
+        default:
+            return TurnWrap(bearingRad);
+    }
+}
+
 // The instant has come (getMSTime wraps)
 inline bool TurnReached(uint32 atMs, uint32 nowMs) { return static_cast<int32>(nowMs - atMs) >= 0; }
 
@@ -149,18 +236,14 @@ struct TurnParams
     uint32 KeyboardPct = 0;  // the chance of a keyboard turn (Dexterity)
     uint32 KeyboardDegPerS = 180;
     // Not by skill: TurnRefreshRules copies them at every turn, so a .reload config reaches logged-in bots
-    uint32 Mode = 1;
     uint32 PacketMinDeg = 8;
     uint32 PacketMinMs = 80;
-    uint32 SplineMinDeg = 25;
 };
 
 inline void TurnRefreshRules(TurnParams& params, TurnConfig const& config)
 {
-    params.Mode = config.Mode;
     params.PacketMinDeg = config.PacketMinDeg;
     params.PacketMinMs = config.PacketMinMs;
-    params.SplineMinDeg = config.SplineMinDeg;
 }
 
 // Dexterity (mechanics) carries the flick's speed, the aim error, the correction's chance and the keyboard share;
@@ -201,7 +284,6 @@ struct TurnLeg
     uint32 StartMs = 0;
     uint32 DurMs = 0;
     bool Keyboard = false;  // a constant rate instead of the minimum-jerk curve
-    bool Spline = false;    // Mode 2: sent as one facing spline, no heartbeats
 
     float Goal() const { return TurnWrap(From + Delta); }
     bool Done(uint32 nowMs) const { return nowMs - StartMs >= DurMs; }
@@ -243,8 +325,6 @@ inline TurnLeg PlanTurnLeg(TurnParams const& params, float fromRad, float goalRa
     leg.Keyboard = keyboard;
     leg.DurMs =
         TurnLegMs(params, std::fabs(leg.Delta), keyboard, Probit(UnitFromHash(SplitMix64(hash ^ TURN_DURATION_SALT))));
-    leg.Spline = params.Mode == TURN_MODE_SPLINE &&
-                 std::fabs(leg.Delta) >= static_cast<float>(params.SplineMinDeg) * TURN_RAD_PER_DEG;
     return leg;
 }
 
@@ -259,7 +339,7 @@ inline float TurnErrorRad(TurnParams const& params, float absTurnRad, uint64 has
     return sign * drawn * share * TURN_RAD_PER_DEG;
 }
 
-// A turn as FaceTarget plans it: the flick towards the target plus the error, and whether and when it is corrected
+// A turn as Face plans it: the flick towards the target plus the error, and whether and when it is corrected
 struct TurnPlan
 {
     TurnLeg Leg;
@@ -321,9 +401,7 @@ struct TurnStepOut
 {
     bool Write = false;  // write Orientation as the server orientation
     float Orientation = 0.0f;
-    bool Packet = false;  // send a heartbeat (the orientation written last)
-    bool Spline = false;  // Mode 2: launch a facing spline to SplineRad (a correction leg)
-    float SplineRad = 0.0f;
+    bool Packet = false;     // send a heartbeat (the orientation written last)
     bool Abandoned = false;  // someone else turned the bot: the turn ended
 };
 
@@ -356,7 +434,6 @@ struct TurnBotState
     uint32 KeyboardTurns = 0;
     uint32 Corrections = 0;
     uint32 Packets = 0;
-    uint32 Splines = 0;
     uint32 Snaps = 0;
     uint32 Abandons = 0;
     uint32 CastWaits = 0;
@@ -397,7 +474,7 @@ struct TurnBotState
         Written = false;
     }
 
-    // A new turn (FaceTarget). A spline leg (Mode 2) is what the clients see from now on.
+    // A new turn (Face)
     void Begin(TurnPlan const& plan, uint64 targetGuid, uint32 nowMs)
     {
         Phase = TurnPhase::Flick;
@@ -417,19 +494,10 @@ struct TurnBotState
         LastTurnDeg = static_cast<uint32>(std::fabs(plan.Leg.Delta) / TURN_RAD_PER_DEG + 0.5f);
         LastTurnDurMs = plan.Leg.DurMs;
         LastErrorDeg = plan.ErrorRad / TURN_RAD_PER_DEG;
-        if (plan.Leg.Spline)
-            NoteSpline(plan.Leg.Goal(), nowMs);
-    }
-
-    void NoteSpline(float goalRad, uint32 nowMs)
-    {
-        SentRad = goalRad;
-        SentMs = nowMs;
-        ++Splines;
     }
 };
 
-// A direction turn (NaturalTurn.cpp NaturalTurnForCast): a turn to a direction relative to a target before a cast
+// A direction turn (Face with a direction): a turn to a direction relative to a target before a cast
 // that goes the way the bot faces (disengage faces the target, blink turns its back on it). Ready: the cast may go now
 // (the bot faces the direction within TURN_DIRECTION_READY_DEG, or the flick of this target's direction turn is over
 // and left it within TURN_DIRECTION_DONE_DEG, its aim error); Wait: that flick goes on; Turn: a new turn is due (none
@@ -492,7 +560,7 @@ inline void TurnDirectionEnd(TurnBotState& state)
 }
 
 // Whether a direction turn holds the bot's facing: its flick runs, or it ended within TURN_DIRECTION_HOLD_MS and its
-// cast has not gone yet (TurnDirectionEnd). No turn back to the target starts then ("set facing" stays out, FaceTarget
+// cast has not gone yet (TurnDirectionEnd). No turn back to the target starts then ("set facing" stays out, Face
 // keeps the orientation): blink back turns its back on the target, which made "not facing target" (relevance 37 over
 // blink back's 35) turn the bot back at every check, so it never blinked. Bounded by TURN_MAX_LEG_MS.
 inline bool TurnDirectionHolds(TurnBotState const& state, uint32 nowMs)
@@ -509,7 +577,7 @@ inline bool TurnNeedsTarget(TurnBotState const& state, uint32 nowMs)
     return state.Phase == TurnPhase::Hold && state.Correct && TurnReached(state.CorrectAtMs, nowMs);
 }
 
-// One pre-gate step: the orientation to write and whether a heartbeat (or a correction's spline) goes out. actualRad
+// One pre-gate step: the orientation to write and whether a heartbeat goes out. actualRad
 // is the bot's orientation now: one other than the last written means someone else turned it (a snap, a path, a
 // script) and the turn ends. targetRad (haveTarget) is read only when TurnNeedsTarget said so; without it the
 // correction is dropped.
@@ -517,8 +585,7 @@ inline TurnStepOut StepTurn(TurnBotState& state, uint32 nowMs, float actualRad, 
 {
     TurnStepOut out;
     TurnParams const& params = state.Params;
-    bool const splineEnd = state.Leg.Spline && std::fabs(TurnDelta(state.Leg.Goal(), actualRad)) <= TURN_SAME_RAD;
-    if (state.Written && std::fabs(TurnDelta(state.WrittenRad, actualRad)) > TURN_SAME_RAD && !splineEnd)
+    if (state.Written && std::fabs(TurnDelta(state.WrittenRad, actualRad)) > TURN_SAME_RAD)
     {
         state.Stop();
         ++state.Abandons;
@@ -539,12 +606,6 @@ inline TurnStepOut StepTurn(TurnBotState& state, uint32 nowMs, float actualRad, 
             state.ErrorRad = residual;
             state.Phase = TurnPhase::Correction;
             ++state.Corrections;
-            if (state.Leg.Spline)
-            {
-                out.Spline = true;
-                out.SplineRad = state.Leg.Goal();
-                state.NoteSpline(out.SplineRad, nowMs);
-            }
         }
     }
 
@@ -558,9 +619,6 @@ inline TurnStepOut StepTurn(TurnBotState& state, uint32 nowMs, float actualRad, 
         bool const done = state.Leg.Done(nowMs);
         if (done)
             state.Phase = state.Correct ? TurnPhase::Hold : TurnPhase::Idle;
-
-        if (state.Leg.Spline)
-            return out;
 
         if (TurnPacketDue(params, state.SentRad, angle, state.SentMs, nowMs))
         {
@@ -587,6 +645,87 @@ inline TurnStepOut StepTurn(TurnBotState& state, uint32 nowMs, float actualRad, 
     }
 
     return out;
+}
+
+// The door's rules (VP24): every mix of facts, the four kinds of goal, and wrong rules that must be caught
+template <typename Check>
+void RunTurnDoorChecks(Check&& check)
+{
+    auto const wrongWays = [](auto&& rule)
+    {
+        uint32 wrong = 0;
+        for (uint32 bits = 0; bits < 32; ++bits)
+        {
+            TurnFacts const facts{(bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0};
+            TurnWay const way = rule(facts);
+            // What must hold, said apart from the rule: nobody turns stunned or by a hidden enemy's place; every
+            // other bot turns; the flick runs only where its stepper would not end it at once, and there always
+            bool const mayTurn = !facts.Controlled && !facts.Hidden;
+            bool const stepperRuns = !facts.Moving && !facts.Airborne && !facts.Controlled;
+            wrong += (way != TurnWay::Keep) != mayTurn ? 1 : 0;
+            wrong += (way == TurnWay::Natural) != (mayTurn && stepperRuns && facts.Here) ? 1 : 0;
+        }
+
+        return wrong;
+    };
+    check(wrongWays(TurnWayOf) == 0, "the door keeps, flicks or writes at once as the bot's state allows");
+    auto const without = [](TurnFacts facts, bool TurnFacts::*field)
+    {
+        facts.*field = false;
+        return TurnWayOf(facts);
+    };
+    check(wrongWays([&](TurnFacts const& f) { return without(f, &TurnFacts::Hidden); }) != 0,
+          "mutant refused: a turn to an enemy player the bot cannot see");
+    check(wrongWays([&](TurnFacts const& f) { return without(f, &TurnFacts::Controlled); }) != 0,
+          "mutant refused: a stunned bot turns");
+    check(wrongWays([&](TurnFacts const& f) { return without(f, &TurnFacts::Moving); }) != 0,
+          "mutant refused: a flick on the move, which the stepper ends at once");
+    check(wrongWays([&](TurnFacts const& f) { return without(f, &TurnFacts::Airborne); }) != 0,
+          "mutant refused: a flick in a jump or charge");
+    check(wrongWays([](TurnFacts const& f)
+                    { return f.Here || TurnWayOf(f) == TurnWay::Keep ? TurnWayOf(f) : TurnWay::Keep; }) != 0,
+          "mutant refused: no turn at all where the natural facing is off");
+
+    // The goals: the bearing for an object and a point, the bearing and the offset for a leap, else the direction
+    auto const wrongGoals = [](auto&& goalOf)
+    {
+        uint32 wrong = 0;
+        for (int32 bearingDeg = -180; bearingDeg <= 360; bearingDeg += 15)
+        {
+            for (int32 radDeg = -180; radDeg <= 180; radDeg += 45)
+            {
+                float const bearing = bearingDeg * TURN_RAD_PER_DEG;
+                float const rad = radDeg * TURN_RAD_PER_DEG;
+                auto const off = [&](TurnGoal::Kind kind, int32 wantDeg)
+                {
+                    float const got = goalOf(kind, rad, bearing);
+                    bool const wrapped = got >= 0.0f && got < TURN_TWO_PI;
+                    float const want = wantDeg * TURN_RAD_PER_DEG;
+                    // compared on the circle: 0 and 360 degrees are one direction
+                    return !wrapped ||
+                           std::hypot(std::cos(got) - std::cos(want), std::sin(got) - std::sin(want)) > 1e-3f;
+                };
+                wrong += off(TurnGoal::Kind::Object, bearingDeg) ? 1 : 0;
+                wrong += off(TurnGoal::Kind::Point, bearingDeg) ? 1 : 0;
+                wrong += off(TurnGoal::Kind::Off, bearingDeg + radDeg) ? 1 : 0;
+                wrong += off(TurnGoal::Kind::Direction, radDeg) ? 1 : 0;
+            }
+        }
+
+        return wrong;
+    };
+    check(wrongGoals(TurnGoal::TurnGoalRad) == 0, "a unit, a point, a leap and a direction each give their own goal");
+    check(wrongGoals([](TurnGoal::Kind, float, float bearing) { return TurnWrap(bearing); }) != 0,
+          "mutant refused: a leap's offset is dropped, so the bot leaps at its enemy");
+    check(wrongGoals([](TurnGoal::Kind, float rad, float bearing) { return TurnWrap(bearing + rad); }) != 0,
+          "mutant refused: a direction is taken from the bearing");
+    check(wrongGoals(
+              [](TurnGoal::Kind kind, float rad, float bearing)
+              { return kind == TurnGoal::Kind::Off ? bearing + rad : TurnGoal::TurnGoalRad(kind, rad, bearing); }) != 0,
+          "mutant refused: a goal outside [0, 360)");
+    check(TurnGoal::At(nullptr).NeedsTarget() && TurnGoal::OffFrom(nullptr, 0.0f).NeedsTarget() &&
+              !TurnGoal::ToPoint(0.0f, 0.0f).NeedsTarget() && !TurnGoal::To(0.0f).NeedsTarget(),
+          "only a unit and a leap need a target");
 }
 
 // tests/tactics-selftest, suite turn: the curve's shape, durations by skill, the error spread, the
@@ -754,7 +893,6 @@ void RunTurnChecks(Check&& check)
         float FinalOffDeg = 0.0f;  // the end against the target
         float SentOffDeg = 0.0f;   // the last heartbeat against the end
         uint32 Corrections = 0;
-        uint32 Splines = 0;
         bool Ended = false;
     };
     auto const run =
@@ -805,7 +943,6 @@ void RunTurnChecks(Check&& check)
         result.FinalOffDeg = std::fabs(TurnDelta(targetRad, orientation)) / TURN_RAD_PER_DEG;
         result.SentOffDeg = std::fabs(TurnDelta(state.SentRad, orientation)) / TURN_RAD_PER_DEG;
         result.Corrections = state.Corrections;
-        result.Splines = state.Splines;
         return result;
     };
 
@@ -831,13 +968,6 @@ void RunTurnChecks(Check&& check)
     Run const wrapped = run(p50, TURN_PI / 2.0f, 20, UINT32_MAX - 100, 17, false, false);
     check(wrapped.Ended && wrapped.FinalOffDeg <= TURN_ERROR_MAX_DEG && wrapped.Steps >= 3,
           "a turn survives the clock's wrap");
-
-    // Mode 2: one spline per wide leg, no heartbeats for it
-    TurnParams spline = p1;
-    spline.Mode = TURN_MODE_SPLINE;
-    Run const splined = run(spline, TURN_PI / 2.0f, 20, 100000, 19, false, true);
-    check(splined.Ended && splined.Splines == 1 && splined.Packets <= 2,
-          "Mode 2 sends a spline for the flick and at most two heartbeats for the small correction");
 
     // Someone else turns the bot: the turn ends
     {
@@ -929,7 +1059,7 @@ void RunTurnChecks(Check&& check)
             bool const facing = std::fabs(TurnDelta(orientation, 0.0f)) <= TURN_PI / 4.0f;
             if (!facing && !(hold && TurnDirectionHolds(state, nowMs)))
             {
-                // "set facing": FaceTarget's turn to the target (a turn under way to it goes on)
+                // "set facing": Face's turn to the target (a turn under way to it goes on)
                 if (!state.Turning() || state.TargetGuid != target)
                     state.Begin(PlanTurn(params, orientation, 0.0f, nowMs, TurnHash(1, nowMs, state.Turns)), target,
                                 nowMs);
@@ -980,6 +1110,14 @@ void RunTurnChecks(Check&& check)
               std::string(TurnSnapSiteName(TurnSnapSite::Other)) == "other" &&
               std::string(TurnSnapSiteName(TurnSnapSite::SetFacing)) == "set facing",
           "the snap's reasons and callers have their own names");
+    bool sitesApart = true;
+    for (uint8 a = 0; a <= static_cast<uint8>(TurnSnapSite::Emote); ++a)
+        for (uint8 b = 0; b < a; ++b)
+            sitesApart = sitesApart && std::string(TurnSnapSiteName(static_cast<TurnSnapSite>(a))) !=
+                                           TurnSnapSiteName(static_cast<TurnSnapSite>(b));
+
+    check(sitesApart, "every caller of the door has its own name");
+    RunTurnDoorChecks(check);
 }
 
 // The game side (NaturalTurn.cpp): whether the bot turns naturally now (the option, the Natural tactic here, a PvP
@@ -988,8 +1126,8 @@ void RunTurnChecks(Check&& check)
 class PlayerbotAI;
 bool NaturalFacingHere(PlayerbotAI* botAI, uint32 nowMs);
 
-// The game side of a direction turn (TurnDirectionNext): true when the cast may go now (also the instant write where
-// the bot does not turn naturally), false while the natural turn runs (the caller waits)
+// The door for a leap (PlayerbotAI::Face with the target's bearing plus offsetRad), as the class actions call it: true
+// when the cast may go now, false while the natural turn runs (the caller waits)
 class Unit;
 bool NaturalTurnForCast(PlayerbotAI* botAI, Unit* target, float offsetRad);
 

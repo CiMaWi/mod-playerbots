@@ -206,7 +206,7 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
 
     // G2a: the natural turn where it applies (the swing waits for the core's arc), else the snap
     if (!steps && botAI->CanMove() && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
-        botAI->FaceTarget(target, TurnSnapSite::Attack);
+        botAI->Face(TurnGoal::At(target), TurnSnapSite::Attack);
 
     // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a
     // mounted bot ticked its engine with no victim (CF9d; upstream's commented dismount here). One in the air is left

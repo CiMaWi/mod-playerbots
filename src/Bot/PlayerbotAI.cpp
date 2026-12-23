@@ -974,7 +974,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 // Ensure bot is facing target if necessary (G2a: the natural turn where it applies, else the snap)
                 if (spellTarget && !bot->HasInArc(CAST_ANGLE_IN_FRONT, spellTarget) &&
                     (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && bot->CanSeeOrDetect(spellTarget))
-                    FaceTarget(spellTarget, TurnSnapSite::CastUpdate);
+                    Face(TurnGoal::At(spellTarget), TurnSnapSite::CastUpdate);
 
                 // The own cast as the bot sees it; stopped for a kick (user note 1) the engine runs in this check
                 uint32 const ownLeft = static_cast<uint32>(std::max(0, currentSpell->GetCastTimeRemaining()));
@@ -4435,13 +4435,29 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (!bot->HasInArc(cone ? AREA_CONE_FACE_ARC : CAST_ANGLE_IN_FRONT, faceTo) &&
         (cone || (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT)))
     {
-        // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
-        // 180-degree arc (the engine tries again after CastRetryMs); else the snap, as before
-        if (!FaceTarget(faceTo, TurnSnapSite::CastSpell))
+        // A bot turns only for a cast that goes (VP6: a druid in tree form turned to an attacker and back at every
+        // check, for a spell the form refuses). The form is the one refusal the cast gate lets through (INTERFACE
+        // 15.4), so it is asked here; prepare() gives the same answer
+        SpellCastResult const inForm = bot->HasAuraType(SPELL_AURA_MOD_IGNORE_SHAPESHIFT)
+                                           ? SPELL_CAST_OK
+                                           : spellInfo->CheckShapeshift(bot->GetShapeshiftForm());
+        if (inForm != SPELL_CAST_OK)
         {
-            TacticHooks::NoteTurnWait(*tactics, target);
+            lastPrepareResult = static_cast<int32>(inForm);
+            return refuse();
+        }
 
-            SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+        // G2a: under the natural facing the bot turns, and the cast waits while the target is outside the core's
+        // 180-degree arc (the engine tries again after CastRetryMs); else the snap. A bot that may not turn (stunned,
+        // an enemy it cannot see) casts nothing that needs it
+        if (!Face(TurnGoal::At(faceTo), TurnSnapSite::CastSpell))
+        {
+            if (tactics->turnState && tactics->turnState->Active())
+            {
+                TacticHooks::NoteTurnWait(*tactics, target);
+                SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
+            }
+
             return refuse();
         }
         // failWithDelay = true;
@@ -4520,7 +4536,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
             targets.SetGOTarget(go);
             faceTo = go;
-            ServerFacade::instance().SetFacingTo(bot, go);
+            Face(TurnGoal::At(go), TurnSnapSite::UseObject);
             if (itemTarget && spellInfo->HasEffect(SPELL_EFFECT_OPEN_LOCK) && itemTarget->GetEntry() == loot.reqItem)
                 spell->m_CastItem = itemTarget;
         }
@@ -4809,7 +4825,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     // G2a: a ground-targeted cast needs no facing (the core checks the arc for a unit target only); where the bot
     // turns naturally it does not snap to the point (a player drops the circle without turning), else as before
     if (!bot->isMoving() && !NaturalFacingHere(this, getMSTime()))
-        bot->SetFacingTo(bot->GetAngle(x, y));
+        Face(TurnGoal::ToPoint(x, y), TurnSnapSite::GroundCast);
 
     if (failWithDelay)
     {

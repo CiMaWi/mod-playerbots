@@ -21,13 +21,13 @@
 #include "ItemUseRules.h"
 #include "LootObjectStack.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
 #include "ObjectUse.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 
@@ -144,7 +144,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
 
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    ServerFacade::instance().SetFacingTo(bot, go);
+    botAI->Face(TurnGoal::At(go), TurnSnapSite::UseObject);
 
     // Planner-5 PY23: by its lock, as a client opens it
     ObjectUse::Result const used = ObjectUse::Use(bot, go, ItemUse::Caller::Chat);

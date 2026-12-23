@@ -104,7 +104,8 @@ public:
      * @param wo    Target world object.
      * @param force If true, force facing even while moving.
      */
-    void SetFacingTo(Player* bot, WorldObject* wo, bool force = false);
+    // The instant turn, with its packet; the inner call of PlayerbotAI::Face (VP24), the door a fighting bot turns by
+    void SetFacingTo(Player* bot, float orientation);
 
     /**
      * @brief Get the current chase target of a unit.

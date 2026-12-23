@@ -1959,8 +1959,7 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # outside the core's 180-degree arc (the bot tries again after CastRetryMs); swings wait for the core's own arc. The
 # server orientation is written at every map update; a heartbeat packet follows only on a change of more than
 # PacketMinDeg at least PacketMinMs after the last one, and the turn's end goes out as soon as that rate allows.
-# Mode 1: heartbeat packets (default); Mode 2: one facing spline per leg of at least SplineMinDeg (smaller legs use the
-# heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
+# A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
 # Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
 # constraint row tactics) like the other natural layers. tests/tactics-selftest (suite turn) checks the curve;
@@ -1969,7 +1968,6 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
 # cost and the packet counts. Default: off (the instant snap).
 Playerbots.Natural.Facing.Enable = 0
-Playerbots.Natural.Facing.Mode = 1
 
 # Natural chasing and tracking (G2b): in Contexts (as above) a bot chasing a target sees it as it was Lag ms ago (a
 # ring of the target's past positions, one sample per SampleMs, RingSamples of them), the lag log-normal around

@@ -541,7 +541,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
         visit(CadenceFamily, 4, "Cadence");
-        visit(NaturalFacingFamily, 24, "Natural facing");
+        visit(NaturalFacingFamily, 22, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalPathFamily, 25, "Natural path");
         visit(NaturalTraceFamily, 8, "Natural trace");
@@ -951,21 +951,20 @@ void TestNaturalMoveFamilies()
     TurnConfig turn;
     FakeReader turnEmpty;
     LoadConfigFamily(NaturalFacingFamily, turn, turnEmpty, warn);
-    Check(turn.Enable == false && turn.Mode == 1 && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
-              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 2,
-          "facing: the defaults, only Enable and Mode listed (a missing one warns)");
+    Check(turn.Enable == false && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
+              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 1,
+          "facing: the defaults, only Enable listed (a missing one warns)");
     FakeReader turnReader;
     turnReader.values = {{"Playerbots.Natural.Facing.Enable", "1"},
-                         {"Playerbots.Natural.Facing.Mode", "0"},
                          {"Playerbots.Natural.Facing.InSightYards", "900"},
                          {"Playerbots.Natural.Facing.CorrectionDelayMinMs", "400"},
                          {"Playerbots.Natural.Facing.KeyboardDegPerS", "70000"},
                          {"Playerbots.Natural.Facing.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 4 && turn.Enable && turn.Mode == 1 &&
+    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 3 && turn.Enable &&
               turn.InSightYards == 500 && turn.KeyboardDegPerS == 60000 && turn.CorrectionDelayMinMs == 400 &&
               turn.CorrectionDelayMaxMs == 400 && turn.ContextsText == "Arena,Battleground,World" &&
               turn.Contexts == worldPvp,
-          "facing: Mode 0 raised to 1, two values clamped, Max raised to Min, a bad contexts text keeps the default");
+          "facing: two values clamped, Max raised to Min, a bad contexts text keeps the default");
 
     TrackConfig track;
     FakeReader trackEmpty;

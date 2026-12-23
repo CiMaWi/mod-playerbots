@@ -33,6 +33,7 @@
 #include "ItemUsePacket.h"
 #include "ItemUseRules.h"
 #include "Log.h"
+#include "NaturalTurn.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -40,7 +41,6 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -687,14 +687,14 @@ UseResult Use(Player* bot, Request const& request)
     Record const& record = *found.record;
     if (((record.castMs || record.channeled) && bot->isMoving()) && !Steering::Refuses(bot))
         bot->StopMoving();
-    if (found.unit && found.unit != bot)
-        ServerFacade::instance().SetFacingTo(bot, found.unit);
+    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
+    if (botAI && found.unit && found.unit != bot)
+        botAI->Face(TurnGoal::At(found.unit), TurnSnapSite::UseItem);
 
     ObjectGuid const itemGuid = found.item->GetGUID();
     Signs const before = SignsOf(bot, found, itemGuid);
     WorldPacket packet = BuildPacket(found.item, spellId, record, found, request);
     // WI26: the handler's own failure answer, kept for the refused:handler line below
-    PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
     if (botAI && !botAI->botItems)
         botAI->botItems = std::make_unique<BotItems>();
     BotItems* answer = botAI ? botAI->botItems.get() : nullptr;

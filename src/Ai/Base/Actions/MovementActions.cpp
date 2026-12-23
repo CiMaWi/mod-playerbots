@@ -2472,7 +2472,7 @@ bool SetFacingTargetAction::Execute(Event /*event*/)
     if (bot->HasUnitState(UNIT_STATE_IN_FLIGHT))
         return true;
 
-    botAI->FaceTarget(target, TurnSnapSite::SetFacing);  // G2a: the natural turn where it applies, else the snap
+    botAI->Face(TurnGoal::At(target), TurnSnapSite::SetFacing);
     botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
     return true;
 }

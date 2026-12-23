@@ -51,6 +51,7 @@ class Engine;
 class ExternalEventHelper;
 class Group;
 enum class TurnSnapSite : uint8;  // NaturalTurn.h
+struct TurnGoal;                  // NaturalTurn.h
 // PvpTestCounters.h
 enum class TacticCounter : uint8;
 struct PvpTestCounterBlock;
@@ -824,10 +825,9 @@ public:
     // was set
     void WakeForDue();
     uint32 LastWokenBy() const { return lastWokenBy; }
-    // Face the target the way the bot's turn state allows (G2a): true when the bot's facing holds towards it. With
-    // the natural facing off this is the instant snap (ServerFacade::SetFacingTo) and always true.
-    // site: the caller, for the snap's trace line (13e-decide)
-    bool FaceTarget(WorldObject* target, TurnSnapSite site = TurnSnapSite(0));
+    // The one door a fighting bot turns by (VP24), to an object, a point or a direction: true when a cast that needs
+    // the goal may go now. site: the caller, for the trace line
+    bool Face(TurnGoal const& goal, TurnSnapSite site);
     // Debug snapshot for .playerbots tactics show (world thread): the strategy lists, taken at the bot's next
     // update after a request
     void RequestStrategySnapshot() { strategySnapshotRequested.store(true, std::memory_order_relaxed); }

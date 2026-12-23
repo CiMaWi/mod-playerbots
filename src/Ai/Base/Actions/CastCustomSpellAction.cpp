@@ -139,7 +139,7 @@ bool CastCustomSpellAction::Execute(Event event)
 
     if (target != bot && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target, sPlayerbotAIConfig.SightDistance))
     {
-        botAI->FaceTarget(target, TurnSnapSite::CastCommand);  // G2a: the natural turn where it applies, else the snap
+        botAI->Face(TurnGoal::At(target), TurnSnapSite::CastCommand);
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
 
         msg << "cast " << text;
