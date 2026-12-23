@@ -211,6 +211,15 @@ inline std::uint8_t OwnerOf(float value, float neutralValue)
     return value > neutralValue ? SIDE_ALLIANCE : value < -neutralValue ? SIDE_HORDE : SIDE_NEUTRAL;
 }
 
+// A town with guards changes hands only at the bar's end (OPvPCapturePointNA::Update): short of it nobody has it
+inline std::uint8_t TownOwnerOf(float value, float maxValue)
+{
+    return maxValue <= 0.0f     ? SIDE_NEUTRAL
+           : value >= maxValue  ? SIDE_ALLIANCE
+           : value <= -maxValue ? SIDE_HORDE
+                                : SIDE_NEUTRAL;
+}
+
 // Whether a bot of `side` has something to do at a point it knows this of: take it, or defend it while the other side
 // is taking neutral ground there. A point whose state is not known counts as one
 inline bool HasWork(PointState const& point, std::uint8_t side) { return !point.owner || *point.owner != side; }

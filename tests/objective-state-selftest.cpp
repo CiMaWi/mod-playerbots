@@ -114,6 +114,9 @@ int main()
     Check(OwnerOf(241.0f, 240.0f) == SIDE_ALLIANCE && OwnerOf(-241.0f, 240.0f) == SIDE_HORDE &&
               OwnerOf(240.0f, 240.0f) == SIDE_NEUTRAL,
           "the owner by the value, past the neutral band");
+    Check(TownOwnerOf(1199.0f, 1200.0f) == SIDE_NEUTRAL && TownOwnerOf(1200.0f, 1200.0f) == SIDE_ALLIANCE &&
+              TownOwnerOf(-1200.0f, 1200.0f) == SIDE_HORDE && TownOwnerOf(0.0f, 0.0f) == SIDE_NEUTRAL,
+          "a town is taken at the bar's end only");
     Check(HasWork({SIDE_ALLIANCE, {}}, SIDE_HORDE) && !HasWork({SIDE_ALLIANCE, {}}, SIDE_ALLIANCE) &&
               HasWork({}, SIDE_ALLIANCE) && HasWork({SIDE_NEUTRAL, SIDE_HORDE}, SIDE_ALLIANCE),
           "work at another's, an unknown and a contested point");

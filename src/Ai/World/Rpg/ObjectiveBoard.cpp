@@ -145,7 +145,8 @@ std::optional<ObjectiveBoard::Reading> ObjectiveBoard::ReadPoint(Area area, std:
         if (!spawn || spawn->id != row.points[point].entry)
             continue;
         return Reading{BarOf(capturePoint->GetSlider(), capturePoint->GetMaxValue()),
-                       OwnerOf(capturePoint->GetSlider(), capturePoint->GetMinValue())};
+                       row.work == Work::Town ? TownOwnerOf(capturePoint->GetSlider(), capturePoint->GetMaxValue())
+                                              : OwnerOf(capturePoint->GetSlider(), capturePoint->GetMinValue())};
     }
     return std::nullopt;
 }
