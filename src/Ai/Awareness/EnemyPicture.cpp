@@ -1015,8 +1015,11 @@ bool CastToGround(PlayerbotAI* botAI)
             cast.info->DmgClass != SPELL_DAMAGE_CLASS_MAGIC || cast.info->HasAttribute(SPELL_ATTR1_NO_REDIRECTION) ||
             cast.castMs < cast.elapsedMs + STANDS_AFTER_MS)
             continue;
-        if (std::ranges::none_of(cast.info->Effects, [](SpellEffectInfo const& effect)
-                                 { return DispelRules::IsControl(effect.ApplyAuraName); }))
+        if (std::ranges::none_of(cast.info->Effects,
+                                 [](SpellEffectInfo const& effect) {
+                                     return DispelRules::IsControl(effect.ApplyAuraName) ||
+                                            effect.ApplyAuraName == SPELL_AURA_MOD_PACIFY_SILENCE;
+                                 }))
             continue;
         Player* const victim = ObjectAccessor::GetPlayer(*bot, cast.target);
         if (victim && (victim == bot || bot->IsInSameGroupWith(victim)) && bot->IsWithinDistInMap(victim, TOTEM_YARDS))
