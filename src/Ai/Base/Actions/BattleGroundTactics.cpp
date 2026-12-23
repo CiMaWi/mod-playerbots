@@ -1958,12 +1958,30 @@ bool BGTactics::RefreshWsgObjective()
     return refreshed;
 }
 
+namespace
+{
+// An escort in combat with nobody it may fight, far from its carrier: it goes after it instead of standing there
+bool IsWsgEscortLeftBehind(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    WsgTeamAssignment const assignment = context->GetValue<WsgTeamAssignment>("wsg team assignment")->Get();
+    if (!assignment.Valid || !assignment.Escort)
+        return false;
+    Unit* const carrier = context->GetValue<Unit*>("team flag carrier")->Get();
+    Unit* const enemy = context->GetValue<Unit*>("current target")->Get();
+    constexpr float regroupDistance = 30.0f;
+    return carrier != bot && IsValidWsgCarrier(bot, carrier, true) &&
+           !bot->IsWithinDistInMap(carrier, regroupDistance) && (!enemy || !IsWsgEscortTargetAllowed(botAI, enemy));
+}
+}  // namespace
+
 bool WsgObjectiveRouteAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
-                  (!bot->IsInCombat() || PlayerHasFlag::IsCapturingFlag(bot));
+                  (!bot->IsInCombat() || PlayerHasFlag::IsCapturingFlag(bot) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
         return false;
     if (botAI->IsHeal(bot) && ShouldYieldWsgTactics(botAI))
