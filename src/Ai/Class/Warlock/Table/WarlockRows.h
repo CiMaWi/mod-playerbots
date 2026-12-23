@@ -27,10 +27,12 @@ using spec::Subject;
 // CF.119, CF.120)
 inline constexpr spec::ExtraRoles MetaMelee = spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
-// Survive: Soulshatter on threat; at the low line Death Coil (its damage heals the bot) and, with two attackers on the
-// bot, Howl of Terror (KC.32); on one melee player a line earlier (class matchups VM5)
+// Survive: Soulshatter on threat; at the low line Death Coil (its damage heals the bot), the voidwalker's Sacrifice
+// (known only while it is out) and, with two attackers on the bot, Howl of Terror (KC.32); on one melee player a line
+// earlier (class matchups VM5)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Shed("soulshatter"), spec::Defensive("death coil", HealthTier::Low),
+               spec::Defensive("sacrifice", HealthTier::Low),
                spec::Defensive("howl of terror", HealthTier::Low).When(spec::Attackers(2)),
                spec::Defensive("howl of terror", HealthTier::Medium).When(spec::FearableOnMe(Style::Melee)));
 
