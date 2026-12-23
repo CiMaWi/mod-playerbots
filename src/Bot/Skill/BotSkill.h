@@ -36,11 +36,7 @@ public:
     bool Uses(Choice const& choice, uint64 occasion) const;
     // The part of Full that is true in a creature fight with the option on
     bool PveFullAbility() const;
-    // Reaction-delay factor from the hidden skill (Playerbots.Skill.React*). 1.0 when the skill system or the factor
-    // range is off, in PvE fights with Playerbots.Skill.FullAbilityInPvE, and in the natural cadence's contexts
-    // (stretchOff; the reaction carries the skill there). Exempt bots: the caller asks.
-    float GetEffectiveSkillReactFactor(bool stretchOff) const;
-    // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs at the stagger set now)
+    // The stagger the engine adds to the bot's next AI check (YieldThread's CheckStaggerMs)
     uint32 GetCheckStaggerMs() const;
     // Skill knob 2, noticing (Playerbots.Skill.NoticeMissPercent*, Reaction.h): the chance to overlook an event at
     // first; 0 when the knob is off

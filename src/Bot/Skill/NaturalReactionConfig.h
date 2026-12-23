@@ -208,26 +208,4 @@ extern ConfigFamily<ReactionMemoryParams> const ReactionMemoryFamily;
 // this: readers use sPlayerbotAIConfig.NaturalReaction.
 ReactionParams& ReactionParamsStorage();
 
-// The cadence of the natural reaction (Playerbots.Natural.Cadence.*, PlayerbotAIConfig::NaturalCadence): a faster AI
-// check and a smaller stagger for bots in its Contexts, in combat in a started match
-struct CadenceParams
-{
-    // The check interval and the stagger of the next check while the cadence is active (stagger at most the upstream's)
-    uint32 CheckMs = 100;
-    uint32 StaggerMs = 20;
-    std::string ContextsText = "Arena,Battleground";
-    uint8 Contexts =
-        static_cast<uint8>(TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground));
-    // G6d-a: the skill's stretch (Skill.React*) stays in the cadence's contexts, so it scales the cadence's check
-    // interval (0: factor 1 there, the reaction carries the skill)
-    bool SkillStretch = false;
-};
-
-// The config table family (NaturalReactionConfig.cpp)
-extern ConfigFamily<CadenceParams> const CadenceFamily;
-
-// The one instance (NaturalReactionConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls
-// this: readers use sPlayerbotAIConfig.NaturalCadence.
-CadenceParams& CadenceParamsStorage();
-
 #endif

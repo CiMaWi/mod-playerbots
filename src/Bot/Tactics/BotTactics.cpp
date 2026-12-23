@@ -41,6 +41,7 @@
 #include "SpellInfo.h"
 #include "TacticFollowers.h"
 #include "TacticHooks.h"
+#include "Timer.h"
 
 namespace
 {
@@ -355,13 +356,6 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
     if (botAI->TacticEnabledHere(TacticId::FocusTarget) || (focusState && focusState->Target.Pick.Guid != 0))
         FollowFocusTarget(botAI, bot, nowMs);
 
-    // CF.340: the focus counters are the base's, for every counting bot
-    if (inputs.Counting)
-    {
-        FocusSampleTarget(botAI, nowMs);
-        TargetPick::Sample(botAI, nowMs);
-    }
-
     // G5d: the Defensive tactic's health sampler, focus and opener while it is on here; deaths with a self-defensive
     // ready on both sides of a harness match
     if (botAI->IsPvpTestCounting() || botAI->TacticEnabledHere(TacticId::Defensive))
@@ -527,16 +521,26 @@ uint32 BotTactics::GetFightEnemiesSnapshot(std::array<ObjectGuid, TACTIC_FIGHT_E
     return count;
 }
 
+void BotTactics::SampleCounts(uint32 nowMs)
+{
+    if (countsMs && getMSTimeDiff(countsMs, nowMs) < TargetPick::KEEP_MS)
+        return;
+
+    countsMs = nowMs;
+    // CF.340: the focus counters are the base's, for every counting bot
+    FocusSampleTarget(botAI, nowMs);
+    TargetPick::Sample(botAI, nowMs);
+}
+
 void BotTactics::RefreshNaturalTiming(TacticContext context)
 {
     checkProbe = context;
-    PlayerbotAIConfig const& config = sPlayerbotAIConfig;
     bool const measured = PerfMonitor::IsEnabled();
     // The timing row's work bit follows timingCombat (one atomic write at its change)
     bool const timedBefore = timingCombat;
-    timingScope = ScopeAllows(config.NaturalCadence.Contexts, context);
+    timingScope = context == TacticContext::Arena || context == TacticContext::Battleground;
     timingCombat = timingScope && (bot->IsInCombat() || botAI->currentState == BOT_STATE_COMBAT);
-    if (timingCombat && (bot->InBattleground() || bot->InArena()))
+    if (timingCombat)
     {
         // A match counts once its gates are open
         Battleground* const battleground = bot->GetBattleground();
@@ -546,9 +550,6 @@ void BotTactics::RefreshNaturalTiming(TacticContext context)
     if (timingCombat != timedBefore)
         botAI->SetWork(BotWork::TimingRow, timingCombat);
 
-    cadenceCombat = timingCombat;
-    stretchOff = timingScope;
-    botAI->checkStaggerMs = cadenceCombat ? config.NaturalCadence.StaggerMs : UPSTREAM_CHECK_STAGGER_MS;
     if (!measured || !timingScope)
         return;
 

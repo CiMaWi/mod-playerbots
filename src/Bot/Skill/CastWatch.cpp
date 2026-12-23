@@ -12,6 +12,7 @@
 #include "BotEvents.h"
 #include "BotSkill.h"
 #include "BotTactics.h"
+#include "BotTacticsInternal.h"
 #include "GroupClaimsBot.h"
 #include "Log.h"
 #include "Map.h"
@@ -129,9 +130,14 @@ void Began(Spell const* spell, Unit const* caster)
                          !tactics.BusyModel(botAI->GetPvpSkill()))
                          return;
 
-                     memory.NoteCast(caster->GetGUID().GetCounter(), spell->GetSpellInfo()->Id,
-                                     nowMs + static_cast<uint32>(spell->GetCastTime()), nowMs,
-                                     sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs, IdentityOf(spell));
+                     // The bar before this one, when the bot has not looked since its end
+                     uint32 const guid = caster->GetGUID().GetCounter();
+                     if (OpponentMemorySlot const* const slot = memory.Find(guid);
+                         slot && slot->ViewEndMs != 0 && slot->CastId != IdentityOf(spell))
+                         CloseCastSeen(botAI, bot, caster, *slot, nowMs);
+                     memory.NoteCast(guid, spell->GetSpellInfo()->Id, nowMs + static_cast<uint32>(spell->GetCastTime()),
+                                     nowMs, sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs,
+                                     IdentityOf(spell));
                  });
 }
 

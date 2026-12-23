@@ -114,20 +114,12 @@ void RunReactionChecks(Check&& check, Say&& say, ReactionParams const& params, f
               !ReactionFocusElsewhere(ReactionFocus(), params, 3, 100),
           "the focus is not elsewhere for another category within FocusTimeoutMs only");
 
-    // The cadence's stagger: upstream's guid % 201 at 200, at most StaggerMs
+    // The check's stagger: upstream's guid % 201
     bool staggerOk = true;
     for (uint64 const guid : {1ULL, 200ULL, 201ULL, 4242ULL, 987654321ULL})
-        staggerOk = staggerOk && CheckStaggerMs(guid, UPSTREAM_CHECK_STAGGER_MS) == guid % 201 &&
-                    CheckStaggerMs(guid, 20) <= 20 && CheckStaggerMs(guid, 0) == 0;
+        staggerOk = staggerOk && CheckStaggerMs(guid) == guid % 201;
 
-    check(staggerOk, "the check stagger is not upstream's guid % 201 at 200, or exceeds StaggerMs");
-
-    // The cure and dispel triggers and the party dispel value: the cadence's interval while it runs, when faster
-    check(ReactionCheckIntervalMs(1000, true, 100) == 100 && ReactionCheckIntervalMs(50, true, 100) == 50 &&
-              ReactionCheckIntervalMs(1, true, 100) == 1,
-          "a reaction trigger under the cadence does not check at min(its interval, CheckMs)");
-    check(ReactionCheckIntervalMs(1000, false, 100) == 1000 && ReactionCheckIntervalMs(1, false, 20) == 1,
-          "a reaction trigger without the cadence does not keep its own interval");
+    check(staggerOk, "the check stagger is not upstream's guid % 201");
 
     // G0h3's reaction types, on a copy of the configured prices
     {

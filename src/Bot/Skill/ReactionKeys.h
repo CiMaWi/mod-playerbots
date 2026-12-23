@@ -40,6 +40,9 @@ SkillReaction::Key OnHealth(Unit const* patient, uint32 firstLookMs);
 bool AuraDue(PlayerbotAI* botAI, uint32 nowMs);
 // The same, or a friend has a new aura the bot has not looked at yet (BotEvents::AllyAura)
 bool LookAtAuras(PlayerbotAI* botAI, uint32 nowMs);
+// How often such a question is asked anew without a reason: in a match's combat as often as the bot may check, for an
+// aura left lying (out of reach, another bot's claim) calls no one; else every intervalMs
+uint32 AuraIntervalMs(PlayerbotAI* botAI, uint32 intervalMs);
 // The ground effect that has hurt the bot the longest (a trap or a trigger creature has no visible start)
 std::optional<SkillReaction::Key> OnGround(Player const* bot, uint32 nowMs);
 }  // namespace ReactionKeys

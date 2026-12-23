@@ -103,6 +103,40 @@ void NotifyDispellers(Player const* player, Aura const* aura)
     }
 }
 
+// A player lost control by an enemy's aura, or got it back: the caster's group hears of it (whom to leave alone, a
+// control to follow)
+void NotifyHeld(Player const* player, Aura const* aura)
+{
+    if (!aura->GetCasterGUID().IsPlayer())
+        return;
+
+    SpellInfo const* const info = aura->GetSpellInfo();
+    if (!info->HasAura(SPELL_AURA_MOD_STUN) && !info->HasAura(SPELL_AURA_MOD_FEAR) &&
+        !info->HasAura(SPELL_AURA_MOD_CONFUSE))
+        return;
+
+    Player const* const caster = ObjectAccessor::GetPlayer(*player, aura->GetCasterGUID());
+    if (caster && caster->IsHostileTo(player))
+        NotifyGroup(caster, BotEvents::EnemyHeld);
+}
+
+// A buff came onto a player: the bots that attack it, which may take it away
+void NotifyBuff(Player const* player, Aura const* aura)
+{
+    uint32 const type = aura->GetSpellInfo()->Dispel;
+    if ((type != DISPEL_MAGIC && type != DISPEL_ENRAGE) || player->getAttackers().empty() ||
+        GameTime::GetGameTime().count() - aura->GetApplyTime() > 1)
+        return;
+
+    AuraApplication const* const application = aura->GetApplicationOfTarget(player->GetGUID());
+    if (!application || !application->IsPositive())
+        return;
+
+    for (Unit const* const attacker : player->getAttackers())
+        if (PlayerbotAI* const botAI = BotOf(attacker))
+            botAI->Notify(BotEvents::EnemyBuff);
+}
+
 class BotEventsUnitScript : public UnitScript
 {
 public:
@@ -134,7 +168,8 @@ public:
             if (crosses)
                 botAI->GetBotSkill().Reactions().NoteFall(getMSTime());
         }
-        if (player->GetGroup() && crosses)
+        if (player->GetGroup() &&
+            (crosses || BotEvents::CrossesHealthLine(victim->GetHealth(), damage, victim->GetMaxHealth())))
             NotifyGroup(player, BotEvents::AllyHurt);
     }
 
@@ -152,8 +187,12 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(unit))
             botAI->Notify(aura->GetCasterGUID() == unit->GetGUID() ? BotEvents::AuraOwn : BotEvents::AuraOn);
+        NotifyBuff(unit->ToPlayer(), aura);
         if (aura->GetCasterGUID() != unit->GetGUID())
+        {
             NotifyDispellers(unit->ToPlayer(), aura);
+            NotifyHeld(unit->ToPlayer(), aura);
+        }
     }
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
@@ -174,6 +213,8 @@ public:
             return;
         if (PlayerbotAI* const botAI = BotOf(ObjectAccessor::GetUnit(*unit, aura->GetCasterGUID())))
             botAI->Notify(BotEvents::AuraGone);
+        if (unit->IsPlayer())
+            NotifyHeld(unit->ToPlayer(), aura);
     }
 
     // After the death: the dead unit's threat list is gone, so the killer and its group stand for who fought it (the

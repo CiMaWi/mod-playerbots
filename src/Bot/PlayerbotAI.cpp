@@ -653,6 +653,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // The check's one context probe: the timing refresh, the live test and UpdateAIInternal's store read it
     TacticContext const probed = ProbeTacticContext(bot);
     tactics->RefreshNaturalTiming(probed);
+    TacticHooks::AsksControlAnew(*tactics);
 
     // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
     // and the busy bot
@@ -759,7 +760,7 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     frame.late = late;
     perf.Count(LightweightPerf::WorkMaskUpdates, (early | late) != 0);
 
-    // The bot time in combat in a started match within the natural cadence's contexts (a PerfMon row only)
+    // The bot time in combat in a started match (a PerfMon row only)
     if (late & BotWork::TimingRow)
     {
         if (PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::Time (combat)"))
@@ -768,7 +769,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
 
     // Test bench VT7: a counted match's occasions and samples, on their own clocks
     if (pvpTestCounting)
+    {
         Occasion::Update(this);
+        tactics->SampleCounts(getMSTime());
+    }
 
     // G0e: the natural tracer's pre-gate point, on its own clock (one relaxed load while nothing is traced)
     if (NaturalTrace::Any())
@@ -972,20 +976,15 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 else
                 {
                     // Wait for spell cast: to its end (the scheduler's timer), an event looks at it before
-                    if (tactics->cadenceCombat)
-                        YieldThread(bot, GetReactDelay());
-                    else if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
+                    if (currentSpell->GetCurrentContainer() == CURRENT_GENERIC_SPELL)
                         SleepUntil(std::min(ownLeft, NextTimerMs()));  // CF.295: a watched heal's bound is the timer's
                     else
                         SleepUntil(ownLeft);
 
                     // casttrace: the cast wait's row of an open fight (one relaxed load while nothing is traced)
                     if (CombatRecord::Any() && fightTally.IsOpen())
-                        CombatTrace::OffEngineCastWait(this,
-                                                       tactics->cadenceCombat ? "yield"
-                                                       : patient              ? "watch"
-                                                                              : "sleep",
-                                                       spellInfo->Id, spellTarget, ownLeft);
+                        CombatTrace::OffEngineCastWait(this, patient ? "watch" : "sleep", spellInfo->Id, spellTarget,
+                                                       ownLeft);
                     return true;
                 }
             }
@@ -7416,15 +7415,11 @@ uint32 PlayerbotAI::GetReactDelay()
     if (status == RPG_OUTDOOR_PVP && bot->IsInFlight())
         return BotEvents::STEP_CHECK_MS;
     // In combat the regular check is the scheduler's fallback (BotEvents.h): events and timers wake the bot before
-    // it. Not where the natural cadence sets the check, in a battleground, or for a real player's bot
-    uint32 delayMs = ComputeReactDelay();
-    if (bot->IsInCombat() && !tactics->cadenceCombat && !bot->InBattleground() && !HasGameClientMaster())
-        delayMs = std::max(delayMs, BotEvents::FALLBACK_COMBAT_MS);
-    // The natural cadence's faster check in combat in a started match, never slower than before, then the skill's
-    // stretch (with Natural.Cadence.SkillStretch also of the cadence's interval). The reaction engine's reset delay
-    // (ReactionEngine.cpp) has always scaled every bot, exempt or not
-    float const factor = IsSkillExempt() ? 1.0f : tactics->GetEffectiveSkillReactFactor();
-    return StretchedReactDelayMs(delayMs, tactics->cadenceCombat, sPlayerbotAIConfig.NaturalCadence.CheckMs, factor);
+    // it. Not in a battleground, whose objective rules look every 250 ms, or for a real player's bot
+    uint32 const delayMs = ComputeReactDelay();
+    if (bot->IsInCombat() && (!bot->InBattleground() || bot->InArena()) && !HasGameClientMaster())
+        return std::max(delayMs, BotEvents::FALLBACK_COMBAT_MS);
+    return delayMs;
 }
 
 uint32 PlayerbotAI::ComputeReactDelay()

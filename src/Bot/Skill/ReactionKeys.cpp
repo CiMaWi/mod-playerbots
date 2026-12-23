@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <initializer_list>
 
+#include "BotEvents.h"
 #include "BotSkill.h"
+#include "BotTactics.h"
 #include "DispelFacts.h"
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
@@ -167,6 +169,11 @@ Key OnHealth(Unit const* patient, uint32 firstLookMs)
 bool LookAtAuras(PlayerbotAI* botAI, uint32 nowMs)
 {
     return botAI->GetBotSkill().Reactions().FriendAura() || AuraDue(botAI, nowMs);
+}
+
+uint32 AuraIntervalMs(PlayerbotAI* botAI, uint32 intervalMs)
+{
+    return botAI->GetTactics().IsInNaturalTimingCombat() ? std::min(intervalMs, BotEvents::STEP_CHECK_MS) : intervalMs;
 }
 
 bool AuraDue(PlayerbotAI* botAI, uint32 nowMs)

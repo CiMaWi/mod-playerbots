@@ -63,19 +63,4 @@ bool BotSkill::Uses(Choice const& choice, uint64 occasion) const
 
 bool BotSkill::PveFullAbility() const { return sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight(); }
 
-float BotSkill::GetEffectiveSkillReactFactor(bool stretchOff) const
-{
-    // In the natural cadence's contexts the reaction carries the skill, unless Natural.Cadence.SkillStretch keeps the
-    // stretch (G6d-a)
-    if (profile.reactFactor == 1.0f || !sPlayerbotAIConfig.Skill.ReactActive ||
-        !SkillStretchApplies(stretchOff, sPlayerbotAIConfig.NaturalCadence.SkillStretch))
-        return 1.0f;
-    if (PveFullAbility())
-        return 1.0f;
-    return profile.reactFactor;
-}
-
-uint32 BotSkill::GetCheckStaggerMs() const
-{
-    return CheckStaggerMs(bot->GetGUID().GetCounter(), botAI->checkStaggerMs);
-}
+uint32 BotSkill::GetCheckStaggerMs() const { return CheckStaggerMs(bot->GetGUID().GetCounter()); }

@@ -530,7 +530,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(SkillFamily, 12, "Skill");
+        visit(SkillFamily, 10, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
@@ -543,7 +543,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ReactionAnticipateFamily, 2, "Reaction anticipate");
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
-        visit(CadenceFamily, 4, "Cadence");
         visit(NaturalFacingFamily, 24, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalPathFamily, 25, "Natural path");
@@ -611,6 +610,9 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
     for (char const* key : {"Playerbots.RandomBotArenaGroupOnWorldThread", "Playerbots.RandomBotArenaTeamRatingMode",
                             "Playerbots.RandomBotArenaTeamMinRating", "Playerbots.RandomBotArenaTeamMaxRating",
                             "Playerbots.Ladder.Enable", "Playerbots.Natural.Cadence.NearRealPlayerYards",
+                            "Playerbots.Natural.Cadence.CheckMs", "Playerbots.Natural.Cadence.StaggerMs",
+                            "Playerbots.Natural.Cadence.Contexts", "Playerbots.Natural.Cadence.SkillStretch",
+                            "Playerbots.Skill.ReactFactorAtSkill1", "Playerbots.Skill.ReactFactorAtSkill99",
                             "Playerbots.Ladder.Matchmaker.Enable"})
         Check(dist.count(key) == 0, std::string("retired: ") + key + " has no dist line");
 
@@ -826,8 +828,8 @@ void TestSkillFamilies()
     FakeReader empty;
     LoadConfigFamily(SkillFamily, skill, empty, warn);
     LoadConfigFamily(SkillGateFamily, gate, empty, warn);
-    Check(!skill.ReactActive && !skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" &&
-              skill.Mean == 50.0f && skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
+    Check(!skill.NoticeActive && !skill.DistributionUniform && skill.Distribution == "normal" && skill.Mean == 50.0f &&
+              skill.Max == 99.0f && gate.KnowledgeSpread == 15 && gate.EffortAtSkill1 == 100,
           "skill: the defaults, nothing derived on");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Mean") == 0 &&
               std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Skill.Min") == 1 &&
@@ -840,7 +842,6 @@ void TestSkillFamilies()
                      {"Playerbots.Skill.Min", "30"},
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
-                     {"Playerbots.Skill.ReactFactorAtSkill1", "2.5"},
                      {"Playerbots.Skill.NoticeMissPercentAtSkill99", "5"},
                      {"Playerbots.Skill.KnowledgeSpread", "80"},
                      {"Playerbots.Skill.CurveExponent", "0.01"}};
@@ -848,13 +849,13 @@ void TestSkillFamilies()
         LoadConfigFamily(SkillFamily, skill, reader, warn) + LoadConfigFamily(SkillGateFamily, gate, reader, warn);
     Check(warned == 3, "skill: Mean, KnowledgeSpread and CurveExponent outside their bounds warn");
     Check(skill.Distribution == "uniform" && skill.DistributionUniform && skill.Min == 30.0f && skill.Max == 30.0f &&
-              skill.Mean == 99.0f && skill.ReactActive && skill.NoticeActive,
-          "skill: lower-case uniform, Max raised to Min, Mean clamped, both switches derived");
+              skill.Mean == 99.0f && skill.NoticeActive,
+          "skill: lower-case uniform, Max raised to Min, Mean clamped, the notice switch derived");
     Check(gate.KnowledgeSpread == 50 && gate.CurveExponent == 0.1f, "gate: clamped as the old read");
 
     reader.values = {{"Playerbots.Skill.Distribution", "zipf"}};
     Check(LoadConfigFamily(SkillFamily, skill, reader, warn) == 1 && skill.Distribution == "normal" &&
-              !skill.DistributionUniform && !skill.ReactActive && skill.Max == 99.0f,
+              !skill.DistributionUniform && skill.Max == 99.0f,
           "skill: an unknown distribution keeps normal with a warning");
 }
 
@@ -895,31 +896,6 @@ void TestReactionFamilies()
     Check(ease.MsAt1[0] == 500 && ease.MsAt1[1] == 501 && ease.MsAt1[2] == 502 && ease.MsAt1[3] == 503 &&
               ease.MsAt99[0] == 0 && ease.MsAt99[1] == 5 && ease.MsAt99[2] == 120 && ease.FocusDexterity == 99,
           "reaction: each ease price raised to 1 ms above the one before, the dexterity clamped");
-
-    CadenceParams cadence;
-    FakeReader cadenceEmpty;
-    LoadConfigFamily(CadenceFamily, cadence, cadenceEmpty, warn);
-    Check(cadence.CheckMs == 100 && cadence.StaggerMs == 20 && !cadence.SkillStretch &&
-              cadence.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)) &&
-              cadenceEmpty.missingWarnings.size() == 4,
-          "cadence: the defaults, all four keys listed (a missing one warns)");
-    FakeReader cadenceReader;
-    cadenceReader.values = {{"Playerbots.Natural.Cadence.CheckMs", "5"},
-                            {"Playerbots.Natural.Cadence.StaggerMs", "500"},
-                            {"Playerbots.Natural.Cadence.Contexts", "Arena,Moon"},
-                            {"Playerbots.Natural.Cadence.SkillStretch", "1"}};
-    Check(LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 3 && cadence.CheckMs == 20 &&
-              cadence.StaggerMs == UPSTREAM_CHECK_STAGGER_MS && cadence.SkillStretch &&
-              cadence.ContextsText == "Arena,Battleground" &&
-              cadence.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "cadence: two values clamped, a bad contexts text keeps the default");
-    cadenceReader.values = {{"Playerbots.Natural.Cadence.Contexts", "World, Pve"}};
-    Check(
-        LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 0 &&
-            cadence.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
-        "cadence: the contexts parsed");
 }
 
 // CS22g: the natural facing, track, path and trace

@@ -266,37 +266,10 @@ inline uint64 ReactionEventHash(uint64 guid, uint8 category, uint32 startMs)
     return SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ startMs ^ ReactionSalt::Event);
 }
 
-// The check interval of a reaction trigger or value (cure, dispel): at most the natural cadence's while its faster
-// check runs, so the first look and the later queries of the answer follow the cadence; else its own (1: every check)
-inline uint32 ReactionCheckIntervalMs(uint32 intervalMs, bool cadenceActive, uint32 cadenceCheckMs)
-{
-    return cadenceActive && cadenceCheckMs < intervalMs ? cadenceCheckMs : intervalMs;
-}
-
-// G6d-a: the skill's stretch (Skill.React*) applies unless the bot is in the cadence's contexts (stretchOff);
-// Playerbots.Natural.Cadence.SkillStretch keeps it there too
-inline bool SkillStretchApplies(bool stretchOff, bool cadenceSkillStretch)
-{
-    return !stretchOff || cadenceSkillStretch;
-}
-
-// A bot's next AI check: the cadence's faster interval in its combat (never slower than before), then the skill's
-// stretch (factor 1: unchanged; at least 1 ms)
-inline uint32 StretchedReactDelayMs(uint32 delayMs, bool cadenceCombat, uint32 cadenceCheckMs, float factor)
-{
-    if (cadenceCombat)
-        delayMs = std::min(delayMs, cadenceCheckMs);
-
-    if (factor == 1.0f)
-        return delayMs;
-
-    return std::max<uint32>(1u, static_cast<uint32>(delayMs * factor));
-}
-
 // The stagger of a bot's next AI check from its guid (upstream's guid % 201 at UPSTREAM_CHECK_STAGGER_MS)
-inline uint32 CheckStaggerMs(uint64 guid, uint32 staggerMs)
+inline uint32 CheckStaggerMs(uint64 guid)
 {
-    return static_cast<uint32>(guid % (static_cast<uint64>(staggerMs) + 1));
+    return static_cast<uint32>(guid % (static_cast<uint64>(UPSTREAM_CHECK_STAGGER_MS) + 1));
 }
 
 // User note 1 (G0h3-b): the bot stops its own cast for a kick of an important enemy cast when finishing its own would

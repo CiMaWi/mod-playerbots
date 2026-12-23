@@ -15,6 +15,7 @@
 #include <unordered_set>
 
 #include "BotEventTypes.h"
+#include "BotEvents.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
@@ -962,9 +963,8 @@ public:
     void AddTimedEvent(std::function<void()> callback, uint32 delayMs);
 
 private:
-    // BotTactics steps the AI's own cadence in place: nextAICheckDelay, checkStaggerMs, currentState
+    // BotTactics steps the AI's own cadence in place: nextAICheckDelay, currentState
     friend class BotTactics;
-    friend class BotSkill;  // reads checkStaggerMs
 
     // The miss switch's pre-gate half (Playerbots.Test.MissLog): a step's old guard that passes while its bit is clear
     void LogPreGateMisses() const;
@@ -1036,6 +1036,7 @@ protected:
     bool wasCasting = false;
     uint32 lastEngineMs = 0;  // the check the engine ran in last
     ObjectGuid lastVictim;
+    BotEvents::VictimPlace victimPlace;
     // CF.336: the pet last seen out; a new one that came out passive is set to the default stance
     ObjectGuid petSeen;
     // The hold after a kill (HoldAfterKill) while it goes on, and when it began

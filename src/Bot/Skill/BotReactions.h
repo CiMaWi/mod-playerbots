@@ -38,6 +38,7 @@ public:
     uint32 DrawMs(SkillReaction::Key const& key) const;
 
     uint32 NextDue(uint32 nowMs) const { return SkillReaction::NextDue(ring, nowMs); }
+    bool KickWaits(uint32 nowMs) const { return SkillReaction::KickWaits(ring, nowMs); }
     SkillReaction::Event* DueEvent(SkillReaction::Kind kind, uint32 nowMs)
     {
         return SkillReaction::DueEvent(ring, kind, nowMs);

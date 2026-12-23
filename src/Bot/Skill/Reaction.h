@@ -136,7 +136,7 @@ constexpr uint32 SameStartMs = 200;
 // Damage moves a cast's start later by up to 500 ms and does so twice at most (core Spell::Delayed)
 constexpr uint32 PushbackReachMs = 1000;
 // What has no visible start is over once the bot has not looked for so long. More than the longest regular check in
-// combat (BotEvents::FALLBACK_COMBAT_MS at skill 1's stretch of 3, the stagger and a tick), or a slow bot's event would
+// combat (BotEvents::FALLBACK_COMBAT_MS, the stagger and a tick) and the waits its actions ask for, or an event would
 // begin anew at each look and its answer never be due
 constexpr uint32 QuietGapMs = 3500;
 // Away: a wait longer than any cast or channel of the bot ends what it had in view; and what an unasked event loses
@@ -546,6 +546,17 @@ inline uint32 NextDue(Ring const& ring, uint32 nowMs)
     }
 
     return next;
+}
+
+// The answer to a running cast the bot picked is due and not out yet: it waits for its reach, its power or a cooldown,
+// and the bar does not wait
+inline bool KickWaits(Ring const& ring, uint32 nowMs)
+{
+    for (Event const& event : ring.Events)
+        if (event.What.Type == Kind::Cast && event.Picked && !event.Pressed && !event.BarGone && Ready(event, nowMs))
+            return true;
+
+    return false;
 }
 
 // Its answer became due within the last QuietGapMs, however long ago the bot last looked, and may wait for the global

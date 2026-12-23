@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_TACTICHOOKS_H
 #define _PLAYERBOT_TACTICHOOKS_H
 
+#include <limits>
 #include <string>
 
 #include "BotTactics.h"
@@ -137,7 +138,25 @@ struct TacticHooks
         return tactics.AnyOn() && tactics.TacticActive(TacticId::Protect);
     }
 
+    // The scheduler. Tactic cc (every arena's base), owner pvp/control (VC): how long until the next moment the tactic
+    // has set itself (a chain's, the end of the immunity its pick waits for, of its patience, of a failed row's
+    // rest), UINT32_MAX for none. Test: the state.
+    static uint32 NextControlMs(BotTactics const& tactics, uint32 nowMs)
+    {
+        return tactics.ccState ? ControlMoment(tactics, nowMs) : std::numeric_limits<uint32>::max();
+    }
+
+    // The scheduler. The same tactic: its answers are read anew at a check, which only comes for a reason (they were
+    // kept for the looks every 0.1 s). Test: the state.
+    static void AsksControlAnew(BotTactics& tactics)
+    {
+        if (tactics.ccState)
+            ForgetControlAnswers(tactics);
+    }
+
 private:
+    static uint32 ControlMoment(BotTactics const& tactics, uint32 nowMs);
+    static void ForgetControlAnswers(BotTactics& tactics);
     static uint64 PickedGuid(BotTactics const& tactics);
     static InterruptCastSlot const* LatestCast(PlayerbotAI* botAI, Unit const* target);
     static bool ChainsThroughCyclone(BotTactics const& tactics, Unit const* target, SpellInfo const* spellInfo,

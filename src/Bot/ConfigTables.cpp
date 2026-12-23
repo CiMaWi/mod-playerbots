@@ -136,6 +136,12 @@ struct RetiredSwitches
     bool NaturalReaction = false;
     bool NaturalEndToEnd = false;
     bool NaturalCadence = false;
+    bool NaturalCadenceCheckMs = false;
+    bool NaturalCadenceStaggerMs = false;
+    bool NaturalCadenceContexts = false;
+    bool NaturalCadenceSkillStretch = false;
+    bool ReactFactorAtSkill1 = false;
+    bool ReactFactorAtSkill99 = false;
     bool NaturalReactionContexts = false;
     bool MatchLogEnable = false;
     bool PvpGearEnable = false;
@@ -290,6 +296,36 @@ constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceRows = 
 }};
 ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceFamily{"Playerbots.Natural.Cadence.Enable",
                                                                 RetiredNaturalCadenceRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceCheckMsRows = {{
+    {"", &RetiredSwitches::NaturalCadenceCheckMs, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceCheckMsFamily{"Playerbots.Natural.Cadence.CheckMs",
+                                                                       RetiredNaturalCadenceCheckMsRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceStaggerMsRows = {{
+    {"", &RetiredSwitches::NaturalCadenceStaggerMs, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceStaggerMsFamily{"Playerbots.Natural.Cadence.StaggerMs",
+                                                                         RetiredNaturalCadenceStaggerMsRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceContextsRows = {{
+    {"", &RetiredSwitches::NaturalCadenceContexts, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceContextsFamily{"Playerbots.Natural.Cadence.Contexts",
+                                                                        RetiredNaturalCadenceContextsRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalCadenceSkillStretchRows = {{
+    {"", &RetiredSwitches::NaturalCadenceSkillStretch, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredNaturalCadenceSkillStretchFamily{"Playerbots.Natural.Cadence.SkillStretch",
+                                                                            RetiredNaturalCadenceSkillStretchRows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredReactFactorAtSkill1Rows = {{
+    {"", &RetiredSwitches::ReactFactorAtSkill1, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredReactFactorAtSkill1Family{"Playerbots.Skill.ReactFactorAtSkill1",
+                                                                     RetiredReactFactorAtSkill1Rows};
+constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredReactFactorAtSkill99Rows = {{
+    {"", &RetiredSwitches::ReactFactorAtSkill99, 0, 0, ConfigKind::Retired},
+}};
+ConfigFamily<RetiredSwitches> const RetiredReactFactorAtSkill99Family{"Playerbots.Skill.ReactFactorAtSkill99",
+                                                                      RetiredReactFactorAtSkill99Rows};
 constexpr std::array<ConfigRow<RetiredSwitches>, 1> RetiredNaturalReactionContextsRows = {{
     {"", &RetiredSwitches::NaturalReactionContexts, 0, 0, ConfigKind::Retired},
 }};
@@ -410,7 +446,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ReactionAnticipateFamily, sPlayerbotAIConfig.NaturalReaction.Anticipate),
         MakeEntry(ReactionReevalFamily, sPlayerbotAIConfig.NaturalReaction.Reeval),
         MakeEntry(ReactionMemoryFamily, sPlayerbotAIConfig.NaturalReaction.Memory),
-        MakeEntry(CadenceFamily, sPlayerbotAIConfig.NaturalCadence),
         MakeEntry(NaturalFacingFamily, sPlayerbotAIConfig.NaturalFacing),
         MakeEntry(NaturalTrackFamily, sPlayerbotAIConfig.NaturalTrack),
         MakeEntry(NaturalPathFamily, sPlayerbotAIConfig.NaturalPath),
@@ -472,6 +507,12 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(RetiredNaturalReactionFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalEndToEndFamily, RetiredSwitchValues),
         MakeEntry(RetiredNaturalCadenceFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceCheckMsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceStaggerMsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceContextsFamily, RetiredSwitchValues),
+        MakeEntry(RetiredNaturalCadenceSkillStretchFamily, RetiredSwitchValues),
+        MakeEntry(RetiredReactFactorAtSkill1Family, RetiredSwitchValues),
+        MakeEntry(RetiredReactFactorAtSkill99Family, RetiredSwitchValues),
         MakeEntry(RetiredNaturalReactionContextsFamily, RetiredSwitchValues),
         MakeEntry(RetiredMatchLogEnableFamily, RetiredSwitchValues),
         MakeEntry(RetiredPvpGearEnableFamily, RetiredSwitchValues),

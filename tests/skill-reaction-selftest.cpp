@@ -1059,6 +1059,22 @@ void RunTimer()
     }
 
     Check(SR::NextDue(ring, base) == first, "the earliest due time");
+    {
+        SR::Ring kicks;
+        SR::Event& cast = Look(kicks, bot, Cast(base), base);
+        uint32 const due = SR::Due(cast);
+        Check(!SR::KickWaits(kicks, due + 10), "a cast nobody picked: no kick waits");
+        SR::Pick(cast);
+        Check(!SR::KickWaits(kicks, due - 1) && SR::KickWaits(kicks, due) && SR::KickWaits(kicks, due + 900),
+              "a picked cast: the kick waits from its due time on");
+        SR::Event pressed = cast;
+        SR::Press(cast);
+        Check(!SR::KickWaits(kicks, due + 10), "the kick is out");
+        cast = pressed;
+        SR::Ended(cast, bot, PARAMS, due + 20, due + 500);
+        Check(!SR::KickWaits(kicks, due + 30), "the bar is gone");
+    }
+
     uint32 now = base;
     unsigned wakes = 0;
     for (uint32 next = SR::NextDue(ring, now); next != UINT32_MAX; next = SR::NextDue(ring, now))

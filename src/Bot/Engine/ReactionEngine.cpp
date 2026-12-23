@@ -329,11 +329,7 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool canControlSelf, b
 
         if (!HasIncomingReaction() && !IsReacting())
         {
-            float const skillFactor = botAI->GetTactics().GetEffectiveSkillReactFactor();
-            uint32 const reset =
-                skillFactor == 1.0f
-                    ? sPlayerbotAIConfig.ReactDelay
-                    : std::max<uint32>(1u, static_cast<uint32>(sPlayerbotAIConfig.ReactDelay * skillFactor));
+            uint32 const reset = sPlayerbotAIConfig.ReactDelay;  // a look, not the skill's delay (Reaction.h)
             if (aiReactionUpdateDelay < reset)
                 aiReactionUpdateDelay = minimal ? reset * 10 : reset;
 

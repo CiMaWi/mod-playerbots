@@ -169,6 +169,23 @@ bool StillCasts(Unit const* unit, OpponentMemorySlot const& slot)
 }
 }  // namespace
 
+// The bar the bot saw is gone: into its memory as run out, cut or broken off
+void CloseCastSeen(PlayerbotAI* botAI, Player* bot, Unit const* unit, OpponentMemorySlot const& slot, uint32 nowMs)
+{
+    uint32 const tolerance = sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs;
+    uint32 const goneMs = slot.BrokenMs ? slot.BrokenMs : nowMs;
+    bool const interrupted = !unit || (slot.BrokenMs != 0 && SeesInterrupted(botAI, unit, slot));
+    // G5b: an enemy heal seen to its end (tactics.intHealDone), once per heal for the bot's group
+    if (!interrupted && botAI->IsPvpTestCounting() &&
+        static_cast<int32>(slot.ViewEndMs - goneMs) <= static_cast<int32>(tolerance) &&
+        ArenaInterrupt::Classify(InterruptSpellFactsOf(sSpellMgr->GetSpellInfo(slot.SpellId))) ==
+            ArenaInterrupt::Kind::Heal &&
+        CountsForGroup(bot))
+        botAI->CountTactic(TacticCounter::IntHealDone);
+
+    botAI->GetTactics().GetOpponentMemory().NoteCastGone(slot.Guid, goneMs, tolerance, interrupted);
+}
+
 // The opponent memory (G0h3-b, DT.12): in a started match, the casts of its enemies the bot saw begin and break off
 // (CastWatch); at its own checks a bar that went before its end without a visible interrupt (SeesInterrupted) counts as
 // cancelled, any other as run out. Cleared when the match changes or ends.
@@ -205,7 +222,6 @@ void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowM
     if (!observe || matchId == 0)
         return;
 
-    uint32 const tolerance = sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs;
     AiObjectContext* const context = botAI->GetAiObjectContext();
     // G5d: the enemies seen with a defensive up and their health (the Defensive tactic's opponent memory), at most
     // every DEFENSIVE_OBSERVE_MS
@@ -228,17 +244,7 @@ void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowM
         if (unit && slot.BrokenMs == 0 && StillCasts(unit, slot))
             continue;
 
-        uint32 const goneMs = slot.BrokenMs ? slot.BrokenMs : nowMs;
-        bool const interrupted = !unit || (slot.BrokenMs != 0 && SeesInterrupted(botAI, unit, slot));
-        // G5b: an enemy heal seen to its end (tactics.intHealDone), once per heal for the bot's group
-        if (!interrupted && botAI->IsPvpTestCounting() &&
-            static_cast<int32>(slot.ViewEndMs - goneMs) <= static_cast<int32>(tolerance) &&
-            ArenaInterrupt::Classify(InterruptSpellFactsOf(sSpellMgr->GetSpellInfo(slot.SpellId))) ==
-                ArenaInterrupt::Kind::Heal &&
-            CountsForGroup(bot))
-            botAI->CountTactic(TacticCounter::IntHealDone);
-
-        memory.NoteCastGone(slot.Guid, goneMs, tolerance, interrupted);
+        CloseCastSeen(botAI, bot, unit, slot, nowMs);
     }
 
     if (!defensiveScan)

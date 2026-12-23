@@ -31,6 +31,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TacticHooks.h"
 #include "Timer.h"
 #include "Tune.h"
 #include "World.h"
@@ -94,6 +95,18 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::VictimGone;
     lastVictim = victimGuid;
 
+    if (victim && inCombat)
+    {
+        BotEvents::VictimPlace& was = victimPlace;
+        BotEvents::VictimPlace is{bot->IsWithinMeleeRange(victim), true, bot->GetDistance(victim)};
+        is.front = !is.melee || bot->HasInArc(CAST_ANGLE_IN_FRONT, victim);
+        if (BotEvents::PlaceChanged(was, is))
+            seen |= BotEvents::Reach;
+        else
+            is.yards = was.yards;
+        was = is;
+    }
+
     // The hold after a kill (HoldAfterKill) ends by its own time, at a new fight or the bot's death, or once an enemy
     // is on the bot, which ends its wait too; while it goes on the kill's own combat end does not cut it short
     bool killHeld = false;
@@ -109,14 +122,8 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         }
     }
 
-    // A friend's new aura: in a match the check comes and asks for one several times a second by itself
     if (seen & BotEvents::AllyAura)
-    {
-        if (tactics->cadenceCombat)
-            seen &= ~BotEvents::AllyAura;
-        else
-            botSkill->Reactions().NoteFriendAura();
-    }
+        botSkill->Reactions().NoteFriendAura();
 
     if (!seen)
         return;
@@ -169,8 +176,8 @@ uint32 PlayerbotAI::EventReactMs()
 {
     // Not the bot's reaction, only its look at what happened: the shortest a human's answer takes. Whoever then wants
     // to answer it opens its event, dated from when it happened (Reaction.h), and the answer waits for its due time.
-    // In a match the check is as short as it gets, and a real player's bot looks at once
-    if (tactics->cadenceCombat || HasGameClientMaster())
+    // A real player's bot looks at once
+    if (HasGameClientMaster())
         return 0;
 
     ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
@@ -271,11 +278,19 @@ uint32 PlayerbotAI::NextTimerMs()
     if (uint32 left = 0; !PaceRuns() && GcdRunning(&left))
         next = std::min(next, left);
 
-    // The cooldowns' ends are on the game time's system clock
+    // The cooldowns' ends, the pet's too (its dispel and kick are the bot's answers), are on the game time's system
+    // clock
     SystemTimePoint const now = GameTime::GetSystemTime();
-    for (auto const& [spellId, cooldown] : bot->GetSpellHistory()->GetSpellCooldowns())
-        if (cooldown.CooldownEnd > now)
-            next = std::min<uint64>(next, duration_cast<Milliseconds>(cooldown.CooldownEnd - now).count());
+    for (Unit const* const unit : {static_cast<Unit const*>(bot), static_cast<Unit const*>(bot->GetPet())})
+        if (unit)
+            for (auto const& [spellId, cooldown] : unit->GetSpellHistory()->GetSpellCooldowns())
+                if (cooldown.CooldownEnd > now)
+                    next = std::min<uint64>(next, duration_cast<Milliseconds>(cooldown.CooldownEnd - now).count());
+
+    if (bot->getClass() == CLASS_DEATH_KNIGHT)
+        for (uint8 rune = 0; rune < MAX_RUNES; ++rune)
+            if (uint32 const left = bot->GetRuneCooldown(rune))
+                next = std::min(next, left);
 
     // Only an energy note: a cat's mana heal or a death knight's runes wait for something else
     if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick(CombatTally::Resource::Energy))
@@ -288,6 +303,27 @@ uint32 PlayerbotAI::NextTimerMs()
             next = std::min(next, wait);
     }
 
+    next = std::min(next, TacticHooks::NextControlMs(*tactics, getMSTime()));
+
+    // A mana user has no other sign that its mana is enough again
+    if (bot->getPowerType() == POWER_MANA && powerGate.NotedThisTick(CombatTally::Resource::Mana))
+    {
+        float const perSecond =
+            bot->GetFloatValue((bot->IsUnderLastManaUseEffect() ? UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER
+                                                                : UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER) +
+                               AsUnderlyingType(POWER_MANA));
+        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_MANA),
+                                                       powerGate.Amount(CombatTally::Resource::Mana), perSecond))
+            next = std::min(next, wait);
+    }
+
+    // Held, the bot weighs its way out as the danger grows
+    if (bot->HasUnitState(UNIT_STATE_LOST_CONTROL))
+        next = std::min(next, BotEvents::STEP_CHECK_MS);
+
+    if (botSkill->Reactions().KickWaits(getMSTime()))
+        next = std::min(next, BotEvents::KICK_LOOK_MS);
+
     if (holdDelay && !thinkDelay)
         next = std::min(next, std::max(holdDelay, BotEvents::STEP_CHECK_MS));
 
@@ -296,13 +332,12 @@ uint32 PlayerbotAI::NextTimerMs()
 
 void PlayerbotAI::Sleep()
 {
-    // Where the natural cadence sets the check its interval is the sleep (the tactics' timing is built on it)
-    SleepUntil(tactics->cadenceCombat ? std::numeric_limits<uint32>::max() : NextTimerMs());
+    SleepUntil(NextTimerMs());
     WakeForDue();
 }
 
 // The earliest due time of what the bot has seen (Reaction.h), or the next look its pace asks for, is a timer of both
-// its clocks, the cadence's check included and never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A
+// its clocks, never lifted to TIMER_MIN_MS: the answer goes in the update it is due. A
 // wait an action asked for goes on. During the bot's own cast only its reaction engine can answer; the cast's end wakes
 // the main check
 void PlayerbotAI::WakeForDue()

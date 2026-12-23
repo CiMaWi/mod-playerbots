@@ -2182,23 +2182,17 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         "  skill gate: {}; real master {}, Playerbots.Skill.ExemptRealMasterBots {}, curve {:.2f}",
         botAI->GetPvpSkill() == 0 ? "full ability (skill 0)" : (exempt ? "full ability (exempt)" : "skill applies"),
         realMaster ? "yes" : "no", config.Skill.ExemptRealMasterBots ? 1 : 0, config.SkillGate.CurveExponent);
-    handler->PSendSysMessage("  effective: known {}, effort {}, react factor {:.3f}, notice miss {} %",
+    handler->PSendSysMessage("  effective: known {}, effort {}, notice miss {} %",
                              full ? "all" : FormatTacticMask(gate.KnownMask), full ? SKILL_GATE_FULL : gate.Effort,
-                             exempt ? 1.0f : botAI->GetTactics().GetEffectiveSkillReactFactor(),
                              exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent());
     ReactionState const& reaction = botAI->GetTactics().GetReactionState();
     handler->PSendSysMessage("  natural reaction: median {:.0f} ms, sigma {:.3f}", std::exp(reaction.Mu),
                              reaction.Sigma);
     ReactionParams const& timing = config.NaturalReaction;
     handler->PSendSysMessage(
-        "  natural timing: cadence contexts {}, check {} ms, stagger {} ms; here: scope {}, combat {}, faster "
-        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms",
-        FormatTacticScope(config.NaturalCadence.Contexts), config.NaturalCadence.CheckMs,
-        config.NaturalCadence.StaggerMs, botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
-        botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no",
-        botAI->GetTactics().IsNaturalCadenceActive() ? "yes" : "no",
-        SkillStretchApplies(botAI->GetTactics().IsSkillStretchOff(), config.NaturalCadence.SkillStretch) ? "on" : "off",
-        timing.PingMs, timing.DisplayMs);
+        "  natural timing here: match {}, combat {}; on top of every reaction ping {} ms, display {} ms",
+        botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
+        botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no", timing.PingMs, timing.DisplayMs);
     ReactionTypeState const& prices = botAI->GetTactics().GetReactionTypes();
     auto const onOff = [](bool on) { return on ? "on" : "off"; };
     handler->PSendSysMessage(
