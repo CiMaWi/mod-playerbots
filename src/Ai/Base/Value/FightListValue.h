@@ -28,8 +28,9 @@ public:
 
     // "attackers", then the players and their pets that fight the bot or its group in the open world, nearest first:
     // "attackers" names those only in battlegrounds, arenas and duels. For the rules that pick another enemy than the
-    // target (control, relief, interrupts). `joined` holds the answer where it is not "attackers" itself
-    static GuidVector const& Fighters(PlayerbotAI* botAI, GuidVector& joined);
+    // target (control, relief, interrupts). Without those the bot left alone (WorldPvp::LeftAlone). A copy: the walks
+    // over it cast-test and read values, which may rebuild "attackers"
+    static GuidVector Fighters(PlayerbotAI* botAI);
     // The enemy players and pets on the bot that have it not as their victim: a caster who never swings is no attacker
     // to the core
     static uint32 OnBotWithoutSwing(PlayerbotAI* botAI);

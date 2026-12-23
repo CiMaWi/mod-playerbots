@@ -125,6 +125,12 @@ constexpr bool Fights(Entry const& entry)
            (entry.why & (WHY_REF | WHY_ON_BOT | WHY_ON_MATE)) != 0;
 }
 
+// A player or pet counted beside the core's attackers: it fights the bot itself and does not swing at it
+constexpr bool CountsWithoutSwing(UnitKind kind, bool fightsBot, bool swingsAtBot)
+{
+    return kind != UnitKind::Creature && fightsBot && !swingsAtBot;
+}
+
 // "ref+onbot"
 inline std::string WhyText(std::uint8_t why)
 {

@@ -121,6 +121,12 @@ void TestViews()
     Check(!Fights({1, 5.0f, UnitKind::Player, WHY_MINE}), "the bot's own pick alone does not fight");
     Check(!Fights({1, 5.0f, UnitKind::Player, WHY_REF | WHY_THREAT}), "one on the attackers is there already");
     Check(!Fights({1, 5.0f, UnitKind::Creature, WHY_ON_BOT}), "creatures come from the attackers");
+
+    Check(CountsWithoutSwing(UnitKind::Player, true, false) && CountsWithoutSwing(UnitKind::Pet, true, false),
+          "a caster on the bot counts as an attacker");
+    Check(!CountsWithoutSwing(UnitKind::Player, true, true), "one that swings at the bot is counted by the core");
+    Check(!CountsWithoutSwing(UnitKind::Player, false, false), "one on the bot's pet or a member does not count");
+    Check(!CountsWithoutSwing(UnitKind::Creature, true, false), "creatures count by their swings");
 }
 
 void TestWords()

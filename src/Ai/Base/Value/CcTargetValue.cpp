@@ -258,8 +258,7 @@ private:
         if (!trapRead)
         {
             trapRead = true;
-            GuidVector joined;
-            for (ObjectGuid const guid : FightListValue::Fighters(botAI, joined))
+            for (ObjectGuid const guid : FightListValue::Fighters(botAI))
             {
                 Unit* const other = botAI->GetUnit(guid);
                 if (!other || !other->IsAlive())
@@ -359,8 +358,7 @@ Unit* CcTargetValue::Calculate()
     FindTargetForCcStrategy strategy(botAI, qualifier);
     if (!strategy.Begin())
         return nullptr;
-    GuidVector joined;
-    FindTargetAmong(FightListValue::Fighters(botAI, joined), &strategy);
+    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
     return strategy.Finish();
 }
 
@@ -533,8 +531,7 @@ private:
         if (casterRead)
             return caster;
         casterRead = true;
-        GuidVector joined;
-        for (ObjectGuid const guid : FightListValue::Fighters(botAI, joined))
+        for (ObjectGuid const guid : FightListValue::Fighters(botAI))
         {
             Unit* const unit = botAI->GetUnit(guid);
             if (unit && unit->IsAlive() && bot->IsWithinCombatRange(unit, reach) && unit->GetPower(POWER_MANA) > 0)
@@ -575,8 +572,7 @@ Unit* RelieveTargetValue::Calculate()
     FindTargetForRelieveStrategy strategy(botAI, qualifier, keepForCasts);
     if (!strategy.Begin())
         return nullptr;
-    GuidVector joined;
-    FindTargetAmong(FightListValue::Fighters(botAI, joined), &strategy);
+    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
     return strategy.Finish();
 }
 

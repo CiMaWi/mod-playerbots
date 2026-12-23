@@ -478,8 +478,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
 
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
-    GuidVector joined;
-    GuidVector const& attackers = FightListValue::Fighters(botAI, joined);
+    GuidVector const attackers = FightListValue::Fighters(botAI);
     float const range = std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE);
 
     // the group's claims are read at the first cast the tool stops, not on every check (CF.125, what it costs)
