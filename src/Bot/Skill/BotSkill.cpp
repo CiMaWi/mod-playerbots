@@ -96,7 +96,10 @@ SkillReaction::Load BotSkill::ReadLoad() const
     return load;
 }
 
-void BotSkill::ReadOverlooks() { Overlook::Read(overlook, botAI, PlayerbotAI::IsHeal(bot, true)); }
+void BotSkill::ReadOverlooks()
+{
+    Overlook::Read(overlook, botAI, PlayerbotAI::IsHeal(bot, true), PlayerbotAI::IsTank(bot, true));
+}
 
 bool BotSkill::Overlooks(Overlook::Kind kind, Overlook::Occasion& occasion, bool up, std::string_view what, uint32 ref)
 {

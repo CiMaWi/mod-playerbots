@@ -69,14 +69,17 @@ struct Line
 // - it lies above 0: OFF, and the condition goes to the matchups plan as a fault of the tables.
 // Another factor than ON only from a tuning run with `tune=overlook:<factor>` (VS16), which scales every line of a
 // side. No healer table has a Proc row, so there is no line for it
+// Measured 2026-12-23 (7,000 matches 2v2, points of win share while overlooked all the time): Refresh -18.6, Cooldown
+// -11.5 and healers -8.4, Upkeep -7.1. Healers' Upkeep (-7.5) stays OFF until a dungeon shows what late shields do to a
+// group; Situation (-2.7) until the wards against a fear are no longer part of it
 inline constexpr Line LINES[] = {
     {Kind::Proc, false, Tune::Key::OverlookProc, OFF},
-    {Kind::Refresh, false, Tune::Key::OverlookRefresh, OFF},
+    {Kind::Refresh, false, Tune::Key::OverlookRefresh, ON},
     {Kind::Refresh, true, Tune::Key::OverlookRefreshHeal, OFF},
-    {Kind::Upkeep, false, Tune::Key::OverlookUpkeep, OFF},
+    {Kind::Upkeep, false, Tune::Key::OverlookUpkeep, ON},
     {Kind::Upkeep, true, Tune::Key::OverlookUpkeepHeal, OFF},
-    {Kind::Cooldown, false, Tune::Key::OverlookCooldown, OFF},
-    {Kind::Cooldown, true, Tune::Key::OverlookCooldownHeal, OFF},
+    {Kind::Cooldown, false, Tune::Key::OverlookCooldown, ON},
+    {Kind::Cooldown, true, Tune::Key::OverlookCooldownHeal, ON},
     {Kind::Keep, false, Tune::Key::OverlookKeep, OFF},
     {Kind::Keep, true, Tune::Key::OverlookKeepHeal, OFF},
     {Kind::Area, false, Tune::Key::OverlookArea, OFF},
@@ -84,6 +87,9 @@ inline constexpr Line LINES[] = {
     {Kind::Situation, false, Tune::Key::OverlookSituation, OFF},
     {Kind::Situation, true, Tune::Key::OverlookSituationHeal, OFF},
 };
+
+// A tank's effects hold its attackers and keep it alive, which nobody has measured: it never overlooks them by itself
+constexpr bool TankSees(Kind kind) { return kind == Kind::Refresh || kind == Kind::Upkeep; }
 
 // Start values, settled by VS16 [E]: no study has these numbers for this game. Of what newly comes up skill 1 overlooks
 // this share, 99 the other; most of the way is gained early, so a good player rarely overlooks anything
@@ -302,7 +308,7 @@ inline void SetMind(State& state, Mind const& mind)
 // The lines of the bot's role with what its test sets. A stretch of a kind that is off now is over. `Bot` is
 // PlayerbotAI (the selftest has a model)
 template <typename Bot>
-void Read(State& state, Bot const* botAI, bool healer, std::span<Line const> lines = LINES)
+void Read(State& state, Bot const* botAI, bool healer, bool tank, std::span<Line const> lines = LINES)
 {
     float const factor = Tune::Value(botAI, Tune::Key::Overlook, 1.0f);
     for (Eye& eye : state.Eyes)
@@ -317,7 +323,7 @@ void Read(State& state, Bot const* botAI, bool healer, std::span<Line const> lin
             continue;
 
         Eye& eye = state.Eyes[static_cast<std::size_t>(line.kind)];
-        eye.Strength = line.strength * factor;
+        eye.Strength = tank && TankSees(line.kind) ? OFF : line.strength * factor;
         float const forced = Tune::Value(botAI, line.forced, -1.0f);
         eye.Forced = forced < 0.0f ? Force::Nothing : forced > 0.0f ? Force::Always : Force::Never;
     }

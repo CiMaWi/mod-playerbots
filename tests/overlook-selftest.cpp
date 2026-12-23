@@ -130,7 +130,7 @@ Overlook::State StateOf(uint8 wisdom, float strength, bool healer = false, uint6
 {
     Overlook::State state;
     state.What = MindOf(wisdom, guid);
-    Overlook::Read(state, &PLAIN, healer, LinesAt(strength));
+    Overlook::Read(state, &PLAIN, healer, false, LinesAt(strength));
     return state;
 }
 
@@ -160,39 +160,55 @@ void TestLines()
 {
     // every kind has one line a role, and its key forces that kind for that role alone, over the line's strength
     std::set<std::pair<Kind, bool>> seen;
-    bool off = true;
     for (Overlook::Line const& line : Overlook::LINES)
     {
-        off &= line.strength == Overlook::OFF;
         std::string const name = Tune::KEYS[static_cast<std::size_t>(line.forced)].name;
         std::string const expected = "overlook." + Word(line.kind) + (line.healer ? ".heal" : "");
         Overlook::State forced;
         Overlook::State other;
         Bot const bot = Set(name + ":1");
-        Overlook::Read(forced, &bot, line.healer);
-        Overlook::Read(other, &bot, !line.healer);
+        Overlook::Read(forced, &bot, line.healer, false);
+        Overlook::Read(other, &bot, !line.healer, false);
         Check(name == expected && seen.emplace(line.kind, line.healer).second && Only(forced, {line.kind}) &&
                   Only(other, {}) && !Overlook::CanOverlook(forced, line.kind),
               name + " forces its kind for its role alone");
     }
     Check(seen.size() == (Overlook::KIND_COUNT - 1) * 2 - 1, "a line for every kind and role but a healer's proc");
-    // VS18a turns kinds on: then this check names the ones that are
-    Check(off, "every kind starts at OFF");
+    // What VS18a's measurement turned on, by role; a tank sees its effects and forgets only its cooldowns
+    struct Role
+    {
+        char const* name;
+        bool healer;
+        bool tank;
+        std::set<Kind> on;
+    };
+    Role const roles[] = {{"a damage dealer", false, false, {Kind::Refresh, Kind::Upkeep, Kind::Cooldown}},
+                          {"a healer", true, false, {Kind::Cooldown}},
+                          {"a tank", false, true, {Kind::Cooldown}}};
+    for (Role const& role : roles)
+    {
+        Overlook::State shipped;
+        shipped.What = MindOf(1);
+        Overlook::Read(shipped, &PLAIN, role.healer, role.tank);
+        std::set<Kind> overlooked;
+        for (uint32 nowMs = 0; nowMs < 2000000; nowMs += 5000)
+            for (std::size_t kind = 0; kind < Overlook::KIND_COUNT; ++kind)
+                if (Overlook::ComesUp(shipped, static_cast<Kind>(kind), [] { return 3u; }, nowMs))
+                    overlooked.insert(static_cast<Kind>(kind));
+        Check(overlooked == role.on, std::string("at skill 1 ") + role.name + " overlooks the measured kinds alone");
+    }
 
-    Overlook::State shipped;
-    shipped.What = MindOf(1);
-    Overlook::Read(shipped, &PLAIN, false);
-    uint32 asked = 0;
-    for (uint32 nowMs = 0; nowMs < 2000000; nowMs += 5000)
-        for (std::size_t kind = 0; kind < Overlook::KIND_COUNT; ++kind)
-            asked += Overlook::ComesUp(shipped, static_cast<Kind>(kind), [] { return 3u; }, nowMs);
-    Check(asked == 0 && Only(shipped, {}), "with every line OFF skill 1 under load overlooks nothing");
+    // a test can still force a tank
+    Bot const forcedTank = Set("overlook.refresh:1");
+    Overlook::State tank;
+    Overlook::Read(tank, &forcedTank, false, true);
+    Check(Only(tank, {Kind::Refresh}), "a forced kind holds for a tank too");
 
     // a key at 0: never, whatever the line says; another setting changes nothing
     Bot const never = Set("overlook.refresh:0+overlook.area:1");
     Overlook::State state;
     state.What = MindOf(1);
-    Overlook::Read(state, &never, false, LinesAt(1.0f));
+    Overlook::Read(state, &never, false, false, LinesAt(1.0f));
     Check(!Overlook::CanOverlook(state, Kind::Refresh) && !Overlook::CanOverlook(state, Kind::Area) &&
               Overlook::CanOverlook(state, Kind::Proc) && Only(state, {Kind::Area}),
           "a key at 0 switches its kind off, at 1 on for good, the others keep their lines");
@@ -202,7 +218,7 @@ void TestLines()
     {
         Bot const bot = Set(text);
         Overlook::State scaled;
-        Overlook::Read(scaled, &bot, false, LinesAt(0.5f));
+        Overlook::Read(scaled, &bot, false, false, LinesAt(0.5f));
         return scaled.Eyes[static_cast<std::size_t>(Kind::Proc)].Strength;
     };
     Check(strengthBy("overlook:0") == 0.0f && strengthBy("overlook:2") == 1.0f && strengthBy("pace:0") == 0.5f,
@@ -379,12 +395,12 @@ void TestStretch()
         uint32 const from = MomentOf(state, Kind::Upkeep, true, 5000);
         Overlook::ComesUp(state, Kind::Upkeep, calm, from);
         bool const before = Hidden(state, Kind::Upkeep, from);
-        Overlook::Read(state, &PLAIN, false, LinesAt(1.0f));
+        Overlook::Read(state, &PLAIN, false, false, LinesAt(1.0f));
         bool const kept = Hidden(state, Kind::Upkeep, from);
         if (skill)
             Overlook::SetMind(state, MindOf(0));
         else
-            Overlook::Read(state, &PLAIN, false, LinesAt(0.0f));
+            Overlook::Read(state, &PLAIN, false, false, LinesAt(0.0f));
         Check(before && kept && !Hidden(state, Kind::Upkeep, from),
               skill ? "another skill ends a stretch"
                     : "a line that goes off ends its stretch, reading it again does not");
