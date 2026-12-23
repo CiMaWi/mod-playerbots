@@ -548,7 +548,7 @@ PlayerbotAI::~PlayerbotAI()
 }
 
 // The miss switch (Playerbots.Test.MissLog; CS5 design 6.3): a registered pre-gate step whose old guard passes while
-// its bit is clear would be skipped. The owners log their own bits; Order, JumpTest and Dismount keep no other state
+// its bit is clear would be skipped. The owners log their own bits; Order and Dismount keep no other state
 void PlayerbotAI::LogPreGateMisses() const
 {
     uint32 const word = WorkTally::Note(GetWork());
@@ -793,13 +793,9 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
     LightweightPerf::AiScope& perf = frame.perf;
     uint32 const late = frame.late;
 
-    // G5e, G2a and G2g: the tactics' pre-gate hook (the natural stepper, the jump test) while either has work
-    if ((late & (BotWork::PreGateStep | BotWork::JumpTest)) && tactics->PreGate(late))
-    {
-        botTravel->RequestRecheck();
-        NoteReturn(this, "pregate");
-        return true;
-    }
+    // G5e and G2a: the natural pre-gate stepper (a fake cast's cancel instant, a turn's steps) while it has work
+    if (late & BotWork::PreGateStep)
+        tactics->StepNaturalPreGate(getMSTime());
 
     uint32 const maintenanceMs = getMSTime();
     auto* const travel = botTravel->Trip();
@@ -7261,8 +7257,6 @@ std::set<uint32> PlayerbotAI::GetCurrentIncompleteQuestIds()
 
     return result;
 }
-
-// G2g: BotTactics::StepJumpTest (the jump test's step) is in ArenaJump.cpp, beside the commands that arm it
 
 void PlayerbotAI::SetTacticMask(uint32 mask)
 {

@@ -37,11 +37,6 @@ public:
     static bool HandleShowCommand(ChatHandler* handler, char const* args);
     static bool HandleStatsCommand(ChatHandler* handler, char const* args);
     static bool HandleSelftestCommand(ChatHandler* handler, char const* args);
-    // .playerbots tactics cover scan: scans the arena the GM or the harness bot stands in for its pillars (G2d)
-    static bool HandleCoverCommand(ChatHandler* handler, char const* args);
-    // .playerbots tactics jump scan [bot] and .playerbots tactics jump test <map> <id|all> [n] [bot] (G2g)
-    static bool HandleJumpScanCommand(ChatHandler* handler, char const* args);
-    static bool HandleJumpTestCommand(ChatHandler* handler, char const* args);
 };
 
 #endif

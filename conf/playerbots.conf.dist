@@ -1924,9 +1924,6 @@ Playerbots.Natural.Reaction.ServerTickMs = -1
 # G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
 Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
 Playerbots.Natural.Reaction.Reeval.Enable = 0
-# Positioning: regain los, break los and pillar step (G2e, G2f) as reactions, dated from the first look; a reaction only
-# like Movement (no notice counter). Default: 0 (they go at once)
-Playerbots.Natural.Reaction.Positioning.Enable = 0
 
 # Natural cadence: bots in Contexts check their AI at least every CheckMs (20-1000) in combat in a started match
 # (battleground and arena gates open; open-world PvP fights when World is listed) instead of upstream's combat
@@ -2438,7 +2435,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
 # PvP harness's tacticsA= / tacticsB= post it per side for a match); no key switches a tactic on. The keys
 # Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
-# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>] | cover scan | jump scan|test
+# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>]
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
@@ -2452,12 +2449,8 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 #   Defensive   All                        defensives on burst
 #   Protect     Arena,Battleground,World   partner protection
 #   Fake        Arena,Battleground,World   fake casts
-#   Los         Arena,Battleground,World   line of sight regained
-#   Pillar      Arena                      pillar play
-#   Kite        Arena,Battleground,World   kiting
 #   Drink       Arena,Battleground         drinking
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
-#   Jump        Arena                      tactical jumps
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
 
 # Target hold and team plan: the numbers of the Hold and Plan tactics (Playerbots.Tactics.Hold.*, .Focus.*) and of
@@ -2609,13 +2602,8 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
 
-# Line of sight and pillar play (G2e, G2f; the Los tactic, scope Arena,Battleground,World, and the Pillar tactic,
-# scope Arena, in the bot's mask); the numbers are config table rows, documented at LosConfig.
-
-# Kiting, drinking and jumps (G3a, G3b, G2g; the Drink tactic works (G3b), Kite and Jump read their numbers only so far).
-# The Kite (scope Arena,Battleground,World), Drink (scope Arena,Battleground) and Jump (scope Arena) tactics act
-# when the bot's mask holds them.
-# (Kite, Drink and Jump numbers are config table rows, documented at KiteConfig, DrinkConfig and JumpConfig.)
+# Drinking (G3b; the Drink tactic in the bot's mask, scope Arena,Battleground); the numbers are config table rows,
+# documented at DrinkConfig.
 
 #
 #

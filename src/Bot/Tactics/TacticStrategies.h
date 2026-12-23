@@ -36,7 +36,7 @@ struct TacticStrategyRow
 constexpr uint32 TACTICS_HOLD_PLAN = TacticBit(TacticId::Hold) | TacticBit(TacticId::Plan);
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
 
-constexpr std::array<TacticStrategyRow, 14> TACTIC_STRATEGY_ROWS = {{
+constexpr std::array<TacticStrategyRow, 11> TACTIC_STRATEGY_ROWS = {{
     {TACTICS_HOLD_PLAN, "pvp hold", TacticEngine::Combat, false, false},
     {TACTICS_HOLD_PLAN, "arena focus", TacticEngine::Combat, true, false},
     {TACTICS_CC, "tactic cc", TacticEngine::Combat, false, false},
@@ -45,9 +45,6 @@ constexpr std::array<TacticStrategyRow, 14> TACTIC_STRATEGY_ROWS = {{
     {TacticBit(TacticId::Trinket), "pvp trinket", TacticEngine::Combat, false, false},
     {TacticBit(TacticId::Interrupt), "tactic interrupt", TacticEngine::Combat, false, false},
     {TacticBit(TacticId::Defensive), "tactic defensive", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Los), "tactic los", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Pillar), "tactic pillar", TacticEngine::Combat, false, false},
-    {TacticBit(TacticId::Kite), "tactic kite", TacticEngine::Combat, false, false},
     {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::Combat, false, false},
     {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, false, true},
     {TacticBit(TacticId::Drink), "tactic drink", TacticEngine::BattlegroundNonCombat, false, false},

@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "ArenaCoverConfig.h"
+#include "ArenaStart.h"
 #include "Battleground.h"
 #include "BattlegroundDS.h"
 #include "BotTactics.h"
@@ -332,7 +332,7 @@ void NaturalArenaSeen(Player* bot, PathBotState& state, uint32 nowMs)
 }
 
 // No hop before an arena starts, in Dalaran Sewers while the waterfall warns or is on, or in Ring of Valor's first
-// Tactics.Pillar.RvIdleMs (from the bot's first look at the started match: late rather than early)
+// RING_OF_VALOR_IDLE_MS (from the bot's first look at the started match: late rather than early)
 bool NaturalHopArenaOk(Player* bot, PathBotState& state, uint32 nowMs)
 {
     Battleground* bg = bot->InArena() ? bot->GetBattleground() : nullptr;
@@ -344,8 +344,8 @@ bool NaturalHopArenaOk(Player* bot, PathBotState& state, uint32 nowMs)
 
     NaturalArenaSeen(bot, state, nowMs);
 
-    if (bg->GetMapId() == PATH_MAP_RING_OF_VALOR)
-        return getMSTimeDiff(state.ArenaSinceMs, nowMs) >= sPlayerbotAIConfig.TacticPillar.RvIdleMs;
+    if (bg->GetMapId() == ARENA_MAP_RING_OF_VALOR)
+        return getMSTimeDiff(state.ArenaSinceMs, nowMs) >= RING_OF_VALOR_IDLE_MS;
 
     if (bg->GetMapId() == PATH_MAP_DALARAN_SEWERS)
         for (uint32 water : {BG_DS_OBJECT_WATER_1, BG_DS_OBJECT_WATER_2})
@@ -1804,7 +1804,7 @@ bool FleeAction::Execute(Event /*event*/)
         !MoveAway(enemy, sPlayerbotAIConfig.FleeDistance, true))
         return false;
 
-    // G3a: fleeRuns (both arms of a counted match; the Kite tactic zeroes flee for a bot that knows it, DT.3)
+    // G3a: fleeRuns (both arms of a counted match)
     botAI->CountTactic(TacticCounter::FleeRuns);
     return true;
 }

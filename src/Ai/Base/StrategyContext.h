@@ -34,10 +34,8 @@
 #include "GuardStrategy.h"
 #include "GuildStrategy.h"
 #include "ItemFightStrategy.h"
-#include "KiteTacticStrategy.h"
 #include "LfgStrategy.h"
 #include "LootNonCombatStrategy.h"
-#include "LosTacticStrategy.h"
 #include "MaintenanceStrategy.h"
 #include "MarkRtiStrategy.h"
 #include "MeleeCombatStrategy.h"
@@ -97,9 +95,6 @@ public:
         creators["tactic trinket"] = &StrategyContext::tactic_trinket;
         creators["tactic interrupt"] = &StrategyContext::tactic_interrupt;
         creators["tactic defensive"] = &StrategyContext::tactic_defensive;
-        creators["tactic los"] = &StrategyContext::tactic_los;
-        creators["tactic pillar"] = &StrategyContext::tactic_pillar;
-        creators["tactic kite"] = &StrategyContext::tactic_kite;
         creators["tactic drink"] = &StrategyContext::tactic_drink;
         creators["world pvp"] = &StrategyContext::world_pvp;
         creators["distance"] = &StrategyContext::distance;
@@ -171,9 +166,6 @@ private:
     static Strategy* tactic_trinket(PlayerbotAI* botAI) { return new TacticTrinketStrategy(botAI); }
     static Strategy* tactic_interrupt(PlayerbotAI* botAI) { return new TacticInterruptStrategy(botAI); }
     static Strategy* tactic_defensive(PlayerbotAI* botAI) { return new TacticDefensiveStrategy(botAI); }
-    static Strategy* tactic_los(PlayerbotAI* botAI) { return new TacticLosStrategy(botAI); }
-    static Strategy* tactic_pillar(PlayerbotAI* botAI) { return new TacticPillarStrategy(botAI); }
-    static Strategy* tactic_kite(PlayerbotAI* botAI) { return new TacticKiteStrategy(botAI); }
     static Strategy* tactic_drink(PlayerbotAI* botAI) { return new TacticDrinkStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
     static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }

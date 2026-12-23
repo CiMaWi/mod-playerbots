@@ -122,14 +122,10 @@ struct FleeConfig;
 struct FocusConfig;
 struct InterruptConfig;
 struct ItemUseConfig;
-struct JumpConfig;
-struct KiteConfig;
 struct LadderConfig;
 struct LoneKeys;
-struct LosConfig;
 struct MatchLogConfig;
 struct PathConfig;
-struct PillarConfig;
 struct ProfessionConfig;
 struct PvpGearConfig;
 struct PvpTestConfig;
@@ -497,14 +493,8 @@ public:
     QuestingConfig& Questing;
     // Playerbots.ItemUse.*: the item use framework's tuning (control cohort share, timed use grace)
     ItemUseConfig& ItemUse;
-    // Playerbots.Tactics.Los.* (G2e) and .Pillar.* (G2f): the numbers of those tactics (ArenaCover.h)
-    LosConfig& TacticLos;
-    PillarConfig& TacticPillar;
-    // Playerbots.Tactics.Kite.* (G3a), .Drink.* (G3b) and .Jump.* (G2g): the numbers of those tactics
-    // (ArenaKiteConfig.h)
-    KiteConfig& TacticKite;
+    // Playerbots.Tactics.Drink.* (G3b): the numbers of that tactic (ArenaDrinkConfig.h)
     DrinkConfig& TacticDrink;
-    JumpConfig& TacticJump;
 
     bool FreeMethodLoot;
     int32 LootNeedRollLevel;
