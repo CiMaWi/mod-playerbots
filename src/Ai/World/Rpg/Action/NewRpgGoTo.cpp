@@ -755,13 +755,13 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     // The judge: one path query, asked by step 4 alone and only for a new place or a changed move: one search (pathing
     // PA5, PA115b). An approach orders the furthest point of that path within the follower's lookahead
     // (TravelWalk::OrderPoint); a local piece asks and orders as before
-    // endX, endY: the walk's own end, the judged way's end where an approach orders a point within its lookahead
+    // endX, endY, endZ: the walk's own end, the judged way's end where an approach orders a point within its lookahead
     struct
     {
         float x, y, z;
         uint32 type;
         float lastStep;
-        float endX, endY;
+        float endX, endY, endZ;
     } order{};
     auto const judge = [&]
     {
@@ -813,7 +813,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
         bool carried = ::GoTo::Carried(answer.type, lastStep, endYards, reach);
-        order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y};
+        order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y, end.z};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point
         if (carried && trips)
@@ -825,6 +825,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             order.z = cut.z;
             order.endX = cut.x;
             order.endY = cut.y;
+            order.endZ = cut.z;
         }
         // An approach orders the furthest point of the judged way within the follower's lookahead
         // (TravelWalk::OrderPoint). The judged call is the point move's own (one search, pathing PA115b; until then a
@@ -941,7 +942,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
                                          order.lastStep))
                             return false;
                         // AT61b: the walk's choice judges on to the walk's own end (an approach's way's end)
-                        Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY);
+                        Steering::NoteWalkEnd(botAI, order.x, order.y, order.endX, order.endY, order.endZ);
                         return true;
                     },
                     [](char const*) {});

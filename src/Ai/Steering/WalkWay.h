@@ -16,6 +16,7 @@
 #include "G3D/Vector3.h"
 #include "SteeringRules.h"
 #include "WalkChoiceRules.h"
+#include "WayRouteRules.h"
 
 class Player;
 class PlayerbotAI;
@@ -48,6 +49,19 @@ struct WayStore
     std::size_t markCount = 0;
     std::uint32_t markedMs = 0;
     std::unique_ptr<WayRoundRules::Floor> floor;  // about 70 KB
+    // The route as the bot walked it when the walk source took it over, and the wanted creature its end goes along with
+    WayRouteRules::Route route;
+    std::uint64_t endUnit = 0;
+    WayRoundRules::Spot endOff;
+    // What the way that is walked keeps to each circle of its question (WalkState::found)
+    std::array<SteeringRules::WayEdge, WayRoundRules::CIRCLES_MAX> edges{};
+    std::size_t edgeCount = 0;
+    std::uint32_t calledMs = 0;  // the last StepWay
+    std::uint32_t gaveUpMs = 0;
+    // The answer of the last row
+    WalkChoiceRules::Answer told = WalkChoiceRules::Answer::Nothing;
+    WalkChoiceRules::Why toldWhy = WalkChoiceRules::Why::Clear;
+    std::uint64_t toldCreature = 0;
 };
 
 // The circles of the awareness picture now, all shut, but for the `wanted` ids and the busy creatures. The places are
@@ -67,6 +81,9 @@ void FreeWay(WayStore& way);
 
 // The ground's answer for one straight piece from `from` (Steering.cpp, §8)
 SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards);
+// The same for a bot on a way (AV4a): a piece that falls short is asked from its far end too, which lies at height
+// `farZ` or within WayCircleRules::STANDS_HEIGHT of it
+SteeringRules::GroundAnswer GroundOnWay(Player* bot, G3D::Vector3 const& from, float angle, float yards, float farZ);
 }  // namespace Steering
 
 #endif

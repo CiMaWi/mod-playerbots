@@ -129,6 +129,16 @@ void TestLattice()
     }
 }
 
+void TestBehind()
+{
+    Check(WholeFromBehind(true, 24.9f, 21.3f, 24.9f, 20.2f), "a line whole from its far end has floor");
+    Check(WholeFromBehind(true, 20.7f, 138.5f, 21.5f, 139.4f), "a bot beside the mesh stands on its edge");
+    Check(!WholeFromBehind(true, 23.8f, 21.3f, 24.9f, 20.2f),
+          "a line that falls short from its far end proves nothing");
+    Check(!WholeFromBehind(true, 24.9f, 12.0f, 24.9f, 20.2f), "a line that ends under the start is another floor's");
+    Check(!WholeFromBehind(false, 0.0f, 20.2f, 0.9f, 20.2f), "a short line whose far end stands on no floor has none");
+}
+
 void TestFloor()
 {
     // A lower storey first, then the bot's own: the bot's stays whole
@@ -157,6 +167,7 @@ void All()
 {
     TestCircles();
     TestLattice();
+    TestBehind();
     TestFloor();
 }
 }  // namespace
@@ -169,7 +180,7 @@ int main()
     int missed = 0;
     quiet = true;
     for (Mutant const one : {Mutant::BusyHasCircle, Mutant::PictureIsNew, Mutant::StaysBehind, Mutant::LatticeOfTheBot,
-                             Mutant::CutsTheLast, Mutant::OnePiece})
+                             Mutant::CutsTheLast, Mutant::OnePiece, Mutant::LandsBelow, Mutant::StandsNowhere})
     {
         mutant = one;
         failed = 0;
@@ -180,6 +191,6 @@ int main()
             ++missed;
         }
     }
-    std::printf("way-circle: %d passed, %d failed\n", good + 6 - missed, bad + missed);
+    std::printf("way-circle: %d passed, %d failed\n", good + 7 - missed, bad + missed);
     return bad + missed ? 1 : 0;
 }

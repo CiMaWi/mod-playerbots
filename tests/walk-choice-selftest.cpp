@@ -287,6 +287,26 @@ void ByHand()
     }
     ++world;
     {
+        // A way 0.3 yd beside the circle of a creature to fight is that fight; 1.2 yd beside it is a way round. A bot
+        // that is so near already goes on beside it
+        Hand hand(Entry::Fight, true);
+        hand.circle.at.y = hand.circle.radius + 0.3f;
+        hand.Step();
+        Check(1, hand.out.answer == Answer::Fight && hand.out.why == Why::Enters && hand.out.creature == 7,
+              "a way beside a creature to fight is no fight", static_cast<float>(hand.out.answer));
+        Hand apart(Entry::Fight, true);
+        apart.circle.at.y = apart.circle.radius + 1.2f;
+        apart.Step();
+        Check(1, apart.out.answer == Answer::Round, "a way outside every circle is a fight",
+              static_cast<float>(apart.out.answer));
+        Hand near(Entry::Fight, true);
+        near.circle.at = {0.0f, near.circle.radius + 0.3f, 0.0f};
+        near.Step();
+        Check(1, near.out.answer == Answer::Round, "a bot beside a circle that goes on enters it",
+              static_cast<float>(near.out.answer));
+    }
+    ++world;
+    {
         // Another result starts the count anew
         Hand hand(Entry::Shut, false);
         hand.told.result = Result::Bounds;
@@ -829,7 +849,7 @@ void CheckKept(Trip const& trip, WalkIn const& in, WalkOut const& out)
     {
         Circle const& circle = in.way.circles[c];
         bool const goes = out.answer == Answer::Fight && circle.id == out.creature;
-        float const slack = goes ? SLACK : -SLACK;
+        float const slack = goes ? BESIDE_YARDS + SLACK : -SLACK;
         float const until = std::min(length, goes ? NEXT_YARDS + 1.0f + STEP : NEXT_YARDS);
         for (float yards = 0.0f; yards <= until && enters[c] == NO_WAY; yards += STEP)
             if (WayRoundRules::EdgeAt(circle, Between(trip.bot, out.aim, length > 0.0f ? yards / length : 0.0f),
@@ -1065,7 +1085,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 15> MUTANTS{{
+constexpr std::array<MutantRow, 16> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
@@ -1081,6 +1101,7 @@ constexpr std::array<MutantRow, 15> MUTANTS{{
     {Mutant::StruckRoundEnds, "gives up when the way round is struck", 4},
     {Mutant::RouteIntoTwo, "fights on the route right beside another", 1},
     {Mutant::PlaceAtTheQuestion, "begins a new place at the next question", 3},
+    {Mutant::EntersAtTheEdge, "goes round inside the yard the layer keeps", 1},
 }};
 }  // namespace
 

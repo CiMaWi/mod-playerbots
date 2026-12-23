@@ -1811,6 +1811,13 @@
             "success": "way-circle: \\d+ passed, 0 failed"
         },
         {
+            "file": "way-route-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "success": "way-route: \\d+ passed, 0 failed"
+        },
+        {
             "file": "way-round-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"

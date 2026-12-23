@@ -133,7 +133,7 @@ struct Walker
     std::unique_ptr<Floor> floor = std::make_unique<Floor>();
     std::unique_ptr<Scratch> scratch = std::make_unique<Scratch>();
     Walk walk;
-    std::vector<Piece> passed;
+    std::vector<Piece> passed;  // since the floor was read
     long asked = 0;
     double us = 0.0;
     std::size_t allocated = 0;
@@ -141,7 +141,7 @@ struct Walker
     std::set<std::uint64_t> known;  // the circles in sight at a question so far
     bool learned = false;           // the last question met a circle or ground it did not know before
 
-    explicit Walker(World const& made) : w(made), bot(made.route.front()), route(made.route) { passed.reserve(256); }
+    explicit Walker(World const& made) : w(made), bot(made.route.front()), route(made.route) { passed.reserve(4096); }
 
     void Ground()
     {
@@ -160,6 +160,7 @@ struct Walker
                     points.push_back({at, 1});
             }
         floor->Build(bot, points.data(), points.size());
+        passed.clear();
     }
 
     Input In() const
@@ -180,7 +181,6 @@ struct Walker
     {
         learned = false;
         Ground();
-        passed.clear();
         asked = 0;
         auto const ground = [this](Spot const& a, Spot const& b)
         {
@@ -197,10 +197,12 @@ struct Walker
             if (InSight(in, circle))
                 learned = known.insert(circle.id).second || learned;
         std::size_t const before = allocations;
+        keptShort = false;
         auto const start = std::chrono::steady_clock::now();
         Answer const answer = WayRoundRules::Ask(in, *floor, walk, *scratch, ground);
         us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
         allocated = allocations - before;
+        learned = learned || keptShort;
         return answer;
     }
 
@@ -1053,6 +1055,32 @@ void FightOutside()
           static_cast<float>(through.enters), through.cost);
 }
 
+// W9: the walk's own end in the circle of one creature to fight is reached, by way of the fight; in two it is not
+void EndInFights()
+{
+    auto const fight = [](float x, float y)
+    {
+        Circle circle = ShutAt(x, y, 12.0f);
+        circle.entry = Entry::Fight;
+        circle.fightSeconds = 5.0f;
+        return circle;
+    };
+    Spot const goal{40.0f, 0.0f, 0.0f};
+    // From 1.5 yd before the circle: no place on the route is 3 yd outside it
+    World const one = Drawn({31.5f, 0.0f, 0.0f}, goal, {fight(45.0f, 0.0f)});
+    Answer const in = Walker(one).Ask();
+    Check(9, Found(in) && in.enters == 0, "an end in one creature's circle is no end", static_cast<float>(in.enters));
+    World const two = Drawn(Spot{}, goal, {fight(45.0f, -8.0f), fight(45.0f, 8.0f)});
+    Check(9, !Found(Walker(two).Ask()), "a way ends in two creatures' circles");
+    // Round a shut circle on the route to an end half a yard outside the fight's circle, then outside two: the way
+    // itself is in neither
+    World w = Drawn(Spot{}, goal, {ShutAt(25.0f, 0.0f, 8.0f), fight(52.5f, 0.0f)});
+    Check(9, Found(Walker(w).Ask()), "an end beside one creature's circle is no end");
+    w.circles.push_back(fight(40.0f, 12.5f));
+    w.circles.back().id = 3;
+    Check(9, !Found(Walker(w).Ask()), "a way ends beside two creatures' circles");
+}
+
 // W4: the route itself runs through a gap of 1.4 yd between two circles, narrower than the lattice
 void NarrowGap()
 {
@@ -1095,6 +1123,17 @@ void SwayingCreature()
         float const is = Turned(now.way, middle);
         Check(5, Found(now) && was * is > 0.0f, "a swaying creature changes the side", was, is);
     }
+}
+
+// W7: two walls beside the route use up the first question; one more from the same place finds the way
+void CutShort()
+{
+    World w = Drawn({-67.92f, 68.92f, 0.0f}, {-32.88f, 77.99f, 0.0f}, {ShutAt(-55.80f, 87.86f, 14.52f)});
+    w.route = {w.route[0], {-56.89f, 76.85f, 0.0f}, {-42.60f, 72.23f, 0.0f}, w.goal};
+    w.walls = {{{-36.67f, 52.84f, 0.0f}, {-26.38f, 57.70f, 0.0f}}, {{-49.97f, 67.70f, 0.0f}, {-48.59f, 47.64f, 0.0f}}};
+    Walker walker(w);
+    Check(7, walker.Ask().result == Result::Bounds, "the first question is not cut short");
+    Check(7, Found(walker.Ask()), "a search cut short does not go on at the next question");
 }
 
 // W7: 32 circles, all of them on a path in the disc, with walls across
@@ -1174,11 +1213,13 @@ void All(int worlds)
     NamedEnds();
     HeightBands();
     TwoFights();
+    EndInFights();
     WayOut();
     FightOutside();
     NarrowGap();
     TwoPockets();
     SwayingCreature();
+    CutShort();
     double most = 0.0;
     Worst(dice, worlds / 4, most);
     NearEnds(dice, worlds / 2);
@@ -1192,7 +1233,7 @@ struct MutantRow
     void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, 15> MUTANTS{{
+constexpr std::array<MutantRow, 18> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
@@ -1208,6 +1249,9 @@ constexpr std::array<MutantRow, 15> MUTANTS{{
     {Mutant::EndKeepsMargin, "holds the walk's end to 3 yd", 8},
     {Mutant::TwoFightsAtOnce, "goes from one fight's circle into another's", 9},
     {Mutant::BandExact, "takes a height band as it is on the lattice's heights", 1},
+    {Mutant::AnswersForgotten, "asks the ground the same again at the next question", 7, CutShort},
+    {Mutant::EndOutsideFights, "ends no way in the circle of a creature to fight", 9, EndInFights},
+    {Mutant::EndInTwoFights, "ends a way in two creatures' circles", 9, EndInFights},
 }};
 }  // namespace
 

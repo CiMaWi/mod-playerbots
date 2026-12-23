@@ -96,8 +96,8 @@ struct WayAsks
         }
         auto const ground = [this](Spot const& a, Spot const& b)
         {
-            return GroundAt(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x),
-                            WayRoundRules::Yards(a, b))
+            return GroundOnWay(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x),
+                               WayRoundRules::Yards(a, b), b.z)
                 .reached;
         };
         WayRoundRules::Answer answer;

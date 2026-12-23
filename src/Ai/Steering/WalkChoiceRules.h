@@ -26,7 +26,8 @@ constexpr std::uint32_t WAIT_ALL_MS = 30000;
 constexpr float WAIT_PLACE_YARDS = 10.0f;  // one place reaches this far from where the wait began
 constexpr float WAIT_ANEW_YARDS = 25.0f;   // all waits count anew once the least cost left fell by this
 constexpr float WAIT_KEEP_YARDS = 5.0f;    // a waiting bot stands this far outside every circle; the layer keeps it
-constexpr float BESIDE_YARDS = 1.0f;       // a fight on the route has no other circle this near
+constexpr float BESIDE_YARDS = 1.0f;  // so near a creature to fight counts as in its circle; no other is, at a fight
+constexpr float NEARER_YARDS = 0.1f;  // a way that leads on by this much leads nearer to a circle
 constexpr std::uint32_t PROGRESS_MS = 20000;
 constexpr float PROGRESS_YARDS = 10.0f;
 constexpr std::uint8_t CUT_SHORT_MAX = 4;  // this many searches cut short in a row are no way
@@ -50,7 +51,8 @@ enum class Mutant : std::uint8_t
     ForgetsTheHidden,
     StruckRoundEnds,
     RouteIntoTwo,
-    PlaceAtTheQuestion
+    PlaceAtTheQuestion,
+    EntersAtTheEdge
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -199,17 +201,27 @@ struct Entered
 };
 
 // The circles that the way enters from the bot on. One the bot stands in is left, not entered, save the creature it
-// goes to fight
+// goes to fight. A creature to fight counts from BESIDE_YARDS on (AV.28), as the search prices it: the layer keeps that
+// far off, so a bot told to go round past a nearer one would stand. A bot already that near enters where the way leads
+// nearer
 inline Entered EnteredBy(WayRoundRules::Input const& in, WayRoundRules::Way const& way, std::size_t ahead,
                          std::uint64_t fights)
 {
     using WayRoundRules::Entry;
 
     std::uint32_t among = 0;
+    std::array<float, WayRoundRules::CIRCLES_MAX> within{};
     for (std::size_t c = 0; c < in.circleCount; ++c)
     {
         WayRoundRules::Circle const& circle = in.circles[c];
-        bool const stands = WayRoundRules::EdgeAt(circle, in.bot, 0.0f) < 0.0f;
+        float const here = WayRoundRules::EdgeAt(circle, in.bot, 0.0f);
+        bool const stands = here < 0.0f;
+        if (circle.entry == Entry::Fight)
+            within[c] = std::max(0.0f, std::min(BESIDE_YARDS, here - NEARER_YARDS));
+#ifdef WALK_CHOICE_RULES_MUTANTS
+        if (Is(Mutant::EntersAtTheEdge))
+            within[c] = 0.0f;
+#endif
         if (circle.entry != Entry::Unseen && WayRoundRules::InSight(in, circle) &&
             (!stands || (circle.entry == Entry::Fight && circle.id == fights)))
             among |= 1u << c;
@@ -229,7 +241,7 @@ inline Entered EnteredBy(WayRoundRules::Input const& in, WayRoundRules::Way cons
             for (std::size_t c = 0; c < in.circleCount; ++c)
             {
                 WayRoundRules::Circle const& circle = in.circles[c];
-                if (!(among >> c & 1u) || WayRoundRules::EdgeAt(circle, spot, along / in.speed) >= 0.0f)
+                if (!(among >> c & 1u) || WayRoundRules::EdgeAt(circle, spot, along / in.speed) >= within[c])
                     continue;
                 if (circle.entry == Entry::Shut)
                 {

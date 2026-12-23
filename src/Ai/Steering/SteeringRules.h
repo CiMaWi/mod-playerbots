@@ -2004,6 +2004,7 @@ struct WalkEnd
     Point order;
     Point end;
     bool noted = false;
+    float endZ = 0.0f;
 };
 
 // AT61b: the end the bot's point order walks to, and whether its spline is a piece of the way on to it: the noted

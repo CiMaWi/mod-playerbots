@@ -30,6 +30,9 @@ static_assert(AwarenessRules::PATH_AHEAD_POINTS <= WayRoundRules::AHEAD_MAX);
 
 // The floor's height band, up and down from the bot: the highest straight climb the cells join over the disc
 constexpr float FLOOR_BAND_YARDS = WayRoundRules::CLIMB * WayRoundRules::FLOOR_RADIUS_YARDS;
+// How far on the map and in height a place may lie from the floor it stands on, as Acore::Straight::PlaceOf has it
+constexpr float STANDS_YARDS = 1.0f;
+constexpr float STANDS_HEIGHT = 3.0f;
 
 #ifdef WAY_CIRCLE_RULES_MUTANTS
 // The selftest's wrong rules; none of it exists outside the test's build
@@ -41,7 +44,9 @@ enum class Mutant : std::uint8_t
     StaysBehind,
     LatticeOfTheBot,
     CutsTheLast,
-    OnePiece
+    OnePiece,
+    LandsBelow,
+    StandsNowhere
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -120,6 +125,24 @@ inline float LatticeOffset(float centre)
     double const step = WayRoundRules::FLOOR_STEP_YARDS;
     float const offset = static_cast<float>(std::ceil(centre / step) * step - centre);
     return offset < WayRoundRules::FLOOR_STEP_YARDS ? offset : 0.0f;
+}
+
+// The straight line of `yards` from a place at height `z` has floor when asked from its far end, which stands on the
+// floor (`stands`): `reached` of it, ending at `endZ`. The route's points are corners of the mesh and the bot may stand
+// just beside it: a line that starts there may end at once
+inline bool WholeFromBehind(bool stands, float reached, float endZ, float yards, float z)
+{
+    // Without it a line no longer than STANDS_YARDS would be whole with no floor at all
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    stands = stands || Is(Mutant::StandsNowhere);
+#endif
+    if (!stands)
+        return false;
+    bool lands = std::abs(endZ - z) <= STANDS_HEIGHT;
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    lands = lands || Is(Mutant::LandsBelow);
+#endif
+    return lands && reached + STANDS_YARDS >= yards;
 }
 
 // More points than the floor has cells: only those nearest to the bot's height stay. heightOf(point): its height

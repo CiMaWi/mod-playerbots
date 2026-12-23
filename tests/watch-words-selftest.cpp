@@ -16,6 +16,7 @@
 #include "QuestOrderTypes.h"
 #include "SteeringRules.h"
 #include "TravelLegRules.h"
+#include "WalkChoiceRules.h"
 #include "WatchWords.h"
 
 namespace
@@ -106,10 +107,25 @@ void EveryWordHasASentence()
         Worded(Kind::Walk, "engaged", SR::WordOf(static_cast<SR::WalkWhy>(why)));
     for (char const* why : {"flight", "sight", "vehicle", "already", "other", "nofight", "left_alone", "immune"})
         Worded(Kind::Walk, "refused", why);
+    // AV4a: the walk's one answer, its attack and its hand-back
+    using WalkAnswer = WalkChoiceRules::Answer;
+    using WalkWhy = WalkChoiceRules::Why;
+    for (int why = 0; why <= static_cast<int>(WalkWhy::Struck); ++why)
+    {
+        char const* const word = WalkChoiceRules::WordOf(static_cast<WalkWhy>(why));
+        for (int answer = 1; answer <= static_cast<int>(WalkAnswer::GiveUp); ++answer)
+            Worded(Kind::Walk, WalkChoiceRules::WordOf(static_cast<WalkAnswer>(answer)), word);
+        Worded(Kind::Walk, "engaged", word);
+        Worded(Kind::Walk, "back", word);
+    }
+    Reads(Numbered(Kind::Walk, "fight", "enters", 22.0f, {{"guid", 7.0f}, {"price", 14.0f}}),
+          Names{"Young Forest Bear", "", "", ""},
+          "Young Forest Bear is in my way, 22 yd away: fighting it, it takes about 14 s");
+    Reads(Numbered(Kind::Walk, "give_up", "struck", 0.0f), {}, "Giving this way up: I get no farther");
     // The attack door's line of sight (CombatTarget::InvalidCause, EngineRules::Refusal) says why, as `sight` does
     Reads(Numbered(Kind::Walk, "refused", "los", 40.0f), Names{"Young Forest Bear", "", "", ""},
           "Cannot attack Young Forest Bear from here: I cannot see it");
-    for (char const* why : {"clear", "dry", "fight", "net", "taken", "attack", "again"})
+    for (char const* why : {"clear", "dry", "fight", "net", "taken", "attack", "again", "arrived"})
         Worded(Kind::Walk, "back", why);
 
     // shift: a lead's two kinds of ground, its ends

@@ -54,6 +54,7 @@ constexpr std::size_t CELLS_MAX = 2048;
 constexpr std::size_t SEARCHES_MAX = 4;
 constexpr std::size_t QUESTIONS_MAX = 12;
 constexpr std::size_t QUESTIONS_KEPT = 5;  // not spent on looks beside: the next ways need them
+constexpr std::size_t ASKED_MAX = 64;      // ground answers kept with the floor, the oldest go first
 
 constexpr float NO_WAY = std::numeric_limits<float>::infinity();
 constexpr float NO_BAND = 1.0e9f;
@@ -78,9 +79,13 @@ enum class Mutant : std::uint8_t
     NoBounds,
     EndKeepsMargin,
     TwoFightsAtOnce,
-    BandExact
+    BandExact,
+    AnswersForgotten,
+    EndOutsideFights,
+    EndInTwoFights
 };
 inline Mutant mutant = Mutant::None;
+inline bool keptShort = false;  // a kept answer that fell short was used: the caller's ground was not asked
 inline bool Is(Mutant one) { return mutant == one; }
 #endif
 
@@ -89,6 +94,8 @@ struct Spot
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
+
+    bool operator==(Spot const&) const = default;
 };
 
 inline float Yards(Spot const& a, Spot const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -200,7 +207,16 @@ constexpr int FLOOR_SIDE = 2 * FLOOR_HALF + 1;
 constexpr std::array<std::array<int, 2>, 8> NEIGHBOURS{
     {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}}};
 
-// The floor of one disc as cells joined to their neighbours. A closed step stays closed as long as the floor is kept
+// A ground question and its answer: how many yards of the straight line have floor
+struct Asked
+{
+    Spot from;
+    Spot to;
+    float reached = 0.0f;
+};
+
+// The floor of one disc as cells joined to their neighbours. A closed step stays closed as long as the floor is kept,
+// and so do the ground's answers: a question from the same place goes on where the last one was cut short
 struct Floor
 {
     Spot middle;
@@ -212,6 +228,10 @@ struct Floor
     std::array<std::uint16_t, CELLS_MAX> next{};  // the next storey over the same lattice point
     std::array<std::uint16_t, FLOOR_SIDE * FLOOR_SIDE> first{};
     std::array<std::array<std::uint16_t, 8>, CELLS_MAX> joined{};
+    std::array<Asked, ASKED_MAX> asked{};
+    std::size_t askedCount = 0;  // may pass ASKED_MAX: the next one's place is the rest
+    Spot askedAt;                // the bot's place at the last question, and the first answer since it stands there
+    std::size_t askedHere = 0;
 
     std::uint16_t FirstAt(int i, int j) const
     {
@@ -243,6 +263,7 @@ struct Floor
         midJ = Index(around.y);
         count = 0;
         full = false;
+        askedCount = askedHere = 0;
         first.fill(NO_CELL);
         for (std::size_t p = 0; p < pointCount; ++p)
         {
@@ -427,12 +448,6 @@ struct Scratch
         Spot from;
         Spot to;
     };
-    struct Asked
-    {
-        Spot from;
-        Spot to;
-        float reached;
-    };
 
     std::array<float, CELLS_MAX + 1> cost{};
     std::array<float, CELLS_MAX + 1> yards{};
@@ -451,7 +466,6 @@ struct Scratch
     std::array<Queued, CELLS_MAX * 8 + 64> queue{};
     std::array<Sample, SAMPLES_MAX> samples{};
     std::array<std::array<std::uint16_t, 2>, QUESTIONS_MAX * 2> barred{};
-    std::array<Asked, QUESTIONS_MAX * 4> asked{};
     std::array<End, QUESTIONS_MAX * 2> ends{};
     std::array<std::array<Spot, 2>, QUESTIONS_MAX * 4> walls{};
     Chain found;
@@ -472,6 +486,10 @@ public:
     Answer Ask(Walk& walk)
     {
         Answer answer;
+#ifdef WAY_ROUND_RULES_MUTANTS
+        if (Is(Mutant::AnswersForgotten))
+            _floor.askedCount = 0;
+#endif
         Circles(walk);
         Samples();
         for (std::size_t i = 0; i < _sampleCount; ++i)
@@ -491,6 +509,7 @@ public:
         }
 
         Cells();
+        GoOn();
         float keptCost = NO_WAY;
         if (has)
         {
@@ -524,6 +543,7 @@ public:
             {
                 // The walls are partly a guess: search again with the closed steps alone
                 _endCount = _wallCount = 0;
+                _guesses = false;
                 continue;
             }
             if (cost == NO_WAY)
@@ -745,12 +765,29 @@ private:
         return shuts;
     }
 
-    float EndEdge(Scratch::Sample const& sample, float yards) const
+    // How far a place where the way may end lies outside every circle. walkEnd: the walk's own end, which may lie in
+    // the circle of one creature to fight, or within CELL_MARGIN_YARDS of it (AV.28)
+    float EndEdge(Scratch::Sample const& sample, float yards, bool walkEnd) const
     {
         float edge = NO_WAY;
+        float fight = NO_WAY;
+        int fights = 0;
         for (std::uint32_t left = _active; left; left &= left - 1)
-            edge = std::min(edge, EdgeAt(_in.circles[Lowest(left)], sample.at, yards / _in.speed));
-        return edge;
+        {
+            Circle const& circle = _in.circles[Lowest(left)];
+            float const one = EdgeAt(circle, sample.at, yards / _in.speed);
+            bool const spared = walkEnd && circle.entry == Entry::Fight && one < CELL_MARGIN_YARDS;
+            fights += spared;
+            float& least = spared ? fight : edge;
+            least = std::min(least, one);
+        }
+#ifdef WAY_ROUND_RULES_MUTANTS
+        if (Is(Mutant::EndOutsideFights))
+            return std::min(edge, fight);
+        if (Is(Mutant::EndInTwoFights))
+            return edge;
+#endif
+        return fights > 1 ? std::min(edge, fight) : edge;
     }
 
     // The route's own cost from sample i, reached after `yards`
@@ -1060,7 +1097,7 @@ private:
             float const reached = _s.yards[v] + length;
             // The walk's own end is where it lies: only a return to the route keeps the layer's margin
             bool const final = i + 1 == _sampleCount && _beyondRoute == 0.0f;
-            if (EndEdge(sample, reached) < (final && !EndKeepsMargin() ? CELL_MARGIN_YARDS : MEET_YARDS) ||
+            if (EndEdge(sample, reached, final) < (final && !EndKeepsMargin() ? CELL_MARGIN_YARDS : MEET_YARDS) ||
                 Walled(at, sample.at))
                 return;
             Priced const link = Line(at, sample.at, _s.yards[v], 0.0f, false, _active);
@@ -1283,6 +1320,28 @@ private:
         chain.joins = before + _s.extension.joins - 1;
     }
 
+    // Asked again from the same place: what fell short there is known before the first search
+    void GoOn()
+    {
+        if (!(_floor.askedAt == _in.bot))
+        {
+            _floor.askedAt = _in.bot;
+            _floor.askedHere = _floor.askedCount;
+            return;
+        }
+        std::size_t const oldest = _floor.askedCount - std::min(_floor.askedCount, ASKED_MAX);
+        for (std::size_t i = std::max(_floor.askedHere, oldest); i < _floor.askedCount; ++i)
+        {
+            Asked const& one = _floor.asked[i % ASKED_MAX];
+            if (one.reached + REACH_SLACK_YARDS >= Yards(one.from, one.to))
+                continue;
+            NoteEnd(one.from, one.to, one.reached);
+            std::uint16_t const cell = one.from == _in.bot ? _floor.CellAt(one.to) : NO_CELL;
+            if (cell != NO_CELL && _floor.cells[cell].at == one.to && _barredCount < _s.barred.size())
+                _s.barred[_barredCount++] = {START, cell};
+        }
+    }
+
     // How far the ground goes from a to b; negative when no question is left
     float Reached(Spot const& a, Spot const& b)
     {
@@ -1290,13 +1349,19 @@ private:
         if (Is(Mutant::NoGround))
             return Yards(a, b);
 #endif
-        for (std::size_t i = 0; i < _questions; ++i)
-            if (Yards(_s.asked[i].from, a) == 0.0f && Yards(_s.asked[i].to, b) == 0.0f)
-                return _s.asked[i].reached;
+        for (std::size_t i = 0; i < std::min(_floor.askedCount, ASKED_MAX); ++i)
+            if (_floor.asked[i].from == a && _floor.asked[i].to == b)
+            {
+#ifdef WAY_ROUND_RULES_MUTANTS
+                keptShort = keptShort || _floor.asked[i].reached + REACH_SLACK_YARDS < Yards(a, b);
+#endif
+                return _floor.asked[i].reached;
+            }
         if (_questions >= QuestionsMost())
             return -1.0f;
+        ++_questions;
         float const reached = std::max(0.0f, _ground(a, b));
-        _s.asked[_questions++] = {a, b, reached};
+        _floor.asked[_floor.askedCount++ % ASKED_MAX] = {a, b, reached};
         return reached;
     }
 
@@ -1363,7 +1428,7 @@ private:
                     return Drawn::NoMore;
                 if (reached + REACH_SLACK_YARDS < Yards(from, until))
                 {
-                    if (NoteEnd(from, until, reached))
+                    if (_guesses && NoteEnd(from, until, reached))
                         LookBeside(from, until);
                     for (std::size_t k = at; to > at + 1 && k < to; ++k)
                         if (Walled(chain.points[k].at, chain.points[k + 1].at))
@@ -1529,6 +1594,7 @@ private:
     std::size_t _wallCount = 0;
     float _beyondRoute = 0.0f;
     bool _routeFailed = false;
+    bool _guesses = true;  // where the ground ended is taken for a wall
     Way _drawn;
     float _drawnCost = NO_WAY;
 };

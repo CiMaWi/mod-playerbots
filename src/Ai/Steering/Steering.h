@@ -259,6 +259,10 @@ struct Store
     std::uint32_t shiftSteps = 0;
     // AV4a: freed at the walk's end; a death, a teleport and a change of map end it too
     std::unique_ptr<WayStore> way;
+    // The walk's answer now (WalkChoiceRules::WordOf; null: none) and its creature; the time its source held the bot
+    char const* walkWord = nullptr;
+    std::uint64_t walkCreature = 0;
+    std::uint32_t walkHeldMs = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -309,7 +313,7 @@ void NoteRefusedAttack(PlayerbotAI* botAI, Unit const* target, char const* why);
 // AT61b: a walk ordered a carried piece of its way (the travel walk, GoTo's approach): the order's point and the walk's
 // own end, which the walk's choice judges a creature the bot can take on (SteeringRules::OrderEndOf). After the order
 // was given, on the bot's map thread
-void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY);
+void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, float endY, float endZ);
 // AU1: whoever orders a walk may name the creature it walks to fight. The walk neither goes round, waits for nor holds
 // off that creature (it is one of TargetsOf's slots), and never opens that fight itself: the caller pulls. The stamp
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
