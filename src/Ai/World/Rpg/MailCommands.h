@@ -17,6 +17,9 @@ bool HandleMailStatusCommand(ChatHandler* handler, char const* args);
 // playerbots mail visit [<bot name>]: sends a persistent bot to the nearest mailbox on its map for one visit
 // (MailVisit.h); without a name, the visit counters
 bool HandleMailVisitCommand(ChatHandler* handler, char const* args);
+// playerbots mail send <bot name> <receiver> [money=<copper>] [item=<entry>]...: the same visit with a mail to send
+// (guilds WGU4a); each item= is one whole stack of the bags
+bool HandleMailSendCommand(ChatHandler* handler, char const* args);
 }  // namespace BankMail
 
 #endif

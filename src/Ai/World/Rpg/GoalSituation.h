@@ -67,6 +67,20 @@ struct OfferSlot
     std::uint8_t maxLevel{1};
 };
 
+// The meeting of the bot's guild (guilds WGU3b), copied from the guild book's view on the map thread; times in game
+// time
+struct GuildMeeting
+{
+    std::uint32_t guild{0};  // 0: none
+    std::uint32_t start{0};
+    std::uint32_t end{0};
+    std::uint32_t now{0};
+    Place place;
+    std::optional<float> walkMinutes;  // straight on foot; none: another map
+    bool instance{false};              // the bot is in an instance
+    bool setOut{false};                // the bot's goal is this meeting already
+};
+
 // An assembly offer the bot holds (groups and guilds WS12c, plan section 3.6), copied from the manager's inbox: the
 // asker recruits for a purpose, and its current step offers the open slots
 struct JoinOffer
@@ -248,6 +262,14 @@ inline Strength::Choice ChoiceOf(StrengthInputs const& in)
     return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts), in.dungeonOk);
 }
 
+// Guilds WGU4e: the walk in minutes to what serves a favour the bot owes its guild (Planner::FavoursNear); negative:
+// none owed, or nothing near serves it
+struct Favours
+{
+    float orderMail{-1.0f};  // a mailbox, while an order's mail is to be sent or lies unopened
+    float guildBank{-1.0f};  // a guild vault, while the bank is worth a trip of its own (BankMail::GuildBankOffers)
+};
+
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 // Dungeons WD5e (plan section 3.4): a dungeon the bot may ask a party for, listed on the map thread for a bot alone,
 // alive and without a purpose, or a questing group's asker at Ready (WD26): the catalogue's offered entries in its
@@ -331,6 +353,11 @@ struct Situation
     OwnStop training;         // NR14: the class trainer
     OwnStop riding;           // the riding trainer, or the mount vendor for a known rank
     OwnStop pet;              // a hunter's beast to tame
+    // Guilds WGU1c: the nearest guild master within the errand walk while the bot has something to do there; the map
+    // thread's, all of it. It is due only with its price above what the needs keep (bagKept)
+    OwnStop guildMaster;
+    std::uint32_t guildMasterCopper{0};
+    Favours favours;  // the map thread's, all of it; none for a sick bot
     // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the riding trainers and the
     // vendors that sell a mount for gold within the errand walk; the class trainers of the bot's class on every map,
     // map by map (the bot's map, the bind's, the others), each map's nearest first (NQ7: no walk cut, the job prices
@@ -375,6 +402,7 @@ struct Situation
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
     // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
     std::vector<JoinOffer> offers;
+    GuildMeeting meeting;
     // Dungeons WD5e: the dungeons the bot may ask a party for (AddDungeons); the spec roles are read beside them
     std::vector<DungeonCandidate> dungeons;
     std::optional<Place> city;  // the asker's step city (WS12e): the nearest of Snapshot::cities by the route

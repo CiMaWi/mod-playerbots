@@ -1,0 +1,369 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_GUILDBOOK_H
+#define _PLAYERBOT_GUILDBOOK_H
+
+#include <array>
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "Define.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
+#include "GuildRules.h"
+#include "ObjectGuid.h"
+
+class ChatHandler;
+class Guild;
+class Player;
+
+namespace Planner
+{
+struct WhoSnapshot;
+}
+
+namespace Guilds
+{
+// A guild's meeting (GuildRules, Meetings) and its place
+struct GuildMeeting
+{
+    GuildRules::MeetingKind kind = GuildRules::MeetingKind::DungeonRun;
+    GuildRules::Meeting time;  // game time; kept after its end, the next one follows it
+    uint32 area = 0;           // names the place: an inn's area or a capital's zone
+    uint32 map = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+// What other threads may know of a bot guild
+struct ViewRow
+{
+    GuildRules::Aim aim = GuildRules::Aim::Questing;
+    uint32 target = 0;
+    GuildMeeting meeting;  // the standing one (GuildRules::IsStanding), or the last that ended
+};
+using GuildView = std::unordered_map<uint32, ViewRow>;  // by guild id
+
+// Any thread: the view the world thread published last; never null (empty before Load and with
+// Playerbots.Guilds.Enable = 0). A reader keeps its copy alive
+std::shared_ptr<GuildView const> View();
+// Any thread, from that view: the guild's meeting that stands at this game time
+std::optional<GuildMeeting> StandingMeeting(uint32 guild, uint32 now);
+
+using MasterTasks = std::unordered_map<uint32, GuildRules::MasterTask>;  // by the bot's guid counter
+
+// Any thread, from the same publish as View: what the bot has to do at a guild master: a granted charter to buy, a full
+// one to turn in, the emblem its guild lacks. Its own needs are not known to the book: it pays only from what they
+// leave (GuildRules::Affords)
+GuildRules::MasterTask MasterTaskOf(uint32 bot);
+}  // namespace Guilds
+
+// The owner of the bots' guild life (rules GuildRules.h): `playerbots_guild_book`, one entry per guild led by a random
+// bot. A guild led by a person has no entry and is never touched. Name, members, ranks and bank stay the core's. World
+// thread only: all rows are loaded with one query at startup; a changed entry is written, and its view published, in
+// the same tick (guilds change rarely). Other threads read Guilds::View().
+// It also grants the founders' places: a sweep over the online random bots gives a faction's free place to its
+// strongest wish, `playerbots_guild_charter` holds the place until the guild stands or the charter lapses, one row per
+// founder. That a charter was bought is read from the core's petitions, and a bought one is offered from here.
+// Each guild looks for a new member every GuildRules::INVITE_EVERY and invites one bot at a time; the invited bot's
+// answer is given here too. Searches, pending invitations and refusals are memory only: a restart forgets them.
+// `playerbots_guild_member` holds what the core does not know of a member: when it joined. From it come the ranks, the
+// heir of a leader that is gone and the moment a member may weigh another guild (after played time, once at a time).
+// How long a member has been offline and a guild has had one member is counted while the server runs, not read from the
+// core's logout time: a stopped server takes no leader and ends no guild. A change is one call on the world thread:
+// everything the core could refuse is asked before the leave, so no bot is without a guild between its leave and its
+// join. A leader left alone for a charter's life ends its guild.
+// It also plans each guild's next meeting once the last one ended, and its leader writes the standing one into the
+// message of the day; while the leader is offline the message waits. Who comes is not decided here. Shortly before the
+// wait at the meeting ends it splits the members that came into dungeon parties and asks assembly for each, once per
+// meeting; a restart within that minute may ask again.
+// Its GuildOrderBoard holds the members' orders to each other. An order outlives its guild's entry: materials may be on
+// their way back.
+class GuildBook
+{
+public:
+    // A member that is a bot. A person's membership is not the book's: its rank stays as it is, it is no heir
+    struct Member
+    {
+        uint32 joined = 0;                 // game time
+        int32 joinedPlayed = 0;            // seconds of its played time
+        int32 judgedPlayed = 0;            // when it last weighed another guild
+        GuildRules::RunningSpan absent{};  // offline without a break, 0 while online
+        // Memory only: the profession spells it knew when it was last looked at online, sorted, and when that was (game
+        // time). A restart forgets them until the member is seen again
+        std::vector<uint32> recipes{};
+        uint32 recipesAt = 0;
+        uint16 herbalism = 0;  // the skill values at the same look
+        uint16 mining = 0;
+    };
+
+    struct Entry
+    {
+        GuildRules::Aim aim = GuildRules::Aim::Questing;
+        uint32 founder = 0;  // guid counter, 0 once the founder is deleted
+        uint32 founded = 0;  // the core's creation date: a guild id can be used again after a restart
+        uint32 target = 0;
+        Guilds::GuildMeeting meeting{};                // the standing one, or the last that ended
+        GuildRules::RunningSpan alone{};               // with one member, 0 while it has more
+        std::unordered_map<uint32, Member> members{};  // by guid counter; the table playerbots_guild_member
+        std::string name;                              // memory only: names a guild that is gone
+        uint32 emblemFor = 0;  // memory only: the leader that has an emblem to buy, 0 once the guild has one
+        // Memory only
+        uint32 lastLook = 0;                            // game time of the last TallyAbsence, 0 = none since the start
+        uint32 fixedTarget = 0;                         // the fixture's, 0 = none
+        uint32 nextSearch = 0;                          // game time, 0 = not set yet
+        uint32 invited = 0;                             // the bot (guid counter) whose answer is awaited, 0 = none
+        uint32 invitedAt = 0;                           // game time
+        std::unordered_map<uint32, uint32> refusals{};  // by the bot's guid counter: the game time of its no
+        std::set<uint32> arrived{};  // guid counters: who came to the current meeting, there now or not
+        bool formed = false;         // the current meeting's parties were asked for, or there was none to ask for
+    };
+
+    struct Charter
+    {
+        GuildRules::CharterStage stage = GuildRules::CharterStage::Granted;
+        uint32 petition = 0;  // the charter's item guid counter, 0 until it is bought
+        uint32 since = 0;     // game time, when the stage began
+        std::string name;
+        // Memory only: after a restart the bots in sight are asked again
+        bool full = false;
+        uint32 nextOffer = 0;              // game time
+        std::unordered_set<uint32> asked;  // one offer per bot and charter
+    };
+
+    static GuildBook& Instance()
+    {
+        static GuildBook instance;
+        return instance;
+    }
+
+    // World thread, startup, after the core's guilds: a few synchronous queries; entries of guilds that are gone or
+    // that a person leads now are dropped, the leftover guilds are disbanded, the charters are judged by the first
+    // updates
+    void Load();
+    // World thread, once per world tick: judges one guild (its end, leader and ranks, its next meeting, and lets it
+    // look for a member when that is due), one charter and a slice of the bots' wishes to found or change, writes what
+    // changed
+    void Update();
+    // World thread, server shutdown: queues the last write behind the earlier ones
+    void Shutdown();
+    // World thread. A deleted bot (BotStores): its guilds have no founder from now on, its charter is gone
+    void ForgetBot(uint32 bot);
+
+    // Any thread (the bot's own): the bot stands at its guild's meeting; queue only
+    void PushArrival(uint32 guild, uint32 bot);
+
+    // World thread. An order of `asker` to `crafter`, both members of one guild of the book; the guild, the id and the
+    // state are set here. Ask::Ask: it stands, else why not. The caller judged the rest (GuildOrderRules::JudgeAsk)
+    GuildOrderRules::Ask AskOrder(GuildOrderRules::Order order);
+    // Any thread (the asker's own): what it wants made; queue only, and the next Update asks for it
+    void PushWish(GuildOrderRules::Wish wish);
+    // World thread. Finds the crafters of a wish and asks for its first order that is worth it
+    GuildOrderRules::Chosen AskFor(GuildOrderRules::Wish const& wish);
+    // World thread, a fixture: the bot's open orders have run `seconds` longer; the number of them
+    uint32 AgeOrders(uint32 bot, uint32 seconds);
+    // Any thread (the bot's own): GuildOrderBoard::Push
+    void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event) { _orders.Push(order, bot, event); }
+
+    // World thread. The bot stands at a guild master: it does there what it has to do (Guilds::MasterTaskOf), through
+    // the core's handlers and for its own money
+    void ActAtMaster(Player* bot, ObjectGuid master);
+    // World thread. The bot turns in a guild charter; the guild it makes gets its entry
+    void TurnIn(Player* bot, ObjectGuid charter);
+    // World thread. A random bot's guild charter was offered to the bot: it signs or declines
+    void AnswerOffer(Player* bot, ObjectGuid petition);
+    // World thread. A random bot invited the bot into a guild of the book: it joins or declines
+    void AnswerInvite(Player* bot);
+
+    // .playerbots guild list: the counters and every entry
+    static bool HandleListCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild show <member | guild name>: one entry with the core's facts
+    static bool HandleShowCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild check <member | bot | guild name> [entry=yes|none] [aim=A] [members=N] [target=N]
+    // [founder=<name>] and, of a bot, [open=yes|no] [wish=yes|no] [charter=none|granted|bought|lapsed] [free=yes|no]:
+    // [rank=<rank>|none]: a FIXTURE check. wish: it would be granted a place; free: its faction has one, by the last
+    // sweep's bots. Of a guild also [event=yes|none], a meeting stands, and [motd=yes|none], the message of the day is
+    // the stored meeting's announcement
+    static bool HandleCheckCommand(ChatHandler* handler, char const* args);
+    // The fixtures (GM): they change a guild through the core at once, without a charter or an invitation
+    // .playerbots guild found <bot> <guild name>
+    static bool HandleFoundCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild join <bot> <member>: also a reserved bot
+    static bool HandleJoinCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild leave <bot>: the last member's leave disbands the guild
+    static bool HandleLeaveCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild aim <member | guild name> <questing|raiding|professions|social>
+    static bool HandleAimCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild reserve <bot>: it counts as a reserved bot until the restart
+    static bool HandleReserveCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild recruit <member | guild name> [expect=<bot>|none]: the guild looks for a member now, and
+    // invites whom it picks. A FIXTURE check of the pick
+    static bool HandleRecruitCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild target <member | guild name> <size>: its target size until the restart, 0 = its own again
+    static bool HandleTargetCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild age <member> <days> [<played hours>]: it joined so much longer ago and its guild, if it has one
+    // member, has been alone for so much longer; it joined and last weighed another guild so many played hours earlier
+    static bool HandleAgeCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild away <member> <days>: it counts as offline for so long until the restart, 0 = as it is
+    static bool HandleAwayCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild review <member>: its guild's end, leader and ranks are judged now, then whether it changes
+    static bool HandleReviewCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild event <member | guild name> [at=<seconds> | end]: its next meeting is planned now, as if it had
+    // none yet, and announced. at=: the standing one, else a planned one, starts so many seconds from now (or before
+    // now), at the same place. end: the standing one is over. A FIXTURE check that it was done
+    static bool HandleEventCommand(ChatHandler* handler, char const* args);
+    // .playerbots guild charter <bot> <guild name>: it is granted a place under that name, whatever its wish
+    static bool HandleCharterCommand(ChatHandler* handler, char const* args);
+
+private:
+    // What a command's words name: a guild, or an entry whose guild is gone
+    struct Subject
+    {
+        uint32 id = 0;
+        Guild* guild = nullptr;
+        Entry const* entry = nullptr;
+        uint32 bot = 0;  // guid counter of a random bot named, 0 for a guild's or a person's name
+    };
+
+    // What a guild's search came to
+    struct Search
+    {
+        uint32 bot = 0;  // guid counter of the invited, 0 = nobody
+        GuildRules::InviteSource source = GuildRules::InviteSource::Zone;
+        float worth = 0.0f;  // to the guild
+        size_t candidates = 0;
+        char const* why = "";  // nobody was invited
+    };
+
+    // What a member's look at other guilds came to
+    struct Review
+    {
+        bool judged = false;
+        GuildRules::Change change = GuildRules::Change::Stay;
+        std::string_view why = "";  // it stays
+    };
+
+    GuildBook() = default;
+
+    Subject Find(std::string_view text) const;
+    std::string Describe(Subject const& subject) const;
+    // Drops the entry of a guild that is gone or that a person leads, else renews its name, target and members
+    void Judge(uint32 id);
+    void KnowMembers(uint32 id, Entry& entry, Guild const& guild, uint32 now);
+    // The one-time disband of GuildRules::DisbandsAtLoad
+    void DisbandLeftovers();
+    // After Judge, never at the load: the end of a guild left alone, the heir of a leader that is gone, the ranks
+    void Govern(uint32 id, uint32 now);
+    // Counts the running time since the guild's last look to its offline members and to a guild of one
+    void TallyAbsence(uint32 id, Entry& entry, Guild const& guild, uint32 now);
+    std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
+    void TakeArrivals();
+    void TakeWishes();
+    // Looks at the recipes of the online member that was looked at longest ago
+    void LearnRecipes(Entry& entry, uint32 now);
+    // The members that can cast the recipe, or have the skill to gather it: read from who is online, remembered of
+    // the others
+    std::vector<GuildOrderRules::Crafter> CraftersOf(Entry const& entry,
+                                                     GuildOrderRules::WishRecipe const& recipe) const;
+    // Plans the next meeting when none stands, forms the standing one's parties in time, and keeps its announcement
+    void Meet(uint32 id, uint32 now);
+    // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason
+    std::string_view PlanNext(uint32 id, GuildRules::Meeting const& last, uint32 now);
+    // The members at the meeting, split into parties (GuildRules::SplitMeeting), each asked for; the row says why none
+    void FormParties(uint32 id, Entry const& entry, Guild const& guild);
+    // The party's request, offered to its other members alone: by the split's asker, else by the first member that
+    // assembly does not refuse. False when it refuses all
+    bool AskParty(uint32 id, GuildRules::MeetingParty const& party) const;
+    // The member leaves by the core; the last one's leave ends the guild and its entry
+    void Remove(uint32 bot, uint32 id);
+    // An open member whose span is over weighs its friends' guilds and a raiding one, and goes to the first worth it
+    Review ReviewChange(Player* bot, uint32 now);
+    // Leave, invitation and join in one go; empty when done, else the reason and the bot is where it was
+    std::string_view MoveTo(Player* bot, uint32 from, uint32 to, Planner::WhoSnapshot const& who, uint32 now);
+    void Drop(uint32 id, char const* why);
+    // A guild the bot just made: its entry, and the veterans' right to invite
+    void AddEntry(Player* founder, Guild& guild);
+    // The changed rows and the views, when there are any
+    void Flush();
+    void PublishView();
+
+    bool IsOpen(uint32 bot) const;
+    // A place granted to it, a charter it holds, or its signature on another's
+    bool IsPromised(uint32 bot) const;
+    // Its money, friends and promise are read only when it has the wish. The reserve stays 0: the errand judges it
+    GuildRules::FounderFacts FactsOf(uint32 bot) const;
+    uint32 FreePlaces(uint32 team) const;
+    // The next bots of the sweep; at its end each faction's strongest wish gets a free place
+    void Sweep(uint32 now);
+    void Grant(GuildRules::FounderFacts const& founder, uint32 free, uint32 now);
+    // The place and the name are the founder's until its charter ends
+    void Promise(uint32 founder, std::string const& name, uint32 now);
+    // The core takes it for a charter, and no guild and no charter has it
+    bool IsFreeName(std::string const& name) const;
+    // A free name of the list, empty when the list is used up
+    std::string PickName() const;
+    void JudgeCharter(uint32 owner, uint32 now);
+    // One offer of the charter to a guildless bot in sight, by the game's own packet: the bot answers when it reads it
+    void OfferCharter(uint32 owner, Charter& charter, uint32 now);
+    // What the guild the charter would make is worth to the bot
+    float WorthToSigner(uint32 bot, uint32 owner, uint32 petition) const;
+    // Takes back an invitation nobody answered, and searches when it is time
+    void Recruit(uint32 id, uint32 now);
+    // The guild's search through an online member that may invite: its friends, the bots it was grouped with, its zone
+    Search Invite(uint32 id, uint32 now);
+    // An hourly row of the bot, for the readings of guildless bots, guild sizes and levels
+    void WriteCensus(uint32 bot, uint32 team) const;
+    void Lapse(uint32 owner, char const* why, uint32 signatures, uint32 now);
+    void RemoveCharter(uint32 owner);
+
+    std::vector<std::string> _names;   // playerbots_guild_names, read at the load
+    std::map<uint32, Entry> _entries;  // by guild id; ordered, so the pass can go on after the last one judged
+    std::unordered_set<uint32> _dirty;
+    std::unordered_set<uint32> _deletes;
+    // A member's rows to write and to delete: the guild and the bot
+    std::set<std::pair<uint32, uint32>> _dirtyMembers;
+    std::set<std::pair<uint32, uint32>> _deletedMembers;
+    std::mutex _arrivalsLock;
+    std::vector<std::pair<uint32, uint32>> _arrivals;  // under the lock: the guild and the bot
+    std::atomic<bool> _arrivalsQueued{false};
+    std::mutex _wishesLock;
+    std::vector<GuildOrderRules::Wish> _wishes;  // under the lock
+    std::atomic<bool> _wishesQueued{false};
+    uint32 _cursor = 0;
+    GuildOrderBoard _orders;
+    std::map<uint32, Charter> _charters;  // by the founder's guid counter; ordered as _entries
+    std::unordered_set<uint32> _dirtyCharters;
+    std::unordered_set<uint32> _deletedCharters;
+    uint32 _charterCursor = 0;
+    std::unordered_set<uint32> _reserved;      // the fixture's, memory only
+    std::unordered_map<uint32, uint32> _away;  // the fixture's, memory only: by guid counter, seconds offline
+    // The sweep under way
+    std::shared_ptr<Planner::WhoSnapshot const> _sweep;  // null between sweeps
+    size_t _sweepNext = 0;
+    uint32 _sweepAt = 0;                                                // game time of the next one
+    std::array<std::optional<GuildRules::FounderFacts>, 2> _strongest;  // by TeamId
+    std::array<uint32, 2> _teamBots{};                                  // of the last sweep, by TeamId
+    uint32 _censusAt = 0;                                               // game time of the next census, 0 = not set yet
+    bool _inCensus = false;                                             // the sweep under way writes it
+    bool _viewStale = false;  // a bot's task at the guild master changed without a row
+    uint64 _rowsWritten = 0;
+    uint64 _rowsDeleted = 0;
+    bool _viewEnabled = false;  // Playerbots.Guilds.Enable at the last publish
+};
+
+#endif
