@@ -62,7 +62,7 @@ bool TaxiAction::Execute(Event event)
         }
 
         // Only for follower bots
-        if (botAI->HasGameClientMaster())
+        if (botAI->HasGameClientMaster() && param.empty())
         {
             uint32 index = botAI->GetGroupSlotIndex(bot);
             uint32 delay = sPlayerbotAIConfig.BotTaxiDelayMin +
@@ -76,11 +76,16 @@ bool TaxiAction::Execute(Event event)
 
             // schedule the take-off
             botAI->AddTimedEvent(
-                [bot = bot, botAI = botAI, &movement, npcGuid]() -> void
+                [bot = bot, npcGuid]() -> void
                 {
+                    PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot);
+                    if (!ai)
+                        return;
+
+                    LastMovement& taxi = ai->GetAiObjectContext()->GetValue<LastMovement&>("last taxi")->Get();
                     if (Creature* npcPtr = ObjectAccessor::GetCreature(*bot, npcGuid))
-                        if (!movement.taxiNodes.empty() && !Steering::Refuses(botAI))
-                            bot->ActivateTaxiPathTo(movement.taxiNodes, npcPtr, 0);
+                        if (!taxi.taxiNodes.empty() && !Steering::Refuses(ai))
+                            bot->ActivateTaxiPathTo(taxi.taxiNodes, npcPtr, 0);
                 },
                 delay);
             botAI->SetNextCheckDelay(delay + 50);
@@ -113,6 +118,9 @@ bool TaxiAction::Execute(Event event)
         uint32 selected = atoi(param.c_str());
         if (selected)
         {
+            if (selected > nodes.size())
+                return false;
+
             uint32 path = nodes[selected - 1];
             TaxiPathEntry const* entry = sTaxiPathStore.LookupEntry(path);
             if (!entry)
