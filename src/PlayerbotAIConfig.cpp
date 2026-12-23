@@ -7,11 +7,8 @@
 #include "PlayerbotAIConfig.h"
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
-#include "ArenaDefensiveConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -19,6 +16,7 @@
 #include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BisListMgr.h"
+#include "BotArenaTeams.h"
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
@@ -146,7 +144,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       TacticFocus(FocusConfigStorage()),
       TacticCc(CcConfigStorage()),
       TacticInterrupt(InterruptConfigStorage()),
-      TacticDefensive(DefensiveConfigStorage()),
       TacticFake(FakeConfigStorage()),
       NaturalFacing(TurnConfigStorage()),
       NaturalTrack(TrackConfigStorage()),
@@ -160,11 +157,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       Auction(AuctionConfigStorage()),
       Questing(QuestingConfigStorage()),
       ItemUse(ItemUseConfigStorage()),
-      TacticLos(LosConfigStorage()),
-      TacticPillar(PillarConfigStorage()),
-      TacticKite(KiteConfigStorage()),
-      TacticDrink(DrinkConfigStorage()),
-      TacticJump(JumpConfigStorage()),
       ArenaTeamOptions(ArenaTeamConfigStorage()),
       ArenaRecruitOptions(ArenaRecruitConfigStorage())
 {
@@ -957,7 +949,8 @@ bool PlayerbotAIConfig::Initialize()
     }
 
     PlayerbotGuildMgr::instance().Init();
-    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here before the registry is built
+    BotArenaTeams::Instance().Load();    // Every team is still in memory
+    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
     sRandomItemMgr.InitAfterAhBot();
@@ -1150,6 +1143,8 @@ void PlayerbotAIConfig::ApplyLadderRole()
         RandomBotArenaTeam3v3Count = 0;
         RandomBotArenaTeam5v5Count = 0;
         DeleteRandomBotArenaTeams = false;
+        // An arena server is an arena-only server
+        ArenaOnly.Enable = true;
     }
     else if (Ladder.Role == LADDER_ROLE_MAIN)
     {

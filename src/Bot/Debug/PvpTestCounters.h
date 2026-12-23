@@ -85,9 +85,6 @@ struct PvpTestCcCounters
     X(ReCcs, "reCcs") \
     /* G4c-d: their |gap|, summed */ \
     X(ReCcGapMs, "reCcGapMs") \
-    /* G5a: the bot's breaks of a CC on it (pvp trinket, racials) that did not matter (CcMatters false: the \
-       wasted-break roll of a low skill) */ \
-    X(BreakWasted, "breakWasted") \
     /* G5a: the CC's age (ms since it landed) at every break (CF.340: whoever decided it), summed (the mean is \
        breakMs / (cc.trinket + cc.racialBreak)) */ \
     X(BreakMs, "breakMs") \
@@ -123,14 +120,6 @@ struct PvpTestCcCounters
     X(FocusCc, "focusCc") \
     /* G4e: interrupts on an enemy that was neither the bot's target nor its focus */ \
     X(SwitchKick, "switchKick") \
-    /* G5d: self-defensive cooldowns pressed by the Defensive tactic */ \
-    X(DefSelf, "defSelf") \
-    /* G5d: defensives pressed on a partner (blessing of protection, pain suppression, ...) */ \
-    X(DefPartner, "defPartner") \
-    /* G5d: bursts the sampler detected */ \
-    X(DefBurst, "defBurst") \
-    /* G5d: the bot died with a self-defensive ready (known, not on cooldown) */ \
-    X(DeathsDefReady, "deathsDefReady") \
     /* G5e: casts the bot cancelled on purpose as a bait */ \
     X(Fakes, "fakes") \
     /* G5e: an enemy kick within the baited window after a fake cancel */ \
@@ -155,56 +144,16 @@ struct PvpTestCcCounters
     X(PathHops, "pathHops") \
     /* G2c: hops refused by the guards (edge, void, arc ray, landing) */ \
     X(PathHopsRefused, "pathHopsRefused") \
-    /* G2e: regains of LOS started */ \
-    X(LosRegains, "losRegains") \
-    /* G2e: regains not finished within TimeoutMs */ \
-    X(LosTimeouts, "losTimeouts") \
     /* G2e: ms a healer could not see an alive partner (both sides count it) */ \
     X(PartnerLosLostMs, "partnerLosLostMs") \
-    /* G2f: LOS breaks from an enemy cast started */ \
-    X(LosBreaks, "losBreaks") \
-    /* G2f: enemy casts that failed for the lost LOS */ \
-    X(CastsLosBroken, "castsLosBroken") \
-    /* G2f: pillar hops made */ \
-    X(PillarSteps, "pillarSteps") \
-    /* G2e/G2f: relocations the guards refused (hold time, relocations per window) */ \
-    X(RelocGuards, "relocGuards") \
-    /* G3a: kite steps issued */ \
-    X(KiteSteps, "kiteSteps") \
     /* G3a: sum of the distance x10 from a healer/caster to the nearest melee on it (1 sample/s) */ \
     X(MeleeDistX10, "meleeDistX10") \
     /* G3a: those samples */ \
     X(MeleeDistN, "meleeDistN") \
     /* G3a: ms a melee was within the melee distance */ \
     X(MeleeNearMs, "meleeNearMs") \
-    /* G3a: kite steps that were a snare */ \
-    X(KiteSnares, "kiteSnares") \
-    /* G3a: kite steps that were a pillar step */ \
-    X(KitePillars, "kitePillars") \
-    /* G3a: kite steps towards the partner */ \
-    X(KitePartner, "kitePartner") \
-    /* G3a: kite steps that were a jump */ \
-    X(KiteJumps, "kiteJumps") \
     /* G3a: FleeAction executions of a bot in a counted match */ \
     X(FleeRuns, "fleeRuns") \
-    /* G3b: drinks started */ \
-    X(Drinks, "drinks") \
-    /* G3b: of them in preparation */ \
-    X(PrepDrinks, "prepDrinks") \
-    /* G3b: drinks broken (enemy, combat, partner low) */ \
-    X(DrinkBroken, "drinkBroken") \
-    /* G3b: a drink wanted, none to use */ \
-    X(DrinkNoItem, "drinkNoItem") \
-    /* G2g: tactical jumps made */ \
-    X(Jumps, "jumps") \
-    /* G2g: of them to escape */ \
-    X(JumpsEscape, "jumpsEscape") \
-    /* G2g: of them to chase */ \
-    X(JumpsChase, "jumpsChase") \
-    /* G2g: jumps refused by the guards */ \
-    X(JumpsRefused, "jumpsRefused") \
-    /* G2g: landings below the spot's floor - 2 yd */ \
-    X(JumpFalls, "jumpFalls") \
     /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
     X(IntDecided, "intDecided") \
     /* CF.340: casts of the Dispel tactic's dispel cc on party */ \

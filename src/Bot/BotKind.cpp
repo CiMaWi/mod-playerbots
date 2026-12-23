@@ -58,6 +58,14 @@ bool BotKind::KeepsPossessions(Player* bot)
     return botAI && botAI->KeepsPossessions();
 }
 
+bool BotKind::StandsWithPerson(PlayerbotAI* botAI)
+{
+    std::optional<GroupPurposeRules::Kind> kind;
+    if (auto const purpose = GroupPurposeMgr::Instance().PurposeOf(botAI->GetBot()))
+        kind = purpose->kind;
+    return CompanyRules::StandsWithPerson(botAI->HasGameClientMaster(), kind);
+}
+
 bool BotKind::NoClientPlays(Player const* player)
 {
     WorldSession const* session = player ? player->GetSession() : nullptr;

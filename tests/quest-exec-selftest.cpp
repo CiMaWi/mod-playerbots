@@ -326,6 +326,36 @@ void Dispatch(Maker const& make)
     Situation unmarked = beat;
     unmarked.quest.eventUse.talk = {};
     Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
+
+    // Questing-coverage WQC1: an event of a scene its giver starts is worked at the giver
+    Situation scene = beat;
+    scene.quest.eventUse.talk.how = TalkHow::Guard;
+    Check(ObjectiveCount(scene.quest) == 1 && IsWork(step(scene), Work::Escort, 0, 0),
+          "a giver's scene is worked by escort at the giver");
+    scene.quest.eventUse.talk.creature = 0;
+    Check(step(scene).act == Act::Refused, "a scene without its giver stays refused");
+
+    // Questing-coverage WQC1: a creature to kill its giver brings out at the accept is the giver's scene too
+    Situation brought = OneQuest({Objective(ObjectiveKind::Kill, 0, 1, {Area(MAP_A, 5, 0)})});
+    brought.quest.objectives[0].talk = {TalkHow::Guard, 0, 0, 0, 6546};
+    Check(IsWork(step(brought), Work::Escort, 0, 0), "a creature the giver brings out is worked by escort");
+
+    // Questing-coverage WQC1: an event a talk gives is worked by talk at the talker, for a side it is no foe of
+    Situation told = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
+    told.quest.event = QuestEvent::Script;
+    told.quest.eventUse.talk = {TalkHow::Select, 1322, 0, alliance, 8479, {{1321, 0}}};
+    told.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
+    Check(ObjectiveCount(told.quest) == 2 && IsWork(step(told), Work::Talk, 1, 0),
+          "a talk's event is worked by talk, nearest first");
+    Situation foe = told;
+    foe.quest.eventUse.talk.friendlyTo = horde;
+    Check(step(foe).act == Act::Refused, "a foe's talk gives no event: refused");
+    Situation untold = told;
+    untold.quest.eventUse.talk.how = TalkHow::Unknown;
+    Check(ObjectiveCount(untold.quest) == 1 && step(untold).act == Act::Refused,
+          "an event whose option no page leads to stays refused");
+    told.explored = true;
+    Check(IsWork(step(told), Work::Kill, 0, 0), "the event told: the kill is left");
     beat.explored = true;
     Check(step(beat).act == Act::TurnIn, "the beaten giver's event happened: the turn-in");
 
@@ -346,8 +376,9 @@ void Dispatch(Maker const& make)
 
     Check(std::string(CapabilityOf(Work::Escort).name) == "escort" &&
               std::string(CapabilityOf(Work::Escort).refusal) == "unsupported:escort" &&
-              !CapabilityOf(Work::Escort).done,
-          "escort is a row refused by name");
+              CapabilityOf(Work::Escort).done && RetakesAtGiver(Work::Escort) && RetakesAtGiver(Work::Beat) &&
+              !RetakesAtGiver(Work::Talk),
+          "escort is a row the executor does, begun at the giver as a beat (WQC1)");
     Check(CapabilityOf(Work::Kill).done && CapabilityOf(Work::Loot).done, "kill and loot are rows the executor does");
     Check(CapabilityOf(Work::Beat).done && std::string(CapabilityOf(Work::Beat).name) == "beat" &&
               std::string(CapabilityOf(Work::Beat).refusal) == "unsupported:beat",
@@ -1157,6 +1188,20 @@ void TalkVerdicts()
     select.helloSent = true;
     select.optionShown = true;
     Check(TalkVerdict(select) == TalkAct::Select, "then picks the option the open menu shows");
+    // Questing-coverage WQC1: a talk of several pages: each is read, then the option that leads on is picked
+    TalkSeen pages = select;
+    pages.optionShown = false;
+    pages.wayShown = true;
+    Check(TalkVerdict(pages) == TalkAct::Hold, "a page that leads on is read first");
+    pages.pageRead = true;
+    Check(TalkVerdict(pages) == TalkAct::Page, "then its option on the way is picked");
+    pages.pages = TALK_PAGES;
+    Check(TalkVerdict(pages) == TalkAct::NoOption, "a talk that goes round in circles is passed over");
+    TalkSeen lastPage = select;
+    lastPage.pages = 3;
+    Check(TalkVerdict(lastPage) == TalkAct::Hold, "the last page is read too");
+    lastPage.pageRead = true;
+    Check(TalkVerdict(lastPage) == TalkAct::Select, "then its option is picked");
     TalkSeen hidden = select;
     hidden.optionShown = false;
     Check(TalkVerdict(hidden) == TalkAct::NoOption, "an option the menu hides: passed over");

@@ -60,7 +60,7 @@ struct TacticHooks
     static bool IsFocusAct(BotTactics const& tactics, Unit const* target, ObjectGuid ownBefore);
 
     // Before a cast. Tactic natural (the turn), owner pvp/positioning (VP): the cast waits for the bot's turn. Only
-    // after FaceTarget held the cast, so there is no test.
+    // after Face held the cast, so there is no test.
     static void NoteTurnWait(BotTactics& tactics, Unit const* target);
 
     // Before a cast. Tactic natural, owner pvp/positioning (VP): the cast that waited for the turn goes ahead. Test:
@@ -129,13 +129,6 @@ struct TacticHooks
     static InterruptCastSlot const* DecidedCast(PlayerbotAI* botAI, Unit const* target)
     {
         return OwnsInterrupt(botAI) ? LatestCast(botAI, target) : nullptr;
-    }
-
-    // Heal target. Tactic protect, owner pvp/defense (VR): the tactic picks the partner to protect.
-    static bool ProtectOwnsPick(PlayerbotAI* botAI)
-    {
-        BotTactics& tactics = botAI->GetTactics();
-        return tactics.AnyOn() && tactics.TacticActive(TacticId::Protect);
     }
 
 private:

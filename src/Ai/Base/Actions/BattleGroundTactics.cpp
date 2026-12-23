@@ -35,6 +35,7 @@
 #include "GameObject.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "HiddenMemory.h"
 #include "IVMapMgr.h"
 #include "IsleRules.h"
 #include "LastMovementValue.h"
@@ -2242,7 +2243,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
            healTarget->GetMap() == player->GetMap() && player->IsFriendlyTo(healTarget) &&
            healTarget->GetHealthPct() < sPlayerbotAIConfig.MediumHealth &&
            player->IsWithinDistInMap(healTarget, sPlayerbotAIConfig.HealDistance) &&
-           player->IsWithinLOSInMap(healTarget);
+           Steering::SeesToAct(player, healTarget);
 }
 
 std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
@@ -5836,7 +5837,8 @@ bool ArenaTactics::Execute(Event /*event*/)
     Unit* target = bot->GetVictim();
     if (target && !IsHiddenEnemyPlayer(bot, target))
     {
-        bool losBlocked = !bot->IsWithinLOSInMap(target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
+        bool losBlocked =
+            !Steering::SeesToAct(bot, target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
 
         if (losBlocked)
         {
@@ -5854,6 +5856,10 @@ bool ArenaTactics::Execute(Event /*event*/)
             }
         }
     }
+
+    // Positioning VP23: on guard the bot is not sent off to the middle
+    if (HiddenMemory::GuardStays(botAI))
+        return false;
 
     if (!bot->IsInCombat())
         return moveToCenter(bg);

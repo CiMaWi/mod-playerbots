@@ -20,10 +20,9 @@ namespace LifecycleRules
 {
 enum class Kind : uint8_t
 {
-    Persistent,   // a random bot of a living world (BotKind::IsPersistentBot)
-    ArenaServer,  // the ladder's arena server (LadderMgr::IsHostedOnly)
-    ArenaLab,     // Playerbots.ArenaOnly.Enable
-    Upstream      // a random bot no role of ours covers: upstream's lifecycle unchanged
+    Persistent,  // a random bot of a living world (BotKind::IsPersistentBot)
+    ArenaOnly,   // Playerbots.ArenaOnly.Enable: the ladder's arena servers and the labs
+    Upstream     // a random bot no role of ours covers: upstream's lifecycle unchanged
 };
 
 // The events the login schedules
@@ -33,16 +32,14 @@ struct LoginSchedule
     bool teleport;
 };
 
-// The kinds do not overlap on our instances (a living world is neither arena role nor ArenaOnly); the order is the
+// The kinds do not overlap on our instances (a living world is not ArenaOnly); the order is the
 // one the manager tests them in
-constexpr Kind KindOf(bool persistentBot, bool arenaLab, bool arenaServer)
+constexpr Kind KindOf(bool persistentBot, bool arenaOnly)
 {
     if (persistentBot)
         return Kind::Persistent;
-    if (arenaLab)
-        return Kind::ArenaLab;
-    if (arenaServer)
-        return Kind::ArenaServer;
+    if (arenaOnly)
+        return Kind::ArenaOnly;
     return Kind::Upstream;
 }
 
@@ -148,9 +145,7 @@ constexpr LoginSchedule AtLogin(Kind kind)
     {
         case Kind::Persistent:
             return {false, false};
-        case Kind::ArenaServer:
-            return {false, true};
-        case Kind::ArenaLab:
+        case Kind::ArenaOnly:
         case Kind::Upstream:
             return {true, true};
     }
@@ -175,11 +170,13 @@ struct ConsoleName
     ConsoleCommand command;
 };
 
-constexpr ConsoleName CONSOLE_NAMES[] = {
-    {"init", ConsoleCommand::Init},         {"level", ConsoleCommand::Level},
-    {"levelup", ConsoleCommand::LevelUp},   {"refresh", ConsoleCommand::Refresh},
-    {"teleport", ConsoleCommand::Teleport}, {"revive", ConsoleCommand::Revive},
-    {"change_strategy", ConsoleCommand::ChangeStrategy}};
+constexpr ConsoleName CONSOLE_NAMES[] = {{"init", ConsoleCommand::Init},
+                                         {"level", ConsoleCommand::Level},
+                                         {"levelup", ConsoleCommand::LevelUp},
+                                         {"refresh", ConsoleCommand::Refresh},
+                                         {"teleport", ConsoleCommand::Teleport},
+                                         {"revive", ConsoleCommand::Revive},
+                                         {"change_strategy", ConsoleCommand::ChangeStrategy}};
 
 // By the handler table's exact key; false for a command these rules do not cover
 constexpr bool ConsoleCommandOf(std::string_view name, ConsoleCommand& command)

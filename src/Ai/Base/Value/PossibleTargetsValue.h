@@ -33,6 +33,9 @@ public:
 protected:
     void FindUnits(std::list<Unit*>& targets) override;
     bool AcceptUnit(Unit* unit) override;
+    // A player by the sight the bot's role needs to act (Steering::SeesToAct), as the attack door asks it. Creatures
+    // are looked for by the full sight, which the picture's list has asked already
+    bool SeesUnit(Unit* unit) override;
 };
 
 class AllTargetsValue : public PossibleTargetsValue
@@ -58,8 +61,8 @@ public:
     GuidVector Calculate() override;
 
 private:
-    // The picture's possible targets through the same checks as the grid's (AcceptUnit; inSight for the sight), or
-    // the reason it cannot answer and the grid must (out is then left empty)
+    // The picture's possible targets through the same checks as the grid's (AcceptUnit; inSight for the sight, and
+    // SeesUnit for a player out of it), or the reason it cannot answer and the grid must (out is then left empty)
     AwarenessRules::GridReason FromPicture(AwarenessRules::Picture const& picture, GuidVector& out);
 };
 

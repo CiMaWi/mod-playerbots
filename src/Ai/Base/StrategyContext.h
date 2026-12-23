@@ -18,11 +18,9 @@
 #include "CustomStrategy.h"
 #include "DeadStrategy.h"
 #include "DebugStrategy.h"
-#include "DefensiveTacticStrategy.h"
 #include "DistanceStrategy.h"
 #include "DispelStrategy.h"
 #include "DpsAssistStrategy.h"
-#include "DrinkTacticStrategy.h"
 #include "DuelStrategy.h"
 #include "EmoteStrategy.h"
 #include "FocusTargetStrategy.h"
@@ -33,10 +31,8 @@
 #include "GuardStrategy.h"
 #include "GuildStrategy.h"
 #include "ItemFightStrategy.h"
-#include "KiteTacticStrategy.h"
 #include "LfgStrategy.h"
 #include "LootNonCombatStrategy.h"
-#include "LosTacticStrategy.h"
 #include "MaintenanceStrategy.h"
 #include "MarkRtiStrategy.h"
 #include "MeleeCombatStrategy.h"
@@ -48,6 +44,7 @@
 #include "PullStrategy.h"
 #include "QuestStrategies.h"
 #include "RTSCStrategy.h"
+#include "SearchTacticStrategy.h"
 #include "RacialsStrategy.h"
 #include "RangedCombatStrategy.h"
 #include "ReactionStrategy.h"
@@ -58,7 +55,6 @@
 #include "TankAssistStrategy.h"
 #include "TellTargetStrategy.h"
 #include "ThreatStrategy.h"
-#include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "UseFoodStrategy.h"
 #include "WaitForAttackStrategy.h"
@@ -91,17 +87,11 @@ public:
         creators["skill"] = &StrategyContext::skill;
         creators["tactic cc"] = &StrategyContext::tactic_cc;
         creators["pvp cc"] = &StrategyContext::pvp_cc;
-        creators["tactic trinket"] = &StrategyContext::tactic_trinket;
         creators["tactic interrupt"] = &StrategyContext::tactic_interrupt;
-        creators["tactic defensive"] = &StrategyContext::tactic_defensive;
-        creators["tactic los"] = &StrategyContext::tactic_los;
-        creators["tactic pillar"] = &StrategyContext::tactic_pillar;
-        creators["tactic kite"] = &StrategyContext::tactic_kite;
-        creators["tactic drink"] = &StrategyContext::tactic_drink;
+        creators["tactic search"] = &StrategyContext::tactic_search;
         creators["world pvp"] = &StrategyContext::world_pvp;
         creators["distance"] = &StrategyContext::distance;
         creators["retreat"] = &StrategyContext::retreat;
-        creators["pvp trinket"] = &StrategyContext::pvp_trinket;
         creators["tactic dispel"] = &StrategyContext::tactic_dispel;
         creators["threat"] = &StrategyContext::threat;
         creators["focus"] = &StrategyContext::focus;
@@ -165,17 +155,11 @@ private:
     static Strategy* skill(PlayerbotAI* botAI) { return new SkillStrategy(botAI); }
     static Strategy* tactic_cc(PlayerbotAI* botAI) { return new TacticCcStrategy(botAI); }
     static Strategy* pvp_cc(PlayerbotAI* botAI) { return new PvpCcStrategy(botAI); }
-    static Strategy* tactic_trinket(PlayerbotAI* botAI) { return new TacticTrinketStrategy(botAI); }
     static Strategy* tactic_interrupt(PlayerbotAI* botAI) { return new TacticInterruptStrategy(botAI); }
-    static Strategy* tactic_defensive(PlayerbotAI* botAI) { return new TacticDefensiveStrategy(botAI); }
-    static Strategy* tactic_los(PlayerbotAI* botAI) { return new TacticLosStrategy(botAI); }
-    static Strategy* tactic_pillar(PlayerbotAI* botAI) { return new TacticPillarStrategy(botAI); }
-    static Strategy* tactic_kite(PlayerbotAI* botAI) { return new TacticKiteStrategy(botAI); }
-    static Strategy* tactic_drink(PlayerbotAI* botAI) { return new TacticDrinkStrategy(botAI); }
+    static Strategy* tactic_search(PlayerbotAI* botAI) { return new TacticSearchStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
     static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }
     static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }
-    static Strategy* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketStrategy(botAI); }
     static Strategy* tactic_dispel(PlayerbotAI* botAI) { return new TacticDispelStrategy(botAI); }
     static Strategy* react(PlayerbotAI* botAI) { return new ReactionStrategy(botAI); }
     static Strategy* duel(PlayerbotAI* botAI) { return new DuelStrategy(botAI); }

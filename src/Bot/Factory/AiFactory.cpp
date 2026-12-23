@@ -725,6 +725,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     else
         nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.NonCombatStrategies);
 
+    AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::NonCombat);
+
     // Battleground switch
     if (player->InBattleground() && player->GetBattleground())
     {
@@ -733,9 +735,6 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         nonCombatEngine->removeStrategy("custom::say", false);
         nonCombatEngine->removeStrategy("rpg", false);
         nonCombatEngine->removeStrategy("grind", false);
-
-        // G3b: the prep drink by the bot's mask (CF.335)
-        AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::BattlegroundNonCombat);
 
         BattlegroundTypeId bgType = player->GetBattlegroundTypeId();
         if (bgType == BATTLEGROUND_RB)

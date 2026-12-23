@@ -111,6 +111,69 @@ inline bool CrossedUp(bool& above, float value, float line, float rearm)
     return above;
 }
 
+// The two samples every side counts (Occasion::Update), at most once per SAMPLE_MS
+constexpr std::uint32_t SAMPLE_MS = 1000;
+constexpr std::uint32_t SAMPLE_GAP_MAX_MS =
+    2000;                                    // a longer gap between two samples (a death, the gates) counts as this
+constexpr float MELEE_SAMPLE_YARDS = 30.0f;  // meleeDistX10: the nearest melee on the bot within this
+constexpr float MELEE_NEAR_YARDS = 8.0f;     // meleeNearMs: near is within this
+constexpr float PARTNER_YARDS = 40.0f;       // partners further away are not watched (out of heal range)
+
+struct MeleeSample
+{
+    bool Counted = false;
+    std::uint32_t DistX10 = 0;
+    std::uint32_t NearMs = 0;  // the time since the last sample while the melee is near
+};
+
+// nearestYards: the nearest enemy melee that targets the bot, controlled or not; lastMs 0: the first sample
+inline MeleeSample TakeMeleeSample(std::uint32_t lastMs, float nearestYards, std::uint32_t nowMs)
+{
+    MeleeSample sample;
+    if (nearestYards > MELEE_SAMPLE_YARDS)
+        return sample;
+
+    sample.Counted = true;
+    sample.DistX10 = static_cast<std::uint32_t>(std::max(nearestYards, 0.0f) * 10.0f + 0.5f);
+    if (nearestYards <= MELEE_NEAR_YARDS)
+        sample.NearMs = lastMs ? std::min(nowMs - lastMs, SAMPLE_GAP_MAX_MS) : SAMPLE_MS;
+
+    return sample;
+}
+
+// A partner as a healer's sample sees it
+struct Partner
+{
+    std::uint64_t Guid = 0;
+    bool Alive = false;
+    float Yards = 0.0f;
+    float HealthPct = 100.0f;
+};
+
+// The partners worth a ray, in the order to test them: alive, within PARTNER_YARDS, the most hurt first. keepGuid (the
+// partner out of sight at the last sample) goes first while it is still watched
+inline void OrderPartners(std::vector<Partner>& partners, std::uint64_t keepGuid = 0)
+{
+    partners.erase(std::remove_if(partners.begin(), partners.end(), [](Partner const& partner)
+                                  { return !partner.Alive || partner.Yards > PARTNER_YARDS; }),
+                   partners.end());
+    std::stable_sort(partners.begin(), partners.end(),
+                     [](Partner const& a, Partner const& b) { return a.HealthPct < b.HealthPct; });
+    if (!keepGuid)
+        return;
+
+    auto const kept = std::find_if(partners.begin(), partners.end(),
+                                   [keepGuid](Partner const& partner) { return partner.Guid == keepGuid; });
+    if (kept != partners.end())
+        std::rotate(partners.begin(), kept, kept + 1);
+}
+
+// What one sample adds to partnerLosLostMs: the time since the last one while a partner was out of sight there
+inline std::uint32_t LostSightMs(bool partnerLost, std::uint32_t lastMs, std::uint32_t nowMs)
+{
+    return partnerLost && lastMs ? std::min(nowMs - lastMs, SAMPLE_GAP_MAX_MS) : 0;
+}
+
 // A bot that died counts as 0, also when the core revived it before the read
 inline EndState MakeEndState(std::uint32_t health, std::uint32_t maxHealth, std::uint32_t mana, std::uint32_t maxMana,
                              bool died)

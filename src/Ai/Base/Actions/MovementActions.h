@@ -108,6 +108,9 @@ protected:
     void WaitForReach(float distance);
     void SetNextMovementDelay(float delayMillis);
     bool IsMovingAllowed(WorldObject* target);
+    // The place of the last move is asked for again and the bot is off it (a cast stopped the walk, or the fight's step
+    // led the bot away): the step leaves the bot to it as to a move given. Any other move refused leaves the step be
+    void NoteHeldPlace(float x, float y);
     bool IsDuplicateMove(float x, float y, float z);
     bool IsWaitingForLastMove(MovementPriority priority);
     bool IsMovingAllowed();

@@ -6,12 +6,10 @@
 
 #include <algorithm>
 
-#include "ArenaDefensive.h"
 #include "ArenaInterrupt.h"
 #include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "DefensiveTacticStrategy.h"
 #include "Group.h"
 #include "Log.h"
 #include "NaturalReaction.h"
@@ -189,17 +187,6 @@ void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowM
 
     uint32 const tolerance = sPlayerbotAIConfig.NaturalReaction.Memory.EndToleranceMs;
     AiObjectContext* const context = botAI->GetAiObjectContext();
-    // G5d: the enemies seen with a defensive up and their health (the Defensive tactic's opponent memory), at most
-    // every DEFENSIVE_OBSERVE_MS
-    bool defensiveScan = false;
-    if (sPlayerbotAIConfig.TacticDefensive.OpponentEnable && botAI->TacticEnabledHere(TacticId::Defensive))
-    {
-        DefensiveBotState& defensive = botAI->GetTactics().GetDefensiveState();
-        defensiveScan = defensive.LastObserveMs == 0 || nowMs - defensive.LastObserveMs >= DEFENSIVE_OBSERVE_MS;
-        if (defensiveScan)
-            defensive.LastObserveMs = std::max(nowMs, 1u);
-    }
-
     uint32 seen = 0;
     auto const look = [&](Unit* unit)
     {
@@ -208,9 +195,6 @@ void ObserveOpponents(PlayerbotAI* botAI, Player* bot, bool observe, uint32 nowM
 
         ++seen;
         uint32 const guid = unit->GetGUID().GetCounter();
-        if (defensiveScan)
-            ObserveEnemyDefensive(botAI, unit, nowMs);
-
         OpponentMemorySlot const* const slot = memory.Find(guid);
         Spell* const spell = unit->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (spell && spell->getState() == SPELL_STATE_PREPARING && spell->GetCastTime() > 0 && spell->GetSpellInfo())
