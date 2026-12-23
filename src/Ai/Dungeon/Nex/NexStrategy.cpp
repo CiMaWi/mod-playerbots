@@ -39,7 +39,7 @@ void WotlkDungeonNexStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         { NextAction("intense cold jump", ACTION_MOVE + 5) }));
     // Flank dragon positioning
     triggers.push_back(new TriggerNode("keristrasza positioning",
-        { NextAction("rear flank", ACTION_MOVE + 4) }));
+        { NextAction("rear flank", ACTION_MOVE + 8) }));
 }
 
 void WotlkDungeonNexStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)

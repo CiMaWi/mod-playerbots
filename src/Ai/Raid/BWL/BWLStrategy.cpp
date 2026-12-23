@@ -26,7 +26,7 @@ void RaidBwlStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("bwl vaelastrasz fire resistance", {
         NextAction("bwl vaelastrasz fire resistance", ACTION_RAID) }));
     triggers.push_back(new TriggerNode("bwl vaelastrasz positioning", {
-        NextAction("rear flank", ACTION_MOVE + 4) }));
+        NextAction("rear flank", ACTION_MOVE + 8) }));
     triggers.push_back(new TriggerNode("bwl vaelastrasz burning adrenaline", {
         NextAction("bwl vaelastrasz move away", ACTION_RAID + 5) }));
 
@@ -53,7 +53,7 @@ void RaidBwlStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         NextAction("bwl use hourglass sand", ACTION_RAID) }));
 
     triggers.push_back(new TriggerNode("bwl nefarian positioning", {
-        NextAction("bwl nefarian rear flank", ACTION_MOVE + 4) }));
+        NextAction("bwl nefarian rear flank", ACTION_MOVE + 8) }));
     triggers.push_back(new TriggerNode("bwl nefarian wild magic", {
         NextAction("ice block", ACTION_RAID) }));
     triggers.push_back(new TriggerNode("bwl nefarian corrupted totem", {

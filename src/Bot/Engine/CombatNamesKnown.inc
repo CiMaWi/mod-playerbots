@@ -7,7 +7,4 @@ static char const* const COMBAT_NAMES_KNOWN = R"KNOWN(
 # for a class file or an instance script, never for a base file. A new kind of entry seeds its lines once, in the
 # step that adds it (CF17f: action-spell).
 # action-spell: actions whose constructor name is by design no spell (they pick their spell, or cast none).
-# shared: names every class's general set holds. The two Uld names are WD's and WPE's.
-shared action:thorim fall from floor action
-shared trigger:yogg-saron shadow resistance trigger
 )KNOWN";
