@@ -938,7 +938,8 @@ Crowd Around(PlayerbotAI* botAI)
 
     Player* const bot = botAI->GetBot();
     Crowd crowd;
-    for (Player* const enemy : ShownEnemies(botAI))
+    std::vector<Player*> const shown = ShownEnemies(botAI);
+    for (Player* const enemy : shown)
     {
         Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
         Rules::Kinds const kinds = Rules::KindsOf(EnemyOf(enemy), record, nowMs);
@@ -957,8 +958,11 @@ Crowd Around(PlayerbotAI* botAI)
             Rules::Kinds const kinds = Rules::KindsOf(record.enemy, &record, nowMs);
             crowd.may |= kinds.may;
             crowd.ready |= kinds.ready;
-            crowd.healers =
-                crowd.healers || Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer;
+            // a shown one was judged by its look above
+            bool const judged = std::any_of(shown.begin(), shown.end(), [&record](Player const* enemy)
+                                            { return enemy->GetGUID().GetRawValue() == record.enemy.guid; });
+            crowd.healers = crowd.healers ||
+                            (!judged && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer);
         }
     store.aroundKnown = true;
     store.aroundMs = nowMs;
