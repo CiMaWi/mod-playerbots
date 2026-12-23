@@ -16,6 +16,7 @@
 #include <string>
 
 #include "AiObjectContext.h"
+#include "ArenaCc.h"
 #include "BotTactics.h"
 #include "Errors.h"
 #include "Log.h"
@@ -56,7 +57,7 @@ Table Load()
             {"irows", &v.irows},       {"ifirst", &v.ifirst},     {"ibreak", &v.ibreak},     {"bfree", &v.bfree},
             {"burst", &v.burst},       {"solid", &v.solid},       {"maxCast", &v.maxCast},   {"selfHp", &v.selfHp},
             {"dheal", &v.dheal},       {"arms", &v.arms},         {"killStun", &v.killStun}, {"refit", &v.refit},
-            {"nodelay", &v.nodelay},   {"offgcd", &v.offgcd},     {"selfAny", &v.selfAny}};
+            {"silKill", &v.silKill},   {"nodelay", &v.nodelay},   {"offgcd", &v.offgcd},     {"selfAny", &v.selfAny}};
         std::string word;
         while (words >> word)
         {
@@ -223,6 +224,15 @@ bool ControlTrial::HealsFirst(PlayerbotAI* botAI)
     bool low = false;
     ForEachMate(bot, [&](Player* member) { low = low || member->GetHealthPct() <= line; });
     return low;
+}
+
+bool ControlTrial::KillRow(Variant const& v, uint8 row, Unit* target)
+{
+    CcOption const& option = CC_OPTIONS[row];
+    if (option.Kind == CcKind::Silence)
+        return v.silKill > (option.PlayerClass == CLASS_DEATH_KNIGHT ? 0.0f : 1.0f) && target->ToPlayer() &&
+               PlayerbotAI::IsHeal(target->ToPlayer());
+    return option.Kind == CcKind::Stun || option.Kind == CcKind::Horror;
 }
 
 bool ControlTrial::MateTargets(Player* bot, Unit* unit)

@@ -66,6 +66,7 @@ struct Variant
     float refit = 0.0f;      // 1: a control target is kept only while a ready control lands on it
     float nodelay = 0.0f;    // 1: a control chosen needs no reaction of its own
     float offgcd = 0.0f;     // 1: a probe, no way to play: controls ignore the global cooldown
+    float silKill = 0.0f;    // 1: Strangulate, 2: every silence, on a healer that is the own target (killStun)
     float ihold = 0.0f;      // 1: nothing below the highest rank while an enemy healer stands in the tool's range
 };
 
@@ -111,6 +112,8 @@ enum class Why : uint8
 };
 void Note(Player* bot, Why why);
 bool HealsFirst(PlayerbotAI* botAI);
+// A control (row of CC_OPTIONS) for the own target: it keeps the target in place or silent and damage does not break it
+bool KillRow(Variant const& variant, uint8 row, Unit* target);
 bool MateTargets(Player* bot, Unit* unit);
 // The rows added for the trial act only where it says so
 bool RowOff(PlayerbotAI* botAI, std::string const& action);

@@ -253,6 +253,10 @@ bool CcToolFits(Player* bot, CcBotState const& state, CcParams const& params, Un
 
     CcPickInput input;
     input.ReadyMask = state.ReadyMask;
+    if (GET_PLAYERBOT_AI(bot)->GetAiObjectContext()->GetValue<Unit*>("current target")->Get() != unit)
+        for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+            if (CC_OPTIONS[index].Kind == CcKind::Silence)
+                input.ReadyMask &= ~CcOptionBit(index);
     input.TargetIsPlayer = unit->IsPlayer();
     input.DrAsPlayer = unit->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
     input.CreatureType = static_cast<uint8>(unit->GetCreatureType());
@@ -308,7 +312,7 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
     {
         CcRowMask const all = state.ReadyMask;
         for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
-            if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
+            if (!ControlTrial::KillRow(trial, index, prey))
                 state.ReadyMask &= ~CcOptionBit(index);
         bool const fits = state.ReadyMask && CcToolFits(bot, state, params, prey, false, nowMs);
         state.ReadyMask = all;
@@ -1003,7 +1007,11 @@ bool CcReadyTrigger::IsActive()
     // trial: the own target gets only what keeps it in place and open to damage
     if (target == current && trial.killStun > 0.0f)
         for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
-            if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
+            if (!ControlTrial::KillRow(trial, index, target))
+                ready &= ~CcOptionBit(index);
+    if (target != current)
+        for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+            if (CC_OPTIONS[index].Kind == CcKind::Silence)
                 ready &= ~CcOptionBit(index);
 
     CcPickInput input;
