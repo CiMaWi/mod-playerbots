@@ -1085,7 +1085,12 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     situation.offers =
         OffersOf(botAI->planner, bot, botAI->testConstraints, botAI->testCrew.load(std::memory_order_relaxed));
     situation.dungeons = DungeonsOf(bot, botAI->testConstraints);  // dungeons WD5e: the asker's candidates
-    situation.objectives = ObjectivesOf(botAI, bot);
+    {
+        PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "planner objectives");
+        situation.objectives = ObjectivesOf(botAI, bot);
+        if (pmo)
+            pmo->finish();
+    }
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
     situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
