@@ -21,7 +21,7 @@ class PlayerbotAI;
 // buffs, controls, casts seen before; of a mate its goals. Made when asked, at most every READ_MS; nobody asks, no cost
 namespace TeamRead
 {
-constexpr uint32 READ_MS = 500;    // [E]
+constexpr uint32 READ_MS = 750;    // a window or a lead lasts seconds; at 500 the reading cost 1.3 % of the update
 constexpr uint32 KNOWN_MS = 2000;  // an enemy's role and cooldowns: a second more or less decides nothing [E]
 
 struct Store
