@@ -206,7 +206,9 @@ TargetView ViewOfUnit(Player* bot, Record const& record, Unit* unit, TargetKind 
     view.isBot = unit == bot;
     view.alive = unit->IsAlive();
     view.friendly = view.isBot || bot->IsFriendlyTo(unit);
-    view.hostile = !view.isBot && bot->IsValidAttackTarget(unit);
+    // Without its spell the core takes no dead enemy as a target; the spell says whether it may lie dead (q3124)
+    SpellInfo const* const onDead = view.alive ? nullptr : sSpellMgr->GetSpellInfo(record.spellId);
+    view.hostile = !view.isBot && bot->IsValidAttackTarget(unit, onDead);
     view.healthFull = unit->IsFullHealth();
     view.healthPct = unit->GetHealthPct();
     Powers const power = PowerOf(record);

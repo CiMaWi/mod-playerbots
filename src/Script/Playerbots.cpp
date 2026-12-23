@@ -442,17 +442,35 @@ class PlayerbotsPlayerScript : public PlayerScript
 {
 public:
     PlayerbotsPlayerScript()
-        : PlayerScript(
-              "PlayerbotsPlayerScript",
-              {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOAD_FROM_DB, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_AFTER_UPDATE,
-               PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
-               PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
-               PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
-               PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
-               PLAYERHOOK_ON_BEFORE_TELEPORT, PLAYERHOOK_ON_MONEY_CHANGED, PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
-               PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_SET_SKILL, PLAYERHOOK_ON_MAP_CHANGED,
-               PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE})
+        : PlayerScript("PlayerbotsPlayerScript", {PLAYERHOOK_ON_LOGIN,
+                                                  PLAYERHOOK_ON_LOAD_FROM_DB,
+                                                  PLAYERHOOK_ON_BEFORE_LOGOUT,
+                                                  PLAYERHOOK_ON_AFTER_UPDATE,
+                                                  PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
+                                                  PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+                                                  PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS,
+                                                  PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT,
+                                                  PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT,
+                                                  PLAYERHOOK_ON_GIVE_EXP,
+                                                  PLAYERHOOK_ON_BEFORE_TELEPORT,
+                                                  PLAYERHOOK_ON_MONEY_CHANGED,
+                                                  PLAYERHOOK_ON_VICTIM_REWARD_AFTER,
+                                                  PLAYERHOOK_ON_SPELL_CAST,
+                                                  PLAYERHOOK_ON_SET_SKILL,
+                                                  PLAYERHOOK_ON_MAP_CHANGED,
+                                                  PLAYERHOOK_ON_PVP_KILL,
+                                                  PLAYERHOOK_ON_PLAYER_KILLED_BY_CREATURE,
+                                                  PLAYERHOOK_ON_PLAYER_JUST_DIED})
     {
+    }
+
+    // The dying player's map thread, once a death: a questing group's member is away (map chunks 2 MD4a)
+    void OnPlayerJustDied(Player* player) override
+    {
+        QuestGroupBoard::Instance().NoteDeath(player->GetGUID().GetRawValue());
     }
 
     // The match's map thread: the killer's side knows of the death

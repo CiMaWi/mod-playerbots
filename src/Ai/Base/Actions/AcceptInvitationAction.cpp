@@ -82,9 +82,10 @@ void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
     else
     {
         note.botSeats = CompanyRules::BotSeats(GroupPurposeMgr::RosterOf(group));
+        // map-chunks-2 MD13: a member out of the bot's reach by its class only
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             if (Player* member = ref->GetSource())
-                note.party.push_back(DungeonAsk::SeatOf(member));
+                note.party.push_back(DungeonAsk::SeatSeenBy(member, bot));
     }
     ForEachLogQuest(inviter,
                     [&](uint16 /*slot*/, uint32 quest)

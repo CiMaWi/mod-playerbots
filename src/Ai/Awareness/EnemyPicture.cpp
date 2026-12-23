@@ -28,6 +28,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -489,8 +490,8 @@ bool MateBurstsOn(Player* bot, Player const* enemy)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const mate = ref->GetSource();
-        if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->GetTarget() == enemy->GetGUID() &&
-            ShowsBurst(mate))
+        if (mate && mate != bot && ReachRule::InReach(bot, mate) && mate->IsInMap(bot) &&
+            mate->GetTarget() == enemy->GetGUID() && ShowsBurst(mate))
             return true;
     }
     return false;

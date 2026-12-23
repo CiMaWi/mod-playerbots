@@ -295,7 +295,6 @@ public:
 
         creators["bg type"] = &ValueContext::bg_type;
         creators["rpg bg type"] = &ValueContext::rpg_bg_type;
-        creators["arena type"] = &ValueContext::arena_type;
         creators["bg role"] = &ValueContext::bg_role;
         creators["wsg team assignment"] = &ValueContext::wsg_team_assignment;
         creators["wsg support target"] = &ValueContext::wsg_support_target;
@@ -583,7 +582,6 @@ private:
     {
         return new ManualSetValue<ObjectGuid>(botAI, ObjectGuid::Empty, "wsg follow carrier");
     }
-    static UntypedValue* arena_type(PlayerbotAI* botAI) { return new ArenaTypeValue(botAI); }
     static UntypedValue* bg_type(PlayerbotAI* botAI) { return new BgTypeValue(botAI); }
     static UntypedValue* rpg_bg_type(PlayerbotAI* botAI) { return new RpgBgTypeValue(botAI); }
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }

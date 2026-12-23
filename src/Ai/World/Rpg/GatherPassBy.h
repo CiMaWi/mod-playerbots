@@ -9,10 +9,12 @@
 
 #include <cstdint>
 
+#include "Define.h"
 #include "ObjectGuid.h"
 
 class Creature;
 class LootObject;
+class Player;
 class PlayerbotAI;
 
 namespace Gather

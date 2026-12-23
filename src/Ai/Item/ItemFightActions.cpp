@@ -19,6 +19,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "ReachRule.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -413,7 +414,7 @@ bool PlaceGroupObjectAction::Execute(Event /*event*/)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() && member->IsAlive() &&
+        if (ReachRule::InReach(bot, member) && member->IsAlive() &&
             bot->IsWithinDistInMap(member, ItemUse::GROUP_OBJECT_YARDS) && Gains(member, kind) && facts.gainers < 255)
             ++facts.gainers;
     }

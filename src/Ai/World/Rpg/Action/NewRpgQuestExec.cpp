@@ -18,6 +18,7 @@
 #include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "AwarenessStore.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"

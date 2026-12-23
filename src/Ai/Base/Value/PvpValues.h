@@ -37,12 +37,6 @@ public:
     BgTypeValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "bg type") {}
 };
 
-class ArenaTypeValue : public ManualSetValue<uint32>
-{
-public:
-    ArenaTypeValue(PlayerbotAI* botAI) : ManualSetValue<uint32>(botAI, 0, "arena type") {}
-};
-
 struct WsgTeamAssignment
 {
     uint32 Role = 0;

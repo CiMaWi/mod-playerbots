@@ -15,6 +15,7 @@
 #include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "ChooseTargetActions.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"

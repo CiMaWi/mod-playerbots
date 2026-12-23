@@ -17,6 +17,7 @@
 #include "AiObjectContext.h"
 #include "ArenaInterrupt.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotTactics.h"
 #include "CellImpl.h"
 #include "EventLog.h"

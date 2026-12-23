@@ -138,10 +138,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
         }
     }
 
-    // The attack goes on in the same call: a melee bot some 25 yards from a target that stands still would mount again
-    // before the next one (CheckMountStateAction's mount distance)
+    // Off the mount and on with the attack in the same call: a melee bot some 25 yards from a target that stands still
+    // would mount again before the next one (CheckMountStateAction's mount distance). The executor writes the row
     if (bot->IsMounted())
-        bot->Dismount();
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
     bool result = Attack(target);
     // Awareness AS18c: a refused attack names the door's first test that refused it
@@ -400,7 +400,11 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return true;
     }
     ResetWalk(data);
+    bool const mounted = bot->IsMounted();
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
+    if (mounted && !bot->IsMounted())
+        // Not Trace: this check's step has just run, no further executor step follows from the dismount
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "dismount", "attack", yards, {}, data.questId);
     if (attacked)
         StandWorked(data);
     if (attacked && data.attackCalls < ATTACK_ROWS)
