@@ -1639,6 +1639,7 @@ private:
             Option option;
             option.kind = GoalKind::BuyBag;
             option.target = offer.item;
+            option.place = offer.place;
             option.price = offer.price;
             option.minutes = offer.walkMinutes + VISIT_MINUTES;
             std::uint32_t const worth = AuctionRules::BagCeiling(

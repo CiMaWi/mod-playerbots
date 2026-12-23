@@ -789,12 +789,15 @@ inline void Errands(std::vector<Check>& checks)
     constexpr float RUN_YARDS_PER_SECOND = 7.0f;
     Situation live = Base();
     FillErrandInputs(live, {{77, 60.0f, false}, {78, 400.0f, true}, {79, 9000.0f, true}},
-                     {{4496, 80, 120.0f, 400, 6}, {4497, 80, 120.0f, 300, 4}, {4498, 81, 9000.0f, 400, 10}},
+                     {{4496, 80, 120.0f, 400, 6, {1, 2.0f, 3.0f}},
+                      {4497, 80, 120.0f, 300, 4},
+                      {4498, 81, 9000.0f, 400, 10}},
                      RUN_YARDS_PER_SECOND, 4);
     bool const filled = live.bags.vendor.id == 77 && !live.bags.vendor.repairs && live.bags.vendor.walkMinutes > 0.0f &&
                         live.bags.repairer.id == 78 && live.bags.repairer.repairs && live.bagOffers.size() == 1 &&
                         live.bagOffers[0].item == 4496 && live.bagOffers[0].vendor == 80 &&
-                        live.bagOffers[0].replacedSlots == 4;
+                        live.bagOffers[0].replacedSlots == 4 && live.bagOffers[0].place.map == 1 &&
+                        live.bagOffers[0].place.x == 2.0f && live.bagOffers[0].place.y == 3.0f;
     Add(checks, "live inputs: the nearest vendor, the nearest repairer and the bag offers in reach", filled,
         std::to_string(live.bags.vendor.id) + " " + std::to_string(live.bags.repairer.id) + " " +
             std::to_string(live.bagOffers.size()));

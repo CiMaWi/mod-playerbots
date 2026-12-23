@@ -44,8 +44,12 @@ Press PressAt(PlayerbotAI* botAI, Player* foe, bool press, bool waitsForTurn, Hi
         Unit* const target = tool.around ? static_cast<Unit*>(bot) : foe;
         if (!press || !botAI->CanCastSpell(spell, target))
             continue;
+        ObjectGuid const selected = bot->GetTarget();
         if (botAI->CastSpell(spell, target))
         {
+            // A cast keeps its target selected where nothing was, and whoever has a player selected counts as its
+            // attacker (Threatens): a bot that ran would seem to fight on until its flight is over
+            bot->SetSelection(selected);
             hold = tool.hold;
             return Press::Pressed;
         }

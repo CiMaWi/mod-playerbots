@@ -711,7 +711,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
             if (!proto || proto->Class != ITEM_CLASS_CONTAINER || proto->SubClass != ITEM_SUBCLASS_CONTAINER)
                 continue;
             uint32 const price = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
-            Goals::BagSeen const seen{proto->ItemId, vendor.entry, found.distance, price, proto->ContainerSlots};
+            Goals::BagSeen const seen{proto->ItemId,         vendor.entry,
+                                      found.distance,        price,
+                                      proto->ContainerSlots, {vendor.mapId, vendor.x, vendor.y, vendor.z}};
             auto const same = std::find_if(bags.begin() + first, bags.end(),
                                            [&seen](Goals::BagSeen const& bag) { return bag.slots == seen.slots; });
             if (same == bags.end())

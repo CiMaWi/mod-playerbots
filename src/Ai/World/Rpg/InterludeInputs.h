@@ -38,6 +38,7 @@ struct BagSeen
     float yards{0.0f};
     std::uint32_t price{0};
     std::uint32_t slots{0};
+    Place place;  // its vendor's
 };
 
 // The first vendor and the first that repairs; each bag larger than the smallest the bot carries (0: a bag slot is
@@ -59,7 +60,8 @@ inline void FillErrandInputs(Situation& situation, std::vector<VendorSeen> const
     {
         float const minutes = WorldTravel::WalkMinutes(bag.yards, runSpeed);
         if (bag.slots > smallestBag && minutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES)
-            situation.bagOffers.push_back({bag.item, bag.vendor, minutes, bag.price, bag.slots, smallestBag});
+            situation.bagOffers.push_back(
+                {bag.item, bag.vendor, minutes, bag.price, bag.slots, smallestBag, bag.place});
     }
 }
 

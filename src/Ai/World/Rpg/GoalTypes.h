@@ -391,6 +391,7 @@ struct BagOffer
     std::uint32_t price{0};
     std::uint32_t slots{0};
     std::uint32_t replacedSlots{0};  // the smallest bag it replaces, 0 for an empty bag slot
+    Place place;                     // its vendor's
 };
 
 struct Inn

@@ -628,6 +628,9 @@ inline void LeftGround(std::vector<Check>& checks)
     Situation questing = Base();
     questing.route = &route;
     judge(bot, questing);
+    Situation shopping = Base();
+    shopping.bagOffers = {{4496, 77, 1.0f, 400, 6, 0, {EASTERN, -9050.0f, 480.0f, 0.0f}}};
+    judge(bot, shopping);
     Situation grinding = Base();
     grinding.spots = {Spot(11, 150.0f, 10.0f)};
     judge(bot, grinding);
@@ -643,7 +646,7 @@ inline void LeftGround(std::vector<Check>& checks)
 
     std::string missing;
     for (GoalKind const kind : {GoalKind::Quest, GoalKind::Grind, GoalKind::Gather, GoalKind::Fish,
-                                GoalKind::EliteQuest, GoalKind::Dungeon, GoalKind::Join})
+                                GoalKind::EliteQuest, GoalKind::Dungeon, GoalKind::Join, GoalKind::BuyBag})
         if (!met[static_cast<std::size_t>(kind)])
             missing += std::string(" ") + KindWord(kind);
     Add(checks, "left ground: no option within it stands, each is named left_area, those outside stay", fault.empty(),
