@@ -93,6 +93,7 @@
 #include "NaturalTurn.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgStrategy.h"
@@ -1037,6 +1038,8 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
 
     // Update the bot's group status (moved to helper function)
     UpdateAIGroupMaster();
+    // Dungeons-3 WF13: a member inside its run has the status join and no trip
+    NewRpgDoJoinAction::CheckInside(this);
 
     // Update internal AI
     // LG3: the check's state before its step, for the `Scheduler step:` row after it (counters only)

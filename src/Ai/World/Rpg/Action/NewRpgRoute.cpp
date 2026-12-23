@@ -53,7 +53,6 @@
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "NewRpgAction.h"
-#include "NewRpgDoJoin.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
@@ -648,9 +647,6 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     auto* data = botAI->GetTravel().Trip();
     if (!data || !bot->IsAlive() || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
         return false;
-    // Dungeons-2 WE3: a member inside its run holds no join trip (a trip kept through the finder's teleport)
-    if (botAI->GetTravel().TripHolder() == static_cast<uint32>(RPG_DO_JOIN) && NewRpgDoJoinAction::EndTripInside(botAI))
-        return true;
     if (ConsumeScheduledWork(botAI))
         return true;
     if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(*bot, *data))

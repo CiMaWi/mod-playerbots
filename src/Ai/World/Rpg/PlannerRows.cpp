@@ -631,11 +631,12 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
 {
     // An errand holds the slot (PW10): the plan is only the quest goal's candidate and the order is planned again at
     // the errand's end, so its first stop is no route taken
-    if (interlude || route.orders.empty() || held.farOrder)
+    // Planner-5 PY17a: the first order the route gives (RouteGoal::given), which is not its front when the memory or
+    // the log passes the front over
+    if (interlude || !held.given || held.given > route.orders.size() || held.farOrder)
         return;
-    QuestOrder const& first = route.orders.front();
-    if (first.word == QuestOrderWord::Way || first.expected.empty() ||
-        (held.running && SameOrder(first, *held.running)))
+    QuestOrder const& first = route.orders[held.given - 1];
+    if (first.word == QuestOrderWord::Way || first.expected.empty() || held.goesOn)
         return;
     QuestOrderNeed need = first.expected.front();
     char const* choice = need.objective == ORDER_HAND_IN ? "first_hand_in" : "first_take";
@@ -649,12 +650,12 @@ void LogFirstStop(Player* bot, GoalApply::RouteGoal const& held, Goals::RoutePla
                 break;
             }
     }
-    std::string reason = NodeRoute::TIE_WORDS[route.tie];
-    if (route.tieService)
+    std::uint8_t const tie = held.given == 1 ? route.tie : 0;  // the tie is the front's
+    std::string reason = NodeRoute::TIE_WORDS[tie];
+    if (tie && route.tieService)
         reason = std::string("need_") + WorldTravel::ErrandKindName(route.tieService->Kind);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, choice, reason, 0.0f,
-                       {{"quest", static_cast<float>(need.quest)}, {"node", static_cast<float>(first.node)}},
-                       route.tie);
+                       {{"quest", static_cast<float>(need.quest)}, {"node", static_cast<float>(first.node)}}, tie);
 }
 }  // namespace
 
