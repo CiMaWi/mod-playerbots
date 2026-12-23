@@ -21,6 +21,44 @@ namespace
 {
 constexpr float NEAR_YARDS = 40.0f;
 constexpr float CREW_YARDS = 80.0f;  // the plan sent it to where the engines stand
+constexpr float GUN_YARDS = 115.0f;
+constexpr uint32 MOST_GUNNERS = 4;  // of a side
+
+// The enemy's engine nearest to one of our guns, if one with a driver is in its reach
+Unit* EngineBefore(Player const* bot, Unit const* gun)
+{
+    BattlegroundIC* const isle = bot->GetBattleground() ? bot->GetBattleground()->ToBattlegroundIC() : nullptr;
+    if (!isle)
+        return nullptr;
+
+    constexpr std::array<std::pair<uint32, uint32>, 3> allianceEngines = {
+        {{BG_IC_NPC_SIEGE_ENGINE_A, BG_IC_NPC_SIEGE_ENGINE_A},
+         {BG_IC_NPC_DEMOLISHER_1_A, BG_IC_NPC_DEMOLISHER_4_A},
+         {BG_IC_NPC_GLAIVE_THROWER_1_A, BG_IC_NPC_GLAIVE_THROWER_2_A}}};
+    constexpr std::array<std::pair<uint32, uint32>, 3> hordeEngines = {
+        {{BG_IC_NPC_SIEGE_ENGINE_H, BG_IC_NPC_SIEGE_ENGINE_H},
+         {BG_IC_NPC_DEMOLISHER_1_H, BG_IC_NPC_DEMOLISHER_4_H},
+         {BG_IC_NPC_GLAIVE_THROWER_1_H, BG_IC_NPC_GLAIVE_THROWER_2_H}}};
+    Unit* nearest = nullptr;
+    float least = GUN_YARDS;
+    for (auto const& [first, last] : bot->GetBgTeamId() == TEAM_ALLIANCE ? hordeEngines : allianceEngines)
+    {
+        for (uint32 number = first; number <= last; ++number)
+        {
+            Creature* const engine = bot->GetMap()->GetCreature(isle->BgCreatures[number]);
+            if (!engine || !engine->IsAlive() || !engine->GetVehicleKit() || !engine->GetVehicleKit()->IsVehicleInUse())
+                continue;
+
+            if (float const yards = gun->GetExactDist2d(engine); yards < least)
+            {
+                least = yards;
+                nearest = engine;
+            }
+        }
+    }
+
+    return nearest;
+}
 }  // namespace
 
 // TODO methods to enter/exit vehicle should be added to BGTactics or MovementAction (so that we can better control
@@ -31,7 +69,10 @@ bool EnterVehicleAction::Execute(Event event)
 {
     // do not switch vehicles yet
     if (bot->GetVehicle())
+    {
+        AimGun();
         return false;
+    }
 
     Player* master = botAI->GetMaster();
     // Triggered by a chat command
@@ -48,10 +89,9 @@ bool EnterVehicleAction::Execute(Event event)
         return false;
     }
 
-    // The side's plan says who drives
+    // The side's plan says who drives; a gun is for whoever stands beside it
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
-    if (task && task->Key.Kind != BgSide::TaskKind::Crew)
-        return false;
+    bool const drives = !task || task->Key.Kind == BgSide::TaskKind::Crew;
 
     GuidVector npcs = AI_VALUE(GuidVector, "nearest vehicles");
     for (GuidVector::iterator i = npcs.begin(); i != npcs.end(); i++)
@@ -63,9 +103,12 @@ bool EnterVehicleAction::Execute(Event event)
         if (vehicleBase->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
             continue;
 
-        // dont let them get in the cannons as they'll stay forever and do nothing useful
         // dont let them in catapult they cant use them at all
-        if (NPC_KEEP_CANNON == vehicleBase->GetEntry() || NPC_CATAPULT == vehicleBase->GetEntry())
+        if (NPC_CATAPULT == vehicleBase->GetEntry())
+            continue;
+
+        bool const isGun = NPC_KEEP_CANNON == vehicleBase->GetEntry();
+        if (isGun ? !WantsGun(vehicleBase) : !drives)
             continue;
 
         if (!vehicleBase->IsFriendlyTo(bot))
@@ -116,6 +159,38 @@ bool EnterVehicleAction::EnterVehicle(Unit* vehicleBase, bool moveIfFar)
     return true;
 }
 
+bool EnterVehicleAction::WantsGun(Unit const* gun) const
+{
+    BattlegroundIC* const isle = bot->GetBattleground() ? bot->GetBattleground()->ToBattlegroundIC() : nullptr;
+    constexpr float sameWall = 15.0f;
+    if (!isle || std::abs(gun->GetPositionZ() - bot->GetPositionZ()) > sameWall || !gun->IsFriendlyTo(bot) ||
+        !EngineBefore(bot, gun))
+        return false;
+
+    uint32 manned = 0;
+    for (uint32 number = BG_IC_NPC_KEEP_CANNON_1; number <= BG_IC_NPC_KEEP_CANNON_25; ++number)
+    {
+        Creature const* const other = bot->GetMap()->GetCreature(isle->BgCreatures[number]);
+        manned +=
+            other && other->IsFriendlyTo(bot) && other->GetVehicleKit() && other->GetVehicleKit()->IsVehicleInUse();
+    }
+
+    return manned < MOST_GUNNERS;
+}
+
+void EnterVehicleAction::AimGun()
+{
+    Unit const* const gun = bot->GetVehicleBase();
+    if (!gun || gun->GetEntry() != NPC_KEEP_CANNON)
+        return;
+
+    PositionInfo& aim = context->GetValue<PositionMap&>("position")->Get()["bg siege"];
+    if (Unit const* const engine = EngineBefore(bot, gun))
+        aim.Set(engine->GetPositionX(), engine->GetPositionY(), engine->GetPositionZ(), engine->GetMapId());
+    else
+        aim.Reset();
+}
+
 bool LeaveVehicleAction::Execute(Event /*event*/)
 {
     Vehicle* myVehicle = bot->GetVehicle();
@@ -126,6 +201,10 @@ bool LeaveVehicleAction::Execute(Event /*event*/)
     constexpr float burns = 15.0f;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (task && task->Key.Kind == BgSide::TaskKind::Crew && myVehicle->GetBase()->GetHealthPct() > burns)
+        return false;
+
+    // A gunner stays while there is something to shoot at
+    if (myVehicle->GetBase()->GetEntry() == NPC_KEEP_CANNON && EngineBefore(bot, myVehicle->GetBase()))
         return false;
 
     VehicleSeatEntry const* seat = myVehicle->GetSeatForPassenger(bot);
