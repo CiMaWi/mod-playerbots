@@ -8,8 +8,8 @@
 // at the edges of its steps, the mounts line (the mount's name, sorted, one per name, cut at the limit, one line saying
 // so when empty), the craft by its name with its recipes, the thing to make by the item's name, the best skill first,
 // a craft the bot lacks answering none, no digit in any line.
-// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot /I src/Ai/World/Rpg
-// tests/bridge-own-selftest.cpp
+// Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot
+// /I src/Ai/World/Rpg /I src/Mgr/Travel /I src/Ai/Awareness tests/bridge-own-selftest.cpp
 
 #include <cstdio>
 #include <string>

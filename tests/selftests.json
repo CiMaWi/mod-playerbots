@@ -84,6 +84,13 @@
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -160,7 +167,9 @@
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "counterexamples: 0\\b[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -168,7 +177,9 @@
             "file": "bridge-own-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -176,7 +187,9 @@
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
