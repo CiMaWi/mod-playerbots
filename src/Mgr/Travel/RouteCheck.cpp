@@ -128,7 +128,8 @@ char const* Title() { return job.pairsMode ? "pairs" : "links"; }
 
 std::uint16_t BotIncludeFlags()
 {
-    return static_cast<std::uint16_t>(NAV_GROUND | NAV_WATER | (job.options.SteepExcluded() ? 0 : NAV_GROUND_STEEP) |
+    return static_cast<std::uint16_t>(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER |
+                                      (job.options.SteepExcluded() ? 0 : NAV_GROUND_STEEP) |
                                       (job.options.areasAll ? (NAV_MAGMA | NAV_FATIGUE_WATER) : 0));
 }
 
@@ -357,7 +358,7 @@ std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop
     walk.setIncludeFlags(BotIncludeFlags());
     walk.setExcludeFlags(BotExcludeFlags());
     dtQueryFilter plain;
-    plain.setIncludeFlags(NAV_GROUND | NAV_WATER | NAV_GROUND_STEEP);
+    plain.setIncludeFlags(NAV_GROUND | NAV_EVENT_FLOOR | NAV_WATER | NAV_GROUND_STEEP);
     plain.setExcludeFlags(0);
     float const extents[3] = {1.0f, 4.0f, 1.0f};
     std::uint32_t areas = 0;
