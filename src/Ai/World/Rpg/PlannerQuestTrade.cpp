@@ -93,10 +93,9 @@ bool PartnersInReach(Player* bot, QuestRecord const& record)
                                 objective.partner && bot->GetItemCount(objective.target) < objective.count
                                     ? index->Find(objective.partner)
                                     : nullptr;
-                            return partner &&
-                                   (Listed(*partner) || partner->minLevel > bot->GetLevel() ||
-                                    !partner->AllowsRaces(bot->getRaceMask()) ||
-                                    Take::RefusedFor(*partner, static_cast<std::uint8_t>(bot->GetTeamId(true))));
+                            return partner && (Listed(*partner) || partner->minLevel > bot->GetLevel() ||
+                                               !partner->AllowsRaces(bot->getRaceMask()) ||
+                                               RefusedFor(*partner, static_cast<std::uint8_t>(bot->GetTeamId(true))));
                         });
 }
 

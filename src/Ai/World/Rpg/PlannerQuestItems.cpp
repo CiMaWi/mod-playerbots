@@ -144,6 +144,18 @@ void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> co
     std::unordered_map<uint32, std::vector<UseItem const*>> usesOf;  // by quest
     for (UseItem const& item : input.uses.items)
         usesOf[item.questId].push_back(&item);
+    // What lies in the package that a partner quest's other quest gave (QuestRecord::partnerOf) is given too
+    for (QuestRecord& record : input.quests)
+    {
+        Quest const* const served = record.partnerOf ? sObjectMgr->GetQuestTemplate(record.partnerOf) : nullptr;
+        auto const pack = served ? packed.find(served->GetSrcItemId()) : packed.end();
+        if (pack == packed.end())
+            continue;
+        for (QuestObjective& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Item &&
+                std::binary_search(pack->second.begin(), pack->second.end(), objective.target))
+                objective.given = true;
+    }
     std::unordered_set<uint32> wanted;
     for (QuestRecord const& record : input.quests)
     {
