@@ -3459,24 +3459,19 @@ void CheckAskedCrafter(std::string const& repo)
 // Rate.Auction.Time and Rate.Auction.Deposit on our servers (config/worldserver.overrides.conf)
 constexpr double LIVE_RATE = 1.0 / 6.0;
 
-// Economy EC40a: the rule a crafter buys inputs by (SaleInputRules.h), each invariant with its control over a seeded
-// sweep of inputs (a cast's inputs two reagents, two of the first and one of the second): no purchase without asks
-// (asks_ignored buys), never more than the share at the inputs' limit prices (share_ignored spends past it), the margin
-// kept at those prices (no_margin buys under it); the crafter's own lots, held units and sales answer the asks once
-// each (own_ignored makes for asks its own sales answered); no offer, a share too small for a cast, a lot at most
+// Economy EC40a: the rule a crafter buys inputs by (SaleInputRules.h), its invariants over a seeded sweep of inputs
+// (a cast's inputs two reagents, two of the first and one of the second): no purchase without asks, never more than the
+// share at the inputs' limit prices, the margin kept at those prices; the crafter's own lots, held units and sales
+// answer the asks once each; no offer, a share too small for a cast, a lot at most
 void CheckSaleInputRule()
 {
     using SaleInputs::Choice;
-    using SaleInputs::Fault;
     using SaleInputs::Input;
     using SaleInputs::Reason;
     std::mt19937 rng(40);
     std::uint64_t withoutAsks = 0;
-    std::uint64_t askedFault = 0;
     std::uint64_t overShare = 0;
-    std::uint64_t shareFault = 0;
     std::uint64_t underMargin = 0;
-    std::uint64_t marginFault = 0;
     std::uint64_t overLot = 0;
     std::uint64_t bought = 0;
     for (std::uint32_t at = 0; at < 20000; ++at)
@@ -3501,34 +3496,22 @@ void CheckSaleInputRule()
         Choice const choice = SaleInputs::Decide(in);
         bought += choice.casts ? 1 : 0;
         if (!in.askedUnits)
-        {
             withoutAsks += choice.casts ? 1 : 0;
-            askedFault += SaleInputs::Decide(in, Fault::AsksIgnored).casts ? 1 : 0;
-        }
         overShare += atLimits(choice) > left || choice.spendCap > left ? 1 : 0;
-        shareFault += atLimits(SaleInputs::Decide(in, Fault::ShareIgnored)) > left ? 1 : 0;
         double const cost = choice.casts ? atLimits(choice) / choice.casts : 0.0;
         underMargin += choice.casts && cost * (1.0 + SaleInputs::MARGIN) > in.proceedsPerCast + 1e-6 ? 1 : 0;
-        Choice const loose = SaleInputs::Decide(in, Fault::NoMargin);
-        marginFault +=
-            loose.casts && atLimits(loose) / loose.casts * (1.0 + SaleInputs::MARGIN) > in.proceedsPerCast + 1e-6 ? 1
-                                                                                                                  : 0;
         std::uint32_t const each = std::max<std::uint32_t>(in.productsPerCast, 1);
         overLot +=
             choice.casts > (::Market::MAX_LOT + each - 1) / each || choice.casts > (in.openUnits + each - 1) / each ? 1
                                                                                                                     : 0;
     }
     std::cout << "sale inputs rule (EC40a): 20000 inputs, " << bought << " buy; without asks " << withoutAsks
-              << " (asks_ignored " << askedFault << "), past the share " << overShare << " (share_ignored "
-              << shareFault << "), under the margin " << underMargin << " (no_margin " << marginFault
-              << "), past the lot or the asks " << overLot << "\n";
+              << ", past the share " << overShare << ", under the margin " << underMargin
+              << ", past the lot or the asks " << overLot << "\n";
     Check(bought > 0, "sale inputs rule: the sweep buys");
     Check(!withoutAsks, "sale inputs rule: no purchase without asks");
-    Check(askedFault > 0, "sale inputs rule: control asks_ignored buys without asks (caught)");
     Check(!overShare, "sale inputs rule: the casts' inputs at their limit prices never pass the share");
-    Check(shareFault > 0, "sale inputs rule: control share_ignored passes the share (caught)");
     Check(!underMargin, "sale inputs rule: at their limit prices the inputs keep the margin");
-    Check(marginFault > 0, "sale inputs rule: control no_margin buys under the margin (caught)");
     Check(!overLot, "sale inputs rule: never more casts than the asks' units or a lot");
     // the reasons
     Input in;
@@ -3537,8 +3520,7 @@ void CheckSaleInputRule()
     in.inputsPerCast = 100.0;
     in.proceedsPerCast = 105.0;
     in.spendable = 100000;
-    Check(SaleInputs::Decide(in).reason == Reason::Margin && SaleInputs::Decide(in, Fault::NoMargin).casts == 10,
-          "sale inputs rule: 5 % over the inputs is under the margin; control no_margin buys (caught)");
+    Check(SaleInputs::Decide(in).reason == Reason::Margin, "sale inputs rule: 5 % over the inputs is under the margin");
     in.proceedsPerCast = 1000.0;
     in.inputsPerCast = 0.0;
     Check(SaleInputs::Decide(in).reason == Reason::NoOffer, "sale inputs rule: an input offered nowhere buys nothing");
@@ -3553,9 +3535,8 @@ void CheckSaleInputRule()
     in.askedUnits = 10;
     in.openUnits = 10;
     in.lists = false;
-    Check(SaleInputs::Decide(in).reason == Reason::GivenUp && SaleInputs::Decide(in, Fault::RelistIgnored).casts == 10,
-          "sale inputs rule: a product the crafter lists no more (its relist limit passed) buys nothing; control "
-          "relist_ignored buys (caught)");
+    Check(SaleInputs::Decide(in).reason == Reason::GivenUp,
+          "sale inputs rule: a product the crafter lists no more (its relist limit passed) buys nothing");
     // EC40b: one product's order by its reagents (a bag of three bolts and three threads, asked for four times)
     {
         using SaleInputs::HeldCasts;
@@ -3564,8 +3545,8 @@ void CheckSaleInputRule()
         Input asked;
         asked.askedUnits = asked.openUnits = 4;
         asked.spendable = 1000000;
-        auto const planOf = [&asked](std::vector<Reagent> const& reagents, double proceeds, Fault fault = Fault::None)
-        { return SaleInputs::PlanOrder(reagents, asked, [proceeds](double) { return proceeds; }, fault); };
+        auto const planOf = [&asked](std::vector<Reagent> const& reagents, double proceeds)
+        { return SaleInputs::PlanOrder(reagents, asked, [proceeds](double) { return proceeds; }); };
         Plan const both = planOf({{1, 3, 0, 100, 0}, {2, 3, 0, 10, 0}}, 1000.0);
         Check(both.choice.casts == 4 && both.inputsPerCast == 330.0 && both.order.inputs.size() == 2 &&
                   SaleInputs::UnitsLeft(both.order.inputs[0], 4) == 12 &&
@@ -3578,9 +3559,8 @@ void CheckSaleInputRule()
         Check(planOf({{1, 3, 0, 100, 0}, {2, 3, 2, 0, 10}}, 1000.0).choice.reason == Reason::NoOffer,
               "sale order: an input neither house nor bags have for one cast buys nothing");
         Check(planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 0}}, 340.0).choice.casts == 4 &&
-                  planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0).choice.reason == Reason::Margin &&
-                  planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0, Fault::NoMargin).choice.casts == 4,
-              "sale order: the held inputs count against the margin; control no_margin buys (caught)");
+                  planOf({{1, 3, 0, 100, 0}, {2, 3, 12, 0, 10}}, 340.0).choice.reason == Reason::Margin,
+              "sale order: the held inputs count against the margin");
         // one herb wanted, a lot of 19 at 2739 (EC59b's Horde alchemist, run scenario-1797958355860): the whole lot is
         // its price; control: by the lot's unit price it chooses a product whose input it can then not buy
         asked.askedUnits = asked.openUnits = 1;
@@ -3661,8 +3641,6 @@ void CheckSaleInputRule()
     Check(OpenUnits(entry, {}) == 16, "sale inputs own: nothing of its own leaves the 16 units open");
     Check(OpenUnits(entry, {6, 4}) == 6 && OpenUnits(entry, {10, 6}) == 0 && OpenUnits(entry, {0, 4}) == 12,
           "sale inputs own: its lots and its held units answer the asks (its sales ended theirs, EC47)");
-    Check(OpenUnits(entry, {6, 4}, Fault::OwnIgnored) == 16,
-          "sale inputs own: control own_ignored leaves the asks its lots and held units answer open (caught)");
     entry.offers.units = 8;
     entry.offers.cheapestUnitBuyout = 4000;
     Check(OpenUnits(entry, {6, 0}) == 8 && ::Market::OpenAskedUnits(entry) == 8,
@@ -3674,8 +3652,7 @@ void CheckSaleInputRule()
 }
 
 // Economy EC40a in the simulation: the asked bag market with a tailor who holds nothing and buys bolts and thread
-// (48 h); off (no purchase), the rule, own_ignored (printed) and the control asks_ignored (pants' inputs though
-// nobody asks for pants); then an invented market with the product (glut-flush), twice on one seed
+// (48 h); off (no purchase) and the rule; then an invented market with the product (glut-flush), twice on one seed
 // Economy EC47: an item's published asks left unbought over a run, read at the hours' ends: the most at once and at
 // the end, the most by which they passed the buyers still asking then; the last hour with one standing and the last
 // hour a crafter bought an input (-1: none); the units of it the crafters had at the end (standing and carried) and
@@ -3751,13 +3728,10 @@ void CheckSaleInputs(std::string const& repo)
     struct Arm
     {
         char const* name;
-        std::optional<SaleInputs::Fault> inputs;
+        bool inputs;
     };
-    std::array<Arm, 4> const arms = {{{"off", std::nullopt},
-                                      {"rule", SaleInputs::Fault::None},
-                                      {"own_ignored", SaleInputs::Fault::OwnIgnored},
-                                      {"asks_ignored", SaleInputs::Fault::AsksIgnored}}};
-    std::array<Result, 4> runs;
+    std::array<Arm, 2> const arms = {{{"off", false}, {"rule", true}}};
+    std::array<Result, 2> runs;
     auto const tally = [](Result const& result, std::uint32_t item)
     {
         auto const found = result.items.find(item);
@@ -3765,9 +3739,7 @@ void CheckSaleInputs(std::string const& repo)
     };
     for (std::size_t at = 0; at < arms.size(); ++at)
     {
-        runs[at] = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1,
-                                                    arms[at].inputs ? arms[at].inputs : std::nullopt))
-                       .Run();
+        runs[at] = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, arms[at].inputs)).Run();
         Result const& run = runs[at];
         std::string const what = std::string("sale inputs, bag market, ") + arms[at].name;
         CheckClean(run, what);
@@ -3786,19 +3758,16 @@ void CheckSaleInputs(std::string const& repo)
     Check(!runs[1].inputsWithoutAsks && !runs[1].inputsOverShare && !tally(runs[1], MarketStates::LINEN_PANTS).crafted,
           "sale inputs, bag market, rule: no purchase without asks or past the share, no pants");
     // The tailor's purse is printed above, not checked: what it gets is the print's finding (EC40a, EC47), not the
-    // rule's invariant. The own_ignored control is the rule harness's (CheckSaleInputRule): here one lot a line a visit
-    // buys as fast with and without the bound
-    Check(runs[3].inputsWithoutAsks > 0, "sale inputs, bag market: control asks_ignored buys without asks (caught)");
+    // rule's invariant
     // EC47: the record the crafters read holds one ask a buyer and a purchase ends it; a bag never lists under what
     // its tailor paid for its inputs; the tailor's input buying ends once the asks are served. Controls: the asks
     // carry no buyer, a purchase leaves its ask
     AskPath const ruledAsks = AskPathOf(runs[1], MarketStates::LINEN_BAG);
-    Result const noBuyer = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, SaleInputs::Fault::None),
-                               MarketSim::Fault::AskWithoutBuyer)
-                               .Run();
-    Result const kept = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, SaleInputs::Fault::None),
-                            MarketSim::Fault::ServedKept)
-                            .Run();
+    Result const noBuyer =
+        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, true), MarketSim::Fault::AskWithoutBuyer)
+            .Run();
+    Result const kept =
+        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 1, true), MarketSim::Fault::ServedKept).Run();
     AskPath const noBuyerAsks = AskPathOf(noBuyer, MarketStates::LINEN_BAG);
     AskPath const keptAsks = AskPathOf(kept, MarketStates::LINEN_BAG);
     std::uint64_t const keptSales = tally(kept, MarketStates::LINEN_BAG).sales;
@@ -3836,28 +3805,17 @@ void CheckSaleInputs(std::string const& repo)
           "sale inputs, bag market (EC47): a made-for-sale bag never lists under its paid inputs");
     Check(BuyingEnds(ruledAsks),
           "sale inputs, bag market (EC47): input buying ends by itself once the asks are served");
-    Check(!BuyingEnds(AskPathOf(runs[3], MarketStates::LINEN_BAG)),
-          "sale inputs, bag market (EC47): control asks_ignored, its buying outlives the asks (caught)");
     // EC47b: seed 6 lists its first bags over the buyers' limits at their next visits, they expire past the relist
-    // limit and the tailor would vendor every bag it makes after; it buys no input for them (given up). Control:
-    // relist_ignored makes bags for a vendor
-    Result const givenUp =
-        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 6, SaleInputs::Fault::None)).Run();
-    Result const relisted =
-        Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 6, SaleInputs::Fault::RelistIgnored)).Run();
+    // limit and the tailor would vendor every bag it makes after; it buys no input for them (given up)
+    Result const givenUp = Sim(MarketStates::AskedBagMarket(index, SkillPath::Fault::None, 6, true)).Run();
     AskPath const givenUpAsks = AskPathOf(givenUp, MarketStates::LINEN_BAG);
-    AskPath const relistedAsks = AskPathOf(relisted, MarketStates::LINEN_BAG);
     std::cout << "sale inputs, bag market seed 6 (EC47b): given up "
               << givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)] << ", input units " << givenUp.inputUnits
               << ", bags made " << tally(givenUp, MarketStates::LINEN_BAG).crafted << ", sold "
               << tally(givenUp, MarketStates::LINEN_BAG).sales << ", to a vendor " << givenUpAsks.vendored
-              << ", last input purchase hour " << givenUpAsks.lastBuy << "; control relist_ignored: input units "
-              << relisted.inputUnits << ", bags made " << tally(relisted, MarketStates::LINEN_BAG).crafted
-              << ", to a vendor " << relistedAsks.vendored << "\n";
-    Check(givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)] > 0 && givenUp.inputUnits < relisted.inputUnits,
+              << ", last input purchase hour " << givenUpAsks.lastBuy << "\n";
+    Check(givenUp.inputReasons[Slot(SaleInputs::Reason::GivenUp)] > 0,
           "sale inputs, bag market seed 6 (EC47b): the tailor buys no input for bags it lists no more");
-    Check(!BuyingEnds(relistedAsks),
-          "sale inputs, bag market seed 6 (EC47b): control relist_ignored makes bags for a vendor (caught)");
     // an invented market with the product, at the live clock and deposit, twice on one seed
     auto const product = std::make_shared<Recipes::RecipeIndex>();
     Check(Recipes::RecipeIndex::Parse(
@@ -4055,12 +4013,9 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
             std::vector<double> ends;
             for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
             {
-                Result const off = Sim(MarketStates::SaleInputMarket(row.params, product, seed, false,
-                                                                     SaleInputs::Fault::None, kind.kind))
-                                       .Run();
-                Result const on = Sim(MarketStates::SaleInputMarket(row.params, product, seed, true,
-                                                                    SaleInputs::Fault::None, kind.kind))
-                                      .Run();
+                Result const off =
+                    Sim(MarketStates::SaleInputMarket(row.params, product, seed, false, kind.kind)).Run();
+                Result const on = Sim(MarketStates::SaleInputMarket(row.params, product, seed, true, kind.kind)).Run();
                 std::string const what =
                     "sale inputs print, " + kind.name + ", " + row.name + " seed " + std::to_string(seed);
                 CheckClean(off, what + " off");
@@ -4147,8 +4102,7 @@ void SaleInputReport(std::string const& repo, std::uint32_t seedCount)
     std::vector<double> bagGold;
     for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
     {
-        Result const run =
-            Sim(MarketStates::AskedBagMarket(bags, SkillPath::Fault::None, seed, SaleInputs::Fault::None)).Run();
+        Result const run = Sim(MarketStates::AskedBagMarket(bags, SkillPath::Fault::None, seed, true)).Run();
         std::string const what = "sale inputs print, bag market seed " + std::to_string(seed);
         CheckClean(run, what);
         Check(!run.inputsWithoutAsks && !run.inputsOverShare, what + ": no purchase without asks or past the share");

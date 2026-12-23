@@ -30,36 +30,6 @@ namespace SaleInputs
 constexpr double MARGIN = 0.1;  // [E] a cast's proceeds over its inputs, a share of them (the flipper's RESALE_MARGIN)
 constexpr double SHARE = 0.25;  // [E] the most the inputs take of what the bot may spend at a visit
 
-// A broken rule for a negative control (the selftests' and the market simulation's)
-enum class Fault : std::uint8_t
-{
-    None,
-    AsksIgnored,   // buys a lot's inputs for a product nobody asks for
-    NoMargin,      // buys where the proceeds only beat the inputs
-    ShareIgnored,  // spends all the bot may spend
-    OwnIgnored,    // the crafter's own lots and held units do not answer the asks
-    RelistIgnored  // buys inputs for a product the crafter lists no more (its relist limit passed)
-};
-
-inline char const* FaultWord(Fault fault)
-{
-    switch (fault)
-    {
-        case Fault::AsksIgnored:
-            return "asks_ignored";
-        case Fault::NoMargin:
-            return "no_margin";
-        case Fault::ShareIgnored:
-            return "share_ignored";
-        case Fault::OwnIgnored:
-            return "own_ignored";
-        case Fault::RelistIgnored:
-            return "relist_ignored";
-        default:
-            return "none";
-    }
-}
-
 // Why a product's inputs were bought or not, a decision row's word
 enum class Reason : std::uint8_t
 {
@@ -87,12 +57,10 @@ struct Own
 // The units the asks still want: their units less the other sellers' standing units once the cheapest buyout lies
 // at or under the asks' price (Market::OpenAskedUnits, which counts every seller's) and less everything of the
 // crafter's own; 0 without asks. The crafter's lots stand in the published offers when the cheap ones are netted
-inline std::uint32_t OpenUnits(AuctionIndex::ItemEntry const& entry, Own const& own, Fault fault = Fault::None)
+inline std::uint32_t OpenUnits(AuctionIndex::ItemEntry const& entry, Own const& own)
 {
     if (entry.unmet.Empty())
         return 0;
-    if (fault == Fault::OwnIgnored)
-        return Market::OpenAskedUnits(entry);
     std::uint32_t const cheapest = entry.offers.cheapestUnitBuyout;
     bool const answered = cheapest && cheapest <= Market::AskedEach(entry.unmet);
     std::uint64_t const others = answered ? entry.offers.units - std::min(entry.offers.units, own.standing) : 0;
@@ -128,17 +96,17 @@ struct Choice
 // the casts of the units asked, at most a lot (Market::MAX_LOT products), within the share of what the bot may spend
 // less what the visit took before. Each input's price may rise to its ratio before the margin is gone, and the share is
 // counted at those prices, so what the casts' inputs cost never passes it
-inline Choice Decide(Input const& in, Fault fault = Fault::None, double margin = MARGIN, double share = SHARE)
+inline Choice Decide(Input const& in, double margin = MARGIN, double share = SHARE)
 {
     Choice choice;
     std::uint32_t const each = std::max<std::uint32_t>(in.productsPerCast, 1);
-    std::uint32_t const units = fault == Fault::AsksIgnored ? Market::MAX_LOT : std::min(in.openUnits, Market::MAX_LOT);
+    std::uint32_t const units = std::min(in.openUnits, Market::MAX_LOT);
     if (!units)
     {
         choice.reason = in.askedUnits ? Reason::Answered : Reason::NoAsks;
         return choice;
     }
-    if (!in.lists && fault != Fault::RelistIgnored)
+    if (!in.lists)
     {
         choice.reason = Reason::GivenUp;
         return choice;
@@ -148,7 +116,7 @@ inline Choice Decide(Input const& in, Fault fault = Fault::None, double margin =
         choice.reason = Reason::NoOffer;
         return choice;
     }
-    double const kept = fault == Fault::NoMargin ? 0.0 : std::max(margin, 0.0);
+    double const kept = std::max(margin, 0.0);
     if (!(in.proceedsPerCast > in.inputsPerCast * (1.0 + kept)))
     {
         choice.reason = Reason::Margin;
@@ -156,9 +124,7 @@ inline Choice Decide(Input const& in, Fault fault = Fault::None, double margin =
     }
     choice.priceRatio = in.proceedsPerCast / (in.inputsPerCast * (1.0 + kept));
     double const castCap = in.inputsPerCast * choice.priceRatio;  // the proceeds less the margin: a cast's most
-    double const budget = fault == Fault::ShareIgnored
-                              ? static_cast<double>(in.spendable)
-                              : std::floor(std::clamp(share, 0.0, 1.0) * static_cast<double>(in.spendable));
+    double const budget = std::floor(std::clamp(share, 0.0, 1.0) * static_cast<double>(in.spendable));
     double const left = std::max(budget - static_cast<double>(in.committed), 0.0);
     double const byShare = std::floor(left / castCap);
     std::uint32_t const wanted = (units + each - 1) / each;
@@ -246,13 +212,12 @@ struct Plan
 // they count (the house's price where that is more); only the bought ones take of the share. `in` carries the asks,
 // the purse and the relist answer; proceedsOf(inputs) a cast's proceeds by what its inputs cost
 template <class ProceedsOf>
-Plan PlanOrder(std::vector<Reagent> const& reagents, Input in, ProceedsOf&& proceedsOf, Fault fault = Fault::None)
+Plan PlanOrder(std::vector<Reagent> const& reagents, Input in, ProceedsOf&& proceedsOf)
 {
     Plan plan;
     std::uint32_t const each = std::max<std::uint32_t>(in.productsPerCast, 1);
     std::uint32_t const own = HeldCasts(reagents);
-    std::uint32_t const casts =
-        WantedCasts(reagents, fault == Fault::AsksIgnored ? Market::MAX_LOT : in.openUnits, each);
+    std::uint32_t const casts = WantedCasts(reagents, in.openUnits, each);
     auto const left = [own](Reagent const& reagent) { return reagent.spare - own * reagent.perCast; };
 
     double bought = 0.0;
@@ -269,8 +234,8 @@ Plan PlanOrder(std::vector<Reagent> const& reagents, Input in, ProceedsOf&& proc
         in.openUnits = std::min(in.openUnits, casts * each);
     }
     in.inputsPerCast = plan.inputsPerCast;
-    in.proceedsPerCast = plan.proceedsPerCast - held * (1.0 + (fault == Fault::NoMargin ? 0.0 : MARGIN));
-    plan.choice = Decide(in, fault);
+    in.proceedsPerCast = plan.proceedsPerCast - held * (1.0 + MARGIN);
+    plan.choice = Decide(in);
     if (!plan.choice.casts)
         return plan;
     plan.order.productsPerCast = each;

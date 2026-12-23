@@ -20,6 +20,20 @@ inline constexpr spec::Row BerserkerRage =
     spec::MoveTool("berserker rage", spec::Purpose::Free)
         .Frees(spec::MechanicMask(spec::Mechanic::Fear, spec::Mechanic::Sapped, spec::Mechanic::Knockout));
 
+// Survive (KC.242): Enraged Regeneration needs an Enrage effect on the warrior, so Berserker Rage is pressed for it
+// when nothing else gives one
+inline constexpr spec::Row BerserkerRageEnrage = spec::Defensive("berserker rage", spec::HealthTier::Low)
+                                                     .When(spec::Trigger("enrage wanted"))
+                                                     .Requires(spec::Knows("enraged regeneration"));
+// Heal (KC.242): the self-heal at the low line
+inline constexpr spec::Row EnragedRegeneration =
+    spec::Heal("enraged regeneration", spec::HealthTier::Low, spec::HealScope::Self);
+// Survive (KC.243): the only answer to a pack, alone only (a grouped warrior's shout scatters the tank's pack)
+inline constexpr auto ShoutRows =
+    spec::Rows(spec::Defensive("intimidating shout", spec::HealthTier::Low)
+                   .When(spec::Attackers(2), spec::Solo(), spec::Lacks("retaliation")),
+               spec::Defensive("intimidating shout", spec::HealthTier::Critical).When(spec::Solo()));
+
 // Rotation: the `aoe` option's rows
 inline constexpr spec::Row SweepingStrikesAoe = spec::Aoe("sweeping strikes", spec::Centre::Self, 2).Option("aoe");
 inline constexpr spec::Row BladestormAoe = spec::Aoe("bladestorm", spec::Centre::Self, 2).Option("aoe");
@@ -29,7 +43,7 @@ inline constexpr spec::Row DemoralizingShoutAoe =
     spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe");
 inline constexpr spec::Row CleaveAoe = spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe");
 inline constexpr spec::Row ShockwaveOnSnareTarget =
-    spec::Control("shockwave on snare target").Instead("shockwave on snare target").Option("aoe");
+    spec::Control("shockwave on snare target", spec::ControlUse::Relieve).Option("aoe");
 
 // Flight (awareness AS12b, AS.28): Hamstring (Arms, Fury) or Concussion Blow (Protection) on the nearest chaser in
 // strike reach

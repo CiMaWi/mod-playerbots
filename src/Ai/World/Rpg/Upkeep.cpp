@@ -8,6 +8,7 @@
 
 #include "BotKind.h"
 #include "EventLog.h"
+#include "NewRpgInfo.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -24,6 +25,13 @@ void Upkeep::Note(Player* bot, UpkeepKind kind, char const* source, uint32 id, i
 bool Upkeep::FoodCheat(PlayerbotAI* botAI)
 {
     return botAI && botAI->HasCheat(BotCheatMask::food) && Granted(botAI->GetBot(), UpkeepKind::Food);
+}
+
+bool Upkeep::LeavesLoot(PlayerbotAI* botAI)
+{
+    uint32 const status = botAI->rpgInfo.GetStatus();
+    return StatusAllowed(status, true) &&
+           SickLeavesLoot(status, botAI->GetBot()->HasAura(SPELL_RESURRECTION_SICKNESS), botAI->HasGameClientMaster());
 }
 
 uint32 Upkeep::EquippedAmmoId(Player const* bot)

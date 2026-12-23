@@ -60,6 +60,7 @@
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"

@@ -6,6 +6,7 @@
 
 #include "HealthTriggers.h"
 
+#include "Awareness.h"
 #include "Engine.h"
 #include "FoodActions.h"
 #include "PartyMemberToHeal.h"
@@ -22,6 +23,8 @@ bool RestToFullTrigger::IsActive()
     bool const wasResting = _resting;
     _resting = Upkeep::RestGoesOn(_resting, bot->GetHealthPct(), mana, !bot->IsAlive(), sPlayerbotAIConfig.LowHealth,
                                   sPlayerbotAIConfig.MediumMana);
+    // AU.26: a rest to full is not walking time
+    Awareness::NoteRestToFull(botAI, _resting);
     // the rest's end ends its trace: the next rest writes its causes again
     if (wasResting && !_resting)
         _trace = HoldTrace();
@@ -78,8 +81,6 @@ bool HealerLowManaTrigger::IsActive()
 bool AoeInGroupTrigger::IsActive()
 {
     int32 member = botAI->GetNearGroupMemberCount();
-    if (member < 5)
-        return false;
     int threshold = member * 0.5;
     if (member <= 5)
         threshold = 3;
@@ -90,5 +91,8 @@ bool AoeInGroupTrigger::IsActive()
     else
         threshold = std::min(threshold, 15);
 
-    return AI_VALUE2(uint8, "aoe heal", type) >= threshold;
+    if (AI_VALUE2(uint8, "aoe heal", type) < threshold)
+        return false;
+    // Below five members a dying one is healed first; larger parties keep their tables' order (KC.264)
+    return member >= 5 || !PartyMemberToHeal::PatientCritical(botAI);
 }

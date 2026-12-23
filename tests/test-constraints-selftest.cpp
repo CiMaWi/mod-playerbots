@@ -9,12 +9,11 @@
 // (APPLIED); `hold` is the five hold rows, an unknown name is refused; a held
 // bot's idle update picks no goal, status or errand; an order is taken while held and the bot holds again after the
 // trip ends; a release clears only hold rows; any other row never ends the bot's status; orders merge later-wins per
-// bit; a constraint change is taken also in combat, a trip or an aboard order once out of it; the set is 64 bits and
-// a bit past 31 survives every step that carries a set (shared-tools ST27b), the free bits printed.
-// The model bot below follows PlayerbotAI::UpdateAI's order intake (TravelOrders::TakeAndApply), then
-// NewRpgStatusUpdateAction::Execute's idle gate; its state rows run through TestConstraints::ChangeStates and
-// KeepStates as the server's do (the engine's side, aggro and damage refusal, is a live test).
-// Build (Git Bash, module root):
+// bit; a constraint change is taken also in combat, a trip or an aboard order once out of it; the set is two 64-bit
+// words and a bit of either survives every step that carries a set, the free bits printed. The model bot below follows
+// PlayerbotAI::UpdateAI's order intake (TravelOrders::TakeAndApply), then NewRpgStatusUpdateAction::Execute's idle
+// gate; its state rows run through TestConstraints::ChangeStates and KeepStates as the server's do (the engine's side,
+// aggro and damage refusal, is a live test). Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg tests/test-constraints-selftest.cpp
 
 #include <cstdio>
@@ -52,6 +51,7 @@ struct Order
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
+    bool ghost{false};
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
@@ -463,14 +463,39 @@ bool RowWorks(Row const& row)
     if (name == "nodraw")
         return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
                !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
-    // A bot with no rows forms questing groups while free forming is on, one with other rows only under qgroups
-    // (groups and guilds WS13c, WS.31, WS.45): nothing on the bot changes, the hold never sets it, it ends no status
+    // Only nozonedraw holds the zone balance's draws from the bot's far taste (CN19a): nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "nozonedraw")
+        return untouched && ZoneDrawHeld(NOZONEDRAW) && ZoneDrawHeld(HOLD | NOZONEDRAW) && !ZoneDrawHeld(0) &&
+               !ZoneDrawHeld(STATES & ~NOZONEDRAW) && !ZoneDrawHeld(HOLD) && !DrawHeld(NOZONEDRAW) &&
+               !ZoneDrawHeld(NODRAW) && !(NOZONEDRAW & HOLD) && !EndsStatus(0, NOZONEDRAW);
+    // Only nofar keeps the planner's far option from the bot (events WHE3d): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "nofar")
+        return untouched && FarHeld(NOFAR) && FarHeld(HOLD | NOFAR) && !FarHeld(0) && !FarHeld(STATES & ~NOFAR) &&
+               !FarHeld(HOLD) && !(NOFAR & HOLD) && !EndsStatus(0, NOFAR);
+    // A bot forms questing groups while free forming is on, an isolated one only under qgroups (groups and guilds
+    // WS13c, WS.31, WS.45; consolidation-3 CN19b): nothing on the bot changes, the hold never sets it, ends no status
     if (name == "qgroups")
         return untouched && FormsQuestGroups(0, true) && !FormsQuestGroups(0, false) &&
                FormsQuestGroups(QGROUPS, true) && FormsQuestGroups(QGROUPS, false) &&
-               FormsQuestGroups(NOFIGHT | QGROUPS, false) && !FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
-               !FormsQuestGroups(HOLD, true) && !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 &&
-               !EndsStatus(0, QGROUPS);
+               FormsQuestGroups(ISOLATED | QGROUPS, false) && FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
+               FormsQuestGroups(HOLD, true) && !FormsQuestGroups(ISOLATED, true) &&
+               !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 && !EndsStatus(0, QGROUPS);
+    // questonly is the questing test's setting for one bot (consolidation-3 CN37): the reader is true for the setting
+    // alone and for the row alone; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "questonly")
+        return untouched && QuestingOnly(0, true) && QuestingOnly(QUESTONLY, false) && !QuestingOnly(0, false) &&
+               !QuestingOnly(STATES & ~QUESTONLY, false) && !QuestingOnly(HOLD, false) && (QUESTONLY & HOLD) == 0 &&
+               !EndsStatus(0, QUESTONLY);
+    // Only isolated sets a test bot apart from free play (consolidation-3 CN19b): a bot under any other row, a trace
+    // switch given by hand too, forms, asks and reads offers like a free one; nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "isolated")
+        return untouched && !FormsQuestGroups(ISOLATED, true) && !MayAskDungeon(ISOLATED) &&
+               !ReadsOffer(ISOLATED, 0, 0) && ReadsOffer(ISOLATED, 3, 3) && FormsQuestGroups(CASTTRACE, true) &&
+               MayAskDungeon(CASTTRACE) && ReadsOffer(CASTTRACE, 0, 0) && (ISOLATED & HOLD) == 0 &&
+               !EndsStatus(0, ISOLATED);
     // Only noleave keeps a questing member from the one rule's review (groups and guilds WS17c): nothing on the bot
     // changes, the hold never sets it, it ends no status
     if (name == "noleave")
@@ -501,11 +526,12 @@ bool RowWorks(Row const& row)
     if (name == "notaunt")
         return untouched && !Taunts(NOTAUNT) && !Taunts(HOLD | NOTAUNT) && Taunts(0) && Taunts(STATES & ~NOTAUNT) &&
                Taunts(HOLD) && (NOTAUNT & HOLD) == 0 && !EndsStatus(0, NOTAUNT);
-    // A bot without rows asks for dungeon parties, one with other rows only under asks (test-tools-4 TV.8): nothing on
-    // the bot changes, the hold never sets it, it ends no status
+    // A bot asks for dungeon parties, an isolated one only under asks (test-tools-4 TV.8): nothing on the bot
+    // changes, the hold never sets it, it ends no status
     if (name == "asks")
-        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(HOLD | ASKS) &&
-               !MayAskDungeon(HOLD) && !MayAskDungeon(STATES & ~ASKS) && (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
+        return untouched && MayAskDungeon(ASKS) && MayAskDungeon(0) && MayAskDungeon(ISOLATED | ASKS) &&
+               MayAskDungeon(HOLD) && !MayAskDungeon(HOLD | ISOLATED) && !MayAskDungeon(STATES & ~ASKS) &&
+               (ASKS & HOLD) == 0 && !EndsStatus(0, ASKS);
     // Only earnhour closes the income hour at each money change (economy EC4b): nothing on the bot changes, the hold
     // never sets it, it ends no status
     if (name == "earnhour")
@@ -546,12 +572,15 @@ bool RowWorks(Row const& row)
         return untouched && PlansSlowed(SLOWPLAN) && PlansSlowed(HOLD | SLOWPLAN) && !PlansSlowed(0) &&
                !PlansSlowed(STATES & ~SLOWPLAN) && !PlansSlowed(HOLD) && (SLOWPLAN & HOLD) == 0 &&
                GateOf(SLOWPLAN).planner && !EndsStatus(0, SLOWPLAN);
-    // Only casttrace traces the combat engine; nothing on the bot changes, the hold never sets it, it ends no status
+    // Only casttrace traces the combat engine and the recovery's branches (AU25); nothing on the bot changes, the hold
+    // never sets it, it ends no status
     if (name == "casttrace")
         return !applied.god && !applied.botImmune && !applied.petImmune && applied.traced && !units.traced &&
                CombatTraced(CASTTRACE) && CombatTraced(HOLD | CASTTRACE) && !CombatTraced(0) &&
                !CombatTraced(STATES & ~CASTTRACE) && !CombatTraced(HOLD) && CastsOnItsOwn(CASTTRACE) &&
-               (CASTTRACE & HOLD) == 0 && !EndsStatus(0, CASTTRACE);
+               RecoverTraced(CASTTRACE) && RecoverTraced(HOLD | CASTTRACE) && !RecoverTraced(0) &&
+               !RecoverTraced(STATES & ~CASTTRACE) && !RecoverTraced(HOLD) && (CASTTRACE & HOLD) == 0 &&
+               !EndsStatus(0, CASTTRACE);
     // Only agedeath ages a death (by 65 minutes, also a day-old one); nothing on the bot changes, the hold never sets
     // it, it ends no status
     if (name == "agedeath")
@@ -657,16 +686,17 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound",
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar",
           "names: every row for refusals");
-    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
-    Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
+    // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
+    Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");
     Check(!ReadsOffer(0, 0, 3), "offers: a free bot does not read a crew's offer");
-    Check(ReadsOffer(HOLD, 3, 3), "offers: a constrained bot reads its own crew's offer");
-    Check(!ReadsOffer(HOLD, 3, 4), "offers: a constrained bot does not read another crew's offer");
-    Check(!ReadsOffer(HOLD, 3, 0), "offers: a constrained bot with a crew does not read an offer with no crew");
-    Check(!ReadsOffer(HOLD, 0, 0), "offers: a constrained bot without a crew reads no offer");
-    Check(!ReadsOffer(ASKS, 0, 0) && ReadsOffer(ASKS, 3, 3), "offers: asks is a constraint like the others");
+    Check(ReadsOffer(ISOLATED, 3, 3), "offers: an isolated bot reads its own crew's offer");
+    Check(!ReadsOffer(ISOLATED, 3, 4), "offers: an isolated bot does not read another crew's offer");
+    Check(!ReadsOffer(ISOLATED, 3, 0), "offers: an isolated bot with a crew does not read an offer with no crew");
+    Check(!ReadsOffer(ISOLATED, 0, 0), "offers: an isolated bot without a crew reads no offer");
+    Check(!ReadsOffer(ISOLATED | ASKS, 0, 0) && ReadsOffer(ISOLATED | ASKS, 3, 3),
+          "offers: asks changes nothing about offers");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
         "fly rows: state rows (hold never sets them), parsed and formatted");
@@ -908,15 +938,15 @@ void TestTakeAtNextUpdate()
           "aboard: waits while the bot fights");
 }
 
-// The set is 64 bits (ST27b): a bit no row takes yet, past the 32 of the old set, goes through every step that carries
-// a set as a low one does. Each step's type is checked too, since a 32-bit parameter would truncate without a warning
+// The set is two 64-bit words: a high bit of either goes through every step that carries a set as a low one does. Each
+// step's type is checked too, and that a Set does not convert to an integer
 void TestWidth()
 {
-    static_assert(std::is_same_v<Set, std::uint64_t> && std::is_same_v<decltype(Row::bit), Set> &&
-                      std::is_same_v<decltype(Parsed::set), Set> && std::is_same_v<decltype(CHOICES), Set const> &&
-                      std::is_same_v<decltype(STATES), Set const> && std::is_same_v<decltype(HOLD), Set const> &&
-                      std::is_same_v<decltype(FREEWALK), Set const>,
-                  "the table, a parse and the row groups hold 64 bits");
+    static_assert(!std::is_convertible_v<Set, std::uint64_t> && !std::is_convertible_v<Set, std::uint32_t> &&
+                      std::is_same_v<decltype(Row::bit), Set> && std::is_same_v<decltype(Parsed::set), Set> &&
+                      std::is_same_v<decltype(CHOICES), Set const> && std::is_same_v<decltype(STATES), Set const> &&
+                      std::is_same_v<decltype(HOLD), Set const> && std::is_same_v<decltype(FREEWALK), Set const>,
+                  "the table, a parse and the row groups hold a Set");
     static_assert(std::is_same_v<decltype(&Next), Set (*)(Set, Set, Set)> &&
                       std::is_same_v<decltype(&Format), std::string (*)(Set)> &&
                       std::is_same_v<decltype(&EndsStatus), bool (*)(Set, Set)> &&
@@ -924,9 +954,10 @@ void TestWidth()
                       std::is_same_v<decltype(&FreesErrands), bool (*)(Set, Set)> &&
                       std::is_same_v<decltype(&GateOf), IdleGate (*)(Set)> &&
                       std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
-                  "every step that carries a set takes 64 bits");
-    constexpr Set HIGH = Set{1} << 62;  // the state row tactics (CF21c): no hold row
-    constexpr Set TOP = Set{1} << 63;   // the state row shortbound (planner-4 PW1b): no hold row
+                  "every step that carries a set takes a Set");
+    constexpr Set HIGH = Bit(62);  // the state row tactics (CF21c): no hold row
+    constexpr Set TOP = Bit(63);   // the state row shortbound (planner-4 PW1b): no hold row
+    constexpr Set WIDE = Bit(64);  // the state row nozonedraw, the first of the high word
     static_assert(HIGH == TACTICS && !(HIGH & CHOICES) && TOP == SHORTBOUND && (TOP & STATES) && !(TOP & CHOICES),
                   "bit 62 is the state row tactics, bit 63 the state row shortbound");
     Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
@@ -954,14 +985,28 @@ void TestWidth()
     bot.Post(Off(TOP));
     bot.Update();
     Check(bot.set == HIGH, "width: an off order clears bit 63 alone");
+    static_assert(WIDE == NOZONEDRAW && (WIDE & STATES) && !(WIDE & CHOICES) && !(WIDE & Bit(0)) &&
+                      Count(WIDE | TOP) == 2 && Bit(127) != Bit(63),
+                  "the two words are separate bits");
+    Check(Next(0, WIDE | TOP, 0) == (WIDE | TOP) && Next(WIDE | TOP, 0, TOP) == WIDE && !EndsStatus(0, WIDE),
+          "width: Next sets and clears bits of both words");
+    Check(Format(WIDE | TOP) == "shortbound,nozonedraw" && Parse("nozonedraw,noquest").set == (WIDE | NOQUEST),
+          "width: Format and Parse reach the high word");
+    Order high = On(WIDE | NOFIGHT);
+    Merge(high, Off(NOFIGHT));
+    Check(high.on == WIDE && high.off == NOFIGHT, "width: Merge keeps an earlier high word bit");
+    ModelBot wide;
+    wide.Post(On(HOLD | WIDE));
+    wide.Update();
+    wide.Post(Release(0));
+    wide.Update();
+    Check(wide.set == WIDE, "width: a release clears the hold rows and keeps the high word");
     std::string free;
-    for (int b = 0; b < 64; ++b)
-        if (!((CHOICES | STATES) & (Set{1} << b)))
+    for (int b = 0; b < SET_BITS; ++b)
+        if (!((CHOICES | STATES) & Bit(b)))
             free += (free.empty() ? "" : " ") + std::to_string(b);
-    std::printf("free bits: %d of 64 (%s)\n", FREE_BITS, free.c_str());
-    // every bit is a row's since shortbound took bit 63 (planner-4 PWL1, freed by removing logic cost's value_shadow):
-    // a new row needs a wider set or a freed bit
-    Check(FREE_BITS == 64 - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 0,
+    std::printf("free bits: %d of %d (%s)\n", FREE_BITS, SET_BITS, free.c_str());
+    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS > 0,
           "width: the free bits are the rows' rest");
 }
 }  // namespace

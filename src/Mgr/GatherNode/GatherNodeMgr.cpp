@@ -28,6 +28,7 @@
 #include "PoolMgr.h"
 #include "SharedDefines.h"
 #include "Timer.h"
+#include "UnreachedSpawns.h"
 
 namespace
 {
@@ -211,6 +212,7 @@ void GatherNodeMgr::Load()
     uint32 guarded = 0;
     double mobLevels = 0.0;
     uint32 closed = 0;
+    uint32 listed = 0;
     ContentLocks::LockSet const& locks = ContentLocks::Current();
     std::unordered_map<uint64, std::vector<Hostile>> const hostiles = HostilesByCell();
 
@@ -256,6 +258,13 @@ void GatherNodeMgr::Load()
 
         if (!openLootIds.contains(goInfo->GetLootId()))
             continue;
+
+        // PB13g: a spawn no walk reaches (the unreached list, loaded before this) is no node, so no circuit holds it
+        if (!UnreachedSpawns::CauseOfSpawn(1, spawnId).empty())
+        {
+            ++listed;
+            continue;
+        }
 
         auto zoneItr = dbZoneIds.find(spawnId);
         uint32 zoneId = zoneItr != dbZoneIds.end()
@@ -335,6 +344,7 @@ void GatherNodeMgr::Load()
              "level {:.1f}) in {} ms",
              count, pooled, count ? shares / count : 0.0, guarded, count ? mobLevels / count : 0.0,
              GetMSTimeDiffToNow(oldMSTime));
+    LOG_INFO("server.loading", "Gather node index: left out {} spawns no walk reaches", listed);
     if (!locks.Empty())
         LOG_INFO("server.loading", "Gather node index: tier {}: left out {} spawns in closed places", locks.tier,
                  closed);

@@ -64,7 +64,6 @@
 #include "LootValues.h"
 #include "LosTacticStrategy.h"
 #include "MaintenanceValues.h"
-#include "ManaSaveLevelValue.h"
 #include "NearestCorpsesValue.h"
 #include "NearestFriendlyPlayersValue.h"
 #include "NearestGameObjects.h"
@@ -244,10 +243,6 @@ public:
         creators["attackers"] = &ValueContext::attackers;
         creators["fight enemies"] = &ValueContext::fight_enemies;
         creators["invalid target"] = &ValueContext::invalid_target;
-        // Upstream #3063 removed the "save mana" chat command and this value. The bridge's save_mana act still
-        // sets and reads it (BridgeAbilities.cpp, BridgeBotState.cpp), so the value and SaveManaAction stay until
-        // that act goes
-        creators["mana save level"] = &ValueContext::mana_save_level;
         creators["combat"] = &ValueContext::combat;
         creators["lfg proposal"] = &ValueContext::lfg_proposal;
         creators["bag space"] = &ValueContext::bag_space;
@@ -281,7 +276,6 @@ public:
         creators["rpg target"] = &ValueContext::rpg_target;
         creators["ignore rpg target"] = &ValueContext::ignore_rpg_target;
         creators["next rpg action"] = &ValueContext::next_rpg_action;
-        creators["travel target"] = &ValueContext::travel_target;
         creators["talk target"] = &ValueContext::talk_target;
         creators["pull target"] = &ValueContext::pull_target;
         creators["pull strategy target"] = &ValueContext::pull_strategy_target;
@@ -307,7 +301,6 @@ public:
         creators["team flag carrier"] = &ValueContext::team_fc;
 
         creators["home bind"] = &ValueContext::home_bind;
-        creators["last long move"] = &ValueContext::last_long_move;
 
         creators["free quest log slots"] = &ValueContext::free_quest_log_slots;
         creators["dialog status"] = &ValueContext::dialog_status;
@@ -406,7 +399,6 @@ private:
     static UntypedValue* item_usage(PlayerbotAI* botAI) { return new ItemUsageValue(botAI); }
     static UntypedValue* item_upgrade(PlayerbotAI* botAI) { return new ItemUpgradeValue(botAI); }
     static UntypedValue* formation(PlayerbotAI* botAI) { return new FormationValue(botAI); }
-    static UntypedValue* mana_save_level(PlayerbotAI* botAI) { return new ManaSaveLevelValue(botAI); }
     static UntypedValue* invalid_target(PlayerbotAI* botAI) { return new InvalidTargetValue(botAI); }
     static UntypedValue* balance(PlayerbotAI* botAI) { return new BalancePercentValue(botAI); }
     static UntypedValue* attackers(PlayerbotAI* botAI) { return new AttackersValue(botAI); }
@@ -486,7 +478,7 @@ private:
     static UntypedValue* possible_new_rpg_targets(PlayerbotAI* botAI) { return new PossibleNewRpgTargetsValue(botAI); }
     static UntypedValue* possible_new_rpg_game_objects(PlayerbotAI* botAI) { return new PossibleNewRpgGameObjectsValue(botAI); }
     static UntypedValue* new_rpg_quest_giver(PlayerbotAI* botAI) { return new NewRpgQuestGiverValue(botAI); }
-    static UntypedValue* possible_targets(PlayerbotAI* botAI) { return new KeptPossibleTargetsValue(botAI); }
+    static UntypedValue* possible_targets(PlayerbotAI* botAI) { return new KeptPictureTargetsValue(botAI); }
     static UntypedValue* possible_triggers(PlayerbotAI* botAI) { return new PossibleTriggersValue(botAI); }
     static UntypedValue* possible_targets_no_los(PlayerbotAI* botAI)
     {
@@ -538,7 +530,7 @@ private:
     // CF.307 (3): PetRules::Inputs as last applied to the pet's autocasts, 0 before the first
     static UntypedValue* pet_autocast_inputs(PlayerbotAI* botAI)
     {
-        return new ManualSetValue<uint8>(botAI, 0, "pet autocast inputs");
+        return new ManualSetValue<uint64>(botAI, 0, "pet autocast inputs");
     }
     static UntypedValue* combat(PlayerbotAI* botAI) { return new IsInCombatValue(botAI); }
     static UntypedValue* lfg_proposal(PlayerbotAI* botAI) { return new LfgProposalValue(botAI); }
@@ -568,7 +560,6 @@ private:
     static UntypedValue* ignore_rpg_target(PlayerbotAI* botAI) { return new IgnoreRpgTargetValue(botAI); }
     static UntypedValue* talk_target(PlayerbotAI* botAI) { return new TalkTargetValue(botAI); }
     static UntypedValue* next_rpg_action(PlayerbotAI* botAI) { return new NextRpgActionValue(botAI); }
-    static UntypedValue* travel_target(PlayerbotAI* botAI) { return new TravelTargetValue(botAI); }
     static UntypedValue* pull_target(PlayerbotAI* botAI) { return new PullTargetValue(botAI); }
     static UntypedValue* pull_strategy_target(PlayerbotAI* botAI) { return new PullStrategyTargetValue(botAI); }
     static UntypedValue* focus_heal_targets(PlayerbotAI* botAI) { return new FocusHealTargetValue(botAI); }
@@ -588,7 +579,6 @@ private:
     static UntypedValue* team_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, true, true); }
     static UntypedValue* enemy_fc(PlayerbotAI* botAI) { return new FlagCarrierValue(botAI, false, true); }
 
-    static UntypedValue* last_long_move(PlayerbotAI* botAI) { return new LastLongMoveValue(botAI); }
     static UntypedValue* home_bind(PlayerbotAI* botAI) { return new HomeBindValue(botAI); }
 
     static UntypedValue* free_quest_log_slots(PlayerbotAI* botAI) { return new FreeQuestLogSlotValue(botAI); }

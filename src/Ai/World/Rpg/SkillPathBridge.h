@@ -17,7 +17,7 @@
 #include <optional>
 #include <vector>
 
-#include "GoalModel.h"
+#include "MoneyNeedRules.h"
 #include "PlannerSnapshot.h"
 #include "ProfessionRules.h"
 #include "SkillPathRules.h"

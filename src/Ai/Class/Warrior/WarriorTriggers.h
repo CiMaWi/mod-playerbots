@@ -10,55 +10,53 @@
 #include "GenericTriggers.h"
 #include "PlayerbotAI.h"
 
-class BattleShoutTrigger : public BuffTrigger
-{
-public:
-    BattleShoutTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "battle shout") {}
-    bool IsActive() override;
-};
-
 DEBUFF_TRIGGER(SunderArmorDebuffTrigger, "sunder armor");
-DEBUFF_TRIGGER(MortalStrikeDebuffTrigger, "mortal strike");
-// DEBUFF_ENEMY_TRIGGER(RendDebuffOnAttackerTrigger, "rend");
-
-class RendDebuffOnAttackerTrigger : public DebuffOnMeleeAttackerTrigger
-{
-public:
-    RendDebuffOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnMeleeAttackerTrigger(botAI, "rend") {}
-};
-
 CAN_CAST_TRIGGER(RevengeAvailableTrigger, "revenge");
 CAN_CAST_TRIGGER(OverpowerAvailableTrigger, "overpower");
 BUFF_TRIGGER_A(BloodrageBuffTrigger, "bloodrage");
 CAN_CAST_TRIGGER(VictoryRushTrigger, "victory rush");
-// Relieve tools (CF14d, CF.151 (4)): due when `relieve target` has a unit
-class ConcussionBlowTrigger : public RelieveTargetTrigger
+HAS_AURA_TRIGGER(SlamInstantTrigger, "slam!");
+
+// Enraged Regeneration is ready and no Enrage is on the bot (KC.242)
+class EnrageWantedTrigger : public Trigger
 {
 public:
-    ConcussionBlowTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "concussion blow") {}
+    EnrageWantedTrigger(PlayerbotAI* botAI) : Trigger(botAI, "enrage wanted") {}
+
+    bool IsActive() override;
 };
 
-class HamstringTrigger : public RelieveTargetTrigger
+// At rest: Battle Stance for the Charge that opens the next fight (KC.247)
+class ChargeStanceTrigger : public Trigger
 {
 public:
-    HamstringTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "hamstring") {}
+    ChargeStanceTrigger(PlayerbotAI* botAI) : Trigger(botAI, "charge stance") {}
+
+    bool IsActive() override;
 };
-DEBUFF_TRIGGER(ThunderClapTrigger, "thunder clap");
-SNARE_TRIGGER(TauntSnareTrigger, "taunt");
-class ShockwaveSnareTrigger : public RelieveTargetTrigger
+
+// Charge is used, cooling, barred by the fight or needs no stance: the spec's stance is due (KC.247)
+class ChargeOverTrigger : public Trigger
 {
 public:
-    ShockwaveSnareTrigger(PlayerbotAI* botAI) : RelieveTargetTrigger(botAI, "shockwave") {}
+    ChargeOverTrigger(PlayerbotAI* botAI) : Trigger(botAI, "charge over") {}
+
+    bool IsActive() override;
 };
-INTERRUPT_HEALER_TRIGGER(PummelInterruptEnemyHealerSpellTrigger, "pummel");
-INTERRUPT_TRIGGER(PummelInterruptSpellTrigger, "pummel");
-DEFLECT_TRIGGER(SpellReflectionTrigger, "spell reflection");
-HAS_AURA_TRIGGER(SlamInstantTrigger, "slam!");
 
 class VigilanceTrigger : public BuffTrigger
 {
 public:
     VigilanceTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "vigilance", 5 * IN_MILLISECONDS) {}
+
+    bool IsActive() override;
+};
+
+// The current target will live long enough for a debuff to stack or a long cooldown to pay (KC.246)
+class LongTargetLifeTrigger : public Trigger
+{
+public:
+    LongTargetLifeTrigger(PlayerbotAI* botAI) : Trigger(botAI, "long target life") {}
 
     bool IsActive() override;
 };

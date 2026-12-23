@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "BridgeQuestRefusal.h"
 #include "QuestFields.h"
 #include "QuestLogRules.h"
 #include "QuestTakeFixture.h"
@@ -284,7 +285,9 @@ void Table()
     {
         Ids const answer = AnswerOf(bot, index);
         QuestRecord const& quest = *index.Find(id);
-        return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, Has(answer, id), holidayEnded), FactsOf(bot)));
+        // The modelled answer refuses grey itself; the game's CanTakeQuest does not, and the accept's own word is asked
+        bool const gameAllows = id == GREY || Has(answer, id);
+        return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, gameAllows, holidayEnded), FactsOf(bot)));
     };
     auto const is = [](char const* got, char const* want) { return std::string(got) == want; };
     Check(is(refusal(GREY), "grey"), "accept: grey by the game's line (13 for a level-20 bot)");
@@ -993,6 +996,87 @@ void GreenBesideYellowCases()
     Check(agree, "green: whatever the drop reads, the accept refuses");
 }
 
+// Planner-5 PY9: the scenario cases log-full and log-grey. The log's size is no rule: a full log offered one more quest
+// keeps all of it and takes the offer; a grey quest leaves as grey and the quest beside it stays
+void FullAndGreyLogCases()
+{
+    constexpr std::uint8_t LEVEL = 12;
+    constexpr std::uint32_t HELD = 25;
+    std::uint32_t kept = 0;
+    for (std::uint32_t id = 1; id <= HELD; ++id)
+    {
+        QuestRecord const record = Plain(id, 9 + static_cast<std::int32_t>(id % 8));
+        if (QuestLog::Abandon(HeldOf(record, false), GrayLevel(LEVEL)) == Drop::Keep)
+            ++kept;
+    }
+    std::vector<std::uint32_t> const none;
+    QuestLog::Facts const facts{.grayLevel = GrayLevel(LEVEL), .givenUp = none};
+    Check(kept == HELD && QuestLog::Accepts(QuestLog::OfferOf(Plain(HELD + 1, 10), true, false), facts),
+          "log: a full log offered a quest drops nothing and takes it");
+    Check(QuestLog::Abandon(HeldOf(Plain(47, 7), false), GrayLevel(20)) == Drop::Grey &&
+              QuestLog::Abandon(HeldOf(Plain(2118, 14), false), GrayLevel(20)) == Drop::Keep,
+          "log: a grey quest leaves as grey, the quest beside it stays");
+}
+
+// LC33: accept_quest over the bridge asks this accept and tells its reason: one case per reason with its sentence, an
+// accepted quest passes, and an answer that skips the rule fails a case
+void BridgeAnswerCases()
+{
+    using Bridge = PlayerbotBridge::Refusal;
+    struct Case
+    {
+        char const* name;
+        QuestLog::Offer offer;
+        Bridge code;
+        std::string sentence;
+    };
+    Ids const givenUp = {5};
+    QuestLog::Facts const bot{.grayLevel = 15, .givenUp = givenUp, .yellowTakes = QuestLog::YELLOW_TAKES_IN_REACH};
+    std::vector<Case> const cases = {
+        {"taken", {.id = 1, .level = 20, .gameAllows = true}, Bridge::None, ""},
+        {"grey", {.id = 2, .level = 7, .gameAllows = true}, Bridge::QuestGrey, "That quest is beneath you by now."},
+        {"repeats",
+         {.id = 3, .level = 20, .repeats = true, .gameAllows = true},
+         Bridge::QuestRepeats,
+         "That quest comes round again and again; you do not take such quests."},
+        {"holiday",
+         {.id = 4, .level = 20, .holidayEnded = true, .gameAllows = true},
+         Bridge::QuestHolidayOver,
+         "That quest belongs to a festival that is over."},
+        {"given up",
+         {.id = 5, .level = 20, .gameAllows = true},
+         Bridge::QuestGivenUp,
+         "You tried that quest before and gave it up."},
+        {"listed",
+         {.id = 6, .level = 20, .gameAllows = true, .listed = true},
+         Bridge::QuestImpossible,
+         "That is a quest you cannot finish."},
+        {"green beside yellow",
+         {.id = 7, .level = 20, .gameAllows = true, .greenWork = 1.0f},
+         Bridge::QuestOutranked,
+         "You have other quests that come first."},
+        {"the game's no", {.id = 8, .level = 20}, Bridge::CannotNow, "This cannot be done right now."}};
+    int skipped = 0;
+    for (Case const& one : cases)
+    {
+        auto const rule = [&]() { return QuestLog::Refuses(one.offer, bot); };
+        Check(PlayerbotBridge::AcceptAnswer(true, true, rule) == one.code &&
+                  PlayerbotBridge::QuestRefusalOf(rule()).Sentence == one.sentence,
+              std::string("bridge accept: ") + one.name);
+        Check(PlayerbotBridge::AcceptAnswer(true, false, rule) == Bridge::None &&
+                  PlayerbotBridge::AcceptAnswer(false, true, rule) == Bridge::CannotNow,
+              std::string("bridge accept: a bot the rule does not cover, and the game's no first: ") + one.name);
+        // The mutant: the rule is not asked
+        if (PlayerbotBridge::AcceptAnswer(true, true, []() { return QuestLog::Refusal::None; }) != one.code)
+            ++skipped;
+    }
+    Check(skipped == 7, "bridge accept: the mutant that skips the rule fails every reason's case");
+    PlayerbotBridge::QuestRefusalRow const& abroad = PlayerbotBridge::QuestRefusalOf(QuestLog::Refusal::Abroad);
+    Check(abroad.Code == Bridge::QuestAbroad &&
+              std::string(abroad.Sentence) == "The quests of this land are for its own young folk, not for you.",
+          "bridge accept: another race's start zone");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1003,6 +1087,8 @@ int main(int argc, char** argv)
     GeneratedCases(seed);
     Wq34::Run(seed);
     GreenBesideYellowCases();
+    FullAndGreyLogCases();
+    BridgeAnswerCases();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

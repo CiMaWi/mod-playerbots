@@ -287,7 +287,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.health = unit->GetHealth();
     listed.inFight = unit->IsInCombat();
     listed.onBot = unit->GetVictim() == bot;
-    listed.controlled = unit->HasBreakableByDamageCrowdControlAura();
+    listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
     listed.casts = unit->IsNonMeleeSpellCast(false);
@@ -654,6 +654,26 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
                        spellId);
 }
 
+// The big cooldown rule's facts for a spell (info nullptr: an item's or a racial's burst) in this fight, as the press
+// and the leave (AU22b) both ask them; reads only
+CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellInfo const* info,
+                             FightDanger const& fight)
+{
+    Player* bot = botAI->GetBot();
+    CooldownRules::Facts facts;
+    facts.danger = std::max(fight.danger, fight.groupDanger);
+    facts.fightS = fight.fightS;
+    facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
+    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
+    facts.guid = bot->GetGUID().GetRawValue();
+    facts.serial = usable.fightSerial;
+    facts.caution = -usable.daring;
+    facts.instance = bot->GetMap()->Instanceable();
+    facts.recentHard = !TestConstraints::FirstFight(botAI->testConstraints) &&
+                       usable.hardMemory.Recent(usable.fightSerial, MemoryMs());
+    return facts;
+}
+
 // BurstsNow with the fight's danger handed in: the sample asks with its own, so it never asks GetFightDanger, which is
 // made from it (CF.203)
 bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32_t spellId, FightDanger const& fight,
@@ -674,17 +694,7 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
         return true;  // a short spell is used when ready
 
     Player* bot = botAI->GetBot();
-    CooldownRules::Facts facts;
-    facts.danger = std::max(fight.danger, fight.groupDanger);
-    facts.fightS = fight.fightS;
-    facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
-    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
-    facts.guid = bot->GetGUID().GetRawValue();
-    facts.serial = usable.fightSerial;
-    facts.caution = -usable.daring;
-    facts.instance = bot->GetMap()->Instanceable();
-    facts.recentHard = !TestConstraints::FirstFight(botAI->testConstraints) &&
-                       usable.hardMemory.Recent(usable.fightSerial, MemoryMs());
+    CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
     CooldownRules::Result const result = CooldownRules::Decide(
         facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
     if (spellId)
@@ -756,6 +766,10 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // NearUnit::flees). WI21e: the wear of the bot and its mates near, by the same gate (a ready repair gadget out of
     // a fight), so a whole member places one for worn mates; the trip it spares each of them is the spend's saving
     situation.tripMinutes = usable.tripMinutes;
+    // Its readiness first: SampleSituation refreshes only the kinds already wanted, and a repair for mates is wanted
+    // only once their wear is read here
+    if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, false))
+        RefreshReady(bot, usable, KindBit(Kind::Summon));
     if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, true))
     {
         situation.selfWorn = GearWantsRepair(bot);
@@ -1151,6 +1165,31 @@ void OnFightOpen(PlayerbotAI* botAI)
 {
     if (botAI && botAI->botUsable)
         ++botAI->botUsable->fightSerial;  // CF.208: the fight's open; its item_spend and big_cooldown rows begin again
+}
+
+FightDanger FightDangerKnown(PlayerbotAI* botAI)
+{
+    BotUsable* usable = Fresh(botAI);
+    if (!usable || !usable->dangerMs || getMSTimeDiff(usable->dangerMs, getMSTime()) >= DANGER_MS)
+        return FightDanger{};
+    return usable->danger;
+}
+
+bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
+{
+    if (target && target->ToPlayer())
+        return false;  // the leave's Player scope answers such a fight; the press asks the Defensive tactic
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (spellId && !CombatRecord::BigCooldown(info))
+        return true;
+    BotUsable* usable = Fresh(botAI);
+    if (!usable)
+        return false;
+    Player* bot = botAI->GetBot();
+    return CooldownRules::DecideForLeave(
+               FactsOf(botAI, *usable, info, FightDangerKnown(botAI)),
+               [bot, usable]() { return DeadlyGround(bot, *usable); }, [target]() { return Guarded(target); })
+        .use;
 }
 
 FightDanger const& GetFightDanger(PlayerbotAI* botAI)

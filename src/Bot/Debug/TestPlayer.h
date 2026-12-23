@@ -61,6 +61,9 @@ public:
     static bool HandleWhisperCommand(ChatHandler* handler, char const* args);
     // Sends party chat through the chat opcode handler so the normal group chat hooks run
     static bool HandlePartyCommand(ChatHandler* handler, char const* args);
+    // Guild chat, and a line on a channel the test player is on ("<channel name>: <text>"), the same way
+    static bool HandleGuildChatCommand(ChatHandler* handler, char const* args);
+    static bool HandleChannelCommand(ChatHandler* handler, char const* args);
     // Groups a character with the test player as the leader (as an accepted invite), or "none" leaves the group
     static bool HandleGroupCommand(ChatHandler* handler, char const* args);
     // Invites a character as a client would (CMSG_GROUP_INVITE through the test player's session): the character's
@@ -103,7 +106,8 @@ public:
     // "READYANSWER <character>: <n> x ready|not ready" (n answers, the last one's state) or "none": the character's
     // answers to ready checks opened here
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
-    // Any thread: a ready check answer sent to a player; kept when that player opened a check here
+    // Any thread: a packet sent to a player: a ready check answer, kept when that player opened a check here, or a
+    // chat line, a `Heard` row when it is a bot's line to a test player
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
     // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
     void CountQuestPacket(uint16 opcode);
@@ -118,6 +122,8 @@ private:
         void Status(ChatHandler* handler);
         bool Whisper(ChatHandler* handler, std::string const& target, std::string const& text);
         bool Party(ChatHandler* handler, std::string const& text);
+        bool GuildChat(ChatHandler* handler, std::string const& text);
+        bool ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text);
         bool GroupWith(ChatHandler* handler, std::string const& target);
         bool Invite(ChatHandler* handler, std::string const& target);
         bool Leave(ChatHandler* handler);
@@ -182,6 +188,7 @@ private:
     Character* Pick(ChatHandler* handler, std::string& args);
     Character* Find(std::string const& name) const;
     void ClearReadyChecks();
+    void OnChatSent(ObjectGuid receiver, WorldPacket const& packet);
 
     static std::vector<TestPlayerWaypoint> const* FindRoute(std::string const& name);
     static std::string RouteNames();
@@ -197,6 +204,9 @@ private:
     };
     std::map<ObjectGuid, ReadyAnswer> _readyAnswers;
     std::set<ObjectGuid> _readyOpeners;
+    // The test players online, asked from whichever thread sends one of them a chat line (the Heard row)
+    std::mutex _hearLock;
+    std::set<ObjectGuid> _hearers;
     // Quest progress notices to players that are no bots since the test player's last reset, shown by its status
     std::atomic<uint32> _questKills{0};
     std::atomic<uint32> _questItems{0};

@@ -32,6 +32,14 @@ public:
     bool IsActive() override;
 };
 
+// A ghost's trip is held (RpgStatus::BeginGhostTrip): the dead engine's step of the route follower
+class GhostTripHeldTrigger : public Trigger
+{
+public:
+    GhostTripHeldTrigger(PlayerbotAI* botAI) : Trigger(botAI, "ghost trip held") {}
+    bool IsActive() override;
+};
+
 // The bot holds a kill on the way (economy EC9b, GatherPassBy::HoldsKill)
 class KillOnTheWayTrigger : public Trigger
 {

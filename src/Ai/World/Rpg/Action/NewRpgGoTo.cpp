@@ -9,6 +9,7 @@
 #include <mutex>
 #include <vector>
 
+#include "Awareness.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "ChunkPass.h"
@@ -370,9 +371,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.lift = target.lift;
         std::vector<PathRegion::Point> const& seen = walk.sighted->seen;
         walk.fire = liveTarget.body.fire;
-        StandRules::SightVerdict verdict = StandRules::JudgeSight(walk.sighted->asked, seen.size(), walk.fire);
+        // A fire's room floor, built only where it decides (PB.13)
+        auto const hasRoom = [&] { return walk.fire && SightFloor::HasRoom(bot->GetMap(), target, *walk.sighted); };
+        StandRules::SightVerdict verdict =
+            StandRules::JudgeSight(walk.sighted->asked, seen.size(), walk.fire, walk.sighted->room.size());
         // none of the seeing floor could be walked to earlier in this approach: without sight again
-        if (walk.unsighted == guid && StandRules::FallsBack(StandRules::BySight(verdict), walk.fire))
+        if (walk.unsighted == guid && StandRules::FallsBack(StandRules::BySight(verdict), walk.fire, hasRoom()))
             verdict = StandRules::SightVerdict::Unsighted;
         walk.bySight = StandRules::BySight(verdict);
         if (botAI->testConstraints)
@@ -386,15 +390,15 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         float const asked = static_cast<float>(walk.sighted->asked);
         if (verdict == StandRules::SightVerdict::Refused)
         {
-            // No floor sees a fire (PA.55 item 8): refused before any search or trip, the object's place for a while
-            // (pathing PA199c), row `stand none out_of_sight`
+            // No floor sees a fire and its room has none (PA.55 item 8, PB.13): refused before any search or trip, the
+            // object's place for a while (pathing PA199c), row `stand none out_of_sight`
             LOG_DEBUG(
                 "playerbots",
                 "[Route] {} approach to fire {} at ({:.1f}, {:.1f}, {:.1f}) refused: none of {} floor points sees "
                 "it",
                 bot->GetName(), object->GetEntry(), target.x, target.y, target.z, walk.sighted->asked);
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Stand, "none", "out_of_sight", 0.0f,
-                               {{"seen", 0.0f}, {"pts", asked}, {"deg", 0.0f}}, object->GetEntry());
+                               {{"seen", 0.0f}, {"pts", asked}, {"deg", 0.0f}, {"fire", 1.0f}}, object->GetEntry());
             if (::GoTo::MarksFailure(quiet))
             {
                 EventLog::Emit(bot, EventLog::EventType::Stuck, "no_path",
@@ -404,22 +408,26 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
         }
         // One region search (the ladder's rungs, AskLadder) with the seen points as its only ends; without sight with
-        // every floor point asked (all within the target's reach, StandRules::SightedFloor), a region without floor
-        // points with none. No way to any seen point (NoPath): every target but a fire is asked once more, without
+        // every floor point asked (all within the target's reach, StandRules::SightedFloor; a fire: its room's points),
+        // a region without floor points with none. No way to any seen point (NoPath): a target is asked once more,
+        // without
         // sight, for the rest of the approach (StandRules::FallsBack), where floor no ray saw makes it another list
         // (the same list from the same place answers the same). The ask again keeps the approach's bound
         auto const askRegion = [&](bool bySight)
         {
             std::vector<PathRegion::Point> points = seen;
             if (!bySight)
-                points.insert(points.end(), walk.sighted->blind.begin(), walk.sighted->blind.end());
+            {
+                auto const& more = walk.fire ? walk.sighted->room : walk.sighted->blind;
+                points.insert(points.end(), more.begin(), more.end());
+            }
             return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, points, askAgain ? walk.bound : 0.0f);
         };
         NewRpgInternal::RegionEnd region = askRegion(walk.bySight);
         bool found = region.step == StandRules::RegionStep::Take;
         StandRules::AskStep next = StandRules::AfterAsk(found, region.tooLong, walk.tripped == guid, awaitsTrip);
-        if (next == StandRules::AskStep::NoPath && StandRules::FallsBack(walk.bySight, walk.fire) &&
-            !walk.sighted->blind.empty())
+        if (next == StandRules::AskStep::NoPath && walk.bySight &&
+            StandRules::FallsBack(walk.bySight, walk.fire, hasRoom()) && (walk.fire || !walk.sighted->blind.empty()))
         {
             verdict = StandRules::SightVerdict::Unsighted;
             walk.bySight = false;
@@ -454,9 +462,10 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             side = StandRules::SideWord(StandRules::CameFrom(way, target), bearing);
             how = StandRules::SightedWord(verdict, region.shortOf, region.alone, region.wide);
         }
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Stand, side, how,
-                           found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
-                           {{"seen", seenCount}, {"pts", asked}, {"deg", found ? bearing : 0.0f}}, object->GetEntry());
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Stand, side, how, found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
+            {{"seen", seenCount}, {"pts", asked}, {"deg", found ? bearing : 0.0f}, {"fire", walk.fire ? 1.0f : 0.0f}},
+            object->GetEntry());
         if (trip)
         {
             // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the trip's
@@ -517,7 +526,9 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     if (walk.byTrip)
     {
         bool const toSeen = walk.point != WorldPosition();
-        bool const fallsBack = toSeen && StandRules::FallsBack(true, walk.fire);
+        bool const room = toSeen && walk.fire && walk.sighted &&
+                          SightFloor::HasRoom(bot->GetMap(), StandTargetOf(bot, object, distance), *walk.sighted);
+        bool const fallsBack = toSeen && StandRules::FallsBack(true, walk.fire, room);
         // what FailGoTo clears and the trip to the place keeps
         uint32 const status = walk.status;
         uint32 const statusStart = walk.statusStart;
@@ -768,13 +779,17 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             searched
                 ? std::move(*walk.searched)
                 : NewRpgInternal::AskTravelPath(
-                      bot, from, to, ::GoTo::JudgeBound(trips ? 0.0f : walk.bound, TravelWalk::Distance(from, to)));
+                      bot, from, to,
+                      ::GoTo::JudgeBound(trips ? 0.0f : walk.bound,
+                                         TravelWalk::Distance(from, TravelWalk::ProbePoint{walk.anchor.GetPositionX(),
+                                                                                           walk.anchor.GetPositionY(),
+                                                                                           walk.anchor.GetPositionZ()}),
+                                         TravelWalk::Distance(from, to)));
         walk.searched.reset();
         // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
         // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
         TravelWalk::ProbePoint const pointEnd = answer.points.empty() ? from : answer.points.back();
-        bool const pointCarried = ::GoTo::Carried(answer.type, MeshMove::LastStep(answer.points),
-                                                  yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
+        bool const pointCarried = ::GoTo::Carried(answer.type, yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
         if (::GoTo::AsksPlaceRegion(trips, pointCarried, answer.why) &&
             NewRpgInternal::NavTileLoaded(
                 bot, {place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}))
@@ -796,7 +811,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
-        bool carried = ::GoTo::Carried(answer.type, lastStep, endYards, reach);
+        bool carried = ::GoTo::Carried(answer.type, endYards, reach);
         order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point
@@ -892,9 +907,10 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             // The one progress observer's walk rule (TravelProgressState.h): 90 s without 5 yd of advance on the
             // ordered move, sampled each second; the executor's ticks are its passes
             bool sampled = false;
-            TravelProgress::Owner const owner = !botAI->CanMove()        ? TravelProgress::Owner::Control
-                                                : Steering::Walks(botAI) ? TravelProgress::Owner::Steer
-                                                                         : TravelProgress::Owner::Walk;
+            TravelProgress::Owner const owner = !botAI->CanMove()                   ? TravelProgress::Owner::Control
+                                                : Awareness::RestPauses(botAI, now) ? TravelProgress::Owner::Rest
+                                                : Steering::Walks(botAI)            ? TravelProgress::Owner::Steer
+                                                                                    : TravelProgress::Owner::Walk;
             TravelProgress::MaintainWalk(walk.progress, {now, owner, false, 0}, read, sampled);
             walk.lastMs = now;
             if (walk.progress.TakeReason() == TravelProgress::Overdue::Walk)

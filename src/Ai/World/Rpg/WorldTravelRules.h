@@ -8,7 +8,9 @@
 #define _PLAYERBOT_WORLDTRAVELRULES_H
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -58,17 +60,16 @@ struct BusyInput
     bool Grouped = false;      // in a group
     bool InInstance = false;   // in a dungeon, raid, battleground or arena
     bool MidActivity = false;  // an RPG status that carries an activity in progress (flight, route, errands)
-    bool LegacyIdle = true;    // other setups: the travel target is idle
 };
 
 // A bot the rules apply to is busy (no randomize, refresh or teleport) only while it is genuinely mid-activity. The
 // short-lived wander, grind, camp, quest, rest, gather and outdoor PvP statuses do not count: the RPG leaves IDLE at
 // the next status update, so testing for IDLE alone would all but stop the level and periodic teleports kept until
-// WT20 (WT.7). Other bots keep the travel-target test.
+// WT20 (WT.7). Other bots are never busy.
 inline bool IsBusy(BusyInput const& in)
 {
     if (!in.Honest)
-        return !in.LegacyIdle;
+        return false;
 
     return in.RealMaster || in.HasGoal || in.InCombat || in.Dead || in.Grouped || in.InInstance || in.MidActivity;
 }
@@ -260,15 +261,40 @@ constexpr char const* StuckCauseWord(StuckCause cause)
 }
 
 // The recovery of a bot off the mesh (WT.23): the hearthstone when it is ready (a player's own action), else a short
-// move to the nearest walkable poly when no real player sees it (a last-resort teleport, counted as off_mesh_snap),
+// move to the nearest joined floor (JoinedFloor), else the nearest walkable poly, when no real player sees it (a
+// last-resort teleport, counted as off_mesh_snap),
 // else nothing (the bot gives its goal up and tries again at its next stuck check)
 enum class OffMeshRecovery : uint8_t
 {
     Hearth,
     Snap,
     Seen,   // a poly is near, but a real player would see the move
-    NoPoly  // no walkable poly within OFF_MESH_SNAP_YARDS
+    NoPoly  // no walkable poly within OFF_MESH_SNAP_YARDS; at a start's first refusal: none on joined floor
 };
+
+// The nearest place of one piece of the bots' floor near a bot (NavMeshSnap::FloorsNear)
+struct FloorPlace
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float yards = 0.0f;  // from the bot, in 3D
+};
+
+constexpr std::size_t OFF_MESH_FLOORS = 32;  // pieces asked for a way to a graph node, the nearest first
+constexpr float OWN_FLOOR_YARDS = 2.0f;      // the nearest piece this close is the floor the bot stands on
+
+// Where the short move ends (pathing-2 PB13b): the nearest of the floors from which joins() finds a way to a graph
+// node, so a bot on a floor that joins nothing is not put back onto it. None: no such floor, or the bot already stands
+// on one (its start was refused for another reason, and a move would change nothing)
+template <typename Joins>
+std::optional<std::size_t> JoinedFloor(std::vector<FloorPlace> const& nearestFirst, Joins&& joins)
+{
+    for (std::size_t i = 0; i < std::min(nearestFirst.size(), OFF_MESH_FLOORS); ++i)
+        if (joins(nearestFirst[i]))
+            return i == 0 && nearestFirst[i].yards <= OWN_FLOOR_YARDS ? std::nullopt : std::optional<std::size_t>(i);
+    return std::nullopt;
+}
 
 inline OffMeshRecovery OffMeshNext(bool hearthCast, bool polyFound, bool seen)
 {

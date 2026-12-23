@@ -169,6 +169,10 @@ protected:
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
     // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
     void StandRefusal(NewRpgInfo::DoQuest& data);
+    // The need in work cannot be done (its use, its stand points, its trigger): on an order the need closes with the
+    // word and the order goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false; a lone quest
+    // has no other need, so its status ends. True when the status ended, and data with it
+    bool CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
     void LeavePlace(NewRpgInfo::DoQuest& data);
     // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
@@ -216,10 +220,9 @@ protected:
     void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
-    // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
-    // gave nothing (CloseNeed)
+    // PickTrigger; look: the look is due, so a need is picked anew); one whose trigger gave nothing closes
+    // (CloseWorked)
     bool WorkTrigger(NewRpgInfo::DoQuest& data, bool look);
-    void CloseTrigger(NewRpgInfo::DoQuest& data);
     // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: one of its place, or on
     // the way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held.
     // nodes: Planner::Nodes(), taken once per check or look (questing-2 QS25a)
@@ -228,6 +231,9 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+    // Planner-5 PY23: the engine's spell hook (AllSpellScript, the caster's map thread): the opening spell the bot cast
+    // at its held quest object went off, so the hold after the use starts
+    static void NoteOpened(Spell const* spell, Unit* caster);
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;
@@ -328,7 +334,7 @@ private:
     bool RequestRoute(HeldTrip& data);
     bool TakeRoute(HeldTrip& data);
     // A route whose start reached no graph node (pathing PA160), or a walk with no polygon under the bot (PA199f): the
-    // refusal at the bot's spot, the rescue at its repeat on a floor nothing joined (joinsNone)
+    // refusal at the bot's spot and its rescue on a floor nothing joined (joinsNone; FailedAttempts::Rules::RescueOf)
     bool StartRefused(HeldTrip& data, bool joinsNone);
     bool UsePortal(HeldTrip& data);
     bool UseStaticPortal(HeldTrip& data);

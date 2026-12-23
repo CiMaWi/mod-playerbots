@@ -281,6 +281,25 @@ struct UnderWay
     bool operator==(UnderWay const& other) const = default;
 };
 
+// The last use of an objective whose use brings something forth (WT35g, QuestExec::AwaitsBroughtForth): the wait for
+// what comes runs from it and from each later engagement for the same objective, never from another need's work
+struct ChainUse
+{
+    std::uint32_t quest{0};
+    std::uint32_t objective{0};
+    std::uint32_t at{0};  // getMSTime, 0: no use yet
+
+    constexpr bool Of(std::uint32_t ofQuest, std::uint32_t ofObjective) const
+    {
+        return at && quest == ofQuest && objective == ofObjective;
+    }
+    constexpr void Engaged(std::uint32_t ofQuest, std::uint32_t ofObjective, std::uint32_t now)
+    {
+        if (Of(ofQuest, ofObjective))
+            at = now;
+    }
+};
+
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left
 struct QuestOrderOpen
@@ -288,7 +307,7 @@ struct QuestOrderOpen
     std::uint32_t quest{0};
     std::uint32_t objective{ORDER_HAND_IN};
     std::uint32_t left{0};
-    std::uint8_t refusals{0};  // WQ33: refused stand points or walks at its targets (QuestFieldExec::RefuseNeed)
+    std::uint8_t refusals{0};  // WQ33: refused stand points or walks at its targets (QuestFieldExec::StandRefused)
     // Groups-guilds WS13b: another member's need the bot helps with (QuestFieldExec::OpenHelps): not in its log, so
     // its one credit left is never counted down
     bool help{false};
@@ -353,14 +372,14 @@ struct QuestOrderRun
     std::array<std::uint32_t, ORDER_CREDIT_STAMPS> creditAt{};  // WQ23: the last credits' times, a ring
     std::uint8_t creditNext{0};
     // AU3d (AU.12): the walk's acting clock. pausedMs is the time before the arrival the bot could not walk (a fight,
-    // the rest after it, QuestFieldExec::NoteActing); the walk bound counts the wall time since a stamp less the pause
-    // since it: the pause at lastCount (the start's is 0) and at closerAt; the executor's last tick; the last tick that
-    // saw a fight, until the bot stands again (its rest pauses too)
+    // a recovery or rest to full, QuestFieldExec::NoteActing); the walk bound counts the wall time since a stamp less
+    // the pause since it: the pause at lastCount (the start's is 0) and at closerAt; the executor's last tick and the
+    // bot's rest clock as read then
     std::uint32_t pausedMs{0};
     std::uint32_t pausedAtCount{0};
     std::uint32_t pausedAtCloser{0};
     std::uint32_t tickAt{0};
-    std::uint32_t fightedAt{0};
+    std::uint32_t restedAt{0};
     // WQ18b: the bot's failure record as the order last read it, with the record's version then (QuestFail::Reread):
     // read again only after a write, so the executor's tick copies no rows and takes no lock
     std::shared_ptr<QuestLog::Record const> fails;

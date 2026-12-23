@@ -44,6 +44,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -52,6 +53,7 @@
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "QuestDef.h"
+#include "QuestGroupBoard.h"
 #include "QuestIndex.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
@@ -412,9 +414,23 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // A held errand row refuses the trigger's trip, also one fired before the hold was taken (WU15a); an order passes
     // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart,
     // ErrandBlocked)
-    if (order.order
-            ? (ErrandBlocked(botAI) || GroupPurposeMgr::Instance().HoldsErrands(bot) || bot->GetMap()->Instanceable())
-            : !TestConstraints::ErrandAllowed(botAI->testConstraints))
+    if (order.order)
+    {
+        // Planner-5 PY18a: a sick bot here has been handed over by recover (ErrandBlocked refuses any other), and its
+        // party does not hold it: the goal model chose the errand. A refusal writes its word
+        char const* refused = ErrandBlocked(botAI);
+        if (!refused && !bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) &&
+            GroupPurposeMgr::Instance().HoldsErrands(bot))
+            refused = "group";
+        if (!refused && bot->GetMap()->Instanceable())
+            refused = "instance";
+        if (refused)
+        {
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", refused, 0.0f);
+            return false;
+        }
+    }
+    else if (!TestConstraints::ErrandAllowed(botAI->testConstraints))
         return false;
 
     // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
@@ -1039,20 +1055,44 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 
 bool NewRpgStartErrandsAction::Execute(Event /*event*/) { return StartErrand(botAI, {}); }
 
+namespace
+{
+// Groups-2 GR26b (GR.19): a questing member whose stone goes to another continent than its group's stop leaves the
+// group (GroupLeave apart), as a player going home does. A company's stone is its wish's
+void LeaveForStone(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    Group const* const group = bot->GetGroup();
+    if (!group)
+        return;
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    if (!purpose || purpose->kind != GroupPurposeRules::Kind::Questing)
+        return;
+    char const* const cause =
+        QuestGroupBoard::Instance().LeavesApart(bot->GetGUID().GetRawValue(), bot->m_homebindMapId);
+    if (!cause)
+        return;
+    uint32 const id = group->GetGUID().GetCounter();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QGroup, "leave", cause, 0.0f,
+                       {{Planner::Goals::KindWord(Planner::Goals::GoalKind::Errand), 0.0f}}, id);
+    LOG_INFO("playerbots", "Quest group: {} leaves {} ({})", bot->GetName(), id, cause);
+    botAI->LeaveOrDisbandGroup(cause);
+}
+}  // namespace
+
 bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool bound)
 {
     constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell (NewRpgBaseAction.cpp's HEARTHSTONE_CAST_SPELL)
     Player* bot = botAI->GetBot();
     // Planner-4 PW1 (PW.1, PW.8): the stone home at the no-option bound needs no sickness (a sick bot still waits for
     // recover's hand-over), and no group holds it back: the goal model already drops it for a live purpose of a kind
-    // whose members do not play free, so the group gate here would only keep a member of a group without a live
-    // purpose, which nothing waits on, at a place where its plan ranks nothing
+    // whose members do not play free, and a group without a live purpose waits on nothing
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     bool const handedOver = sick ? WorldTravel::SickErrandOpen(botAI) : bound;
     if (!handedOver || !TestConstraints::HearthAllowed(botAI->testConstraints) ||
-        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) || bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) ||
-        bot->IsInCombat() || bot->IsFlying() || bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) ||
-        (!bound && GroupPurposeMgr::Instance().HoldsErrands(bot)) || bot->GetMap()->Instanceable())
+        !bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) ||
+        bot->GetSpellHistory()->HasCooldown(HEARTHSTONE_SPELL) || bot->IsInCombat() || bot->IsFlying() ||
+        bot->IsInFlight() || bot->IsNonMeleeSpellCast(false) || bot->GetMap()->Instanceable())
         return false;
     Unit::AuraEffectList const& mounts = bot->GetAuraEffectsByType(SPELL_AURA_MOUNTED);
     uint32 const mountSpell = mounts.empty() ? 0 : mounts.front()->GetId();
@@ -1065,11 +1105,15 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
               casting ? casting->GetSpellInfo()->Id : 0);
     if (!cast)
     {
-        // NQ5: the use itself failed (a moving bot is only stopped by it): the next plan casts
+        // NQ5: the use itself failed (a moving bot is only stopped by it): a plan asked after 30 s tries
+        // again (planner-5 PY25, GoalApply::NoteStoneStart)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", "stone",
                            static_cast<float>(Planner::Goals::GoalKind::Errand));
         return false;
     }
+    // Only once the stone is in use: a refused use leaves the bot where it is, in its group. The leave is the session's
+    // next packet, long before the cast ends
+    LeaveForStone(botAI);
     // The cast runs in a rest that ends at the bind (GoalApply::PlannedEnd, hearth_bind); the bot stands while it casts
     RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, bound ? "bound_hearth" : "sick_hearth", "cast",

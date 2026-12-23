@@ -23,6 +23,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -90,6 +91,12 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
 }
 
 bool KeepsLogRule(PlayerbotAI* botAI) { return botAI && (OnOrder(botAI) || Planner::Owns(botAI)); }
+
+bool HolidayRuns(Quest const* quest)
+{
+    uint16 const event = quest->GetEventIdForQuest();
+    return event && Acore::EventCalendar::IsGoverned(event) && sGameEventMgr->IsActiveEvent(event);
+}
 
 bool HolidayEnded(Quest const* quest)
 {
@@ -170,7 +177,7 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
 }
 }  // namespace
 
-bool LogAccept::Allows(Quest const* quest)
+Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
 {
     if (!_built)
     {
@@ -185,11 +192,13 @@ bool LogAccept::Allows(Quest const* quest)
     Planner::QuestRecord const* record = _index ? _index->Find(quest->GetQuestId()) : nullptr;
     if (!Planner::FarTaste::TakesIn(_bot->GetZoneId(), _bot->getRace(), _bot->GetLevel(),
                                     quest->GetRequiredClasses() != 0,
-                                    record && (record->abroadRaces & _bot->getRaceMask())))
-        return false;
+                                    record && (record->abroadRaces & _bot->getRaceMask()), HolidayRuns(quest)))
+        return Planner::QuestLog::Refusal::Abroad;
     Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes};
-    return Planner::QuestLog::Accepts(OfferOf(_bot, quest, _index.get()), facts);
+    return Planner::QuestLog::Refuses(OfferOf(_bot, quest, _index.get()), facts);
 }
+
+bool LogAccept::Allows(Quest const* quest) { return Refuses(quest) == Planner::QuestLog::Refusal::None; }
 
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest)
 {
@@ -304,7 +313,7 @@ bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
     return full;
 }
 
-bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, uint64 constraints)
+bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)
 {
     if (bot->CanRewardQuest(quest, choice, false))
         return true;
@@ -361,7 +370,7 @@ bool IsQuestWorthDoing(Player* bot, Quest const* quest)
     if (quest->IsRepeatable())
         return false;
 
-    if (quest->IsSeasonal())
+    if (quest->IsSeasonal() && !HolidayRuns(quest))
         return false;
 
     return true;
@@ -416,6 +425,15 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
         return CanInteractWithQuestGiver(bot, object) &&
                HasQuestToAcceptOrReward(bot, object, botAI->testConstraints, take ? &*take : nullptr);
     };
+    // The giver the bot walks to stays its giver, also past the limit and past a nearer one (QuestExec::GiverHeld)
+    RpgMemos const& memo = botAI->rpgMemos;
+    if (distanceLimit && !memo.questGiver.IsEmpty() && Planner::QuestExec::GiverHeld(memo.questGiverLastTry, now) &&
+        !Planner::QuestExec::GiverSkipped(skipped, memo.questGiver, now))
+    {
+        object = ObjectAccessor::GetWorldObject(*bot, memo.questGiver);
+        if (object && object->IsInWorld() && offers(memo.questGiver))
+            return memo.questGiver;
+    }
     // QuestExec::TakeNearer over one cache's list (logic-cost LG7): the list is sorted by the exact distance yardsTo
     // returns, so once an entry is not nearer than the best none after it is, and no yardsTo or offers is asked of the
     // rest; only yardsTo's skip clock still runs over them, as the pass over the whole list did

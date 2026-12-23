@@ -6,12 +6,16 @@
 
 #include "BotEvents.h"
 
+#include "Awareness.h"
 #include "Creature.h"
 #include "FoodActions.h"
 #include "GatherPassBy.h"
 #include "Group.h"
 #include "ItemUsable.h"
+#include "ItemUse.h"
 #include "LoadoutSwap.h"
+#include "NewRpgAction.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -23,7 +27,7 @@
 
 // The server's hooks that note events on bots (BotEvents.h). Each runs on the map thread of the unit it is about and
 // only sets bits on a bot (PlayerbotAI::Notify, atomic): the bot's own update turns them into a wake. A bot on
-// another map (a group member) is only ever noted, never read.
+// another map (a group member) is only ever noted, never read. Item use and awareness also hear the casts here.
 namespace
 {
 PlayerbotAI* BotOf(Unit const* unit)
@@ -154,7 +158,11 @@ public:
 class BotEventsSpellScript : public AllSpellScript
 {
 public:
-    BotEventsSpellScript() : AllSpellScript("BotEventsSpellScript", {ALLSPELLHOOK_ON_PREPARE}) {}
+    BotEventsSpellScript()
+        : AllSpellScript("BotEventsSpellScript",
+                         {ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CAST_CANCEL})
+    {
+    }
 
     // A spell a unit begins of its own will (no triggered one): the bots a creature fights hear of it, and the bot a
     // hostile spell is aimed at
@@ -169,11 +177,24 @@ public:
             return;
         }
 
-        Unit* const target = spell->m_targets.GetUnitTarget();
+        Unit* const target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target || target == caster || !target->IsPlayer() || !caster->IsHostileTo(target))
             return;
         if (PlayerbotAI* const botAI = BotOf(target))
             botAI->Notify(BotEvents::EnemyCast);
+    }
+
+    // Item use and awareness hear every cast and cancel, a quest object's use its opening spell (planner-5 PY23)
+    void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
+    {
+        ItemUse::OnSpellCast(spell, caster);
+        NewRpgDoQuestAction::NoteOpened(spell, caster);
+        Awareness::OnSpellCast(spell, caster);
+    }
+
+    void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override
+    {
+        ItemUse::OnSpellCastCancel(spell, caster);
     }
 };
 }  // namespace

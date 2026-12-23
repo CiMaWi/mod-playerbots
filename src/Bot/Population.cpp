@@ -12,6 +12,7 @@
 #include <ctime>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,12 +20,15 @@
 
 #include "AcquaintanceMgr.h"
 #include "AsyncCallbackProcessor.h"
+#include "BotCircleMgr.h"
 #include "BotKind.h"
+#include "BotPastMgr.h"
 #include "BotStores.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
+#include "FriendMgr.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
@@ -35,6 +39,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -193,6 +198,79 @@ std::string JoinIds(std::vector<uint32> const& ids)
     return text;
 }
 
+// Who may know whom before they join (living-conversation LC20e; the draw: BotCircleRules.h). The draw's input, read
+// once for a pass over many bots and kept current by DrawCircle
+struct CircleDraw
+{
+    std::vector<CircleRules::Bot> bots;  // the roster's, by guid
+    std::vector<CircleRules::Circle> circles;
+    uint32 made = 0;
+    uint32 joined = 0;
+};
+
+CircleDraw GatherCircleDraw(Rotation const& rotation)
+{
+    BotCircleMgr const& circles = BotCircleMgr::Instance();
+    CircleDraw draw;
+    draw.circles = circles.Circles();
+    draw.bots.reserve(rotation.roster.Size());
+    for (PopulationRoster::Entry const& entry : rotation.roster.Entries())
+        if (std::optional<CircleRules::Bot> const bot = circles.Facts(entry.guid))
+            draw.bots.push_back(*bot);
+
+    return draw;
+}
+
+// Asks the draw for one bot, stores its answer and makes the circle's bots friends (rivals are none)
+void DrawCircle(CircleRules::Bot const& newcomer, CircleDraw& draw)
+{
+    CircleRules::Answer const answer = CircleRules::Draw(newcomer, draw.bots, draw.circles);
+    uint32 const circleId = BotCircleMgr::Instance().Apply(newcomer.Guid, answer);
+    if (!circleId)
+        return;
+
+    bool const made = answer.What == CircleRules::Outcome::NewCircle;
+    if (made)
+    {
+        draw.circles.push_back({circleId, answer.Of, {}});
+        for (CircleRules::Bot const& bot : draw.bots)
+            if (bot.Guid == answer.With)
+                draw.circles.back().Members.push_back(bot);
+    }
+
+    auto const circle = std::find_if(draw.circles.begin(), draw.circles.end(),
+                                     [circleId](CircleRules::Circle const& other) { return other.Id == circleId; });
+    if (circle == draw.circles.end())
+        return;
+
+    if (answer.Of != CircleRules::Kind::Rivals)
+        for (CircleRules::Bot const& member : circle->Members)
+            FriendMgr::Instance().Befriend(newcomer.Guid, member.Guid);
+
+    circle->Members.push_back(newcomer);
+    ++(made ? draw.made : draw.joined);
+    WorldLog::Decision(
+        newcomer.Guid, WorldLogFormat::DecisionKind::Population, "circle", CircleRules::KindWord(answer.Of),
+        made ? 2.0f : 1.0f,
+        {{"circle", static_cast<float>(circleId)}, {"members", static_cast<float>(circle->Members.size())}});
+}
+
+// A roster without any circle, one the factory just made or a world from before the circles: every bot is drawn as if
+// it joined now, in guid order
+void DrawRosterCircles(Rotation const& rotation)
+{
+    if (!Population::IsRotation() || rotation.roster.Empty() || !BotCircleMgr::Instance().Empty())
+        return;
+
+    uint32 const start = getMSTime();
+    CircleDraw draw = GatherCircleDraw(rotation);
+    for (CircleRules::Bot const& bot : draw.bots)
+        DrawCircle(bot, draw);
+
+    LOG_INFO("playerbots", "[Population] circles: {} made, {} bots joined one, {} characters drawn in {} ms", draw.made,
+             draw.joined, draw.bots.size(), GetMSTimeDiffToNow(start));
+}
+
 // One synchronous query (world thread), at the first use after startup's account types; again only when the roster
 // accounts change or the factory made characters (ReloadRoster)
 void LoadRoster(Rotation& rotation, std::vector<uint32> const& accounts)
@@ -221,6 +299,7 @@ void LoadRoster(Rotation& rotation, std::vector<uint32> const& accounts)
     enumerationCost.loadMicros += loadMicros;
     LOG_INFO("playerbots", "[Population] rotation roster: {} characters on {} accounts in {} us",
              rotation.roster.Size(), accounts.size(), loadMicros);
+    DrawRosterCircles(rotation);
 }
 
 void EnsureRoster(Rotation& rotation, std::vector<uint32> const& accounts)
@@ -242,7 +321,7 @@ constexpr uint32 RetireCandidates = 50;          // bots a pass checks against t
 constexpr uint32 RetireCreateAttempts = 3;       // tries per replacement before it is given up
 constexpr uint32 RetireSummarySeconds = 3600;    // between two summary lines
 constexpr size_t RetireRecordsKept = 5;          // the last retires and creations the status lists
-constexpr uint32 CreateConfirmRetrySeconds = 5;  // a missing row is looked for again (several async DB workers)
+constexpr uint32 CreateConfirmRetrySeconds = 5;  // a missing row is looked for again
 
 struct RetireRecord
 {
@@ -312,8 +391,8 @@ Retire& GetRetire()
 // Whether the character cache has the character in an arena team
 bool InArenaTeam(CharacterCacheEntry const& entry) { return LoadoutGrantRules::InArenaTeam(entry.ArenaTeamId); }
 
-// The protections the world thread knows without a query: online, away, a clone account, and the character cache's
-// arena teams and group (the pass's query checks those again in the DB)
+// The protections the world thread knows without a query: online, away, a clone account, a circle whose shared past
+// tells of the bot, and the character cache's arena teams and group (the pass's query checks those again in the DB)
 uint32 MemoryProtect(Retire const& retire, uint32 guid)
 {
     ObjectGuid const playerGuid = ObjectGuid::Create<HighGuid::Player>(guid);
@@ -335,7 +414,7 @@ uint32 MemoryProtect(Retire const& retire, uint32 guid)
     if (!entry->GroupGuid.IsEmpty())
         protect |= PopulationPolicy::RetireGrouped;
 
-    return protect;
+    return protect | BotCircleMgr::Instance().RetireProtect(guid);
 }
 
 PopulationPolicy::RetireCandidate RetireCandidateOf(Retire const& retire, uint32 guid)
@@ -640,7 +719,7 @@ void LogCreateFailure(PopulationPolicy::CreateEntry const& entry, PopulationPoli
     if (decision == PopulationPolicy::CreateDecision::GaveUp)
         LOG_ERROR("playerbots",
                   "[Population] create gave up: account {} class {} (replacing {} #{}) after {} attempts, last: {}; "
-                  "the roster is short by 1 until the next restart (the factory refills accounts at startup); "
+                  "the roster is short by 1 until the level-1 stream or a resize fills it (a restart does not); "
                   "retires pause until .reload config",
                   entry.account, entry.classId, entry.retiredName, entry.retiredGuid, entry.attempts + 1, why);
     else
@@ -659,7 +738,9 @@ std::string ConfirmQuery(uint32 guid, uint32 account)
                                guid, account);
 }
 
-// The confirm query's row joins the roster (world thread); a roster not loaded yet reads it at its first load
+// The confirm query's row joins the roster (world thread); a roster not loaded yet reads it at its first load. Every
+// bot made while the server runs comes through here once, so here it is drawn into a circle; the startup factory's come
+// with the roster's load (DrawRosterCircles, only while there is no circle)
 void RosterInsertConfirmed(QueryResult const& result)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Population::RosterInsertConfirmed");
@@ -668,8 +749,16 @@ void RosterInsertConfirmed(QueryResult const& result)
         return;
 
     Field* fields = result->Fetch();
-    rotation.roster.Insert(
-        {fields[0].Get<uint32>(), fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint8>()});
+    uint32 const guid = fields[0].Get<uint32>();
+    rotation.roster.Insert({guid, fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint8>()});
+    if (!Population::IsRotation())
+        return;
+
+    if (std::optional<CircleRules::Bot> const newcomer = BotCircleMgr::Instance().Facts(guid))
+    {
+        CircleDraw draw = GatherCircleDraw(rotation);
+        DrawCircle(*newcomer, draw);
+    }
 }
 
 // The confirm query's answer (world thread): the replacement joins the roster only once its row is there
@@ -1392,7 +1481,7 @@ void LoadRetireConfig(bool reload, bool wasOn, bool on)
     retire.nextSummary = retire.lastSummary + RetireSummarySeconds;
     retire.summaryBase = TotalsOf(retire);
     if (!reload)
-        retire.seed = static_cast<uint32>(time(nullptr));
+        retire.seed = static_cast<uint32>(GetEpochTime().count());
 
     if (on)
         LOG_INFO("playerbots",
@@ -1497,7 +1586,7 @@ void StreamNoteWait(Stream& stream, PopulationPolicy::StreamWait wait, uint32 ro
     stream.waitSince = now;
 }
 
-// The made bot joins the roster once its row is found; a missing row is looked for again (several async DB workers)
+// The made bot joins the roster once its row is found; a missing row is looked for again
 void StartStreamConfirm(Stream& stream)
 {
     uint32 const guid = stream.confirmGuid;
@@ -2148,7 +2237,7 @@ void Population::LoadConfig(bool reload)
     rotation.acquaintedMinScore = options.AcquaintedMinScore;
     rotation.nextTick = 0;
     if (!reload)
-        rotation.schedule.SetSeed(static_cast<uint32>(time(nullptr)));
+        rotation.schedule.SetSeed(static_cast<uint32>(GetEpochTime().count()));
 
     bool const wasOn = s_followsTargets.load(std::memory_order_relaxed);
     bool const on = BotKind::FollowsTargets();
@@ -2506,6 +2595,50 @@ bool Population::HandleResizeCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage(
         "Resize: roster toward {} characters{}; the plan and the result go to Playerbots.log ([Population] resize)",
         resize.target, planOnly ? " (plan only)" : "");
+    return true;
+}
+
+bool Population::HandleRetireCommand(ChatHandler* handler, char const* args)
+{
+    std::string const target = args ? args : "";
+    std::string name = target;
+    ObjectGuid guid = ObjectGuid::Empty;
+    if (normalizePlayerName(name))
+        guid = sCharacterCache->GetCharacterGuidByName(name);
+
+    CharacterCacheEntry const* entry = guid.IsEmpty() ? nullptr : sCharacterCache->GetCharacterCacheByGuid(guid);
+    if (!entry)
+    {
+        handler->PSendSysMessage("RETIRE {} refused missing", target);
+        return false;
+    }
+
+    // Copies: the core's delete drops the cache entry
+    std::string const botName = entry->Name;
+    uint32 const account = entry->AccountId;
+    std::vector<uint32> const& accounts = sPlayerbotAIConfig.RandomBotAccounts;
+    if (std::find(accounts.begin(), accounts.end(), account) == accounts.end())
+    {
+        handler->PSendSysMessage("RETIRE {} refused account", botName);
+        return false;
+    }
+
+    if (ObjectAccessor::FindConnectedPlayer(guid) && sRandomPlayerbotMgr.GetPlayerBot(guid))
+        sRandomPlayerbotMgr.LogoutPlayerBot(guid);
+    if (ObjectAccessor::FindConnectedPlayer(guid))
+    {
+        handler->PSendSysMessage("RETIRE {} refused online", botName);
+        return false;
+    }
+
+    uint32 const counter = guid.GetCounter();
+    std::size_t const statements = BotPastMgr::Instance().Statements(counter).size();
+    std::size_t const colours = BotPastMgr::Instance().Colours(counter).size();
+    BotStores::Delete(counter, account);
+    handler->PSendSysMessage("RETIRE {} #{} deleted, past {} statements {} colours", botName, counter, statements,
+                             colours);
+    LOG_INFO("playerbots", "[Population] test retire: {} (#{}, account {}), past {} statements {} colours", botName,
+             counter, account, statements, colours);
     return true;
 }
 

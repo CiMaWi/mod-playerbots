@@ -84,11 +84,10 @@ public:
         return instance;
     }
 
-    // World thread, startup (or the first tick after a config reload turned the feature on): one synchronous query
-    // for all rows; does nothing when the feature is off
+    // World thread, startup: one synchronous query for all rows
     void Load();
     // World thread, once per world tick: drains the events, runs the time samplers, writes dirty rows every
-    // FlushSeconds; after a config reload turned the feature off it writes the dirty rows once
+    // FlushSeconds or when a flush was asked for
     void Update(uint32 diff);
     // World thread, server shutdown: drains the events and queues every dirty row behind the earlier flushes
     void Shutdown();
@@ -101,6 +100,8 @@ public:
     void RecordPartyChat(uint32 player, uint32 group);
     // Any thread. A member joined the guild; pairs it with the guild's random bots or its online real players.
     void RecordGuildJoin(uint32 guild, uint32 member);
+    // Any thread. A character is deleted: when it was a person, its pairs go from memory and from the table
+    void RecordDeletion(uint32 player);
     // Any thread; the dirty rows are written at the next world tick (a real player logged out)
     void RequestFlush() { _flushRequested.store(true, std::memory_order_relaxed); }
 
@@ -127,7 +128,9 @@ private:
     {
         Pair,
         Group,
-        Guild
+        Guild,
+        // The player's character is deleted; the event has no Kind of its own
+        Deletion
     };
 
     struct Event
@@ -158,6 +161,8 @@ private:
     void Push(Event const& event);
     void Drain();
     void Expand(Event const& event, uint32 now);
+    void ForgetPlayer(uint32 player);
+    static void DeleteRows(uint32 player);
     void Apply(AcquaintanceEvent kind, uint32 player, uint32 bot, uint32 now);
     Entry& Touch(uint32 player, uint32 bot, uint32 now);
     void MarkDirty(uint64 key, Entry& entry);

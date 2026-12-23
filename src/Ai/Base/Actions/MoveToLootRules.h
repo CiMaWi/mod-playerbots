@@ -10,13 +10,16 @@
 #include <algorithm>
 #include <cstdint>
 
-// The progress watch of MoveToLootAction: when a loot target the bot gets no nearer to is given up.
+// The rules of MoveToLootAction: when a loot target is given up (no progress, beyond its reach, no way to it).
 // Player-free for the selftest (tests/move-to-loot-rules-selftest.cpp)
 namespace MoveToLootRules
 {
 constexpr std::uint32_t NO_PROGRESS_MS = 5000;  // give up on a target after 5 s without progress
 constexpr float PROGRESS_YARDS = 0.5f;          // a smaller gain is distance jitter
 constexpr float REACHED_MARGIN_YARDS = 2.0f;    // this near the contact distance the target is reached
+
+// The yards the bot's own kill is fetched from (planner-5 PY15b, PY.11): a caster's range and some drift
+constexpr float KILL_REACH_YARDS = 40.0f;
 
 // The target watched (its raw guid, 0: none), the nearest distance reached, when it was reached and the last call
 struct Watch
@@ -55,6 +58,41 @@ inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint
 // path search to it can hold the map update for most of a second (planner PN41). The pickup's own bound
 // (LootObjectStack::GetNearest) uses the same distance and limit, so a target is never beyond it when picked.
 inline bool Beyond(float distance, float lootYards, float reach) { return distance > std::max(lootYards, reach); }
+
+// The `reach` of a kill of the bot's (LootObjectStack::AddKill): a bot that runs its own life goes back for the corpse
+// it dropped from where it fought, outside an instance; elsewhere 0, the loot distance alone
+inline float KillReach(bool ownLife, bool instance) { return ownLife && !instance ? KILL_REACH_YARDS : 0.0f; }
+
+// How an order to move ended: NoWay the mesh has no way within the approach's bound; Held no answer about the way (the
+// last move still runs or is repeated, a passenger, no point in sight)
+enum class Order : std::uint8_t
+{
+    Moved,
+    NoWay,
+    Held
+};
+
+enum class Next : std::uint8_t
+{
+    Walk,       // the bot is on its way
+    AskTarget,  // order the move to the target itself
+    Drop,       // give the target up at once
+    Keep        // ask again next tick
+};
+
+// After the order to the target itself
+inline Next AfterTarget(Order order)
+{
+    return order == Order::Moved ? Next::Walk : order == Order::NoWay ? Next::Drop : Next::Keep;
+}
+
+// After the order to a point round the target. A target with a reach of its own (passed by, GatherPassBy) is fetched
+// from afar, where no point round it need be in sight (the way rounded a rise): the order then goes to the target
+// itself, which the bot saw when it was admitted (WR30), and only that one judges the way
+inline Next AfterNear(Order order, float reach)
+{
+    return order != Order::Moved && reach > 0.0f ? Next::AskTarget : AfterTarget(order);
+}
 }  // namespace MoveToLootRules
 
 #endif

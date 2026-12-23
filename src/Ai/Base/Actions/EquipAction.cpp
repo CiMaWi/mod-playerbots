@@ -25,6 +25,7 @@
 #include "LoadoutSwap.h"
 #include "Playerbots.h"
 #include "RandomItemMgr.h"
+#include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldLog.h"
 

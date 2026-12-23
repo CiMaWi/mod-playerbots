@@ -9,13 +9,16 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "Define.h"
+#include "QuestGroupEvents.h"
 
 class ChatHandler;
+class Group;
 class Player;
 class PlayerbotAI;
 class Quest;
@@ -75,20 +78,15 @@ public:
         uint32 version = 0;
     };
     // A member's take of the plan its newest job made: the version it holds now and its first stop's node; version 0
-    // when the plan was made from no newer share than the one it held. `wait`: the plan is the first of a wait (WS13b:
-    // nobody present has work at its first stop, `waitNode`, while away members do), the members waited for; `moved`:
-    // the plan that ended a wait by leaving the members waited for out. WS17c: `stopOverNode`, the group's held stop
-    // that ended since the member's last take (QuestGroupRules::Hold), and why (`stopOverCode`, StopEnd's code; 0:
-    // none)
+    // when the plan was made from no newer share than the one it held. `events`: what the member writes of the group's
+    // events since its last take (QuestGroupEvents.h). A wait: nobody present has work at its first stop while away
+    // members do (WS13b); moved: the plan that ended a wait by leaving the members waited for out; the stops over: the
+    // group's held stops that ended (WS17c, QuestGroupRules::Hold)
     struct Took
     {
         uint32 version = 0;
         uint32 node = 0;
-        uint32 wait = 0;
-        uint32 waitNode = 0;
-        bool moved = false;
-        uint32 stopOverNode = 0;
-        uint8 stopOverCode = 0;
+        Planner::QuestGroupRules::EventRows events;
     };
 
     // The member's map thread, as its goals job goes out (WS.34): keeps copies of its inputs as its newest; at its own
@@ -126,7 +124,7 @@ public:
     // nothing to say. The figures are the member's rates (worth per minute) on the shared plan and alone and its margin
     struct Leave
     {
-        char const* word = nullptr;  // rule, activity or away (GroupLeave's causes); null: it stays
+        char const* word = nullptr;  // rule, activity, away or apart (GroupLeave's causes); null: it stays
         bool reviewed = false;       // the one rule reviewed it at a break
         float shared = 0.0f;
         float alone = 0.0f;
@@ -137,8 +135,13 @@ public:
     // entry): leaves at once for an activity chosen since it became a member (`activity`, its goal's start), after an
     // interlude longer than AwaySeconds (the board's awaySince; WS20f2: or off its plan's map that long, AwayUse), or
     // when its review at a break found it the member
-    // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once
-    Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs);
+    // that falls shortest of the one rule (QuestGroupRules::Leaver); once per leave. A review it passed is said once.
+    // Groups-2 GR26b (GR.19): and at once while its own trip (`ownTrip`, QuestGroupRules::OwnTripMap) ends on another
+    // continent than the group's stop
+    Leave Leaving(uint64 member, bool activity, uint32 goalStartedMs, std::optional<uint32> ownTrip);
+    // Groups-2 GR26b: the member's stone takes it to `map`: its word (`apart`) when it leaves for that, once per leave;
+    // null: it stays, or has no board entry. The member's map thread
+    char const* LeavesApart(uint64 member, uint32 map);
     // Groups-2 GR16d (plan 3.4(c), WS.36 with the person a member): a company member's stay rule. The board reviews it
     // as a questing member (its share's figure AtPerson; the person is never reviewed, so never the leaver), and its
     // plan's take reads the review here instead of Leaving: `stays` false once a review found it the member that falls
@@ -223,6 +226,9 @@ public:
     // own order reads the changed spot at its next look, so its scheduler looks at once). One atomic load while no
     // member has such a mark; the board holds guids only, never a bot
     bool TakeWork(uint64 member);
+    // planner-5 PY15c (PY.12): the member's map thread, a kill of its group (BotEvents::Kill): Leaving says nothing for
+    // QuestGroupRules::KILL_LEAVE_WAIT_MS, so the mates can loot. O(1) under the mutex
+    void NoteKill(uint64 member);
     // Groups-guilds WS17f (WS.50): the member's map thread, a look at a party stop whose members at the spot do not
     // hold together (QuestGroupRules::PartyReady false; O(1) under the mutex). The first such look starts the member's
     // wait clock (`begun`); a look after it lasted WaitSeconds (QuestGroupRules::PartyWaitOver) marks the members
@@ -335,6 +341,10 @@ private:
     bool Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
              FormAnswer const* again = nullptr, std::string_view* gate = nullptr);
     void Apply(FormAnswer const& answer);
+    // Groups-2 GR26b (GR.19): the lone `newcomer`, or the lone `other` it would form a group with (`group` null), is on
+    // a trip of its own to another continent than the group's stop, so they do not join. O(1): the board's mutex is
+    // taken only for a group and a newcomer on such a trip. The map thread of both bots, or the world thread
+    bool JoinsApart(Player* newcomer, Player* other, Group* group) const;
 
     QuestGroupBoard();
     ~QuestGroupBoard();
@@ -357,19 +367,6 @@ private:
     std::atomic<uint32> _sharesDue{0};  // shares waiting for holder and recipient (WS13d): Update's fast path
     std::atomic<uint32> _endsDue{0};    // WS20f2: groups whose plan was no plan, to end (Update's fast path)
 };
-
-// The game's quest share between group members (groups and guilds WS13d; dungeons WD27 shares a party's dungeon
-// quests before its set-out). World thread only
-namespace QuestShare
-{
-// Why a member of the sharer's group on its map does not take the quest (the core's push checks in their order, the
-// game's take check split by the part that fails); null when the push offers it to the member
-char const* ShareRefusal(Player* member, Quest const* quest);
-// The holder shares the quest with its group as a player does; each bot offered it accepts by its own check. Rows
-// `decision:share given|taken|refused`; named: the member whose plan named the share (0: none). Answers the members on
-// the holder's map (guids)
-std::vector<uint64> GiveShare(Player* holder, uint32 questId, uint64 named);
-}  // namespace QuestShare
 
 // Who joins a mate's fight (groups and guilds WS18e, WS.64): one owner per state of the bot
 namespace QuestGroupAssist

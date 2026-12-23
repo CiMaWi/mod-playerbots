@@ -67,9 +67,9 @@ constexpr float TeamCcRelevance = ACTION_HIGH + 22.0f;
 constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 
 // The hold rows' old crowd-control actions (mage, druid, warlock, hunter). The priest's Shackle Undead and the
-// paladin's Turn Evil hold by the same rule and are not muted (CF.162); other rogue, paladin and priest CC (blind, sap,
-// repentance, hammer of justice, psychic scream, ...) belong to class rotations and stay; "team cc" casts them on the
-// CC target.
+// paladin's Turn Evil hold by the same rule and are not muted (CF.162); the paladin's Repentance is the tactic's too.
+// Other rogue, paladin and priest CC (blind, sap, hammer of justice, psychic scream, ...) belong to class rotations and
+// stay; "team cc" casts them on the CC target.
 // G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction
 // classes (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction,
 // CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction (CFK6:
@@ -77,8 +77,8 @@ constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 // "freezing trap on cc") "freezing trap".
 // The druid's plain CastHibernateAction and CastEntanglingRootsAction (balance, kiting) share the spell names of the
 // cc ones but are no CastCrowdControlSpellAction: they stay (CcOldActionName, IsOldCcAction)
-constexpr std::array<std::string_view, 6> OldCcSpellActions = {"polymorph",        "cyclone", "hibernate",
-                                                               "entangling roots", "fear",    "banish"};
+constexpr std::array<std::string_view, 7> OldCcSpellActions = {"polymorph", "cyclone", "hibernate", "entangling roots",
+                                                               "fear",      "banish",  "repentance"};
 constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast", "freezing trap"};
 
 // Known at the bot's skill (the gate's KnownFrom; full ability knows every tactic), whatever this window's use roll
@@ -2115,17 +2115,9 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     switch (bot->getClass())
     {
         case CLASS_MAGE:
-            // the mage tables hold counterspell on enemy healer only
+            // the mage tables hold counterspell on the bot's own target and on an enemy healer (KC.46)
             if (knows("counterspell"))
                 add("tactic interrupt counterspell", "counterspell", ACTION_INTERRUPT + 1);
-            break;
-        case CLASS_DEATH_KNIGHT:
-            // Mind freeze (melee range) is a table row of the death knight: strangulate (30 yards) takes the rest
-            if (knows("strangulate"))
-            {
-                add("tactic interrupt strangulate", "strangulate", ACTION_INTERRUPT);
-                add("tactic interrupt strangulate on enemy healer", "strangulate on enemy healer", ACTION_INTERRUPT);
-            }
             break;
         case CLASS_PRIEST:
             if (tab != PRIEST_TAB_SHADOW && knows("silence"))
@@ -2137,15 +2129,6 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         case CLASS_HUNTER:
             if (tab != HUNTER_TAB_MARKSMANSHIP && knows("silencing shot"))
                 add("tactic interrupt silencing shot", "silencing shot", ACTION_INTERRUPT);
-            break;
-        case CLASS_WARRIOR:
-            // Fury and Protection wire pummel or shield bash themselves; Arms (Battle stance, no shield) needs the swap
-            if (tab == WARRIOR_TAB_ARMS && sPlayerbotAIConfig.TacticInterrupt.ArmsPummel != 0 && knows("pummel") &&
-                knows("berserker stance"))
-            {
-                add("tactic interrupt pummel", "pummel swap", ACTION_INTERRUPT);
-                add("tactic interrupt pummel on enemy healer", "pummel swap on enemy healer", ACTION_INTERRUPT);
-            }
             break;
         default:
             break;
@@ -2621,7 +2604,7 @@ void NoteDefensiveCast(Player* caster, Spell* spell)
         return;
 
     SpellInfo const* const first = info->GetFirstRankSpell();
-    Unit* const target = spell->m_targets.GetUnitTarget();
+    Unit* const target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
     DefensiveCastKind const kind = ClassifyDefensiveCast(first ? first->Id : info->Id, !target || target == caster);
     if (kind == DefensiveCastKind::None)
         return;

@@ -121,23 +121,21 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
 }
 
 // A count of the bot's quest log (CountOrder): its moment and the bound's pause then are one fact (AU3d: the walk since
-// the last count leaves out the rests paused before it)
+// the last count leaves out the time paused before it)
 inline void NoteCounted(QuestOrderRun& run, std::uint32_t now)
 {
     run.lastCount = Stamp(now);
     run.pausedAtCount = run.pausedMs;
 }
 
-// AU3d (AU.12): a sit within this long of a fight is its rest
-constexpr std::uint32_t REST_GRACE_MS = 10 * 1000;
-// and a rest pauses the bound for this long after the fight at most: every order ends
-constexpr std::uint32_t REST_MAX_MS = 60 * 1000;
-
-// The walk's acting clock, each executor tick before the arrival: the span since the last tick is not walking time when
-// a fight lay in it (`fightedMs` of it, as the glue reads the fight's open and close) or when the bot sits at the rest
-// that follows a fight (a sit with a fight behind it, until it stands for REST_GRACE_MS after the fight). A bot that
-// stands or sits with no fight behind it loses nothing: its bound is the wall clock's. After the arrival nothing counts
-inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, bool sitting)
+// The walk's acting clock, each executor tick before the arrival: the span since the last tick is not walking time as
+// far as a fight (`fightedMs` of it, as the glue reads the fight's open and close) or a recovery or a rest to full
+// (AU.26: `restedMs` is the bot's rest clock now, RestClock::PausedMs; its advance since the last tick) lay in it, and
+// not at all while the order's own trip is held (`tripHeld`; pathing-2 PB16b: the trip has its own clocks, and the
+// planned walk of an order on another map says nothing of it). A bot with none of them loses nothing: its bound is the
+// wall clock's. After the arrival nothing counts
+inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t fightedMs, std::uint32_t restedMs,
+                       bool tripHeld = false)
 {
     if (run.arrivedAt)
     {
@@ -145,11 +143,10 @@ inline void NoteActing(QuestOrderRun& run, std::uint32_t now, std::uint32_t figh
         return;
     }
     std::uint32_t const span = run.tickAt ? now - run.tickAt : 0;
-    if (fightedMs)
-        run.fightedAt = Stamp(now);
-    run.pausedMs += sitting && run.fightedAt ? span : std::min(fightedMs, span);
-    if (run.fightedAt && now - run.fightedAt >= (sitting ? REST_MAX_MS : REST_GRACE_MS))
-        run.fightedAt = 0;
+    std::uint32_t const fought = std::min(fightedMs, span);
+    std::uint32_t const rested = std::min(restedMs - run.restedAt, span - fought);
+    run.pausedMs += tripHeld ? span : fought + rested;
+    run.restedAt = restedMs;
     run.tickAt = Stamp(now);
 }
 
@@ -178,6 +175,12 @@ inline bool HasPoint(QuestOrderRun const& run)
 {
     return run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc;
 }
+
+// Pathing-2 PB16a: the bot's yards to a place of its order; on another map than the order's (`onMap` false) the bot is
+// far from every place of it, whatever the two maps' coordinates say
+constexpr float OTHER_MAP_YARDS = 100000.0f;
+
+constexpr float OrderYards(bool onMap, float yards) { return onMap ? yards : OTHER_MAP_YARDS; }
 
 // Whether this tick arrives (yards: the bot's distance to its aim, in 3D)
 inline bool ArrivesNow(QuestOrderRun const& run, float yards)
@@ -628,12 +631,15 @@ inline void StandWorked(std::uint8_t& refusals)
         refusals = 0;
 }
 
-// A refusal on an order: true when it closes the need and no other need of its quest closed before (the failure row
-// is the quest's, once per order)
-inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
+// Closes a need for its order, which goes on with its other needs: one whose targets give no stand point
+// (StandRefused), whose use cannot be done (no item, refused) or whose trigger gave nothing
+// (QuestExec::ExploreAct::Tried). True when no other need of its quest closed before (a quest given up for it has one
+// failure row per order). A closed need is worked no more, so the finds stop and every order still ends (End)
+inline bool CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 {
-    if (need >= open.size() || !StandRefused(open[need].refusals))
+    if (need >= open.size())
         return false;
+    open[need].refusals = STAND_REFUSALS;
     for (std::size_t at = 0; at < open.size(); ++at)
         if (at != need && open[at].quest == open[need].quest && StandClosed(open[at].refusals))
             return false;
@@ -641,7 +647,7 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 }
 
 // Questing-3 QT32 (QT.20): an open explore need of an order at its area trigger, the trigger's map and centre. The
-// executor lists the needs whose quest has not explored yet (the log slot does not carry the flag)
+// executor lists the needs whose quest has not explored yet (an explored slot has no explore need)
 struct TriggerSpot
 {
     std::uint32_t need{0};  // into QuestOrderRun::open
@@ -692,16 +698,6 @@ inline std::optional<std::size_t> PickTrigger(std::span<TriggerSpot const> spots
         }
     }
     return best;
-}
-
-// A trigger entered and sent whose quest stayed unexplored (QuestExec::ExploreAct::Tried) closes its need for the
-// order, which goes on with its other needs; no quest is given up for it (the one-quest executor tries its next
-// place). The walk's stalls count as a target's do (StandRefused). A closed need is worked no more, so the walk's
-// finds stop and every order still ends (End)
-inline void CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
-{
-    if (need < open.size())
-        open[need].refusals = STAND_REFUSALS;
 }
 
 // Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), of
@@ -900,6 +896,12 @@ inline QuestOrderEnd QuietEnd(QuestOrderRun const& run, std::uint32_t now)
     return LeftInQuiet(run, now) ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
 }
 
+// The bound of an order's walk before its arrival, in acting minutes (NoteActing)
+inline float WalkBoundMinutes(QuestOrder const& order)
+{
+    return std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
+}
+
 // A newer order first; then the plan's end (done: an order that expects needs and has none open; arrived: a way at its
 // place once it holds no target, WQ20b); then the stay (from the arrival; without one, twice the planned walk plus the
 // stay from the start, the last count of the log or (WQ43, L4) the last new best distance to the aim, NoteCloser: a bot
@@ -924,9 +926,8 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     {
         if (!run.startedAt)
             return std::nullopt;
-        float const bound = std::min(WALK_SLACK * order.walkMinutes + order.minutes, MAX_MINUTES);
         // the start counts the log, so its count is the start's stamp until a credit comes
-        // AU3d: the time the bot could not walk (a fight, its rest) since the stamp is not counted
+        // AU3d, AU.26: the time the bot could not walk (a fight, a recovery or rest) since the stamp is not counted
         auto const since = [&run, now](std::uint32_t stamp, std::uint32_t pausedAt)
         {
             std::uint32_t const wall = now - stamp;
@@ -935,7 +936,7 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
         std::uint32_t walked = run.lastCount ? since(run.lastCount, run.pausedAtCount) : since(run.startedAt, 0);
         if (run.closerAt)
             walked = std::min(walked, since(run.closerAt, run.pausedAtCloser));
-        if (walked >= MinutesMs(bound) + NpcSlackMs(order))
+        if (walked >= MinutesMs(WalkBoundMinutes(order)) + NpcSlackMs(order))
             return QuestOrderEnd::Time;
         return std::nullopt;
     }
@@ -1718,13 +1719,27 @@ inline SpotChoice SpotAnswer(std::vector<Candidate>& candidates, Spot const& spo
     return {SpotWord::Next, next->x, next->y, next->z, next->node};
 }
 
-// WS17f round 9: a spot answer that holds the member (Stay at the spot, or Walk to it) ends the order's own trip
-// (`tripHeld`: the member's status holds one) unless it is a Walk whose trip already ends within `reach` of the spot
-// (`tripToSpotYards`). The trip's follower steps it between looks, so a trip left running carries the member past the
-// spot (run 8: a lead's party wait at the spot while its order's trip walked it on to the elite)
-inline bool SpotEndsTrip(SpotWord word, bool tripHeld, float tripToSpotYards, float reach)
+// Groups GR26a (GR.27): whether a walk towards the group's spot still serves. Its end lies `endToSpot` yards from the
+// spot, the member `memberToSpot` from the spot and `memberToEnd` from the end (all 2D). At its end (within `reach` of
+// it) but not yet at the spot, it serves only when the end is the spot itself: the member walks on to where the spot is
+// by then. Before that it serves while the end lies within `reach` of the spot or nearer to it than the member stands.
+// `memberToSpot` 0 asks about a walk that was never one to the spot: only an end within `reach` of the spot serves
+inline bool SpotWalkServes(float endToSpot, float memberToSpot, float memberToEnd, float reach)
 {
-    return tripHeld && (word == SpotWord::Stay || (word == SpotWord::Walk && tripToSpotYards > reach));
+    if (memberToEnd <= reach && memberToSpot > reach)
+        return endToSpot <= 1.0f;
+    return endToSpot <= reach || endToSpot < memberToSpot;
+}
+
+// WS17f round 9: a spot answer that holds the member (Stay at the spot, or Walk to it) ends the order's own trip
+// (`tripHeld`: the member's status holds one) unless it is a Walk the trip still serves (SpotWalkServes). The trip's
+// follower steps it between looks, so a trip left running carries the member past the spot (run 8: a lead's party
+// wait at the spot while its order's trip walked it on to the elite)
+inline bool SpotEndsTrip(SpotWord word, bool tripHeld, float endToSpot, float memberToSpot, float memberToEnd,
+                         float reach)
+{
+    return tripHeld && (word == SpotWord::Stay ||
+                        (word == SpotWord::Walk && !SpotWalkServes(endToSpot, memberToSpot, memberToEnd, reach)));
 }
 }  // namespace QuestFieldExec
 }  // namespace Planner

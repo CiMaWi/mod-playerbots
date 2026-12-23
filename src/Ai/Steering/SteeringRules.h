@@ -77,6 +77,7 @@ enum class Mutant : std::uint8_t
     TiesByOrder,
     VelocityFromPlaces,
     ChaserStraight,
+    WaitsForAnyChaser,
     NoLapse,
     NoClock,
     LastWorld,
@@ -201,7 +202,7 @@ struct Unit
     bool moving = false;
     float moveAngle = 0.0f;     // the direction of the server's current move (a player's: keys and facing)
     float allowedSpeed = 0.0f;  // the speed it moves with now, its effects counted (AllowedSpeed); 0 if it cannot move
-    bool targetsBot = false;    // fill for enemies only: a unit that targets the bot is predicted as chasing
+    bool targetsBot = false;    // fill for enemies only: it may be chasing the bot (AnchorChases)
     UnitState state = UnitState::Free;
     float aggroReach = 0.0f;  // against this bot's level; 0 if it would not attack on sight
     float closesTo = 0.0f;    // how near its chase comes to the bot: the engine's melee chase ends at both hitboxes
@@ -392,11 +393,11 @@ inline bool Holds(List const& list, std::uint8_t source)
     return false;
 }
 
-// Whether every entry of the list is this source's (true for an empty list)
-inline bool OnlySource(List const& list, std::uint8_t source)
+// Whether every entry of the list is one of these two sources' (true for an empty list)
+inline bool OnlySources(List const& list, std::uint8_t a, std::uint8_t b)
 {
     for (std::size_t i = 0; i < list.count; ++i)
-        if (list.entries[i].source != source)
+        if (list.entries[i].source != a && list.entries[i].source != b)
             return false;
     return true;
 }
@@ -716,13 +717,33 @@ inline bool Chases(Unit const& unit)
     return chases;
 }
 
+constexpr float CLOSING_COS = 0.5f;  // a move within 60 degrees of the way to the bot closes on it
+
+// Whether an entry's track lets its unit close on the bot. Where the bot wants to be near the unit, or near a place
+// that moves with it, only one that comes now does: an enemy that targets the bot may stand and cast, run from it, or
+// wait for it as it waits for the enemy
+inline bool AnchorChases(Entry const& entry, Unit const& unit, Point bot)
+{
+    if (!Chases(unit))
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WaitsForAnyChaser)
+        return true;
+#endif
+    if (entry.kind != Kind::Within)
+        return true;
+    Point const way = Sub(bot, Point{unit.x, unit.y});
+    Point const velocity = Velocity(unit);
+    return unit.moving && Dot(way, velocity) > CLOSING_COS * Length(way) * Length(velocity);
+}
+
 // A unit's predicted places (§6.2): along its velocity, or, when it targets the bot, closing on the bot's predicted
 // place at its allowed speed and stopping where its chase ends (invariant 6). Not at its strike reach: the engine's
 // chaser comes on to its hitboxes, so a keep-out of the strike reach would never look broken (AS5d's hold-range)
-inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
+inline void UnitTrack(Unit const& unit, Point const* bot, Point* track, bool chases)
 {
     track[0] = {unit.x, unit.y};
-    if (Chases(unit))
+    if (chases)
     {
         float const stride = unit.allowedSpeed * INTERVAL_SECONDS;
         for (std::size_t k = 1; k <= INTERVALS; ++k)
@@ -739,6 +760,11 @@ inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
         track[k] = Add(track[0], Scale(velocity, static_cast<float>(k) * INTERVAL_SECONDS));
 }
 
+inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
+{
+    UnitTrack(unit, bot, track, Chases(unit));
+}
+
 inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Point* track)
 {
     Entry const& entry = p.entries[e];
@@ -748,7 +774,8 @@ inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Poin
             track[k] = {entry.x, entry.y};
         return;
     }
-    UnitTrack(p.units[p.unitOf[e]], bot, track);
+    Unit const& unit = p.units[p.unitOf[e]];
+    UnitTrack(unit, bot, track, AnchorChases(entry, unit, bot[0]));
     if (entry.anchor == Anchor::Offset)
         for (std::size_t k = 0; k <= INTERVALS; ++k)
             track[k] = Add(track[k], p.offsets[e]);
@@ -851,7 +878,7 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
                 out[s] += value;
             continue;
         }
-        if (entry.anchor != Anchor::Point && Chases(p.units[p.unitOf[e]]))
+        if (entry.anchor != Anchor::Point && AnchorChases(entry, p.units[p.unitOf[e]], bot[0]))
         {
             std::array<Point, INTERVALS + 1> stopped;
             for (std::size_t s = 1; s <= STOPS; ++s)
@@ -1505,7 +1532,7 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             if (entry.anchor == Anchor::Offset)
                 place = Add(place, p.offsets[e]);
             velocity = Velocity(unit);
-            chases = Chases(unit);
+            chases = AnchorChases(entry, unit, Point{p.bot.x, p.bot.y});
         }
         int size = std::snprintf(part.data(), part.size(), "; %u%c %.1f/%.1f r%.1f", static_cast<unsigned>(entry.rank),
                                  entry.kind == Kind::FartherThan ? 'o' : 'i', place.x - p.bot.x, place.y - p.bot.y,
@@ -1562,8 +1589,9 @@ inline bool Watches(WatchIn const& in)
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the
-// fight's alone (CF13c, PHASES-D-E.md FP3): with Fight the only source, another movement takes the bot and the fight's
-// step gives no order until that movement ended; with any other source the refusal is as before
+// fight's own sources alone (CF13c, PHASES-D-E.md FP3; Steering::OnlyFightSources, Fight and Shift): another movement
+// takes the bot then and neither gives an order until that movement ended; with any other source the refusal is as
+// before
 inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching, bool fightOnly = false)
 {
 #ifdef STEERING_RULES_MUTANTS
@@ -2559,6 +2587,23 @@ inline bool WalkGoalHolds(WalkGoal const& noted, std::uint32_t now, bool fightin
         return true;
 #endif
     return now - noted.atMs < WALK_GOAL_MS;
+}
+
+// PI1: the creatures a walk's caller names beside its goal (Steering::NoteWalkBeside), the oldest first. No stamp: a
+// walk's caller ticks more rarely than the goal's stamp holds, so each stays named until it is gone; past the bound
+// the oldest goes
+constexpr std::size_t WALK_BESIDE_MAX = 8;
+using WalkBeside = std::array<std::uint64_t, WALK_BESIDE_MAX>;
+
+inline void NameBeside(WalkBeside& beside, std::uint64_t id)
+{
+    if (!id || std::find(beside.begin(), beside.end(), id) != beside.end())
+        return;
+    // Gone ones (0) go first, then the oldest
+    auto const free = std::find(beside.begin(), beside.end(), 0);
+    std::move((free == beside.end() ? beside.begin() : free) + 1, beside.end(),
+              free == beside.end() ? beside.begin() : free);
+    beside.back() = id;
 }
 
 enum class Opener : std::uint8_t

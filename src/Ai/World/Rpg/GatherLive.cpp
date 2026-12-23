@@ -33,6 +33,7 @@
 #include "PerfMonitor.h"
 #include "PlaceFeed.h"
 #include "PlaceMemoryRules.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"

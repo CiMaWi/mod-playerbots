@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "FailedAttemptRules.h"
 #include "GatherMemoryState.h"
 #include "GatherRateRules.h"
+#include "GoalTypes.h"
 #include "ItemWorthRules.h"
 #include "SkillPathRules.h"
 
@@ -98,16 +100,6 @@ struct Yield
     std::uint32_t otherCopper{0};   // a listing's expected proceeds (Market::View::ProceedsOf, WA7a), 0: none
 };
 
-// Negative controls of the selftest; None in the server. PointsIndependent: every point of a pool counts its share
-// as if it were a node of its own (the rule before WPC27b); OwnPoolOnly: only the spawn's own pool shares out its
-// live nodes, not the mother pools above it (WPC27b's first rule)
-enum class Fault : std::uint8_t
-{
-    None,
-    PointsIndependent,
-    OwnPoolOnly
-};
-
 struct SkillValue
 {
     std::uint16_t skill{0};
@@ -125,7 +117,6 @@ struct Gatherer
     bool shortOfGold{false};                   // the planner's need: money below the reserve
     std::uint32_t zone{0};                     // where the circuit is planned: the observed rate's zone (WPC13b)
     GatherRate::View gatherRates;              // the observed minutes per take; empty: the static rule
-    Fault fault{Fault::None};                  // a negative control of the selftest
 
     [[nodiscard]] SkillValue const* Find(std::uint16_t skill) const
     {
@@ -562,6 +553,9 @@ constexpr bool PassedByRule(PassCause cause)
     return cause == PassCause::NotWorthIt || cause == PassCause::DetourTooLong || cause == PassCause::TooDangerous;
 }
 constexpr std::size_t PASS_RING = 16;  // the targets a bot keeps judged in a status
+// PY21b: a node's detour is measured on foot
+constexpr float WAY_ASK_YARDS = 30.0f;  // the way is asked again once the bot is this far from where it asked
+constexpr float NO_WAY_YARDS = 1.0e6f;  // no way: too long for any worth (finite, so a minute cost of 0 stays a number)
 
 struct Verdict
 {
@@ -933,6 +927,9 @@ struct PassEntry
     std::uint16_t skill{0};     // its gathering line (EC2b), 0 when the judge did not name one
     std::uint16_t hostiles{0};  // the hostile creatures seen near it at its last look (PW17)
     bool unreachable{false};    // refused for height within its reach: let through by no later look (Unreachable)
+    bool wayAsked{false};
+    std::array<float, 3> wayFrom{};  // where the bot stood when the way to it was asked (WayExtra)
+    float wayExtra{0.0f};            // the yards that way had over the straight distance then
     // EC57, the trace of a target let through and never taken: the look that first let it through, the last look, and
     // the nearest the bot was at a look between
     PassLook firstLet{};
@@ -1108,6 +1105,37 @@ struct Passes
                            { return entry.target == target && !entry.taken && entry.firstLet.ms; });
     }
 
+    // The yards the way on foot to a target adds to the straight distance from where the bot is (PY21b): ask() gives
+    // the way's length, none without a way. The answer stays with the entry while the bot is within WAY_ASK_YARDS of
+    // where it was asked; a target only asked about counts nothing
+    template <class Ask>
+    float WayExtra(std::uint64_t target, std::uint16_t skill, std::array<float, 3> const& from, float straight,
+                   Ask&& ask)
+    {
+        PassEntry* held = nullptr;
+        for (PassEntry& entry : ring)
+            if (entry.target == target)
+                held = &entry;
+        if (!held)
+        {
+            held = &ring[next];
+            next = (next + 1) % PASS_RING;
+            Count(*held);
+            *held = {target, PassCause::None, false, 0.0, 0.0f, false, skill};
+        }
+        float const movedSq = (from[0] - held->wayFrom[0]) * (from[0] - held->wayFrom[0]) +
+                              (from[1] - held->wayFrom[1]) * (from[1] - held->wayFrom[1]) +
+                              (from[2] - held->wayFrom[2]) * (from[2] - held->wayFrom[2]);
+        if (!held->wayAsked || movedSq > WAY_ASK_YARDS * WAY_ASK_YARDS)
+        {
+            std::optional<float> const walk = ask();
+            held->wayExtra = walk ? std::max(*walk - straight, 0.0f) : NO_WAY_YARDS;
+            held->wayFrom = from;
+            held->wayAsked = true;
+        }
+        return held->wayExtra;
+    }
+
     // The cast on a target the gate let through: its entry, now taken; null when it was not let through here or was
     // taken already
     PassEntry const* Take(std::uint64_t target)
@@ -1200,10 +1228,9 @@ struct Candidate
 // mother pools (a mother of one node over five spots of one node each: one node over the five, not one per spot). The
 // bot never reads which point is up: unseen points keep their pool share while the pool has live nodes left. O(n log
 // n) a level
-inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes, Fault fault)
+inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> const& nodes)
 {
-    std::size_t const levels = fault == Fault::OwnPoolOnly ? 1 : POOL_DEPTH;
-    for (std::size_t level = 0; level < levels; ++level)
+    for (std::size_t level = 0; level < POOL_DEPTH; ++level)
     {
         std::vector<std::size_t> pooled;
         for (std::size_t i = 0; i < candidates.size(); ++i)
@@ -1262,8 +1289,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
     auto const nearer = [&nodes](Candidate const& a, Candidate const& b)
     { return a.yards != b.yards ? a.yards < b.yards : Key(nodes[a.at]) < Key(nodes[b.at]); };
     std::sort(candidates.begin(), candidates.end(), nearer);
-    if (bot.fault != Fault::PointsIndependent)
-        ShareOutPools(candidates, nodes, bot.fault);
+    ShareOutPools(candidates, nodes);
     if (candidates.size() > CIRCUIT_STOPS)
         candidates.resize(CIRCUIT_STOPS);
 

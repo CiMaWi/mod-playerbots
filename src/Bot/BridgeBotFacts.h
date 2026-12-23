@@ -8,6 +8,7 @@
 #define PLAYERBOTS_BRIDGEBOTFACTS_H
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +48,25 @@ struct BotMake
     std::vector<std::string> items;
 };
 
+// LC20f: another bot of the bot's circle, by the game's own name and words, offline bots too
+struct BotCircleMember
+{
+    std::uint64_t guid = 0;  // The raw value of its ObjectGuid
+    std::string name;
+    std::string race;
+    std::string className;
+    std::string gender;  // male or female
+};
+
+// LC20f: whom the bot knew before it set out
+struct BotCircle
+{
+    std::uint32_t id = 0;                  // The sharedId of the circle's statements
+    std::string kind;                      // siblings, cousins, couple, friends or rivals
+    std::uint32_t shared = 0;              // How many statements at the head of `before` belong to the circle
+    std::vector<BotCircleMember> members;  // The others that can be named; empty when they are gone
+};
+
 struct BotFacts
 {
     std::string phrase;  // How it fights, one fixed phrase for its class and talent tree
@@ -55,8 +75,9 @@ struct BotFacts
     std::vector<std::string> servants;  // Servants and pets it can call, by name
     std::vector<std::pair<std::string, std::string>> standing;  // Faction name, standing word (not neutral)
     std::string guild;                                          // Empty: none
-    std::vector<std::string> relatives;                         // None before the family plan (LC20)
-    std::vector<BotVisit> visits;                               // Where it has been, newest first (LC18e)
+    std::optional<BotCircle> circle;                            // None for a bot without one (LC20f)
+    std::vector<std::string> before;  // LC20a: the background statements, in ordinal order (BotPastMgr)
+    std::vector<BotVisit> visits;     // Where it has been, newest first (LC18e)
 };
 
 // False (facts reset) off the world thread, or for a guid that is not an online bot in the world.

@@ -30,6 +30,7 @@
 #include "NewRpgInternal.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"

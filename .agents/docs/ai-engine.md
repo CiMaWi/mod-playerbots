@@ -75,10 +75,8 @@ change, confirm:
   `src/Bot/BridgeIntentEffect.h` and one row in `src/Bot/BridgeAbilities.cpp` (name, sentence, parameters, group
   rule, check, refusals, effect, lasting part, completion, state phrase). `Execute` does not change; the row's effect
   calls the playerbots action or planner goal; `IntentCount` (`src/Bot/BridgeAbilities.h`) counts the new value.
-  mod-ollama-chat's frozen 22 `BridgeIntentPairs` verbs need nothing more: its stepped wire takes any later act
-  (`cast`, `use_item`) from the catalogue, and a refusal must be one of the 18 `Refusal` values
-  (`OrderRefusal` is a closed switch), so a new cause collapses onto them (`src/Bot/BridgeItemRule.h` for
-  `use_item`, whose exact cause stays in the ItemUse row).
+  mod-ollama-chat needs no edit: its stepped wire takes any act from the catalogue and a refusal reads in this table's
+  word and sentence (`src/Bot/BridgeItemRule.h` words `use_item`'s, whose exact cause stays in the ItemUse row).
   A parameter's kind, the `Order` field that carries it (one parameter
   per field) and a unit's filter (whom its name may mean) are described in the header comment of
   `src/Bot/BridgeAbilities.h`; `RunRow` looks a name up (`src/Bot/BridgeNames.h`) after the common and group rules. A row with a new kind and no
@@ -86,8 +84,8 @@ change, confirm:
   `BotStateTopic` value (append only) in `src/Bot/BridgeBotState.h`, one row in `TopicTable`
   (`src/Bot/BridgeAbilities.h`: name, sentence, argument (at most one name of any kind), limit, `Lines` for a topic
   answering in-world sentences, as every new one does), its reader in `Readers` (`src/Bot/BridgeBotState.cpp`), the
-  last value `TopicTableInOrder()` checks, the selftest's `wireTopics` list and mod-ollama-chat's `StateTopic`
-  asserts. A topic past `Known` is answered in lines and needs no mod-ollama-chat edit (`StateTopicCount` stays 14):
+  last value `TopicTableInOrder()` checks and the selftest's `wireTopics` list. mod-ollama-chat needs no edit: a topic
+  from `Needs` on is answered in lines:
   `needs` (WU23, the fifteenth) words the upkeep rules' `NeedList`, which `Planner::BotNeedsNow` computes on the world
   thread for it and for `playerbots planner needs`; its formatter `src/Bot/BridgeNeedsTopic.h` is included only by
   `BridgeBotState.cpp` and the selftest, never by a central header. `Catalogue()` returns both tables as plain values

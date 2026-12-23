@@ -6,6 +6,7 @@
 
 #include "GenericTriggers.h"
 
+#include <algorithm>
 #include <string>
 
 #include "ArenaInterrupt.h"
@@ -73,8 +74,7 @@ bool HasPetTrigger::IsActive()
 bool PetAttackTrigger::IsActive()
 {
     Guardian* pet = bot->GetGuardianPet();
-    CharmInfo* charmInfo = pet ? pet->GetCharmInfo() : nullptr;
-    if (!charmInfo || !pet->IsAlive())
+    if (!pet)
         return false;
 
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -83,24 +83,30 @@ bool PetAttackTrigger::IsActive()
 
     PetRules::OrderFacts facts;
     facts.botAttacksTarget = bot->GetVictim() == target && target->IsAlive();
-    facts.petOnTarget = pet->GetVictim() == target;
-    facts.passive = pet->GetReactState() == REACT_PASSIVE;
-    facts.stay = charmInfo->HasCommandState(COMMAND_STAY);
-    facts.returning = charmInfo->IsReturning();
-    facts.commandFollow = charmInfo->IsCommandFollow();
-    facts.channelling = pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
     facts.dungeonOutOfCombat = bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat();
-    // The unit's own state first: the control reading (an aura, then the group's claims) only when it decides
-    if (!PetRules::Orders(facts))
-        return false;
 
-    facts.targetHeld = CombatTarget::BreakableControl(botAI, target);
-    return PetRules::Orders(facts);
+    // One unit of the pet's kind that the order is due for is enough (Feral Spirit's second wolf)
+    auto const due = [&](Unit* unit)
+    {
+        CharmInfo* charmInfo = unit->GetCharmInfo();
+        if (!TakesPetOrders(pet, unit) || !charmInfo || !unit->IsAlive())
+            return false;
+        facts.petOnTarget = unit->GetVictim() == target;
+        facts.passive = unit->ToCreature()->GetReactState() == REACT_PASSIVE;
+        facts.stay = charmInfo->HasCommandState(COMMAND_STAY);
+        facts.returning = charmInfo->IsReturning();
+        facts.commandFollow = charmInfo->IsCommandFollow();
+        facts.channelling = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+        return PetRules::Orders(facts);
+    };
+    // The units' own state first: the control reading (an aura, then the group's claims) only when it decides
+    return std::any_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due) &&
+           !CombatTarget::BreakableControl(botAI, target);
 }
 
 bool PetAutocastTrigger::IsActive()
 {
-    return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint8, "pet autocast inputs");
+    return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint64, "pet autocast inputs");
 }
 
 bool HighManaTrigger::IsActive()
@@ -145,16 +151,6 @@ bool ComboPointsAvailableTrigger::IsActive() { return AI_VALUE2(uint8, "combo", 
 
 bool ComboPointsNotFullTrigger::IsActive() { return AI_VALUE2(uint8, "combo", "current target") < amount; }
 
-bool TargetWithComboPointsLowerHealTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    return ComboPointsAvailableTrigger::IsActive() &&
-           (target->GetHealth() / AI_VALUE(float, "estimated group dps")) <= lifeTime;
-}
-
 bool LoseAggroTrigger::IsActive()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -195,11 +191,6 @@ bool ProtectPartyMemberTrigger::IsActive() { return AI_VALUE(Unit*, "party membe
 Value<Unit*>* DebuffOnAttackerTrigger::GetTargetValue()
 {
     return context->GetValue<Unit*>("attacker without aura", spell);
-}
-
-Value<Unit*>* DebuffOnMeleeAttackerTrigger::GetTargetValue()
-{
-    return context->GetValue<Unit*>("melee attacker without aura", spell);
 }
 
 bool NoAttackersTrigger::IsActive()
@@ -250,8 +241,9 @@ bool DebuffTrigger::IsActive()
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
 
+    // The life time holds against creatures only (KC.85, KC.268), as in CastDebuffSpellAction::isUseful
     return BuffTrigger::IsActive() &&
-           (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
+           (target->IsPlayer() || (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime);
 }
 
 bool DebuffOnBossTrigger::IsActive()
@@ -364,7 +356,7 @@ bool HealerShouldAttackTrigger::IsActive()
     if (bot->GetAura(33891)) // Tree of Life
     {
         LastSpellCast& lastSpell = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
-        if (lastSpell.timer + 5 > time(nullptr))
+        if (lastSpell.timer + 5 > GetEpochTime().count())
             return false;
     }
 
@@ -542,7 +534,7 @@ bool HasAuraStackTrigger::IsActive()
 
 bool TimerTrigger::IsActive()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if (now != lastCheck)
     {
@@ -555,7 +547,7 @@ bool TimerTrigger::IsActive()
 
 bool TimerBGTrigger::IsActive()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if (now - lastCheck >= 60)
     {
@@ -723,7 +715,7 @@ bool RelieveTargetTrigger::IsActive() { return GetTargetValue()->Get() != nullpt
 bool StayTimeTrigger::IsActive()
 {
     time_t stayTime = AI_VALUE(time_t, "stay time");
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     return delay && stayTime && now > stayTime + 2 * delay / 1000;
 }
 

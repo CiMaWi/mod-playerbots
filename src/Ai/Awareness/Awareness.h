@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_AWARENESS_H
 #define _PLAYERBOT_AWARENESS_H
 
+#include <G3D/Vector3.h>
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -18,6 +20,7 @@
 #include "AwarenessRules.h"
 #include "DangerRules.h"
 #include "EncounterHelpers.h"
+#include "RestClock.h"
 #include "RouteTypes.h"
 #include "SharedDefines.h"
 
@@ -46,6 +49,13 @@ struct Casting
 };
 void LoadCasting();
 Casting CastingOf(Creature const* creature);
+
+// The creature moves on a path (Motion::Path: a waypoint path, an escort, a formation), a pause on it included. O(1)
+bool OnPath(Creature const* creature);
+
+// The engine's part of one creature's call without its sight (AnswersCall): whether `callee` would assist `caller`
+// against the bot, a hidden bot asked as seen. A pet and a charmed creature call nobody. The bot's map thread
+bool Answers(Player const* bot, Creature const* caller, Creature const* callee);
 
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
@@ -84,14 +94,18 @@ struct DeadMemo
     std::uint32_t holdRecheckMs = 0;  // world PvP's recheck while it holds the ghost (playerHold Wait)
     AwarenessRules::DeadFacts facts;
     AwarenessRules::WalkWatch walk;  // AW33b: the walk under way and its window (WalkStalled)
-    bool healerSearched = false;     // a search ran within GRAVE_SEARCH_YARDS of the grave's point
-    std::int8_t healerFound = -1;    // what the last search at the grave found: -1 none yet, 0 no healer, 1 a healer
-    std::uint32_t groundGrave = 0;   // AW38a: the grave whose ground graveGround holds (0: none judged yet)
+    // PB15a: the way of the walk's last order and the target it was ordered to (NoteWalkWay; empty: none)
+    std::vector<AwarenessRules::WayPoint> way;
+    float wayX = 0.0f;
+    float wayY = 0.0f;
+    bool healerSearched = false;    // a search ran within GRAVE_SEARCH_YARDS of the grave's point
+    std::int8_t healerFound = -1;   // what the last search at the grave found: -1 none yet, 0 no healer, 1 a healer
+    std::uint32_t groundGrave = 0;  // AW38a: the grave whose ground graveGround holds (0: none judged yet)
     AwarenessRules::Ground graveGround = AwarenessRules::Ground::Quiet;
     bool boundGraveChosen = false;  // AW38a: the bound's grave was chosen (boundGrave; 0: the game's)
     std::uint32_t boundGrave = 0;
     // AW50a: the walk-start rows (the last start's step and target; the yards of the starts since the first Wait step)
-    // and this tick's refused walk (its gate and target, read by the row the refusal leads to)
+    // and this tick's refused walk (its gate, read by the row the refusal leads to)
     AwarenessRules::DeadStep walkStep;
     bool walkStarted = false;
     float walkX = 0.0f;
@@ -99,13 +113,12 @@ struct DeadMemo
     bool waited = false;
     float walked = 0.0f;
     AwarenessRules::WalkGate gate = AwarenessRules::WalkGate::None;
-    float gateX = 0.0f;
-    float gateY = 0.0f;
-    float gateZ = 0.0f;
-    // AW50: the death's last refused walk (the revive row's gate, its target above), the kept waiting point and when
+    // AW50: the death's last refused walk (the revive row's gate) and how its search ended (the PathGenerator type, 0
+    // when the refusal searched nothing), the kept waiting point and when
     // it was chosen (AwarenessRules::KeepPoint), the bound's steps taken where no way was left (boundTaken), the look
     // around of line 8 made (AwarenessRules::LooksAround)
     AwarenessRules::WalkGate lastGate = AwarenessRules::WalkGate::None;
+    std::uint32_t gatePathType = 0;
     AwarenessRules::SafePoint point;
     std::uint32_t pointMs = 0;
     bool boundTaken = false;
@@ -199,6 +212,11 @@ struct Store
     std::array<AwarenessRules::PricedUnit, FIGHT_ENEMIES_KEPT> fightPriced{};
     bool fightCreaturesOnly = true;
     bool fightBeside = false;
+    // AU51b (§3.9): the units that fought beside the bot (FightInputOf's members with `fights`), each at its worth and
+    // health as it first fought, the first fightMemberCount, and their guids; what the lesson credits (LessonShare)
+    std::array<AwarenessRules::FightMember, AwarenessRules::FIGHT_MEMBERS_MAX> fightMembers{};
+    std::array<std::uint64_t, AwarenessRules::FIGHT_MEMBERS_MAX> fightMemberGuids{};
+    std::uint8_t fightMemberCount = 0;
     // AS.59: the side's health (the bot and the fight's pet) at the start and its lowest; the fight's pet, fixed at the
     // open (0: none), and its share of the side's maximum health then; the bot's own start and lowest, for the row
     float fightStartPct = 100.0f;
@@ -207,6 +225,8 @@ struct Store
     float fightPetShare = 0.0f;
     float fightOwnStartPct = 100.0f;
     float fightOwnLowestPct = 100.0f;
+    // AU23b: the gear's factor at the open; the durability a death takes must not reach the fight's lesson
+    double fightGear = 1.0;
     // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
     // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
     AwarenessRules::FightAnswer fightAnswer;
@@ -280,6 +300,9 @@ struct Store
     // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
     // fall), stepped at the bot's update (OnFlightTick)
     AwarenessRules::Recovery recovery;
+    // AU.26: the walk clocks' and the quest order's one fact, a recovery or a rest to full (NoteRest)
+    TravelProgress::RestClock rest;
+    bool restingToFull = false;
     bool recoverArm = false;  // a rise's recovery: the layer's watch arms at the next update (RecoveryTick)
     // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
     AwarenessRules::OrderDanger orderDanger;
@@ -424,7 +447,8 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point);
 AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
                                 Position& point);
 
-// The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
+// The worth the bot fights with in hundredths (the `target` rows' ref): learned (its start before the store exists),
+// times its gear's factor (AU23b). The map thread of the bot
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 
 // AT61 (§3.13 rule 2): the bot's own seconds for a fight against one creature (AwarenessRules::FightSecondsOf); their
@@ -444,12 +468,16 @@ DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI);
 // AW50a: the walk of the last step goes to x, y this tick, `yards` from the ghost (planar); `stepChanged` is the step
 // against the last tick's. Due marks the start in the memo and adds its yards to `walked` after the first Wait step
 WalkStart NoteWalkOrder(PlayerbotAI* botAI, bool stepChanged, float x, float y, float yards);
-// AW50a: why the walk of the last step to x, y, z was refused this tick (cleared by the next NextOfDead)
-void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, float x, float y, float z);
+// AW50a: why the walk of the last step was refused this tick (cleared by the next NextOfDead), with the type of the
+// path search that refused it (0: none ran)
+void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, std::uint32_t pathType);
 // AW33b: a tick of the walk the last step named, to the target at x, y (the walk to the corpse, a point or the leader,
 // or to the grave): true when the ghost came less than WALK_PROGRESS_YARDS nearer over the last WALK_PROGRESS_SECONDS
 // (AwarenessRules::WatchWalk, WalkStalled), which the caller reports as the walk's failure
 bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, float y);
+// PB15a: the way a walk of the dead was just ordered along, to the target (x, y): WalkStalled judges the walk by the
+// yards left on it. An empty way (an order that searched none) leaves the last one standing
+void NoteWalkWay(PlayerbotAI* botAI, std::span<G3D::Vector3 const> way, float x, float y);
 // AW33b: the self-rise rule (AwarenessRules::SelfRiseStep) for a body that holds a self-resurrection: its place on its
 // own picture, the battleground, a player's bot and the seconds since the death; asked once per tick (`self resurrect`
 // and `auto release` both read it), the body's seconds into bodySeconds when given. Map thread
@@ -584,6 +612,14 @@ void OnFightOpen(PlayerbotAI* botAI);
 // AU3d (AU.12): how much of the span from `since` to `now` (the executor's last tick, 0 = none) the bot was in a fight,
 // as the fight tally opened and closed it; 0 without a tally (the bot's own combat flag then). O(1)
 std::uint32_t FightedMs(PlayerbotAI* botAI, std::uint32_t since, std::uint32_t now);
+// AU.26: a recovery and a rest to full are not walking time. The rest to full tells its state at each evaluation
+// (NoteRestToFull); NoteRest reads it with the recovery into the bot's rest clock. O(1)
+void NoteRestToFull(PlayerbotAI* botAI, bool resting);
+void NoteRest(PlayerbotAI* botAI);
+// A recovery or rest to full runs now and still pauses a walk (RestClock::Pauses); the time they have paused so far
+// (RestClock::PausedMs)
+bool RestPauses(PlayerbotAI* botAI, std::uint32_t now);
+std::uint32_t RestedMs(PlayerbotAI* botAI, std::uint32_t now);
 // The fight tally closed it (the leave edge): the note goes, and the worth learns from it (AW54, §3.9 part 1)
 void OnFightClose(PlayerbotAI* botAI);
 // At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick; a
@@ -619,7 +655,7 @@ enum class FlightCause : std::uint8_t
 };
 bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
-// flee, fly or ride a transport and has a store. O(1)
+// flee, fly or ride a transport, from the first after its login (it makes the bot's store, AU12b). O(1)
 void KeepTrail(PlayerbotAI* botAI);
 // AW17, AS11b, the flight's step, at the update of a fleeing bot every FLIGHT_TICK_MS (AS27b; before the reaction, the
 // AI's delays and its engine), a dead one too: the chasers

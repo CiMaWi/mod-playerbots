@@ -152,7 +152,7 @@ public:
 
     T Get() override
     {
-        time_t now = time(0);
+        time_t now = GetEpochTime().count();
         if (!this->lastCheckTime)
         {
             this->lastCheckTime = now;
@@ -171,18 +171,21 @@ public:
     MemoryCalculatedValue(PlayerbotAI* botAI, std::string const name = "value", int32 checkInterval = 1)
         : CalculatedValue<T>(botAI, name, checkInterval)
     {
-        lastChangeTime = time(0);
+        lastChangeTime = GetEpochTime().count();
     }
 
     virtual bool EqualToLast(T value) = 0;
-    virtual bool CanCheckChange() { return time(0) - lastChangeTime < minChangeInterval || EqualToLast(this->value); }
+    virtual bool CanCheckChange()
+    {
+        return GetEpochTime().count() - lastChangeTime < minChangeInterval || EqualToLast(this->value);
+    }
 
     virtual bool UpdateChange()
     {
         if (CanCheckChange())
             return false;
 
-        lastChangeTime = time(0);
+        lastChangeTime = GetEpochTime().count();
         lastValue = this->value;
         return true;
     }
@@ -209,12 +212,12 @@ public:
         return lastChangeTime;
     }
 
-    uint32 LastChangeDelay() { return time(0) - LastChangeOn(); }
+    uint32 LastChangeDelay() { return GetEpochTime().count() - LastChangeOn(); }
 
     void Reset() override
     {
         CalculatedValue<T>::Reset();
-        lastChangeTime = time(0);
+        lastChangeTime = GetEpochTime().count();
     }
 
 protected:
@@ -237,7 +240,7 @@ public:
         if (MemoryCalculatedValue<T>::UpdateChange())
             return false;
 
-        valueLog.push_back(std::make_pair(this->value, time(0)));
+        valueLog.push_back(std::make_pair(this->value, GetEpochTime().count()));
 
         if (valueLog.size() > logLength)
             valueLog.pop_front();

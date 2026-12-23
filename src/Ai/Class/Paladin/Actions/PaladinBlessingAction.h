@@ -72,10 +72,11 @@ namespace ai::blessing
     };
 }
 
-class CastBlessingAction : public CastBuffSpellAction
+// Picks its blessing and target itself, so it is no spell action: `cast blessing` names no spell
+class CastBlessingAction : public Action
 {
 public:
-    CastBlessingAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "cast blessing") {}
+    CastBlessingAction(PlayerbotAI* botAI) : Action(botAI, "cast blessing") {}
 
     Unit* GetTarget() override;
     bool isUseful() override;

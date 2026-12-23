@@ -34,6 +34,7 @@
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestItemUse.h"
+#include "QuestLogWalk.h"
 #include "QuestStatEvents.h"
 #include "ScriptMgr.h"
 #include "StarterMgr.h"
@@ -418,16 +419,13 @@ void WorldLog::WriteCarry(Player* bot, char const* source)
     counts.itemLevel = row.itemLevel;
     counts.freeSlots = bot->GetFreeInventorySpace();
 
-    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(slot);
-        if (!questId)
-            continue;
-
-        ++counts.log;
-        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
-            ++counts.complete;
-    }
+    ForEachLogQuest(bot,
+                    [&](uint16 /*slot*/, uint32 questId)
+                    {
+                        ++counts.log;
+                        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+                            ++counts.complete;
+                    });
 
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         CountQuestItem(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), counts);

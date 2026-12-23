@@ -41,6 +41,7 @@ using FailedAttempts::Leg;
 using FailedAttempts::Noted;
 using FailedAttempts::Phase;
 using FailedAttempts::Record;
+using FailedAttempts::Rescue;
 using FailedAttempts::Rules;
 using FailedAttempts::Target;
 using FailedAttempts::Way;
@@ -385,17 +386,23 @@ void StartRefusals(Counts& counts)
                  "start refused: an off_mesh end at the spot is its own entry and refuses every start");
     record = Record{};
     FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 0, BASE);
-    counts.Check(first && !R::RescuesStart(*first, true, false), "start refused: no rescue at the first refusal");
+    counts.Check(first && R::RescueOf(*first, true, false, true) == Rescue::Snap,
+                 "start refused: the first refusal on solid ground gets the short move, no hearthstone (PB.10)");
+    counts.Check(first && R::RescueOf(*first, true, false, false) == Rescue::None,
+                 "start refused: no rescue at the first refusal of a bot that moves, falls or stands on an object");
+    counts.Check(R::RescueOf(Noted::Added, true, true, true) == Rescue::None &&
+                     R::RescueOf(Noted::Added, false, false, true) == Rescue::None,
+                 "start refused: no first rescue aboard, nor of a start the mesh was not asked of");
     std::optional<Noted> const live = FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), MINUTE, BASE);
-    counts.Check(live == Noted::AlreadyLive && !R::RescuesStart(*live, true, false),
+    counts.Check(live == Noted::AlreadyLive && R::RescueOf(*live, true, false, true) == Rescue::None,
                  "start refused: none while the spot's entry lives");
     std::optional<Noted> const second =
         FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 11 * MINUTE, BASE);
-    counts.Check(second == Noted::Repeated && R::RescuesStart(*second, true, false),
-                 "start refused: the second refusal at the spot after its entry's live time: the rescue");
-    counts.Check(!R::RescuesStart(Noted::Repeated, true, true),
+    counts.Check(second == Noted::Repeated && R::RescueOf(*second, true, false, false) == Rescue::Full,
+                 "start refused: the second refusal at the spot after its entry's live time: the whole rescue");
+    counts.Check(R::RescueOf(Noted::Repeated, true, true, true) == Rescue::None,
                  "start refused: a rider (a vessel, a lift) is never rescued");
-    counts.Check(!R::RescuesStart(Noted::Repeated, false, false),
+    counts.Check(R::RescueOf(Noted::Repeated, false, false, true) == Rescue::None,
                  "start refused: a start the mesh was not asked of (a map without nodes) is no stranded floor");
 
     Record moved;
@@ -403,8 +410,23 @@ void StartRefusals(Counts& counts)
     Failure elsewhere = On(Leg::None);  // the same goal, 11 yd away
     elsewhere.spot = At(SPOT.X + 11.0f, SPOT.Y);
     std::optional<Noted> const other = FailedAttempts::NoteFailure<R>(moved, "no_start", elsewhere, 11 * MINUTE, BASE);
-    counts.Check(other == Noted::Added && !R::RescuesStart(*other, true, false),
-                 "start refused: a refusal at another spot after the first's live time: no rescue");
+    counts.Check(other == Noted::Added && R::RescueOf(*other, true, false, true) == Rescue::Snap,
+                 "start refused: a refusal at another spot after the first's live time is a first one");
+
+    // PB13b: a rescue 3 yd aside lifts the spot's start entry, and nothing else of the record
+    Record rescued;
+    FailedAttempts::NoteFailure<R>(rescued, "no_start", On(Leg::None), 0, BASE);
+    FailedAttempts::NoteFailure<R>(rescued, "off_mesh", On(Leg::LocalPiece), 0, BASE);
+    FailedAttempts::NoteFailure<R>(rescued, "no_start", elsewhere, 0, BASE);
+    FailedAttempts::ForgetStart<R>(rescued, SPOT);
+    counts.Check(rescued.count == 2 && FailedAttempts::StartRefusedBy<R>(rescued, SPOT, MINUTE) == "off_mesh" &&
+                     FailedAttempts::StartRefusedBy<R>(rescued, elsewhere.spot, MINUTE) == "no_start",
+                 "start rescued: the spot's start entry goes, another cause's and another spot's stay");
+    Record fresh;
+    FailedAttempts::NoteFailure<R>(fresh, "no_start", On(Leg::None), 0, BASE);
+    FailedAttempts::ForgetStart<R>(fresh, SPOT);
+    counts.Check(FailedAttempts::StartRefusedBy<R>(fresh, At(SPOT.X + 3.0f, SPOT.Y), MINUTE).empty(),
+                 "start rescued: a trip starts beside the spot at once");
 }
 
 // PA198b's invariant, searched for a counterexample over random refusals (pathing PA199f): a refused end is asked
@@ -1177,20 +1199,34 @@ struct RefusedForever : Rules
 {
     static Phase PhaseOf(Entry const&, std::uint32_t) { return Phase::Live; }
 };
-struct RescueAtFirst : Rules
+struct HearthAtFirst : Rules
 {
-    static bool RescuesStart(Noted noted, bool joinsNone, bool rider)
+    static Rescue RescueOf(Noted noted, bool joinsNone, bool rider, bool standsSolid)
     {
-        return noted != Noted::AlreadyLive && joinsNone && !rider;
+        Rescue const rescue = Rules::RescueOf(noted, joinsNone, rider, standsSolid);
+        return rescue == Rescue::Snap ? Rescue::Full : rescue;
+    }
+};
+struct RescueInMotion : Rules
+{
+    static Rescue RescueOf(Noted noted, bool joinsNone, bool rider, bool)
+    {
+        return Rules::RescueOf(noted, joinsNone, rider, true);
     }
 };
 struct RescueAboard : Rules
 {
-    static bool RescuesStart(Noted noted, bool joinsNone, bool) { return noted == Noted::Repeated && joinsNone; }
+    static Rescue RescueOf(Noted noted, bool joinsNone, bool, bool standsSolid)
+    {
+        return Rules::RescueOf(noted, joinsNone, false, standsSolid);
+    }
 };
 struct RescueAnyStart : Rules
 {
-    static bool RescuesStart(Noted noted, bool, bool rider) { return noted == Noted::Repeated && !rider; }
+    static Rescue RescueOf(Noted noted, bool, bool rider, bool standsSolid)
+    {
+        return Rules::RescueOf(noted, true, rider, standsSolid);
+    }
 };
 
 using SuiteFn = void (*)(Counts&);
@@ -1238,7 +1274,8 @@ int main()
         {"mutant killed: a refusal never expires", Suite<RefusedForever>},
         {"mutant killed: a walk refused at the start keys only the walk", Suite<WalkStartKeysWalkOnly>},
         {"mutant killed: every refused walk refuses its first point's starts", Suite<AnyRefusedWalkRefusesStart>},
-        {"mutant killed: the rescue at a start's first refusal", Suite<RescueAtFirst>},
+        {"mutant killed: the hearthstone at a start's first refusal", Suite<HearthAtFirst>},
+        {"mutant killed: a first rescue of a bot in motion", Suite<RescueInMotion>},
         {"mutant killed: a rider rescued", Suite<RescueAboard>},
         {"mutant killed: a start the mesh was not asked of rescued", Suite<RescueAnyStart>},
     };

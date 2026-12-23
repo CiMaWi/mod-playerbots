@@ -46,6 +46,7 @@ struct QuestSlot
     std::uint32_t state{0};  // the quest log slot's state flags
     std::array<std::uint16_t, QUEST_COUNTERS> counters{};
     std::array<std::uint16_t, QUEST_ITEMS> items{};  // held for the quest's item objectives (the quest status's counts)
+    bool explored{false};                            // the quest status's explore credit is done
 };
 
 struct Skill

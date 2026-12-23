@@ -500,6 +500,20 @@ void Worths(std::uint32_t seed)
           "ceiling of 5 yellow quests whatever the quest's colour, its money nothing; a yellow quest 1: " +
               std::to_string(orangeTop) + " and " + std::to_string(yellowPlain));
 
+    // Events WHE3b: a scaling quest (level -1) without XP counts nothing, and one when a running holiday's pays an item
+    QuestRecord elder;
+    elder.id = 3;
+    elder.level = -1;
+    elder.minLevel = 1;
+    QuestRecord paying = elder;
+    paying.id = 4;
+    paying.holidayPays = true;
+    QuestIndex const holiday = IndexOf({yellow, elder, paying});
+    Check(worthOf(holiday, *holiday.Find(3), 10, 5, none) == 0.0f &&
+              worthOf(holiday, *holiday.Find(4), 10, 0, none) == yellowPlain &&
+              worthOf(holiday, *holiday.Find(4), 60, 0, none) == yellowPlain,
+          "WHE3b: a quest without XP counts one yellow quest at any level when its running holiday pays an item");
+
     std::mt19937 rng(seed ^ 26u);
     auto const pick = [&rng](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
     auto const tolerance = [](float value) { return 1e-4f * std::max(1.0f, std::fabs(value)); };

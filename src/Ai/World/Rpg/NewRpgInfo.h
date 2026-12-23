@@ -92,9 +92,12 @@ struct NewRpgInfo
         uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
         uint32 creditAt{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
+        Planner::ChainUse chainUse{};
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
+        // Groups GR26a: the end of the last walk to the group's spot; its trips use no stone (RequestRoute)
+        WorldPosition spotWalk{};
         float walkNearest{-1.0f};
         float walkBest{-1.0f};
         bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point
@@ -121,11 +124,15 @@ struct NewRpgInfo
         // over a container it could not open (its places running out end the order as locked)
         uint32 actedAt{0};
         bool lockedSeen{false};
+        // Planner-5 PY23: the opening spell cast at the held object until it ends (0: none; NoteOpened turns it into
+        // actedAt), and the need's count before the use
+        uint32 openSpell{0};
+        uint16 openCount{0};
         bool selected{false};  // WT35f: the held talk creature's option was picked (after its hello, actedAt)
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
-        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
+        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): since the last use or closed need, over all needs
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
         // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
         // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status

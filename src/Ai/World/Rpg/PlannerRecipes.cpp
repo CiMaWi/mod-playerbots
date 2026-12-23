@@ -44,6 +44,7 @@
 #include "GitRevision.h"
 #include "Log.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
 #include "PlannerService.h"

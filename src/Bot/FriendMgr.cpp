@@ -184,6 +184,13 @@ void FriendMgr::AddGoal(uint32 groupId)
     Apply(_changes);
 }
 
+void FriendMgr::Befriend(uint32 a, uint32 b)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("FriendMgr::Befriend");
+    _book.Befriend(a, b, Now(), TuningNow(), _changes);
+    Apply(_changes);
+}
+
 // World thread, while no map update runs: players and groups are only read here. Each player costs a pointer test
 // (most bots have no group); the pair work is per group and its online random bots. A battleground or battlefield
 // raid is skipped: its members' own groups are their original groups, which count

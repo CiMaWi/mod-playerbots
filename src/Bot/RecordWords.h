@@ -24,9 +24,10 @@
 
 // The readers of a bot's record (living-conversation LC7): one fixed in-world sentence per kind, built from the row's
 // names and places and never holding a number or an id, and the bridge topics history (the permanent rows in time
-// order, then the world the bot knows: dungeons, bosses and zones), lately (the recent deeds, newest first) and known
-// (the bots met in shared events: their people, calling and what was shared). Pure: the game's names come through
-// Lookup, so tests/bot-record-readers-selftest.cpp proves every sentence and reader offline. Limits are tuning values.
+// order, then the world the bot knows: dungeons, bosses and zones), lately (the recent deeds, newest first, a young
+// permanent one among them) and known (the bots met in shared events: their people, calling and what was shared).
+// Pure: the game's names come through Lookup, so tests/bot-record-readers-selftest.cpp proves every sentence and
+// reader offline. Limits are tuning values.
 namespace RecordWords
 {
 constexpr std::size_t MAX_NAME = 64;       // A name inside a sentence, cut on a character boundary
@@ -75,6 +76,7 @@ struct Entry
     std::string Text;
     uint32_t Value = 0;
     uint32_t Extra = 0;
+    uint32_t EventId = 0;  // LC20a: a history row of a major event: its event id (its colour line's key)
 };
 
 struct Person
@@ -384,7 +386,7 @@ inline std::vector<Entry> History(std::vector<RecordRules::Row> const& rows, uin
     std::vector<Entry> entries;
     for (RecordRules::Row const& row : kept)
         entries.push_back({static_cast<uint8_t>(HistoryRow::Event), RecordRules::Word(row.EventKind),
-                           Sentence(row, self, lookup), Age(row.Time, now) / SECONDS_PER_DAY, 0});
+                           Sentence(row, self, lookup), Age(row.Time, now) / SECONDS_PER_DAY, 0, row.EventId});
 
     // Knowledge per (row, id): events behind it and the latest time, most events first, then the latest
     struct Known
@@ -455,19 +457,21 @@ inline std::vector<Entry> History(std::vector<RecordRules::Row> const& rows, uin
             text = BridgeTexts::Deeds::HELPED_BRING_DOWN + name + ".";
         }
         if (!name.empty())
-            entries.push_back({static_cast<uint8_t>(kind), name, Cut(text, MAX_SENTENCE), seen.Count, 0});
+            entries.push_back({static_cast<uint8_t>(kind), name, Cut(text, MAX_SENTENCE), seen.Count, 0, 0});
     }
 
     return entries;
 }
 
-// The recent deeds that have not faded, newest first, at most max: name the kind word, value seconds ago
+// The recent deeds, newest first, at most max: name the kind word, value seconds ago. A fading row is recent until it
+// expires, a permanent one for as long as its score would give a fading one (LC.80); a Visit row is no deed.
 inline std::vector<Entry> Lately(std::vector<RecordRules::Row> const& rows, uint32_t self, uint32_t now,
                                  Lookup const& lookup, std::size_t max = LATELY_LIMIT)
 {
     std::vector<RecordRules::Row const*> recent;
     for (RecordRules::Row const& row : rows)
-        if (row.Expires && !RecordRules::Expired(row, now))
+        if (row.EventKind != RecordRules::Kind::Visit &&
+            (row.Expires ? !RecordRules::Expired(row, now) : Age(row.Time, now) < RecordRules::RecentFor(row.Score)))
             recent.push_back(&row);
     std::sort(recent.begin(), recent.end(), [](RecordRules::Row const* a, RecordRules::Row const* b)
               { return a->Time != b->Time ? a->Time > b->Time : a->EventId > b->EventId; });
@@ -477,7 +481,8 @@ inline std::vector<Entry> Lately(std::vector<RecordRules::Row> const& rows, uint
     {
         if (entries.size() >= max)
             break;
-        entries.push_back({0, RecordRules::Word(row->EventKind), Sentence(*row, self, lookup), Age(row->Time, now), 0});
+        entries.push_back(
+            {0, RecordRules::Word(row->EventKind), Sentence(*row, self, lookup), Age(row->Time, now), 0, 0});
     }
 
     return entries;
@@ -570,7 +575,7 @@ inline std::vector<Entry> KnownBots(std::vector<RecordRules::Row> const& rows, u
         std::string const people = PeopleWords(*person);
         std::string const text =
             people.empty() ? name + " " + shared + "." : name + ", " + people + ", " + shared + ".";
-        entries.push_back({0, name, Cut(text, MAX_SENTENCE), Age(m.Latest, now) / SECONDS_PER_DAY, m.Count});
+        entries.push_back({0, name, Cut(text, MAX_SENTENCE), Age(m.Latest, now) / SECONDS_PER_DAY, m.Count, 0});
     }
 
     return entries;

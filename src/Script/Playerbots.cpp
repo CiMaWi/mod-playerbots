@@ -13,9 +13,11 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotCircleMgr.h"
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
+#include "BotPastMgr.h"
 #include "BotProfessionMgr.h"
 #include "BotProfileMgr.h"
 #include "BotRecordMgr.h"
@@ -94,7 +96,9 @@
 #include "ServerScript.h"
 #include "SessionScript.h"
 #include "Stage.h"
+#include "Steering.h"
 #include "StallLog.h"
+#include "StepTrace.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "TestPlayer.h"
@@ -108,23 +112,113 @@
 
 namespace
 {
-// PathGenerator::CalculatePathTimeHook: the core's path finder (every unit's path answer, bots' or not) as a
-// PerfMonitor row while the monitor is on. Rows are never freed, so the row's pointer is kept once found.
-void RecordCalculatePath(uint32 microseconds)
+// The kinds of unit of the corner rows
+enum CornerUnitKind : uint8
 {
+    CORNER_BOT,
+    CORNER_PLAYER,
+    CORNER_PET,
+    CORNER_CREATURE,
+    CORNER_KINDS
+};
+
+CornerUnitKind CornerKindOf(WorldObject const* source, bool bot)
+{
+    if (bot)
+        return CORNER_BOT;
+
+    if (source && source->IsPlayer())
+        return CORNER_PLAYER;
+
+    Creature const* creature = source ? source->ToCreature() : nullptr;
+    return creature && (creature->IsPet() || creature->IsControlledByPlayer()) ? CORNER_PET : CORNER_CREATURE;
+}
+
+// A monitor row by its name. Rows are never freed, so the row's pointer is kept once found.
+PerformanceData* KeptRow(std::atomic<PerformanceData*>& kept, char const* name)
+{
+    PerformanceData* data = kept.load(std::memory_order_acquire);
+    if (!data)
+    {
+        data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, name);
+        kept.store(data, std::memory_order_release);
+    }
+
+    return data;
+}
+
+// A caller's row of a family; its name is made once, at the row's first sample
+PerformanceData* KeptCallerRow(std::atomic<PerformanceData*>& kept, char const* family,
+                               Acore::CornerPath::Caller caller)
+{
+    PerformanceData* data = kept.load(std::memory_order_acquire);
+    if (!data)
+    {
+        data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, std::string("CornerPath::FindPath ") + family + " " +
+                                                                   Acore::CornerPath::CallerWord(caller));
+        kept.store(data, std::memory_order_release);
+    }
+
+    return data;
+}
+
+// PathGenerator::CalculatePathTimeHook: the core's path finder (every unit's path answer, bots' or not) as
+// PerfMonitor rows while the monitor is on. "PathGenerator::CalculatePath" is the whole call. Its parts, which with
+// the "CornerPath::FindPath by <caller>" rows' time sum to it (pathing-cost PC1): "PathGenerator::CalculatePath
+// places" and "PathGenerator::CalculatePath heights" for a call that searched, and "PathGenerator::CalculatePath no
+// search <reason>" (the whole call) for one that did not. A found way of two corner points, a straight line, counts
+// in "CornerPath::FindPath two points <kind>" and "CornerPath::FindPath two points by <caller>".
+void RecordCalculatePath(PathGenerator::PathCall const& call)
+{
+    namespace CP = Acore::CornerPath;
     if (!PerfMonitor::IsEnabled())
         return;
 
-    static std::atomic<PerformanceData*> row{nullptr};
-    PerformanceData* data = row.load(std::memory_order_acquire);
-    if (!data)
+    static std::atomic<PerformanceData*> wholeRow{nullptr};
+    if (PerformanceData* data = KeptRow(wholeRow, "PathGenerator::CalculatePath"))
+        data->RecordNs(call.nanoseconds);
+
+    static constexpr std::size_t REASONS = std::size_t(PathGenerator::NoSearch::COUNT);
+    static constexpr char const* NO_SEARCH_ROWS[REASONS] = {"",
+                                                            "PathGenerator::CalculatePath no search no tables",
+                                                            "PathGenerator::CalculatePath no search ignore flag",
+                                                            "PathGenerator::CalculatePath no search no tile",
+                                                            "PathGenerator::CalculatePath no search range",
+                                                            "PathGenerator::CalculatePath no search off floor",
+                                                            "PathGenerator::CalculatePath no search vessel",
+                                                            "PathGenerator::CalculatePath no search ray",
+                                                            "PathGenerator::CalculatePath no search transport"};
+    static std::atomic<PerformanceData*> noSearchRows[REASONS]{};
+    if (call.noSearch != PathGenerator::NoSearch::NONE)
     {
-        data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, "PathGenerator::CalculatePath");
-        row.store(data, std::memory_order_release);
+        std::size_t const reason = std::size_t(call.noSearch);
+        if (PerformanceData* data = KeptRow(noSearchRows[reason], NO_SEARCH_ROWS[reason]))
+            data->RecordNs(call.nanoseconds);
+
+        return;
     }
 
-    if (data)
-        data->Record(microseconds);
+    static std::atomic<PerformanceData*> placesRow{nullptr};
+    static std::atomic<PerformanceData*> heightsRow{nullptr};
+    if (PerformanceData* data = KeptRow(placesRow, "PathGenerator::CalculatePath places"))
+        data->RecordNs(call.placesNs);
+    if (PerformanceData* data = KeptRow(heightsRow, "PathGenerator::CalculatePath heights"))
+        data->RecordNs(call.heightsNs);
+
+    if (call.corners != 2)
+        return;
+
+    static constexpr char const* TWO_POINT_ROWS[CORNER_KINDS] = {
+        "CornerPath::FindPath two points bot", "CornerPath::FindPath two points player",
+        "CornerPath::FindPath two points pet", "CornerPath::FindPath two points creature"};
+    static std::atomic<PerformanceData*> twoPointRows[CORNER_KINDS]{};
+    static std::atomic<PerformanceData*> callerTwoPointRows[CP::CALLER_COUNT]{};
+    CornerUnitKind const kind = CornerKindOf(call.source, call.bot);
+    if (PerformanceData* data = KeptRow(twoPointRows[kind], TWO_POINT_ROWS[kind]))
+        data->Record(0);
+    if (PerformanceData* data =
+            KeptCallerRow(callerTwoPointRows[std::size_t(call.caller)], "two points by", call.caller))
+        data->Record(0);
 }
 
 // PathGenerator::CornerSearchHook: every corner search (pathing PA115a; every unit's since PA115d1), on the caller's
@@ -138,7 +232,8 @@ void RecordCalculatePath(uint32 microseconds)
 // By the caller (PathGenerator::SetCaller; pathing PA158, the words of SearchBound.h): "CornerPath::FindPath cut
 // <caller>" (a search cut at the node limit), "CornerPath::FindPath bound <caller>" (a bounded caller's search that
 // found no way within the search bound) and "CornerPath::FindPath range <caller>" (a bounded caller over the range:
-// no search ran, and it counts in no other row).
+// no search ran, and it counts in no other row). Every search also counts in "CornerPath::FindPath by <caller>"
+// (its time) and "CornerPath::FindPath nodes by <caller>".
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
     namespace CP = Acore::CornerPath;
@@ -157,95 +252,66 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     if (!PerfMonitor::IsEnabled())
         return;
 
-    enum Kind : uint8
-    {
-        BOT,
-        PLAYER,
-        PET,
-        CREATURE,
-        KINDS
-    };
-    static constexpr char const* TIME_ROWS[KINDS] = {"CornerPath::FindPath bot", "CornerPath::FindPath player",
-                                                     "CornerPath::FindPath pet", "CornerPath::FindPath creature"};
-    static constexpr char const* NODE_ROWS[KINDS] = {
+    static constexpr char const* TIME_ROWS[CORNER_KINDS] = {"CornerPath::FindPath bot", "CornerPath::FindPath player",
+                                                            "CornerPath::FindPath pet",
+                                                            "CornerPath::FindPath creature"};
+    static constexpr char const* NODE_ROWS[CORNER_KINDS] = {
         "CornerPath::FindPath nodes bot", "CornerPath::FindPath nodes player", "CornerPath::FindPath nodes pet",
         "CornerPath::FindPath nodes creature"};
-    static constexpr char const* REFUSED_ROWS[KINDS] = {
+    static constexpr char const* REFUSED_ROWS[CORNER_KINDS] = {
         "CornerPath::FindPath refused bot", "CornerPath::FindPath refused player", "CornerPath::FindPath refused pet",
         "CornerPath::FindPath refused creature"};
     constexpr uint8 CORNER_BAD_INPUT = 3;  // Acore::CornerPath::Status::BAD_INPUT
-    static std::atomic<PerformanceData*> timeRows[KINDS]{};
-    static std::atomic<PerformanceData*> nodeRows[KINDS]{};
-    static std::atomic<PerformanceData*> refusedRows[KINDS]{};
-    static constexpr char const* REGION_TIME_ROWS[KINDS] = {
+    static std::atomic<PerformanceData*> timeRows[CORNER_KINDS]{};
+    static std::atomic<PerformanceData*> nodeRows[CORNER_KINDS]{};
+    static std::atomic<PerformanceData*> refusedRows[CORNER_KINDS]{};
+    static constexpr char const* REGION_TIME_ROWS[CORNER_KINDS] = {
         "CornerPath::FindRegion bot", "CornerPath::FindRegion player", "CornerPath::FindRegion pet",
         "CornerPath::FindRegion creature"};
-    static constexpr char const* REGION_NODE_ROWS[KINDS] = {
+    static constexpr char const* REGION_NODE_ROWS[CORNER_KINDS] = {
         "CornerPath::FindRegion nodes bot", "CornerPath::FindRegion nodes player", "CornerPath::FindRegion nodes pet",
         "CornerPath::FindRegion nodes creature"};
-    static std::atomic<PerformanceData*> regionTimeRows[KINDS]{};
-    static std::atomic<PerformanceData*> regionNodeRows[KINDS]{};
-    Kind kind = CREATURE;
-    if (search.bot)
-        kind = BOT;
-    else if (search.source && search.source->IsPlayer())
-        kind = PLAYER;
-    else if (Creature const* creature = search.source ? search.source->ToCreature() : nullptr;
-             creature && (creature->IsPet() || creature->IsControlledByPlayer()))
-        kind = PET;
+    static std::atomic<PerformanceData*> regionTimeRows[CORNER_KINDS]{};
+    static std::atomic<PerformanceData*> regionNodeRows[CORNER_KINDS]{};
+    CornerUnitKind const kind = CornerKindOf(search.source, search.bot);
 
-    auto const row = [](std::atomic<PerformanceData*>& kept, char const* name)
-    {
-        PerformanceData* data = kept.load(std::memory_order_acquire);
-        if (!data)
-        {
-            data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, name);
-            kept.store(data, std::memory_order_release);
-        }
-        return data;
-    };
-    // a caller's row of a family; its name is made once, at the row's first sample
-    auto const callerRow = [](std::atomic<PerformanceData*>& kept, char const* family, CP::Caller caller)
-    {
-        PerformanceData* data = kept.load(std::memory_order_acquire);
-        if (!data)
-        {
-            data = PerfMonitor::instance().acquire(
-                PERF_MON_TOTAL, std::string("CornerPath::FindPath ") + family + " " + CP::CallerWord(caller));
-            kept.store(data, std::memory_order_release);
-        }
-        return data;
-    };
     static std::atomic<PerformanceData*> rangeRows[CP::CALLER_COUNT]{};
     static std::atomic<PerformanceData*> cutRows[CP::CALLER_COUNT]{};
     static std::atomic<PerformanceData*> boundRows[CP::CALLER_COUNT]{};
     std::size_t const caller = std::size_t(search.caller);
     if (search.refused)
     {
-        if (PerformanceData* data = callerRow(rangeRows[caller], "range", search.caller))
+        if (PerformanceData* data = KeptCallerRow(rangeRows[caller], "range", search.caller))
             data->Record(0);
 
         return;
     }
 
-    if (PerformanceData* data = row(timeRows[kind], TIME_ROWS[kind]))
+    static std::atomic<PerformanceData*> byRows[CP::CALLER_COUNT]{};
+    static std::atomic<PerformanceData*> byNodeRows[CP::CALLER_COUNT]{};
+    if (PerformanceData* data = KeptCallerRow(byRows[caller], "by", search.caller))
+        data->RecordNs(search.nanoseconds);
+    if (PerformanceData* data = KeptCallerRow(byNodeRows[caller], "nodes by", search.caller))
+        data->Record(search.nodes);
+
+    if (PerformanceData* data = KeptRow(timeRows[kind], TIME_ROWS[kind]))
         data->Record(search.microseconds);
-    if (PerformanceData* data = row(nodeRows[kind], NODE_ROWS[kind]))
+    if (PerformanceData* data = KeptRow(nodeRows[kind], NODE_ROWS[kind]))
         data->Record(search.nodes);
     if (search.status == CORNER_BAD_INPUT)
-        if (PerformanceData* data = row(refusedRows[kind], REFUSED_ROWS[kind]))
+        if (PerformanceData* data = KeptRow(refusedRows[kind], REFUSED_ROWS[kind]))
             data->Record(search.microseconds);
     if (search.status == uint8(CP::Status::LIMIT))
-        if (PerformanceData* data = callerRow(cutRows[caller], "cut", search.caller))
+        if (PerformanceData* data = KeptCallerRow(cutRows[caller], "cut", search.caller))
             data->Record(search.microseconds);
     if (search.status == uint8(CP::Status::TOO_LONG) && CP::TakesRange(search.caller))
-        if (PerformanceData* data = callerRow(boundRows[caller], "bound", search.caller))
+        if (PerformanceData* data = KeptCallerRow(boundRows[caller], "bound", search.caller))
             data->Record(search.microseconds);
     if (search.region)
     {
-        if (PerformanceData* data = row(regionTimeRows[kind], REGION_TIME_ROWS[kind]))
+        if (PerformanceData* data = KeptRow(regionTimeRows[kind], REGION_TIME_ROWS[kind]))
             data->Record(search.microseconds);
-        if (PerformanceData* data = row(regionNodeRows[kind], REGION_NODE_ROWS[kind]))
+        if (PerformanceData* data = KeptRow(regionNodeRows[kind], REGION_NODE_ROWS[kind]))
             data->Record(search.nodes);
     }
 }
@@ -381,6 +447,8 @@ public:
         NoteDefensiveCast(player, spell);
         // G5e: a kick seen used (the kick memory of the bots that see it, tactics.kicksBaited)
         NoteFakeKickCast(player, spell);
+        // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
+        Steering::NoteCastDone(player, spell);
     }
 
     void OnPlayerVictimRewardAfter(Player* player, Player* victim, uint32& /*killerTitle*/, int32& /*victimRank*/,
@@ -487,15 +555,15 @@ public:
         StoreLootAction::HandOffKeyClaim(killed);
         // The bot's own kill (its pet's, its totem's, a tapped one: the hook fires for the loot recipient) enters its
         // loot list at once (WT44): found only by the "often" scan, the corpse lay out of reach when a trip or the
-        // mount carried the bot on first. Add records the guid; whether it can be looted is checked when picked. The
-        // nearest-loot cache (500 ms) is dropped, so the next loot trigger and mount request see the corpse
+        // mount carried the bot on first. AddKill records the guid with the kill's reach and drops the nearest-loot
+        // cache (500 ms), so the next loot trigger and mount request see the corpse; whether it can be looted is
+        // checked when picked
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
         if (!botAI)
             return;
         botAI->Notify(BotEvents::Kill);
         AiObjectContext* const context = botAI->GetAiObjectContext();
-        bool const added = context->GetValue<LootObjectStack*>("available loot")->Get()->Add(killed->GetGUID());
-        context->GetValue<LootObject>("nearest loot")->Reset();
+        bool const added = context->GetValue<LootObjectStack*>("available loot")->Get()->AddKill(killed->GetGUID());
         char const* word = "known";
         if (added)
             word = killed->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) ? "lootable" : "empty";
@@ -585,6 +653,9 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+            // A traced bot's place, after the orders of this update (pathing-2 PB31)
+            if (StepTrace::Any())
+                StepTrace::Sample(botAI, player);
         }
         else
         {
@@ -714,8 +785,8 @@ public:
 
     bool OnPlayerBeforeAchievementComplete(Player* player, AchievementEntry const* achievement) override
     {
-        if ((sRandomPlayerbotMgr.IsRandomBot(player) || sRandomPlayerbotMgr.IsAddclassBot(player)) &&
-            (achievement->flags & (ACHIEVEMENT_FLAG_REALM_FIRST_REACH | ACHIEVEMENT_FLAG_REALM_FIRST_KILL)))
+        if ((achievement->flags & (ACHIEVEMENT_FLAG_REALM_FIRST_REACH | ACHIEVEMENT_FLAG_REALM_FIRST_KILL)) &&
+            (sRandomPlayerbotMgr.IsRandomBot(player) || sRandomPlayerbotMgr.IsAddclassBot(player)))
         {
             return false;
         }
@@ -789,8 +860,12 @@ public:
         if (botAI != nullptr)
             botAI->HandleBotOutgoingPacket(packet);
 
-        // A ready check answer, to whichever leader the test seam opened a check for
-        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
+        if (StepTrace::Any())
+            StepTrace::OnPacket(player, botAI != nullptr, packet);
+
+        // A ready check answer, to whichever leader the test seam opened a check for; a chat line that reached a player
+        // without a bot AI, of which the test seam keeps the test player's
+        if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM || (!botAI && packet.GetOpcode() == SMSG_MESSAGECHAT))
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
 
         // The quest progress notices a real player gets, counted for the test seam (the watch's check)
@@ -905,12 +980,17 @@ public:
         BotStores::RegisterForget("preferred mounts", CheckMountStateAction::ForgetBot);
         Awareness::LoadCasting();  // AS28: the creature kinds that keep a spell's range, from the scripts just loaded
 
+        // pathing PA199e: one query, an immutable table before any bot runs; the gather index asks it (PB13g)
+        UnreachedSpawns::Load();
         LOG_INFO("server.loading", "Loading gather node index...");
         GatherNodeMgr::instance().Load();
         BotProfileMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         BotTraitMgr::instance().Load();    // One query for all rows, before any bot logs in; registers its forget
         BotRecordMgr::Instance().Load();   // The bots' record: one query for all rows, before any bot logs in
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
+        BotPastMgr::Instance().Load();  // The bots' past (LC20a): one query per table, before any bot logs in
+        BotStores::RegisterForget("past", [](uint32 guid) { BotPastMgr::Instance().Forget(guid); });
+        BotCircleMgr::Instance().Load();  // Who knew whom (LC20d): one query, after the pasts; registers its forget
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
@@ -938,7 +1018,6 @@ public:
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
             Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
-            UnreachedSpawns::Load();         // pathing PA199e: one query, an immutable table before any bot runs
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)
@@ -1035,6 +1114,8 @@ public:
                          });
             // Cached LFG state per bot, read on map threads
             TimeHookCall("WorldHook LfgStates", [diff] { PlayerbotsMgr::instance().RefreshLfgStates(diff); });
+            // Persistent bots whose creation is not finished; returns at once when there is none
+            TimeHookCall("WorldHook Creations", [] { sRandomPlayerbotMgr.UpdateCreations(); });
             // World thread only; a stall scope of its own, since the manager's tick has timed parts of its own
             {
                 StallScope const managerScope("WorldHook UpdateAI",

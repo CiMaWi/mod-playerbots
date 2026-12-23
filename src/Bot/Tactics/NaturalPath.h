@@ -647,7 +647,7 @@ struct PathBotState
     uint32 LastShapeMs = 0;
 };
 
-// tactics selftest path (also the offline harness): the numbers by skill, the offset draws, wandering paths (bounded,
+// tests/tactics-selftest, suite path: the numbers by skill, the offset draws, wandering paths (bounded,
 // ends kept, refused points dropped, short paths straight, straightness by skill), curves, edges, hops, strafes,
 // timing and walking
 template <typename Check>

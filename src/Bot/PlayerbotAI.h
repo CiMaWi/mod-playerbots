@@ -35,6 +35,7 @@
 #include "SpellHistory.h"
 #include "Strategy.h"
 #include "TacticIds.h"
+#include "TestConstraintTypes.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "Util.h"
@@ -134,7 +135,8 @@ struct Store;
 enum StrategyType : uint32;
 
 bool IsRealPlayer(Player* player);
-// A client's player, or the headless test player (no PlayerbotAI); never a bot
+// The one answer to "is this a person" (BotKindRules::IsPerson): a client's player, a selfbot included, or the headless
+// test player; never a bot, also not one that is still logging in and has no AI yet
 bool IsPersonPlayer(Player* player);
 bool IsSelfBot(Player* player);
 bool IsAlliance(uint8 race);
@@ -828,7 +830,7 @@ public:
     // teleport or PlayerbotAI::Reset(true) keeps the knowledge and ends the visit (BankMail::AfterReset)
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
-    uint64 testConstraints{0};
+    TestConstraints::Set testConstraints{0};
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -891,6 +893,14 @@ private:
     static void _fillGearScoreData(Player* player, Item* item, std::vector<uint32>* gearScore, uint32& twoHandScore,
                                    bool mixed = false);
     bool IsTellAllowed(PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);
+    // UpdateAI's stages in their order; a bool stage returns true where the update ends in it
+    struct UpdateFrame;                                                 // what they share (PlayerbotAI.cpp)
+    bool TestWork(UpdateFrame const& frame);                            // a lab test's orders, item uses and walks
+    void Observe(uint32 elapsed, UpdateFrame& frame);                   // the records: position, episode, tallies
+    bool Gates(uint32 elapsed, bool minimal, UpdateFrame& frame);       // what holds the check back
+    bool CastWait(UpdateFrame& frame);                                  // the bot's own cast or channel
+    void Step(uint32 elapsed, bool minimal, UpdateFrame const& frame);  // the engine, the work chain, the sleep
+    void YieldQueued(uint32 nowMs, uint32 remainingMs);
     void UpdateAIGroupMaster();
     // The counts behind CountPvpTestOwnBreak, CountPvpTestPartnerDispel and CountTactic, once the flag is set
     // (PvpTestCounters.cpp)

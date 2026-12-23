@@ -60,6 +60,8 @@ private:
     // Resolves the row when the combat engine was rebuilt; false when the row does not stand in the bot's table
     bool Resolved();
     void Resolve();
+    // CF.203: big or not by the row's spell; still open while the spell reads unknown
+    void DecideCooldown();
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
     // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
@@ -67,6 +69,11 @@ private:
     // CF.278: a Party Dispel row yields while a sibling Party Dispel row of the table is live and its pick ranks
     // strictly before this row's
     bool DispelYields();
+    // KC.21 (a): the row is its family's choice (no earlier member eligible) and no other source passes its turn on
+    bool FamilyTurn(uint32 now);
+    // KC.21 (a): the row as a member another row asks: standing, terms, not blocked, not passed on; one answer per
+    // stamp
+    bool FamilyEligible(uint32 now);
 
     std::string strategyName;
     size_t index = 0;
@@ -79,6 +86,8 @@ private:
     spec::Row const* row = nullptr;
 
     KindRule::Rule rule;
+    // A big cooldown rule not decided yet (KC29): the row's spell read unknown when the row resolved; else nullptr
+    Value<uint32>* undecidedCooldown = nullptr;
     spec::Gate gate = spec::Gate::None;
     // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and the patient's pick (CF.270)
     std::vector<SpecRowTrigger*> relieveRows;
@@ -93,6 +102,14 @@ private:
     NeedCureTrigger* claimRead = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;
+    // A Renewal row's exclusive family (KC.21, ExclusiveRowRules.h): its earlier members in table order, its size (0:
+    // none), the rule's renewal trigger that holds the (b) facts, and the member answer of one time stamp
+    std::vector<SpecRowTrigger*> familyBefore;
+    size_t familySize = 0;
+    Trigger* renewalRule = nullptr;
+    uint32 eligibleAt = 0;
+    bool eligibleKnown = false;
+    bool eligible = false;
 
     std::array<std::string, spec::MAX_WHEN> termNames;
     std::array<Trigger*, spec::MAX_WHEN> termTriggers{};
@@ -100,6 +117,10 @@ private:
     Value<Unit*>* currentTarget = nullptr;
     Value<uint8>* combo = nullptr;
     Value<uint8>* attackers = nullptr;
+    // The cast-at-me atom (KC.25): the row spell's id value and the schools its last read rank stops
+    Value<uint32>* castAtMeSpell = nullptr;
+    uint32 castAtMeId = 0;
+    uint32 castAtMeSchools = 0;
 };
 
 // "spec role::<strategy>#<k>": the table's k-th role node (spec::RoleNodes) that an option adds, e.g. the healer's

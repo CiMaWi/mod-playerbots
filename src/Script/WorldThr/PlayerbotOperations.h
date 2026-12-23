@@ -21,7 +21,6 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotOperation.h"
-#include "PlayerbotRepository.h"
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
@@ -571,43 +570,6 @@ private:
     bool m_forceRepick;
 };
 
-// Bot logout group cleanup operation
-class BotLogoutGroupCleanupOperation : public PlayerbotOperation
-{
-public:
-    BotLogoutGroupCleanupOperation(ObjectGuid botGuid) : m_botGuid(botGuid) {}
-
-    bool Execute() override
-    {
-        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
-        if (!bot)
-            return false;
-
-        PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(bot);
-        if (!botAI)
-            return false;
-
-        Group* group = bot->GetGroup();
-        if (group && !bot->InBattleground() && !bot->InBattlegroundQueue() && IsRealPlayer(botAI->GetMaster()))
-            PlayerbotRepository::instance().Save(botAI);
-
-        return true;
-    }
-
-    ObjectGuid GetBotGuid() const override { return m_botGuid; }
-    uint32 GetPriority() const override { return 70; }
-    std::string GetName() const override { return "BotLogoutGroupCleanup"; }
-
-    bool IsValid() const override
-    {
-        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
-        return bot != nullptr;
-    }
-
-private:
-    ObjectGuid m_botGuid;
-};
-
 // Add player bot operation (for logging in bots from map threads)
 class AddPlayerBotOperation : public PlayerbotOperation
 {
@@ -694,6 +656,8 @@ public:
 
     bool Execute() override
     {
+        bool wanted = PlayerbotHolder::FinishPendingLogin(m_botGuid);
+
         // find and verify bot still exists
         Player* bot = ObjectAccessor::FindConnectedPlayer(m_botGuid);
         if (!bot)
@@ -704,14 +668,17 @@ public:
         {
             WorldSession* masterSession = sWorldSessionMgr->FindSession(m_masterAccountId);
             Player* masterPlayer = masterSession ? masterSession->GetPlayer() : nullptr;
-            if (masterPlayer)
-                holder = PlayerbotsMgr::instance().GetPlayerbotMgr(masterPlayer);
+            if (PlayerbotHolder* mgr = masterPlayer ? PlayerbotsMgr::instance().GetPlayerbotMgr(masterPlayer) : nullptr)
+                holder = mgr;
+            else
+                wanted = false;  // the master left meanwhile
         }
 
-        if (!holder)
-            return false;
-
+        // An unwanted bot logs in and out again: the logout needs the bot in a holder, with its AI
         holder->OnBotLogin(bot);
+        if (!wanted)
+            holder->LogoutPlayerBot(m_botGuid);
+
         return true;
     }
 
@@ -719,7 +686,8 @@ public:
     uint32 GetPriority() const override { return 100; }
     std::string GetName() const override { return "OnBotLogin"; }
 
-    bool IsValid() const override { return ObjectAccessor::FindConnectedPlayer(m_botGuid) != nullptr; }
+    // Always run: the pending login ends here even when the character is gone
+    bool IsValid() const override { return true; }
 
 private:
     ObjectGuid m_botGuid;

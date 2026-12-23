@@ -23,6 +23,7 @@
 #include "GoToRules.h"
 #include "MeshMoveRules.h"
 #include "TravelLegRules.h"
+#include "TravelStillRules.h"
 #include "TravelWalkRules.h"
 
 using namespace TravelWalk;
@@ -79,12 +80,11 @@ std::vector<P> Line(float x0, float x1, float y, int count)
     return line;
 }
 
-EngineAnswer Answer(std::uint32_t type, float lastStep = 3.0f, float gain = 10.0f, bool result = true)
+EngineAnswer Answer(std::uint32_t type, float gain = 10.0f, bool result = true)
 {
     EngineAnswer answer;
     answer.result = result;
     answer.type = type;
-    answer.lastStep = lastStep;
     answer.gain = gain;
     return answer;
 }
@@ -182,7 +182,7 @@ int main()
           "leg A->D: C->D orders 175 (the furthest of 125, 150, 175 within reach), D");
     check(w1.onlyLinkPoints && w2.onlyLinkPoints && w3.onlyLinkPoints,
           "leg A->D: every order is a stored point of its link or its far node");
-    check(w1.walk.moves == 2 && w3.walk.moves == 2 && w1.walk.hops == 0, "leg A->D: one move per order, no hops");
+    check(w1.walk.moves == 2 && w3.walk.moves == 2, "leg A->D: one move per order");
     check(w1.inWindow && w3.inWindow, "leg A->D: every stored order lies within LOOKAHEAD_YARDS of the bot");
     std::vector<std::uint32_t> const thin = Thinned(graph.PathOf(*ab.link), false, graph.nodes[0], graph.nodes[1]);
     bool spaced = !thin.empty();
@@ -216,7 +216,7 @@ int main()
         std::uint32_t const point = Target(walk, points, first, graph.nodes[3]);
         check(point != NO_POINT && PointAt(points, false, point).x == 175.0f,
               "off mesh: the order is the furthest point within reach, 175");
-        check(Judge(walk, Answer(NORMAL | 0x10, 25.0f)) == Verdict::Fallback && walk.mode == Mode::Fallback,
+        check(Judge(walk, Answer(NORMAL | 0x10)) == Verdict::Fallback && walk.mode == Mode::Fallback,
               "off mesh: a shortcut answer (no polygon at the point) falls back");
         check(Target(walk, points, first, graph.nodes[3]) == NO_POINT, "off mesh: the fallback heads for the far node");
         check(Judge(walk, Answer(NORMAL)) == Verdict::Walk && walk.moves == 1,
@@ -224,28 +224,27 @@ int main()
         check(std::string(RowWord(walk)) == "fallback", "off mesh: the row says fallback");
         LinkWalk noPath;
         Begin(noPath, 2, 3, 5, points, false, graph.nodes[2], graph.nodes[3]);
-        check(Judge(noPath, Answer(0x08, 0.0f, 0.0f)) == Verdict::Fallback,
-              "off mesh: no path to a stored point falls back");
+        check(Judge(noPath, Answer(0x08, 0.0f)) == Verdict::Fallback, "off mesh: no path to a stored point falls back");
         Begin(walk, 3, 2, 6, graph.PathOf(graph.links[6]), false, graph.nodes[3], graph.nodes[2]);
-        check(walk.mode == Mode::Stored && walk.moves == 0 && walk.hops == 0,
+        check(walk.mode == Mode::Stored && walk.moves == 0,
               "off mesh: the next link starts on stored points, counts anew");
 
         // No path at the fallback: refused, never walked as a straight line
-        check(Judge(noPath, Answer(0x08, 0.0f, 0.0f)) == Verdict::Refuse && noPath.mode == Mode::Refused,
+        check(Judge(noPath, Answer(0x08, 0.0f)) == Verdict::Refuse && noPath.mode == Mode::Refused,
               "no path: no path at the fallback refuses the link");
         check(std::string(RowWord(noPath)) == "refused", "no path: the row says refused");
         LinkWalk nodes;
         Begin(nodes, 1, 2, NO_LINK, std::span<P const>{}, false, graph.nodes[1], graph.nodes[2]);
-        check(Judge(nodes, Answer(0x08, 0.0f, 0.0f, true)) == Verdict::Refuse && nodes.mode == Mode::Refused &&
+        check(Judge(nodes, Answer(0x08, 0.0f, true)) == Verdict::Refuse && nodes.mode == Mode::Refused &&
                   nodes.moves == 0,
               "no path: far from the node the link is refused too (WT64g: no stepping stone), no move counted");
         LinkWalk failed;
         Begin(failed, 1, 2, NO_LINK, std::span<P const>{}, false, graph.nodes[1], graph.nodes[2]);
-        check(Judge(failed, Answer(0, 0.0f, 0.0f, false)) == Verdict::Refuse,
+        check(Judge(failed, Answer(0, 0.0f, false)) == Verdict::Refuse,
               "no path: a failed path calculation refuses a link without rows");
         // A refused leg's order takes no other move: every later answer, a carried one too, is refused and uncounted
         check(Judge(failed, Answer(NORMAL)) == Verdict::Refuse &&
-                  Judge(failed, Answer(INCOMPLETE, 12.0f)) == Verdict::Refuse && failed.moves == 0 && failed.hops == 0,
+                  Judge(failed, Answer(INCOMPLETE)) == Verdict::Refuse && failed.moves == 0,
               "no path: a refused link takes no other move");
         // Every answer of "no path" gets Fallback or Refuse, near the order or far in stored points
         bool never = true;
@@ -255,7 +254,7 @@ int main()
             one.mode = mode;
             one.from = 1;
             one.to = 2;
-            Verdict const v = Judge(one, Answer(0x08, 40.0f, 0.0f));
+            Verdict const v = Judge(one, Answer(0x08, 0.0f));
             never = never && (v == Verdict::Fallback || v == Verdict::Refuse);
         }
         check(never, "no path: no mode walks a near no-path answer");
@@ -304,6 +303,31 @@ int main()
               "mutant killed: an advance that keeps the strikes");
     }
 
+    // PB13i: a strike needs the chance to walk since the order before
+    {
+        float const farOff = 40.0f;
+        auto const second = [&](SinceOrder const& since)
+        {
+            std::uint8_t strikes = NO_MOTION_STRIKES - 1;
+            return StillSince(strikes, true, 0.0f, farOff, since);
+        };
+        std::uint32_t const later = 5000;
+        check(!second({later, false, true, false}), "still: a fight from where the bot stands is no strike");
+        check(!second({100, false, false, false}), "still: a second order within a tick is the same order");
+        check(!second({later, false, false, true}), "still: a step aside for a quest target is no strike");
+        check(!second({later, false, true, true}), "still: looting alone is no strike");
+        std::uint8_t refused = 0;
+        check(!StillSince(refused, true, 1.0e9f, farOff, {}) && refused == 0,
+              "still: the first order after a refusal (memory cleared) is free");
+        std::uint8_t tick = 1;
+        check(!StillSince(tick, true, 0.0f, farOff, {SAME_ORDER_MS - 1}) && tick == 1,
+              "still: the same order keeps the count");
+        std::uint8_t never = 0;
+        bool const first = StillSince(never, true, 0.0f, farOff, {later});
+        check(!first && StillSince(never, true, 0.0f, farOff, {SAME_ORDER_MS}),
+              "still: a walk that truly never starts is refused at the second strike");
+    }
+
     // planner-3 PV2 (PV.1): a steering step since the last accepted order (a hold, a way round) voids the comparison
     // and its strikes; without a step the rule is the one above, bit for bit
     {
@@ -348,18 +372,6 @@ int main()
         check(keptRefused != refused, "mutant killed: the strikes kept across a hold");
     }
 
-    // The hop: a partial path whose last step is longer than a walking step is walked and counted, once per answer
-    {
-        LinkWalk walk;
-        Begin(walk, 1, 2, NO_LINK, std::span<P const>{}, false, graph.nodes[1], graph.nodes[2]);
-        check(Judge(walk, Answer(INCOMPLETE, 12.0f)) == Verdict::Hop && walk.hops == 1 && walk.moves == 1,
-              "hop: a 12 yd last step is a hop");
-        check(Judge(walk, Answer(NORMAL, 3.0f)) == Verdict::Walk && walk.hops == 1 && walk.moves == 2,
-              "hop: a 3 yd last step is a walk");
-        check(Judge(walk, Answer(NORMAL, HOP_STEP_YARDS + 1.5f)) == Verdict::Walk && walk.hops == 1 && walk.moves == 3,
-              "hop: a NORMAL path's long last step is a slope step, a walk (G51)");
-    }
-
     // No progress: an order that gains less than PROGRESS_YARDS, or the same point ordered again, is a strike; the
     // third falls back
     {
@@ -367,9 +379,9 @@ int main()
         LinkWalk walk;
         Begin(walk, 2, 3, 5, points, false, graph.nodes[2], graph.nodes[3]);
         Target(walk, points, graph.nodes[2], graph.nodes[3]);
-        Verdict const a = Judge(walk, Answer(NORMAL, 3.0f, 0.5f));
-        Verdict const b = Judge(walk, Answer(NORMAL, 3.0f, 0.5f));
-        Verdict const c = Judge(walk, Answer(NORMAL, 3.0f, 0.5f));
+        Verdict const a = Judge(walk, Answer(NORMAL, 0.5f));
+        Verdict const b = Judge(walk, Answer(NORMAL, 0.5f));
+        Verdict const c = Judge(walk, Answer(NORMAL, 0.5f));
         check(a == Verdict::Walk && b == Verdict::Walk && c == Verdict::Fallback && walk.mode == Mode::Fallback,
               "no progress: three orders without gain fall back");
         LinkWalk again;
@@ -385,10 +397,10 @@ int main()
         LinkWalk reset;
         Begin(reset, 2, 3, 5, points, false, graph.nodes[2], graph.nodes[3]);
         std::uint32_t const at = Target(reset, points, graph.nodes[2], graph.nodes[3]);
-        Judge(reset, Answer(NORMAL, 3.0f, 0.5f));
-        Judge(reset, Answer(NORMAL, 3.0f, 0.5f));
+        Judge(reset, Answer(NORMAL, 0.5f));
+        Judge(reset, Answer(NORMAL, 0.5f));
         Target(reset, points, PointAt(points, false, at), graph.nodes[3]);
-        check(reset.strikes == 0 && Judge(reset, Answer(NORMAL, 3.0f, 0.5f)) == Verdict::Walk,
+        check(reset.strikes == 0 && Judge(reset, Answer(NORMAL, 0.5f)) == Verdict::Walk,
               "no progress: reaching a point clears the strikes");
         // A bot within LOOKAHEAD_YARDS of the far node heads for it
         LinkWalk skip;
@@ -541,10 +553,7 @@ int main()
         auto const twelveShort = [&](ProbePoint const& from, ProbePoint const& to)
         { return answer(PATH_NORMAL, line(from, to, 4.0f, 28.0f)); };
         auto const classOnly = [](ProbeAnswer const& a, ProbePoint const&, ProbePoint const&)
-        {
-            return a.result && !a.points.empty() &&
-                   MeshMove::Classify(a.type, MeshMove::LastStep(a.points)) == MeshMove::Class::Carried;
-        };
+        { return a.result && !a.points.empty() && MeshMove::Classify(a.type) == MeshMove::Class::Carried; };
         PieceWalk const judged = ProbePiece(origin, waypoint, 15.0f, twelveShort, GoTo::ProbeCarried);
         PieceWalk const classMutant = ProbePiece(origin, waypoint, 15.0f, twelveShort, classOnly);
         check(judged.probe == Probe::PathType && classMutant.probe == Probe::Walk,
@@ -641,7 +650,7 @@ int main()
         LinkWalk vetteri;
         vetteri.mode = Mode::Stored;
         vetteri.point = 4;
-        check(Judge(vetteri, Answer(NORMAL | 0x10, 25.0f)) == Verdict::Fallback &&
+        check(Judge(vetteri, Answer(NORMAL | 0x10)) == Verdict::Fallback &&
                   std::string(FallbackWhy(vetteri)) == "off mesh",
               "PA54: a stored point off the mesh falls back, word off mesh");
         LinkWalk stalled;
@@ -649,7 +658,7 @@ int main()
         stalled.point = 2;
         Verdict last = Verdict::Walk;
         for (int i = 0; i < NO_PROGRESS_STRIKES; ++i)
-            last = Judge(stalled, Answer(NORMAL, 3.0f, 0.5f));
+            last = Judge(stalled, Answer(NORMAL, 0.5f));
         check(last == Verdict::Fallback && std::string(FallbackWhy(stalled)) == "no progress",
               "PA54: orders without progress fall back, word no progress");
     }

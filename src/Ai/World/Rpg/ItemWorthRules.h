@@ -103,8 +103,9 @@ inline bool TakeKeptStack(uint32_t& keptLeft, uint32_t stack)
 
 // sellMultiplier: what a vendor pays this bot per copper of the item's sell price; laterWorthEach: one Kept item's
 // later worth; useWorthEach: one Use item's worth to this bot (item use WI9a, demand's worth per unit), 0: the buy
-// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's outlet other than the vendor
-// brings (an enchanter's disenchant, DisenchantWorth), counted when it beats the vendor
+// price or the sell price times BUY_PER_SELL_PRICE; outletWorthEach: what one Sell item's best buyer other than the
+// vendor brings (an enchanter's disenchant, DisenchantWorth, or a listing's expected proceeds, dungeons WF12a), counted
+// when it beats the vendor
 inline uint32_t ItemWorth(SpaceClass spaceClass, uint32_t sellPrice, uint32_t buyPrice, uint32_t count,
                           float sellMultiplier, uint32_t laterWorthEach = 0, uint32_t useWorthEach = 0,
                           uint32_t outletWorthEach = 0)
@@ -151,13 +152,53 @@ inline uint32_t DisenchantWorth(std::span<OutletYield const> yields)
 // An enchanter disenchants an item only when its materials are worth more than the item sells for now
 inline bool DisenchantPays(uint32_t disenchantWorth, uint32_t sellNow) { return disenchantWorth > sellNow; }
 
+// What a carried item is, for whether full bags may give it up at all, whatever it is worth
+struct RoomFacts
+{
+    bool OwnedQuestItem = false;  // a quest item the bot owns (OwnedQuestItem)
+    bool QuestItem = false;       // a quest item by its template; one the bot does not own is an ordinary item
+    bool Tool = false;            // a profession's tool
+    bool Bag = false;             // a bag or a quiver
+    bool Key = false;
+    bool Hearthstone = false;
+    bool Conjured = false;
+    bool Usable = false;
+    bool VendorPrice = false;
+};
+
+// An item no destroy for room takes. A usable conjured one is worth nothing at a vendor and would go first, and its
+// caster conjures it again as soon as a slot is free (NR6); an unusable one may go. Any other thing without a vendor
+// price is often one the bot cannot get back
+constexpr bool StaysInBags(RoomFacts const& facts)
+{
+    if (facts.OwnedQuestItem || facts.Tool || facts.Bag || facts.Key || facts.Hearthstone)
+        return true;
+    if (facts.Conjured)
+        return facts.Usable;
+
+    return !facts.VendorPrice && !facts.QuestItem;
+}
+
 struct SpaceCandidate
 {
     uint32_t Worth = 0;
-    bool Protected = false;  // priceless or a slot that cannot take the loot
+    bool Protected = false;  // an item that stays (StaysInBags, the kept stock) or a slot that cannot take the loot
+    bool ForLater = false;   // gear the bank rule keeps for a later level: its worth is its later worth
 };
 
+// A quest's reward pushes out no upgrade and no gear for a later level; better loot may push out the latter
+constexpr bool StaysAtHandIn(SpaceCandidate const& candidate)
+{
+    return candidate.Protected || candidate.ForLater || candidate.Worth == WORTH_PRICELESS;
+}
+
 constexpr int32_t NO_VICTIM = -1;
+
+// ITEM_CLASS_KEY (RoomCandidates.cpp asserts the match; this header is free of the core)
+constexpr uint32_t KEY_ITEM_CLASS = 13;
+
+// A key outside the keyring has no vendor price, and nothing gets it back
+constexpr bool KeptFromRoom(uint32_t itemClass) { return itemClass == KEY_ITEM_CLASS; }
 
 // The index of the lowest-worth item that may be destroyed (the first of equal ones), or NO_VICTIM
 inline int32_t LowestWorthVictim(std::vector<SpaceCandidate> const& candidates)

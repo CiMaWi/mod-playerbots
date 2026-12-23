@@ -9,18 +9,22 @@
 #include <algorithm>
 #include <optional>
 
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "EventLog.h"
 #include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "InventorySlots.h"
 #include "LootMgr.h"
+#include "Map.h"
+#include "MoveToLootRules.h"
 #include "NewRpgInfo.h"
 #include "Object.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
 #include "Spell.h"
+#include "Timer.h"
 #include "Unit.h"
 #include "WorldLog.h"
 
@@ -63,27 +67,27 @@ bool NoFailure(std::string_view reason)
 }
 }  // namespace
 
-LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(time(nullptr)) {}
+LootTarget::LootTarget(ObjectGuid guid) : guid(guid), asOfTime(GetEpochTime().count()) {}
 
 LootTarget::LootTarget(ObjectGuid guid, time_t asOfTime) : guid(guid), asOfTime(asOfTime) {}
 
 bool LootTarget::operator<(LootTarget const& other) const { return guid < other.guid; }
 
-bool LootTarget::IsReady() const { return std::chrono::steady_clock::now() >= _retryUntil; }
+bool LootTarget::IsReady() const { return Acore::Time::SteadyNow() >= _retryUntil; }
 
 void LootTarget::Defer()
 {
     _retryCount = std::min<uint8>(_retryCount + 1, MAX_LOOT_RETRY_ATTEMPTS);
-    _retryUntil = std::chrono::steady_clock::now() +
-                  std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
+    _retryUntil =
+        Acore::Time::SteadyNow() + std::min(LOOT_RETRY_MIN_DELAY * (1u << (_retryCount - 1)), LOOT_RETRY_MAX_DELAY);
 }
 
-void LootTargetList::shrink(time_t fromTime)
+void LootTargetList::shrink(time_t fromTime, uint32 stay)
 {
     for (std::set<LootTarget>::iterator i = begin(); i != end();)
     {
-        // A target left for room stays until its object is gone (GetNearest), or a re-add would open it again
-        if (i->asOfTime <= fromTime && i->IsReady() && !i->left.Left)
+        // A marked target stays until its object is gone (GetNearest), or a re-add would open it again
+        if (i->asOfTime <= fromTime && i->IsReady() && !i->left.Holds(stay))
             erase(i++);
         else
             ++i;
@@ -486,6 +490,15 @@ bool LootObject::IsLootPossible(Player* bot, bool refreshed)
     return !_hasUnsupportedLockRequirement && canUseRequirement({skillId, reqSkillValue, reqItem, 0});
 }
 
+bool LootObjectStack::AddKill(ObjectGuid guid)
+{
+    bool const instance = bot->GetMap()->Instanceable();
+    bool const added = Add(guid, MoveToLootRules::KillReach(BotKind::KeepsPossessions(bot), instance));
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->GetAiObjectContext()->GetValue<LootObject>("nearest loot")->Reset();
+    return added;
+}
+
 bool LootObjectStack::Add(ObjectGuid guid, float reach)
 {
     // A chest left in this stay is taken by no scan (QT41); a new stay, or the rule off, forgets it
@@ -502,7 +515,7 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
         // Refresh instead of dropping the re-add, or the entry expires 30s after the first add
         // while the corpse is still there.
         LootTarget target = *itr;
-        target.asOfTime = time(nullptr);
+        target.asOfTime = GetEpochTime().count();
         target.reach = std::max(target.reach, reach);
         availableLoot.erase(itr);
         availableLoot.insert(target);
@@ -510,10 +523,11 @@ bool LootObjectStack::Add(ObjectGuid guid, float reach)
     }
 
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        availableLoot.shrink(time(nullptr) - 30);
-    // A target left for room stays here too (shrink): evicted, a later scan would open it and count its worth again
+        availableLoot.shrink(GetEpochTime().count() - 30, StatusStay());
+    // A marked target stays here too (shrink): evicted, a later scan would open it and count its worth again
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
-        std::erase_if(availableLoot, [](LootTarget const& target) { return target.IsReady() && !target.left.Left; });
+        std::erase_if(availableLoot, [stay = StatusStay()](LootTarget const& target)
+                      { return target.IsReady() && !target.left.Holds(stay); });
     if (availableLoot.size() >= MAX_LOOT_OBJECT_COUNT)
         return false;
 
@@ -604,12 +618,20 @@ bool LootObjectStack::LootOpened(ObjectGuid guid)
     return true;
 }
 
-void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty)
+void LootObjectStack::CompleteResponse(ObjectGuid guid, uint32 gold, uint32 stored, bool leftForRoom, bool keepsEmpty,
+                                       bool nothing)
 {
     LootInteraction::CompleteResponse(
-        _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject() || keepsEmpty, leftForRoom, getMSTime(),
-        LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored), [&] { DeferLoot(guid, "open"); },
-        [&] { LeaveLoot(guid, stored); }, [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
+        _interaction, guid.GetRawValue(), gold, stored, guid.IsGameObject() || keepsEmpty, leftForRoom, nothing,
+        getMSTime(), LootInteraction::HoldMs(urand(0, LootInteraction::HoldSpreadMs), stored),
+        [&] { DeferLoot(guid, "open"); }, [&] { LeaveLoot(guid, stored); }, [&] { LeaveEmptyLoot(guid); },
+        [&] { Remove(guid); }, [&] { QueueLootRelease(bot, guid); });
+}
+
+uint32 LootObjectStack::StatusStay() const
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    return botAI ? botAI->rpgInfo.startT : 0;
 }
 
 bool LootObjectStack::AcceptUnsolicitedLoot(ObjectGuid guid)
@@ -691,17 +713,18 @@ void LootObjectStack::Observe(uint32 now, bool canMove)
                                             QueueLootRelease(bot, guid);
                                             Trace("hold", "due");
                                         });
-        if (LootInteraction::ConsumeClosed(_interaction, bot->GetLootGUID().GetRawValue(),
-                                           GET_PLAYERBOT_AI(bot)->GetTravel().completedLootInteractions,
-                                           [&](char const* detail)
-                                           {
-                                               EventLog::Emit(bot, EventLog::EventType::TravelLootRelease, detail,
-                                                              InteractionGeneration(),
-                                                              static_cast<int64>(guid.GetRawValue()));
-                                               Trace("release", detail);
-                                               Finish();
-                                               GatherPassBy::OfferHide(GET_PLAYERBOT_AI(bot), guid);
-                                           }))
+        if (LootInteraction::ConsumeClosed(
+                _interaction, bot->GetLootGUID().GetRawValue(),
+                GET_PLAYERBOT_AI(bot)->GetTravel().completedLootInteractions,
+                [&](char const* detail)
+                {
+                    _interaction.Released(now, urand(LootInteraction::StandMinMs, LootInteraction::StandMaxMs));
+                    EventLog::Emit(bot, EventLog::EventType::TravelLootRelease, detail, InteractionGeneration(),
+                                   static_cast<int64>(guid.GetRawValue()));
+                    Trace("release", detail);
+                    Finish();
+                    GatherPassBy::OfferHide(GET_PLAYERBOT_AI(bot), guid);
+                }))
             return;
     }
     else
@@ -744,7 +767,7 @@ void LootObjectStack::DeferLoot(ObjectGuid guid, std::string_view leftFor)
 
     LootTarget target = *itr;
     availableLoot.erase(itr);
-    target.asOfTime = time(nullptr);
+    target.asOfTime = GetEpochTime().count();
     target.Defer();
     availableLoot.insert(target);
 }
@@ -759,8 +782,23 @@ void LootObjectStack::LeaveLoot(ObjectGuid guid, uint32 stored)
         availableLoot.erase(itr);
     }
 
-    target.asOfTime = time(nullptr);
+    target.asOfTime = GetEpochTime().count();
     target.left.Leave(LootInteraction::FreeAfterStore(WorldTravel::FreeGeneralSlots(bot), stored));
+    availableLoot.insert(target);
+}
+
+void LootObjectStack::LeaveEmptyLoot(ObjectGuid guid)
+{
+    LootTarget target(guid);
+    LootTargetList::iterator itr = availableLoot.find(guid);
+    if (itr != availableLoot.end())
+    {
+        target = *itr;
+        availableLoot.erase(itr);
+    }
+
+    target.asOfTime = GetEpochTime().count();
+    target.left.LeaveEmpty(StatusStay());
     availableLoot.insert(target);
 }
 
@@ -772,7 +810,7 @@ bool LootObjectStack::CanAttemptLoot(ObjectGuid guid) const
 bool LootObjectStack::WasLeft(ObjectGuid guid) const
 {
     LootTargetList::const_iterator itr = availableLoot.find(guid);
-    return itr != availableLoot.end() && itr->left.Left;
+    return itr != availableLoot.end() && itr->left.Holds(StatusStay());
 }
 
 float LootObjectStack::Reach(ObjectGuid guid) const
@@ -829,15 +867,20 @@ bool LootObjectStack::IsDeferred(ObjectGuid guid) const
     if (itr == availableLoot.end())
         return false;
 
+    if (!itr->IsReady())
+        return true;
     // The bag scan runs only for a target left for room
-    return !itr->IsReady() || (itr->left.Left && itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot)));
+    if (!itr->left.Left)
+        return false;
+    return itr->left.Empty ? itr->left.Holds(StatusStay()) : itr->left.Blocks(WorldTravel::FreeGeneralSlots(bot));
 }
 
 LootObject LootObjectStack::GetLoot(float maxDistance) { return GetNearest(maxDistance); }
 
 LootObject LootObjectStack::GetNearest(float maxDistance)
 {
-    availableLoot.shrink(time(nullptr) - 30);
+    uint32 const stay = StatusStay();
+    availableLoot.shrink(GetEpochTime().count() - 30, stay);
     if (!_chests.Empty())
         ChestStay();  // a chest of a stay that ended is an ordinary target again
 
@@ -862,9 +905,9 @@ LootObject LootObjectStack::GetNearest(float maxDistance)
             continue;
         }
 
-        if (i->left.Left && !freeSlots)
+        if (i->left.Left && !i->left.Empty && !freeSlots)
             freeSlots = WorldTravel::FreeGeneralSlots(bot);
-        if (i->left.Left && i->left.Blocks(*freeSlots))
+        if (i->left.Left && i->left.Blocks(freeSlots.value_or(0), stay))
         {
             ++i;
             continue;

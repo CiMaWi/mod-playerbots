@@ -7,7 +7,7 @@
 // The quest index's GM commands and harnesses, apart from its server side in PlannerQuests.cpp (CS37a).
 // `planner quest`, `questuse`, `classquests`, `sources`, `places` and `capability` with the capability census;
 // the automatic class-quest completion (upkeep WU21a).
-// The goal model's real-place harness and `planner goals` (WT14-2, questing-3 QT24).
+// `planner goals` (WT14-2, questing-3 QT24).
 
 #include <algorithm>
 #include <array>
@@ -39,7 +39,6 @@
 #include "GameObjectData.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
-#include "GoalModelHarness.h"
 #include "GoalModelLog.h"
 #include "GoalRoute.h"
 #include "GoalsJobInputs.h"
@@ -50,6 +49,8 @@
 #include "NodeTargets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerQuestInternal.h"
 #include "PlannerService.h"
@@ -180,100 +181,6 @@ void SendPlaces(ChatHandler* handler, QuestIndex const& quests, PlannerIndexes c
     }
     if (list.size() > QUERY_PLACES)
         handler->PSendSysMessage("  ... and {} more {} spawns", list.size() - QUERY_PLACES, role);
-}
-
-// The goal harness's real places (WT13b, the circuit harness's until questing-3 QT6b): at fixed map coordinates
-// among the quest givers, checked against the quest index when the harness runs (the givers within the hub's reach,
-// the nearest camp)
-struct RealPlace
-{
-    char const* name;
-    uint8 level;
-    uint8 race;
-    uint8 cls;
-    uint8 team;  // 0 Alliance, 1 Horde
-    uint32 mapId;
-    float x;
-    float y;
-    float z;
-};
-
-// Goldshire's quests are levels 7-10: at level 12 they are grey (grey difference 4) and only deliveries are left, so
-// the human is 9 (the coordinator's call after the WT13b review)
-constexpr std::array<RealPlace, 3> REAL_PLACES{{
-    {"goldshire-9-human", 9, RACE_HUMAN, CLASS_WARRIOR, 0, 0, -9465.0f, 40.0f, 57.0f},
-    {"crossroads-22-orc", 22, RACE_ORC, CLASS_WARRIOR, 1, 1, -441.0f, -2596.0f, 92.0f},
-    {"gromgol-35-troll", 35, RACE_TROLL, CLASS_HUNTER, 1, 0, -12370.0f, 175.0f, 4.0f},
-}};
-constexpr float REAL_CAMP_YARDS = 300.0f;    // the nearest quest camp to a place is looked for this far
-constexpr std::size_t REAL_CAMPS_TRIED = 8;  // camps tried for one with quests, nearest first
-constexpr uint16 REAL_BAG_SLOTS = 16;        // the synthetic bot's free bag slots
-
-Snapshot RealBot(RealPlace const& place, Place const& start)
-{
-    Snapshot bot;
-    bot.level = place.level;
-    bot.race = place.race;
-    bot.cls = place.cls;
-    bot.team = place.team;
-    bot.position = start;
-    bot.runSpeed = QuestPlan::DEFAULT_RUN_SPEED;
-    bot.bagSlots = REAL_BAG_SLOTS;
-    bot.bagFree = REAL_BAG_SLOTS;
-    return bot;
-}
-
-// The place's start: its own position when a quest giver stands within the hub's reach, else the nearest camp that
-// gives quests. False when neither has a giver within the hub's reach
-bool RealStart(QuestIndex const& quests, RealPlace const& place, Place& start, std::string& text)
-{
-    start = {place.mapId, place.x, place.y, place.z};
-    std::size_t givers = quests.GiversNear(place.mapId, place.x, place.y, QuestPlan::HUB_GIVER_YARDS).size();
-    std::string where = Acore::StringFormat("({:.0f}, {:.0f}) on map {}", place.x, place.y, place.mapId);
-    std::string camp = Acore::StringFormat("no camp with quests within {:.0f} yd", REAL_CAMP_YARDS);
-    for (Nearby const& nearby :
-         quests.NearestCamps(place.mapId, place.x, place.y, place.z, REAL_CAMPS_TRIED, REAL_CAMP_YARDS))
-    {
-        QuestCamp const& found = quests.camps[nearby.index];
-        if (found.quests.empty())
-            continue;
-        camp =
-            Acore::StringFormat("camp {} ({} quests, {} places, radius {:.0f} yd, zone {}) at {:.0f} yd", nearby.index,
-                                found.quests.size(), found.places.size(), found.radius, found.zoneId, nearby.distance);
-        if (!givers)
-        {
-            start = {place.mapId, found.x, found.y, found.z};
-            givers = quests.GiversNear(place.mapId, found.x, found.y, QuestPlan::HUB_GIVER_YARDS).size();
-            where = Acore::StringFormat("the camp's centre ({:.0f}, {:.0f})", found.x, found.y);
-        }
-        break;
-    }
-    text = Acore::StringFormat("{} quest givers within {:.0f} yd of {}; nearest {}", givers, QuestPlan::HUB_GIVER_YARDS,
-                               where, camp);
-    return givers > 0;
-}
-
-// The synthetic bot's history: every quest grey for its level, as a bot that levelled through the world has done
-// (prerequisites of the hub's chains met; the grey ones skipped either way), ascending as the index
-std::vector<uint32> GreyHistory(QuestIndex const& quests, uint8 level)
-{
-    std::vector<uint32> ids;
-    for (QuestRecord const& quest : quests.quests)
-        if (Take::IsGrey(quest, level))
-            ids.push_back(quest.id);
-    return ids;
-}
-
-// Every quest the givers within the hub's reach offer, sorted: rewarded, they make the hub dry
-std::vector<uint32> HubQuests(QuestIndex const& quests, Place const& at)
-{
-    std::vector<uint32> ids;
-    for (uint32 const place : quests.GiversNear(at.map, at.x, at.y, QuestPlan::HUB_GIVER_YARDS))
-        for (uint32 const id : quests.QuestsGivenAt(place))
-            ids.push_back(id);
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-    return ids;
 }
 
 // WT36a: what the planner's feed offers by the capability table (QuestExecRules.h): per side and level band (of the
@@ -1163,146 +1070,6 @@ std::vector<uint32> KnownSpells(Player* bot)
 }
 }  // namespace ClassQuestCompletion
 
-// WT14-2: the goal model on real data. The route, quests and services are the real indexes at the real places; the
-// grind spots and the herb node are synthetic (the world has no spot or node index yet, WT16)
-namespace
-{
-constexpr float GOALS_SPOT_XP = 60.0f;  // synthetic grind spots: XP and copper per kill
-constexpr float GOALS_SPOT_COPPER = 30.0f;
-constexpr float GOALS_NODE_COPPER = 400.0f;  // synthetic herb node: what its yield sells for
-constexpr uint32 GOALS_SPOT_ID = 9001;
-constexpr uint32 GOALS_SPOT_GREY_ID = 9002;
-constexpr uint32 GOALS_NODE_ID = 9101;
-constexpr uint32 GOALS_FLUSH = 1000000;
-
-Goals::Situation GoalsSituation(Snapshot const& bot, Place const& start)
-{
-    Goals::Situation situation = GoalHarness::Base(bot.level);
-    uint32 const level = bot.level;
-    Goals::GrindSpot spot =
-        GoalHarness::Spot(GOALS_SPOT_ID, GOALS_SPOT_XP, GOALS_SPOT_COPPER, level > 1 ? level - 1 : 1, level + 1);
-    spot.place = start;
-    Goals::GrindSpot grey = spot;
-    grey.id = GOALS_SPOT_GREY_ID;
-    grey.minLevel = 1;
-    grey.maxLevel = std::max(Goals::GreyLevel(level), 1u);
-    situation.spots = {spot, grey};
-    Goals::GatherNode node;
-    node.id = GOALS_NODE_ID;
-    node.skill = GoalHarness::HERBALISM;
-    node.place = start;
-    node.walkMinutes = 1.0f;
-    node.copperWorth = GOALS_NODE_COPPER;
-    situation.nodes = {node};
-    return situation;
-}
-
-std::string GoalsLine(Goals::Ranked const& ranked)
-{
-    return Acore::StringFormat("  ranked: {}", GoalHarness::Summary(ranked));
-}
-
-// A real option names a hub, camp, spot, node, quest, vendor, item or inn, never the no-hub or no-camp marker
-bool GoalTargetsOk(Goals::GoalPlan const& plan)
-{
-    for (Goals::Option const& option : plan.ranked.options)
-        if (option.target == NO_HUB || option.target == NO_CAMP)
-            return false;
-    return true;
-}
-}  // namespace
-
-bool RunGoalsHarness(ChatHandler* handler)
-{
-    auto const started = std::chrono::steady_clock::now();
-    std::vector<GoalHarness::Check> checks = GoalHarness::SyntheticChecks();
-    std::size_t const synthetic = checks.size();
-    std::vector<std::string> lines;
-    if (!IndexesReady() || !QuestsReady())
-        checks.push_back({"real: data", false, "indexes or quests not ready (see `playerbots planner indexes`)"});
-    else
-    {
-        QuestJobData const data = QuestJobDataNow();
-        RouteContext const context = data.Context();
-        for (RealPlace const& place : REAL_PLACES)
-        {
-            Place start;
-            std::string text;
-            bool const found = RealStart(*data.quests, place, start, text);
-            std::string const name = std::string("real ") + place.name;
-            if (!found)
-            {
-                checks.push_back({name + ": start", false, text});
-                continue;
-            }
-            Snapshot bot = RealBot(place, start);
-            bot.rewardedQuests = GreyHistory(*data.quests, place.level);
-            TakeFixture::Answer(bot, *data.quests);
-            bot.money = GOALS_FLUSH;
-            Goals::GoalPlan const flush = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
-            Goals::GoalPlan const again = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
-            lines.push_back(name + " flush");
-            lines.push_back(GoalsLine(flush.ranked));
-            checks.push_back({name + ": a flush bot's ranking is made, with the quest route among its options",
-                              flush.ranked.ok && (flush.route.orders.empty() ||
-                                                  GoalHarness::Has(flush.ranked, Goals::GoalKind::Quest)),
-                              GoalHarness::Summary(flush.ranked)});
-            checks.push_back({name + ": a flush bot does not choose money-making",
-                              flush.ranked.ok && !flush.ranked.options.empty() &&
-                                  flush.ranked.options.front().kind != Goals::GoalKind::Money,
-                              GoalHarness::Summary(flush.ranked)});
-            checks.push_back({name + ": the same input gives the same ranking",
-                              GoalHarness::SameList(flush.ranked, again.ranked), "determinism"});
-            bot.money = 0;
-            Goals::GoalPlan const broke = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
-            lines.push_back(name + " broke");
-            lines.push_back(GoalsLine(broke.ranked));
-            // Strength SG8: only an earning Choose names at a checkpoint is a money goal; a broke bot's spots and
-            // circuits keep their kind at any level (in its first zone LT1a drops them, its quests pay)
-            checks.push_back({name + ": a broke bot is offered no money option",
-                              broke.ranked.ok && !GoalHarness::Has(broke.ranked, Goals::GoalKind::Money),
-                              GoalHarness::Summary(broke.ranked)});
-            std::vector<GoalLog::Row> const rows = GoalLog::Rows(broke.ranked);
-            bool const rowOk = rows.size() == 1 && !broke.ranked.options.empty() &&
-                               rows[0].choice == Goals::ChoiceWord(broke.ranked.options.front());
-            checks.push_back({name + ": the ranking maps to one goal row", rowOk,
-                              rows.empty() ? std::string("no row") : rows[0].choice + " " + rows[0].reason});
-            // A dry hub: every quest of the hub done; the ranking still holds goals
-            Snapshot dry = bot;
-            std::vector<uint32> const hub = HubQuests(*data.quests, start);
-            std::vector<uint32> done;
-            std::set_union(dry.rewardedQuests.begin(), dry.rewardedQuests.end(), hub.begin(), hub.end(),
-                           std::back_inserter(done));
-            dry.rewardedQuests = std::move(done);
-            TakeFixture::Answer(dry, *data.quests);
-            dry.money = GOALS_FLUSH;
-            Goals::GoalPlan const dryPlan = Goals::PlanGoals(dry, context, GoalsSituation(dry, start));
-            lines.push_back(name + " dry hub");
-            lines.push_back(GoalsLine(dryPlan.ranked));
-            checks.push_back({name + ": a dry hub still ranks goals",
-                              dryPlan.ranked.ok && !dryPlan.ranked.options.empty(),
-                              GoalHarness::Summary(dryPlan.ranked)});
-            checks.push_back({name + ": every option names a real target",
-                              GoalTargetsOk(flush) && GoalTargetsOk(broke) && GoalTargetsOk(dryPlan),
-                              GoalHarness::Summary(dryPlan.ranked)});
-        }
-    }
-    std::size_t failed = 0;
-    for (GoalHarness::Check const& check : checks)
-    {
-        failed += check.pass ? 0 : 1;
-        handler->PSendSysMessage("{} {}: {}", check.pass ? "PASS" : "FAIL", check.name, check.text);
-    }
-    for (std::string const& line : lines)
-        handler->PSendSysMessage("{}", line);
-    std::string const summary = Acore::StringFormat(
-        "PLANNER goals selftest: {}, {} checks ({} synthetic), {} failed, in {} ms, rank {:.1f} us",
-        failed ? "FAIL" : "PASS", checks.size(), synthetic, failed, MsSince(started), GoalHarness::RankMicroseconds());
-    handler->PSendSysMessage("{}", summary);
-    LOG_INFO("playerbots", "{}", summary);
-    return !failed;
-}
-
 bool HandleGoalsCommand(ChatHandler* handler, char const* args)
 {
     std::istringstream in(args ? args : "");
@@ -1310,13 +1077,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     in >> word;
     if (word.empty())
     {
-        handler->SendErrorMessage("Usage: playerbots planner goals selftest | <player name> [route]");
+        handler->SendErrorMessage("Usage: playerbots planner goals <player name> [route]");
         return false;
-    }
-    if (word == "selftest")
-    {
-        RunGoalsHarness(handler);
-        return true;
     }
     if (!IndexesReady() || !QuestsReady())
     {

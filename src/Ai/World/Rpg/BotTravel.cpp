@@ -280,11 +280,11 @@ std::optional<uint32> BotTravel::PaceMs() const
     return std::nullopt;
 }
 
-void BotTravel::NoteMeshMove(MeshMove::Kind kind, uint32 pathType, float lastStep, bool counted)
+void BotTravel::NoteMeshMove(MeshMove::Kind kind, uint32 pathType)
 {
     if (!WorldLog::Active())
         return;
-    if (MeshMove::Note(meshMoves, kind, MeshMove::Classify(pathType, lastStep), counted))
+    if (MeshMove::Note(meshMoves, kind, MeshMove::Classify(pathType)))
     {
         MeshMove::Spot& spot = meshMoves.last[static_cast<size_t>(kind)];
         spot = {bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), bot->GetPositionX(), bot->GetPositionY()};

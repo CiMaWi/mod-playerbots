@@ -101,9 +101,7 @@ float MgTFocusBurstMultiplier::GetValue(Action* action)
 
 float MgTRoomLeashMultiplier::GetValue(Action* action)
 {
-    bool const isFlight =
-        dynamic_cast<FleeAction*>(action) ||
-        dynamic_cast<RunAwayAction*>(action);
+    bool const isFlight = dynamic_cast<FleeAction*>(action);
 
     if (!isFlight)
         return 1.0f;

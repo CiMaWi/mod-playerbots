@@ -22,7 +22,7 @@
 // its place and reach, and the caller hands its status id to travel. tests/go-to-selftest.cpp drives every rule.
 // The same judge serves the other orders of the statuses and of following (WT64g, PLAN 3.20 (8)): an approach of an
 // object (step 4 at any distance, no trip: a stand point not carried is a typed end), each roam sample (RoamCarried)
-// and the route follower's order on its leg (LegCarried).
+// and the route follower's order on its leg (Carried).
 
 #include <algorithm>
 #include <cstdint>
@@ -52,7 +52,7 @@ inline float ApproachBound(float straightYards)
 {
     return std::max(APPROACH_FLOOR_YARDS, Acore::CornerPath::CostBound(straightYards));
 }
-// A roam sample is carried when its path ends this close to it (WT.40: a tuning value, the engine's hop step)
+// A roam sample is carried when its path ends this close to it (WT.40: a tuning value)
 constexpr float ROAM_REACH_YARDS = 5.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's
 // primary order)
@@ -97,12 +97,16 @@ struct Place
     }
 };
 
-// A move is carried when the mesh answers it with a path of class Carried (NORMAL or INCOMPLETE, no hop) whose last
-// point lies within the order's reach of the place asked for. No path, the engine's line, a shortcut, an end far from
-// a polygon, a hop and an incomplete path that ends short of the reach are not carried (PLAN 3.20 (1))
-inline bool Carried(std::uint32_t pathType, float lastStep, float endToPlaceYards, float reach)
+// A move is carried when the mesh answers it with a path of class Carried (NORMAL or INCOMPLETE) whose end lies within
+// the order's reach of the place asked for or, for a place beyond the local range (yards: how far the order goes; 0 for
+// a local one), gains LEG_GAIN_YARDS on it. No path, the engine's line, a shortcut, an end far from a polygon and an
+// incomplete path that ends short of the reach are not carried (PLAN 3.20 (1)). The route follower's order on its leg
+// is this one (WT64g, site 11): anything else is refused, the leg fails, and no other move is tried
+inline bool Carried(std::uint32_t pathType, float endToPlaceYards, float reach, float yards = 0.0f)
 {
-    return MeshMove::Classify(pathType, lastStep) == MeshMove::Class::Carried && endToPlaceYards <= reach;
+    if (MeshMove::Classify(pathType) != MeshMove::Class::Carried)
+        return false;
+    return yards <= LOCAL_RANGE_YARDS ? endToPlaceYards <= reach : endToPlaceYards + LEG_GAIN_YARDS < yards;
 }
 
 // A place order the mesh does not carry to the place itself (pathing PA129: a vendor's spawn on floor behind its
@@ -119,35 +123,22 @@ inline bool AsksPlaceRegion(bool trips, bool carried, TravelWalk::ProbeWhy why)
 
 // A roam sample (WT64g, site 15): carried as any order, its path ending within ROAM_REACH_YARDS of the sample; one that
 // is not is dropped and the next drawn. No end far from a polygon and no incomplete path that ends short
-inline bool RoamCarried(std::uint32_t pathType, float lastStep, float endToSampleYards)
+inline bool RoamCarried(std::uint32_t pathType, float endToSampleYards)
 {
-    return Carried(pathType, lastStep, endToSampleYards, ROAM_REACH_YARDS);
-}
-
-// The route follower's order on one path answer (WT64g, site 11): its class is Carried (a walk link's hop that the link
-// counts itself is taken: hopTaken) and its end lies within reach of the place or, for a place beyond the local range,
-// gains LEG_GAIN_YARDS on it. Anything else is refused: the leg fails, and no other move is tried
-inline bool LegCarried(std::uint32_t pathType, float lastStep, bool hopTaken, float endToPlaceYards, float yards,
-                       float reach)
-{
-    MeshMove::Class const cls = MeshMove::Classify(pathType, lastStep);
-    if (cls != MeshMove::Class::Carried && !(hopTaken && cls == MeshMove::Class::Hop))
-        return false;
-    return yards <= LOCAL_RANGE_YARDS ? endToPlaceYards <= reach : endToPlaceYards + LEG_GAIN_YARDS < yards;
+    return Carried(pathType, endToSampleYards, ROAM_REACH_YARDS);
 }
 
 // A walk off the graph's probe (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
-// follower's order from the walk's start to its end, aim (LegCarried without a counted hop, TravelWalk::REACH_YARDS as
-// the follower's), on an answer with points. The probe asks the order's own call (one search since pathing PA115b), so
-// an end the follower's order would refuse refuses the piece before the bot sets out (WT64i round 4: a way that stops
-// more than REACH_YARDS short within the local range)
+// follower's order from the walk's start to its end, aim (Carried, TravelWalk::REACH_YARDS as the follower's), on an
+// answer with points. The probe asks the order's own call (one search since pathing PA115b), so an end the follower's
+// order would refuse refuses the piece before the bot sets out (WT64i round 4: a way that stops more than REACH_YARDS
+// short within the local range)
 inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::ProbePoint const& start,
                          TravelWalk::ProbePoint const& aim)
 {
     return answer.result && !answer.points.empty() &&
-           LegCarried(answer.type, MeshMove::LastStep(answer.points), false,
-                      TravelWalk::Distance(answer.points.back(), aim), TravelWalk::Distance(start, aim),
-                      TravelWalk::REACH_YARDS);
+           Carried(answer.type, TravelWalk::Distance(answer.points.back(), aim), TravelWalk::REACH_YARDS,
+                   TravelWalk::Distance(start, aim));
 }
 
 // A walk a bounded search measured (pathing PA.26 item 2: a route's direct walk, a trip's leave and join): the walked
@@ -156,8 +147,7 @@ inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::Prob
 inline std::optional<float> WalkWithin(TravelWalk::StepAnswer const& answer, TravelWalk::ProbePoint const& aim)
 {
     if (!answer.result || answer.points.size() < 2 || answer.why == TravelWalk::ProbeWhy::TooLong ||
-        !LegCarried(answer.type, MeshMove::LastStep(answer.points), false,
-                    TravelWalk::Distance(answer.points.back(), aim), 0.0f, TravelWalk::REACH_YARDS))
+        !Carried(answer.type, TravelWalk::Distance(answer.points.back(), aim), TravelWalk::REACH_YARDS))
         return std::nullopt;
 
     float yards = 0.0f;
@@ -191,11 +181,13 @@ inline bool ArrivedAtGiver(bool tripEndsOnGiver, float botToGiverYards)
     return tripEndsOnGiver && botToGiverYards <= ARRIVED_YARDS;
 }
 
-// The bound an approach's judge takes (pathing PA199c, G538): the one its region search was given, the straight line
-// to the target, so that a shorter line to the end found does not refuse the way it found; the line judged without one
-inline float JudgeBound(float searchBound, float straightYards)
+// The bound an approach's judge takes (pathing PA199c, G538, PB13j): the region search's rule, ApproachBound of the
+// straight line to the target, for the farther of the search's place and the bot's now. So a shorter line to the end
+// found, or to the target along a way round, does not refuse the way found, and a bot taken farther off keeps a way
+// back. Without a search (searchBound 0): the line judged
+inline float JudgeBound(float searchBound, float targetYards, float straightYards)
 {
-    return searchBound > 0.0f ? searchBound : ApproachBound(straightYards);
+    return searchBound > 0.0f ? std::max(searchBound, ApproachBound(targetYards)) : ApproachBound(straightYards);
 }
 
 // Whether a failed end writes its marks (WT64i): the Stuck row and the place refused for a while (step 2). A quiet
@@ -297,9 +289,11 @@ inline constexpr CauseRow CAUSES[] = {
     {"unsupported", StatusEnd::Outcome::Abandoned},  // a leg type the follower does not run (none since WT19)
     {"interrupted", StatusEnd::Outcome::Interrupted},
     {"held", StatusEnd::Outcome::Interrupted},
-    {"reset", StatusEnd::Outcome::Interrupted},   // TripHold::Reset
-    {"status", StatusEnd::Outcome::Interrupted},  // a follow trip a status's trip replaced (RpgStatus::BeginTrip)
-    {"near", StatusEnd::Outcome::Finished},       // a follow trip dropped for a near way (FollowFar::AfterSearch)
+    {"reset", StatusEnd::Outcome::Interrupted},    // TripHold::Reset
+    {"status", StatusEnd::Outcome::Interrupted},   // a follow trip a status's trip replaced (RpgStatus::BeginTrip)
+    {"ghost", StatusEnd::Outcome::Interrupted},    // a trip a ghost's trip replaced (RpgStatus::BeginGhostTrip)
+    {"revived", StatusEnd::Outcome::Interrupted},  // a ghost's trip, at the revive (RpgStatus::GhostRevived)
+    {"near", StatusEnd::Outcome::Finished},        // a follow trip dropped for a near way (FollowFar::AfterSearch)
     {"order", StatusEnd::Outcome::Ordered},
     {"stopped", StatusEnd::Outcome::Ordered},
     {"sick", StatusEnd::Outcome::Sick},

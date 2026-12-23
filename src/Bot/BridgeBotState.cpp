@@ -7,7 +7,6 @@
 #include "BridgeBotState.h"
 
 #include <algorithm>
-#include <chrono>
 #include <list>
 #include <optional>
 #include <thread>
@@ -19,12 +18,15 @@
 #include "BankMailService.h"
 #include "BankMailState.h"
 #include "BotKind.h"
+#include "BotPastMgr.h"
 #include "BotRecordMgr.h"
+#include "BotTravel.h"
 #include "BridgeAbilities.h"
 #include "BridgeAround.h"
 #include "BridgeAuctionTopic.h"
 #include "BridgeBotFacts.h"
 #include "BridgeBotTopics.h"
+#include "BridgeBotTraits.h"
 #include "BridgeGroupTopic.h"
 #include "BridgeItemsTopic.h"
 #include "BridgeKnowledgeRules.h"
@@ -45,21 +47,27 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "HeldTrip.h"
 #include "ItemDemand.h"
 #include "ItemUse.h"
 #include "ItemUseKinds.h"
 #include "LootObjectStack.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PursuitRules.h"
 #include "QuestDef.h"
+#include "QuestFailRecord.h"
+#include "QuestLogWalk.h"
 #include "RecordWords.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -106,6 +114,43 @@ void ReadInventory(Player* bot, std::vector<BotStateItem>& items)
     items.insert(items.end(), carried.begin(), carried.end());
 }
 
+// The reason the bridge tells for a give-up cause; empty: none to tell
+char const* GiveUpReason(std::string_view cause)
+{
+    namespace L = BridgeTexts::Lookups;
+    if (cause == Pursuit::TIMEOUT)
+        return L::QUEST_NO_TIME;
+    if (cause == Pursuit::NO_ENDER)
+        return L::QUEST_NO_ENDER;
+    if (cause == "no_target" || cause == "no_place" || cause == "no_stand" || cause == "locked")
+        return L::QUEST_NOTHING_FOUND;
+    return cause == "quest_failed" ? L::QUEST_TOO_HARD : "";
+}
+
+// The newest quests the bot gave up and neither holds nor has done since
+constexpr std::size_t GIVEN_UP_SHOWN = 3;
+
+void ReadGivenUpQuests(Player* bot, std::vector<BotStateItem>& items)
+{
+    std::vector<std::pair<std::uint32_t, QuestFail::Row>> rows = QuestFailRecord::RowsOf(bot->GetGUID().GetCounter());
+    std::sort(rows.begin(), rows.end(),
+              [](auto const& a, auto const& b) { return a.second.lastTime > b.second.lastTime; });
+    std::size_t shown = 0;
+    for (auto const& [questId, row] : rows)
+    {
+        if (shown >= GIVEN_UP_SHOWN)
+            break;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest || InLog(bot, questId) || bot->GetQuestRewardStatus(questId))
+            continue;
+        BotStateItem item{quest->GetTitle()};
+        item.code = 3;
+        item.text = GiveUpReason(row.lastCause);
+        items.push_back(std::move(item));
+        ++shown;
+    }
+}
+
 void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
 {
     QuestStatusMap& statuses = bot->getQuestStatusMap();
@@ -132,6 +177,7 @@ void ReadQuests(Player* bot, std::vector<BotStateItem>& items)
                                                                    : 0;
         items.push_back(std::move(item));
     }
+    ReadGivenUpQuests(bot, items);
 }
 
 void ReadCooldowns(Player* bot, std::vector<BotStateItem>& items)
@@ -250,28 +296,27 @@ void ReadPlaces(Player* bot, std::vector<BotStateItem>& items)
     Topics::PlacesItems(in, items);
 }
 
-// One search on this thread, as a route worker would run it (RouteService.h): its PerfMonitor row is the cost
-void ReadRoute(Player* bot, std::string const& argument, std::vector<BotStateItem>& items)
+// The bot's own trip when it leads to the place asked, else one search on this thread
+void ReadRoute(Player* bot, PlayerbotAI* ai, std::string const& argument, std::vector<BotStateItem>& items)
 {
     Topics::RouteInput in;
-    std::optional<TravelRoute::Point> const goal = TravelPlaces::Resolve(argument);
-    in.known = goal.has_value();
-    TravelPlaces::Place const* named = TravelPlaces::Find(argument);
-    in.place = named ? named->name : BridgeTexts::Lookups::ROUTE_LITERAL_PLACE;
-    if (goal)
+    std::optional<NamedPlace> const place = ResolvePlace(bot, argument);
+    in.known = place.has_value();
+    if (place)
     {
-        auto const started = std::chrono::steady_clock::now();
-        TravelRoute::Request const request(TravelRoute::FillSnapshot(bot, 0), *goal);
-        std::shared_ptr<TravelRoute::StuckEdges const> const stuck = TravelRoute::StuckBook::Instance().Current();
-        // Without flight maps a flyer's fly legs are priced, not flown: flight searches run only on the route
-        // service's workers (contract C3)
-        TravelRoute::Params params = TravelRoute::ConfiguredParams();
-        params.flightMaps = nullptr;
-        in.route = TravelRoute::Search(TravelGraph::Instance(), request, *stuck, params);
-        auto const us =
-            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
-        if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "bridge route topic"))
-            row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
+        in.place = place->name;
+        in.goal = {place->mapId, place->x, place->y, place->z};
+        if (HeldTrip const* held = ai->GetTravel().Trip())
+        {
+            in.tripEnd = {held->dest.GetMapId(), held->dest.GetPositionX(), held->dest.GetPositionY(),
+                          held->dest.GetPositionZ()};
+            in.tripLegs = held->trip.legs;
+            in.tripLeg = held->trip.legIdx;
+            in.legGoneSeconds = held->trip.legStartMs ? GetMSTimeDiffToNow(held->trip.legStartMs) / IN_MILLISECONDS : 0;
+            in.farePaid = held->trip.taxiActivated;
+        }
+        if (!Topics::OnTheWay(in))
+            in.route = TravelRoute::SearchNow(bot, in.goal, "bridge route topic");
     }
     Topics::RouteItems(in, items);
 }
@@ -369,9 +414,23 @@ void ReadRecord(Player* bot, RecordReader reader, char const* (*word)(uint8_t), 
     uint32 const self = bot->GetGUID().GetCounter();
     std::vector<RecordRules::Row> const rows = BotRecordMgr::Instance().Rows(self);
     uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    std::vector<PastRules::Colour> colours;  // LC20a: a major event row carries the bot's colour line of it
+    bool coloursRead = false;
     for (RecordWords::Entry& entry : reader(rows, self, now, GameLookup()))
-        items.push_back(
-            {std::move(entry.Name), entry.Value, entry.Extra, entry.Code, std::move(entry.Text), word(entry.Code)});
+    {
+        BotStateItem item{std::move(entry.Name), entry.Value,     entry.Extra, entry.Code,
+                          std::move(entry.Text), word(entry.Code)};
+        if (entry.EventId)
+        {
+            if (!coloursRead)
+                colours = BotPastMgr::Instance().Colours(self);
+            coloursRead = true;
+            item.event = entry.EventId;
+            if (PastRules::Colour const* colour = PastRules::ColourOf(colours, entry.EventId))
+                item.colour = colour->Text;
+        }
+        items.push_back(std::move(item));
+    }
 }
 
 std::vector<RecordWords::Entry> LatelyEntries(std::vector<RecordRules::Row> const& rows, uint32 self, uint32 now,
@@ -817,6 +876,10 @@ Topics::GroupInput GroupInputOf(Player* bot)
     namespace L = BridgeTexts::Lookups;
     Topics::GroupInput in;
     Group* group = bot->GetGroup();
+    // An invitation join_group can take. A bot inviting from no group holds one of its own making: not told
+    if (Group const* invite = bot->GetGroupInvite(); invite && invite->GetLeaderGUID() != bot->GetGUID())
+        if (Player const* leader = ObjectAccessor::FindPlayer(invite->GetLeaderGUID()))
+            in.invitedTo = leader->GetName();
     if (group)
     {
         in.grouped = true;
@@ -992,7 +1055,7 @@ constexpr TopicReader Readers[] = {
      [](TopicSource const& in, Items& items) { Topics::PlanItems(PlanInputOf(in.Bot, in.Ai), items); }},
     {BotStateTopic::Options,
      [](TopicSource const& in, Items& items) { Topics::OptionsItems(PlanInputOf(in.Bot, in.Ai), items); }},
-    {BotStateTopic::Route, [](TopicSource const& in, Items& items) { ReadRoute(in.Bot, in.Argument, items); }},
+    {BotStateTopic::Route, [](TopicSource const& in, Items& items) { ReadRoute(in.Bot, in.Ai, in.Argument, items); }},
     {BotStateTopic::QuestPlan,
      [](TopicSource const& in, Items& items) { Topics::QuestPlanItems(PlanInputOf(in.Bot, in.Ai), items); }},
     {BotStateTopic::Bags, [](TopicSource const& in, Items& items) { ReadBags(in.Bot, in.Ai, items); }},
@@ -1203,15 +1266,12 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.looting = !context->GetValue<LootObject>("loot target")->Get().IsEmpty();
     facts.resting =
         bot->IsSitState() && (bot->HasAuraType(SPELL_AURA_MOD_REGEN) || bot->HasAuraType(SPELL_AURA_MOD_POWER_REGEN));
-    // Status fields only: TravelTarget::isActive() asks the destination, which evaluates calculated values.
-    if (TravelTarget* travel = context->GetValue<TravelTarget*>("travel target")->Get())
+    // The trip the bot holds and the quest its status works on; at an order's start no quest may be picked yet
+    facts.travelling = ai->GetTravel().Trip() != nullptr;
+    if (auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data))
     {
-        facts.travelling = travel->getStatus() == TRAVEL_STATUS_TRAVEL;
-        facts.working = travel->getStatus() == TRAVEL_STATUS_WORK;
-        TravelDestination* destination = travel->getDestination();
-        Quest const* quest =
-            (facts.travelling || facts.working) && destination ? destination->GetQuestTemplate() : nullptr;
-        if (quest)
+        facts.working = !facts.travelling;
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(doing->questId))
             facts.questTitle = quest->GetTitle();
     }
 
@@ -1239,11 +1299,9 @@ bool ReadBotState(ObjectGuid const& botGuid, ObjectGuid const& partnerGuid, BotS
     facts.passive = ai->HasStrategy("passive", BOT_STATE_NON_COMBAT);
     // Groups-2 GR20: the group's open keys (purpose, aim, wish, wish_state)
     facts.open = Topics::GroupKeys(GroupInputOf(bot));
-    // The defaults are FormationValue's chaos formation and ManaSaveLevelValue's 1.0; nothing is stored here.
+    // The defaults are FormationValue's chaos formation; nothing is stored here.
     if (UntypedValue* formation = context->GetUntypedValue("formation"))
         facts.formation = formation->Save() != "chaos";
-    if (Value<double>* level = context->GetValue<double>("mana save level"))
-        facts.saveMana = level->Get() > 1.0;
     if (Value<std::list<ObjectGuid>>* targets = context->GetValue<std::list<ObjectGuid>>("focus heal targets"))
         facts.focusHeal = !targets->Get().empty();
     facts.freeBagSlots = bot->GetFreeInventorySpace();
@@ -1302,13 +1360,40 @@ bool ReadBotStateTopic(ObjectGuid const& botGuid, BotStateTopic topic, std::stri
     return true;
 }
 
-std::optional<std::string> KnownTownSpot(Player* bot, std::string const& text)
+std::optional<NamedPlace> ResolvePlace(Player* bot, std::string const& text)
 {
+    if (std::optional<TravelRoute::Point> const literal = TravelPlaces::ParseLiteral(text))
+        return NamedPlace{
+            literal->mapId, literal->x, literal->y, literal->z, BridgeTexts::Lookups::ROUTE_LITERAL_PLACE, text};
+
+    Knowledge::MapPoint const from = PointOf(bot);
+    std::vector<NameCandidate> candidates;
+    for (TravelPlaces::Place const& place : TravelPlaces::All())
+    {
+        float const yards = place.at.mapId == from.mapId
+                                ? Knowledge::Yards(from, {place.at.mapId, place.at.x, place.at.y, place.at.z})
+                                : 1.0e9f;
+        candidates.push_back({place.name, candidates.size(), yards});
+    }
+    if (NameResult const match = ResolveName(text, candidates); match.Kind != NameMatch::None)
+    {
+        TravelPlaces::Place const& place = TravelPlaces::All()[match.Index];
+        return NamedPlace{place.at.mapId, place.at.x, place.at.y, place.at.z, place.name, place.name};
+    }
+
     std::shared_ptr<Planner::PlannerIndexes const> const index = Planner::Indexes();
     if (!index)
         return std::nullopt;
-    Knowledge::MapPoint const from = PointOf(bot);
-    return Knowledge::TownSpot(KnowledgeOf(bot), Knowledge::TownCandidates(*index, from, &AreaName), from, text);
+    std::optional<Knowledge::MapPoint> tripEnd;
+    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+        if (HeldTrip const* held = ai->GetTravel().Trip())
+            tripEnd = {held->dest.GetMapId(), held->dest.GetPositionX(), held->dest.GetPositionY(),
+                       held->dest.GetPositionZ()};
+    std::optional<Knowledge::TownMatch> const town = Knowledge::TownSpot(
+        KnowledgeOf(bot), Knowledge::TownCandidates(*index, from, &AreaName, tripEnd), from, text, tripEnd);
+    if (!town)
+        return std::nullopt;
+    return NamedPlace{town->at.mapId, town->at.x, town->at.y, town->at.z, town->name, town->literal};
 }
 
 std::vector<NameCandidate> CarriedItemNames(Player* bot)
@@ -1347,5 +1432,51 @@ std::vector<NameCandidate> KnownSpellNames(Player* bot)
         candidates.push_back({spell->SpellName[0], spellId, 0.0f});
     }
     return candidates;
+}
+
+bool ReadPastEvent(ObjectGuid const& botGuid, uint32_t eventId, PastEvent& event)
+{
+    event = PastEvent{};
+    if (std::this_thread::get_id() != PlayerbotThreadCheck::worldThread.load(std::memory_order_relaxed) ||
+        !botGuid.IsPlayer())
+        return false;
+
+    uint32 const self = botGuid.GetCounter();
+    std::vector<RecordRules::Row> const rows = BotRecordMgr::Instance().Rows(self);
+    auto const row = std::find_if(rows.begin(), rows.end(), [eventId](RecordRules::Row const& held)
+                                  { return held.EventId == eventId && !held.Expires; });
+    if (row == rows.end())
+        return false;
+
+    GameLookup lookup;
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    event.eventId = eventId;
+    event.kind = RecordRules::Word(row->EventKind);
+    event.text = RecordWords::Sentence(*row, self, lookup);
+    event.daysAgo = RecordWords::Age(row->Time, now) / RecordWords::SECONDS_PER_DAY;
+    // The participants are the event's bots (one event id for all of them); a real player of the row is none
+    std::vector<uint32> guids{self};
+    for (RecordWords::Token const& token : RecordWords::Tokens(row->Others))
+        if (token.Type == 'b' && std::find(guids.begin(), guids.end(), token.Id) == guids.end())
+            guids.push_back(token.Id);
+    for (uint32 const guid : guids)
+    {
+        std::optional<RecordWords::Person> const person = lookup.Character(guid);
+        if (!person)
+            continue;
+
+        ObjectGuid const whoGuid = ObjectGuid::Create<HighGuid::Player>(guid);
+        PastParticipant who;
+        who.guid = whoGuid.GetRawValue();
+        who.name = person->Name;
+        BotPersonality personality;
+        if (ReadBotPersonality(whoGuid, personality))
+            who.traits = std::move(personality.words);
+        std::vector<PastRules::Colour> const colours = BotPastMgr::Instance().Colours(guid);
+        if (PastRules::Colour const* colour = PastRules::ColourOf(colours, eventId))
+            who.colour = colour->Text;
+        event.participants.push_back(std::move(who));
+    }
+    return true;
 }
 }  // namespace PlayerbotBridge
