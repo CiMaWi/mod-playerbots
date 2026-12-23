@@ -8,6 +8,7 @@
 // g++ -std=c++20 -I src/Bot/Battleground -I src/Bot/Battleground/Maps tests/bg-alterac-selftest.cpp -o /tmp/bg-alterac
 
 #include <cstdio>
+#include <optional>
 
 #include "AlteracRules.h"
 
@@ -92,7 +93,8 @@ void TestOpening()
     Check(!Find(tasks, TaskKind::Take, Alterac::MINE), "nobody goes into a mine by default");
     Alterac::Rules miners;
     miners.MineHands = 2;
-    Check(Find(Alterac::Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE), "with hands, some do");
+    Check(Find(Alterac::Tasks(Army(40, {0, 0}), Opening(), miners), TaskKind::Take, Alterac::MINE),
+          "with hands, some do");
     Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
     Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
     Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&
@@ -197,27 +199,64 @@ void TestCaptain()
 {
     Alterac::Field field = Opening();
     field.CaptainRally = {1050, 150};
-    std::vector<Task> tasks = Alterac::Tasks(Army(40, {0, 0}), field);
-    Task const* captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && Straight(captain->At, field.CaptainRally) < 1.0f, "captain: they gather before his house");
+    auto const goal = [&](SideState const& state)
+    {
+        std::vector<Task> const tasks = Alterac::Tasks(state, field);
+        Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
+        return captain ? std::optional<Point>(captain->At) : std::nullopt;
+    };
+    auto const waits = [&](SideState const& state)
+    { return goal(state) && Straight(*goal(state), field.CaptainRally) < 1.0f; };
+    auto const goesIn = [&](SideState const& state)
+    { return goal(state) && Straight(*goal(state), *field.Captain) < 1.0f; };
+
+    Check(waits(Army(40, {0, 0})), "captain: they gather before his house");
     SideState few = Army(40, {0, 0});
-    for (int i = 0; i < 7; ++i)
+    TaskKey key;
+    key.Kind = TaskKind::BossGroup;
+    key.Place = Alterac::CAPTAIN;
+    for (int i = 0; i < 13; ++i)
+        few.Members[i].Holds = key;
+
+    for (int i = 0; i < 5; ++i)
         few.Members[i].At = field.CaptainRally;
 
-    tasks = Alterac::Tasks(few, field);
-    captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && Straight(captain->At, field.CaptainRally) < 1.0f, "captain: seven wait for one more");
-    few.Members[7].At = field.CaptainRally;
-    tasks = Alterac::Tasks(few, field);
-    captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && Straight(captain->At, *field.Captain) < 1.0f, "captain: eight go in");
-    for (int i = 0; i < 4; ++i)
+    Check(waits(few), "captain: five wait for one more");
+    for (int i = 20; i < 30; ++i)
+        few.Members[i].At = field.CaptainRally;
+
+    Check(waits(few), "captain: who is there for the tower does not count");
+    few.Members[5].At = field.CaptainRally;
+    Check(goesIn(few), "captain: six of his group go in");
+    for (int i = 0; i < 3; ++i)
         few.Members[i].At = {0, 0};
 
-    few.Members[7].At = *field.Captain;
-    tasks = Alterac::Tasks(few, field);
-    captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
-    Check(captain && Straight(captain->At, *field.Captain) < 1.0f, "captain: once inside, four fight on");
+    few.Members[5].At = *field.Captain;
+    Check(goesIn(few), "captain: once inside, three fight on");
+
+    SideState persons = Army(40, {0, 0});
+    for (int i = 0; i < 27; ++i)
+        persons.Members[i].Human = true;
+
+    Check(goal(persons).has_value(), "captain: thirteen beside the persons are a group");
+    persons.Members[27].Human = true;
+    Check(!goal(persons), "captain: with fewer nobody waits for persons");
+}
+
+void TestOurCaptain()
+{
+    Alterac::Field field = Opening();
+    field.OurCaptain = {150, 0};
+    Alterac::Rules rules;
+    rules.CaptainGuards = 10;
+    auto const saves = [&](Point const& from)
+    { return Find(Alterac::Tasks(Army(40, from), field, rules), TaskKind::Relieve, Alterac::OUR_CAPTAIN) != nullptr; };
+    Check(!saves({200, 0}), "our captain: while he is left alone nobody goes to him");
+    field.CaptainCalls = true;
+    Check(saves({200, 0}), "our captain: some ride back when he calls");
+    Check(!saves({3000, 0}), "our captain: too far away to come in time");
+    rules.CaptainGuards = 0;
+    Check(!saves({200, 0}), "our captain: without the rule nobody goes");
 }
 }  // namespace
 
@@ -226,6 +265,7 @@ int main()
     TestOpening();
     TestFirm();
     TestCaptain();
+    TestOurCaptain();
     TestTowers();
     TestBoss();
     std::printf("bg-alterac selftest: %d passed, %d failed\n", passed, failed);

@@ -35,10 +35,15 @@ struct MapRules
     uint8_t CarrierWaits = 0;   // Task::WaitsFor
     uint8_t Muster = 0;         // so many wait for each other before they go for their flag (SideMuster.h); 0: nobody
     uint8_t MusterSeconds = 20;
+    uint8_t MusterKeeps = 0;  // who has fewer on the way with it turns back to the point (SideMuster.h). 0: never
     // So do those who go after the carrier of our flag, once it has crossed the middle. 1: always, 2: while both are
     // out
     uint8_t MusterHunt = 0;
     std::optional<Point> MusterAt;
+    bool MusterHome = false;  // MusterAt is on the own terrace, not in the field (Warsong)
+    // Who goes for a flag and is not in a fight yet turns back to the muster point before so many enemies more than
+    // ours (SideMuster.h). 0: never
+    uint8_t Shuns = 0;
     bool OneLane = false;       // who goes for their flag crosses the field on one way
     uint8_t Lane = ANY_LANE;    // that one
     bool QuietLane = false;     // our carrier takes the way with the fewest enemies the side knows of

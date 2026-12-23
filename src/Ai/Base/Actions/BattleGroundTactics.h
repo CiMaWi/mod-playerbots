@@ -154,6 +154,7 @@ protected:
     bool protectFC();
     bool ClearObsoleteWsgFollow();
     void SuspendWsgRouteProgress();
+    bool IsNearWsgMuster();  // of the point its side gathers at, when it is to wait there
     void ClearWsgRoute();
 
 private:

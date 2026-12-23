@@ -2017,6 +2017,9 @@ bool BGTactics::ExecuteWsgRoute()
     _wsgState._wsgRouteBlocked = false;
     ValidateWsgRoute();
     UpdateWsgRouteLane();
+    // A corridor that leads past the gathering point goes on far behind it
+    if (IsNearWsgMuster())
+        ClearWsgRoute();
     CheckWsgRouteProgress();
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
     if (lastMove.priority > MovementPriority::MOVEMENT_NORMAL &&
@@ -2043,10 +2046,26 @@ bool BGTactics::ExecuteWsgRoute()
         return moved;
     }
 
+    // Nor does it jump down from the level it is to wait on
+    if (IsNearWsgMuster())
+        return false;
+
     WsgJumpResult jumpResult = WsJumpDown();
     if (jumpResult == WsgJumpResult::Blocked)
         _wsgState._wsgRouteBlocked = true;
     return jumpResult == WsgJumpResult::Moved;
+}
+
+bool BGTactics::IsNearWsgMuster()
+{
+    constexpr float walksStraight = 150.0f;
+    constexpr float sameLevel = 12.0f;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
+        return false;
+
+    PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
+    return goal.isSet() && std::fabs(goal.z - bot->GetPositionZ()) < sameLevel;
 }
 
 bool BGTactics::CanStartWsgRouteFallback()
@@ -2067,7 +2086,7 @@ bool WsgObjectiveApproachAction::Execute(Event /*event*/) { return moveToObjecti
 
 bool WsgObjectiveCorridorAction::isUseful()
 {
-    return CanStartWsgRouteFallback() && WsgObjectiveRouteAction::isUseful();
+    return CanStartWsgRouteFallback() && !IsNearWsgMuster() && WsgObjectiveRouteAction::isUseful();
 }
 
 bool WsgObjectiveCorridorAction::Execute(Event /*event*/) { return selectObjectiveWp(vPaths_WS); }
@@ -2163,7 +2182,10 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
     if (task.WaitsAt)
     {
-        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
+        constexpr float aboveTerraces = 45.0f;
+        Position point(task.WaitsAt->X, task.WaitsAt->Y);
+        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
+                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
         constexpr float musterSpread = 8.0f;
         return bot->GetRandomPoint(point, musterSpread);
     }
@@ -2301,6 +2323,8 @@ bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
         if (chief && chief->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
             objective = chief;
     }
+    else if (place == Alterac::OUR_CAPTAIN)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_H_CAPTAIN : AV_CPLACE_A_CAPTAIN);
     else if (place == Alterac::MINE)
         objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_MINE_S_3 : AV_CPLACE_MINE_N_3);
 
@@ -2393,6 +2417,7 @@ bool BGTactics::selectObjective(bool reset)
         case BATTLEGROUND_AV:
         {
             BattlegroundAV* av = static_cast<BattlegroundAV*>(bg);
+            Steering::ForgetWalkBeside(botAI);
             // With an objective nothing below picks another
             if (TakeAlteracTask(av, BgObjective) && !BgObjective)
                 return true;
@@ -4872,6 +4897,12 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     if (bgType == BATTLEGROUND_RB)
         bgType = bg->GetBgTypeID(true);
 
+    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
+    constexpr uint32 captureTime = 11000;
+    bool const isPressing = _pressedMs && GetMSTimeDiffToNow(_pressedMs) < captureTime;
+    if (bgType == BATTLEGROUND_AV && getName() == "check flag" && !isPressing && !PressesFlag())
+        return false;
+
     // Initialize vectors for nearby objects and players
     GuidVector closeObjects;
     GuidVector closePlayers;
@@ -4999,7 +5030,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     }
 
     // If we found a valid flag/base to interact with
-    if (bgType != BATTLEGROUND_WS && bgType != BATTLEGROUND_AV)
+    if (bgType != BATTLEGROUND_WS && (bgType != BATTLEGROUND_AV || presses))
     {
         if (presses && targetFlag && bot->CanUseBattlegroundObject(targetFlag))
         {
@@ -5008,7 +5039,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                               targetFlag->GetPositionZ()) ||
                        bot->isMoving();
         }
-        else if (targetFlag)
+        else if (targetFlag && bgType != BATTLEGROUND_AV)
         {
             // Engage an enemy at the flag before attempting the capture
             if (Unit* enemy = PlaceHold::EnemyAtFlag(botAI, targetFlag, flagRange * 2.0f))

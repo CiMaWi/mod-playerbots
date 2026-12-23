@@ -19,6 +19,7 @@ constexpr PlaceId NODES = 15;
 constexpr PlaceId CAPTAIN = 15;
 constexpr PlaceId BOSS = 16;
 constexpr PlaceId MINE = 17;
+constexpr PlaceId OUR_CAPTAIN = 18;
 
 struct Node
 {
@@ -33,10 +34,12 @@ struct Node
 
 struct Field
 {
-    std::vector<Node> Ours;        // built by us
-    std::vector<Node> Theirs;      // in the order we come by them
-    Node Middle;                   // the graveyard nobody has at the start
-    std::optional<Point> Captain;  // theirs, while alive
+    std::vector<Node> Ours;           // built by us
+    std::vector<Node> Theirs;         // in the order we come by them
+    Node Middle;                      // the graveyard nobody has at the start
+    std::optional<Point> Captain;     // theirs, while alive
+    std::optional<Point> OurCaptain;  // while alive
+    bool CaptainCalls = false;        // ours fights: his shout is heard in the whole valley
     std::optional<Point> Boss;
     Point Rally;         // where the side gathers before their boss
     Point CaptainRally;  // and before their captain's house
@@ -54,6 +57,7 @@ struct Rules
     int RecallHands = 5;  // the fewest that ride back to a place of ours
     int CaptainHands = 13;
     int CaptainLeast = 8;    // gathered before his house, then they go in: he kills fewer one by one
+    int CaptainGuards = 0;   // ride back when ours calls and nobody has seen how many are there; 0: never
     int Healers = 3;         // with those who go for a captain or a boss
     int TowersForBoss = 2;   // burnt before the boss is worth a try: each takes strength from him
     size_t Window = 2;       // so many of their places are attacked at a time
@@ -65,6 +69,7 @@ struct Rules
 namespace Detail
 {
 constexpr float WORTH_BOSS = 75.0f;
+constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
 constexpr float WORTH_HOLD_TOWER = 70.0f;
 constexpr float WORTH_GRAVEYARD_BACK = 62.0f;
@@ -97,6 +102,7 @@ public:
         for (Node const& node : _field.Ours)
             WinBack(node);
 
+        SaveCaptain();
         if (_rules.MineHands && !_field.MineIsOurs)
             Add(TaskKind::Take, MINE, _field.Mine, Share(_rules.MineHands), 1, WORTH_MINE);
 
@@ -201,6 +207,24 @@ private:
         task.End = TaskEnd::Relieved;
     }
 
+    void SaveCaptain()
+    {
+        if (!_rules.CaptainGuards || !_field.OurCaptain || !_field.CaptainCalls)
+            return;
+
+        Point const& at = *_field.OurCaptain;
+        int const foes = Foes(at);
+        int const hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : Share(_rules.CaptainGuards);
+        // He holds out for about a minute
+        constexpr float holdsOut = 60.0f;
+        if (hands > std::max(_hands / 2, 1) || SecondsFor(at, hands) > holdsOut)
+            return;
+
+        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2, WORTH_OUR_CAPTAIN);
+        task.End = TaskEnd::Relieved;
+        task.Together = true;
+    }
+
     void Hold(Node const& node)
     {
         if (node.Assault != Side::Us)
@@ -245,13 +269,14 @@ private:
     }
 
     // Enough of ours are gathered near him; once they fight they go on when some of them have fallen
-    bool GoesIn(Point const& at, float yards, int needed) const
+    template <typename Counts>
+    bool GoesIn(Point const& at, float yards, int needed, Counts const& counts) const
     {
         auto const within = [&](float radius)
         {
             return static_cast<int>(
                 std::ranges::count_if(_state.Members, [&](Member const& member)
-                                      { return member.Alive && Straight(member.At, at) <= radius; }));
+                                      { return member.Alive && counts(member) && Straight(member.At, at) <= radius; }));
         };
         int const gathered = within(yards);
         return gathered >= needed || (within(AT_BOSS) && 2 * gathered >= needed);
@@ -261,8 +286,10 @@ private:
     {
         int const needed = std::max(1, static_cast<int>(static_cast<float>(_hands) * _rules.BossShare));
         // All who have nothing better go
-        AddGroup(BOSS, GoesIn(*_field.Boss, NEAR_BOSS, needed) ? *_field.Boss : _field.Rally, _hands, needed,
-                 WORTH_BOSS);
+        AddGroup(
+            BOSS,
+            GoesIn(*_field.Boss, NEAR_BOSS, needed, [](Member const&) { return true; }) ? *_field.Boss : _field.Rally,
+            _hands, needed, WORTH_BOSS);
     }
 
     // Of their places whose time runs for us the one that turns last
@@ -282,11 +309,22 @@ private:
 
     void Attack()
     {
-        if (_field.Captain)
+        int const hands = Share(_rules.CaptainHands);
+        int const bots = static_cast<int>(
+            std::ranges::count_if(_state.Members, [](Member const& member) { return !member.Led && !member.Human; }));
+        // Persons go where they like: without enough others the group would wait for good
+        if (_field.Captain && bots >= hands)
         {
-            int const hands = Share(_rules.CaptainHands);
-            bool const goesIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, std::min(Share(_rules.CaptainLeast), hands));
-            AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, hands / 2, WORTH_CAPTAIN);
+            // The group may be no more than half of whom it wants, and nobody else comes
+            int const half = std::max(hands / 2, 1);
+            TaskKey key;
+            key.Kind = TaskKind::BossGroup;
+            key.Place = CAPTAIN;
+            // The tower beside his house has its own group
+            auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
+            bool const goesIn =
+                GoesIn(*_field.Captain, NEAR_CAPTAIN, std::min(Share(_rules.CaptainLeast), half), isOfGroup);
+            AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
         }
 
         std::vector<Node> goals = Goals();
