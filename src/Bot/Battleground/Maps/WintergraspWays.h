@@ -1,0 +1,241 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_WINTERGRASPWAYS_H
+#define PLAYERBOTS_WINTERGRASPWAYS_H
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+
+#include "SideTypes.h"
+
+// Wintergrasp's far ways, stop by stop (tests/bg-wintergrasp-selftest.cpp). One path search across the field gives up
+// at its limit of nodes after a third of a second, so who goes far asks for the next stop only
+namespace BgSide::Wintergrasp
+{
+struct Stop
+{
+    Point At;
+    float Z = 0.0f;
+};
+
+enum StopId : uint8_t
+{
+    WORKSHOP_NE,
+    WORKSHOP_NW,
+    WORKSHOP_SE,
+    WORKSHOP_SW,
+    GATE,
+    TOWER_WEST,
+    TOWER_MIDDLE,
+    TOWER_EAST,
+    START_ALLIANCE,
+    START_HORDE,
+    RIDGE,
+    EAST_ROAD,
+    EAST_RIVER,
+    WEST_ROAD,
+    RIVER,
+    FRONT_WEST,
+    RIVER_SOUTH,
+    BELOW_NE,
+    BELOW_SW,
+    BELOW_NW,
+    RIVER_WEST,
+    RIVER_NORTH,
+    TOWER_ROAD,
+    STOPS
+};
+
+inline constexpr std::array<Stop, STOPS> WAY_STOPS = {
+    {{{4949.3f, 2432.6f}, 320.0f}, {{4948.5f, 3342.3f}, 377.0f}, {{4398.1f, 2356.5f}, 376.0f},
+     {{4390.8f, 3304.1f}, 372.0f}, {{5118.0f, 2841.0f}, 405.0f}, {{4557.2f, 3623.9f}, 397.0f},
+     {{4398.2f, 2822.5f}, 407.0f}, {{4459.1f, 1944.3f}, 435.0f}, {{5131.0f, 2186.1f}, 380.6f},
+     {{5025.0f, 3700.0f}, 363.4f}, {{4906.0f, 2902.0f}, 382.0f}, {{4731.7f, 2202.1f}, 352.0f},
+     {{4752.7f, 2431.9f}, 354.7f}, {{4724.4f, 3726.8f}, 358.0f}, {{4640.0f, 2850.0f}, 352.0f},
+     {{5035.0f, 3000.0f}, 369.4f}, {{4490.0f, 2620.0f}, 352.0f}, {{4994.1f, 2538.7f}, 348.5f},
+     {{4420.0f, 3155.0f}, 360.7f}, {{4775.0f, 3375.0f}, 352.6f}, {{4530.0f, 2992.0f}, 352.0f},
+     {{4800.0f, 2637.0f}, 355.5f}, {{4525.0f, 2150.0f}, 377.8f}}};
+
+struct Way
+{
+    StopId From;
+    StopId To;
+    float Yards;
+};
+
+// Walked on the map's own mesh
+inline constexpr std::array<Way, 51> WAYS = {{{WORKSHOP_NE, BELOW_NE, 122.0f},
+                                              {WORKSHOP_SW, BELOW_SW, 156.0f},
+                                              {RIDGE, FRONT_WEST, 164.0f},
+                                              {RIVER, RIVER_WEST, 181.0f},
+                                              {GATE, FRONT_WEST, 189.0f},
+                                              {WORKSHOP_NW, BELOW_NW, 191.0f},
+                                              {BELOW_SW, RIVER_WEST, 197.0f},
+                                              {WORKSHOP_NE, EAST_RIVER, 210.0f},
+                                              {EAST_RIVER, RIVER_NORTH, 219.0f},
+                                              {EAST_ROAD, TOWER_ROAD, 224.0f},
+                                              {BELOW_NE, RIVER_NORTH, 224.0f},
+                                              {GATE, RIDGE, 225.0f},
+                                              {TOWER_WEST, WEST_ROAD, 228.0f},
+                                              {EAST_ROAD, EAST_RIVER, 232.0f},
+                                              {TOWER_MIDDLE, RIVER_SOUTH, 234.0f},
+                                              {TOWER_EAST, TOWER_ROAD, 253.0f},
+                                              {TOWER_MIDDLE, RIVER_WEST, 262.0f},
+                                              {RIVER, RIVER_NORTH, 271.0f},
+                                              {WORKSHOP_SE, TOWER_ROAD, 274.0f},
+                                              {RIVER, RIVER_SOUTH, 280.0f},
+                                              {EAST_RIVER, BELOW_NE, 285.0f},
+                                              {WORKSHOP_SE, RIVER_SOUTH, 299.0f},
+                                              {START_HORDE, WEST_ROAD, 309.0f},
+                                              {RIDGE, RIVER, 322.0f},
+                                              {GATE, BELOW_NE, 344.0f},
+                                              {TOWER_MIDDLE, BELOW_SW, 344.0f},
+                                              {EAST_RIVER, RIVER_SOUTH, 353.0f},
+                                              {RIVER_SOUTH, RIVER_NORTH, 353.0f},
+                                              {TOWER_WEST, BELOW_NW, 359.0f},
+                                              {WORKSHOP_NW, START_HORDE, 379.0f},
+                                              {WORKSHOP_NW, FRONT_WEST, 379.0f},
+                                              {RIDGE, RIVER_NORTH, 380.0f},
+                                              {WORKSHOP_SE, EAST_ROAD, 385.0f},
+                                              {WEST_ROAD, BELOW_NW, 388.0f},
+                                              {WORKSHOP_SW, TOWER_WEST, 390.0f},
+                                              {GATE, RIVER_NORTH, 390.0f},
+                                              {WORKSHOP_SE, EAST_RIVER, 391.0f},
+                                              {EAST_RIVER, TOWER_ROAD, 391.0f},
+                                              {WORKSHOP_NE, EAST_ROAD, 396.0f},
+                                              {RIDGE, RIVER_WEST, 397.0f},
+                                              {RIDGE, BELOW_NE, 405.0f},
+                                              {TOWER_MIDDLE, RIVER, 407.0f},
+                                              {START_ALLIANCE, EAST_ROAD, 410.0f},
+                                              {START_ALLIANCE, BELOW_NE, 410.0f},
+                                              {WORKSHOP_SW, BELOW_NW, 418.0f},
+                                              {RIVER_SOUTH, RIVER_WEST, 424.0f},
+                                              {START_HORDE, BELOW_NW, 428.0f},
+                                              {BELOW_SW, BELOW_NW, 434.0f},
+                                              {TOWER_EAST, EAST_ROAD, 438.0f},
+                                              {EAST_RIVER, RIVER, 445.0f},
+                                              {BELOW_NW, RIVER_WEST, 480.0f}}};
+
+using WayTable = std::array<std::array<float, STOPS>, STOPS>;
+
+// The yards between every two stops, through others where that is nearer
+inline WayTable const& WayYards()
+{
+    static WayTable const table = []
+    {
+        WayTable yards;
+        for (std::size_t from = 0; from < STOPS; ++from)
+        {
+            yards[from].fill(std::numeric_limits<float>::infinity());
+            yards[from][from] = 0.0f;
+        }
+        for (Way const& way : WAYS)
+            yards[way.From][way.To] = yards[way.To][way.From] = way.Yards;
+
+        for (std::size_t over = 0; over < STOPS; ++over)
+            for (std::size_t from = 0; from < STOPS; ++from)
+                for (std::size_t to = 0; to < STOPS; ++to)
+                    yards[from][to] = std::min(yards[from][to], yards[from][over] + yards[over][to]);
+
+        return yards;
+    }();
+    return table;
+}
+
+// One bot's walk to a far place. It keeps to the stop it heads for: chosen anew at every step, two ways of about the
+// same length would turn it back and forth
+class FarWalk
+{
+public:
+    // The stop to go to next; none where the place itself is near enough to be searched for
+    std::optional<Stop> Next(Point const& from, Point const& to)
+    {
+        constexpr float searchable = 350.0f;
+        constexpr float reached = 25.0f;
+        constexpr float moved = 50.0f;     // another place than before
+        constexpr float carried = 600.0f;  // risen at a graveyard, or thrown off the way
+        if (Straight(from, to) <= searchable)
+        {
+            _heading.reset();
+            return {};
+        }
+
+        if (!_heading || Straight(_to, to) > moved || Straight(from, WAY_STOPS[*_heading].At) > carried)
+            Choose(from, to);
+
+        while (Straight(from, WAY_STOPS[*_heading].At) <= reached)
+        {
+            // The place is straight ahead of the last stop
+            if (*_heading == _last)
+                return {};
+
+            _heading = After(*_heading);
+        }
+
+        return WAY_STOPS[*_heading];
+    }
+
+private:
+    void Choose(Point const& from, Point const& to)
+    {
+        constexpr float bends = 1.3f;  // a walked way against the straight line
+        constexpr float nextStop = 450.0f;
+        constexpr float farOff = 10000.0f;
+        WayTable const& yards = WayYards();
+        float shortest = std::numeric_limits<float>::infinity();
+        _to = to;
+        for (std::size_t first = 0; first < STOPS; ++first)
+        {
+            float const toFirst = Straight(from, WAY_STOPS[first].At);
+            // Far off every way, any stop will do
+            float const onWay = bends * toFirst + (toFirst > nextStop ? farOff : 0.0f);
+            for (std::size_t last = 0; last < STOPS; ++last)
+            {
+                float const way = onWay + yards[first][last] + bends * Straight(WAY_STOPS[last].At, to);
+                if (way >= shortest)
+                    continue;
+
+                shortest = way;
+                _heading = static_cast<StopId>(first);
+                _last = static_cast<StopId>(last);
+            }
+        }
+    }
+
+    // The neighbour on the shortest way to the last stop
+    StopId After(StopId stop) const
+    {
+        WayTable const& yards = WayYards();
+        float shortest = std::numeric_limits<float>::infinity();
+        StopId after = _last;
+        for (Way const& way : WAYS)
+        {
+            if (way.From != stop && way.To != stop)
+                continue;
+
+            StopId const other = way.From == stop ? way.To : way.From;
+            if (float const whole = way.Yards + yards[other][_last]; whole < shortest)
+            {
+                shortest = whole;
+                after = other;
+            }
+        }
+
+        return after;
+    }
+
+    Point _to;
+    std::optional<StopId> _heading;
+    StopId _last = GATE;
+};
+}  // namespace BgSide::Wintergrasp
+
+#endif

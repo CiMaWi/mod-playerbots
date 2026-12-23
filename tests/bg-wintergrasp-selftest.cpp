@@ -10,6 +10,7 @@
 
 #include "SideAssign.h"
 #include "WintergraspRules.h"
+#include "WintergraspWays.h"
 
 using namespace BgSide;
 
@@ -198,6 +199,36 @@ void TestRelic()
               "everybody to the relic once the way is open");
     }
 }
+
+// Whoever follows the stops arrives, from every stop to every other, and never has far to the next
+void TestWays()
+{
+    using namespace Wintergrasp;
+    bool allArrive = true;
+    bool allNear = true;
+    for (Stop const& from : WAY_STOPS)
+        for (Stop const& to : WAY_STOPS)
+        {
+            Point at = from.At;
+            FarWalk walk;
+            int steps = 0;
+            constexpr int most = 1000;
+            constexpr float stride = 10.0f;
+            while (std::optional<Stop> const next = walk.Next(at, to.At))
+            {
+                float const yards = Straight(at, next->At);
+                allNear = allNear && yards <= 480.0f;
+                float const part = std::min(1.0f, stride / yards);
+                at = {at.X + (next->At.X - at.X) * part, at.Y + (next->At.Y - at.Y) * part};
+                if (++steps > most)
+                    break;
+            }
+            allArrive = allArrive && steps <= most;
+        }
+    Check(allArrive, "the stops lead from everywhere to everywhere");
+    Check(allNear, "the next stop is near enough to search for");
+    Check(!FarWalk().Next({4949, 2432}, {4990, 2540}), "a near place needs no stop");
+}
 }  // namespace
 
 int main()
@@ -207,6 +238,7 @@ int main()
     TestRank();
     TestDefence();
     TestRelic();
+    TestWays();
     std::printf("bg-wintergrasp selftest: %d passed, %d failed\n", passed, failed);
     return failed != 0;
 }

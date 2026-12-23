@@ -8,6 +8,7 @@
 
 #include "SideTypes.h"
 #include "SiegeTaskAction.h"
+#include "WintergraspWays.h"
 
 // Wintergrasp's war: carries out what the side's plan asks of the bot (WintergraspRules.h). The plan names the spot;
 // the ways there, the engines, the guns and the relic are here.
@@ -34,6 +35,8 @@ private:
     std::optional<bool> PassWall(Unit const& mover, BgSide::Point const& at);
 
     uint32 _gateSeenMs = 0;
+    uint32 _searchFailedMs = 0;
+    BgSide::Wintergrasp::FarWalk _farWalk;
     bool _isGateWhole = false;
 };
 

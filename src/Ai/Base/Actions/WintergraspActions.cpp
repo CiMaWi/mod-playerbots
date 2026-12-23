@@ -299,7 +299,17 @@ bool WarTaskAction::GoTo(Point const& at, float near)
     if (std::optional<bool> const passes = PassWall(*mover, at))
         return *passes;
 
-    return MoveTo(bot->GetMapId(), at.X, at.Y, Wintergrasp::FloorAt(*bot->GetMap(), at));
+    // A search that ends at its limit costs as much the next time
+    constexpr uint32 pause = 3 * IN_MILLISECONDS;
+    uint32 const now = getMSTime();
+    if (_searchFailedMs && getMSTimeDiff(_searchFailedMs, now) < pause)
+        return false;
+
+    std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at);
+    Point const& to = stop ? stop->At : at;
+    bool const goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
+    _searchFailedMs = !goes && lastSearch.nodeLimit ? now : 0;
+    return goes;
 }
 
 // The walls stop no bot, so it is told: the owners' portals lead in, a jump from the wall leads out, and their engines
