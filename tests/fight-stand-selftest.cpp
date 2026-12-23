@@ -3169,7 +3169,7 @@ void StepsOut()
                    (end == End::Kites ? last.state.stance == Stance::Open : last.state.why == Why::Back),
                what);
     };
-    ends(End::Needed, [](FS::Facts& g) { g.servedPct = 79.0f; }, "a member under the line");
+    ends(End::Needed, [](FS::Facts& g) { g.servedPct = 54.0f; }, "a member under the line");
     ends(
         End::Hides,
         [](FS::Facts& g)
@@ -3218,7 +3218,7 @@ void StepsOut()
             currentStep = step;
             bool const was = s.stance == Stance::StepOut;
             f.nowMs += 200;
-            f.servedPct = gen.Chance(4) ? 60.0f : 90.0f;
+            f.servedPct = gen.Chance(4) ? 50.0f : gen.Chance(4) ? 70.0f : 90.0f;
             f.backSteps = gen.Chance(3);
             f.casting = gen.Chance(was ? 0 : 10);
             f.carried = gen.Chance(2);
@@ -3238,7 +3238,7 @@ void StepsOut()
                        (f.servedPct >= FS::PATIENT_LINE_PCT && !f.backSteps && !f.casting && !f.carried &&
                         !f.out.there && f.out.place.walk <= FS::OUT_WALK_YARDS && f.nowMs >= restsMs),
                    "it begins beside what goes first");
-            expect(!is || !was || (f.nowMs - one.state.sinceMs < FS::OUT_MAX_MS && f.servedPct >= FS::PATIENT_LINE_PCT),
+            expect(!is || !was || (f.nowMs - one.state.sinceMs < FS::OUT_MAX_MS && f.servedPct >= FS::OUT_NEEDED_PCT),
                    "it goes on beside what goes first");
             if (was && !is)
                 restsMs = f.nowMs + FS::OUT_REST_MS;
