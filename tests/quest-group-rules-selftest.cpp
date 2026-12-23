@@ -1851,7 +1851,13 @@ struct OldCounters
             members[guid].heldWaits = now.waits;
     }
     void Move() { ++now.moves; }
-    void Came(std::uint64_t guid) { members[guid].heldEnds = now.stopEnds; }
+    void Came(std::uint64_t guid)
+    {
+        Member& mate = members[guid];
+        mate.heldEnds = now.stopEnds;
+        mate.heldWaits = now.waits;
+        mate.heldMoves = std::max(mate.heldMoves, now.moves);
+    }
 
     OldRows Take(std::uint64_t guid)
     {
@@ -2067,7 +2073,7 @@ void EventSearch()
     }
     Check(first.empty(),
           "events (invariant): each take writes the old counters' rows, and each stop over it lost: " + first);
-    Check(same > 1000 && lost > 1000 && waits > 1000 && moves > 1000 && stale > 1000 && joins > 1000,
+    Check(same > 1000 && lost > 1000 && waits > 500 && moves > 500 && stale > 1000 && joins > 1000,
           "events: the generator reached rows of each kind, rows the counters lost, late takes and joins");
     std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
 }

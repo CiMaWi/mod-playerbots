@@ -680,11 +680,14 @@ private:
         return hit.dead || spell.requiresDead ? UseKind::UnitDead : UseKind::UnitAlive;
     }
 
-    // Whether the spell's own effect gives the objective: the credit of its kill goal, or the quest's completion
+    // Whether the spell's own effect gives the objective: the credit of its kill goal, the item it makes, or the
+    // quest's completion
     static bool SpellGives(UseQuest const& quest, UseSpell const& spell, std::uint32_t objective)
     {
         if (objective >= quest.goals.size())
             return objective == USE_COMPLETES_QUEST && spell.completes == quest.id;
+        if (quest.goals[objective].first == UseGoalKind::Item)
+            return spell.creates && spell.creates == quest.goals[objective].second;
         return quest.goals[objective].first == UseGoalKind::Kill &&
                std::binary_search(spell.credits.begin(), spell.credits.end(), quest.goals[objective].second);
     }
@@ -702,6 +705,9 @@ private:
     static bool AnywhereRule(UseQuest const& quest, UseItem const& item, UseSpell const& spell, QuestUseRule& rule)
     {
         std::optional<std::uint32_t> const given = GivenBySpell(quest, spell);
+        // An item that is made anywhere is no use at a place (QuestBringRules.h, BringHow::Make)
+        if (given && *given < quest.goals.size() && quest.goals[*given].first == UseGoalKind::Item)
+            return false;
         if (!given || !quest.giver || spell.focusId || !item.lockObjects.empty() ||
             (spell.targets & (UseTarget::OBJECT | UseTarget::DEAD)) != 0)
             return false;

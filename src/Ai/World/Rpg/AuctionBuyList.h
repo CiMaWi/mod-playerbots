@@ -23,8 +23,8 @@
 namespace AuctionRules
 {
 // The line owners (LineOwner) and the line (BuyLine) are in AuctionLineTypes.h, which a visit's state holds
-constexpr std::array<std::string_view, 9> LINE_OWNER_WORDS = {"use",     "bag",        "path", "gear", "resale",
-                                                              "upgrade", "sale_input", "buff", "glyph"};
+constexpr std::array<std::string_view, 10> LINE_OWNER_WORDS = {"use",     "bag",        "path", "gear",  "resale",
+                                                               "upgrade", "sale_input", "buff", "glyph", "quest"};
 
 inline std::string_view OwnerWord(LineOwner owner) { return LINE_OWNER_WORDS[static_cast<std::size_t>(owner)]; }
 
@@ -179,9 +179,14 @@ inline std::vector<BuyLine> BuyList(std::vector<BuyLine> lines)
     lines.erase(std::remove_if(lines.begin(), lines.end(),
                                [](BuyLine const& line) { return !line.item || !line.units || !CeilingOf(line); }),
                 lines.end());
-    // by owner, the glyphs before the buffs (economy EC62c: a glyph stays, a buff is gone in an hour)
+    // by owner, the glyphs before the buffs (economy EC62c: a glyph stays, a buff is gone in an hour), a quest's items
+    // before the path's materials (the quest ends with them)
     auto const rank = [](LineOwner owner)
-    { return owner == LineOwner::Glyph ? 2 * static_cast<int>(LineOwner::Buff) - 1 : 2 * static_cast<int>(owner); };
+    {
+        return owner == LineOwner::Glyph   ? 2 * static_cast<int>(LineOwner::Buff) - 1
+               : owner == LineOwner::Quest ? 2 * static_cast<int>(LineOwner::Path) - 1
+                                           : 2 * static_cast<int>(owner);
+    };
     std::stable_sort(lines.begin(), lines.end(),
                      [&rank](BuyLine const& a, BuyLine const& b) { return rank(a.owner) < rank(b.owner); });
     return lines;

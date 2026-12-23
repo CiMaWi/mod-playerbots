@@ -55,6 +55,7 @@
 #include "QuestDef.h"
 #include "QuestGroupBoard.h"
 #include "QuestIndex.h"
+#include "QuestPlaceGate.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathLive.h"
@@ -279,7 +280,8 @@ void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& c
         for (uint32 const placeIdx : record->enders)
         {
             if (placeIdx >= index->places.size() || index->places[placeIdx].mapId != mapId ||
-                !Planner::EnderUsable(index->places[placeIdx], team))
+                !Planner::EnderUsable(index->places[placeIdx], team) ||
+                !Planner::PlaceGate::OpenFor(bot, index->places[placeIdx]))
                 continue;
 
             Planner::QuestPlace const& place = index->places[placeIdx];

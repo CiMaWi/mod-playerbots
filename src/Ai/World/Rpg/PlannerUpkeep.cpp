@@ -61,6 +61,7 @@
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -1121,6 +1122,13 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
                 lines.push_back(
                     AuctionRules::BagLine(proto->ItemId, worth, stockedCopper(proto->ItemId, proto->BuyPrice), weight));
     }
+
+    // The items of its quests that only other players have (questing-coverage), at what the quest is worth to the bot
+    for (QuestTrade::Want const& want : QuestTradeWants(botAI))
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(want.item))
+            lines.push_back(AuctionRules::LineOf(AuctionRules::LineOwner::Quest, want.item, want.units,
+                                                 static_cast<double>(want.worthEach), -1.0,
+                                                 AuctionRules::WorthShare(weight), proto->SellPrice));
 
     // The skill path's materials (auction house WA7b and AH8, profession coverage WPC15, PLAN 3.7): the kept path's
     // wants whatever their planned source, each at most what getting it otherwise costs this bot, its time included,
