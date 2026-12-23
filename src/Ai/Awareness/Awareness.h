@@ -338,13 +338,6 @@ AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 // item level and worth keep their defaults. On the subject's map thread; an empty picture outside the world
 void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into);
 
-// Who would join if the bot attacked this creature of its picture: the neighbours the engine would call when the
-// target enters the fight (AwarenessRules::WouldAssistByPlace, then the engine's CanAssistTo and the target's line
-// of sight to each), and AT6a the members of the target's formation its rule calls, whatever their side and place
-// (AwarenessRules::JoinFormation; marked in `formation`). Slots of the picture; empty when the target is not a
-// creature in it. No grid visit
-AwarenessRules::UnitList JoinersOf(PlayerbotAI* botAI, std::uint64_t targetGuid);
-
 // Who reaches this point of the bot's map (AwarenessRules::JudgePoint, INTERFACE.md §3.2) on a picture at most
 // FRESH_IN_FIGHT_MS old whoever asks. No row, no side effect; a bot that is not in the world answers not in view
 AwarenessRules::PointAnswer JudgePoint(PlayerbotAI* botAI, Position const& position);
@@ -525,7 +518,7 @@ bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts);
 // also the line of who would join it
 bool HandleLookCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // `playerbots aw check <bot> [enemies=<n>] [entries=<e1,e2..> spawns=<n>] [target=.. joins=<n>] ...`: a test's
-// verdict line (the words: Awareness.cpp, CheckUsage)
+// verdict line (the words: AwarenessCommands.cpp, CheckUsage)
 bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // `playerbots aw judge <bot> point <x> <y> <z> | from <unit> <how> [expect=<word,..>]`: the point judgement as a line;
 // with expect= a test's verdict line (FIXTURE check), the words clear, reached, inview, outview, takeable, untakeable,

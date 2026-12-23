@@ -439,7 +439,7 @@ void Scene::SamplePlayer(Player* player, bool now)
 
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "scene player", nullptr) : nullptr;
-    // The same picture as a bot's, the AI's inputs neutral (Awareness.cpp FillSelf); it reads the player and the
+    // The same picture as a bot's, the AI's inputs neutral (Picture.cpp FillSelf); it reads the player and the
     // world and changes neither
     Awareness::Snapshot(nullptr, player, recording.store);
     SceneFormat::Frame& frame = *recording.pile.Next();

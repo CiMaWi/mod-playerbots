@@ -436,7 +436,7 @@ inline bool Within(Seen const& a, Seen const& b, float radius)
 // measures: the straight distance between centres in three dimensions, without the units' sizes (AW12). The discs of
 // an estimate still widen it: the planar part is the gap between the two discs. Here: a creature hostile to the bot,
 // free (not a pet), not dead, evading or engaged already, within `radius` of the target. Faction, civilians, flags and
-// the line of sight from the target are the engine's (Awareness::JoinersOf)
+// the line of sight from the target are the engine's (Awareness::JoinersIn)
 inline bool WouldAssistByPlace(Seen const& neighbour, Seen const& target, float radius)
 {
     bool const free = neighbour.busy == Busy::Idle || neighbour.busy == Busy::OnPath;
@@ -2086,7 +2086,7 @@ inline std::uint32_t EndRaysWanted(Picture const& picture, std::int16_t target, 
 // 1. `self` fights the target; the target, when it fights nobody, fights `self`.
 // 2. Unless the target is a player or a pet (what comes to a player's help is not read), each unit that fights nobody
 //    is given `self`, once however often it is named: the units of `joins` (the engine's call at the pull,
-//    Awareness::JoinersOf) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
+//    Awareness::JoinersIn) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
 // AT1b: the units of `endBlind` (UnitBit) are not seen from the approach's end (EndRaysWanted, Awareness::EndBlindIn).
 // AT2a: `clauses`, when given, gets each unit of `joined` its clause at the same index; AT6a: a unit of `joins` marked
@@ -5271,7 +5271,7 @@ constexpr float WAIT_ARRIVED_YARDS = 2.0f;  // within this of the wait's point t
 static_assert(RISE_YARDS < WAIT_AWAY_YARDS, "a walk to the wait's clear point must never clear the wait's clock");
 
 // A candidate: a slot of the picture, the caller's class for it (0 best), the units the engine's call at the pull
-// would bring (Awareness::JoinersOf) and those its place does not see (AT1b, AsTaken's `endBlind`)
+// would bring (Awareness::JoinersIn) and those its place does not see (AT1b, AsTaken's `endBlind`)
 struct PickCandidate
 {
     std::int16_t slot = -1;

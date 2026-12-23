@@ -1,0 +1,528 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "AiObjectContext.h"
+#include "Awareness.h"
+#include "AwarenessInternal.h"
+#include "CellImpl.h"
+#include "CombatRecord.h"
+#include "Creature.h"
+#include "GearLevelRules.h"
+#include "Log.h"
+#include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "ObjectMgr.h"
+#include "PerfMonitor.h"
+#include "Pet.h"
+#include "PlannerIndexViews.h"
+#include "PlannerIndexes.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "SmartScriptMgr.h"
+#include "SpellAuraEffects.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Steering.h"
+#include "Timer.h"
+#include "WaypointMgr.h"
+#include "WaypointMovementGenerator.h"
+
+namespace Awareness
+{
+// AS28 (S1): per SmartAI creature kind the engine keeps at a spell's range, the longest max range of the harmful spells
+// its script casts on an enemy. Written once by LoadCasting before any map runs, read only afterwards
+
+namespace
+{
+std::unordered_map<std::uint32_t, float> castingReach;
+
+// Tuning value: the strike reach of a creature with mana whose C++ script cannot be read (AS28a: creature bolts of 30
+// yd)
+constexpr float CASTING_REACH_YARDS = 30.0f;
+
+bool ScriptCast(SmartScriptHolder const& event, std::uint32_t& spellId, std::uint32_t& flags)
+{
+    if (event.GetActionType() == SMART_ACTION_CAST)
+    {
+        spellId = event.action.cast.spell;
+        flags = event.action.cast.castFlags;
+        return true;
+    }
+    if (event.GetActionType() == SMART_ACTION_CUSTOM_CAST)
+    {
+        spellId = event.action.castCustom.spell;
+        flags = event.action.castCustom.flags;
+        return true;
+    }
+    return false;
+}
+
+// The engine's range mode (SmartAI::InitializeAI, SetMainSpell): the first harmful main spell decides, else the first
+// harmful combat-move spell; its max range when longer than melee, else 0
+float ScriptMainRange(SmartAIEventList const& events)
+{
+    for (std::uint32_t const wanted :
+         {static_cast<std::uint32_t>(SMARTCAST_MAIN_SPELL), static_cast<std::uint32_t>(SMARTCAST_COMBAT_MOVE)})
+        for (SmartScriptHolder const& event : events)
+        {
+            std::uint32_t spellId = 0;
+            std::uint32_t flags = 0;
+            if (!ScriptCast(event, spellId, flags) || !(flags & wanted))
+                continue;
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            if (info && info->IsPositive())
+                continue;
+            float const range = info ? info->GetMaxRange(false) : 0.0f;
+            if (range > NOMINAL_MELEE_RANGE)
+                return range;
+            break;
+        }
+    return 0.0f;
+}
+
+// A script's strike reach: 0 for one the engine does not keep at range, else the longest max range of its harmful
+// spells cast on an enemy (its victim, a hostile pick or the event's invoker), at least its main spell's
+float ScriptReach(SmartAIEventList const& events)
+{
+    float reach = ScriptMainRange(events);
+    if (!(reach > 0.0f))
+        return 0.0f;
+    for (SmartScriptHolder const& event : events)
+    {
+        std::uint32_t spellId = 0;
+        std::uint32_t flags = 0;
+        std::uint32_t const target = event.GetTargetType();
+        if (!ScriptCast(event, spellId, flags) || target < SMART_TARGET_VICTIM || target > SMART_TARGET_ACTION_INVOKER)
+            continue;
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (info && !info->IsPositive())
+            reach = std::max(reach, info->GetMaxRange(false));
+    }
+    return reach;
+}
+}  // namespace
+
+void LoadCasting()
+{
+    std::uint32_t const started = getMSTime();
+    castingReach.clear();
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+    {
+        if (info.AIName != "SmartAI")
+            continue;
+        float const reach =
+            ScriptReach(sSmartScriptMgr->GetScript(static_cast<std::int32_t>(entry), SMART_SCRIPT_TYPE_CREATURE));
+        if (reach > 0.0f)
+            castingReach.emplace(entry, reach);
+    }
+    LOG_INFO("server.loading", ">> Awareness: {} creature kinds keep a spell's range by their scripts, in {} ms",
+             castingReach.size(), GetMSTimeDiffToNow(started));
+}
+
+Casting CastingOf(Creature const* creature)
+{
+    Casting casting;
+    if (!creature)
+        return casting;
+    float const distance = std::max(0.0f, creature->m_CombatDistance);
+    if (creature->GetAIName() == "SmartAI")
+    {
+        auto const known = castingReach.find(creature->GetEntry());
+        casting.reachYards = std::max(known != castingReach.end() ? known->second : 0.0f, distance);
+    }
+    else if (creature->GetScriptId() && !(distance > 0.0f))
+        casting.reachYards = creature->GetMaxPower(POWER_MANA) > 0 ? CASTING_REACH_YARDS : 0.0f;
+    else
+        casting.reachYards = distance;
+    casting.casts = casting.reachYards > 0.0f;
+    return casting;
+}
+
+// AT5a: the engine's signs that a unit cannot act (AwarenessRules::EnemyState). Rooted counts only for a creature that
+// fights in melee and stands out of the bot's reach; a creature's flight picture (MotionOf) does not tell fleeing
+std::uint16_t StatesOf(Player* bot, Unit* unit)
+{
+    using AwarenessRules::EnemyState;
+    using AwarenessRules::StateBit;
+    std::uint16_t states = 0;
+    if (unit->HasUnitState(UNIT_STATE_FLEEING))
+        states |= StateBit(EnemyState::Fleeing);
+    switch (unit->GetMotionMaster()->GetCurrentMovementGeneratorType())
+    {
+        case FLEEING_MOTION_TYPE:
+            states |= StateBit(EnemyState::FearMotion);
+            break;
+        case TIMED_FLEEING_MOTION_TYPE:
+            states |= StateBit(EnemyState::TimedFlight);
+            break;
+        case ASSISTANCE_MOTION_TYPE:
+        case ASSISTANCE_DISTRACT_MOTION_TYPE:
+            states |= StateBit(EnemyState::SeeksHelp);
+            break;
+        default:
+            break;
+    }
+    if (unit->HasUnitState(UNIT_STATE_STUNNED) || unit->HasAuraType(SPELL_AURA_MOD_STUN))
+        states |= StateBit(EnemyState::Stunned);
+    if (unit->HasUnitState(UNIT_STATE_CONFUSED) || unit->HasAuraType(SPELL_AURA_MOD_CONFUSE))
+        states |= StateBit(EnemyState::Confused);
+    if (unit->HasAuraType(SPELL_AURA_MOD_FEAR))
+        states |= StateBit(EnemyState::Feared);
+    Creature const* creature = unit->ToCreature();
+    if (creature && !unit->IsControlledByPlayer() &&
+        (unit->HasUnitState(UNIT_STATE_ROOT) || unit->HasAuraType(SPELL_AURA_MOD_ROOT)) &&
+        !unit->IsWithinMeleeRange(bot) && !CastingOf(creature).casts)
+        states |= StateBit(EnemyState::RootedAway);
+    return states;
+}
+
+// Totals since the server started; relaxed, they only count
+std::atomic<std::uint64_t> reads{0};
+std::atomic<std::uint64_t> fills{0};
+std::atomic<std::uint64_t> fillsFull{0};
+std::atomic<std::uint64_t> fillsAttackerLeftOut{0};
+std::atomic<std::uint64_t> fillMicros{0};
+
+namespace
+{
+// The tickperf window's start; read and written only by the world-thread console
+std::uint64_t meterReads = 0;
+std::uint64_t meterFills = 0;
+std::uint64_t meterMicros = 0;
+}  // namespace
+
+std::size_t SideIndex(Side side) { return static_cast<std::size_t>(side); }
+
+namespace
+{
+Rank RankOfTemplateRank(std::uint32_t rank)
+{
+    switch (rank)
+    {
+        case CREATURE_ELITE_ELITE:
+            return Rank::Elite;
+        case CREATURE_ELITE_RAREELITE:
+        case CREATURE_ELITE_RARE:
+            return Rank::Rare;
+        case CREATURE_ELITE_WORLDBOSS:
+            return Rank::Boss;
+        default:
+            return Rank::Normal;
+    }
+}
+}  // namespace
+
+Rank RankOf(Creature const* creature)
+{
+    return creature->IsDungeonBoss() ? Rank::Boss : RankOfTemplateRank(creature->GetCreatureTemplate()->rank);
+}
+
+// Tuning value: the classes whose players fight with spells
+bool CastsByClass(std::uint8_t playerClass)
+{
+    return playerClass == CLASS_MAGE || playerClass == CLASS_PRIEST || playerClass == CLASS_WARLOCK;
+}
+
+namespace
+{
+Role RoleOf(Player* bot)
+{
+    if (PlayerbotAI::IsTank(bot))
+        return Role::Tank;
+    if (PlayerbotAI::IsHeal(bot))
+        return Role::Healer;
+    return PlayerbotAI::IsRanged(bot) ? Role::Ranged : Role::Melee;
+}
+}  // namespace
+
+// A creature's kind of movement is its current generator (a pause keeps it); `generator` is unused for the others
+Motion MotionOf(Unit const* unit, bool byGenerator, MovementGeneratorType generator)
+{
+    if (!byGenerator)
+        return unit->isMoving() ? Motion::Other : Motion::Standing;
+    switch (generator)
+    {
+        case IDLE_MOTION_TYPE:
+            return Motion::Standing;
+        case RANDOM_MOTION_TYPE:
+        case ANIMAL_RANDOM_MOTION_TYPE:
+            return Motion::Wandering;
+        case WAYPOINT_MOTION_TYPE:
+        case ESCORT_MOTION_TYPE:
+        case FORMATION_MOTION_TYPE:
+            return Motion::Path;
+        case HOME_MOTION_TYPE:
+            return Motion::Home;
+        case CHASE_MOTION_TYPE:
+            return Motion::Chasing;
+        default:
+            return Motion::Other;
+    }
+}
+
+// AW50 (INTERFACE.md §3.2): a creature on a waypoint path counts along its route ahead. The engine's route (the
+// path of its waypoint generator, read as known danger reads it, AW.17): the node it walks to now and the ones after
+// it in order, up to PATH_AHEAD_SECONDS at the spline's speed, or its walk speed while it waits at a node. No route for
+// a path the waypoint store does not hold or whose last reached node names another path (a script's own path)
+void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, AwarenessRules::Seen& seen)
+{
+    auto* generator = dynamic_cast<WaypointMovementGenerator<Creature>*>(creature->GetMotionMaster()->top());
+    WaypointPath const* path = generator ? sWaypointMgr->GetPath(creature->GetWaypointPath()) : nullptr;
+    if (!path || path->Nodes.empty() || generator->GetCurrentNode() >= path->Nodes.size())
+        return;
+    std::uint32_t const reachedPath = creature->GetCurrentWaypointInfo().second;
+    if (reachedPath && reachedPath != path->Id)
+        return;
+    bool const moving = spline && spline->Initialized() && !spline->Finalized();
+    float const speed = moving ? spline->Velocity() : creature->GetSpeed(MOVE_WALK);
+    // One node more than the points kept: the node walked to may be the creature's place
+    constexpr std::size_t NODES = AwarenessRules::PATH_AHEAD_POINTS + 1;
+    float xs[NODES];
+    float ys[NODES];
+    std::size_t const count = std::min(NODES, path->Nodes.size());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        WaypointNode const& node = path->Nodes[(generator->GetCurrentNode() + i) % path->Nodes.size()];
+        xs[i] = node.X;
+        ys[i] = node.Y;
+    }
+    AwarenessRules::SetRouteAhead(seen, xs, ys, count, AwarenessRules::PATH_AHEAD_SECONDS * speed);
+}
+
+// AS.59: the side's pet, the bot's living pet that stays (a hunter's pet, a warlock's demon, a lasting ghoul or water
+// elemental); a timed summon, a guardian, a totem or a charmed unit is not. O(1)
+Pet* SidePet(Player* bot)
+{
+    Pet* pet = bot->GetPet();
+    return pet && pet->IsAlive() && !pet->isTemporarySummoned() ? pet : nullptr;
+}
+
+// Its maximum health over the side's (the bot's plus its own); 0 with no pet
+float PetShareOf(Player* bot, Pet const* pet)
+{
+    if (!pet)
+        return 0.0f;
+    double const own = static_cast<double>(bot->GetMaxHealth());
+    double const its = static_cast<double>(pet->GetMaxHealth());
+    return own + its > 0.0 ? static_cast<float>(its / (own + its)) : 0.0f;
+}
+
+// The open fight's pet's health in percent; 0 when it died or went, or the fight opened with none
+float FightPetPct(Player* bot, Store const& store)
+{
+    if (!store.fightPetGuid)
+        return 0.0f;
+    Pet* pet = bot->GetPet();
+    return pet && pet->IsAlive() && pet->GetGUID().GetRawValue() == store.fightPetGuid ? pet->GetHealthPct() : 0.0f;
+}
+
+// The side's pet as Self and FightInput read it: the open fight's pet while a fight is open, else the living pet now
+void FillSide(Player* bot, Store const* store, float& petShare, float& petPct)
+{
+    if (store && store->fightOpen)
+    {
+        petShare = store->fightPetShare;
+        petPct = FightPetPct(bot, *store);
+        return;
+    }
+    Pet const* pet = SidePet(bot);
+    petShare = PetShareOf(bot, pet);
+    petPct = pet ? pet->GetHealthPct() : 0.0f;
+}
+
+GearLevelRules::Worn WornBy(Player* bot)
+{
+    GearLevelRules::Worn worn;
+    worn.titanGrip = bot->HasAura(49152);  // SPELL_TITAN_GRIP
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item)
+            continue;
+        GearLevelRules::Slot& out = worn.slots[slot];
+        out.present = true;
+        out.itemLevel = item->GetTemplate()->ItemLevel;
+        out.broken = item->IsBroken();
+        out.twoHand = item->GetTemplate()->InventoryType == INVTYPE_2HWEAPON;
+    }
+    return worn;
+}
+
+double GearFactorOf(Player* bot, GearLevelRules::Worn const& worn)
+{
+    if (!GearLevelRules::AnyBroken(worn))
+        return 1.0;
+    Role const role = RoleOf(bot);
+    return GearLevelRules::GearFactor(
+        worn, GearLevelRules::WeaponSlotOf(role == Role::Tank || role == Role::Melee, bot->getClass()));
+}
+
+// AU23b (AU.25): the worth the bot fights with (Self::worth): the learned one, its start before the store exists, times
+// its gear's factor
+double GearedWorth(Store const* store, double gear)
+{
+    return (store ? AwarenessRules::WorthOf(store->worth) : AwarenessRules::WORTH_START) * gear;
+}
+
+double WorthNow(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    return bot ? GearedWorth(botAI->awareness.get(), GearFactorOf(bot, WornBy(bot))) : AwarenessRules::WORTH_START;
+}
+
+namespace
+{
+void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
+{
+    self.guid = bot->GetGUID().GetRawValue();
+    self.x = bot->GetPositionX();
+    self.y = bot->GetPositionY();
+    self.z = bot->GetPositionZ();
+    self.level = bot->GetLevel();
+    self.playerClass = bot->getClass();
+    self.role = RoleOf(bot);
+    self.healthPct = bot->GetHealthPct();
+    self.powerPct = bot->GetPowerPct(bot->getPowerType());
+    // A player (botAI null, the scene's AT3b) keeps the item level and worth defaults
+    GearLevelRules::Worn const worn = botAI ? WornBy(bot) : GearLevelRules::Worn{};
+    self.avgItemLevel = static_cast<float>(GearLevelRules::AverageItemLevel(worn));
+    self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
+    Unit* victim = bot->GetVictim();
+    self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
+    Store const* const own = botAI ? botAI->awareness.get() : nullptr;
+    self.worth = GearedWorth(own, GearFactorOf(bot, worn));
+    FillSide(bot, own, self.petShare, self.petPct);
+}
+
+// The picture itself, what Fill and the scene's Snapshot share: the self, the one grid visit, the links and the line
+// of sight of the kept units
+void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, std::vector<std::uint32_t>* dead)
+{
+    Picture& picture = store.picture;
+    picture = Picture{};
+    store.deadSkipped = 0;
+    FillSelf(botAI, bot, picture.self);
+    Worker worker{bot, bot->GetGroup(), store, dead};
+    Cell::VisitObjects(bot, worker, SIGHT_YARDS);
+    AwarenessRules::LinkUp(picture);
+    // Line of sight only for the kept units: a crowded town pays at most PICTURE_SIZE tests
+    for (std::size_t i = 0; i < picture.count; ++i)
+    {
+        Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(picture.units[i].guid));
+        picture.units[i].inSight = unit && bot->IsWithinLOSInMap(unit);
+    }
+    picture.builtMs = nowMs;
+    store.built = true;
+}
+}  // namespace
+
+void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, std::vector<std::uint32_t>* dead)
+{
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "surroundings", nullptr) : nullptr;
+    auto const started = std::chrono::steady_clock::now();
+
+    Build(botAI, bot, store, nowMs, dead);
+    Picture const& picture = store.picture;
+
+    bool full = false;
+    for (std::uint16_t const left : picture.leftOut)
+        full = full || left > 0;
+    if (full)
+    {
+        fillsFull.fetch_add(1, std::memory_order_relaxed);
+        // Whether a unit that fights the bot was left out: only asked when the array was full
+        bool attackerOut = false;
+        if (bot->IsInCombat())
+            for (Unit* attacker : bot->getAttackers())
+                attackerOut = attackerOut || AwarenessRules::SlotOf(picture, attacker->GetGUID().GetRawValue()) ==
+                                                 AwarenessRules::NOT_IN_PICTURE;
+        if (attackerOut)
+            fillsAttackerLeftOut.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    store.fillUs = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
+    fills.fetch_add(1, std::memory_order_relaxed);
+    fillMicros.fetch_add(store.fillUs, std::memory_order_relaxed);
+    if (pmo)
+        pmo->finish();
+}
+
+// ghost) and for every `strict` read (the point judgement and the search, AW7), FRESH_OUTSIDE_MS otherwise
+Picture const& Read(PlayerbotAI* botAI, bool strict)
+{
+    std::unique_ptr<Store>& own = botAI->awareness;
+    if (!own)
+        own = std::make_unique<Store>();
+    Store& store = *own;
+    reads.fetch_add(1, std::memory_order_relaxed);
+    Player* bot = botAI->GetBot();
+    if (!bot || !bot->IsInWorld())
+        return store.picture;
+    std::uint32_t const nowMs = getMSTime();
+    bool const inFight = strict || bot->IsInCombat() || !bot->IsAlive();
+    if (!store.built || !AwarenessRules::IsFresh(getMSTimeDiff(store.picture.builtMs, nowMs), inFight))
+        Fill(botAI, bot, store, nowMs);
+    return store.picture;
+}
+
+Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
+
+bool OnPath(Creature const* creature)
+{
+    return MotionOf(creature, true, creature->GetMotionMaster()->GetCurrentMovementGeneratorType()) == Motion::Path;
+}
+
+bool Answers(Player const* bot, Creature const* caller, Creature const* callee)
+{
+    return caller && callee && !caller->IsPet() && !caller->IsCharmed() &&
+           AnswersUnsighted(caller, callee, bot, Hidden(bot));
+}
+
+void Snapshot(PlayerbotAI* botAI, Player* subject, Store& into)
+{
+    if (!subject || !subject->IsInWorld())
+    {
+        into.picture = Picture{};
+        into.built = false;
+        return;
+    }
+    Build(botAI, subject, into, getMSTime(), nullptr);
+}
+
+Rank RankOf(CreatureTemplate const* creatureTemplate)
+{
+    return creatureTemplate->HasFlagsExtra(CREATURE_FLAG_EXTRA_DUNGEON_BOSS)
+               ? Rank::Boss
+               : RankOfTemplateRank(creatureTemplate->rank);
+}
+
+std::string MeterLine(bool reset)
+{
+    std::uint64_t const nowReads = reads.load(std::memory_order_relaxed);
+    std::uint64_t const nowFills = fills.load(std::memory_order_relaxed);
+    std::uint64_t const nowMicros = fillMicros.load(std::memory_order_relaxed);
+    std::string line = Acore::StringFormat("AW meter: reads {} rebuilds {} fill_us {}", nowReads - meterReads,
+                                           nowFills - meterFills, nowMicros - meterMicros);
+    if (reset)
+    {
+        meterReads = nowReads;
+        meterFills = nowFills;
+        meterMicros = nowMicros;
+    }
+    return line;
+}
+}  // namespace Awareness
