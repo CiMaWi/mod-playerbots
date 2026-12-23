@@ -57,6 +57,11 @@ inline constexpr auto PositionalOpenerRows =
                spec::Opener("garrote").When(spec::Trigger("behind target")),
                spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
 
+// The points on a player (PvP class matchups VM11): the stun it still holds first, and Slice and Dice only from few
+inline constexpr auto SliceRows =
+    spec::Rows(spec::Spender("kidney shot").When(spec::Trigger("finishing stun")),
+               spec::Renewal("slice and dice", Subject::Self).When(spec::Trigger("points for slice and dice")));
+
 // Tricks of the Trade on the main tank: a Redirect row (CF.255)
 inline constexpr auto TricksRow = spec::Rows(spec::Redirect("tricks of the trade on main tank"));
 
