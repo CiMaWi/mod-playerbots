@@ -21,7 +21,9 @@
 
 #include "AiObjectContext.h"
 #include "ArenaCc.h"
+#include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
+#include "ArenaInterruptSpells.h"
 #include "Awareness.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
@@ -126,7 +128,15 @@ struct StandStore
 
 struct HiddenStore
 {
+    std::uint32_t mapId = 0;
+    std::uint32_t instanceId = 0;
     FightCover::Query query;
+    FocusHealersSeen healers;  // the enemies seen healing
+    // HiddenHolds' last answer
+    FightCoverRules::Held held = FightCoverRules::Held::Holds;
+    FightCoverRules::Cell heldAt;
+    HiddenWish heldWish;
+    std::uint32_t heldMs = 0;  // 0: none
 };
 
 Store::Store() = default;
@@ -4452,32 +4462,66 @@ bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info)
            SteeringRules::Ended(stand.castsUntilMs, getMSTime() + static_cast<std::uint32_t>(std::max(0, castMs)));
 }
 
-Asked HiddenPlace(PlayerbotAI* botAI, Position& place)
+namespace
+{
+// Whether the enemy is a healer as a player sees it: one of the four classes, in no damage form, seen healing (a bar
+// now or before, kept like the focus target's) or in the form only healers have. No talent is read
+bool ReadsHealer(PlayerbotAI* botAI, HiddenStore& hidden, Player* foe)
+{
+    if (!InterruptHealerClass(foe->getClass()))
+        return false;
+    ShapeshiftForm const form = foe->GetShapeshiftForm();
+    std::uint64_t const id = foe->GetGUID().GetRawValue();
+    if (SeenHealing(botAI, foe))
+        hidden.healers.Add(id);
+    return FightCoverRules::ShownHealer(
+        true, StyleOf(foe) == FightPlaceRules::Style::Melee || form == FORM_MOONKIN || form == FORM_SHADOW,
+        form == FORM_TREE, hidden.healers.Has(id));
+}
+
+// Whom a hidden place is hidden from now
+std::size_t HidesFrom(PlayerbotAI* botAI, Player* bot, HiddenStore& hidden, bool healers,
+                      std::array<std::uint64_t, FightCover::HIDDEN_ENEMIES>& ids)
+{
+    std::vector<Player*> players;
+    Acore::AnyPlayerInObjectRangeCheck check(bot, FightCover::HIDDEN_YARDS);
+    Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
+    Cell::VisitObjects(bot, searcher, FightCover::HIDDEN_YARDS);
+    std::vector<FightCoverRules::Foe> foes;
+    for (Player* const player : players)
+        if (player != bot && ReadsFoe(bot, player))
+            foes.push_back({player->GetExactDist2d(bot), player->GetGUID().GetRawValue(),
+                            !healers && ReadsHealer(botAI, hidden, player)});
+    return FightCoverRules::HidesFrom(foes, healers, ids);
+}
+
+// Of the map the bot is on: its floor and the healers seen there
+HiddenStore& HiddenOf(Player const* bot, Store& store)
+{
+    if (!store.hidden || store.hidden->mapId != bot->GetMapId() || store.hidden->instanceId != bot->GetInstanceId())
+    {
+        store.hidden = std::make_unique<HiddenStore>();
+        store.hidden->mapId = bot->GetMapId();
+        store.hidden->instanceId = bot->GetInstanceId();
+    }
+    return *store.hidden;
+}
+}  // namespace
+
+Asked HiddenPlace(PlayerbotAI* botAI, Position& place, HiddenWish const& wish)
 {
     Player* const bot = botAI->GetBot();
     Store& store = StoreOf(botAI);
     std::uint32_t const now = getMSTime();
-    if (!store.hidden)
-        store.hidden = std::make_unique<HiddenStore>();
-    FightCover::Query& query = store.hidden->query;
-    if (FightCover::Over(bot, query, now))
+    HiddenStore& hidden = HiddenOf(bot, store);
+    FightCover::Query& query = hidden.query;
+    if (FightCover::Over(bot, query, wish.walk, wish.healers, now))
     {
-        std::vector<Player*> players;
-        Acore::AnyPlayerInObjectRangeCheck check(bot, FightCover::HIDDEN_YARDS);
-        Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, players, check);
-        Cell::VisitObjects(bot, searcher, FightCover::HIDDEN_YARDS);
-        std::vector<std::pair<float, std::uint64_t>> foes;
-        for (Player const* const player : players)
-            if (player != bot && ReadsFoe(bot, player))
-                foes.push_back({player->GetExactDist2d(bot), player->GetGUID().GetRawValue()});
-        std::sort(foes.begin(), foes.end());
         std::array<std::uint64_t, FightCover::HIDDEN_ENEMIES> nearest{};
-        std::size_t const count = std::min(foes.size(), nearest.size());
-        for (std::size_t i = 0; i < count; ++i)
-            nearest[i] = foes[i].second;
+        std::size_t const count = HidesFrom(botAI, bot, hidden, wish.healers, nearest);
         // Outside a fight nobody fills the near picture, whose creatures' reach is shut ground
         FillNear(botAI, bot, store, ROW_NEAR);
-        FightCover::Begin(bot, query, {nearest.data(), count}, now);
+        FightCover::Begin(bot, query, {nearest.data(), count}, wish.walk, wish.healers, now);
     }
     std::vector<FightCoverRules::Circle> const shut = StandShut(botAI, bot, store, BotOf(bot), now);
     FightCoverRules::Place found;
@@ -4491,6 +4535,30 @@ Asked HiddenPlace(PlayerbotAI* botAI, Position& place)
         return Asked::None;
     place.Relocate(found.at.x, found.at.y, found.z);
     return Asked::Found;
+}
+
+FightCoverRules::Held HiddenHolds(PlayerbotAI* botAI, Position const& place, HiddenWish const& wish)
+{
+    Player* const bot = botAI->GetBot();
+    Store& store = StoreOf(botAI);
+    std::uint32_t const now = getMSTime();
+    HiddenStore& hidden = HiddenOf(bot, store);
+    FightCoverRules::Cell const at{place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()};
+    if (hidden.heldMs && getMSTimeDiff(hidden.heldMs, now) < FightCoverRules::CHECK_MS && hidden.heldWish == wish &&
+        FightCoverRules::Apart(hidden.heldAt, at) < 0.5f * FightCoverRules::CELL_YARDS)
+        return hidden.held;
+    std::array<std::uint64_t, FightCover::HIDDEN_ENEMIES> nearest{};
+    std::size_t const count = HidesFrom(botAI, bot, hidden, wish.healers, nearest);
+    FillNear(botAI, bot, store, ROW_NEAR);
+    std::size_t rays = 0;
+    hidden.held = FightCover::Holds(bot, at, {nearest.data(), count}, HiddenMemory::Read(botAI),
+                                    StandShut(botAI, bot, store, BotOf(bot), now), rays);
+    hidden.heldAt = at;
+    hidden.heldWish = wish;
+    hidden.heldMs = std::max<std::uint32_t>(now, 1);
+    if (rays)
+        sightRaysAll.fetch_add(rays, std::memory_order_relaxed);
+    return hidden.held;
 }
 
 bool Carried(Player* bot) { return bot->GetMotionMaster()->GetMotionSlot(MOTION_SLOT_CONTROLLED) != nullptr; }
