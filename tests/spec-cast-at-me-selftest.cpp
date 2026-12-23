@@ -181,7 +181,8 @@ bool IsCastAtMeRow(spec::TableView const& table, std::string_view action)
 void Tables()
 {
     std::set<std::string> const absorbed = {"fire ward", "frost ward", "spell reflection"};
-    std::set<std::string> const atomRows = {"fire ward", "frost ward", "spell reflection", "shadow ward"};
+    std::set<std::string> const atomRows = {"fire ward", "frost ward", "spell reflection", "shadow ward",
+                                            "anti-magic shell"};
     std::vector<std::string> bad;
     for (spec::TableView const& table : RealTables())
     {
@@ -199,7 +200,8 @@ void Tables()
     }
     for (std::string const& line : bad)
         std::cout << "  " << line << "\n";
-    Check(bad.empty(), "no row keeps an absorbed deflect trigger; only the four rows carry the atom");
+    Check(bad.empty(),
+          "no row keeps an absorbed deflect trigger; only the wards, the reflection and the shell carry the atom");
     for (spec::TableView const& table :
          {mage::ArcaneTable.View(), mage::FireTable.View(), mage::FrostTable.View(), mage::FrostfireTable.View()})
         Check(IsCastAtMeRow(table, "fire ward") && IsCastAtMeRow(table, "frost ward"),
