@@ -12,10 +12,12 @@
 #include "BankMailState.h"
 #include "BotTravel.h"
 #include "Creature.h"
+#include "FightEnthusiasm.h"
 #include "HeldTrip.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectDefines.h"
+#include "ObjectiveTable.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PvpThreat.h"
@@ -33,6 +35,8 @@ namespace
 {
 // A giver this near the service's place is the one the bot came for
 constexpr float SERVICE_NEAR_YARDS = 30.0f;
+// A bot this near a contested point is at it: the look for threats (THREAT_LOOK_YARDS) and the point's radius
+constexpr float CONTEST_YARDS = 100.0f;
 
 CoverPoint PointOf(Position const& at) { return {at.GetPositionX(), at.GetPositionY(), at.GetPositionZ()}; }
 CoverPoint PointOf(TravelRoute::Point const& at) { return {at.x, at.y, at.z}; }
@@ -222,5 +226,18 @@ CoveredWork WorkUnderCover(PlayerbotAI* botAI)
     if (place && Covers(LookForCover(botAI), *place, true))
         work = {endMs, place};
     return work;
+}
+
+bool ContestsPlace(PlayerbotAI* botAI)
+{
+    if (!botAI->enthusiasm || !botAI->enthusiasm->atObjective)
+        return false;
+    auto const* visit = std::get_if<NewRpgInfo::OutdoorPvP>(&botAI->rpgInfo.data);
+    if (!visit || visit->area >= Objectives::Area::Count)
+        return false;
+    Objectives::AreaRow const& row = Objectives::RowOf(visit->area);
+    Player const* const bot = botAI->GetBot();
+    return visit->point < row.points.size() && row.map == bot->GetMapId() &&
+           bot->GetExactDist2d(row.points[visit->point].x, row.points[visit->point].y) <= CONTEST_YARDS;
 }
 }  // namespace WorldPvp
