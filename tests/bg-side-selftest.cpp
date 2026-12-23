@@ -848,8 +848,6 @@ void TestAim()
     Check(AimForLosses(200, 400, 10, 10).Kind == AimKind::Trade, "we run out first: trade");
     Check(AimForLosses(300, 300, 10, 10).Kind == AimKind::Even, "even");
 }
-}  // namespace
-
 void TestMuster()
 {
     Point const at = {300.0f, 0.0f};
@@ -881,7 +879,21 @@ void TestMuster()
     goers.assign(2, {8, at});
     goers[1].Id = 9;
     Check(waiting(NOW + 43 * SECOND) == 0, "two are all there are: they go");
+
+    // Two came, five are held up elsewhere
+    Muster held;
+    goers.clear();
+    for (MemberId id = 1; id <= 7; ++id)
+        goers.push_back({id, id <= 2 ? at : Point{100.0f, 0.0f}});
+    auto const left = [&](uint32_t nowMs) { return held.Waiting(goers, at, goal, 5, 20 * SECOND, nowMs).size(); };
+    left(NOW);
+    Check(left(NOW + 40 * SECOND) == 7, "two wait for the others");
+    Check(left(NOW + 60 * SECOND) == 5, "but not for ever");
+    goers[0].At = goers[1].At = {400.0f, 0.0f};
+    Check(left(NOW + 65 * SECOND) == 5, "and do not turn back then");
 }
+
+}  // namespace
 
 int main()
 {

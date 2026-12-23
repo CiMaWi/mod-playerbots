@@ -20,7 +20,9 @@ public:
     bool Execute(Event event) override;
 
 private:
-    char const* Tool();
+    char const* FindTool(bool isFar);
+
+    char const* _tool = nullptr;  // what isUseful found
 };
 
 #endif

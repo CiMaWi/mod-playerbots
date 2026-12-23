@@ -1981,7 +1981,7 @@ bool WsgObjectiveRouteAction::isUseful()
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
-                  (!bot->IsInCombat() || PlayerHasFlag::IsCapturingFlag(bot) || IsWsgEscortLeftBehind(botAI));
+                  (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
         return false;
     if (botAI->IsHeal(bot) && ShouldYieldWsgTactics(botAI))
@@ -2151,7 +2151,7 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
     if (task.WaitsAt)
     {
-        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 10.0f);
+        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
         constexpr float musterSpread = 8.0f;
         return bot->GetRandomPoint(point, musterSpread);
     }
@@ -4216,7 +4216,13 @@ void BGTactics::UpdateWsgRouteLane()
     uint32 now = getMSTime();
     constexpr uint32 avoidWindow = 20 * IN_MILLISECONDS;
     bool avoidPreviousPath = _wsgAvoidPath && now - _wsgAvoidMs < avoidWindow;
-    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    std::optional<BgSide::Task> task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    // Just taken: the plan knows it already, the bot's copy of its task may be a second old
+    if (task && _wsgCarrying && task->Key.Kind != BgSide::TaskKind::Carry)
+    {
+        RESET_AI_VALUE(std::optional<BgSide::Task>, "side task");
+        task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    }
     MidfieldLane const* chosen =
         task && task->Lane < lanes.size() && _wsgCarrying == (task->Key.Kind == BgSide::TaskKind::Carry)
             ? &lanes[task->Lane]

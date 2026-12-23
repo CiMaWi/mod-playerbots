@@ -132,9 +132,29 @@ bool PlayerIsInBattlegroundWithoutFlag::IsActive()
     return bot->InBattleground();
 }
 
-bool PlayerHasFlag::IsActive()
+bool PlayerHasFlag::IsActive() { return IsUnderWay(botAI); }
+
+bool PlayerHasFlag::Carries(Player* bot)
 {
-    return IsCapturingFlag(bot);
+    Battleground* const battleground = bot->GetBattleground();
+    if (!battleground || battleground->GetBgTypeID(true) != BATTLEGROUND_WS)
+        return false;
+    return bot->GetGUID() == battleground->GetFlagPickerGUID(Battleground::GetOtherTeamId(bot->GetBgTeamId()));
+}
+
+bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (IsCapturingFlag(bot))
+        return true;
+    if (!Carries(bot))
+        return false;
+    // In its own room, on the way to another hiding place
+    constexpr float thereYards = 12.0f;
+    std::optional<BgSide::Task> const task =
+        botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    return task && task->Key.Kind == BgSide::TaskKind::Carry &&
+           bot->GetExactDist2d(task->At.X, task->At.Y) > thereYards;
 }
 
 bool PlayerHasFlag::IsCapturingFlag(Player* bot)

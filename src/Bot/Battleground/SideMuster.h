@@ -18,6 +18,7 @@ constexpr float MUSTER_RADIUS = 30.0f;
 constexpr float MUSTER_PASSED = 40.0f;      // this much nearer to the goal than the point is: on its way
 constexpr float MUSTER_NEAR_GOAL = 150.0f;  // from here on nobody turns back
 constexpr int MUSTER_FEWEST = 3;            // who go on without the others
+constexpr uint32_t MUSTER_PATIENCE = 3;     // times longestMs: then fewer go, too
 
 class Muster
 {
@@ -30,7 +31,8 @@ public:
     };
 
     // Who of the goers waits at the point or is on its way there; the others are to go on. They set out when `least` of
-    // them (or all, when they are fewer) are there, or, once a few are, `longestMs` after the first came.
+    // them (or all, when they are fewer) are there, or, once a few are, `longestMs` after the first came. After a few
+    // times as long whoever is there goes: the others are held up elsewhere.
     std::vector<MemberId> Waiting(std::vector<Goer> const& goers, Point const& at, Point const& goal, int least,
                                   uint32_t longestMs, uint32_t nowMs)
     {
@@ -40,7 +42,9 @@ public:
                                               [&](Goer const& goer) { return goer.Id == id && goer.Alive; });
                       });
         int const all = static_cast<int>(goers.size());
-        int const fewest = std::min(MUSTER_FEWEST, all);
+        if (_gone.empty())
+            _fewest = MUSTER_FEWEST;
+        int const fewest = std::min(_fewest, all);
         auto const isPast = [&](Goer const& goer)
         { return _gone.contains(goer.Id) || Straight(goer.At, goal) < Straight(at, goal) - MUSTER_PASSED; };
         auto const isNear = [&](Goer const& goer) { return Straight(goer.At, goal) < MUSTER_NEAR_GOAL; };
@@ -69,8 +73,11 @@ public:
         }
         if (!_firstMs)
             _firstMs = nowMs;
-        if (here < std::min(least, all) && (here < fewest || nowMs - *_firstMs < longestMs))
+        uint32_t const waited = nowMs - *_firstMs;
+        bool const isFull = here >= std::min(least, all);
+        if (!isFull && (here < MUSTER_FEWEST || waited < longestMs) && waited < MUSTER_PATIENCE * longestMs)
             return waiting;
+        _fewest = std::min(here, MUSTER_FEWEST);
         for (Goer const& goer : goers)
             if (goer.Alive && Straight(goer.At, at) <= MUSTER_RADIUS)
                 _gone.insert(goer.Id);
@@ -82,6 +89,7 @@ public:
 private:
     std::unordered_set<MemberId> _gone;
     std::optional<uint32_t> _firstMs;
+    int _fewest = MUSTER_FEWEST;  // of the group that set out last
 };
 }  // namespace BgSide
 
