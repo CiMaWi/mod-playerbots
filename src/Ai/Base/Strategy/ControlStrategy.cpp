@@ -307,7 +307,18 @@ struct CcTargetPick
     Unit* unit = nullptr;
     ControlChoice::Use use = ControlChoice::Use::Any;
     bool onMoon = false;
+    CcRowMask rows = ~CcRowMask{0};  // the only controls to choose from
 };
+
+// The controls that the bot can cast at once
+CcRowMask CcInstantRows(Player* bot, CcBotState const& state)
+{
+    CcRowMask instant = 0;
+    for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
+        if ((state.ReadyMask & CcOptionBit(row)) && !CcCastMsNow(bot, state, static_cast<int8>(row)))
+            instant |= CcOptionBit(row);
+    return instant;
+}
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
 // bot's own is kept CC_TARGET_KEEP_MS
@@ -325,6 +336,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     std::vector<Unit*> units;
     std::vector<ControlChoice::Enemy> enemies;
     std::size_t kept = ControlChoice::Choice::NONE;
+    bool castStopped = false;
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
     {
         Unit* const unit = botAI->GetUnit(guid);
@@ -344,17 +356,21 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
         enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
+        enemy.interrupts = EnemyPicture::Foresee(botAI, unit, {EnemyPictureRules::Interrupt, 0}).chance >=
+                           EnemyPictureRules::Chance::Expected;
+        castStopped = castStopped || ControlChoice::StopsCasts(enemy, bot->GetDistance(unit));
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
             kept = enemies.size();
         units.push_back(unit);
         enemies.push_back(enemy);
     }
 
+    CcRowMask const ready = castStopped ? CcInstantRows(bot, state) : state.ReadyMask;
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
         CcRowMask const rows =
-            CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit);
+            CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, unit), use), state, unit);
         if (!rows || CcImmuneAll(unit))
             return false;
 
@@ -379,7 +395,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     }
     if (choice.index == ControlChoice::Choice::NONE)
         return {};
-    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false};
+    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false, ready};
 }
 
 // The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
@@ -972,7 +988,7 @@ bool CcReadyTrigger::IsActive()
     // No CC on a target immune to all (cyclone, banish, a bubble); a root on it is seen in PickCc (no root on top,
     // the loss-of-control rows still go). G4c-d F1: a chaining bot goes on through its team's own cyclone (nothing
     // else keeps the target immune) and lands just after its end.
-    ready = CcRowsFor(CcComboRowsOn(bot, state, ready, comboMask, target), pick.use);
+    ready = CcRowsFor(CcComboRowsOn(bot, state, ready & pick.rows, comboMask, target), pick.use);
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
     if (chosen && !onMoon)
