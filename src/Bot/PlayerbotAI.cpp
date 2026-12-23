@@ -1191,7 +1191,8 @@ void PlayerbotAI::SetActionDuration(Action const* action)
     if (!action)
         return;
 
-    if (action->IsReaction())
+    // A meal taken as a reaction must not stop the bot's other reactions: its length is a main delay
+    if (action->IsReaction() && !dynamic_cast<UseItemAction const*>(action))
     {
         if (reactionEngine)
             reactionEngine->SetReactionDuration(action);
