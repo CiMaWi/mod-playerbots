@@ -84,6 +84,14 @@ ItemUse::Ahead AheadOf(PlayerbotAI* botAI, Player* bot)
     return ItemUse::Ahead::None;
 }
 
+// The bot stands in a battleground or an arena: one it is only queued for is ahead too, so the way in is asked for
+// itself
+bool InMatch(Player* bot)
+{
+    Map const* map = bot->FindMap();
+    return map && map->IsBattlegroundOrArena();
+}
+
 // What the bot holds of the buff slots' items and the long auras on it, read in one pass each
 struct Holdings
 {
@@ -91,7 +99,6 @@ struct Holdings
     std::vector<ItemUse::Record> records;
     std::vector<std::uint32_t> auraGroups;
     std::vector<std::int32_t> auraAmounts;
-    bool inBattleground{false};             // a queued bot that enters one asks again (BuffBot::slows)
     std::array<std::uint32_t, 2> coat{};    // WI8b: the temporary enchantment on the main and the off hand, 0: none
     std::vector<Item*> scrolls;             // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
     std::vector<Item*> gems;                // WI22d: the gems in the bags
@@ -224,7 +231,6 @@ void ReadReach(Player* bot, Holdings& held)
 
 void ReadCoats(Player* bot, Holdings& held)
 {
-    held.inBattleground = bot->InBattleground();
     for (std::size_t i = 0; i < COAT_SLOTS.size(); ++i)
     {
         Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, COAT_SLOTS[i]);
@@ -237,7 +243,6 @@ std::uint64_t SignatureOf(Holdings const& held)
     std::uint64_t hash = FNV_OFFSET;
     Mix(hash, held.coat[0]);
     Mix(hash, held.coat[1]);
-    Mix(hash, held.inBattleground);
     for (ItemUse::UsableEntry const& entry : held.list)
     {
         Mix(hash, entry.record);
@@ -324,7 +329,7 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     constexpr uint32 SPELL_MUTILATE_RANK_1 = 1329;
     // class matchups VM10: in a battleground or an arena, or by the console's word; not while only queued, when the bot
     // still fights creatures
-    buffBot.slows = ahead == ItemUse::Ahead::Battleground && (bot->InBattleground() || !bot->InBattlegroundQueue());
+    buffBot.slows = ahead == ItemUse::Ahead::Battleground && (InMatch(bot) || !bot->InBattlegroundQueue());
     buffBot.stacks = bot->HasSpell(SPELL_MUTILATE_RANK_1);  // the Assassination talent: Envenom spends the stacks
     return buffBot;
 }
@@ -478,7 +483,8 @@ bool BuffAheadTrigger::IsActive()
         return true;
 
     ItemUse::BuffState const& state = items->buffs;
-    if (static_cast<std::uint8_t>(AheadOf(botAI, bot)) != state.seenAhead || items->aheadSerial != state.seenSerial)
+    if (static_cast<std::uint8_t>(AheadOf(botAI, bot)) != state.seenAhead || InMatch(bot) != state.seenMatch ||
+        items->aheadSerial != state.seenSerial)
         return true;
 
     std::uint32_t const now = getMSTime();
@@ -493,10 +499,12 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     ItemUse::BuffState& state = items.buffs;
     std::uint32_t const now = getMSTime();
     ItemUse::Ahead const ahead = AheadOf(botAI, bot);
-    bool const changed =
-        !state.started || static_cast<std::uint8_t>(ahead) != state.seenAhead || items.aheadSerial != state.seenSerial;
+    bool const match = InMatch(bot);
+    bool const changed = !state.started || static_cast<std::uint8_t>(ahead) != state.seenAhead ||
+                         match != state.seenMatch || items.aheadSerial != state.seenSerial;
     state.started = true;
     state.seenAhead = static_cast<std::uint8_t>(ahead);
+    state.seenMatch = match;
     state.seenSerial = items.aheadSerial;
     // the next queued use; a buff meal holds the bot until its buff is there, a fight ends the wait
     auto const useNext = [&]
