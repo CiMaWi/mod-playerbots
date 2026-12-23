@@ -126,6 +126,25 @@ void CheckTables()
     Check(weight(DIVINE_SHIELD) > weight(LAY_ON_HANDS) && weight(LAY_ON_HANDS) > weight(MEDALLION) &&
               weight(MEDALLION) > weight(KICK) && weight(45438) == weight(DIVINE_SHIELD),
           "the big ones weigh most");
+    Check(weight(DEEP_FREEZE) == 50 && weight(13809) == 20 && weight(55694) == 80 && weight(46968) == 50,
+          "a short hard control weighs more than a snare");
+
+    // One clock to keep: the medallion of the one it fights before another's shield, a kick for a caster
+    constexpr std::uint32_t now = 5000;
+    auto const kept = [](std::uint32_t first, std::uint32_t second, Watcher const& watcher)
+    {
+        Memory memory;
+        NoteTool(Touch(memory, Enemy{1, Mage, Orc, 80}, now), ToolOf(first), now);
+        NoteTool(Touch(memory, Enemy{2, Rogue, Orc, 80}, now), ToolOf(second), now);
+        Forget(memory, Mind{1, KEEP_USE_MS, 0}, now + 1, watcher);
+        return Watched(*UseOf(Find(memory, 1, now), ToolOf(first)), now + 1) ? first : second;
+    };
+    Check(kept(45438, MEDALLION, Watcher{false, 2}) == MEDALLION && kept(45438, MEDALLION, Watcher{false, 1}) == 45438,
+          "the target's medallion before all, another's not");
+    Check(kept(12472, KICK, Watcher{true, 1}) == KICK && kept(12472, KICK, Watcher{false, 1}) == 12472,
+          "a caster watches the kick, a fighter the burst");
+    Check(kept(42292, 59752, Watcher{false, 1}) == 42292 && kept(59752, 42292, Watcher{false, 2}) == 42292,
+          "of equals the target's stays");
 }
 
 void CheckMind()
@@ -161,8 +180,9 @@ void CheckMind()
     Check(within && std::abs(early - late) < 50, "the error is even on both sides");
 
     // without the time limit, the number alone
+    auto const forget = [](Memory& memory, Mind const& mind, std::uint32_t nowMs) { Forget(memory, mind, nowMs); };
     for (std::size_t clocks : {1, 3, 7, 14})
-        Check(KeepsTheWeighty(Mind{clocks, KEEP_USE_MS, 0}, Forget), "keeps the weightiest " + std::to_string(clocks));
+        Check(KeepsTheWeighty(Mind{clocks, KEEP_USE_MS, 0}, forget), "keeps the weightiest " + std::to_string(clocks));
     Check(!KeepsTheWeighty(Mind{3, KEEP_USE_MS, 0}, ForgetOldest), "the wrong rule is caught");
 }
 

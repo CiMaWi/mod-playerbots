@@ -29,8 +29,8 @@ constexpr std::uint8_t WeightOf(ToolRow const& row)
     bool const longClock = row.longestS >= 120;
     if (row.kinds & Immunity)
         return 100;
-    if ((row.kinds & BigHeal) && (row.kinds & Defence))
-        return 95;  // Lay on Hands, Enraged Regeneration
+    if ((row.kinds & BigHeal) && row.longestS >= 600)
+        return 95;  // Lay on Hands
     if ((row.kinds & BreakControl) && !(row.kinds & (Burst | Defence)) && longClock)
         return 90;  // the medallion, Every Man for Himself, Will of the Forsaken
     if ((row.kinds & (Defence | BigHeal)) && longClock)
@@ -41,13 +41,37 @@ constexpr std::uint8_t WeightOf(ToolRow const& row)
         return 65;
     if ((row.kinds & (Stun | Fear | Disorient | Horror | Charm | Silence)) && row.longestS >= 45)
         return 55;
-    if (row.kinds & (Defence | Burst | StopSpell | BigHeal))
+    if ((row.kinds & (Defence | Burst | StopSpell | BigHeal)) ||
+        ((row.kinds & (Stun | Fear | Disorient | Horror | Silence)) && row.longestS >= 20))
         return 50;
     if ((row.kinds & Escape) && row.longestS >= 45)
         return 45;
     if (row.kinds & Interrupt)
         return 40;
     return row.longestS >= 20 ? 20 : 10;
+}
+
+// Who watches, for what decides its own fight
+struct Watcher
+{
+    bool casts = false;        // it lives by casts that an interrupt stops
+    std::uint64_t target = 0;  // the enemy it fights
+};
+
+inline bool Matters(Record const& record, Watcher const& watcher)
+{
+    return (watcher.target && record.enemy.guid == watcher.target) || record.healedFriend;
+}
+
+// The way out of the target and of its healer comes before all: it decides whether a control or a kill holds
+inline std::uint8_t WeightFor(ToolRow const& row, Record const& record, Watcher const& watcher)
+{
+    std::uint8_t const weight = WeightOf(row);
+    if ((row.spell == MEDALLION || row.spell == 59752) && Matters(record, watcher))
+        return 110;
+    if (watcher.casts && (row.kinds & (Interrupt | Silence)) && row.longestS)
+        return std::max<std::uint8_t>(weight, 85);
+    return weight;
 }
 
 constexpr std::uint8_t WEIGHT_LOGGED = 65;  // from the resets on: what decides fights
@@ -92,9 +116,10 @@ constexpr bool Watched(Use const& use, std::uint32_t nowMs)
            Since(use.atMs, nowMs) < ClockMs(TOOLS[use.tool].longestS, use);
 }
 
-// Forgets what is too long ago, and of more clocks than the bot can watch the ones that decide least; of equals the one
-// soonest back. That it saw the use at all it keeps, for what it learns of the enemy's habits
-inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
+// Forgets what is too long ago, and of more clocks than the bot can watch the ones that decide least; of equals first
+// those of an enemy that matters less, then the one soonest back. That it saw the use at all it keeps, for what it
+// learns of the enemy's habits
+inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs, Watcher const& watcher = {})
 {
     std::size_t watched = 0;
     for (Record& record : memory.records)
@@ -107,6 +132,7 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
     for (; watched > mind.clocks; --watched)
     {
         Use* least = nullptr;
+        std::uint32_t leastWorth = 0;
         std::uint32_t leastLeftMs = 0;
         for (Record& record : memory.records)
             for (Use& use : record.uses)
@@ -114,11 +140,12 @@ inline void Forget(Memory& memory, Mind const& mind, std::uint32_t nowMs)
                 if (!Watched(use, nowMs))
                     continue;
                 std::uint32_t const leftMs = ClockMs(TOOLS[use.tool].longestS, use) - Since(use.atMs, nowMs);
-                std::uint8_t const weight = WeightOf(TOOLS[use.tool]);
-                std::uint8_t const leastWeight = least ? WeightOf(TOOLS[least->tool]) : 0;
-                if (!least || weight < leastWeight || (weight == leastWeight && leftMs < leastLeftMs))
+                std::uint32_t const worth =
+                    2u * WeightFor(TOOLS[use.tool], record, watcher) + (Matters(record, watcher) ? 1 : 0);
+                if (!least || worth < leastWorth || (worth == leastWorth && leftMs < leastLeftMs))
                 {
                     least = &use;
+                    leastWorth = worth;
                     leastLeftMs = leftMs;
                 }
             }
