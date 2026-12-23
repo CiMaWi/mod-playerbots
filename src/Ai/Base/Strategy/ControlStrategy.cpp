@@ -137,6 +137,18 @@ void CcRefreshTable(Player* bot, CcBotState& state, uint32 nowMs)
     state.TableBuiltMs = nowMs;
 }
 
+// The tree of life keeps a druid from every control but its own healing: a player leaves it for one, which costs
+// neither time nor mana. No other form is left for a control
+bool CcLeavesFormFor(Player const* bot, SpellInfo const* info)
+{
+    return bot->GetShapeshiftForm() == FORM_TREE && !info->Stances && info->CheckShapeshift(FORM_TREE) != SPELL_CAST_OK;
+}
+
+bool CcFormAllows(Player const* bot, SpellInfo const* info)
+{
+    return info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK || CcLeavesFormFor(bot, info);
+}
+
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
 // on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell with Stances only in a
 // form the core accepts (G4d: bash in bear form, maim in cat form; the bot does not shift for a CC, and a failed cast
@@ -158,7 +170,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || (info->Stances && info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK))
+        if (!info || !CcFormAllows(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -1095,6 +1107,10 @@ bool TeamCcAction::Execute(Event /*event*/)
 
     // The trap row casts the trap spell (it goes down at the hunter's feet; the row's reach is 5 yd). G4d-c: the CC
     // immune line (PlayerbotAI::CastSpell) names a cast of this action as the tactic's
+    if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[row]);
+        info && !botAI->GetBot()->isMoving() && CcLeavesFormFor(botAI->GetBot(), info))
+        botAI->GetBot()->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+
     state.TeamCcCasting = true;
     bool const cast = botAI->CastSpell(state.KnownSpell[row], target);
     state.TeamCcCasting = false;
