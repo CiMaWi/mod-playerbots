@@ -112,16 +112,14 @@ bool Claims(SpellInfo const* info)
     return false;
 }
 
-bool HealCast(SpellInfo const* info)
+// A heal by the spell's own effects, at once or over time
+bool HealsItself(SpellInfo const* info)
 {
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        SpellEffectInfo const& effect = info->Effects[i];
-        if (effect.Effect == SPELL_EFFECT_HEAL || effect.Effect == SPELL_EFFECT_HEAL_PCT ||
-            effect.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
-            (effect.Effect == SPELL_EFFECT_APPLY_AURA && effect.ApplyAuraName == SPELL_AURA_PERIODIC_HEAL))
+    for (SpellEffectInfo const& effect : info->GetEffects())
+        if (effect.Effect == SPELL_EFFECT_HEAL || effect.Effect == SPELL_EFFECT_HEAL_MECHANICAL ||
+            effect.Effect == SPELL_EFFECT_HEAL_PCT || effect.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH ||
+            effect.IsAura(SPELL_AURA_PERIODIC_HEAL) || effect.IsAura(SPELL_AURA_OBS_MOD_HEALTH))
             return true;
-    }
     return false;
 }
 
@@ -304,6 +302,19 @@ Trap TrapSpellOf(SpellInfo const* spell)
             return Trap{trapSpell, static_cast<float>(go->trap.diameter) / 2.0f};
     }
     return {};
+}
+
+bool IsHeal(SpellInfo const* spell)
+{
+    if (!spell)
+        return false;
+    if (HealsItself(spell))
+        return true;
+    for (SpellEffectInfo const& effect : spell->GetEffects())
+        if (effect.IsAura(SPELL_AURA_PERIODIC_TRIGGER_SPELL))
+            if (SpellInfo const* const tick = sSpellMgr->GetSpellInfo(effect.TriggerSpell); tick && HealsItself(tick))
+                return true;
+    return false;
 }
 
 bool BreaksByDamage(SpellInfo const* spell)
@@ -524,7 +535,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         c.castMs = run.castMs;
         c.channel = run.cast.channel;
         c.area = info->IsAffectingArea();
-        c.heal = HealCast(info);
+        c.heal = IsHeal(info);
         c.healTargetPct = static_cast<uint32>(std::clamp(castTarget->GetHealthPct() + 0.5f, 0.0f, 100.0f));
         c.control = castTarget != unit && ControlCast(info) && Ours(bot, castTarget);
         c.botTarget = unit == target;
