@@ -25,7 +25,7 @@ class Player;
 
 // Opt-in PvP harness (Playerbots.PvpTest.Enable): GM and console commands that force matches between bot teams.
 // Single matches and plans of N matches (concurrent matches use disjoint bots); each finished match writes a record.
-// Duels and brawls in the open world are single jobs of their own.
+// Duels and brawls in the open world are single jobs of their own, up to PvpTestFightTable::MaxFights at once.
 class PvpTestMgr
 {
 public:
@@ -74,7 +74,7 @@ private:
     void FinishPlan();
 
     std::vector<std::unique_ptr<PvpTestArenaJob>> _jobs;
-    // At most one open-world fight at a time (the damage counters are shared)
+    // Open-world fights, beside matches and a plan; each at a place of its own (PvpTestFightRules::MinPlaceDistance)
     std::vector<std::unique_ptr<PvpTestFightJob>> _fightJobs;
     std::unique_ptr<PvpTestPlan> _plan;
     uint32 _planTickMs = 0;

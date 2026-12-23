@@ -1469,8 +1469,10 @@ Playerbots.Watch.OnLogin = 0
 #   .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=...] [pool=<pool>]
 #   .playerbots pvptest plan status
 #   .playerbots pvptest plan stop
-#   .playerbots pvptest duel <botA> <botB>
-#   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...>
+#   .playerbots pvptest duel <botA> <botB> [<fight options>]
+#   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [<fight options>]
+#     fight options: [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] [gap=<yards>] [swap=0|1] [seed=<n>]
+#                    [situation=<name>] [stateA=<state>] [stateB2=<state>] [open=a|b|both] [end=<rule>]
 # "arena" forces one 2v2 arena match between two random-bot sides, each a 2v2 arena team name (quoted if it has
 # spaces) or two bot names. All four bots must be at the maximum level. Offline bots are logged in, taken out of
 # their groups and BG queues, put into one group per side and invited straight into a new arena (no queue wait).
@@ -1510,7 +1512,15 @@ Playerbots.Watch.OnLogin = 0
 # several bots per side; the two sides must be of opposite factions (same-faction bots are not hostile; use a duel),
 # the bots are PvP-flagged, pointed at each other and re-pointed when a target dies; it ends when one side has no
 # living bot. Unrated; nothing touches arena teams or ratings. When the fight is over (or the timeout below passes)
-# the bots are revived, restored, taken out of combat and teleported back to where they were. One fight at a time.
+# the bots are revived, restored, taken out of combat and teleported back to where they were. Up to 40 fights run at
+# once, beside arena matches and a plan; two fights on one map need 200 yards between their places (at=). gap= is the
+# distance between the two sides (4 to 80, a duel to 8; default 8), swap=1 lets the sides change places, and a side
+# given as alliance:<n> or horde:<n> is drawn from the free bots of the level by seed=.
+# A fight may start from a set state. stateA= is for the whole side, stateB2= for the second bot of side B:
+# hp:<%>+mana:<%>+cd:<spell name, spell id or "trinket">+mob:<entry>/<health %>; mob puts a creature on the bot (not in
+# a duel). Quote a token with spaces. open=a sends only side A at the other side; side B follows its own rules.
+# end= adds rules to a side's death: gone:<s>[:a|b] (a living bot no enemy sees for that long) and time:<s>, joined by
+# '+'. Both end as a draw. situation=<name> gives the record the kind situation and that name.
 # Each fight appends one JSON line like an arena match, with kind duel or brawl, arenaType 0, rated false, map = the
 # zone name, faction = the real faction of the side, entered = the bot took part; damage and healing are counted
 # for the hits and heals between the bots of the fight only.

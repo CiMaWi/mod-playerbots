@@ -1397,7 +1397,15 @@
             "file": "bg-start-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"
-            ]
+            ],
+            "success": "bg-start selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-fight-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-fight: \\d+ passed, 0 failed"
         },
         {
             "file": "pvp-record-selftest.cpp",
@@ -1405,6 +1413,13 @@
                 "src/Bot/Debug"
             ],
             "success": "pvp-record: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-situation-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-situation: \\d+ passed, 0 failed"
         },
         {
             "file": "pvp-test-roster-selftest.cpp",
