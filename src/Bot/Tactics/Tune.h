@@ -26,11 +26,29 @@
 // Text form: <key>:<value>+<key>:<value>, or "none"
 //
 // X(enumerator, name, unit, lowest, highest): the range a human player could have. A name has no ':', '+', ',', '='
-// or space. `probe` has no reader: it sets one bot by hand until the first real key replaces it (VT5b)
-#define TUNE_KEYS(X) X(Probe, "probe", "none", 0.0f, 1000.0f)
+// or space. A rule that is switched is X(Id, "name", Tune::ON_OFF, 0.0f, 1.0f): it takes 0 or 1 only, and the code
+// reads it with a bool default
+//  flee: 0 and the bot never takes the base `flee` action (FleeAction); counter fleeRuns
+//  cc.lead: how long before the team's crowd control ends a chaining bot lands the next one (the default is the
+//    skill's Playerbots.Tactics.Cc.ChainLeadMsAtSkill*); counters chainGapMs, chainEarlyMs, chains
+//  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
+//    by skill, Playerbots.Tactics.Defensive.HpPctAtSkill*); counter defSelf; tactic `defensive`
+//  focus.healer: what an enemy healer is worth more as the plan's kill target, in health points (default 25; below 0
+//    the plan turns from the healer); counter planSwitch; tactic `plan`
+//  focus.hold: how long a chosen target is kept (the default is by skill, *HoldMsAtSkill*); counters holdSwitch,
+//    planSwitch; tactics `focustarget`, `plan`
+#define TUNE_KEYS(X)                                        \
+    X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)               \
+    X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
+    X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
+    X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
+    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)
 
 namespace Tune
 {
+// The unit of a rule that is switched: its value is 0 or 1
+inline constexpr char ON_OFF[] = "on/off";
+
 enum class Key : std::uint8_t
 {
 #define TUNE_KEY_ENUM(id, name, unit, lowest, highest) id,
@@ -51,13 +69,13 @@ inline constexpr KeyInfo KEYS[] = {TUNE_KEYS(TUNE_KEY_INFO)};
 #undef TUNE_KEY_INFO
 inline constexpr std::size_t KEY_COUNT = std::size(KEYS);
 // The number of keys a set can hold (one mask bit each)
-inline constexpr std::size_t CAPACITY = 32;
+inline constexpr std::size_t CAPACITY = 64;
 static_assert(KEY_COUNT <= CAPACITY, "widen TuneSet");
 
 // One side's settings: the keys that are set and their values
 struct TuneSet
 {
-    std::uint32_t mask{0};
+    std::uint64_t mask{0};
     std::array<float, CAPACITY> values{};
 
     bool Empty() const { return !mask; }
@@ -131,7 +149,9 @@ bool Parse(std::string_view text, KeyInfo const (&keys)[N], TuneSet& set, std::s
         if (!(value >= keys[index].lowest && value <= keys[index].highest))
             return fail("tune: " + std::string(name) + " is " + FormatValue(keys[index].lowest) + " to " +
                         FormatValue(keys[index].highest) + " " + keys[index].unit);
-        set.mask |= 1u << index;
+        if (std::string_view(keys[index].unit) == ON_OFF && value != 0.0f && value != 1.0f)
+            return fail("tune: " + std::string(name) + " is 0 or 1");
+        set.mask |= std::uint64_t{1} << index;
         set.values[index] = value;
     }
     return true;

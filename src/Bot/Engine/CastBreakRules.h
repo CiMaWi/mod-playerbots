@@ -32,11 +32,12 @@ enum class Reason : std::uint8_t
     NonCombatCast,
     AreaEmpty,
     Other,
-    AreaDanger  // CF.117: the layer steps out of harmful ground (FightDanger) and stops the cast first
+    AreaDanger,  // CF.117: the layer steps out of harmful ground (FightDanger) and stops the cast first
+    Hide         // positioning VP17: a cast that takes control is about to end, and the bot steps out of its sight
 };
-constexpr std::array<std::string_view, 10> REASON_WORDS = {
-    "none",  "defensive",       "interrupt",  "target dead", "heal not needed",
-    "stuck", "non-combat cast", "area empty", "other",       "area danger"};
+constexpr std::array<std::string_view, 11> REASON_WORDS = {
+    "none",       "defensive", "interrupt",   "target dead", "heal not needed", "stuck", "non-combat cast",
+    "area empty", "other",     "area danger", "hide"};
 
 constexpr std::string_view ReasonWord(Reason why) { return REASON_WORDS[static_cast<std::size_t>(why)]; }
 

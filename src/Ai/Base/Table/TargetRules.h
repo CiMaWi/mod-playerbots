@@ -18,16 +18,30 @@
 namespace TargetRules
 {
 constexpr std::uint32_t SIGHT_GRACE_MS = 2000;    // [E] an enemy unseen for no longer still counts as seen
-constexpr std::uint32_t HOLD_MS = 3000;           // [E] no switch this soon after the last one, HoldEnds aside
+constexpr std::uint32_t HOLD_MS = 1500;           // [E] no switch this soon after the last one, HoldEnds aside
+constexpr std::uint32_t STEP_HOLD_MS = 3000;      // [E] nor a step from a player to a creature or back
 constexpr std::uint32_t HEALED_WINDOW_MS = 5000;  // [E] the time over which being healed is averaged
 constexpr float PASSES_NONE = 0.11f;      // [E] less of the damage passes: it cannot be hurt (nine tenths off is none)
 constexpr float REACH_TOP_S = 10.0f;      // [E] an enemy farther than this costs no more
 constexpr float LOW_HEALTH_TOP = 0.45f;   // [E] the finish bonus starts here
 constexpr float LOW_HEALTH_FULL = 0.25f;  // [E] and is whole from here down
-constexpr float NEAR_S = 3.0f;            // [E] a player within this goes before creatures (VG.5)
-constexpr float NEAR_CURRENT_S = 6.0f;    // [E] the same for the current target and a human's wish
+constexpr float TOUGH_TOP = 4.0f;         // [E] no enemy counts as tougher
+constexpr float HEALER_MANA = 3.5f;       // [E] a mana bar this much larger belongs to a caster
+constexpr std::uint32_t HEALER_DAMAGES = 3;     // [E] a healer is seen casting damage up to so much more often
+constexpr std::uint32_t HEALER_GUESS = 8;       // [E] readings of cast bars that its mana bar is worth
+constexpr std::uint32_t HEALER_READINGS = 120;  // [E] with so many the older ones count half
+constexpr float NEAR_S = 3.0f;                  // [E] a player within this goes before creatures (VG.5)
+constexpr float NEAR_CURRENT_S = 6.0f;          // [E] the same for the current target and a human's wish
 
-// First values, all [E]; Sound() names what must hold between them
+enum class Armour : std::uint8_t
+{
+    Cloth,
+    Leather,
+    Mail,
+    Plate
+};
+
+// All [E], from the search in fast mode (VG.15); Sound() names what must hold between them
 struct Weights
 {
     float missing = 30.0f;   // for a whole missing health bar
@@ -40,9 +54,11 @@ struct Weights
     float mate = 8.0f;       // for the first mate on it
     float moreMates = 3.0f;  // for each further one
     float burst = 3.0f;      // when one of them bursts
-    float matesTop = 14.0f;  // the most that mates give
-    float human = 20.0f;     // for a human's wish, instead of the mates
+    float matesTop = 19.0f;  // the most that mates give
+    float human = 22.0f;     // for a human's wish, instead of the mates
     float moon = 10.0f;      // the cost of an enemy marked for control
+    float healer = 25.0f;    // for an enemy that heals
+    float tough = 66.0f;     // the cost of an average health bar the team must get through (ToughShare)
 };
 
 struct Facts
@@ -50,9 +66,11 @@ struct Facts
     std::uint64_t unit = 0;      // the enemy's guid, for equal scores only
     float health = 1.0f;         // its health share
     float reachS = 0.0f;         // seconds until the bot can act on it, 0 in reach
-    bool stuck = false;          // the bot is held in place
+    bool stuck = false;          // the bot is held in place, or no longer runs after it (Steering::CannotReach)
     std::uint32_t unseenMs = 0;  // since the bot itself last saw it
     float passes = 1.0f;      // the share of the bot's damage its shown auras let through, above 1 when it takes more
+    float tough = 1.0f;       // what the team must get through to kill it (ToughShare)
+    bool healer = false;      // it looks like a healer (IsHealer)
     float healed = 0.0f;      // the share of the last seconds in which it was being healed (HealedShare)
     std::uint32_t mates = 0;  // members of the group fighting it, a human whose wish counts left out
     bool burst = false;       // one of them bursts on it, and this bot has a big cooldown ready
@@ -117,6 +135,30 @@ constexpr float FinishTerm(Facts const& facts, Weights const& weights)
     return weights.missing * (1.0f - health) + weights.low * low;
 }
 
+constexpr float KindTerm(Facts const& facts, Weights const& weights)
+{
+    return (facts.healer ? weights.healer : 0.0f) - weights.tough * std::clamp(facts.tough, 0.0f, TOUGH_TOP);
+}
+
+// A human's wish goes before the bot's own taste: the wished enemy counts as soft as the softest of them, and as a
+// healer when one of them is
+constexpr void WishBeforeTaste(std::span<Facts> enemies)
+{
+    float softest = TOUGH_TOP;
+    bool healer = false;
+    for (Facts const& facts : enemies)
+    {
+        softest = std::min(softest, facts.tough);
+        healer = healer || facts.healer;
+    }
+    for (Facts& facts : enemies)
+        if (facts.human)
+        {
+            facts.tough = softest;
+            facts.healer = healer;
+        }
+}
+
 constexpr float ReachTerm(Facts const& facts, Weights const& weights)
 {
     return -weights.reach * std::clamp(facts.reachS, 0.0f, REACH_TOP_S);
@@ -143,19 +185,20 @@ constexpr float Score(Facts const& facts, bool current, Weights const& weights =
     if (!CanAct(facts))
         return ReachTerm(facts, weights) + keep - (Hurts(facts) ? 0.0f : weights.hopeless);
 
-    return FinishTerm(facts, weights) + ReachTerm(facts, weights) + WishTerm(facts, weights) + keep + facts.extra -
-           weights.healed * std::clamp(facts.healed, 0.0f, 1.0f) -
+    return FinishTerm(facts, weights) + KindTerm(facts, weights) + ReachTerm(facts, weights) +
+           WishTerm(facts, weights) + keep + facts.extra - weights.healed * std::clamp(facts.healed, 0.0f, 1.0f) -
            weights.guard * std::clamp(1.0f - facts.passes, 0.0f, 1.0f) - (facts.moon ? weights.moon : 0.0f);
 }
 
 // What keeps bots from swapping their targets (invariants 4 and 5): neither a mate that bursts nor healing alone
-// outweighs the target a bot has; and no lean of mates outweighs a way across the field (3)
+// outweighs the target a bot has; and neither the mates nor a wish outweighs a way across the field (3). What kind of
+// enemy it is may: a soft healer far away won more fights than an armoured enemy nearby (VG.15)
 constexpr bool Sound(Weights const& weights)
 {
     return weights.mate + weights.burst < weights.current && weights.moreMates + weights.burst < weights.current &&
-           weights.healed < weights.current && weights.human + weights.current < weights.reach * REACH_TOP_S &&
-           weights.matesTop + weights.current < weights.reach * REACH_TOP_S && weights.missing >= 0.0f &&
-           weights.low >= 0.0f;
+           weights.healed < weights.current &&
+           std::max(weights.human, weights.matesTop) + weights.current < weights.reach * REACH_TOP_S &&
+           weights.missing >= 0.0f && weights.low >= 0.0f && weights.tough >= 0.0f;
 }
 static_assert(Sound({}));
 
@@ -170,6 +213,53 @@ constexpr float HealedShare(float last, bool healedNow, std::uint32_t sinceMs)
 constexpr bool BeforeCreatures(Facts const& facts, bool current)
 {
     return CanAct(facts) && (facts.onBot || facts.reachS <= (current || facts.human ? NEAR_CURRENT_S : NEAR_S));
+}
+
+// What an enemy's cast bar says about it
+enum class Bar : std::uint8_t
+{
+    None,
+    Heal,
+    Damage
+};
+
+// What a player sees of an enemy that may be a healer: its class, its form, the size of its mana bar and its casts
+struct HealerSigns
+{
+    bool healerClass = false;   // priest, paladin, shaman or druid
+    bool damageForm = false;    // a form in which it does not heal
+    float mana = 0.0f;          // its mana bar over what its class and level have without gear
+    std::uint32_t heals = 0;    // readings that saw it cast a heal
+    std::uint32_t damages = 0;  // or damage
+};
+
+constexpr bool IsHealer(HealerSigns const& signs)
+{
+    if (!signs.healerClass || signs.damageForm)
+        return false;
+    // The mana bar is the first guess, a few seconds of cast bars outweigh it. Healers cast damage spells too, the
+    // others hardly a heal
+    bool const caster = signs.mana >= HEALER_MANA;
+    std::uint32_t const heals = signs.heals + (caster ? HEALER_GUESS : 0);
+    std::uint32_t const damages = signs.damages + (caster ? 0 : HEALER_GUESS);
+    return heals * HEALER_DAMAGES >= damages * (caster ? 1 : HEALER_DAMAGES);
+}
+
+// What armour of its kind takes off a physical hit, over what is left: an estimate from what the enemy wears
+constexpr float ArmourOf(Armour armour, bool shield)
+{
+    float const worn = armour == Armour::Plate     ? 1.05f
+                       : armour == Armour::Mail    ? 0.65f
+                       : armour == Armour::Leather ? 0.45f
+                                                   : 0.25f;
+    return worn + (shield ? 0.45f : 0.0f);
+}
+
+// The health the team must get through, in average health bars of the enemies: the armour counts for the physical
+// share of the damage of the bot and its mates
+constexpr float ToughShare(float health, float averageHealth, float armour, float physical)
+{
+    return averageHealth > 0.0f ? health / averageHealth * (1.0f + armour * physical) : 0.0f;
 }
 
 // A creature nearly dead is finished before a player that attacks (open-world fights VW7): turning away would leave it
@@ -250,12 +340,14 @@ constexpr Reason ReasonOf(Facts const& from, Facts const& to, Weights const& wei
     if (!CanAct(from))
         return Reason::Reach;
 
+    if (to.human && !from.human)
+        return Reason::Human;
     float const wish = WishTerm(to, weights) - WishTerm(from, weights);
     float const finish = FinishTerm(to, weights) - FinishTerm(from, weights);
     float const reach = ReachTerm(to, weights) - ReachTerm(from, weights);
     float const guard = weights.guard * (std::min(to.passes, 1.0f) - std::min(from.passes, 1.0f));
-    float const other = weights.healed * (from.healed - to.healed) + to.extra - from.extra +
-                        (from.moon ? weights.moon : 0.0f) - (to.moon ? weights.moon : 0.0f);
+    float const other = KindTerm(to, weights) - KindTerm(from, weights) + weights.healed * (from.healed - to.healed) +
+                        to.extra - from.extra + (from.moon ? weights.moon : 0.0f) - (to.moon ? weights.moon : 0.0f);
     float const most = std::max({wish, finish, reach, guard, other});
     if (most == wish)
         return to.human ? Reason::Human : Reason::Mate;

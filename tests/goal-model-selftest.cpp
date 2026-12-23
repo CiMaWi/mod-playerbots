@@ -27,6 +27,7 @@
 #include "AssemblyRules.h"
 #include "GoalDungeonHarness.h"
 #include "GoalModelHarness.h"
+#include "GoalObjectiveHarness.h"
 #include "GoalOfferHarness.h"
 #include "GoalStrengthHarness.h"
 #include "PlannerReachHarness.h"
@@ -85,6 +86,13 @@ void PrintTable()
     rows.emplace_back("gather", Made(GoalKind::Gather, 0, TargetType::Default));
     rows.emplace_back("fish", Made(GoalKind::Fish, 0, TargetType::Default));
     rows.emplace_back("grind", Made(GoalKind::Grind, 0, TargetType::Default));
+    Option ownObjective = Made(GoalKind::Objective, 0, TargetType::Default);
+    ownObjective.ownInterest = true;
+    rows.emplace_back("objective, by a liking for a fight, an attack on the own side or a reward", ownObjective);
+    rows.emplace_back("objective", Made(GoalKind::Objective, 0, TargetType::Default));
+    Option questObjective = Made(GoalKind::Objective, 0, TargetType::Default);
+    questObjective.reason = Objectives::REASON_QUEST;
+    rows.emplace_back("objective: an area's quest", questObjective);
     Option fallback = Made(GoalKind::SickWait, 0, TargetType::Default);
     fallback.fallback = true;
     rows.emplace_back("rest: the sickness rest beside an option that passed the sick gate", fallback);
@@ -304,6 +312,8 @@ int main(int argc, char** argv)
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::StrengthChecks())
         checks.push_back(std::move(check));
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::DungeonChecks())
+        checks.push_back(std::move(check));
+    for (Planner::GoalHarness::Check& check : Planner::GoalHarness::ObjectiveChecks())
         checks.push_back(std::move(check));
     // The model's copy of assembly's roles (GoalModel.h OfferRoleFits) agrees with the manager's (groups and guilds
     // WS12c), every purpose kind has a provider entry, and its Gathering number is the manager's (WS12d)

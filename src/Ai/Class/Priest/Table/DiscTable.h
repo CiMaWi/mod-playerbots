@@ -54,10 +54,10 @@ inline constexpr auto DiscRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    ShieldRows, spec::Renewal("power word: shield on main tank", spec::Subject::Tank), race::RaceCooldownRows,
+    ShieldRows, DuelRows, spec::Renewal("power word: shield on main tank", spec::Subject::Tank), race::RaceCooldownRows,
     RotationRows, ManaRows, InnerFireRows,
     // option "healer dps"
-    HealerDpsRows,
+    HealerManaBurnRow, HealerDpsRows,
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 

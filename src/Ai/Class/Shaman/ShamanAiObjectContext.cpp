@@ -165,6 +165,8 @@ public:
         creators["no earth totem"] = &ShamanATriggerFactoryInternal::no_earth_totem;
         creators["no fire totem"] = &ShamanATriggerFactoryInternal::no_fire_totem;
         creators["no water totem"] = &ShamanATriggerFactoryInternal::no_water_totem;
+        creators["earth slot free"] = &ShamanATriggerFactoryInternal::earth_slot_free;
+        creators["cast to ground"] = &ShamanATriggerFactoryInternal::cast_to_ground;
         creators["no air totem"] = &ShamanATriggerFactoryInternal::no_air_totem;
         creators["set strength of earth totem"] = &ShamanATriggerFactoryInternal::set_strength_of_earth_totem;
         creators["set stoneskin totem"] = &ShamanATriggerFactoryInternal::set_stoneskin_totem;
@@ -208,6 +210,8 @@ private:
     static Trigger* no_earth_totem(PlayerbotAI* botAI) { return new NoEarthTotemTrigger(botAI); }
     static Trigger* no_fire_totem(PlayerbotAI* botAI) { return new NoFireTotemTrigger(botAI); }
     static Trigger* no_water_totem(PlayerbotAI* botAI) { return new NoWaterTotemTrigger(botAI); }
+    static Trigger* earth_slot_free(PlayerbotAI* botAI) { return new EarthSlotFreeTrigger(botAI); }
+    static Trigger* cast_to_ground(PlayerbotAI* botAI) { return new CastToGroundTrigger(botAI); }
     static Trigger* no_air_totem(PlayerbotAI* botAI) { return new NoAirTotemTrigger(botAI); }
     static Trigger* set_strength_of_earth_totem(PlayerbotAI* botAI) { return new SetStrengthOfEarthTotemTrigger(botAI); }
     static Trigger* set_stoneskin_totem(PlayerbotAI* botAI) { return new SetStoneskinTotemTrigger(botAI); }
@@ -268,6 +272,7 @@ public:
         creators["cleanse spirit curse on party"] = &ShamanAiObjectContextInternal::cleanse_spirit_curse_on_party;
         creators["flame shock"] = &ShamanAiObjectContextInternal::flame_shock;
         creators["earth shock"] = &ShamanAiObjectContextInternal::earth_shock;
+        creators["frost shock on enemy"] = &ShamanAiObjectContextInternal::frost_shock_on_enemy;
         creators["frost shock"] = &ShamanAiObjectContextInternal::frost_shock;
         creators["chain lightning"] = &ShamanAiObjectContextInternal::chain_lightning;
         creators["lightning bolt"] = &ShamanAiObjectContextInternal::lightning_bolt;
@@ -336,6 +341,7 @@ private:
     static Action* tidal_force(PlayerbotAI* botAI) { return new CastTidalForceAction(botAI); }
     static Action* lightning_bolt(PlayerbotAI* botAI) { return new CastLightningBoltAction(botAI); }
     static Action* chain_lightning(PlayerbotAI* botAI) { return new CastChainLightningAction(botAI); }
+    static Action* frost_shock_on_enemy(PlayerbotAI* botAI) { return new CastOnEnemyAction(botAI, "frost shock"); }
     static Action* frost_shock(PlayerbotAI* botAI) { return new CastFrostShockAction(botAI); }
     static Action* earth_shock(PlayerbotAI* botAI) { return new CastEarthShockAction(botAI); }
     static Action* flame_shock(PlayerbotAI* botAI) { return new CastFlameShockAction(botAI); }

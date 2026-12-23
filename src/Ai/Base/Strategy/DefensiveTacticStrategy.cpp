@@ -18,6 +18,7 @@
 #include "BotTactics.h"
 #include "CcState.h"
 #include "Group.h"
+#include "Live.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -29,6 +30,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 // G5d: the Defensive and Protect tactics, the game side (policy in ArenaDefensive.h)
 namespace
@@ -95,18 +97,6 @@ uint32 DefensiveHealthPct(Unit const* unit)
         return 0;
 
     return static_cast<uint32>(std::clamp(std::ceil(unit->GetHealthPct()), 1.0f, 100.0f));
-}
-
-// The unit an enemy aims at as a player sees it: its cast bar's target while it casts at a unit (a healer healing
-// its partner or itself aims at no one of ours, whoever its melee victim is), else its victim (melee, wand, shots)
-Unit* DefensiveAimedAt(Unit* enemy)
-{
-    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
-        if (Spell* const spell = enemy->GetCurrentSpell(type))
-            if (Unit* const target = ObjectAccessor::GetUnit(*enemy, spell->m_targets.GetUnitTargetGUID()))
-                return target;
-
-    return enemy->GetVictim();
 }
 
 // A disc priest with Protect active keeps pain suppression (3 min cooldown) for a living partner: on itself only at
@@ -188,7 +178,10 @@ bool BurstTrigger::IsActive()
     input.FocusedBy = state.FocusedBy;
     input.EnemyTeam = DefensiveEnemyTeam(bot);
     input.OpenerDue = DefensiveOpenerDue(state.OpenerDrawn, state.CombatSinceMs, nowMs);
-    DefensiveReason const reason = SelfDefensiveReason(input, state.Params);
+    // A test's side may press at another health line (Tune.h def.hp)
+    DefensiveParams params = state.Params;
+    params.HpPct = Tune::Value(botAI, Tune::Key::DefHp, params.HpPct);
+    DefensiveReason const reason = SelfDefensiveReason(input, params);
     if (potion)
         return state.Params.PotionEnable && reason != DefensiveReason::None && input.HpPct <= state.Params.PotionHpPct;
 
@@ -362,7 +355,7 @@ void FollowDefensive(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
             if (!unit || !unit->IsInWorld() || !unit->IsPlayer() || !unit->IsAlive() || !bot->IsHostileTo(unit))
                 continue;
 
-            if (DefensiveAimedAt(unit) == bot)
+            if (Live::AimedAt(unit) == bot)
                 ++focused;
         }
     }
@@ -532,7 +525,7 @@ Unit* DefensivePartnerToProtect(PlayerbotAI* botAI)
         if (!unit || !unit->IsInWorld() || !unit->IsAlive())
             continue;
 
-        Unit* const victim = DefensiveAimedAt(unit);
+        Unit* const victim = Live::AimedAt(unit);
         Player* const partner = victim ? victim->ToPlayer() : nullptr;
         if (!partner || partner == bot || !partner->IsAlive() || !partner->IsInMap(bot) ||
             !bot->IsInSameRaidWith(partner) || unit->GetExactDist2d(partner) > distance)

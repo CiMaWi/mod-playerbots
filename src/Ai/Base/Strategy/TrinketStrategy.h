@@ -16,7 +16,9 @@
 #include "Strategy.h"
 #include "Trigger.h"
 
+class Player;
 class PlayerbotAI;
+struct CcBotState;
 struct ItemTemplate;
 
 // The Trinket tactic (G5a, PLAN 3.15): "tactic trinket" ("cc matters" -> "pvp trinket" and the racials) and "pvp
@@ -88,6 +90,9 @@ CcBreaker CcBreakAnswer(PlayerbotAI* botAI);
 
 // The item is a PvP trinket (one of its spells is 42292)
 bool CcIsPvpTrinket(ItemTemplate const* proto);
+
+// The worn PvP trinket can be used now
+bool CcTrinketReady(Player* bot, CcBotState const& state);
 
 // A break cast of the bot (the trinket's or a racial's spell; PlayerbotAI::CountPvpTestCast while counting): the
 // harness's tactics.breakWasted and breakMs, the state's counts and the "CC break:" trace line

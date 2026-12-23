@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,15 @@ void RefreshBuyPick(Player* bot);
 
 // Any thread: the picks the last refresh kept (largest gain first), empty before one
 std::vector<LoadoutRules::BuyChoice> BuyPickOf(uint32_t guid);
+
+// Any thread: the PvP set of a bot that buys at the honor vendors, as the last refresh saw it; empty optional: honor
+// buys this bot nothing (no set, or the ladder grants it). Outdoor PvP weighs honor by it
+struct SetPiece
+{
+    uint32_t invType;
+    uint32_t itemLevel;
+};
+std::optional<std::vector<SetPiece>> HonorSetOf(uint32_t guid);
 
 // World thread, every world tick: every online random bot's pick refreshed once per 300 s, at most 4 bots a tick;
 // returns at once between rounds

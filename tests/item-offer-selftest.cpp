@@ -612,8 +612,8 @@ void CheckOffer(Situation const& s, std::vector<Item> const& items, Counters& c)
     // WI21e: nor with no member to repair (the bot broken, or a worn mate near)
     if (o.need == Need::Repair && (s.vendorNear || s.inFight || RepairMembers(s) == 0))
         ++c.g4;
-    // O9 (WI16): no consumed heal in an arena (the PvP tactics' potion gate)
-    if (s.inArena && e.consumed && e.kind == Kind::Heal)
+    // O9 (WI16): no potion or bandage in an arena (the PvP tactics' potion gate); a healthstone may be (VR4)
+    if (s.inArena && e.consumed && e.kind == Kind::Heal && (e.potion || e.channeled))
         ++c.o9;
     // O10 (WI16): a channel only while nothing hits the bot, no held foe stands in melee reach and it stands; a
     // channelled heal not while bandaged
@@ -1610,8 +1610,9 @@ void HandCases()
             arena.usesMana = true;
             arena.manaPct = 10.0f;
             o = Run(arena, items);
-            Check(!o.any || o.need != Need::Heal, "arena: no consumed heal (the tactics' potion gate)");
+            Check(o.any && o.need == Need::Heal && o.usable == 1, "arena: the healthstone is offered, no potion (VR4)");
             std::vector<Item> withMana = {*greater, *stoneReal, *lesserMana};
+            withMana[1].entry.ready = false;  // the stone's cooldown
             o = Run(arena, withMana);
             Check(o.any && o.need == Need::Mana && o.usable == 2, "arena: the mana potion stays the offer's");
         }

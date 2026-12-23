@@ -22,13 +22,11 @@ struct SkillConfig
     // FullAbilityInPvE: bots play at full ability outside a PvP fight
     bool FullAbilityInPvE = false;
     bool ReactActive = false;  // derived: a factor differs from 1
-    // NoticeMissPercentAtSkill1/99, NoticeDelayMsAtSkill1/99, NoticeWindowMs: the notice model
+    // NoticeMissPercentAtSkill1/99, NoticeWindowMs: the notice model
     uint32 NoticeMissPercentLow = 0;
     uint32 NoticeMissPercentHigh = 0;
-    uint32 NoticeDelayMsLow = 0;
-    uint32 NoticeDelayMsHigh = 0;
     uint32 NoticeWindowMs = 1500;
-    bool NoticeActive = false;  // derived: a miss share or a delay is set
+    bool NoticeActive = false;  // derived: a miss share is set
     // Distribution (normal or uniform) and its parameters: a bot's fixed percentile maps to its skill through it.
     // Mean (1-99) and Sd (0.1-100) shape the normal one and are not in conf.dist; Min and Max (1-99, Max at least
     // Min) bound the uniform one.

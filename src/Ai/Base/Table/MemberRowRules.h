@@ -28,8 +28,7 @@ enum class Mutant : uint8_t
     None,
     StackDropped,         // a Tank row never counts its own (a second paladin never beacons)
     SingleTargetDecides,  // IsSingleTarget in the stack answer's place (two paladins recast sacred shield in turn)
-    ClauseDropped,        // the single-target clause dropped (vigilance hops from member to member)
-    ScopeFromHeal         // the save scope read from the heal pick (a tank gets hand of protection)
+    ClauseDropped         // the single-target clause dropped (vigilance hops from member to member)
 };
 
 inline Mutant mutant = Mutant::None;
@@ -151,17 +150,6 @@ struct Member
 inline bool Protectable(Member const& member)
 {
     return !member.flagCarrier && !member.tank && member.attacked && member.healthPct < PROTECT_HEALTH_PCT;
-}
-
-// The trigger a Heal row of scope Protect is due by: `protect party member`, due while `party member to protect` names
-// a unit, the value the row's action casts on. tierRule: the trigger of the One scope at the row's tier
-inline std::string_view ProtectRule([[maybe_unused]] std::string_view tierRule)
-{
-#ifdef SPEC_MEMBER_MUTANTS
-    if (mutant == Mutant::ScopeFromHeal)
-        return tierRule;
-#endif
-    return "protect party member";
 }
 }  // namespace MemberRowRules
 

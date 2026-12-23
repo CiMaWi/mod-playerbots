@@ -75,6 +75,10 @@ struct Facts
     // The game's answer (Snapshot::takeable, WQ41): the quests the core's CanTakeQuest lets the bot take now. Empty
     // in a snapshot built without it: the bot may then take nothing
     std::span<std::uint32_t const> takeable;
+    // Outdoor-pvp-objectives WOP15: the objectives' quests, for a bot that visits one for them. Their work is the
+    // visit's, so neither their kind, their repeating nor the executor's refusal keeps the bot from them; whether a
+    // repeating one can be had again today is the game's answer alone. Empty for every other caller
+    std::span<std::uint32_t const> objectiveQuests{};
 };
 
 inline bool Holds(std::span<std::uint32_t const> sorted, std::uint32_t id)
@@ -309,7 +313,8 @@ float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t leve
 // the answer, taken before them, cannot hold
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
 {
-    if (Holds(bot.rewarded, quest.id))
+    bool const objective = Holds(bot.objectiveQuests, quest.id);
+    if (Holds(bot.rewarded, quest.id) && !(objective && (quest.flags & REPEAT_FLAGS)))
         return Reason::Done;
     if (Holds(bot.inLog, quest.id))
         return Reason::InLog;
@@ -317,15 +322,15 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::GivenUp;
     if (Listed(quest))
         return Reason::Impossible;
-    if (quest.flags & REPEAT_FLAGS)
+    if (!objective && (quest.flags & REPEAT_FLAGS))
         return Reason::Repeatable;
-    if (RefusedFor(quest, SideOfRace(bot.race)))
+    if (!objective && RefusedFor(quest, SideOfRace(bot.race)))
         return Reason::Unsupported;
     if (IsRed(quest, bot.level))
         return Reason::Red;
     if (IsGrey(quest, bot.level))
         return Reason::Grey;
-    if (quest.flags & INSTANCE_FLAGS)
+    if (!objective && (quest.flags & INSTANCE_FLAGS))
         return Reason::Kind;
     if ((quest.flags & GROUP_FLAGS) && !bot.eliteGroup && !EliteQuest::Allows(quest, bot.party))
         return Reason::EliteGroup;
