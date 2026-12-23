@@ -148,7 +148,9 @@ std::string Show(Judgement const& judgement)
 // WU22c: the final table. Only 1504 and 1471 (the undead path) were turned in by every bot of their matrix instance
 // (measurements/2026-11-22-wu-class-quests.md); the other tested value and objective quests became Cause::Matrix and
 // automatic. PY12a (planner-5, PY.2, PY.14; measurements/2026-12-23-wu-class-quests.md) ran those again: eight were
-// finished by the bots and lost their grant, 24 stay; the untested rows keep their causes
+// finished by the bots and lost their grant, 24 stayed. PZ1b (planner-6, PZ.2;
+// measurements/2026-12-23-planner-6-wu-class-quests.md) ran the 24: eight more were finished and lost their grant, 16
+// stay (1785 and 1788 among them); the untested rows keep their causes
 void FinalTable()
 {
     int matrix = 0;
@@ -161,7 +163,7 @@ void FinalTable()
             row.own = &entry;
             automatic = automatic && StateOf(row, noTrainer) == State::Automatic;
         }
-    Check(matrix == 24 && automatic, "PY12b: 24 matrix-failed class quests, automatic: " + std::to_string(matrix));
+    Check(matrix == 16 && automatic, "PZ1c: 16 matrix-failed class quests, automatic: " + std::to_string(matrix));
     bool doable = true;
     for (std::uint32_t quest : {1504u, 1471u})
     {
@@ -179,6 +181,14 @@ void FinalTable()
         rerun = rerun && row.own && StateOf(row, noTrainer) == State::Doable;
     }
     Check(rerun, "PY12b: the eight quests the rerun's bots finished are doable");
+    bool finished = true;
+    for (std::uint32_t quest : {1513u, 1678u, 1689u, 6085u, 6086u, 6088u, 6089u, 9600u})
+    {
+        Row row;
+        row.own = FindEntry(quest);
+        finished = finished && row.own && StateOf(row, noTrainer) == State::Doable;
+    }
+    Check(finished, "PZ1c: the eight quests the long run's bots finished are doable");
 }
 
 void Table()
@@ -345,7 +355,8 @@ void JoinEquality()
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         sameOwn = sameOwn && entry &&
                   (lower == CauseWord(entry->cause) ||
-                   (entry->cause == Cause::Matrix && (lower == "value" || lower == "objective"))) &&
+                   (entry->cause == Cause::Matrix && (lower == "value" || lower == "objective")) ||
+                   (entry->cause == Cause::Objective && lower == "value")) &&
                   o.rewardSpell == entry->rewardSpell && o.learns == entry->learns;
     }
     Check(sameOwn && oldClass == 50, "every class quest keeps its cause and spells in the table");
@@ -2056,12 +2067,13 @@ void Homes()
         }
     std::printf("info: home table: %d race and class pairs, %d spell rows changed; a doable class quest lost by: %s\n",
                 pairs, changed, lostDoable.empty() ? "none" : lostDoable.c_str());
-    // QU.2: a foreign version is not taken at all. Dwarf and gnome warriors had only Stormwind's 1665 (or Azuremyst's
-    // 10350) to do, undead warriors Durotar's and Mulgore's 1498 (PY12b); their own (1678 Dun Morogh, 1819 Tirisfal)
-    // is matrix-failed, so the first level-up grants Defensive Stance
-    Check(pairs == 62 && lostDoable == "dwarf warrior (spell 71), undead warrior (spell 71), gnome warrior (spell 71)",
-          "QU5: every pair that had a doable class quest keeps one, but for the warriors whose own version is "
-          "automatic: " +
+    // QU.2: a foreign version is not taken at all. Undead warriors had Durotar's and Mulgore's 1498, undead and blood
+    // elf warlocks Orgrimmar's 1513 (PZ1c); their own (1819 Tirisfal, 1474 Undercity) is matrix-failed, so the first
+    // level-up grants the spell
+    Check(pairs == 62 && lostDoable ==
+                             "undead warrior (spell 71), undead warlock (spell 712), "
+                             "blood elf warlock (spell 712)",
+          "QU5: every pair that had a doable class quest keeps one, but for those whose own version is automatic: " +
               lostDoable);
 }
 }  // namespace
