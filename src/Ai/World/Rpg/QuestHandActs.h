@@ -75,6 +75,15 @@ inline HandAct WithTalk(HandAct act, std::uint32_t menu, std::uint32_t option)
     return act;
 }
 
+// A talk whose option begins a scene that ends in the credit, or turns the foes on the bot; holdMs: how long that takes
+inline HandAct TalkTo(std::uint32_t quest, std::uint32_t goal, std::uint32_t creature, std::uint32_t menu,
+                      std::uint32_t option, std::uint32_t holdMs, std::vector<std::uint32_t> foes = {})
+{
+    HandAct act = WithFoes(WithTalk(AtCreature(quest, goal, ActHow::Talk, creature), menu, option), std::move(foes));
+    act.row.act.holdMs = holdMs;
+    return act;
+}
+
 // A manaforge's shutdown: the console's talk with its crystal, then two minutes of technicians who would stop it
 inline HandAct Manaforge(std::uint32_t quest, std::uint32_t console, std::uint32_t menu)
 {
@@ -122,6 +131,21 @@ inline std::vector<HandAct> Rows()
         rows.push_back(Manaforge(quest, 184311, 8115));
     for (std::uint32_t const quest : {10323u, 10365u})
         rows.push_back(Manaforge(quest, 184312, 8116));
+    // Talks whose credit comes at the end of a scene
+    rows.push_back(TalkTo(9437, 17119, 17119, 7371, 0, 90 * 1000));
+    rows.push_back(TalkTo(10201, 19606, 19606, 7999, 0, 45 * 1000));
+    rows.push_back(TalkTo(11126, 23602, 23602, 8762, 0, 25 * 1000, {23602}));
+    rows.push_back(TalkTo(11133, 4979, 4979, 8851, 0, 30 * 1000));
+    rows.push_back(TalkTo(12140, 26810, 26810, 9462, 0, 90 * 1000));
+    // Prisoners who answer a talk with a fight
+    rows.push_back(TalkTo(12245, 27376, 27376, 9507, 0, 30 * 1000, {27376}));
+    rows.push_back(TalkTo(12245, 27378, 27378, 9508, 0, 30 * 1000, {27378}));
+    rows.push_back(TalkTo(12245, 27379, 27379, 9509, 0, 30 * 1000, {27379}));
+    rows.push_back(TalkTo(12245, 27381, 27381, 9510, 0, 30 * 1000, {27381}));
+    // A test flight begins with the talk
+    rows.push_back(TalkTo(10557, 0, 21461, 8304, 0, 60 * 1000));
+    rows.push_back(TalkTo(10710, 0, 21461, 8304, 1, 60 * 1000));
+    rows.push_back(TalkTo(10711, 0, 21461, 8304, 2, 60 * 1000));
     return rows;
 }
 }  // namespace HandActs
