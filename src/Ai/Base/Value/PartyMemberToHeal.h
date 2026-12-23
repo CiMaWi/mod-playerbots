@@ -11,6 +11,7 @@
 
 #include "HealRules.h"
 #include "LiveRules.h"
+#include "NamedObjectContext.h"
 #include "PartyMemberValue.h"
 
 class Pet;
