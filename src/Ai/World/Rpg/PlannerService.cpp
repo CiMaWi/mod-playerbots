@@ -26,6 +26,7 @@
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
+#include "CompanyRules.h"
 #include "CompanyWishes.h"
 #include "DisableMgr.h"
 #include "DungeonAsk.h"
@@ -1087,6 +1088,14 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     facts.openWorld = !bot->GetMap()->Instanceable();
     QuestStatus const status = quest ? bot->GetQuestStatus(quest) : QUEST_STATUS_NONE;
     facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
+    if (Group* group = quest ? bot->GetGroup() : nullptr)
+    {
+        // The book itself: a group_aim of the same command has just set the aim
+        GroupPurposeRules::Purpose const* company =
+            GroupPurposeMgr::Instance().ByGroupNow(group->GetGUID().GetCounter());
+        facts.companyAim = company && company->kind == GroupPurposeRules::Kind::Company &&
+                           CompanyRules::HoldsQuestOrder(company->target, quest, status == QUEST_STATUS_INCOMPLETE);
+    }
     facts.canGrind = !bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
     facts.canGather = botAI->HasSkill(SKILL_HERBALISM) || botAI->HasSkill(SKILL_MINING);
     // One search on this thread, as the route topic runs it

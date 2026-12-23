@@ -19,6 +19,7 @@
 
 #include "AiObjectContext.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CastPayNow.h"
@@ -4558,6 +4559,15 @@ std::uint32_t DeathsInRow(PlayerbotAI* botAI)
     return std::max<std::uint32_t>(1, botAI->awareness ? botAI->awareness->row : 0);
 }
 
+std::uint32_t SecondsSinceDeath(PlayerbotAI* botAI)
+{
+    if (!botAI->awareness || !botAI->awareness->died)
+        return 0;
+
+    std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
+    return wall - std::min(wall, botAI->awareness->died);
+}
+
 bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
 {
     Store const* store = botAI->awareness.get();
@@ -5362,7 +5372,7 @@ void JudgeLeave(PlayerbotAI* botAI)
     facts.ground = GroundAt(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), level,
                             bot->GetTeamId(), facts.sick ? DangerRules::SICK : DangerRules::HEALTHY);
     facts.deathsInRow = DeathsInRow(botAI);
-    facts.ownedByPlayer = botAI->HasGameClientMaster();
+    facts.ownedByPlayer = BotKind::StandsWithPerson(botAI);  // GC5: a company member stays where it was raised
     facts.inBattleground = bot->InBattleground();
     AwarenessRules::LeaveCause const cause = AwarenessRules::LeaveAtRise(facts);
     if (cause == AwarenessRules::LeaveCause::Stay)

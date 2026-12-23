@@ -860,6 +860,41 @@ public:
     }
 };
 
+static_assert(CompanyRules::OPCODE_PUSH_QUEST_TO_PARTY == CMSG_PUSHQUESTTOPARTY);
+static_assert(CompanyRules::OPCODE_RAID_READY_CHECK == MSG_RAID_READY_CHECK);
+static_assert(CompanyRules::OPCODE_RAID_READY_CHECK_FINISHED == MSG_RAID_READY_CHECK_FINISHED);
+
+// GC7 (GR.25): the game's own buttons of a person also reach the random bots of their group (CompanyRules'
+// opcode list, asked before anything else). A person without a PlayerbotMgr (the test player) feeds them too; a bot the
+// mgr already feeds (an account alt, a bot whose master is this person) is not fed twice. World thread: all three
+// packets are handled there
+static void FeedCompanyBots(Player* person, WorldPacket const& packet, bool incoming)
+{
+    if (!CompanyRules::ReachesCompany(packet.GetOpcode()) || !IsPersonPlayer(person))
+        return;
+
+    Group* group = person->GetGroup();
+    if (!group)
+        return;
+
+    bool const hasMgr = GET_PLAYERBOT_MGR(person) != nullptr;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || member == person || GroupPurposeMgr::WhoIs(member) != CompanyRules::Who::RandomBot)
+            continue;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);
+        if (!botAI || (hasMgr && botAI->GetMaster() == person))
+            continue;
+
+        if (incoming)
+            botAI->HandleMasterIncomingPacket(packet);
+        else
+            botAI->HandleMasterOutgoingPacket(packet);
+    }
+}
+
 class PlayerbotsServerScript : public ServerScript
 {
 public:
@@ -896,13 +931,20 @@ public:
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
             playerbotMgr->HandleMasterOutgoingPacket(packet);
+
+        if (!botAI)
+            FeedCompanyBots(player, packet, false);
     }
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
         if (Player* player = session->GetPlayer())
+        {
             if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
                 playerbotMgr->HandleMasterIncomingPacket(packet);
+
+            FeedCompanyBots(player, packet, true);
+        }
 
         return true;
     }
