@@ -948,8 +948,17 @@ void RunFriendHealth()
         wrong += &better != &event || !SR::Passes(ring, better, due + 500);
         SR::Event& worse = Look(ring, bot, band(0, due + 900), due + 900);
         wrong += &worse != &event || !SR::Passes(ring, worse, due + 900);
+        // Watched, it stays the same far past the quiet gap, through falls and recoveries
+        uint32 watched = due + 900;
+        for (uint32 look = 1; look <= 6; ++look)
+        {
+            watched += SR::QuietGapMs;
+            SR::Event& still = Look(ring, bot, band(look % 2 ? 7 : 1, watched), watched);
+            wrong += &still != &event || !SR::Passes(ring, still, watched);
+        }
+
         // Not looked at for longer than the quiet gap, it is a new trouble with its own reaction
-        uint32 const later = due + 900 + SR::QuietGapMs + 1;
+        uint32 const later = watched + SR::QuietGapMs + 1;
         SR::Event& anew = Look(ring, bot, band(0, later), later);
         wrong += anew.AtMs != later || anew.Answered || SR::Passes(ring, anew, later);
         wrong += anew.DueMs != later + TRANSIT + anew.DrawMs;
