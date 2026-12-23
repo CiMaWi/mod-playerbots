@@ -862,6 +862,7 @@ StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* prot
     decision.buy = keep.verdict == UpkeepNeeds::StockVerdict::Buy;
     decision.kept = keep.verdict >= UpkeepNeeds::StockVerdict::Keep;
     decision.keep = keep.keep;
+    decision.lack = keep.lack;
     return decision;
 }
 

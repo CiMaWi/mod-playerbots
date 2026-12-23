@@ -318,6 +318,7 @@ struct StockDecision
     bool buy{false};        // below the target: keep all, buy more
     bool kept{false};       // every one the bot carries is kept
     std::uint32_t keep{0};  // how many of it the bot keeps; the rest is surplus
+    std::uint32_t lack{0};  // units missing to the target (buy)
 };
 StockDecision StockFor(Player* bot, PlayerbotAI* botAI, ItemTemplate const* proto);
 // The bot's thread: the rates its needs list reads (UpkeepNeedRules.h NeedRates): its earning rate and travel shares,

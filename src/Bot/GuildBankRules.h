@@ -11,6 +11,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -298,6 +300,213 @@ inline std::vector<Take> PlanTakes(Taker const& taker, std::vector<BankStack> st
         filled |= stack.places;
     }
     return takes;
+}
+
+// ---- A guild's bags, as recorded
+
+struct OwnedItem
+{
+    uint32_t entry = 0;
+    BagItem item;
+    std::vector<uint32_t> unfit;  // guids of the members whose class cannot use it
+};
+
+// What a member would take of an item that lies in the bank
+struct Want
+{
+    uint32_t entry = 0;
+    Kind kind = Kind::Other;
+    uint32_t requiredLevel = 0;
+    uint32_t wanted = 0;
+    bool upgrade = false;
+    uint32_t places = 0;
+    uint32_t worth = 0;
+};
+
+struct Owner
+{
+    uint32_t guid = 0;
+    uint32_t level = 1;
+    Rank rank = Rank::Initiate;
+    std::string name;
+    std::vector<OwnedItem> items;
+    std::vector<Want> wants;
+};
+
+enum class Way : uint8_t
+{
+    Give,
+    Back,
+    Take
+};
+
+struct Move
+{
+    Way way = Way::Give;
+    uint32_t member = 0;
+    uint32_t entry = 0;
+    uint32_t units = 0;
+    uint32_t from = 0;  // Take: who had given it
+};
+
+// What would move if each member deposited before the vendor, in the order of the members, and then each took in that
+// order from what the others had put in. The bank is what was given here: nothing else lies in it
+inline std::vector<Move> PlanGuild(std::vector<Owner> const& owners)
+{
+    std::vector<Move> moves;
+    std::vector<BankStack> bank;
+    std::vector<uint32_t> givers;
+    for (Owner const& owner : owners)
+        for (OwnedItem const& owned : owner.items)
+        {
+            std::vector<Guildmate> guild;
+            for (Owner const& mate : owners)
+                guild.push_back({mate.guid, mate.level,
+                                 std::find(owned.unfit.begin(), owned.unfit.end(), mate.guid) == owned.unfit.end()});
+            for (StackAnswer const& answer : JudgeBags(owned.item, owner.guid, guild))
+            {
+                if (answer.give)
+                    moves.push_back({Way::Give, owner.guid, owned.entry, answer.give, 0});
+                if (answer.back)
+                    moves.push_back({Way::Back, owner.guid, owned.entry, answer.back, 0});
+                if (uint32_t const units = answer.give + answer.back)
+                {
+                    bank.push_back({static_cast<uint32_t>(bank.size()), owned.entry, Kind::Other, units});
+                    givers.push_back(owner.guid);
+                }
+            }
+        }
+
+    for (Owner const& taker : owners)
+    {
+        std::vector<BankStack> offered;
+        for (BankStack stack : bank)
+        {
+            auto const want = std::find_if(taker.wants.begin(), taker.wants.end(),
+                                           [&stack](Want const& each) { return each.entry == stack.entry; });
+            if (!stack.count || givers[stack.slot] == taker.guid || want == taker.wants.end())
+                continue;
+            stack.kind = want->kind;
+            stack.requiredLevel = want->requiredLevel;
+            stack.wanted = want->wanted;
+            stack.upgrade = want->upgrade;
+            stack.places = want->places;
+            stack.worth = want->worth;
+            offered.push_back(stack);
+        }
+        for (Take const& take : PlanTakes({taker.level, taker.rank, 0}, offered))
+        {
+            bank[take.slot].count -= take.units;
+            moves.push_back({Way::Take, taker.guid, take.entry, take.units, givers[take.slot]});
+        }
+    }
+    return moves;
+}
+
+// The record's lines, as `.playerbots guild bank` prints them and ReadRecord reads them back:
+//   GB member <guid> <level> <rank> <name>
+//   GB item <guid> <entry> <kind> <level> <wanted> <unfit guids|-> <count:auction:vendor:refused>[,...]
+//   GB want <guid> <entry> <kind> <level> <wanted> <upgrade> <places> <worth>
+inline std::string RecordMember(Owner const& owner)
+{
+    std::ostringstream out;
+    out << "GB member " << owner.guid << ' ' << owner.level << ' ' << static_cast<uint32_t>(owner.rank) << ' '
+        << owner.name;
+    return out.str();
+}
+
+inline std::string RecordItem(uint32_t guid, OwnedItem const& owned)
+{
+    std::ostringstream out;
+    out << "GB item " << guid << ' ' << owned.entry << ' ' << static_cast<uint32_t>(owned.item.kind) << ' '
+        << owned.item.requiredLevel << ' ' << owned.item.wanted << ' ';
+    for (std::size_t i = 0; i < owned.unfit.size(); ++i)
+        out << (i ? "," : "") << owned.unfit[i];
+    out << (owned.unfit.empty() ? "- " : " ");
+    for (std::size_t i = 0; i < owned.item.stacks.size(); ++i)
+    {
+        BagStack const& stack = owned.item.stacks[i];
+        out << (i ? "," : "") << stack.count << ':' << stack.auction << ':' << stack.vendor << ':' << stack.refused;
+    }
+    return out.str();
+}
+
+inline std::string RecordWant(uint32_t guid, Want const& want)
+{
+    std::ostringstream out;
+    out << "GB want " << guid << ' ' << want.entry << ' ' << static_cast<uint32_t>(want.kind) << ' '
+        << want.requiredLevel << ' ' << want.wanted << ' ' << want.upgrade << ' ' << want.places << ' ' << want.worth;
+    return out.str();
+}
+
+// Adds what one record line says; other lines are ignored. A line may follow other text (the console's)
+inline void ReadRecord(std::vector<Owner>& owners, std::string const& line)
+{
+    std::size_t const at = line.find("GB ");
+    if (at == std::string::npos)
+        return;
+    std::istringstream in(line.substr(at + 3));
+    std::string what;
+    uint32_t guid = 0;
+    in >> what >> guid;
+    if (what == "member")
+    {
+        Owner owner;
+        owner.guid = guid;
+        uint32_t rank = 0;
+        in >> owner.level >> rank >> owner.name;
+        owner.rank = static_cast<Rank>(rank);
+        owners.push_back(owner);
+        return;
+    }
+    auto const owner =
+        std::find_if(owners.begin(), owners.end(), [guid](Owner const& each) { return each.guid == guid; });
+    if (owner == owners.end())
+        return;
+    uint32_t entry = 0;
+    uint32_t kind = 0;
+    uint32_t level = 0;
+    in >> entry >> kind >> level;
+    if (what == "want")
+    {
+        Want want;
+        want.entry = entry;
+        want.kind = static_cast<Kind>(kind);
+        want.requiredLevel = level;
+        in >> want.wanted >> want.upgrade >> want.places >> want.worth;
+        owner->wants.push_back(want);
+        return;
+    }
+    if (what != "item")
+        return;
+    OwnedItem owned;
+    owned.entry = entry;
+    owned.item.kind = static_cast<Kind>(kind);
+    owned.item.requiredLevel = level;
+    std::string unfit;
+    std::string stacks;
+    in >> owned.item.wanted >> unfit >> stacks;
+    char mark = 0;
+    std::istringstream guids(unfit == "-" ? std::string() : unfit);
+    for (uint32_t mate = 0; guids >> mate; guids >> mark)
+        owned.unfit.push_back(mate);
+    std::istringstream list(stacks);
+    for (BagStack stack; list >> stack.count >> mark >> stack.auction >> mark >> stack.vendor >> mark >> stack.refused;
+         list >> mark)
+        owned.item.stacks.push_back(stack);
+    owner->items.push_back(owned);
+}
+
+inline std::string DescribeMove(Move const& move)
+{
+    std::ostringstream out;
+    out << (move.way == Way::Give   ? "give "
+            : move.way == Way::Back ? "back "
+                                    : "take ")
+        << move.member << ": " << move.units << " of " << move.entry;
+    if (move.way == Way::Take)
+        out << " given by " << move.from;
+    return out.str();
 }
 }  // namespace GuildBankRules
 

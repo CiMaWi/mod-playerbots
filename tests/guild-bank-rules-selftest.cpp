@@ -16,12 +16,15 @@
 // - nothing taken is sold later, wherever it lay in between: the world knows of every unit whether it was taken, and
 //   takes the bot's own units for used first; units given back settle for as many taken ones. Vendor and auction sales
 //   are both sales.
-// The vendor's answers come from the server's own sale walk (ItemWorthRules.h SaleWalk).
+// The vendor's answers come from the server's own sale walk (ItemWorthRules.h SaleWalk). Recorded() replays the bags
+// of a guild of bots read on a lab and prints what would move.
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <random>
 #include <string>
 #include <utility>
@@ -834,6 +837,105 @@ void RunControls()
                                                       control.seen + "', saw '" + seen + "'");
     }
 }
+// ---- The recorded bags (tests/fixtures/guild-bank-lab13.txt, `playerbots guild bank` on a lab): what would move
+
+struct Sales
+{
+    uint32_t auction = 0;
+    uint32_t vendor = 0;
+};
+
+Sales SalesOf(std::vector<StackAnswer> const& answers)
+{
+    Sales sales;
+    for (StackAnswer const& answer : answers)
+    {
+        sales.auction += answer.auction;
+        sales.vendor += answer.vendor;
+    }
+    return sales;
+}
+
+void Recorded()
+{
+    std::ifstream in("tests/fixtures/guild-bank-lab13.txt");
+    std::vector<Owner> owners;
+    std::map<uint32_t, std::string> names;
+    for (std::string line; std::getline(in, line);)
+    {
+        if (line.rfind("GBNAME ", 0) == 0)
+            names[static_cast<uint32_t>(std::stoul(line.substr(7)))] = line.substr(line.find(' ', 7) + 1);
+        else
+            ReadRecord(owners, line);
+    }
+    Check(owners.size() > 1, "the recorded bags hold a guild");
+
+    std::map<uint32_t, std::string> who;
+    for (Owner const& owner : owners)
+        who[owner.guid] = owner.name + " (level " + std::to_string(owner.level) + ")";
+
+    std::vector<Move> const moves = PlanGuild(owners);
+    uint32_t gives = 0;
+    uint32_t takes = 0;
+    for (Move const& move : moves)
+    {
+        std::cout << DescribeMove(move) << "  # " << who[move.member] << ", " << names[move.entry] << "\n";
+        (move.way == Way::Take ? takes : gives) += 1;
+    }
+    std::cout << "recorded bags: " << owners.size() << " members, " << gives << " stacks in, " << takes << " out\n";
+
+    for (Owner const& owner : owners)
+    {
+        uint32_t taken = 0;
+        std::vector<uint32_t> filled;
+        std::vector<Guildmate> guild;
+        for (Owner const& mate : owners)
+            guild.push_back({mate.guid, mate.level, true});
+
+        // Nothing the auction house would take goes in, nothing bound, at most what the vendor would have bought
+        for (OwnedItem const& owned : owner.items)
+        {
+            std::vector<StackAnswer> const answers = JudgeBags(owned.item, owner.guid, guild);
+            for (std::size_t i = 0; i < answers.size(); ++i)
+            {
+                BagStack const& stack = owned.item.stacks[i];
+                Check(answers[i].auction == stack.auction && answers[i].give <= stack.vendor &&
+                          (!stack.refused || !answers[i].give),
+                      "recorded: only what the vendor would buy goes in, " + names[owned.entry]);
+            }
+        }
+
+        for (Move const& move : moves)
+        {
+            if (move.way != Way::Take || move.member != owner.guid)
+                continue;
+            ++taken;
+            auto const want = std::find_if(owner.wants.begin(), owner.wants.end(),
+                                           [&move](Want const& each) { return each.entry == move.entry; });
+            bool const used = want != owner.wants.end() && want->requiredLevel <= owner.level &&
+                              move.units <= (want->kind == Kind::Gear ? want->upgrade : want->wanted);
+            Check(used, "recorded: only what the member uses now comes out, " + names[move.entry]);
+            if (!used)
+                continue;
+
+            // Sold later: the taken units lie in the bags, the vendor would buy them
+            BagItem item;
+            for (OwnedItem const& owned : owner.items)
+                if (owned.entry == move.entry)
+                    item = owned.item;
+            item.kind = want->kind;
+            item.requiredLevel = want->requiredLevel;
+            item.wanted = false;
+            Sales const before = SalesOf(JudgeBags(item, owner.guid, guild));
+            item.stacks.push_back({move.units, 0, move.units});
+            item.marked = move.units;
+            Sales const after = SalesOf(JudgeBags(item, owner.guid, guild));
+            Check(after.auction + after.vendor <= before.auction + before.vendor,
+                  "recorded: nothing taken is sold, " + names[move.entry]);
+        }
+        Check(taken <= StacksADay(owner.rank), "recorded: at most the rank's stacks a day, " + owner.name);
+    }
+}
 }  // namespace
 
 int main()
@@ -857,6 +959,7 @@ int main()
               << " marked and kept\n";
 
     RunControls();
+    Recorded();
 
     std::cout << "\nguild-bank-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

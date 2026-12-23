@@ -39,6 +39,7 @@
 #include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GroupPurposeMgr.h"
+#include "GuildBankReport.h"
 #include "GuildBook.h"
 #include "GuildTaskMgr.h"
 #include "ItemFightCommands.h"
@@ -277,6 +278,7 @@ public:
             {"list", GuildBook::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"show", GuildBook::HandleShowCommand, SEC_PLAYER, Console::Yes},
             {"check", GuildBook::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"bank", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
             {"found", GuildBook::HandleFoundCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", GuildBook::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", GuildBook::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},

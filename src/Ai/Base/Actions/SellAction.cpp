@@ -269,6 +269,34 @@ VendorSale SellAction::ReadSale()
     return sale;
 }
 
+std::vector<std::pair<Item*, uint32>> SellAction::ReadVendorUnits(std::function<bool(Item const*)> const& listed)
+{
+    CarriedItemsVisitor carried;
+    IterateItems(&carried);
+
+    std::map<uint32, uint32> gone;  // by entry: the listed units
+    for (Item* item : carried.items)
+        if (listed(item))
+            gone[item->GetEntry()] += item->GetCount();
+
+    std::vector<std::pair<Item*, uint32>> units;
+    std::map<uint32, WorldTravel::SaleWalk> walks;
+    for (Item* item : carried.items)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        uint32 sell = 0;
+        if (!listed(item) && MarkedForSale(context->GetValue<ItemUsage>("item usage", proto->ItemId)->Get(), proto))
+        {
+            auto [walk, first] = walks.try_emplace(proto->ItemId);
+            if (first)
+                walk->second = {KeepsOf(proto), CarriedCount(proto->ItemId) - gone[proto->ItemId]};
+            sell = walk->second.Take(item->GetCount()).Sell;
+        }
+        units.emplace_back(item, sell);
+    }
+    return units;
+}
+
 void SellAction::Sell(Item* item, bool force)
 {
     if (!item)
