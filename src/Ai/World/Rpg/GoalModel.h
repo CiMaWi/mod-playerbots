@@ -183,7 +183,8 @@ inline KindPlace KindPlaceOf(Option const& option)
         return {Tier::Due, 0};
     if (option.fallback)
         return {Tier::Fallback, 0};
-    if (option.kind == GoalKind::Quest && (option.targetType == TargetType::Camp || option.bonus > 0.0f))
+    if (option.kind == GoalKind::Quest &&
+        (option.targetType == TargetType::Camp || option.targetType == TargetType::Step || option.bonus > 0.0f))
         return {Tier::ClassQuest, 0};
     if (option.strength)
         return {Tier::Strength, 0};
@@ -430,6 +431,20 @@ inline CompanyRules::Want WantOf(Option const& option)
         default:
             return Want::Other;
     }
+}
+
+// The quest's slot in the bot's log; nullptr: not held
+inline QuestSlot const* SlotOf(Snapshot const& bot, std::uint32_t quest)
+{
+    auto const it = std::find_if(bot.quests.begin(), bot.quests.end(),
+                                 [quest](QuestSlot const& slot) { return slot.quest == quest; });
+    return it == bot.quests.end() ? nullptr : &*it;
+}
+
+inline bool HasSkill(Snapshot const& bot, std::uint16_t id)
+{
+    return std::any_of(bot.skills.begin(), bot.skills.end(),
+                       [id](Skill const& skill) { return skill.id == id && skill.value > 0; });
 }
 
 class GoalBuilder
@@ -764,24 +779,26 @@ private:
     float BandRate() const { return BAND_XP_PER_MINUTE[_model.band]; }
 
     // A class quest a governed bot lacks (upkeep WU20a, §3.11): its tier is above the quest goal's (questing-4 QU37,
-    // QT.36), so its figure counts among class quests only. The kept near route carries the class quests it takes
-    // (questing-3 QT5a part D: an order expects the quest's take), its figure raised by their unlock bonus over its
-    // minutes; a quest it does not take is a lone trip to the giver's camp, worth its colour's count and bonus (in
-    // quests, questing-4 QU38) over the trip. A quest whose breadcrumb is in the log has no trip, and the route that
-    // hands the breadcrumb in carries it (planner PN30; FillClassQuests). Sick bots drop both (Add)
+    // QT.36), so its figure counts among class quests only. The rank belongs to the chain's next place, from the take
+    // to the hand-in (planner-6 PZ1a, PZ.1). The kept near route carries the class quests it serves (questing-3 QT5a
+    // part D: an order expects the quest's take, or a held step's field or hand-in), its figure raised by their unlock
+    // bonus over its minutes; a quest it does not serve is a lone trip to its next place, worth its colour's count and
+    // bonus (in quests, questing-4 QU38) over the trip. A quest whose breadcrumb is in the log has no trip, and the
+    // route that hands the breadcrumb in carries it (planner PN30; FillClassQuests). Sick bots drop both (Add)
     void AddClassQuests()
     {
         if (_situation.classBonus.empty())
             return;
         RoutePlan const* route = _routed ? _situation.route : nullptr;
         auto const& crumbs = _situation.classCrumbs;
-        // the route takes the quest, or hands in the breadcrumb that opens it
-        auto const takes = [route, &crumbs](std::uint32_t quest)
+        // the route takes the quest, works or hands in the held one, or hands in the breadcrumb that opens it
+        auto const takes = [this, route, &crumbs](std::uint32_t quest)
         {
-            auto const meets = [quest, &crumbs](QuestOrderNeed const& need)
+            bool const held = SlotOf(_bot, quest) != nullptr;
+            auto const meets = [quest, held, &crumbs](QuestOrderNeed const& need)
             {
-                if (need.objective == ORDER_TAKE)
-                    return need.quest == quest;
+                if (need.quest == quest)
+                    return held == (need.objective != ORDER_TAKE);
                 return need.objective == ORDER_HAND_IN &&
                        std::find(crumbs.begin(), crumbs.end(), std::make_pair(quest, need.quest)) != crumbs.end();
             };
@@ -806,13 +823,15 @@ private:
         std::vector<std::uint32_t> camps;
         for (ClassTrip const& trip : _situation.classTrips)
         {
-            if (takes(trip.quest) || std::find(camps.begin(), camps.end(), trip.camp) != camps.end())
+            // one trip per giver's camp; a held step's goal is its own
+            if (takes(trip.quest) || (!trip.held && std::find(camps.begin(), camps.end(), trip.camp) != camps.end()))
                 continue;
-            camps.push_back(trip.camp);
+            if (!trip.held)
+                camps.push_back(trip.camp);
             Option option;
             option.kind = GoalKind::Quest;
-            option.target = trip.camp;
-            option.targetType = TargetType::Camp;
+            option.target = trip.held ? trip.quest : trip.camp;
+            option.targetType = trip.held ? TargetType::Step : TargetType::Camp;
             option.place = trip.place;
             option.minutes = std::max(trip.travelMinutes, MIN_OPTION_MINUTES);
             option.xp = trip.count + trip.bonus;  // quests: the class tier ranks a trip by rule (QU37)
@@ -1776,25 +1795,81 @@ struct GoalPlan
     bool sessionAsked{false};
 };
 
-// The way to a class quest's giver (upkeep WU39): Yes with the trip to the nearest indexed giver in a camp the travel
-// cost reaches (straight walking on the bot's map without one), No when the quest has no such giver or every search
-// found no way (TRAVEL_NO_ROUTE), Unknown when a search was cut short (TRAVEL_CAPPED) or, with no travel cost (the
-// graph not ready), the giver is on another map: no verdict, so the quest is not failed for it
+// The next places of a class quest (planner-6 PZ1a), as trips without a way yet. Not in the log: its indexed givers in
+// a camp. Held: the usable areas of its open objectives (QuestFields::Needs' reading), or the usable enders of a
+// complete step, on the bot's map first and near before far, so few searches find the nearest. `missing`: a place is
+// not known (no giver or ender, an open objective without an area)
+inline std::vector<ClassTrip> ClassPlaces(Snapshot const& bot, QuestIndex const& quests, QuestRecord const& record,
+                                          bool& missing)
+{
+    missing = false;
+    std::vector<ClassTrip> places;
+    auto const add = [&places, &record](bool held, std::uint32_t camp, auto const& at)
+    { places.push_back({record.id, held, camp, {at.mapId, at.x, at.y, at.z}, 0.0f, 0.0f, 0.0f}); };
+    QuestSlot const* slot = SlotOf(bot, record.id);
+    if (!slot)
+    {
+        for (std::uint32_t const index : record.givers)
+            if (quests.places[index].camp != NO_CAMP)
+                add(false, quests.places[index].camp, quests.places[index]);
+        missing = places.empty();
+        return places;
+    }
+    if (slot->state & QuestPlan::SLOT_COMPLETE)
+    {
+        for (std::uint32_t const index : record.enders)
+            if (EnderUsable(quests.places[index], bot.team))
+                add(true, quests.places[index].camp, quests.places[index]);
+        missing = places.empty();
+    }
+    else
+        for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(record); ++at)
+        {
+            QuestObjective const& objective = QuestExec::ObjectiveAt(record, at);
+            if (!QuestFields::Detail::Worked(record, at) || !QuestFields::Detail::LeftOf(objective, *slot))
+                continue;
+            std::size_t const before = places.size();
+            for (AreaPoint const& area : objective.areas)
+                if (AreaUsable(area, bot.team, [&bot](std::uint16_t id) { return HasSkill(bot, id); }))
+                    add(true, NO_CAMP, area);
+            missing = missing || places.size() == before;
+        }
+    auto const yards = [&bot](ClassTrip const& trip)
+    {
+        return trip.place.map == bot.position.map
+                   ? std::hypot(trip.place.x - bot.position.x, trip.place.y - bot.position.y)
+                   : std::numeric_limits<float>::max();
+    };
+    std::stable_sort(places.begin(), places.end(),
+                     [&yards](ClassTrip const& a, ClassTrip const& b) { return yards(a) < yards(b); });
+    return places;
+}
+
+// The ways a held step's places are priced by before the nearest of them is taken: a step has up to a dozen areas, and
+// the searches are the whole job's (PlannerRouteCost.h)
+constexpr std::uint32_t CLASS_STEP_WAYS = 3;
+
+// The way to a class quest's next place (upkeep WU39, planner-6 PZ1a): Yes with the trip to the nearest one the travel
+// cost reaches (straight walking on the bot's map without one), No when every search found no way (TRAVEL_NO_ROUTE).
+// Unknown when no such place is known (an item starts the quest, an open objective without an area), when a search was
+// cut short (TRAVEL_CAPPED) or, with no travel cost (the graph not ready), the place is on another map: no verdict, so
+// the quest is not failed, and granted, for missing data
 inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext const& context, Model const& model,
                                           std::uint32_t quest, RouteGaps& gaps, std::optional<ClassTrip>& best)
 {
     best.reset();
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
-        return ClassQuests::Route::No;
+        return ClassQuests::Route::Unknown;
     float const count = record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
     bool unknown = false;
-    for (std::uint32_t const index : record->givers)
+    std::vector<ClassTrip> const places = ClassPlaces(bot, *context.quests, *record, unknown);
+    std::uint32_t ways = 0;
+    for (ClassTrip const& next : places)
     {
-        QuestPlace const& giver = context.quests->places[index];
-        if (giver.camp == NO_CAMP)
-            continue;
-        Place const place{giver.mapId, giver.x, giver.y, giver.z};
+        if (next.held && ways >= CLASS_STEP_WAYS)
+            break;
+        Place const& place = next.place;
         float minutes = 0.0f;
         if (context.travel)
         {
@@ -1807,24 +1882,43 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
             }
             minutes = seconds / SECONDS_PER_MINUTE;
         }
-        else if (giver.mapId == bot.position.map)
-            minutes = WorldTravel::WalkMinutes(std::hypot(giver.x - bot.position.x, giver.y - bot.position.y),
+        else if (place.map == bot.position.map)
+            minutes = WorldTravel::WalkMinutes(std::hypot(place.x - bot.position.x, place.y - bot.position.y),
                                                model.runSpeed);
         else
         {
             unknown = true;
             continue;
         }
+        ++ways;
         if (!best || minutes < best->travelMinutes)
-            best = ClassTrip{quest, giver.camp, place, minutes, count, 0.0f};
+        {
+            best = next;
+            best->travelMinutes = minutes;
+            best->count = count;
+        }
     }
     if (best)
         return ClassQuests::Route::Yes;
     return unknown ? ClassQuests::Route::Unknown : ClassQuests::Route::No;
 }
 
+// Whether the route may give a held quest a stop: the route's own filters (QuestFields::Needs), less the quests given
+// up, set aside or away. A trip for one it leaves out would end at a place where the bot has no order
+inline bool RouteWorks(Snapshot const& bot, QuestIndex const& quests, Situation const& situation, QuestSlot const& slot)
+{
+    if (Take::Holds(situation.setAsideQuests, slot.quest) || Take::Holds(situation.awayQuests, slot.quest))
+        return false;
+    QuestFields::Pricing pricing;
+    pricing.level = bot.level;
+    // WS3a: the bot's own fight strength, as its route's listing reads it (GoalRoute::ListingOf)
+    std::array<EliteQuest::Fighter, 1> const self{EliteQuest::Fighter{bot.worthHundredths, bot.healthPct, bot.level}};
+    pricing.party = EliteQuest::FightStrength(self);
+    return !QuestFields::Needs(quests, {&slot, 1}, bot.team, pricing, bot.groupSize, situation.givenUpQuests).empty();
+}
+
 // The class quests of a governed bot (upkeep WU20a, §3.11): the unlock bonus on the route's values and a lone trip
-// per bonus quest to its nearest reachable giver
+// per bonus quest to its nearest reachable next place (planner-6 PZ1a: the giver, a held step's open field or hand-in)
 inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model const& model, Situation& situation)
 {
     situation.classBonus.clear();
@@ -1844,16 +1938,13 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
         std::sort(facts.rewarded.begin(), facts.rewarded.end());
     facts.givenUp = situation.givenUpQuests;
     facts.knownSpells = situation.knownClassQuestSpells;
-    std::vector<std::uint32_t> log;
     for (QuestSlot const& slot : bot.quests)
     {
-        log.push_back(slot.quest);
         // PN30: the core refuses a quest while its breadcrumb is held (Player::SatisfyQuestBreadcrumb)
         QuestRecord const* record = quests.Find(slot.quest);
         if (record && record->breadcrumbFor)
             situation.classCrumbs.emplace_back(record->breadcrumbFor, slot.quest);
     }
-    std::sort(log.begin(), log.end());
 
     auto const teaches = [&situation](std::uint32_t spell)
     { return std::binary_search(situation.trainerTaught.begin(), situation.trainerTaught.end(), spell); };
@@ -1866,13 +1957,14 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
                 return known;
         std::optional<ClassTrip> best;
         ClassQuests::Route const answer = ClassQuestRoute(bot, context, model, quest, situation.routeGaps, best);
-        if (best && !std::binary_search(log.begin(), log.end(), quest))
+        if (best && (!best->held || RouteWorks(bot, quests, situation, *SlotOf(bot, quest))))
             trips.push_back(*best);
         asked.emplace_back(quest, answer);
         return answer;
     };
     situation.classBonus = ClassQuests::Bonuses(quests.classRows, facts, teaches, route);
-    // Failed (given up twice, or no way to a giver): the job only names them, the map thread completes them (WU21a)
+    // Failed (given up twice, or no way to the next place): the job only names them, the map thread completes them
+    // (WU21a)
     situation.classFailed = ClassQuests::DueQuests(quests.classRows, facts, ClassQuests::When::Check, teaches, route);
     for (ClassTrip& trip : trips)
         for (auto const& [quest, bonus] : situation.classBonus)
@@ -1884,8 +1976,10 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
                 trips.end());
     auto const barred = [&situation](ClassTrip const& trip)
     {
-        return trip.bonus <= 0.0f || std::any_of(situation.classCrumbs.begin(), situation.classCrumbs.end(),
-                                                 [&trip](auto const& crumb) { return crumb.first == trip.quest; });
+        // the breadcrumb bars the take only
+        return trip.bonus <= 0.0f ||
+               (!trip.held && std::any_of(situation.classCrumbs.begin(), situation.classCrumbs.end(),
+                                          [&trip](auto const& crumb) { return crumb.first == trip.quest; }));
     };
     trips.erase(std::remove_if(trips.begin(), trips.end(), barred), trips.end());
     situation.classTrips = std::move(trips);
@@ -1898,11 +1992,7 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
 inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, std::span<std::uint32_t const> givenUp,
                                 Place const& place, bool capital, std::uint32_t* quests = nullptr)
 {
-    auto const hasSkill = [&bot](std::uint16_t id)
-    {
-        return std::any_of(bot.skills.begin(), bot.skills.end(),
-                           [id](Skill const& skill) { return skill.id == id && skill.value > 0; });
-    };
+    auto const hasSkill = [&bot](std::uint16_t id) { return HasSkill(bot, id); };
     std::uint32_t const calling = QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.groupSize,
                                                           givenUp, place, WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
     if (quests)
@@ -2076,7 +2166,7 @@ inline void CopyEliteOffers(Snapshot const& bot, RoutePlan const& route, Situati
 }
 
 // The planner job: every goal with the bot's own weights. The ways are asked near before far, so the job's search
-// cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, then the route
+// cap (PlannerRouteCost.h) cuts the farthest first: the class quests' next places, then the route
 inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation situation,
                           RouteBuild const& buildRoute = {})
 {

@@ -309,8 +309,9 @@ State StateFor(Row const& classQuest, Walk const& walk, BotFacts const& bot, Tra
     return State::Doable;
 }
 
-// The planner's answer about a way to a quest's giver: Unknown when its search was cut short or the travel graph is not
-// ready (no verdict: nothing fails for it)
+// The planner's answer about a way to a quest's next place (the giver, a held step's open field or hand-in): Unknown
+// when its search was cut short, the travel graph is not ready or no such place is known (no verdict: nothing fails
+// for it)
 enum class Route : std::uint8_t
 {
     Yes,
@@ -330,7 +331,7 @@ enum class Verdict : std::uint8_t
     Failed,      // the class quest or a step of the bot's chain given up GIVE_UP_LIMIT times, or definitely no route
     StepWaits,   // the next step waits on a predecessor past the join's walk (ordinary questing does it)
     LowLevel,    // the next step's level
-    Unknown,     // the way to the next step's giver is not known yet
+    Unknown,     // the way to the next step's place is not known (yet)
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Verdict::Count)> VERDICT_WORDS = {
