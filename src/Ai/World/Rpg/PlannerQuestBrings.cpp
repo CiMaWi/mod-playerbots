@@ -22,6 +22,8 @@
 
 #include "DBCStores.h"
 #include "GameObjectData.h"
+#include "ItemTemplate.h"
+#include "Log.h"
 #include "MapMgr.h"
 #include "ObjectMgr.h"
 #include "PlannerQuestInternal.h"
@@ -96,11 +98,20 @@ void OfEvent(uint32 event, Sources& sources)
             sources.emplace_back(step.TempSummonCreature.CreatureEntry, false);
 }
 
+// The spells of quest items whose only effect a core script replaces by casting the summon (spell_item.cpp): the data
+// names no summon there. Spell of the item, spell its script casts
+constexpr std::array<std::pair<uint32, uint32>, 1> SCRIPTED_SUMMONS = {{
+    {61122, 55038},  // item 40971
+}};
+
 void OfSpell(uint32 spellId, Sources& sources, uint32 depth = SPELL_DEPTH)
 {
     SpellInfo const* const info = spellId && depth ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!info)
         return;
+    for (auto const& [spell, cast] : SCRIPTED_SUMMONS)
+        if (spell == spellId)
+            OfSpell(cast, sources, depth - 1);
     for (SpellEffectInfo const& effect : info->GetEffects())
     {
         uint32 const value = effect.MiscValue > 0 ? static_cast<uint32>(effect.MiscValue) : 0;
@@ -329,6 +340,51 @@ void Add(QuestGather& input, std::unordered_set<uint64> const& wanted, BringFact
                 }
 }
 
+// An ender that an item calls comes out where the bot uses the item, which many of them allow at the turn-in POI alone.
+// The baked floors have a POI only of quests with other work there, so such a point stands on the ground nearest to the
+// height of the spawn next to it
+void GroundCallPlaces(QuestGather& input)
+{
+    constexpr float NEAR_YARDS = 80.0f;
+    constexpr float RISE_YARDS = 10.0f;  // the ground is searched from so far above the spawn's height
+    std::unordered_set<uint32> called;
+    for (QuestCall const& call : input.calls)
+        if (call.ender)
+            called.insert(call.quest);
+    for (PoiInput& poi : input.pois)
+    {
+        if (poi.objectiveIndex != POI_TURNIN || !called.count(poi.questId) || poi.floors.size() != poi.points.size() ||
+            std::any_of(poi.floors.begin(), poi.floors.end(), [](float floor) { return std::isfinite(floor); }))
+            continue;
+        for (std::size_t i = 0; i < poi.points.size(); ++i)
+        {
+            auto const [x, y] = poi.points[i];
+            float best = NEAR_YARDS * NEAR_YARDS;
+            float z = NO_FLOOR;
+            auto const nearest = [&, x = x, y = y](auto const& spawns)
+            {
+                for (auto const& [guid, data] : spawns)
+                {
+                    float const dx = data.posX - x;
+                    float const dy = data.posY - y;
+                    if (data.mapid == poi.mapId && dx * dx + dy * dy < best)
+                    {
+                        best = dx * dx + dy * dy;
+                        z = data.posZ;
+                    }
+                }
+            };
+            nearest(sObjectMgr->GetAllCreatureData());
+            nearest(sObjectMgr->GetAllGOData());
+            if (!std::isfinite(z))
+                continue;
+            Map const* const map = sMapMgr->CreateBaseMap(poi.mapId);
+            float const ground = map ? map->GetHeight(x, y, z + RISE_YARDS) : INVALID_HEIGHT;
+            poi.floors[i] = ground > INVALID_HEIGHT ? ground : z;
+        }
+    }
+}
+
 // The points of the quest's objectives where the game refuses the item's spell are no places, unless it refuses all
 void KeepUsablePoints(QuestGather& input, uint32 questId, SpellInfo const& spell)
 {
@@ -375,7 +431,75 @@ Sources OfClick(GameObjectTemplate const& info)
     }
     return sources;
 }
+
+// What an option of the object's own talk brings out (its SmartAI's rows)
+Sources OfTalk(GameObjectTemplate const& info)
+{
+    return info.AIName == "SmartGameObjectAI"
+               ? OfScript(info.entry, SMART_SCRIPT_TYPE_GAMEOBJECT,
+                          [](SmartEvent const& event) { return event.type == SMART_EVENT_GOSSIP_SELECT; })
+               : Sources{};
+}
 }  // namespace
+
+void GatherCalls(QuestGather& input)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherCalls");
+    std::unordered_map<uint64, std::vector<QuestRelation>> wanted;  // the related entries that no spawn holds
+    for (QuestRelation const& relation : input.relations)
+        wanted[Detail::EntryKey(relation.entry, relation.isObject)].push_back(relation);
+    for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
+        wanted.erase(Detail::EntryKey(data.id, false));
+    std::unordered_set<uint32> objects;  // the gameobjects that stand somewhere
+    for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
+    {
+        wanted.erase(Detail::EntryKey(data.id, true));
+        objects.insert(data.id);
+    }
+
+    for (auto const& [entry, item] : *sObjectMgr->GetItemTemplateStore())
+    {
+        Sources sources;
+        for (_Spell const& spell : item.Spells)
+            if (spell.SpellId > 0 && spell.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                OfSpell(static_cast<uint32>(spell.SpellId), sources);
+        for (auto const& [person, isObject] : sources)
+            if (auto const calls = wanted.find(Detail::EntryKey(person, isObject)); calls != wanted.end())
+                for (QuestRelation const& relation : calls->second)
+                    input.calls.push_back({relation.questId, entry, person, isObject, relation.ender});
+    }
+    auto const order = [](QuestCall const& call)
+    { return std::tie(call.quest, call.item, call.person, call.isObject, call.ender); };
+    std::sort(input.calls.begin(), input.calls.end(),
+              [&order](QuestCall const& a, QuestCall const& b) { return order(a) < order(b); });
+    input.calls.erase(std::unique(input.calls.begin(), input.calls.end(),
+                                  [&order](QuestCall const& a, QuestCall const& b) { return order(a) == order(b); }),
+                      input.calls.end());
+
+    GroundCallPlaces(input);
+
+    std::set<std::tuple<uint32, uint32, bool>> clicked;  // quest, object, ender
+    for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
+    {
+        if (!objects.count(entry))
+            continue;
+        Sources sources = OfClick(info);
+        Sources const talked = OfTalk(info);
+        sources.insert(sources.end(), talked.begin(), talked.end());
+        for (auto const& [person, isObject] : sources)
+            if (auto const calls = wanted.find(Detail::EntryKey(person, isObject)); calls != wanted.end())
+                for (QuestRelation const& relation : calls->second)
+                {
+                    clicked.emplace(relation.questId, entry, relation.ender);
+                    LOG_DEBUG("playerbots", "Quest {}: the {} {} comes out at object {}", relation.questId,
+                              relation.ender ? "ender" : "giver", person, entry);
+                }
+    }
+    for (auto const& [questId, object, ender] : clicked)
+        input.relations.push_back({questId, object, true, ender});
+    LOG_INFO("playerbots", "Quest index: {} calls of a giver or an ender by an item, {} by an object",
+             input.calls.size(), clicked.size());
+}
 
 void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo)
 {

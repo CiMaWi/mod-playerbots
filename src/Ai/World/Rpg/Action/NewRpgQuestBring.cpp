@@ -20,6 +20,7 @@
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
@@ -90,8 +91,14 @@ Turn TurnNow(NewRpgInfo::DoQuest const& data, BringHow how)
                                         data.broughtAt ? GetMSTimeDiffToNow(data.broughtAt) : 0);
 }
 
-// The item used at the bot, or on the ground before it where the item's spell wants a spot
-ItemUse::Request RequestFor(Player* bot, Item* item)
+void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 entry)
+{
+    data.broughtAt = std::max<uint32>(getMSTime(), 1);
+    Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
+}
+}  // namespace
+
+ItemUse::Request NewRpgInternal::RequestAtSelf(Player* bot, Item* item)
 {
     for (ItemUse::Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))
         if (Planner::QuestExec::AimOf(record.shape) == Planner::QuestExec::UseAim::Spot)
@@ -102,13 +109,6 @@ ItemUse::Request RequestFor(Player* bot, Item* item)
         }
     return ItemUse::OnSelf(item, ItemUse::Caller::Quest);
 }
-
-void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 entry)
-{
-    data.broughtAt = std::max<uint32>(getMSTime(), 1);
-    Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
-}
-}  // namespace
 
 bool NewRpgDoQuestAction::LootsBrought(NewRpgInfo::DoQuest const& data)
 {
@@ -326,7 +326,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             bot->StopMoving();
         if (bot->IsMounted())
             bot->Dismount();
-        ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(bot, item));
+        ItemUse::UseResult const result = ItemUse::Use(bot, NewRpgInternal::RequestAtSelf(bot, item));
         if (result.outcome != ItemUse::Outcome::Used && result.outcome != ItemUse::Outcome::Pending)
         {
             LOG_DEBUG("playerbots", "[New RPG] {} quest {}: item {} refused, cause {}", bot->GetName(), data.questId,

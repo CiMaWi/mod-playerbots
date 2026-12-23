@@ -67,6 +67,7 @@
 #include "QuestGiveUp.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
+#include "QuestPlaceGate.h"
 #include "QuestPlaceRules.h"
 #include "QuestingConfig.h"
 #include "Random.h"
@@ -260,7 +261,8 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
             if (at >= index.places.size())
                 continue;
             Planner::QuestPlace const& place = index.places[at];
-            if (place.mapId == order.mapId && Planner::EnderUsable(place, team))
+            if (place.mapId == order.mapId && Planner::EnderUsable(place, team) &&
+                Planner::PlaceGate::OpenFor(bot, place))
                 spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
@@ -989,7 +991,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (NewRpgHelpers::OnOrder(botAI))
         Planner::NotePickup(botAI, false, !npcOrGo.IsEmpty());
     if (!npcOrGo)
-        return false;
+        return CallQuestPerson();
 
     WorldObject* object = ObjectAccessor::GetWorldObject(*bot, npcOrGo);
     if (!object)
@@ -1037,6 +1039,9 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return true;
     }
     if (approach != ::GoTo::Answer::Failed)
+        return true;
+    // Someone the bot called is still in the air: the bot stays and looks again
+    if (AwaitsCalled() && object->IsCreature() && !object->ToCreature()->GetSpawnId())
         return true;
     // Its stand point is not carried: skipped as a giver given up on
     memo.skippedQuestGivers[npcOrGo] = getMSTime();

@@ -112,6 +112,14 @@ struct QuestPlace
     std::uint8_t hostileTo{0};  // WT35h: 1 << team for each side the creature is hostile to (no hand-in for it)
     bool otherPhase{false};     // WT35h: spawned outside the default phase (no ender for a bot in it)
     std::uint32_t spawn{0};     // questing-2 QS25a: the spawn's guid, its key among the node targets
+    // A place that a quest's state opens (QuestPlaceGate.h), so it counts as usable here and the bot's own quests
+    // decide: the phases it stands in, and the faction hostile to `gateSides` until an aura of the area
+    std::uint32_t gatePhase{0};
+    std::uint32_t gateFaction{0};
+    std::uint8_t gateSides{0};
+
+    // Whether the bot's quests decide for a side (0 Alliance, 1 Horde) if the place serves it
+    bool Gated(std::uint8_t team) const { return gatePhase || (gateSides & (1u << team)); }
 };
 
 // Where an objective is done: a group of spawns or a POI polygon's floored points, as the member nearest the group's
@@ -433,6 +441,18 @@ struct TriggerInput
     float radius{0.0f};
 };
 
+// A person that no spawn holds and an item in the bags calls: the giver or ender of a quest that comes out at the
+// item's use (questing-coverage, `ender_by_script`). One that a click on an object calls is no fact here: the object's
+// own spawns are the quest's places then (Planner::GatherCalls)
+struct QuestCall
+{
+    std::uint32_t quest{0};
+    std::uint32_t item{0};
+    std::uint32_t person{0};
+    bool isObject{false};
+    bool ender{false};
+};
+
 struct QuestGather
 {
     std::vector<QuestRecord> quests;  // fields and objectives without areas, no givers or enders
@@ -449,6 +469,7 @@ struct QuestGather
     std::vector<HandBring> handBrings;         // what a kill objective's item set down brings
     std::vector<QuestActFact> acts;            // the acts that a script credits
     std::unordered_set<std::uint32_t> closed;  // creatures that no player can attack as they stand
+    std::vector<QuestCall> calls;              // the items that call a giver or an ender
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -725,12 +746,14 @@ public:
     // WU38: the class-quest table joined with the records above (ClassQuestJoin.h JoinInto), set once on the build
     // worker after the refusals are marked, before the publish; empty for an index nothing joined
     ClassQuests::Rows classRows;
+    std::vector<QuestCall> calls;  // the items that call a giver or an ender, a few dozen
     QuestIndexStats stats;
 
     static QuestIndex Build(QuestGather input)
     {
         QuestIndex index;
         index.stats.unresolved = input.unresolved;
+        index.calls = std::move(input.calls);
         index.BuildQuests(std::move(input.quests));
         index.sources = SourceTable::Build(std::move(input.sources));  // before the objectives, which read it
         index.BuildPlaces(std::move(input.places), input.relations);
@@ -920,10 +943,35 @@ private:
             for (std::uint32_t const place : spawns->second)
                 (relation.ender ? _endedAt : _givenAt)[place].push_back(relation.questId);
         }
+        // A gated place serves only a side that has no other one for the quest: where a bot can always go, it goes
+        // there
+        auto const leaveGated = [this](std::vector<std::uint32_t>& list)
+        {
+            std::array<bool, SIDES> always{};
+            for (std::uint32_t const at : list)
+                for (std::uint8_t team = 0; team < SIDES; ++team)
+                    always[team] = always[team] || (EnderUsable(places[at], team) && !places[at].Gated(team));
+            std::erase_if(list,
+                          [this, &always](std::uint32_t at)
+                          {
+                              QuestPlace const& place = places[at];
+                              bool gated = false;
+                              for (std::uint8_t team = 0; team < SIDES; ++team)
+                                  if (EnderUsable(place, team))
+                                  {
+                                      if (!place.Gated(team) || !always[team])
+                                          return false;
+                                      gated = true;
+                                  }
+                              return gated;
+                          });
+        };
         for (QuestRecord& quest : quests)
         {
             Detail::SortUnique(quest.givers);
             Detail::SortUnique(quest.enders);
+            leaveGated(quest.givers);
+            leaveGated(quest.enders);
         }
         for (std::size_t i = 0; i < places.size(); ++i)
         {

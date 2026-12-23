@@ -61,6 +61,7 @@
 #include "QuestIndex.h"
 #include "QuestLevelRules.h"
 #include "QuestPlanTypes.h"
+#include "QuestPlaceGate.h"
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
@@ -964,6 +965,9 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     relate(sObjectMgr->GetCreatureQuestInvolvedRelationMap(), false, true);
     relate(sObjectMgr->GetGOQuestRelationMap(), true, false);
     relate(sObjectMgr->GetGOQuestInvolvedRelationMap(), true, true);
+    GatherCalls(input);
+    for (QuestRelation const& relation : input.relations)
+        related.insert(Detail::EntryKey(relation.entry, relation.isObject));
 
     // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort); questing-4 QU25: one whose giver is beaten
     // down for it, the lowest such giver (TalkHow::Beat)
@@ -1115,6 +1119,13 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 ++input.unresolved;
             place.hostileTo = isObject ? 0 : hostileTo(entry);
             place.otherPhase = !(phaseMask & PHASEMASK_NORMAL);
+            if (place.otherPhase || place.hostileTo)
+            {
+                CreatureTemplate const* const creature = isObject ? nullptr : sObjectMgr->GetCreatureTemplate(entry);
+                FactionTemplateEntry const* const faction =
+                    creature ? sFactionTemplateStore.LookupEntry(creature->faction) : nullptr;
+                PlaceGate::Mark(place, phaseMask, faction ? faction->faction : 0);
+            }
             input.places.push_back(place);
         }
         if (targets.count(key))

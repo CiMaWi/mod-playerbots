@@ -27,11 +27,17 @@
 #include "TravelTransportGeometry.h"
 #include "TravelWalkRules.h"
 
+class Item;
 class Map;
 class Player;
 class PlayerbotAI;
 class Transport;
 struct Position;
+
+namespace ItemUse
+{
+struct Request;  // ItemUseTypes.h
+}
 
 namespace Planner::QuestFields
 {
@@ -129,6 +135,9 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
 // master: what is known of it (GroupPlaces::PlaceOf, map chunks MC35); unknown ends a follow trip held
 bool FollowFarStep(PlayerbotAI* botAI, Player* bot, FollowFar::Seen const& master, float formationYards,
                    std::optional<Position>& walkTo);
+
+// A quest item used at the bot, or on the ground before it where the item's spell wants a spot (NewRpgQuestBring.cpp)
+ItemUse::Request RequestAtSelf(Player* bot, Item* item);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
