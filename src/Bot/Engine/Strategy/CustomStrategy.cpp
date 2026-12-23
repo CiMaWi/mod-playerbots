@@ -7,9 +7,6 @@
 #include "CustomStrategy.h"
 #include "PlayerbotsDatabase.h"
 #include "Playerbots.h"
-#include <regex>
-
-std::map<std::string, std::string> CustomStrategy::actionLinesCache;
 
 std::vector<NextAction> toNextActionArray(const std::string actions)
 {
@@ -46,29 +43,9 @@ void CustomStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     if (actionLines.empty())
     {
-        if (actionLinesCache[qualifier].empty())
-        {
-            LoadActionLines((uint32)botAI->GetBot()->GetGUID().GetCounter());
-            if (actionLines.empty())
-                LoadActionLines(0);
-        }
-        else
-        {
-            std::vector<std::string> tokens = split(actionLinesCache[qualifier], '\n');
-            std::regex tpl("\\(nullptr,\\s*'.+',\\s*'(.+)'\\)(,|;)");
-            for (std::vector<std::string>::iterator i = tokens.begin(); i != tokens.end(); ++i)
-            {
-                std::string const line = *i;
-                for (std::sregex_iterator j = std::sregex_iterator(line.begin(), line.end(), tpl);
-                     j != std::sregex_iterator(); ++j)
-                {
-                    std::smatch match = *j;
-                    std::string const actionLine = match[1].str();
-                    if (!actionLine.empty())
-                        actionLines.push_back(actionLine);
-                }
-            }
-        }
+        LoadActionLines((uint32)botAI->GetBot()->GetGUID().GetCounter());
+        if (actionLines.empty())
+            LoadActionLines(0);
     }
 
     for (std::vector<std::string>::iterator i = actionLines.begin(); i != actionLines.end(); ++i)
@@ -99,5 +76,4 @@ void CustomStrategy::LoadActionLines(uint32 owner)
 void CustomStrategy::Reset()
 {
     actionLines.clear();
-    actionLinesCache[qualifier].clear();
 }
