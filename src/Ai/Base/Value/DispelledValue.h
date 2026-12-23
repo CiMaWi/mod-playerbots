@@ -12,7 +12,7 @@
 
 class PlayerbotAI;
 
-// "dispelled of late": what the bot dispelled in the last seconds (PvP targets VG15), written by DispelFacts::Remember
+// "dispelled of late": what the bot dispelled in the last seconds (PvP targets VG23), written by DispelFacts::Remember
 class DispelledValue : public ManualSetValue<DispelRules::Removed&>
 {
 public:

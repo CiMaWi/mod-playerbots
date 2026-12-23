@@ -22,6 +22,7 @@
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
 #include "PvpValues.h"
+#include "ReachRule.h"
 #include "RtiTargetValue.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -38,6 +39,7 @@ using TargetPick::Sight;
 using TargetPick::State;
 using TargetRules::Facts;
 
+constexpr uint8 PLATE_LEVEL = 40;  // plate and mail are learned
 constexpr uint32 SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 SPELL_NETHERSTORM_FLAG = 34976;
@@ -240,6 +242,61 @@ bool LooksLikeHealer(Player const* player, TargetRules::Bar bar)
     return TargetRules::IsHealer(signs);
 }
 
+// What the enemy wears, as its class and shield show: nobody reads the armour of an enemy
+float ArmourSeen(Player const* player)
+{
+    using TargetRules::Armour;
+    Armour armour = Armour::Cloth;
+    switch (player->getClass())
+    {
+        case CLASS_WARRIOR:
+        case CLASS_PALADIN:
+        case CLASS_DEATH_KNIGHT:
+            armour = player->GetLevel() >= PLATE_LEVEL ? Armour::Plate : Armour::Mail;
+            break;
+        case CLASS_HUNTER:
+        case CLASS_SHAMAN:
+            armour = player->GetLevel() >= PLATE_LEVEL ? Armour::Mail : Armour::Leather;
+            break;
+        case CLASS_ROGUE:
+            armour = Armour::Leather;
+            break;
+        case CLASS_DRUID:
+            armour =
+                player->IsInFeralForm() && player->GetShapeshiftForm() != FORM_CAT ? Armour::Plate : Armour::Leather;
+            break;
+        default:
+            break;
+    }
+    return TargetRules::ArmourOf(armour, player->GetShield() != nullptr);
+}
+
+// What stands against the enemies of one reading
+struct Sides
+{
+    float physical = 0.0f;       // the share of the damage that armour stops: half the bot's own, half its mates'
+    float averageHealth = 0.0f;  // the enemies' whole health bars
+};
+
+Sides SidesOf(Player* bot, std::span<Unit* const> enemies)
+{
+    Sides sides;
+    for (Unit const* enemy : enemies)
+        sides.averageHealth += static_cast<float>(enemy->GetMaxHealth()) / static_cast<float>(enemies.size());
+
+    uint32 dealers = 0;
+    uint32 physical = 0;
+    for (Player* member : ReachRule::MembersInReach(bot))
+        if (member->IsAlive() && PlayerbotAI::IsDps(member))
+        {
+            ++dealers;
+            physical += PlayerbotAI::IsCaster(member) ? 0 : 1;
+        }
+    float const own = PlayerbotAI::IsCaster(bot) ? 0.0f : 1.0f;
+    sides.physical = dealers ? 0.5f * (own + static_cast<float>(physical) / static_cast<float>(dealers)) : own;
+    return sides;
+}
+
 // The bot's slot for the unit; a new one takes an empty slot, else the one read longest ago, never the bot's own target
 Sight& SightOf(State& state, ObjectGuid unit, uint32 nowMs)
 {
@@ -271,28 +328,7 @@ float ReachSeconds(Player* bot, Unit* unit)
     return gap / std::max(1.0f, bot->GetSpeed(MOVE_RUN));
 }
 
-// The weights in use. A lean toward mates may cost more than it helps, so it is off until it is compared (VG.7, arms
-// VG15 and VG16; the test bench's keys target.mate and target.burst go in here)
-constexpr TargetRules::Weights LiveWeights()
-{
-    TargetRules::Weights weights;
-    weights.mate = 0.0f;
-    weights.moreMates = 0.0f;
-    weights.burst = 0.0f;
-    return weights;
-}
-constexpr TargetRules::Weights LIVE = LiveWeights();
-static_assert(TargetRules::Sound(LIVE));
-TargetRules::Weights const& WeightsOf(PlayerbotAI* botAI)
-{
-    static constexpr TargetRules::Weights lean;
-    return botAI->TacticEnabledHere(TacticId::TargetLean) ? lean : TargetTrial::Of(botAI).weights;
-}
-bool Leans(PlayerbotAI* botAI)
-{
-    TargetRules::Weights const& weights = WeightsOf(botAI);
-    return weights.mate != 0.0f || weights.burst != 0.0f;
-}
+TargetRules::Weights const& WeightsOf(PlayerbotAI* botAI) { return TargetTrial::Of(botAI).weights; }
 
 // What the group's icon asks for
 ObjectGuid MarkOf(PlayerbotAI* botAI)
@@ -345,7 +381,7 @@ bool HumanFights(Sight& sight, bool fights, uint32 nowMs)
     return getMSTimeDiff(sight.humanMs, nowMs) >= TargetPick::HUMAN_DWELL_MS;
 }
 
-Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen const& mates,
+Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen const& mates, Sides const& sides,
               std::span<Unit* const> enemies, bool seen, uint32 nowMs)
 {
     Player* const bot = botAI->GetBot();
@@ -364,23 +400,20 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     // No bot marks a player now: a mark in a group without a person is an old plan's and asks for nothing
     facts.human = Ordered(botAI, guid) || (mates.hasHuman && MarkOf(botAI) == guid);
     facts.human = HumanFights(sight, mates.HumanOn(guid), nowMs) || facts.human;
-    if (Leans(botAI))
-    {
-        facts.mates = mates.MatesOn(guid);
-        facts.burst = mates.BurstOn(guid) && CombatRecord::BigCooldownReady(bot);
-    }
-    if (Group* const group = bot->GetGroup())
-        facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
+    facts.mates = mates.MatesOn(guid);
+    facts.burst = mates.BurstOn(guid) && CombatRecord::BigCooldownReady(bot);
     // Healers cast damage spells too, the others hardly a heal; a priest that deals damage shows it by its form
     if (sight.bar != TargetRules::Bar::Heal)
-        if (TargetRules::Bar const bar = BarOf(unit); bar == TargetRules::Bar::Heal ||
-            (bar == TargetRules::Bar::Damage && unit->getClass() != CLASS_PRIEST))
+        if (TargetRules::Bar const bar = BarOf(unit);
+            bar == TargetRules::Bar::Heal || (bar == TargetRules::Bar::Damage && unit->getClass() != CLASS_PRIEST))
             sight.bar = bar;
     Player const* const player = unit->ToPlayer();
-    bool const healer = player && LooksLikeHealer(player, sight.bar);
-    if (player)
-        TargetTrial::Compare(player, healer, sight.bar != TargetRules::Bar::None);
-    facts.extra = TargetTrial::Extra(botAI, TargetTrial::Of(botAI), unit, healer);
+    facts.healer = player && LooksLikeHealer(player, sight.bar);
+    facts.tough = TargetRules::ToughShare(static_cast<float>(unit->GetHealth()), sides.averageHealth,
+                                          player ? ArmourSeen(player) : 0.0f, sides.physical);
+    if (Group* const group = bot->GetGroup())
+        facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
+    facts.extra = TargetTrial::Extra(botAI, TargetTrial::Of(botAI), unit, facts.healer);
     facts.onBot = unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
     return facts;
 }
@@ -490,13 +523,14 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     uint32 const changedMs =
         state.sinceMs ? TargetTrial::Held(botAI, getMSTimeDiff(state.sinceMs, nowMs)) : TargetRules::HOLD_MS;
     // The step from a player to a creature or back has its own hold: changes among creatures do not renew it
-    bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::HOLD_MS &&
+    bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::STEP_HOLD_MS &&
                       candidates.heldGuid && state.target == candidates.heldGuid;
     bool const onCreature = held && !candidates.heldGuid.IsPlayer();
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI, Leans(botAI));
+    GroupIntents::Seen const mates = GroupIntents::Read(botAI, true);
+    Sides const sides = SidesOf(botAI->GetBot(), candidates.players);
     // Beside creatures only the players are weighed for whom the bot leaves these aside
     std::array<Facts, ENEMIES_MAX> weighed;
     std::array<Unit*, ENEMIES_MAX> units;
@@ -506,7 +540,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     {
         bool const current = static_cast<int>(i) == candidates.current;
         // The door has just asked the others' sight; the held one may be out of it
-        facts[i] = FactsOf(botAI, state, candidates.players[i], mates, candidates.players, !current, nowMs);
+        facts[i] = FactsOf(botAI, state, candidates.players[i], mates, sides, candidates.players, !current, nowMs);
         bool const act = TargetRules::CanAct(facts[i]);
         if (act && CarrierFirst(botAI, candidates.players[i], current))
         {
@@ -529,8 +563,8 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
         return;
 
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
-    TargetRules::Choice const choice = TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount),
-                                                         weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
+    TargetRules::Choice const choice =
+        TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs, WeightsOf(botAI));
     state.players = true;
     state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
@@ -602,9 +636,10 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
     std::vector<std::pair<Facts, Unit*>> weighed;
     weighed.reserve(count);
     std::span<Unit* const> const near(enemies.data(), count);
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI, Leans(botAI));
+    GroupIntents::Seen const mates = GroupIntents::Read(botAI, true);
+    Sides const sides = SidesOf(bot, near);
     for (Unit* unit : near)
-        weighed.emplace_back(FactsOf(botAI, state, unit, mates, near, false, nowMs), unit);
+        weighed.emplace_back(FactsOf(botAI, state, unit, mates, sides, near, false, nowMs), unit);
     std::sort(weighed.begin(), weighed.end(), [botAI](auto const& left, auto const& right)
               { return TargetRules::Before(left.first, false, right.first, false, WeightsOf(botAI)); });
     for (std::size_t i = 0; i < count; ++i)
@@ -640,17 +675,6 @@ TargetPick::Press TargetPick::PressOn(PlayerbotAI* botAI, Unit* unit)
     state.press.reaches = TargetRules::Seen(facts) && facts.reachS <= TargetTrial::Press(botAI) &&
                           (TargetRules::InReach(facts) || !facts.stuck);
     return state.press;
-}
-
-bool TargetPick::MateActsOn(Player* mate, Unit* unit)
-{
-    float const reachS = ReachSeconds(mate, unit);
-    if (reachS > TargetRules::NEAR_S || mate->HasUnitState(UNIT_STATE_LOST_CONTROL) ||
-        (reachS > 0.0f && mate->HasUnitState(UNIT_STATE_ROOT)))
-        return false;
-    uint32 const schools = PlayerbotAI::IsCaster(mate) ? SPELL_SCHOOL_MASK_MAGIC : SPELL_SCHOOL_MASK_NORMAL;
-    return mate->CanSeeOrDetect(unit) && mate->IsWithinLOSInMap(unit) &&
-           PassesSchools(unit, schools) >= TargetRules::PASSES_NONE;
 }
 
 void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
@@ -733,7 +757,7 @@ void TargetPick::Sample(PlayerbotAI* botAI, uint32 nowMs)
                 enemies.push_back(unit);
 
     uint32 const passedMs = getMSTimeDiff(last, nowMs);
-    Facts const facts = FactsOf(botAI, state, target, {}, enemies, false, nowMs);
+    Facts const facts = FactsOf(botAI, state, target, {}, {}, enemies, false, nowMs);
     if (!TargetRules::Seen(facts) || (facts.stuck && !TargetRules::InReach(facts)))
         botAI->CountTactic(TacticCounter::TargetIdleMs, passedMs);
     if (facts.passes <= 0.5f)

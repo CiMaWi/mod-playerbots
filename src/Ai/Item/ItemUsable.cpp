@@ -35,7 +35,6 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
-#include "GroupIntentsBot.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
 #include "ItemSpendRules.h"
@@ -52,7 +51,6 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
-#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -74,9 +72,6 @@ constexpr std::uint32_t OFFER_MS = 1000;       // the fight's offer is made agai
 constexpr std::uint32_t BLOCK_MS = 10000;      // an entry Check refused is not offered again for this long
 constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a unit of the situation
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
-constexpr std::uint32_t TEAM_MS = 500;         // [E] the team's part in a fight against players is read this often
-constexpr std::uint32_t EXHAUSTION = 57723;    // the lock-out after Heroism, Bloodlust's is SATED
-constexpr std::uint32_t SATED = 57724;
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
 constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
@@ -680,52 +675,6 @@ void NoteBigAgainstPlayers(Player* bot, BotUsable& usable, std::uint32_t spellId
                        spellId);
 }
 
-// A haste for the whole raid around the caster (Bloodlust, Heroism), by its effect; radius: how far it goes, 0 when the
-// spell names none
-bool TeamHaste(SpellInfo const* info, Player* bot, float& radius)
-{
-    for (SpellEffectInfo const& effect : info->Effects)
-    {
-        bool const haste = effect.ApplyAuraName == SPELL_AURA_HASTE_SPELLS ||
-                           effect.ApplyAuraName == SPELL_AURA_MOD_MELEE_RANGED_HASTE ||
-                           effect.ApplyAuraName == SPELL_AURA_MELEE_SLOW ||
-                           effect.ApplyAuraName == SPELL_AURA_MOD_ATTACKSPEED;
-        if (!haste || effect.TargetA.GetTarget() != TARGET_UNIT_CASTER_AREA_RAID)
-            continue;
-        radius = effect.HasRadius() ? effect.CalcRadius(bot) : 0.0f;
-        return true;
-    }
-    return false;
-}
-
-// PvP targets VG11 (3.7): who of the team near gains from the haste, read again after TEAM_MS. False when nobody of it
-// fights a player
-bool TeamAgainstPlayers(Player* bot, BotUsable& usable, float radius)
-{
-    std::uint32_t const nowMs = getMSTime();
-    if (usable.teamMs && getMSTimeDiff(usable.teamMs, nowMs) < TEAM_MS)
-        return usable.teamFights;
-    usable.teamMs = nowMs;
-    CooldownRules::TeamFacts& team = usable.team;
-    team = {};
-    bool& fights = usable.teamFights;
-    fights = false;
-    for (Player* member : ReachRule::MembersInReach(bot))
-    {
-        if (!member->IsAlive() || (radius > 0.0f && !bot->IsWithinDist(member, radius)))
-            continue;
-        Unit* const enemy = GroupIntents::EnemyPlayerOf(bot, member);
-        fights = fights || enemy;
-        if (!PlayerbotAI::IsDps(member))
-            continue;
-        ++team.dealers;
-        team.others = team.others || member != bot;
-        if (enemy && !member->HasAura(SATED) && !member->HasAura(EXHAUSTION) && TargetPick::MateActsOn(member, enemy))
-            ++team.able;
-    }
-    return fights;
-}
-
 // The big cooldown rule's facts for a spell (info nullptr: an item's or a racial's burst) in this fight, as the press
 // and the leave (AU22b) both ask them; reads only
 CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellInfo const* info,
@@ -758,25 +707,11 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
         return true;  // a short spell is used when ready
 
     Player* bot = botAI->GetBot();
-    // PvP targets VG11: the team's haste is the team's question, whatever the caster's own target
-    float trialRadius = 0.0f;
     bool const onPlayer = target && target->ToPlayer();
-    bool const cooling = info && bot->GetSpellHistory()->HasCooldown(spellId);
-    if (onPlayer && !botAI->TacticEnabledHere(TacticId::TargetSpend) &&
-        !(info && botAI->TacticEnabledHere(TacticId::TargetLust) && TeamHaste(info, bot, trialRadius)))
+    if (onPlayer && !botAI->TacticEnabledHere(TacticId::TargetSpend))
         return true;
-    if (onPlayer && cooling)
+    if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
         return false;  // nothing to press: no reading, no row
-    float radius = 0.0f;
-    if (info && !cooling && botAI->TacticEnabledHere(TacticId::TargetLust) && TeamHaste(info, bot, radius) && (TeamAgainstPlayers(bot, usable, radius) || onPlayer))
-    {
-        CooldownRules::TeamFacts const& team = usable.team;
-        CooldownRules::Result result = CooldownRules::DecideForTeam(team);
-        result.use = team.others && static_cast<float>(team.able) >= TargetTrial::Lust(botAI) * static_cast<float>(team.dealers);
-        float const share = team.dealers ? static_cast<float>(team.able) / static_cast<float>(team.dealers) : 0.0f;
-        NoteBigAgainstPlayers(bot, usable, spellId, result, share * 100.0f, 0.0f, 0.0f);
-        return result.use;
-    }
     if (onPlayer)
     {
         TargetPick::Press const press = TargetPick::PressOn(botAI, target);
@@ -1288,10 +1223,6 @@ bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
     if (!usable)
         return false;
     Player* bot = botAI->GetBot();
-    // The press asks the team when a mate fights a player (BurstsWith)
-    float radius = 0.0f;
-    if (info && TeamHaste(info, bot, radius) && TeamAgainstPlayers(bot, *usable, radius))
-        return CooldownRules::DecideForTeam(usable->team).use;
     return CooldownRules::DecideForLeave(
                FactsOf(botAI, *usable, info, FightDangerKnown(botAI)),
                [bot, usable]() { return DeadlyGround(bot, *usable); }, [target]() { return Guarded(target); })

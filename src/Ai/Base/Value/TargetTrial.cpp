@@ -76,6 +76,8 @@ Table Load()
                                                     {"lust", &v.lust},
                                                     {"gap", &v.gap},
                                                     {"worth", &v.worth},
+                                                    {"healer", &v.weights.healer},
+                                                    {"tough", &v.weights.tough},
                                                     {"seen", &v.seen},
                                                     {"redot", &v.redot},
                                                     {"quiet", &v.quiet}};

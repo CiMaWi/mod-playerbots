@@ -22,12 +22,13 @@ namespace DispelRules
 constexpr std::uint64_t HEAVY_DOT_PCT = 20;
 // The lowest tier counts while the dispeller has more mana than this share, or none (CF.283 (2))
 constexpr float REST_MANA_PCT = 60.0f;
-// Against players (PvP targets VG15), where whoever put an effect there puts it back:
+// Against players (PvP targets VG23), where whoever put an effect there puts it back:
 constexpr std::uint64_t WORTH_PCT = 10;        // [E] an enemy's heal or shield below this share of its health stays
 constexpr std::int32_t WORTH_BOOST_PCT = 15;   // [E] and a haste or a damage bonus below this
 constexpr std::uint32_t RETURN_MS = 10000;     // [E] an effect put back after a dispel stays for so long
 constexpr std::uint32_t PAUSE_MS = 3000;       // [E] so long after a dispel the next one is for a lost control only
-constexpr std::uint32_t MARK_WAIT_MS = 20000;  // [E] a mark the enemy had removed is not renewed for so long
+constexpr std::uint32_t MARK_WAIT_MS = 20000;  // [E] a mark on an enemy player pays for its cast in about so long
+constexpr std::uint32_t AGAIN_WAIT_MS = 8000;  // [E] damage over time the enemy had removed is not put back for so long
 // The core dispels no disease off a unit with this aura (Unit::GetDispellableAuraList)
 constexpr std::uint32_t SPELL_DISEASE_BLOCK = 50536;
 
@@ -170,10 +171,10 @@ constexpr Tier EnemyTierOf(AuraFacts const& aura)
     return tier;
 }
 
-// Whether removing a player's effect of this tier is worth the cast (VG15). A lost control and an immunity always are.
+// Whether removing a player's effect of this tier is worth the cast (VG23). A lost control and an immunity always are.
 // Else not in the pause, not while an effect on the unit does it anyway, not what was just put back, and not the lowest
-// tier. Of an enemy's buffs only a heal or shield with enough left, less damage taken, or a real boost: more speed alone
-// is not
+// tier. Of an enemy's buffs only a heal or shield with enough left, less damage taken, or a real boost: more speed
+// alone is not
 constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
 {
     using namespace CombatKinds::Data;
@@ -240,10 +241,9 @@ struct Removed
     // A mark (it neither harms nor hinders by itself) pays for its cast only while it stays. One missing so soon after
     // the bot set it was removed, or the bot turned to another enemy and may turn again: either way the next would not
     // stay long. Damage over time missing so soon was removed, and would be again
-    constexpr bool SetWaits(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs,
-                            std::uint32_t againMs) const
+    constexpr bool SetWaits(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs) const
     {
-        std::uint32_t const waitMs = kind == Set::Mark ? MARK_WAIT_MS : againMs;
+        std::uint32_t const waitMs = kind == Set::Mark ? MARK_WAIT_MS : AGAIN_WAIT_MS;
         for (Entry const& entry : sets)
             if (entry.spell && entry.spell == spell && entry.unit == (kind == Set::Mark ? 0 : unit))
                 return kind != Set::Other && nowMs - entry.castMs < waitMs;
@@ -303,7 +303,7 @@ constexpr bool FreedByTool(Tier tier, AuraFacts const& aura, UnitFacts const& un
 // The tier an aura of the dispel type counts at; None when it is no candidate: an aura the unit does not own (its
 // owner puts it back), banish, a disease under the block, a friend's positive or an enemy's negative aura, the own slow
 // a ready tool frees, the lowest tier without the mana for it, a player's effect not worth the cast (CF.277 (3),
-// CF.280, CF.283, VG15). readyFrees: the mechanics
+// CF.280, CF.283, VG23). readyFrees: the mechanics
 // the bot's ready Free rows free
 constexpr Tier AuraTier(AuraFacts const& aura, UnitFacts const& unit, std::uint32_t dispelType,
                         std::uint64_t readyFrees, bool restAllowed)

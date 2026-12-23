@@ -133,8 +133,8 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
         facts.positive = application->IsPositive();
         facts.owned = aura->GetOwner() == unit;
         facts.byPlayer = worth && (unitFacts.friendly ? aura->GetCasterGUID().IsPlayer() : unit->IsPlayer());
-        facts.cameBack = facts.byPlayer &&
-                         removed.CameBack(unit->GetGUID().GetRawValue(), info->Id, AgeMs(aura), nowMs);
+        facts.cameBack =
+            facts.byPlayer && removed.CameBack(unit->GetGUID().GetRawValue(), info->Id, AgeMs(aura), nowMs);
         for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
         {
             AuraEffect const* const effect = aura->GetEffect(i);
@@ -196,7 +196,6 @@ bool SetWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit)
         return false;
     DispelRules::Set const kind = SetOf(info);
     return kind != DispelRules::Set::Other &&
-           RemovedBy(botAI).SetWaits(unit->GetGUID().GetRawValue(), spellId, kind, getMSTime(),
-                                     static_cast<uint32>(TargetTrial::Of(botAI).redot * 1000.0f));
+           RemovedBy(botAI).SetWaits(unit->GetGUID().GetRawValue(), spellId, kind, getMSTime());
 }
 }  // namespace DispelFacts
