@@ -146,7 +146,8 @@ bool CastCustomSpellAction::Execute(Event event)
         botAI->Face(TurnGoal::At(target), TurnSnapSite::CastCommand);
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
 
-        msg << "cast " << text;
+        // the order as it came: `text` has lost the target's name and the count by now
+        msg << CommandWord() << " " << event.getParam();
         botAI->HandleCommand(CHAT_MSG_WHISPER, msg.str(), master);
         return true;
     }
