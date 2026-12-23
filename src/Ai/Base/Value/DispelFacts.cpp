@@ -111,15 +111,23 @@ uint32 CleanedTypes(Unit* unit)
     return types;
 }
 
-// How many effects of the types a cast of the spell takes
-uint32 Takes(SpellInfo const* spell, uint32 dispelMask)
+// How many effects of the type a cast of the spell takes, with those that its aura takes later (Abolish Poison)
+uint32 Takes(SpellInfo const* spell, uint32 dispelType)
 {
+    uint32 const mask = 1u << dispelType;
     uint32 takes = 0;
     for (SpellEffectInfo const& effect : spell->Effects)
+    {
         if ((effect.IsEffect(SPELL_EFFECT_DISPEL) || effect.IsEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF)) &&
-            (SpellInfo::GetDispelMask(static_cast<DispelType>(effect.MiscValue)) & dispelMask))
+            (SpellInfo::GetDispelMask(static_cast<DispelType>(effect.MiscValue)) & mask))
             takes += static_cast<uint32>(std::max(effect.CalcValue(), 1));
-    return std::max<uint32>(takes, 1);
+        if (!effect.IsAura(SPELL_AURA_PERIODIC_TRIGGER_SPELL) || !effect.Amplitude)
+            continue;
+        SpellInfo const* const cast = sSpellMgr->GetSpellInfo(effect.TriggerSpell);
+        if (cast && (DispelTypes(cast) & mask))
+            takes += static_cast<uint32>(std::max(spell->GetDuration(), 0)) / effect.Amplitude;
+    }
+    return takes;
 }
 
 // WorstTier's and WorstAura's one walk. With oldest it goes on after a control and names the aura; with a spell a cast
@@ -141,18 +149,22 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;
-    DispelRules::Odds odds;
+    // With a spell also the types it takes besides (Cleanse), for its odds alone
+    uint32 const spellMask = spell ? dispelMask | DispelTypes(spell) : dispelMask;
+    bool const steals = spell && spell->HasEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF);
+    std::array<DispelRules::Odds, 32> odds{};
     for (auto const& [slot, application] : *visible)
     {
         Aura* const aura = application ? application->GetBase() : nullptr;
         if (!aura || aura->IsPassive() || aura->IsRemoved())
             continue;
         SpellInfo const* const info = aura->GetSpellInfo();
-        if (!info || info->Dispel >= 32 || !(dispelMask & (1u << info->Dispel)))
+        if (!info || info->Dispel >= 32 || !(spellMask & (1u << info->Dispel)) ||
+            (steals && info->HasAttribute(SPELL_ATTR4_CANNOT_BE_STOLEN)))
             continue;
         // Also what no bot dispels for stands in the draw (the core's Unit::GetDispellableAuraList)
         if (application->IsPositive() != unitFacts.friendly && aura->GetOwner() == unit)
-            ++odds.all;
+            ++odds[info->Dispel].all;
         if (DispelRules::BelowFloor(aura->GetDuration(), sPlayerbotAIConfig.DispelAuraDuration) ||
             !botAI->canDispel(info, info->Dispel))
             continue;
@@ -177,7 +189,9 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
             facts.mechanics |= info->GetEffectMechanicMask(i);
         }
         DispelRules::Tier const tier = DispelRules::AuraTier(facts, unitFacts, info->Dispel, readyFrees, restAllowed);
-        odds.Want(tier, facts.byPlayer);
+        odds[info->Dispel].Want(tier, facts.byPlayer);
+        if (!(dispelMask & (1u << info->Dispel)))
+            continue;
         if (oldest && tier != DispelRules::Tier::None &&
             (!*oldest || (tier != worst ? DispelRules::Worse(worst, tier) == tier
                                         : aura->GetApplyTime() < (*oldest)->GetApplyTime())))
@@ -186,7 +200,18 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
         if (worst == DispelRules::Tier::Control && !oldest)
             break;
     }
-    return !spell || odds.Pays(worst, Takes(spell, dispelMask)) ? worst : DispelRules::Tier::None;
+    if (!spell || worst == DispelRules::Tier::None)
+        return worst;
+
+    bool ofPlayers = false;
+    float value = 0.0f;
+    for (uint32 type = 0; type < odds.size(); ++type)
+        if (odds[type].all)
+        {
+            ofPlayers = ofPlayers || odds[type].ofPlayers;
+            value += odds[type].Value(std::max<uint32>(Takes(spell, type), 1));
+        }
+    return DispelRules::Pays(worst, ofPlayers, value) ? worst : DispelRules::Tier::None;
 }
 }  // namespace
 

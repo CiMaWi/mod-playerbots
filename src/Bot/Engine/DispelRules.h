@@ -387,13 +387,13 @@ struct Odds
     {
         return all <= takes ? worth : worth * static_cast<float>(takes) / static_cast<float>(all);
     }
-
-    // A lost control and an immunity are worth every try
-    constexpr bool Pays(Tier worst, std::uint32_t takes) const
-    {
-        return !ofPlayers || worst == Tier::Control || Value(takes) >= LEAST_VALUE;
-    }
 };
+
+// value: the odds' over all types that the cast takes. A lost control and an immunity are worth every try
+constexpr bool Pays(Tier worst, bool ofPlayers, float value)
+{
+    return !ofPlayers || worst == Tier::Control || value >= LEAST_VALUE;
+}
 
 // A unit's worst counted aura of the type (the wiring folds the same in its one walk)
 constexpr Tier WorstTier(std::span<AuraFacts const> auras, UnitFacts const& unit, std::uint32_t dispelType,

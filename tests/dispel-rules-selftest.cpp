@@ -402,16 +402,20 @@ void OddsChecks()
             odds.Want(tier, byPlayer);
         return odds;
     };
+    auto const pays = [](Odds const& odds, Tier worst, std::uint32_t takes)
+    { return Pays(worst, odds.ofPlayers, odds.Value(takes)); };
 
-    Check(of(1, {Tier::Hinder}).Pays(Tier::Hinder, 1), "one slow alone pays");
-    Check(!of(2, {Tier::Hinder}).Pays(Tier::Hinder, 1), "a slow beside something else does not pay for one effect");
-    Check(of(2, {Tier::Hinder}).Pays(Tier::Hinder, 2), "it does for a dispel that takes two");
-    Check(of(2, {Tier::Heavy}).Pays(Tier::Heavy, 1), "a heavy effect among two pays");
-    Check(!of(5, {Tier::Heavy}).Pays(Tier::Heavy, 1), "a heavy effect among five does not");
-    Check(of(5, {Tier::Heavy, Tier::Heavy, Tier::Hinder}).Pays(Tier::Heavy, 1), "three that matter among five do");
-    Check(of(30, {Tier::Control}).Pays(Tier::Control, 1), "a lost control is always worth the try");
-    Check(of(30, {Tier::Hinder}, false).Pays(Tier::Hinder, 1), "a creature's effect keeps the tier alone");
-    Check(of(3, {}).Pays(Tier::None, 1), "nothing wanted: the tier says so already");
+    Check(pays(of(1, {Tier::Hinder}), Tier::Hinder, 1), "one slow alone pays");
+    Check(!pays(of(2, {Tier::Hinder}), Tier::Hinder, 1), "a slow beside something else does not pay for one effect");
+    Check(pays(of(2, {Tier::Hinder}), Tier::Hinder, 2), "it does for a dispel that takes two");
+    Check(pays(of(2, {Tier::Heavy}), Tier::Heavy, 1), "a heavy effect among two pays");
+    Check(!pays(of(5, {Tier::Heavy}), Tier::Heavy, 1), "a heavy effect among five does not");
+    Check(pays(of(5, {Tier::Heavy, Tier::Heavy, Tier::Hinder}), Tier::Heavy, 1), "three that matter among five do");
+    Check(pays(of(30, {Tier::Control}), Tier::Control, 1), "a lost control is always worth the try");
+    Check(pays(of(30, {Tier::Hinder}, false), Tier::Hinder, 1), "a creature's effect keeps the tier alone");
+    Check(pays(of(3, {}), Tier::None, 1), "nothing wanted: the tier says so already");
+    Check(Pays(Tier::Hinder, true, of(2, {Tier::Hinder}).Value(1) + of(2, {Tier::Hinder}).Value(1)),
+          "half a chance at two types together pays");
 
     Tier const kinds[] = {Tier::Control, Tier::Heavy, Tier::Hinder, Tier::Rest};
     for (std::uint32_t all = 1; all <= 8; ++all)
