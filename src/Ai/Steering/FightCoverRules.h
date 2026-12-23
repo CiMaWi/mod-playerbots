@@ -100,6 +100,7 @@ enum class Mutant : std::uint8_t
     ForgetsPace,       // 19: a slower one counts its reach only
     WayUnseen,         // 13: a stand's way may leave its anchor's sight
     CornerRadiusWide,  // 20: a corner is a point like the last one
+    SweepsInCast,      // 14: the caster's sweep is made anew while its cast runs
     CutsCorners,       // a diagonal join needs no side cell: ways through thin walls
     ForgetsHealer,     // VP16: a stand out of the own healer's sight costs no more
     AsksBeside,        // VP16: a stand the healer does not see is taken up before others are asked
@@ -825,6 +826,17 @@ Held Holds(Point at, std::span<Circle const> shut, bool suspected, std::size_t e
         if (!hidden(i))
             return Held::Seen;
     return Held::Holds;
+}
+
+// Whether the look at the main enemy stays while that enemy casts at the bot: it stands, so only the way to the exit
+// changes as the bot walks. Until a new sweep is halved the bot would have an exit drawn from where it was
+inline bool KeptInCast(Sweep const& sweep, std::uint64_t caster, Point at)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::SweepsInCast))
+        return false;
+#endif
+    return caster && sweep.enemy == caster && sweep.halved && Apart(sweep.at, at) < SWEEP_MOVED_YARDS;
 }
 
 // ---- The way ----

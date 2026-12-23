@@ -3603,7 +3603,9 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
     if (!round && FightStandRules::Yards(f.at, r.state.place.at) > entry.range)
     {
         FightCoverRules::Aimed aimed = FightCover::AimOn(bot, stand.way, r.entry.range);
-        if (!aimed.straight && stand.cover && getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS)
+        // A new place's way at once: how lately another's was drawn says nothing about it
+        if (!aimed.straight && stand.cover &&
+            (r.changed || getMSTimeDiff(stand.drawnMs, now) >= FightCoverRules::CHECK_MS))
         {
             stand.drawnMs = now;
             stand.noWay = !FightCover::DrawAgain(bot, *stand.cover, stand.way, shut, circling);
