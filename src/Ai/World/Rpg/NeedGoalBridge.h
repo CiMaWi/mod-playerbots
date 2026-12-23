@@ -134,6 +134,18 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
     return inputs;
 }
 
+// Planner-5 PY14: a shop errand goes only to a vendor that sells the wanted item. The shop stops found by the wanted
+// kind are only the cheap first filter; those whose entry `cover` (UpkeepNeeds::VendorCover) does not name go. Sell and
+// repair stops of the same vendor stay
+inline void DropUncoveredShops(Goals::Situation& situation,
+                               std::unordered_map<std::uint32_t, Planner::StockMask> const& cover)
+{
+    auto const uncovered = [&cover](WorldTravel::WantedService const& service)
+    { return service.Kind == WorldTravel::ErrandKind::Shop && !cover.count(service.Entry); };
+    std::erase_if(situation.wantedServices, uncovered);
+    std::erase_if(situation.servicePlaces, uncovered);
+}
+
 inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
 {
     situation.reserveCopper = inputs.reserveCopper;

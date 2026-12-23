@@ -17,7 +17,6 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "LabCopies.h"
-#include "NaturalTraceConfig.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"

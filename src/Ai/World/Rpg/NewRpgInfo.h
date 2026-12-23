@@ -125,6 +125,10 @@ struct NewRpgInfo
         // over a container it could not open (its places running out end the order as locked)
         uint32 actedAt{0};
         bool lockedSeen{false};
+        // Planner-5 PY23: the opening spell cast at the held object until it ends (0: none; NoteOpened turns it into
+        // actedAt), and the need's count before the use
+        uint32 openSpell{0};
+        uint16 openCount{0};
         bool selected{false};  // WT35f: the held talk creature's option was picked (after its hello, actedAt)
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
