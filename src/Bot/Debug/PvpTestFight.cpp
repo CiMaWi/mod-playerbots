@@ -222,9 +222,12 @@ bool IsFreeForFight(ObjectGuid const& guid)
 
 constexpr uint32 SPELL_SPIRIT_OF_REDEMPTION = 27827;
 
-// Full health and mana, no cooldowns: the start state of a fight and the state the bots are sent back in
+// Full health and mana, no cooldowns and nothing harmful left on it (damage over time, lock-outs): the start state of a
+// fight and the state the bots are sent back in
 void Restore(Player* player)
 {
+    player->RemoveAppliedAuras([](AuraApplication const* application)
+                               { return !application->IsPositive() && !application->GetBase()->IsPassive(); });
     player->GetSpellHistory()->ResetAllCooldowns();
     player->SetFullHealth();
     if (player->GetMaxPower(POWER_MANA))
@@ -1067,13 +1070,16 @@ bool PvpTestFightJob::PutCreatureOn(size_t index, Player* player, PvpTestSituati
     float const ground = player->GetMapHeight(x, y, spot.Z + GroundSlack);
     TempSummon* creature = player->SummonCreature(state.Creature, x, y, ground > INVALID_HEIGHT ? ground : spot.Z,
                                                   spot.O, TEMPSUMMON_MANUAL_DESPAWN);
+    // Kept first: the tear-down takes it away whatever fails below
+    if (creature)
+        _creatures[index] = creature->GetGUID();
+
     if (!creature || !creature->IsAIEnabled)
     {
         Fail(Acore::StringFormat("creature {} could not be put on {}", state.Creature, _names[index]));
         return false;
     }
 
-    _creatures[index] = creature->GetGUID();
     creature->SetFaction(FACTION_MONSTER);
     creature->SetReactState(REACT_DEFENSIVE);
     creature->SetHealth(std::max<uint32>(1, creature->CountPctFromMaxHealth(state.CreatureHealth)));
