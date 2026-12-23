@@ -182,9 +182,23 @@ bool HandleFlagCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
         Drop(botAI, FlagReason::Test);
     else if (rest == "willing off")
         Drop(botAI, FlagReason::Willing);
+    else if (rest == "clear")
+    {
+        if (!Enabled())
+        {
+            handler->SendErrorMessage("FIGHT flag: {} refused: world PvP is off (Playerbots.WorldPvp.Enable = 0)",
+                                      bot->GetName());
+            return false;
+        }
+        if (bot->HasPlayerFlag(PLAYER_FLAGS_IN_PVP))
+            Request(bot, false);
+        botAI->pvpFlag = std::make_unique<FlagState>();
+        bot->SetPvP(false);
+        bot->pvpInfo.EndTimer = 0;
+    }
     else if (!rest.empty())
     {
-        handler->SendErrorMessage("Usage: .playerbots fight flag <bot> [test|willing on|off]");
+        handler->SendErrorMessage("Usage: .playerbots fight flag <bot> [test|willing on|off] | clear");
         return false;
     }
 
