@@ -3045,7 +3045,7 @@ void StepsOut()
            "those in reach that live, and itself");
 
     Point const home{};
-    Point const point{8.0f, 0.0f};
+    Point const point{5.0f, 0.0f};
     auto const facts = [&]
     {
         FS::Facts f = Healer();
@@ -3061,7 +3061,7 @@ void StepsOut()
     {
         FS::Result const near = FS::Step(f, FS::State{});
         f.nowMs += 200;
-        f.out.place = PlaceAt(point, 8.0f);
+        f.out.place = PlaceAt(point, 5.0f);
         return FS::Step(f, near.state);
     };
     auto const isOut = [](FS::Result const& r, Point at)
@@ -3090,7 +3090,7 @@ void StepsOut()
         FS::Facts g = facts();
         FS::Result const near = FS::Step(g, FS::State{});
         g.nowMs += 200;
-        g.out.place = PlaceAt(point, 8.0f);
+        g.out.place = PlaceAt(point, 5.0f);
         change(g);
         expect(FS::Step(g, near.state).state.stance != Stance::StepOut, what);
     };
@@ -3136,7 +3136,7 @@ void StepsOut()
     f.out = {};
     f.out.target = 7;
     f.at = home;
-    f.out.place = PlaceAt(point, 8.0f);
+    f.out.place = PlaceAt(point, 5.0f);
     FS::Result const back = r;
     r = Go(f, back, FS::OUT_REST_MS - 400);
     expect(r.state.stance != Stance::StepOut, "it rests after one");
@@ -3163,7 +3163,7 @@ void StepsOut()
         FS::Facts g = facts();
         FS::Result const out = begin(g);
         quietly(g);
-        g.at = Point{4.0f, 0.0f};
+        g.at = Point{2.5f, 0.0f};
         change(g);
         FS::Result const last = Go(g, out);
         expect(out.state.stance == Stance::StepOut && last.ended == end && last.state.outRestMs &&
@@ -3189,7 +3189,7 @@ void StepsOut()
     f = facts();
     r = begin(f);
     f.out.fails = true;
-    f.out.place = PlaceAt(Point{8.0f, 3.0f}, 8.5f);
+    f.out.place = PlaceAt(Point{5.0f, 2.0f}, 5.5f);
     r = Go(f, r);
     expect(isOut(r, f.out.place.at) && !r.changed, "a new point for one that fails is no new step out");
     f = facts();
