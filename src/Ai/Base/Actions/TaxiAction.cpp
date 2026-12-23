@@ -126,6 +126,9 @@ bool TaxiAction::Execute(Event event)
             if (!entry)
                 return false;
 
+            if (!bot->isTaxiCheater() && !bot->m_taxi.IsTaximaskNodeKnown(entry->to))
+                return false;
+
             if (Steering::Refuses(botAI))
                 return false;
             return bot->ActivateTaxiPathTo({entry->from, entry->to}, npc, 0);
