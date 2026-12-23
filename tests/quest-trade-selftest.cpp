@@ -17,6 +17,8 @@
 #include "QuestExecRules.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
+#include "QuestLogRules.h"
+#include "QuestTakeRules.h"
 #include "QuestTradeRules.h"
 
 using namespace Planner;
@@ -91,6 +93,60 @@ void Index()
           "the quest's other work goes on beside it");
 }
 
+// Quest 10 asks for what the repeatable quest 11 pays while it is in the log, and for an item a creature drops, which
+// 12 pays too
+void Partners()
+{
+    QuestGather in;
+    for (std::uint32_t const id : {10u, 11u, 12u})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 20;
+        quest.minLevel = 15;
+        quest.objectives.push_back({ObjectiveKind::Item, id == 10 ? 110u : 103u, 2, POI_FIRST_ITEM, {}});
+        if (id == 10)
+        {
+            quest.xpBase = 1000;
+            quest.objectives.push_back({ObjectiveKind::Item, 103, 1, POI_FIRST_ITEM + 1, {}});
+        }
+        else
+        {
+            quest.flags = QuestFlag::REPEATABLE;
+            quest.prev = -10;
+            quest.partnerOf = 10;
+            quest.partnerItem = id == 11 ? 110 : 103;
+        }
+        in.quests.push_back(quest);
+    }
+    LootRow row;
+    row.lootId = row.item = 103;
+    row.chance = 50.0f;
+    in.sources.tables[static_cast<std::size_t>(SourceKind::Corpse)].push_back(row);
+    in.sources.owners.push_back({SourceKind::Corpse, 103, 800});
+    in.sources.spawns.push_back({800, false, 0, 10.0f, 10.0f, 10.0f});
+    QuestIndex const index = QuestIndex::Build(std::move(in));
+    QuestRecord const& served = *index.Find(10);
+    QuestRecord const& partner = *index.Find(11);
+    Check(served.objectives[0].partner == 11 && QuestExec::WorkOf(served.objectives[0]) == QuestExec::Work::Partner &&
+              QuestExec::FirstRefusal(served, ALLIANCE).act != QuestExec::Act::Refused,
+          "an item a partner quest pays refuses no quest");
+    Check(!served.objectives[1].partner && !index.Find(12)->partnerOf, "one that a creature drops has no partner");
+
+    std::vector<std::uint32_t> const both{10, 11, 12};
+    std::vector<std::uint32_t> const log{10};
+    std::vector<std::uint32_t> const rewarded{11};
+    Take::Facts bot{.level = 20, .takeable = both};
+    Check(Take::May(partner, bot) == Take::Reason::Repeatable, "a partner is not taken without its quest");
+    bot.inLog = log;
+    bot.rewarded = rewarded;
+    Check(!Take::May(partner, bot), "beside it it is, once more too");
+    Check(Take::May(*index.Find(12), bot) == Take::Reason::Repeatable, "another repeatable quest is not");
+    Check(partner.Counts() && !index.Find(12)->Counts(), "a partner is worth a quest without experience");
+    Check(!QuestLog::OfferOf(partner, true, false).repeats && QuestLog::OfferOf(*index.Find(12), true, false).repeats,
+          "the log takes the partner alone");
+}
+
 void Prices()
 {
     Check(Budget(100.0f, 500) == 2000 && Budget(100.0f, -2000) == 0, "the quest's worth: its time and its reward");
@@ -123,6 +179,7 @@ void Taking()
 int main()
 {
     Index();
+    Partners();
     Prices();
     Taking();
     std::printf("quest-trade: %d passed, %d failed\n", passed, failed);

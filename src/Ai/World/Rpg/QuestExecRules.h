@@ -74,14 +74,15 @@ enum class Work : std::uint8_t
     Chest,   // an item only containers hold, looted through the loot path (WT35e)
     Explore,
     Escort,
-    Event,  // a script's event (QuestEvent::Script): a spell, a gossip, a scripted scene
-    Item,   // an item no creature or object of the world drops: a vendor's, a made or a used item's
-    Talk,   // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
-    Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
-    Cast,   // a class spell cast on the objective's use rule target (WT35b)
-    Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
-    Bring,  // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
-    Trade,  // an item only other players have, bought on the bot's visits to the auction house (QuestTradeRules.h)
+    Event,    // a script's event (QuestEvent::Script): a spell, a gossip, a scripted scene
+    Item,     // an item no creature or object of the world drops: a vendor's, a made or a used item's
+    Talk,     // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
+    Use,      // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
+    Cast,     // a class spell cast on the objective's use rule target (WT35b)
+    Beat,     // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
+    Bring,    // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
+    Trade,    // an item only other players have, bought on the bot's visits to the auction house (QuestTradeRules.h)
+    Partner,  // an item its partner quest pays, a quest of its own beside this one (QuestRecord::partnerOf)
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -109,6 +110,7 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
     {"bring", "unsupported:bring", true},       // brings the source out, then loots it (NewRpgQuestBring.cpp)
     {"trade", "unsupported:trade", true},       // no order of its own: the buy list's quest lines (PlannerUpkeep.cpp)
+    {"partner", "unsupported:partner", true},   // no order of its own: the partner quest's (QuestRecord::partnerOf)
 }};
 
 // Whether the work begins with the quest taken again at its giver (BeatVerdict)
@@ -148,6 +150,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
         case ObjectiveKind::Item:
             if (objective.trade)
                 return Work::Trade;
+            if (objective.partner)
+                return Work::Partner;
             if (objective.sourceKinds & (SourceBit(SourceKind::Corpse) | SourceBit(SourceKind::Skin)))
                 return Work::Loot;
             return (objective.sourceKinds & SourceBit(SourceKind::Object)) ? Work::Chest : Work::Item;

@@ -280,10 +280,14 @@ struct QuestObjective
     // rewarded first (a delivery, a chain's carried item); the feed's capability refusal does not count it open
     bool given{false};
     bool trade{false};  // an item objective whose item only other players have (QuestTradeRules.h): no place of its own
+    std::uint32_t partner{0};  // an item objective whose item this quest pays (QuestRecord::partnerOf): no place either
     // An item objective's whose sources no spawn holds: the act that brings them out; its `seek` and `seekObjects` are
     // those sources, its areas the act's places
     QuestBring bring{};
     std::int32_t needs{POI_NONE};  // a use: the slot of its item where the world gives it (QuestFetchRules.h)
+
+    // Whether its item comes without any work on the objective itself
+    bool ComesElsewhere() const { return trade || partner; }
 };
 
 // Whether the objective waits for the slot's item: a use's item, or a part of what it makes
@@ -370,10 +374,14 @@ struct QuestRecord
     // and its rank (AwarenessRules::Rank's number, Awareness::RankOf); level 0: none, EliteQuest::FoeOf reads the quest
     std::uint8_t foeLevel{0};
     std::uint8_t foeRank{0};
+    // A repeatable quest open only while `partnerOf` is in the log, whose reward `partnerItem` that quest asks for:
+    // it is taken for that item alone and as often as it takes (PlannerQuestTrade.cpp ItemsInReach). 0: none
+    std::uint32_t partnerOf{0};
+    std::uint32_t partnerItem{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
     // Whether it counts as a quest in the worth (Take::PartsOf)
-    bool Counts() const { return xpBase || holidayPays; }
+    bool Counts() const { return xpBase || holidayPays || partnerOf; }
     // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
     // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
     // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
@@ -671,7 +679,7 @@ inline std::optional<std::uint32_t> ObjectivesMap(QuestRecord const& quest)
     std::optional<std::uint32_t> map;
     for (QuestObjective const& objective : quest.objectives)
     {
-        if (objective.kind == ObjectiveKind::Turnin || objective.given || objective.trade)
+        if (objective.kind == ObjectiveKind::Turnin || objective.given || objective.ComesElsewhere())
             continue;
         if (objective.areas.empty())
             return std::nullopt;
@@ -719,6 +727,7 @@ public:
         index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
         index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings,
                               input.sells, input.makes, input.traded);
+        index.BuildPartners();
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
@@ -1521,6 +1530,32 @@ private:
                 it->second.minY = std::min(it->second.minY, cy);
                 it->second.maxY = std::max(it->second.maxY, cy);
             }
+        }
+    }
+
+    // The items that a partner quest pays (QuestRecord::partnerOf), where nothing else gives them; a partner without
+    // such an item is an ordinary repeatable quest
+    void BuildPartners()
+    {
+        for (QuestRecord& partner : quests)
+        {
+            if (!partner.partnerOf)
+                continue;
+            auto const quest =
+                std::lower_bound(quests.begin(), quests.end(), partner.partnerOf,
+                                 [](QuestRecord const& record, std::uint32_t id) { return record.id < id; });
+            bool wanted = false;
+            if (quest != quests.end() && quest->id == partner.partnerOf)
+                for (QuestObjective& objective : quest->objectives)
+                    if (objective.kind == ObjectiveKind::Item && objective.target == partner.partnerItem &&
+                        !objective.given && !objective.sourceKinds && !objective.trade &&
+                        objective.use == UseHow::None && objective.bring.how == BringHow::None)
+                    {
+                        objective.partner = partner.id;
+                        wanted = true;
+                    }
+            if (!wanted)
+                partner.partnerOf = partner.partnerItem = 0;
         }
     }
 

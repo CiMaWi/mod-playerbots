@@ -1269,7 +1269,7 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
         if (record.level > 0 && record.level <= grey)
             continue;
         if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
-            quest && bot->CanTakeQuest(quest, false) && TakesTradeQuest(bot, record, *quest))
+            quest && bot->CanTakeQuest(quest, false) && ItemsInReach(bot, record, *quest))
             snapshot.takeable.push_back(record.id);
     }
 }

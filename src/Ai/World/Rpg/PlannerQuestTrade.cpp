@@ -26,6 +26,7 @@
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestIndex.h"
+#include "QuestTakeRules.h"
 #include "QuestTradeRules.h"
 #include "WorldTravelConfig.h"
 
@@ -71,6 +72,34 @@ std::optional<uint64> VendorCostOf(Player* bot, QuestRecord const& record)
     return cost;
 }
 
+// The partner quests' part (QuestRecord::partnerOf)
+bool PartnersInReach(Player* bot, QuestRecord const& record)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    if (!index)
+        return true;
+    if (record.partnerOf)
+    {
+        QuestRecord const* const served = index->Find(record.partnerOf);
+        return served && bot->GetQuestStatus(served->id) == QUEST_STATUS_INCOMPLETE &&
+               std::any_of(
+                   served->objectives.begin(), served->objectives.end(), [bot, &record](QuestObjective const& objective)
+                   { return objective.partner == record.id && bot->GetItemCount(objective.target) < objective.count; });
+    }
+    return std::none_of(record.objectives.begin(), record.objectives.end(),
+                        [bot, &index](QuestObjective const& objective)
+                        {
+                            QuestRecord const* const partner =
+                                objective.partner && bot->GetItemCount(objective.target) < objective.count
+                                    ? index->Find(objective.partner)
+                                    : nullptr;
+                            return partner &&
+                                   (Listed(*partner) || partner->minLevel > bot->GetLevel() ||
+                                    !partner->AllowsRaces(bot->getRaceMask()) ||
+                                    Take::RefusedFor(*partner, static_cast<std::uint8_t>(bot->GetTeamId(true))));
+                        });
+}
+
 uint64 BudgetOf(Player* bot, PlayerbotAI* botAI, Quest const& quest)
 {
     WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
@@ -111,8 +140,10 @@ std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
     return wants;
 }
 
-bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest)
+bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest)
 {
+    if (!PartnersInReach(bot, record))
+        return false;
     std::optional<uint64> const cost = VendorCostOf(bot, record);
     if (!cost || !QuestTrade::PaysVendors(*cost, bot->GetMoney()))
         return false;

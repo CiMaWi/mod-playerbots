@@ -21,8 +21,9 @@ namespace Planner
 // still lack, each with what a unit is worth to it (BuyListOf's quest lines)
 std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI);
 // The same threads: whether the bot takes the quest as far as its bought items go, a vendor's
-// (QuestTrade::PaysVendors) and other players' (QuestTrade::Takes); true for a quest without one
-bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest);
+// (QuestTrade::PaysVendors) and other players' (QuestTrade::Takes), and those a partner quest pays (the bot can do that
+// one); a partner quest itself only while its item is lacking. True for a quest without any of these
+bool ItemsInReach(Player* bot, QuestRecord const& record, Quest const& quest);
 }  // namespace Planner
 
 #endif

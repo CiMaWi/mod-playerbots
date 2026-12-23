@@ -202,12 +202,26 @@ QuestRecord RecordOf(Quest const* quest)
                     return true;
         return false;
     };
+    // A repeatable quest open only beside another one, which asks for what it pays (QuestRecord::partnerOf). What the
+    // taking of that other one gave is given for it too
+    Quest const* const served = quest->IsRepeatable() && quest->GetPrevQuestId() < 0
+                                    ? sObjectMgr->GetQuestTemplate(static_cast<uint32>(-quest->GetPrevQuestId()))
+                                    : nullptr;
+    for (uint32 const item : quest->RewardItemId)
+        if (served && item && !record.partnerOf &&
+            std::find(std::begin(served->RequiredItemId), std::end(served->RequiredItemId), item) !=
+                std::end(served->RequiredItemId))
+        {
+            record.partnerOf = served->GetQuestId();
+            record.partnerItem = item;
+        }
     for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
         if (quest->RequiredItemId[i])
         {
             record.objectives.push_back(
                 {ObjectiveKind::Item, quest->RequiredItemId[i], quest->RequiredItemCount[i], POI_FIRST_ITEM + i, {}});
-            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]);
+            record.objectives.back().given = given(quest->RequiredItemId[i], quest->RequiredItemCount[i]) ||
+                                             (served && served->GetSrcItemId() == quest->RequiredItemId[i]);
         }
     return record;
 }
