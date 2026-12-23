@@ -29,9 +29,12 @@
 #include "BattlegroundRV.h"
 #include "BattlegroundSA.h"
 #include "BattlegroundWS.h"
+#include "CellImpl.h"
 #include "Event.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "IVMapMgr.h"
 #include "IsleRules.h"
 #include "LastMovementValue.h"
@@ -2196,6 +2199,26 @@ void BGTactics::WaitForCompany(BgSide::Point const& at)
     AI_VALUE(PositionMap&, "position")["bg objective"] = pos;
 }
 
+// A walk stops before a creature too strong for one alone. Whoever goes for a captain or a general, or into a mine, means
+// to meet it and those who stand around it
+void BGTactics::GoForCreature(Creature const* goal)
+{
+    constexpr float hall = 40.0f;
+    std::list<Unit*> around;
+    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(goal, bot, hall);
+    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(goal, around, check);
+    Cell::VisitObjects(goal, searcher, hall);
+    std::erase_if(around, [&](Unit const* unit) { return !unit->IsCreature() || unit == goal; });
+    around.sort([&](Unit const* a, Unit const* b) { return goal->GetExactDistSq(a) < goal->GetExactDistSq(b); });
+    if (around.size() >= SteeringRules::WALK_BESIDE_MAX)
+        around.resize(SteeringRules::WALK_BESIDE_MAX - 1);
+
+    for (Unit const* const unit : around)
+        Steering::NoteWalkBeside(botAI, unit->GetGUID());
+
+    Steering::NoteWalkBeside(botAI, goal->GetGUID());
+}
+
 bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
 {
     namespace Isle = BgSide::Isle;
@@ -2711,6 +2734,9 @@ bool BGTactics::selectObjective(bool reset)
             // --- Movement logic for any valid objective ---
             if (BgObjective)
             {
+                if (Creature const* const foe = BgObjective->ToCreature())
+                    GoForCreature(foe);
+
                 Position objPos = BgObjective->GetPosition();
 
                 Optional<uint8> linkedNodeId;
@@ -3814,7 +3840,8 @@ bool BGTactics::moveToObjective(bool ignoreDist)
         pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
     // The other maps' goals may lie away from the task's own spot
     bool const isWaiting = task && task->WaitsAt;
-    bool const isByTask = bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY || isWaiting ||
+    bool const isByTask = bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY || bgType == BATTLEGROUND_AV ||
+                          isWaiting ||
                           (task && bgType == BATTLEGROUND_WS && task->Key.OrderedBy != BgSide::NO_MEMBER);
     bool const setsOut = _waited && !isWaiting;
     _waited = isWaiting;

@@ -9,6 +9,7 @@
 #include "Creature.h"
 #include "MapSide.h"
 #include "MatchWatch.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -47,8 +48,20 @@ public:
         {
             BG_AV_NodeInfo const& node = match.GetAVNodeInfo(number);
             bool const isAssaulted = node.State == POINT_ASSAULTED;
-            isNew |=
-                _nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, node.Timer);
+            if (!_nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, node.Timer))
+                continue;
+
+            isNew = true;
+            Note(match, number, node.State == POINT_DESTROYED);
+        }
+
+        for (uint8 team = 0; team < PVP_TEAMS_COUNT; ++team)
+        {
+            if (_captainLives[team] == match.IsCaptainAlive(TeamId(team)))
+                continue;
+
+            _captainLives[team] = !_captainLives[team];
+            Note(match, Alterac::CAPTAIN, !_captainLives[team], TeamId(team));
         }
 
         return isNew;
@@ -118,6 +131,20 @@ public:
     }
 
 private:
+    // The world log's story of the match: who has a place now, and both sides' reinforcements
+    void Note(BattlegroundAV const& match, uint32 place, bool isGone, TeamId of = TEAM_NEUTRAL) const
+    {
+        static constexpr std::array<char const*, 3> SIDES = {"alliance", "horde", "nobody"};
+        TeamId const owner = place < Alterac::NODES ? TeamId(_nodes[place].Owner()) : of;
+        TeamId const assault = place < Alterac::NODES ? TeamId(_nodes[place].Assault()) : TEAM_NEUTRAL;
+        WorldLog::ServerDecision(WorldLogFormat::DecisionKind::SidePlace, SIDES[owner],
+                                 isGone ? "gone" : SIDES[assault], 0.0f,
+                                 {{"place", static_cast<float>(place)},
+                                  {"alliance", static_cast<float>(match.GetReinforcements(TEAM_ALLIANCE))},
+                                  {"horde", static_cast<float>(match.GetReinforcements(TEAM_HORDE))}},
+                                 match.GetInstanceID());
+    }
+
     static Alterac::Rules NumbersOf(uint8 variant)
     {
         Alterac::Rules rules;
@@ -158,6 +185,7 @@ private:
     }
 
     std::array<PlaceWatch, BG_AV_NODES_MAX> _nodes;
+    std::array<bool, PVP_TEAMS_COUNT> _captainLives = {true, true};
 };
 }  // namespace
 
