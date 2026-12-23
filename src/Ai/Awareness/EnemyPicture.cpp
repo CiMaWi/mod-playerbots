@@ -62,6 +62,7 @@ constexpr uint32 MEDALLION = 42292;
 constexpr uint32 LAY_ON_HANDS = 633;
 constexpr uint32 LAST_STAND = 12975;
 constexpr uint32 FORGET_EVERY_MS = 1000;
+constexpr uint32 SHUT_LONGEST_MS = 120000;  // Forbearance's; a mark without a time of its own ends with it
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
 // What a player of some skill notices and expects (class matchups VM19) [E]
@@ -86,7 +87,8 @@ struct Clock : public DataMap::Base
 
 Rules::Enemy EnemyOf(Player const* enemy)
 {
-    return Rules::Enemy{enemy->GetGUID().GetRawValue(), enemy->getClass(), enemy->getRace(), enemy->GetLevel()};
+    return Rules::Enemy{enemy->GetGUID().GetRawValue(), enemy->getClass(), enemy->getRace(), enemy->GetLevel(),
+                        enemy->InArena()};
 }
 
 Place PlaceOf(Player const* bot)
@@ -233,6 +235,15 @@ void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, ui
     uint32 const draw = static_cast<uint32>(
         SplitMix64(botAI->GetBot()->GetGUID().GetRawValue() ^ SplitMix64(OccasionOf(enemy, tool, nowMs))) >> 32);
     Rules::NoteTool(record, tool, nowMs, Rules::OffPct(MindOf(botAI), draw));
+}
+
+// The tool that a shown aura forbids first, for whether the bot notices it
+uint8 ShutToolOf(uint32 aura)
+{
+    for (std::size_t i = 0; i < Rules::TOOLS.size(); ++i)
+        if (Rules::Shuts(aura, Rules::TOOLS[i].spell))
+            return static_cast<uint8>(i);
+    return Rules::NO_TOOL;
 }
 
 // Calls note(botAI, record) for each of them
@@ -489,8 +500,11 @@ bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn c
             continue;
         if (row.has == Rules::Has::Chosen && (!record || !record->known.test(i)))
             continue;
+        if (record && Rules::HeldBack(*record, static_cast<uint8>(i), true, nowMs).earliestMs)
+            continue;
         Rules::Use const* const use = Rules::UseOf(record, static_cast<uint8>(i));
-        if (!use || use->state == Rules::UseState::Reset || Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
+        if (!use || use->state == Rules::UseState::Reset || use->state == Rules::UseState::MayBeReset ||
+            Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
             return true;
     }
     return false;
@@ -663,6 +677,27 @@ void OnSpellCast(Spell const* spell, Unit* caster)
                      Rules::NoteHeal(record, info->GetSchoolMask(), receiver, nowMs);
                  if (damages)
                      Rules::NoteDamage(record, info->GetSchoolMask());
+             });
+}
+
+void OnAuraShown(Player* wearer, Aura const* aura, bool ends)
+{
+    uint32 const spellId = aura->GetId();
+    bool const shuts = Rules::ShutterOf(spellId) < Rules::SHUTTERS.size();
+    if ((!shuts && !(ends && Rules::StartsAtEnd(spellId))) || !wearer->IsInWorld() || !InPvpFight(wearer, nullptr))
+        return;
+    uint32 const nowMs = getMSTime();
+    uint32 const forMs = ends                      ? 0
+                         : aura->GetDuration() > 0 ? static_cast<uint32>(aura->GetDuration())
+                                                   : SHUT_LONGEST_MS;
+    PerfMonitorScope scope(PerfRow());
+    ForSeers(wearer, wearer, nowMs, spellId,
+             [&](PlayerbotAI* botAI, Rules::Record& record)
+             {
+                 if (!shuts)
+                     Rules::NoteEnd(record, Rules::ToolOf(spellId), nowMs);
+                 else if (ends || Notices(botAI, wearer, ShutToolOf(spellId), false, nowMs))
+                     Rules::NoteShut(record, spellId, forMs, nowMs);
              });
 }
 
