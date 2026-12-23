@@ -1055,8 +1055,8 @@ bool WalkHolds()
         holds = holds && (answer != WalkAnswer::Stop || (asked && may));
         // a use the engine takes happens, unless the bot stops for it first; one it refuses never does
         holds = holds && (refused ? answer != WalkAnswer::Use : answer != WalkAnswer::Refuse);
-        // food for a walking bot: it stops where it may
-        if (walking && movingOnly && !steps && may)
+        // a walking bot stops where it may, for food and for a use the engine takes
+        if (walking && !steps && may && (!refused || movingOnly))
             holds = holds && answer == WalkAnswer::Stop;
     }
     return holds;
@@ -1065,7 +1065,7 @@ bool WalkHolds()
 void WalkCases()
 {
     Check(WalkHolds(), "walk: the stop is asked about only where the bot stops, a step goes on");
-    for (WalkMutant const wrong : {WalkMutant::AsksFirst, WalkMutant::StopsStep})
+    for (WalkMutant const wrong : {WalkMutant::AsksFirst, WalkMutant::StopsStep, WalkMutant::NeverStops})
     {
         walkMutant = wrong;
         Check(!WalkHolds(), "walk: mutant " + std::to_string(static_cast<int>(wrong)) + " is caught");

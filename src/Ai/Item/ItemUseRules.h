@@ -470,15 +470,17 @@ enum class WalkMutant : std::uint8_t
 {
     None,
     AsksFirst,  // the stop is asked about before the check has answered
-    StopsStep   // a use stops a step the steering layer takes between two casts
+    StopsStep,  // a use stops a step the steering layer takes between two casts
+    NeverStops  // a use the engine takes stops no walk
 };
 inline WalkMutant walkMutant = WalkMutant::None;
 #endif
 
-// `cause` and `movingOnly`: Check's answer, and whether the engine refused only because the bot walks (food, drink, a
-// use with a cast time). `steps`: the steering layer takes a step between two casts, which goes on (AU12b); what the
-// engine takes on the move is used on the move. `mayStop` asks the steering layer, which counts a yes as a stop
-// and leaves the bot alone for a second (FOREIGN_STOP_MS): so it is asked only where the bot then stops
+// `cause` and `movingOnly`: Check's answer, and whether the engine refused only because the bot walks (food, drink).
+// `steps`: the steering layer takes a step between two casts, which goes on (AU12b); what Check takes on the move is
+// used on the move. Check takes a cast time or a channel too: ItemUse::Use then stops the bot for it. `mayStop` asks
+// the steering layer, which counts a yes as a stop and leaves the bot alone for a second (FOREIGN_STOP_MS): so it is
+// asked only where the bot then stops
 template <typename Ask>
 WalkAnswer OnTheWalk(bool walking, Cause cause, bool movingOnly, bool steps, Ask const& mayStop)
 {
@@ -486,6 +488,8 @@ WalkAnswer OnTheWalk(bool walking, Cause cause, bool movingOnly, bool steps, Ask
     if (walkMutant == WalkMutant::AsksFirst && walking)
         mayStop();
     steps = steps && walkMutant != WalkMutant::StopsStep;
+    if (walkMutant == WalkMutant::NeverStops && cause == Cause::None)
+        return WalkAnswer::Use;
 #endif
     if (cause != Cause::None && !(walking && movingOnly))
         return WalkAnswer::Refuse;
