@@ -2057,7 +2057,7 @@ bool BGTactics::IsNearWsgMuster()
     if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
         return false;
 
-    PositionInfo const goal = AI_VALUE(PositionMap&, "position")["bg objective"];
+    PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
     return goal.isSet() && std::fabs(goal.z - bot->GetPositionZ()) < sameLevel;
 }
 
