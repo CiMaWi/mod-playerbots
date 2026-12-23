@@ -61,8 +61,26 @@ public:
     void NoteDispels(uint32 typeMask) { dispels |= typeMask; }
     uint32 Dispels() const { return dispels; }
     // A friend has a new aura the bot can remove (BotEvents::AllyAura), to be looked at in the bot's next check
-    void SetFriendAura(bool toLookAt) { friendAura = toLookAt; }
+    void NoteFriendAura() { friendAura = true; }
     bool FriendAura() const { return friendAura; }
+    // Something the bot did not foresee happened (BotEvents::SURPRISE), and it looks at it lookMs later: the first one
+    // since its last check
+    void NoteSurprise(uint32 nowMs, uint32 lookMs)
+    {
+        if (surpriseMs)
+            return;
+
+        surpriseMs = nowMs;
+        surpriseLookMs = lookMs;
+    }
+    // The start of what the bot sees for the first time in this check and nothing dates
+    uint32 FirstLook(uint32 nowMs) const { return SkillReaction::FirstLook(surpriseMs, surpriseLookMs, nowMs); }
+    // The bot has looked at what had come up: its check is over
+    void Looked()
+    {
+        friendAura = false;
+        surpriseMs = 0;
+    }
 
 private:
     SkillReaction::Ring ring;
@@ -70,6 +88,8 @@ private:
     uint32 fallMs = 0;
     uint32 dispels = 0;
     bool friendAura = false;
+    uint32 surpriseMs = 0;  // 0 for none
+    uint32 surpriseLookMs = 0;
 };
 
 #endif

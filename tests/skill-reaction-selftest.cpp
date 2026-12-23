@@ -841,6 +841,19 @@ void RunLooks()
     SR::Ring evicted;
     Check(Look(evicted, best, line, base + 900).DueMs == standingDue, "the same line after an eviction: another draw");
 
+    // What a surprise made the bot look at is dated from the surprise, and no further back than the look it waited for
+    Check(SR::FirstLook(0, SOONEST, base + 5000) == base + 5000, "a first look without a surprise is dated from now");
+    uint32 const hit = base ? base : 1;
+    Check(SR::FirstLook(hit, SOONEST, hit + SOONEST) == hit && SR::FirstLook(hit, SOONEST, hit + 5) == hit,
+          "the look after a surprise is a wait before the reaction");
+    Check(
+        SR::FirstLook(hit, SOONEST, hit + 2000) == hit + 2000 - SOONEST && SR::FirstLook(hit, 0, hit + 30) == hit + 30,
+        "a first look is dated from before the wait for it");
+    SR::Ring surprised;
+    uint32 const seenMs = hit + SOONEST;
+    SR::Event const& own = Look(surprised, best, {SR::Kind::Danger, 0, 7, SR::FirstLook(hit, SOONEST, seenMs)}, seenMs);
+    Check(own.AtMs == hit && !SR::Before(own.DueMs, seenMs), "an answer after a surprise waits twice, or not at all");
+
     // The slowest regular check outside matches, 1,000 ms at skill 1's stretch of 3 and the stagger: still one event
     SR::Ring slow;
     SR::Event& first = Look(slow, bot, danger, base);

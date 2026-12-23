@@ -1089,7 +1089,7 @@ void PlayerbotAI::Step(uint32 elapsed, bool minimal, UpdateFrame const& frame)
         UpdateAIInternal(elapsed, minimal);
 
     RunWorkChain(minimal);
-    botSkill->Reactions().SetFriendAura(false);
+    botSkill->Reactions().Looked();
 
     if (stepRows && PerfMonitor::IsEnabled())
     {

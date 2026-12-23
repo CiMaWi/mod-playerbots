@@ -152,9 +152,9 @@ std::optional<Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs)
     return AuraKey(Kind::Aura, unit->GetGUID().GetRawValue(), aura, nowMs);
 }
 
-Key OnHealth(Unit const* patient, uint32 nowMs)
+Key OnHealth(Unit const* patient, uint32 firstLookMs)
 {
-    uint32 startMs = nowMs;
+    uint32 startMs = firstLookMs;
     if (Player const* const player = patient->ToPlayer())
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
             if (uint32 const fallMs = botAI->GetBotSkill().Reactions().FallMs())

@@ -442,6 +442,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
     BotReactions& reactions = botAI->GetBotSkill().Reactions();
     uint64 const unit = target ? target->GetGUID().GetRawValue() : 0;
     uint32 const dangerId = static_cast<uint32>(actionClass.Answer);
+    uint32 const firstLookMs = reactions.FirstLook(nowMs);
     auto const open = [&](SkillReaction::Key const& key) { return &reactions.Open(key, nowMs); };
     switch (actionClass.Answer)
     {
@@ -457,14 +458,14 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
                     cast = SkillReaction::Key{Kind::Cast, unit, slot->SpellId, slot->StartMs};
 
             if (!cast)
-                return open({Kind::Control, unit, 0, nowMs});
+                return open({Kind::Control, unit, 0, firstLookMs});
 
             SkillReaction::Event* const event = open(*cast);
             SkillReaction::Pick(*event);
             return event;
         }
         case ReactionAnswer::Control:
-            return open({Kind::Control, unit, 0, nowMs});
+            return open({Kind::Control, unit, 0, firstLookMs});
         case ReactionAnswer::Dispel:
         {
             uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
@@ -477,7 +478,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
             if (target && RemovesFromOne(spellId))
                 return nullptr;
 
-            return open({Kind::Danger, unit, dangerId, nowMs});
+            return open({Kind::Danger, unit, dangerId, firstLookMs});
         }
         case ReactionAnswer::Break:
         case ReactionAnswer::BreakMovement:
@@ -487,7 +488,7 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
             if (std::optional<SkillReaction::Key> const hold = ReactionKeys::OnHold(held, movementOnly, nowMs))
                 return open(*hold);
 
-            return open({Kind::Danger, 0, dangerId, nowMs});
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
         }
         case ReactionAnswer::LeaveGround:
         {
@@ -507,11 +508,11 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
                 return felt;
             }
 
-            return open({Kind::Danger, 0, dangerId, nowMs});
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
         }
         case ReactionAnswer::Defend:
             if (!target || target == bot || bot->IsHostileTo(target))
-                return open({Kind::Danger, target == bot ? 0 : unit, dangerId, nowMs});
+                return open({Kind::Danger, target == bot ? 0 : unit, dangerId, firstLookMs});
 
             [[fallthrough]];
         case ReactionAnswer::Heal:
@@ -519,11 +520,11 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
             if (!target || target->IsFullHealth())
                 return nullptr;
 
-            return open(ReactionKeys::OnHealth(target, nowMs));
+            return open(ReactionKeys::OnHealth(target, firstLookMs));
         case ReactionAnswer::TakePosition:
-            return open({Kind::Danger, 0, dangerId, nowMs});
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
         case ReactionAnswer::SwitchTarget:
-            return open({Kind::BetterTarget, unit, 0, nowMs});
+            return open({Kind::BetterTarget, unit, 0, firstLookMs});
         default:
             return nullptr;
     }

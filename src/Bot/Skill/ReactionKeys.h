@@ -31,9 +31,10 @@ std::optional<SkillReaction::Key> DueDispel(PlayerbotAI* botAI, Unit const* unit
 // What another unit put on this one to hold it: a loss of control before a root, a root before a silence, that before a
 // slow, the oldest of its kind. movementOnly: roots and slows alone
 std::optional<SkillReaction::Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs);
-// The friend's health, or the bot's own: the hit that brought it into its band where the friend is a bot, else now. A
-// hit too long ago for the bot to have waited for it counts as now too (Reaction.h, DateOf)
-SkillReaction::Key OnHealth(Unit const* patient, uint32 nowMs);
+// The friend's health, or the bot's own: the hit that brought it into its band where the friend is a bot, else the
+// first look (BotReactions::FirstLook). A hit too long ago for the bot to have waited for it counts as now (Reaction.h,
+// DateOf)
+SkillReaction::Key OnHealth(Unit const* patient, uint32 firstLookMs);
 // The answer to an aura the bot saw is due and the aura is still there: whoever asks for it at intervals asks now
 // (LookAtAuras). Ends the due events of auras that are gone
 bool AuraDue(PlayerbotAI* botAI, uint32 nowMs);

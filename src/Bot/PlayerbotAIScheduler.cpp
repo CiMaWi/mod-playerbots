@@ -110,7 +110,7 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         if (tactics->cadenceCombat)
             seen &= ~BotEvents::AllyAura;
         else
-            botSkill->Reactions().SetFriendAura(true);
+            botSkill->Reactions().NoteFriendAura();
     }
 
     if (!seen)
@@ -120,6 +120,9 @@ void PlayerbotAI::TakeEvents(bool isCasting)
     // applied by now; the judgement asks only after a fall of FIGHT_JUDGE_STEP)
     if ((seen & BotEvents::Damage) && awareness && awareness->fightOpen)
         Awareness::OnFightHurt(this);
+
+    if (seen & BotEvents::SURPRISE)
+        botSkill->Reactions().NoteSurprise(getMSTime(), EventReactMs());
 
     wokenBy |= seen;
     // The engine rule's ask (CF9e): at a combat edge or a victim gone at once, at a hit a shortest reaction later and

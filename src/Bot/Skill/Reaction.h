@@ -189,6 +189,13 @@ inline uint32 DateOf(Key const& key, uint32 nowMs)
     return nowMs - key.StartMs > REACTION_MAX_STAMP_AGE_MS ? nowMs : key.StartMs;
 }
 
+// The start of what the bot sees for the first time and nothing dates. Something it did not foresee at surpriseMs (0:
+// nothing) brought it to look, up to lookMs later: that look is part of its reaction and not a wait before it
+inline uint32 FirstLook(uint32 surpriseMs, uint32 lookMs, uint32 nowMs)
+{
+    return surpriseMs ? Later(surpriseMs, nowMs - lookMs) : nowMs;
+}
+
 inline uint32 Due(Event const& event) { return event.DueMs; }
 
 // From now to the due time, 0 once it is over
