@@ -488,6 +488,14 @@ void TestFlags()
         board.Own({ST, BS}).Put(2, AT[ST]).Put(13, AT[BS]);
         board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[LM], Side::Them};
         CheckState(board, "Guard ST 2, Guard BS 2, Recover flag 4, Take LM 7", "they carry it: one group after them");
+        board.Rules.Middle = EYE_FLAG;
+        board.Rules.MiddleHands = 5;
+        CheckState(board, "Guard ST 2, Guard BS 2, Recover flag 5, Take LM 6", "the middle's hands go after it");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Away, EYE_FLAG};
+        CheckState(board, "Guard ST 2, Guard BS 2, Take flag 5, Take LM 6", "they wait where it comes back");
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, AT[ST], Side::Us, 1};
+        CheckState(board, "Carry flag 1, Escort flag 2, Guard ST 2, Guard BS 2, Take flag 8",
+                   "ours is on its way: they wait for the next");
     }
 }
 

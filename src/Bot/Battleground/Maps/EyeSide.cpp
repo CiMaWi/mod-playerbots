@@ -25,6 +25,8 @@ constexpr std::array<Point, EY_POINTS_MAX> TOWERS = {Point{2044.173f, 1727.503f}
                                                      Point{2286.245f, 1404.683f}, Point{2284.720f, 1728.457f}};
 // Points a second from 0 to 4 towers (BG_EY_TickPoints every two seconds)
 constexpr std::array<float, EY_POINTS_MAX + 1> INCOME = {0.0f, 0.5f, 1.0f, 2.5f, 5.0f};
+// A flag a minute is worth as much as a tower or two
+constexpr float FLAGS_COUNT = 1.6f;
 // A tower is worth this much of a detour for each enemy known there less than at another
 constexpr float YARDS_PER_FOE = 60.0f;
 
@@ -69,7 +71,7 @@ public:
         state.Flags.push_back(ReadFlag(match, team));
         return AimForPlaces(static_cast<float>(bg.GetTeamScore(team)),
                             static_cast<float>(bg.GetTeamScore(Battleground::GetOtherTeamId(team))),
-                            static_cast<float>(BG_EY_MAX_TEAM_SCORE), INCOME, held);
+                            static_cast<float>(BG_EY_MAX_TEAM_SCORE), INCOME, held, FLAGS_COUNT);
     }
 
     MapRules Decide(TeamId team, Aim const& /*aim*/, SideState& state) override

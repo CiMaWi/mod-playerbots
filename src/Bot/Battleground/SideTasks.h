@@ -56,6 +56,9 @@ struct MapRules
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
+    // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
+    // back takes it. 0: they go once it is there
+    uint8_t MiddleHands = 0;
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture
     float AssaultSeconds = 60.0f;  // until a place turns; 0 where heads are counted instead
@@ -73,6 +76,7 @@ constexpr float WORTH_WIN_BACK = 80.0f;
 constexpr float WORTH_DROPPED = 78.0f;
 constexpr float WORTH_RELIEVE = 70.0f;
 constexpr float WORTH_GUARD = 60.0f;
+constexpr float WORTH_MIDDLE = 58.0f;
 constexpr float WORTH_HOLD = 50.0f;
 constexpr float WORTH_RECOVER = 45.0f;
 constexpr float WORTH_TAKE = 40.0f;
@@ -127,6 +131,7 @@ public:
             AddPlace(place);
         for (Flag const& flag : _state.Flags)
             AddFlag(flag);
+        KeepMiddle();
         AddRest();
         Fill();
         for (Task& task : _tasks)
@@ -327,6 +332,37 @@ private:
         return std::max(runners, sent);
     }
 
+    // While our own carrier has the flag it needs its escorts, and the stand its next takers
+    void KeepMiddle()
+    {
+        if (!_rules.MiddleHands || _held < _rules.PlacesForFlag)
+            return;
+
+        for (Flag const& flag : _state.Flags)
+        {
+            if (flag.Owner != Side::Nobody || flag.State == FlagState::Dropped)
+                continue;
+
+            bool const theyHaveIt = flag.State == FlagState::Carried && flag.CarriedBy == Side::Them;
+            int const foes = _state.Enemies(theyHaveIt ? flag.At : _rules.Middle).Number;
+            int const hands = std::max<int>(_rules.MiddleHands, std::min(foes + 1, 2 * _rules.MiddleHands));
+            for (Task& task : _tasks)
+            {
+                if (task.Key.AboutFlag && task.Key.Kind == (theyHaveIt ? TaskKind::Recover : TaskKind::Take))
+                {
+                    task.Wanted = static_cast<uint8_t>(std::max<int>(task.Wanted, hands));
+                    task.Worth = WORTH_MIDDLE;
+                    return;
+                }
+            }
+
+            Task& task = Add(TaskKind::Take, _rules.Middle, hands, 1, WORTH_MIDDLE, TaskEnd::FlagTaken);
+            MarkFlag(task, flag);
+            task.Together = true;
+            return;
+        }
+    }
+
     void AddFlag(Flag const& flag)
     {
         bool const ours = flag.Owner == Side::Us;
@@ -462,13 +498,19 @@ private:
         if (!enough && (free >= _rules.GroupLeast || _small))
             AddGroups(free);
         if (int const left = Free())
+        {
+            // Too few for a place of their own: they strengthen the middle
+            if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
+                return;
+
             AddReserve(Centre(), left);
+        }
     }
 
-    bool GiveRest(TaskKind kind, int free)
+    bool GiveRest(TaskKind kind, int free, bool ofFlag = false)
     {
         for (Task& task : _tasks)
-            if (task.Key.Kind == kind)
+            if (task.Key.Kind == kind && (!ofFlag || task.Key.AboutFlag))
             {
                 task.Wanted = static_cast<uint8_t>(task.Wanted + free);
                 return true;

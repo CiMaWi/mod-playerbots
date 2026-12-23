@@ -2309,8 +2309,9 @@ std::optional<Position> BGTactics::EyeTaskGoal()
             flag = bot->GetMap()->GetGameObject(eye->GetDroppedFlagGUID());
         if (flag)
             return flag->GetPosition();
-        // The map shows every player where a carrier is, but not how high
-        if (Player const* const carrier = ObjectAccessor::GetPlayer(*bot, eye->GetFlagPickerGUID()))
+        // The map shows every player where a carrier is, but not how high. Who is to take the next flag waits for it
+        Player const* const carrier = ObjectAccessor::GetPlayer(*bot, eye->GetFlagPickerGUID());
+        if (carrier && task->Key.Kind != TaskKind::Take)
             if (carrier->GetBgTeamId() == bot->GetBgTeamId() || bot->CanSeeOrDetect(carrier))
                 return carrier->GetPosition();
     }
