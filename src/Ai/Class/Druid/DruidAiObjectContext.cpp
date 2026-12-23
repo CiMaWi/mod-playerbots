@@ -87,6 +87,7 @@ class DruidTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     DruidTriggerFactoryInternal()
     {
+        creators["cat gates open soon"] = &DruidTriggerFactoryInternal::cat_gates_open_soon;
         creators["thorns"] = &DruidTriggerFactoryInternal::thorns;
         creators["thorns on main tank"] = &DruidTriggerFactoryInternal::thorns_on_main_tank;
         creators["mark of the wild"] = &DruidTriggerFactoryInternal::mark_of_the_wild;
@@ -107,6 +108,7 @@ public:
     }
 
 private:
+    static Trigger* cat_gates_open_soon(PlayerbotAI* botAI) { return new CatGatesOpenSoonTrigger(botAI); }
     static Trigger* natures_swiftness_active(PlayerbotAI* botAI) { return new NaturesSwiftnessActiveTrigger(botAI); }
     static Trigger* thorns(PlayerbotAI* botAI) { return new ThornsTrigger(botAI); }
     static Trigger* thorns_on_main_tank(PlayerbotAI* botAI) { return new ThornsOnMainTankTrigger(botAI); }

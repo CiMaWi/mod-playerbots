@@ -20,6 +20,7 @@
 
 #include "AuctionIndexRules.h"
 #include "AuctionPricing.h"
+#include "MarketRules.h"
 
 namespace
 {
@@ -1130,6 +1131,9 @@ void CheckUnmetAsks()
           "unmet control: a bid leaves no mark");
     Check(!IsUnmetAsk(skip(Reason::OverCeiling), LineOwner::Resale, false),
           "unmet control: a flipper's resale line leaves no mark");
+    Check(!IsUnmetAsk(skip(Reason::NoOffer), LineOwner::SaleInput, false),
+          "unmet control: an input to make for sale leaves no mark");
+    Check(IsUnmetAsk(skip(Reason::NoOffer), LineOwner::Buff, false), "unmet: a buff nobody offers is an ask");
     Check(!IsUnmetAsk(skip(Reason::NoOffer), LineOwner::Use, true), "unmet control: a lost race leaves no mark");
 
     // The verdicts as ChooseBuy gives them: an empty house, an offer over the ceiling, one within it (bought), one
@@ -1183,6 +1187,24 @@ void CheckUnmetAsks()
     Check(capped && capped->unmet.asks == UNMET_ASKS_MAX && capped->unmet.limits.front() == 100 + UNMET_ASKS_MAX + 3 &&
               capped->unmet.limits.back() == 104,
           "unmet: an item keeps the newest UNMET_ASKS_MAX asks");
+
+    // EC53: the asks price an item for every seller while no offer answers them. A lot at their median limit answers
+    // them, so the price can fall again; a dearer lot, or fewer units than asked, does not; without asks nothing
+    ItemEntry wanted;
+    wanted.typical = {6, 9, 9.0};
+    Check(!Market::OpenAsksEach(&wanted) && !Market::OpenAsksEach(nullptr), "asks price: none without asks");
+    wanted.unmet = {3, 3, 40, {40, 20, 10}};
+    Check(Market::OpenAsksEach(&wanted) == 20 && !Market::AsksPriceEach(&wanted),
+          "asks price: the asks' median limit, of an item that sold too (control: a made lot's own reading stops at a "
+          "sale)");
+    wanted.offers.auctions = 1;
+    wanted.offers.units = 3;
+    wanted.offers.cheapestUnitBuyout = 21;
+    Check(Market::OpenAsksEach(&wanted) == 20, "asks price: a dearer lot answers no ask");
+    wanted.offers.cheapestUnitBuyout = 20;
+    Check(!Market::OpenAsksEach(&wanted), "asks price: a lot at their median limit answers them, the price is free");
+    wanted.offers.units = 2;
+    Check(Market::OpenAsksEach(&wanted) == 20, "asks price: two units answer not three");
 
     snapshot = Take(book, NOW + unmetWindow - 20);
     Check(Item(snapshot, 601) && Item(snapshot, 601)->unmet.asks == 1, "unmet: an ask past the unmet window leaves");

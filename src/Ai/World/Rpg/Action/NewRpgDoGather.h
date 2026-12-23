@@ -37,6 +37,10 @@ public:
     // stop rows' causes (WR13d)
     static void NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node);
 
+    // Who last cast at the spawn (a corpse: its spawn with CREATURE_STOP) within the last withinMs (the record above):
+    // the bot's guid counter, 0 for none noted; agoMs: the time since that cast (economy EC57)
+    static ObjectGuid::LowType LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs, uint32& agoMs);
+
 protected:
     // Release the loot pipeline's target if it points at the given spawn.
     // Called whenever the gather action abandons a node, so a half-done

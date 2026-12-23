@@ -191,4 +191,20 @@ public:
     bool IsActive() override;
 };
 
+// PvP class matchups VM11, for who opens from stealth: the opening stun still holds the enemy player
+class OpeningStunTrigger : public Trigger
+{
+public:
+    OpeningStunTrigger(PlayerbotAI* botAI) : Trigger(botAI, "opening stun") {}
+    bool IsActive() override;
+};
+
+// An arena's gates open in a moment and the bot is not stealthed yet
+class GatesOpenSoonTrigger : public Trigger
+{
+public:
+    GatesOpenSoonTrigger(PlayerbotAI* botAI, std::string const& name = "gates open soon") : Trigger(botAI, name) {}
+    bool IsActive() override;
+};
+
 #endif

@@ -41,16 +41,16 @@ constexpr float CONTEST_YARDS = 100.0f;
 CoverPoint PointOf(Position const& at) { return {at.GetPositionX(), at.GetPositionY(), at.GetPositionZ()}; }
 CoverPoint PointOf(TravelRoute::Point const& at) { return {at.x, at.y, at.z}; }
 
-Cover CoverOf(Player* bot, NearThreats const& near)
+Cover CoverOf(Player* bot, NearThreats const& threats)
 {
     Cover cover;
-    cover.count = near.count;
+    cover.count = threats.count;
     if (!cover.count)
         return cover;
-    cover.reachYards = ThreatReachYards(near.threat) + Steering::KeepOutYards(bot);
+    cover.reachYards = ThreatReachYards(threats.threat) + Steering::KeepOutYards(bot);
     cover.bandYards = REACH_HEIGHT_YARDS;
-    for (std::size_t i = 0; i < near.count; ++i)
-        cover.each[i] = PointOf(*near.each[i].player);
+    for (std::size_t i = 0; i < threats.count; ++i)
+        cover.each[i] = PointOf(*threats.each[i].player);
     return cover;
 }
 
@@ -184,23 +184,23 @@ void NoteEndCovered(PlayerbotAI* botAI)
         NoteCovered(*memo, CoverWork::Place, getMSTime());
 }
 
-void OpenService(PlayerbotAI* botAI, NearThreats& near)
+void OpenService(PlayerbotAI* botAI, NearThreats& threats)
 {
     Player* const bot = botAI->GetBot();
     std::optional<CoverPoint> const service =
-        near.count && !bot->IsPvP() ? ServicePlace(botAI) : std::optional<CoverPoint>();
+        threats.count && !bot->IsPvP() ? ServicePlace(botAI) : std::optional<CoverPoint>();
     if (!service)
         return;
-    Cover one = CoverOf(bot, near);
+    Cover one = CoverOf(bot, threats);
     one.count = 1;
     std::size_t kept = 0;
-    for (std::size_t i = 0; i < near.count; ++i)
+    for (std::size_t i = 0; i < threats.count; ++i)
     {
-        one.each[0] = PointOf(*near.each[i].player);
+        one.each[0] = PointOf(*threats.each[i].player);
         if (!Covers(one, *service, true))
-            near.each[kept++] = near.each[i];
+            threats.each[kept++] = threats.each[i];
     }
-    near.count = kept;
+    threats.count = kept;
 }
 
 bool ClosedByThreat(PlayerbotAI* botAI, Cover const& cover, WorldObject const* giver)

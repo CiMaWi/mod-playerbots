@@ -104,6 +104,16 @@ template <typename T>
 using ConfigReadType =
     std::conditional_t<std::is_same_v<T, uint8_t>, uint32_t, std::conditional_t<std::is_same_v<T, double>, float, T>>;
 
+// A row's key. It has no default, so a table with fewer rows than its written size does not compile
+struct ConfigKey
+{
+    constexpr ConfigKey(char const* text) : Text(text) {}
+    constexpr operator char const*() const { return Text; }
+    friend std::string operator+(std::string prefix, ConfigKey key) { return prefix += key.Text; }
+
+    char const* Text;
+};
+
 template <typename Struct>
 struct ConfigRow
 {
@@ -113,7 +123,7 @@ struct ConfigRow
     // Fills the struct from the key's text; false keeps the default (with a warning). Only for string members.
     using Parser = bool (*)(std::string const& text, Struct& out);
 
-    char const* Key;
+    ConfigKey Key;
     Member Target;
     // Bounds of a number; a read without bounds gets its type's range
     double Lower = -std::numeric_limits<double>::infinity();
@@ -248,7 +258,7 @@ std::vector<std::string> UnknownConfigKeys(ConfigFamily<Struct> const& family, s
 // Reads every row into out, the member's initializer (or the family's Defaults) as the default: read(key,
 // defaultValue, warnIfMissing) returns the value of defaultValue's type (uint32_t, int32_t, float, bool or
 // std::string: ConfigReadType), warn(text) takes one warning. Only the family's own members are set, so several
-// families (Hold, Focus, FocusTarget) may fill one struct; then the family's Finish runs. Returns the number of
+// families (Cc and Avoid) may fill one struct; then the family's Finish runs. Returns the number of
 // warnings.
 template <typename Struct, typename Reader, typename Warn>
 uint32_t LoadConfigFamily(ConfigFamily<Struct> const& family, Struct& out, Reader&& read, Warn&& warn)

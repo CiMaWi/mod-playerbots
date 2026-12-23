@@ -220,9 +220,12 @@ struct BotEnthusiasm
     // since engagedMs
     bool engaged = false;
     uint32_t engagedMs = 0;
-    // The bot left the fight it is engaged in (Leaves), at leftMs; it clears only on the disengaged edge
+    // The bot left the fight it is engaged in (LeavesNow), at leftMs; it clears only on the disengaged edge
     bool left = false;
     uint32_t leftMs = 0;
+    // It wants to leave (Leaves) and has no chance to yet (HasChance), since wantsLeaveMs (LeavesNow)
+    bool wantsLeave = false;
+    uint32_t wantsLeaveMs = 0;
     // An enemy player in PvP combat with the bot has it or its pet as its victim or selected target; read with the
     // balance while engaged and at the leave edge
     bool attacked = false;
@@ -390,6 +393,7 @@ inline bool Observe(BotEnthusiasm& bot, bool engaged, uint32_t nowMs, Enthusiasm
     {
         bot.pickGuid = 0;
         bot.left = false;
+        bot.wantsLeave = false;
         bot.attacked = false;
     }
     return true;
@@ -503,9 +507,9 @@ inline float LeaveThreshold(BotEnthusiasm const& bot, float losing, EnthusiasmVa
     return bot.fleeNow + LosingShift(bot.caution, values) * losing;
 }
 
-// The leave check (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive, with no real
-// master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or done), whose
-// value fell below its flee threshold as it holds now (LeaveThreshold). A threshold of 0 or below never fires (the
+// Whether the bot wants to leave (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive,
+// with no real master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or
+// done), whose value fell below its flee threshold as it holds now (LeaveThreshold). A threshold of 0 or below never fires (the
 // value stops at 0 and MustLeave is strict)
 inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules, float leaveThreshold)
 {
@@ -525,12 +529,27 @@ inline void SettleLeave(BotEnthusiasm& bot, double value, uint32_t nowMs)
     bot.state = {std::min(value, std::max(0.0, static_cast<double>(bot.fleeNow))), nowMs};
 }
 
+// A bot that wants to leave fights on until it has a chance to (HasChance), at most this long: then it leaves whoever
+// follows it, so that a fight in which nobody gets hurt ends too
+constexpr uint32_t LEAVE_WAIT_MS = 30000;
+
+// One leave check: `wants` is Leaves. Whether it leaves now. While it waits nothing of the leave happens: it keeps its
+// target, its pet and its choice to be flagged, and holds its group's thresholds as before
+inline bool LeavesNow(BotEnthusiasm& bot, bool wants, FightCourse const& course, uint32_t nowMs)
+{
+    if (wants && !bot.wantsLeave)
+        bot.wantsLeaveMs = nowMs;
+    bot.wantsLeave = wants;
+    return wants && (HasChance(course) || nowMs - bot.wantsLeaveMs >= LEAVE_WAIT_MS);
+}
+
 // Leaving also ends the pick: a scan while engaged opens a new one, and a pick still open when the leave clears on
 // the disengaged edge would be attacked again without a new decision
 inline void MarkLeft(BotEnthusiasm& bot, bool attacked, uint32_t nowMs)
 {
     bot.left = true;
     bot.leftMs = nowMs;
+    bot.wantsLeave = false;
     bot.attacked = attacked;
     bot.pickGuid = 0;
 }

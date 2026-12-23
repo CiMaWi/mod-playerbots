@@ -142,7 +142,9 @@ enum class Mutant : std::uint8_t
     OrderIsNoWalk,   // SteeringRanks.h: only Raw::Move counts as a walk
     HideUnderReach,  // the rank table: StandHide and FightReach swapped (the selftest's)
     NoCloseWay,
-    CloseWayFirst
+    CloseWayFirst,
+    GroundAskedOnce,     // GroundAgain: a walk that goes nowhere is not asked again
+    GroundNotWalkedBack  // GroundAgain: an answer from beyond a real edge counts
 };
 
 inline Mutant mutant = Mutant::None;
@@ -586,6 +588,51 @@ struct GroundAnswer
 inline bool Passes(GroundAnswer const& answer, float yards)
 {
     return answer.status == Ground::Floor && answer.reached + REACH_SLACK_YARDS >= yards;
+}
+
+// The floor answers from the polygon nearest to a place. Beside an edge two polygons share, that may be the one the bot
+// does not stand on, for a place's height is not quite the floor's: the walk then begins on the edge, and by a rounding
+// step outside of its polygon, so it "ends" there though the floor goes on. A walk that goes less than NOWHERE_YARDS is
+// asked again at the floor's height, then from so far ahead. Before a real edge it goes nowhere each time, or begins
+// on the floor beyond it (a ledge's foot, a thin wall's far side): so an answer counts only if the walk back from its
+// end arrives where the first one ended
+constexpr float NOWHERE_YARDS = 0.1f;
+constexpr std::array<float, 3> ASKED_AHEAD{0.0f, 0.05f, 0.1f};
+constexpr float BACK_SLACK_YARDS = 0.05f;
+constexpr float BACK_HEIGHT_YARDS = 0.5f;
+
+// `ask(x, y, z, angle, yards)` returns a GroundAnswer: the floor walked straight from a place
+template <typename Ask>
+GroundAnswer GroundAgain(float x, float y, float z, float angle, float yards, Ask const& ask)
+{
+    GroundAnswer const first = ask(x, y, z, angle, yards);
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::GroundAskedOnce)
+        return first;
+#endif
+    if (first.status != Ground::Floor || yards <= NOWHERE_YARDS || first.reached >= NOWHERE_YARDS)
+        return first;
+    for (float const ahead : ASKED_AHEAD)
+    {
+        GroundAnswer again =
+            ask(x + ahead * std::cos(angle), y + ahead * std::sin(angle), first.endZ, angle, yards - ahead);
+        if (again.status != Ground::Floor || again.reached < std::min(NOWHERE_YARDS, yards - ahead))
+            continue;
+        float const dx = first.endX - again.endX;
+        float const dy = first.endY - again.endY;
+        float const apart = std::sqrt(dx * dx + dy * dy);
+        GroundAnswer const back = ask(again.endX, again.endY, again.endZ, std::atan2(dy, dx), apart);
+        bool arrives = back.status == Ground::Floor && back.reached + BACK_SLACK_YARDS >= apart &&
+                       std::fabs(back.endZ - first.endZ) <= BACK_HEIGHT_YARDS;
+#ifdef STEERING_RULES_MUTANTS
+        arrives = arrives || mutant == Mutant::GroundNotWalkedBack;
+#endif
+        if (!arrives)
+            continue;
+        again.reached += ahead;
+        return again;
+    }
+    return first;
 }
 
 // The entries of one decision with their anchors resolved and grouped by rank, highest first

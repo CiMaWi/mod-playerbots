@@ -57,7 +57,7 @@ public:
     // How near one piece of a way passes an attacker it comes nearer to: 0 out of his reach, 1 through him
     float Near(float const* pa, float const* pb) const
     {
-        float near = 0.0f;
+        float closeness = 0.0f;
         for (std::size_t i = 0; i < count; ++i)
         {
             float const at[3] = {foes[i].at.y, 0.0f, foes[i].at.x};
@@ -65,9 +65,9 @@ public:
             float const nearest = std::sqrt(dtDistancePtSegSqr2D(at, pa, pb, t));
             float const reach = foes[i].held ? WAY_HELD_FOE_YARDS : WAY_FOE_YARDS;
             if (nearest < reach && nearest < dtVdist2D(at, pa) - 0.1f)
-                near = std::max(near, 1.0f - nearest / reach);
+                closeness = std::max(closeness, 1.0f - nearest / reach);
         }
-        return near;
+        return closeness;
     }
 
     float getCost(float const* pa, float const* pb, dtPolyRef, dtMeshTile const*, dtPoly const*, dtPolyRef,
@@ -299,16 +299,16 @@ inline bool FindWay(dtNavMeshQuery const& query, dtQueryFilter const& floor, Pla
         float last[3];
         dtVcopy(last, start.pos);
         float yards = 0.0f;
-        float near = 0.0f;
+        float closeness = 0.0f;
         for (std::size_t i = 0; i < found.count; ++i)
         {
             float const at[3] = {found.points[i].y, 0.0f, found.points[i].x};
             yards += dtVdist2D(last, at);
-            near = std::max(near, filter.Near(last, at));
+            closeness = std::max(closeness, filter.Near(last, at));
             dtVcopy(last, at);
         }
         float const left = WAY_RUN_YARDS - yards;
-        float const worth = off(last) + (exit.open ? left : std::min(0.0f, left)) - near * WAY_FOE_COST;
+        float const worth = off(last) + (exit.open ? left : std::min(0.0f, left)) - closeness * WAY_FOE_COST;
         if (worth <= bestWorth)
             continue;
         bestWorth = worth;

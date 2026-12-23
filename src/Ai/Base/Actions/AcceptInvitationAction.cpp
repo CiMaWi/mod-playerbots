@@ -199,6 +199,10 @@ bool AcceptInvitationAction::Accept()
     if (!bot->GetGroup() || !bot->GetGroup()->IsMember(inviter->GetGUID()))
         return false;
 
+    // The conversation's yes is the invitation's answer: no held note is left to be declined `busy` at its bound
+    if (answered)
+        PersonInvites::Instance().Take(bot->GetGUID().GetCounter());
+
     // A bot's invite to a group with a live purpose (groups and guilds WS1a): no master from a bot, no follow, no
     // summon; the member keeps its own engines and planner and travels by itself
     if (GET_PLAYERBOT_AI(inviter) && !IsSelfBot(inviter) && GroupPurposeMgr::Instance().ServesPurpose(bot->GetGroup()))

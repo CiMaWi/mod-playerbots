@@ -406,8 +406,33 @@ void TestChase()
           "chase: a left bot is not re-picked by the scan (below its flee threshold)");
 }
 
-// Flagged first: two bots that take no damage both drain; the first to leave is still attacked and flees, the second
-// leaves too, and then neither attacks or takes up the other
+// The bot that wants to leave goes when it gets away, or once it has waited for that long enough
+void TestLeavesNow()
+{
+    BotEnthusiasm bot;
+    FightCourse const chased{0.3f, 0.9f, 1, 0, false, false};
+    FightCourse away = chased;
+    away.getsAway = true;
+    Check(!LeavesNow(bot, false, away, SECOND), "leaves now: not a bot that does not want to");
+    Check(LeavesNow(bot, true, away, 2 * SECOND), "leaves now: at once when it gets away");
+    bot = BotEnthusiasm();
+    Check(!LeavesNow(bot, true, chased, 2 * SECOND) && !LeavesNow(bot, true, chased, 1 * SECOND + LEAVE_WAIT_MS),
+          "leaves now: it fights on while it does not get away");
+    Check(LeavesNow(bot, true, away, 20 * SECOND), "leaves now: as soon as it does");
+    Check(LeavesNow(bot, true, chased, 2 * SECOND + LEAVE_WAIT_MS), "leaves now: the wait ends");
+    Check(!LeavesNow(bot, false, chased, 3 * SECOND + LEAVE_WAIT_MS) &&
+              !LeavesNow(bot, true, chased, 4 * SECOND + LEAVE_WAIT_MS),
+          "leaves now: a new wish waits anew");
+    EnthusiasmValues const v = Defaults();
+    bot = Engaged(10.0, 0.0f, 0, v);
+    LeavesNow(bot, true, chased, SECOND);
+    Observe(bot, false, 2 * SECOND, v);
+    Observe(bot, true, 60 * SECOND, v);
+    Check(!LeavesNow(bot, true, chased, 61 * SECOND), "leaves now: the wait does not outlast its fight");
+}
+
+// Flagged first: two bots that take no damage both drain; the first to leave (its wait is over, LeavesNow) is still
+// attacked and flees, the second leaves too, and then neither attacks or takes up the other
 void TestStalemate()
 {
     EnthusiasmValues const v = Defaults();
@@ -957,6 +982,7 @@ int main()
     TestEdits();
     TestTerms();
     TestChase();
+    TestLeavesNow();
     TestStalemate();
     TestLeave();
     TestPetReact();

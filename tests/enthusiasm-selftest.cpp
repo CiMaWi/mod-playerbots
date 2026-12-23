@@ -486,17 +486,19 @@ float ExpectedThreshold(float base, JoinFacts const& facts)
 void TestLosing()
 {
     EnthusiasmValues const v = Defaults();
-    auto const share = [&](float own, float foe, uint32_t attackers, bool wayOut, uint32_t allies = 0)
-    { return LosingShare({own, foe, attackers, allies, wayOut}, v); };
+    auto const share = [&](float own, float foe, uint32_t attackers, bool wayOut, uint32_t allies = 0,
+                           bool getsAway = false)
+    { return LosingShare({own, foe, attackers, allies, wayOut, getsAway}, v); };
     Check(
         share(1.0f, 1.0f, 1, true) == 0.0f && share(0.4f, 0.3f, 1, true) == 0.0f && share(0.3f, 0.35f, 1, true) == 0.0f,
         "losing: an open fight and a won one count nothing");
     Check(Near(share(0.5f, 0.85f, 1, true), 1.0) && Near(share(0.5f, 0.8f, 1, true), 0.5),
           "losing: whole at losingFull behind, half way at the half");
-    Check(share(0.2f, 1.0f, 1, false) == 0.0f, "losing: one on one without a way out the bot fights on");
+    Check(share(0.2f, 1.0f, 1, false) == 0.0f && Near(share(0.2f, 1.0f, 1, false, 0, true), 1.0),
+          "losing: one on one the bot fights on until it has a way out or gets away");
     Check(Near(share(1.0f, 1.0f, 2, false), 1.0) && Near(share(1.0f, 1.0f, 2, true), 1.0),
           "losing: against two it is lost from the start, way out or not");
-    Check(share(0.5f, 0.9f, 2, true, 1) == 0.0f && share(0.3f, 0.9f, 1, true, 1) == 0.0f,
+    Check(share(0.5f, 0.9f, 2, true, 1, true) == 0.0f && share(0.3f, 0.9f, 1, true, 1) == 0.0f,
           "losing: beside an ally that matches the attackers the bot fights on");
     Check(Near(share(1.0f, 1.0f, 3, false, 1), 1.0) && share(1.0f, 1.0f, 3, false, 2) == 0.0f &&
               share(1.0f, 1.0f, 1, false, 4) == 0.0f,
@@ -512,6 +514,14 @@ void TestLosing()
         rises = rises && share(0.01f * own, 0.9f, 1, true) >= share(0.01f * (own + 1), 0.9f, 1, true) &&
                 share(0.01f * own, 0.9f, 1, true) >= share(0.01f * own, 0.9f, 1, false);
     Check(rises, "losing: never less with less health of its own, never less with a way out");
+
+    auto const chance = [](uint32_t attackers, uint32_t allies, bool wayOut, bool getsAway)
+    { return HasChance({1.0f, 1.0f, attackers, allies, wayOut, getsAway}); };
+    Check(!chance(1, 0, false, false) && !chance(2, 1, false, false) && !chance(1, 3, false, false),
+          "chance: none from an equal number at its heels");
+    Check(chance(0, 0, false, false) && chance(1, 0, true, false) && chance(1, 0, false, true) &&
+              chance(2, 0, false, false) && chance(3, 1, false, false),
+          "chance: nobody attacks, a way out, it gets away as they stand, or too many of them");
 
     FleeFacts daring;
     daring.caution = -1.0f;

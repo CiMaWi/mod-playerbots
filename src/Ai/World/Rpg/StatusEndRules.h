@@ -90,15 +90,12 @@ constexpr std::uint16_t NO_OUTCOME = 0;
 constexpr std::uint16_t EVERY_OUTCOME = static_cast<std::uint16_t>((1u << OUTCOME_COUNT) - 1);
 static_assert(OUTCOME_COUNT <= 16, "an outcome mask holds every outcome");
 
-// The clean-up runs at every end of a status that has one (the rows below), except for today's gaps,
-// kept so that CS14 changes behaviour only where its plan names it. Errands: not on Interrupted (gap E1) or Ordered
-// (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: at every end, so no held trip goes without its
-// end row (pathing PA101; gap T1 closed).
-constexpr std::uint16_t ERRANDS_CLEAN_UP =
-    EVERY_OUTCOME & ~(OutcomeBit(Outcome::Interrupted) | OutcomeBit(Outcome::Ordered));
-constexpr std::uint16_t TRAVEL_CLEAN_UP = EVERY_OUTCOME;
+// Whether something outside the status took the bot from it (another start, a reset, an order), so an end without
+// result is no failure of its work
+constexpr bool Cut(Outcome outcome) { return outcome == Outcome::Interrupted || outcome == Outcome::Ordered; }
 
-// One row per status. durationIsNormalEnd: TimedOut is the status's normal end, not a failure to do its work.
+// One row per status. A status that has a clean-up runs it at every end, so none goes without its end row.
+// durationIsNormalEnd: TimedOut is the status's normal end, not a failure to do its work.
 struct StatusRow
 {
     std::uint16_t cleansUp;
@@ -106,20 +103,20 @@ struct StatusRow
 };
 
 inline constexpr StatusRow STATUS_ROWS[] = {
-    {NO_OUTCOME, false},        // idle
-    {NO_OUTCOME, false},        // go grind
-    {NO_OUTCOME, false},        // go camp
-    {NO_OUTCOME, true},         // wander random
-    {NO_OUTCOME, true},         // wander npc
-    {NO_OUTCOME, false},        // do quest
-    {NO_OUTCOME, false},        // travel flight
-    {NO_OUTCOME, true},         // rest
-    {EVERY_OUTCOME, true},      // outdoor PvP: the area's memory at every end
-    {NO_OUTCOME, false},        // do gather
-    {TRAVEL_CLEAN_UP, false},   // travel
-    {ERRANDS_CLEAN_UP, false},  // errands
-    {EVERY_OUTCOME, false},     // do fish: the weapon back and the FishTrip row at every end
-    {NO_OUTCOME, false},        // do join
+    {NO_OUTCOME, false},     // idle
+    {NO_OUTCOME, false},     // go grind
+    {NO_OUTCOME, false},     // go camp
+    {NO_OUTCOME, true},      // wander random
+    {NO_OUTCOME, true},      // wander npc
+    {NO_OUTCOME, false},     // do quest
+    {NO_OUTCOME, false},     // travel flight
+    {NO_OUTCOME, true},      // rest
+    {EVERY_OUTCOME, true},   // outdoor PvP: the area's memory at every end
+    {NO_OUTCOME, false},     // do gather
+    {EVERY_OUTCOME, false},  // travel
+    {EVERY_OUTCOME, false},  // errands
+    {EVERY_OUTCOME, false},  // do fish: the weapon back and the FishTrip row at every end
+    {NO_OUTCOME, false},     // do join
 };
 static_assert(sizeof(STATUS_ROWS) / sizeof(STATUS_ROWS[0]) == STATUS_COUNT, "every status has a row");
 

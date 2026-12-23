@@ -88,11 +88,11 @@ protected:
     // PB15a: MoveTo that hands back the path it searched for the order (left empty where it searched none)
     bool MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path);
     // MoveTo of a point the caller's own path found (exact_waypoint, no search of its own), the move counted on that
-    // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; counted: its class is counted elsewhere)
+    // path's answer when it is ordered (WT71, BotTravel::NoteMeshMove; lastStep is for the trace line of a miss)
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType, float lastStep,
-                     bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, PathGenerator const& path,
-                     bool counted = false, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
+                     MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     bool MoveTo(WorldObject* target, float distance = 0.0f,
                 MovementPriority priority = MovementPriority::MOVEMENT_NORMAL);
     // tries: the failed MoveTo calls (each a path search) before it gives up; points out of sight cost none

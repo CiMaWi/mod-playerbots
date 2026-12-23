@@ -31,6 +31,7 @@
 #include "PvpThreat.h"
 #include "PvpValues.h"
 #include "Steering.h"
+#include "StringFormat.h"
 #include "Timer.h"
 #include "TravelWalkTypes.h"
 #include "WorldLog.h"
@@ -273,13 +274,13 @@ bool FleeAttackersAction::Run(FleeRules::Flight& flight, std::vector<Unit*> cons
                    Held(pursuers[i])};
 
     // The other enemy players it keeps away from: a bot that left its fight looks for them again
-    WorldPvp::NearThreats const near = WorldPvp::LookForThreats(botAI);
-    float const reachYards = WorldPvp::ThreatReachYards(near.threat);
+    WorldPvp::NearThreats const around = WorldPvp::LookForThreats(botAI);
+    float const reachYards = WorldPvp::ThreatReachYards(around.threat);
     std::array<FleeRules::Threat, FleeRules::THREATS_MAX> threats{};
     std::size_t threatCount = 0;
-    for (std::size_t i = 0; i < near.count && threatCount < threats.size(); ++i)
-        if (std::find(pursuers.begin(), pursuers.end(), near.each[i].player) == pursuers.end())
-            threats[threatCount++] = {near.each[i].player->GetGUID().GetRawValue(), reachYards};
+    for (std::size_t i = 0; i < around.count && threatCount < threats.size(); ++i)
+        if (std::find(pursuers.begin(), pursuers.end(), around.each[i].player) == pursuers.end())
+            threats[threatCount++] = {around.each[i].player->GetGUID().GetRawValue(), reachYards};
 
     SteeringRules::Point const at{bot->GetPositionX(), bot->GetPositionY()};
     // A way round under way is run to its end (Steering::SetFlightWay); else the bot looks for its way anew

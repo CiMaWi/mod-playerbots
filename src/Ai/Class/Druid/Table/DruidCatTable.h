@@ -31,6 +31,8 @@ inline constexpr auto CatRows = spec::Rows(
     // the flag dashes; Feral Charge (option "feral charge") and Dash to close in
     DashRows, spec::MoveTool("feral charge - cat", spec::Purpose::Close).Option("feral charge"),
     spec::MoveTool("dash", spec::Purpose::Close),
+    // the opener on a player it still stuns (PvP class matchups VM11)
+    spec::Opener("pounce").When(spec::Trigger("opening stun")),
     // the openers, prowled: Ravage, then Pounce, at full energy or while the combo points are not full
     spec::Opener("ravage").When(spec::PowerAtLeast(90)),
     spec::Opener("ravage").When(spec::Trigger("combo points not full")),

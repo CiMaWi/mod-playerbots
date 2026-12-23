@@ -437,10 +437,12 @@ void ReactionEngine::BuildCastReactions()
             {
                 CastSpellAction* const answer =
                     dynamic_cast<CastSpellAction*>(aiObjectContext->GetAction(std::string(row.action)));
-                castAskers.push_back(
-                    {std::string(row.action),
-                     row.kind == spec::Kind::Defensive ? CastBreak::Asker::Defensive : CastBreak::Asker::Interrupt,
-                     answer ? aiObjectContext->GetValue<uint32>("spell id", answer->getSpell()) : nullptr});
+                // an answer that is no spell (Mana Shield taken off) breaks no cast
+                if (answer || row.kind != spec::Kind::Defensive)
+                    castAskers.push_back(
+                        {std::string(row.action),
+                         row.kind == spec::Kind::Defensive ? CastBreak::Asker::Defensive : CastBreak::Asker::Interrupt,
+                         answer ? aiObjectContext->GetValue<uint32>("spell id", answer->getSpell()) : nullptr});
             }
             if (row.kind != spec::Kind::Aoe)
                 continue;

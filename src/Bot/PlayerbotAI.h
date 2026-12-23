@@ -147,6 +147,10 @@ namespace TargetPick
 struct State;
 }
 
+namespace TeamRead
+{
+struct Store;
+}
 namespace HiddenMemory
 {
 struct Store;  // closed: only HiddenMemory.cpp knows it
@@ -169,7 +173,8 @@ struct Store;
 enum StrategyType : uint32;
 
 bool IsRealPlayer(Player* player);
-// A client's player, or the headless test player (no PlayerbotAI); never a bot
+// The one answer to "is this a person" (BotKindRules::IsPerson): a client's player, a selfbot included, or the headless
+// test player; never a bot, also not one that is still logging in and has no AI yet
 bool IsPersonPlayer(Player* player);
 bool IsSelfBot(Player* player);
 bool IsAlliance(uint8 race);
@@ -887,6 +892,9 @@ public:
     std::shared_ptr<Without::Set const> testWithout;
     // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
     bool LeftOutSpell(uint32 spellId) const;
+    // A stealthed rogue at an enemy player: what would end its stealth waits while an opener can still land
+    // (RogueOpeningRules.h)
+    bool OpenerFirst(uint32 spellId) const;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
@@ -945,6 +953,8 @@ public:
     // What the bot saw of its enemies (EnemyPicture.h), made at the first note or question in a fight with
     // players; not saved
     std::unique_ptr<EnemyPicture::Store> enemyPicture;
+    // How the bot reads its team's fight in an arena (TeamRead.h), made when first asked; not saved
+    std::unique_ptr<TeamRead::Store> teamRead;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

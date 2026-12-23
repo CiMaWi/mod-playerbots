@@ -35,6 +35,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "HinderRules.h"
 #include "Map.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
@@ -596,16 +597,19 @@ void RecordEntering(Player* bot, Entering const& entering, EnthusiasmValues cons
 }
 
 // The leaving row: fight_leave, reason fled or resumed, the value, the flee threshold used, its terms (1: the group
-// hold applied, 2: it was losing, 4: with a way out ready), the enemy players attacking the bot, and its own health and
-// the nearest one's
+// hold applied, 2: it was losing, 8: with allies; its chances: 4 a way out ready, 16 it got away as they stood, 32
+// outnumbered; 64: none, its wait was over), the enemy players attacking the bot, and its own health and the nearest
+// one's
 void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, float threshold, FightCourse const& course)
 {
     if (!WorldLog::Active())
         return;
     WorldLogFormat::Alternatives alternatives{WorldLogFormat::Alternative{"flee", threshold}};
     bool const losing = threshold > state.fleeNow;
-    alternatives.Add({"terms", (state.groupEngaged ? 1.0f : 0.0f) + (losing ? 2.0f : 0.0f) +
-                                   (course.wayOut ? 4.0f : 0.0f) + (course.allies ? 8.0f : 0.0f)});
+    uint32 const terms = (state.groupEngaged ? 1 : 0) | (losing ? 2 : 0) | (course.wayOut ? 4 : 0) |
+                         (course.allies ? 8 : 0) | (course.getsAway ? 16 : 0) | (Outnumbered(course) ? 32 : 0) |
+                         (HasChance(course) ? 0 : 64);
+    alternatives.Add({"terms", static_cast<float>(terms)});
     alternatives.Add({"attackers", static_cast<float>(course.attackers)});
     alternatives.Add({"own", 100.0f * course.ownHealth});
     alternatives.Add({"foe", course.attackers ? 100.0f * course.foeHealth : 0.0f});
@@ -649,33 +653,70 @@ FightCourse CourseOf(Player* bot, BotEnthusiasm const& state)
     return course;
 }
 
+// Whether the bot gets away from every enemy player and pet it sees attacking it (FleeRules::GetsAway); true when
+// nobody does. A walk over the bot's PvP combat references, asked only below the flee threshold
+bool GetsAway(Player* bot)
+{
+    constexpr auto CONTACT = HinderRules::Pursuer::Contact;
+    FleeRules::Leaver const leaver{bot->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT),
+                                   bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)};
+    for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit* const unit = reference->GetOther(bot);
+        Player* const enemy = unit && !unit->IsTotem() ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!enemy || !unit->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || unit->GetMap() != bot->GetMap())
+            continue;
+        bool const shoots = ShootsAt(unit, bot);
+        if ((!shoots && !Threatens(unit, bot)) || !bot->CanSeeOrDetect(unit))
+            continue;
+        FleeRules::Pursuer pursuer;
+        pursuer.yards = bot->GetExactDist2d(unit);
+        // A shaman who does not swing shoots between two of his casts too
+        bool const casts = unit->HasUnitState(UNIT_STATE_CASTING) ||
+                           (enemy->getClass() == CLASS_SHAMAN && !unit->HasUnitState(UNIT_STATE_MELEE_ATTACKING));
+        pursuer.atHand = !shoots && (unit != enemy || HinderRules::PursuerOf(enemy->getClass(), enemy->IsInFeralForm(),
+                                                                             casts) == CONTACT);
+        pursuer.helpless = unit->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
+        pursuer.rooted = unit->HasUnitState(UNIT_STATE_ROOT);
+        pursuer.slowed = unit->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+        if (!FleeRules::GetsAway(pursuer, leaver))
+            return false;
+    }
+    return true;
+}
+
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
-// leaves in one act (it stops its attack, clears its selection and current target, ends its pick, sets its pet
-// passive until the disengaged edge and dismisses its guardians) and writes its row; the flight follows by the
-// trigger when it is attacked
+// that has a chance to get away, or has waited LEAVE_WAIT_MS for one, leaves in one act (it stops its attack, clears its
+// selection and current target, ends its pick, sets its pet passive until the disengaged edge and dismisses its
+// guardians) and writes its row; the flight follows by the trigger when it is attacked. Until then it fights on
 void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
 {
-    // Cheap first: the flags, then the value, then the rules
-    if (!state.engaged || state.left || state.realMaster || state.personEngaged)
-        return;
-    double const value = ValueAt(state, nowMs, values);
-    bool const alive = bot->IsAlive();
-    // The course is read only where the losing term could decide
-    bool const drained = MustLeave(value, state.fleeNow);
-    if (!drained && !MustLeave(value, LeaveThreshold(state, 1.0f, values)))
-        return;
-    FightCourse course = CourseOf(bot, state);
-    float threshold = state.fleeNow;
-    if (!drained)
+    // Cheap first: the flags, then the value, then the rules. The fight is read only where the losing term could
+    // decide, and what chance the bot has only once that would matter
+    double const value = state.engaged && !state.left ? ValueAt(state, nowMs, values) : 0.0;
+    float threshold = LeaveThreshold(state, 1.0f, values);
+    FightCourse course;
+    bool wants = Leaves(state, value, bot->IsAlive(), true, threshold);
+    if (wants)
     {
-        // A way out is looked for once it would matter
-        course.wayOut = true;
-        if (!Leaves(state, value, alive, true, LeaveThreshold(state, LosingShare(course, values), values)))
-            return;
-        course.wayOut = FlightTools::Ready(botAI);
-        threshold = LeaveThreshold(state, LosingShare(course, values), values);
+        course = CourseOf(bot, state);
+        course.getsAway = true;
+        // One drained is below its plain threshold however the fight goes
+        auto const holds = [&]
+        {
+            return MustLeave(value, state.fleeNow) ? state.fleeNow
+                                                   : LeaveThreshold(state, LosingShare(course, values), values);
+        };
+        wants = MustLeave(value, holds()) && StartsByRules(botAI);
+        if (wants)
+        {
+            course.getsAway = GetsAway(bot);
+            course.wayOut = FlightTools::Ready(botAI);
+            threshold = holds();
+            wants = MustLeave(value, threshold);
+        }
     }
-    if (!Leaves(state, value, alive, StartsByRules(botAI), threshold))
+    if (!LeavesNow(state, wants, course, nowMs))
         return;
     CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
     SettleLeave(state, value, nowMs);

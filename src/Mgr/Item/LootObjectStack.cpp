@@ -725,6 +725,7 @@ void LootObjectStack::Observe(uint32 now, bool canMove)
                                    static_cast<int64>(guid.GetRawValue()));
                     Trace("release", detail);
                     Finish();
+                    GatherPassBy::OfferHide(GET_PLAYERBOT_AI(bot), guid);
                 }))
             return;
     }

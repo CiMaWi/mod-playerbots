@@ -408,7 +408,18 @@ struct FightCourse
     uint32_t attackers = 0;  // the enemy players attacking the bot
     uint32_t allies = 0;     // the players near that stand with it (StandsWith)
     bool wayOut = false;     // it has a spell ready that would carry it away (FlightToolRules.h)
+    bool getsAway = false;   // from everybody who attacks it, as they stand now (FleeRules::GetsAway)
 };
+
+// More attack the bot than stand on its side
+inline bool Outnumbered(FightCourse const& course) { return course.attackers > 1 + course.allies; }
+
+// Whether a bot that leaves now has a real chance to live. Without one it fights on: of the bots that run from one who
+// is as fast and free to follow fewer live than of those that go on (open-world fights VW.28)
+inline bool HasChance(FightCourse const& course)
+{
+    return course.attackers < 1 || course.getsAway || course.wayOut || Outnumbered(course);
+}
 
 // Whether a living player of the bot's side makes up for an attacker: one of its group, or any with its PvP flag up,
 // within groupHoldYards and no grey one. Whoever stands there counts, not only who struck a blow: at a skirmish's first
@@ -420,16 +431,15 @@ inline bool StandsWith(Colour colour, float yards, bool flagged, bool grouped, E
 
 // How surely the bot is losing a fight that it had better leave: 0 while it goes on, 1 when it is as good as lost. From
 // staged fights (PLAN 3.5): behind by losingFull one on one a bot wins one of six. Running then saves two of three that
-// would have died when a way out is ready, and no more than it costs in wins when none is. Alone against two nobody
-// wins, so anybody runs. Beside an ally that matches the attackers it fights on: running cost as many kills as it saved
+// would have died when it has a chance to get away, and no more than it costs in wins when it has none. Alone against
+// two nobody wins, so anybody runs. Beside an ally that matches the attackers it fights on: running cost as many kills as it saved
 // deaths, and left a living ally alone
 inline float LosingShare(FightCourse const& course, EnthusiasmValues const& values)
 {
-    uint32_t const sides = 1 + course.allies;
     if (course.attackers < 1 || course.ownHealth < values.losingLeastHealth ||
-        (course.attackers <= sides && (course.allies != 0 || !course.wayOut)))
+        (!Outnumbered(course) && (course.allies != 0 || !HasChance(course))))
         return 0.0f;
-    float const more = course.attackers > sides ? static_cast<float>(course.attackers - sides) : 0.0f;
+    float const more = Outnumbered(course) ? static_cast<float>(course.attackers - 1 - course.allies) : 0.0f;
     float const behind = course.foeHealth - course.ownHealth + values.losingPerFoe * more;
     return std::clamp((behind - values.losingFrom) / (values.losingFull - values.losingFrom), 0.0f, 1.0f);
 }

@@ -1252,6 +1252,48 @@ void CheckFlyLegMountOwner()
           "fly owner: a moving or sitting bot settles first (uncounted), then a free bot casts (a real try)");
 }
 
+// A mount cast that fails is noticed (consolidation 3 CN8e): the next mount is asked, and after a try without a cast
+// the next one waits
+void CheckMountTries()
+{
+    using namespace MountRules;
+    std::vector<std::size_t> asked;
+    auto const refuse = [&asked](std::initializer_list<std::size_t> refused)
+    {
+        asked.clear();
+        return [&asked, bad = std::vector<std::size_t>(refused)](std::size_t at)
+        {
+            asked.push_back(at);
+            return std::find(bad.begin(), bad.end(), at) == bad.end();
+        };
+    };
+    Check(CastInTurn(3, 1, refuse({1})) == 2 && asked == std::vector<std::size_t>{1, 2},
+          "mount: a refused preferred mount asks the next one");
+    Check(CastInTurn(3, 2, refuse({2})) == 0 && asked == std::vector<std::size_t>{2, 0},
+          "mount: the turn goes on at the first after the last");
+    Check(CastInTurn(3, 1, refuse({0, 1, 2})) == 3 && asked.size() == 3, "mount: each is asked once, then none");
+    Check(CastInTurn(0, 0, refuse({})) == 0 && asked.empty(), "mount: no mount, no try");
+
+    Check(RetryDue(0, 5), "mount: the first try is due");
+    Check(!RetryDue(1000, 1000 + RETRY_MS - 1) && RetryDue(1000, 1000 + RETRY_MS),
+          "mount: a second try within 30 s of a failure is refused");
+    Check(RetryDue(0xFFFFFF00u, RETRY_MS), "mount: the wait holds over the clock's wrap");
+    Check(MountRules::Failed(TryFacts{}), "mount: a standing bot whose casts all fail waits");
+    TryFacts sits;
+    sits.stands = false;
+    TryFacts cools;
+    cools.cooling = true;
+    TryFacts rides;
+    rides.rides = true;
+    Check(!MountRules::Failed(sits) && !MountRules::Failed(cools) && !MountRules::Failed(rides),
+          "mount: a try from a seat, in the global cooldown or on the move is asked again at once");
+    Check(HoldLeftMs(1000, 1500.0f, 1400) == 1100 && HoldLeftMs(1000, 1500.0f, 2500) == 0 &&
+              HoldLeftMs(1000, 0.0f, 1000) == 0 && HoldLeftMs(0xFFFFFF00u, 1000.0f, 0x100) == 488,
+          "mount: what is left of a stronger move's hold, over the clock's wrap too");
+    Check(HoldMs(0) == 0 && HoldMs(1500) == 2000 && HoldMs(60000) == HOLD_MAX_MS,
+          "mount: the bot's moves wait for the cast and a margin, never long, not for an instant form");
+}
+
 // An indoor landing (WU11b, Golyn at Garadar's inn): checked once near the end, the landing moves to the outdoor
 // point nearest to it back along the flight, the descent point before it, and a walk leg in to the planned end follows
 void CheckLanding()
@@ -5211,6 +5253,7 @@ int main()
     CheckStartRows();
     CheckFlyLeg();
     CheckFlyLegMountOwner();
+    CheckMountTries();
     CheckLanding();
     CheckPlaces();
     CheckInTheAir();

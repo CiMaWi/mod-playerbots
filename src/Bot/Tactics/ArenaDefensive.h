@@ -30,7 +30,7 @@
 // believed ready (not seen used within its cooldown), until the enemy uses it (capped, never at low health). The
 // game side is DefensiveTacticStrategy.h/.cpp; the numbers are DefensiveConfig's.
 
-// Defensive auras a player sees on an enemy's buff bar (FocusStrategy's list) and the immunities
+// Defensive auras a player sees on an enemy's buff bar and the immunities
 constexpr std::array<uint32, 16> DEFENSIVE_AURAS = {
     33206,  // Pain Suppression
     47788,  // Guardian Spirit
@@ -225,7 +225,6 @@ struct DefensiveParams
 constexpr uint32 DEFENSIVE_PROTECT_TANK_HP_PCT = 10;  // a tank is protected only this low (the old picker's line)
 constexpr uint32 DEFENSIVE_OPENER_WINDOW_MS = 8000;   // "at the start": this long after the first combat of a match
 constexpr uint32 DEFENSIVE_OBSERVE_MS = 500;          // the enemy defensive scan at most this often
-constexpr uint32 DEFENSIVE_HOLD_EPISODE_MS = 1000;    // burst holds closer than this are one episode
 constexpr uint64 DEFENSIVE_OPENER_SALT = 0x3C6EF372FE94F82BULL;
 
 inline float DefensiveAbilityPosition(uint8 ability) { return ability == 0 ? 1.0f : SkillPosition(ability); }
@@ -399,6 +398,7 @@ inline bool PartnerNeedsProtect(uint32 hpPct, bool attacked, bool tank, Defensiv
 // hold since its last use, and never with the enemy at or below BurstHoldFloorPct. Seen used recently: spent, the burst
 // goes now. 13e-polish: a stop that is up (not an immunity) holds under the same cap, counted per aura episode
 // (BurstUpEpisode), and the same floor; an immunity holds for its whole episode (a burst into it does nothing).
+// No action asks this rule now.
 enum class BurstHold : uint8
 {
     None = 0,
@@ -528,19 +528,16 @@ struct DefensiveBotState
     bool WasAlive = true;
     DefensiveDeathLatch Death;  // tactics.deathsDefReady
     uint32 LastObserveMs = 0;   // the enemy defensive scan
-    uint32 LastHoldMs = 0;
-    BurstUpEpisode UpEpisode;  // 13e-polish: the enemy defensive up that holds the burst
-    uint32 LastBurstMs = 0;    // the last burst counted (tactics.defBurst: one per window)
+    uint32 LastBurstMs = 0;     // the last burst counted (tactics.defBurst: one per window)
     // What the bot did (tactics show)
     uint32 Presses = 0;
     uint32 SelfUses = 0;
     uint32 PartnerUses = 0;
-    uint32 Holds = 0;
     DefensiveReason LastReason = DefensiveReason::None;
     uint32 LastPressMs = 0;
 };
 
-// tactics selftest defensive (also the offline harness): the pure policy with synthetic health streams
+// tests/tactics-selftest, suite defensive: the pure policy with synthetic health streams
 template <typename Check>
 void RunDefensiveChecks(Check&& check)
 {

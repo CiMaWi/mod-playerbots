@@ -171,6 +171,10 @@ protected:
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
     // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
     void StandRefusal(NewRpgInfo::DoQuest& data);
+    // The need in work cannot be done (its use, its stand points, its trigger): on an order the need closes with the
+    // word and the order goes on (QuestFieldExec::CloseNeed), its quest given up unless givesUp is false; a lone quest
+    // has no other need, so its status ends. True when the status ended, and data with it
+    bool CloseWorked(NewRpgInfo::DoQuest& data, char const* word, bool givesUp = true);
     void StandWorked(NewRpgInfo::DoQuest& data);
     void LeavePlace(NewRpgInfo::DoQuest& data);
     // A walk toward a held target (id its entry) or a place (id its key); when its watch gives it up the target is
@@ -227,10 +231,9 @@ protected:
     void AskSpotAgain(NewRpgInfo::DoQuest& data, std::vector<Planner::QuestFieldExec::Candidate>& candidates);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
     // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
-    // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
-    // gave nothing (CloseNeed)
+    // PickTrigger; look: the look is due, so a need is picked anew); one whose trigger gave nothing closes
+    // (CloseWorked)
     bool WorkTrigger(NewRpgInfo::DoQuest& data, bool look);
-    void CloseTrigger(NewRpgInfo::DoQuest& data);
     // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: one of its place, or on
     // the way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held.
     // nodes: Planner::Nodes(), taken once per check or look (questing-2 QS25a)
@@ -283,6 +286,18 @@ public:
     // live dungeon run, or one walking out of it, dungeons WD23-ii). Every caller of the door is covered: the quest
     // and gather executors and the walk's attack. Set once at startup; null: nothing refuses
     static inline bool (*refusesOwnFight)(PlayerbotAI* botAI) = nullptr;
+};
+
+// The kill on the way the bot holds (economy EC9b; GatherPassBy::NextWayStep): the walk into reach and sight, the
+// attack, the wait for its loot. Below the loot actions and their looks, above the grind pick and the status actions
+class KillOnTheWayAction : public MovementAction
+{
+public:
+    KillOnTheWayAction(PlayerbotAI* botAI) : MovementAction(botAI, "kill on the way") {}
+    bool Execute(Event event) override;
+
+private:
+    ObjectGuid _halted;  // the creature the bot left its way for
 };
 
 // Plans a trip (WorldTravel::PlanTrip): the errands the providers offer go to friendly vendors and quest enders near

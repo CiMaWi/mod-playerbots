@@ -225,7 +225,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // questing group's member plays as a bot alone (WS13a)
             std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
             step.purpose = purpose && !GroupPurposeRules::MembersPlayFree(purpose->kind);
-            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step, botAI), step.reason, step.note);
             if (probeIdle)
                 ProbeIdle(botAI, picked ? "picked" : "pick_none", answer, step.reason);
             return picked;
@@ -882,8 +882,8 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             if (!botAI->HasSkill(SKILL_HERBALISM) && !botAI->HasSkill(SKILL_MINING))
                 return false;
 
-            // A lap needs room for its expected yield: none starts above the lap's bag limit (economy EC5)
-            if (Gather::BagsTooFull(AI_VALUE(uint8, "bag space")))
+            // A lap of the nearest nodes names no yield a held stack could take: it needs a free slot (economy EC56)
+            if (Gather::NoSlotFree(AI_VALUE(uint8, "bag space")))
                 return false;
 
             return sGatherNodeMgr.HasUsableNodes(bot);

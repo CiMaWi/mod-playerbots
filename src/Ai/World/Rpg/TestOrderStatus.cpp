@@ -39,11 +39,11 @@ namespace
 // camp: the spot; quest: the quest in the bot's log, its first open objective at the place; gather: the node's spawn;
 // pvp: the capture point's object entry, or a load's source object for one delivery (0: the area of the place's zone);
 // flight: the bot's nearest flight master, which must be the order's (the case starts the bot at that master's town),
-// and one of its flights; vendor, trainer, banker, mail: an errand trip of one stop; wander_npc, roam: no place (the
-// status picks around the bot's start); fish: a fishing trip at the place, the entry its minutes (0:
+// and one of its flights; vendor, trainer, banker, mail, auction: an errand trip of one stop; wander_npc, roam: no
+// place (the status picks around the bot's start); fish: a fishing trip at the place, the entry its minutes (0:
 // Fish::TRIP_MINUTES)
-constexpr char const* STATUS_WORDS[] = {"grind",   "camp",   "quest", "gather",     "pvp",  "flight", "vendor",
-                                        "trainer", "banker", "mail",  "wander_npc", "roam", "fish"};
+constexpr char const* STATUS_WORDS[] = {"grind",   "camp",   "quest", "gather",  "pvp",        "flight", "vendor",
+                                        "trainer", "banker", "mail",  "auction", "wander_npc", "roam",   "fish"};
 
 int32 FirstOpenObjective(Player* bot, Quest const* quest)
 {
@@ -156,6 +156,8 @@ std::optional<NewRpgInfo::RpgData> OrderedStatus(Player* bot, TravelOrder const&
         stop.bankAfter = true;  // a deposit only: no vendor part
     else if (word == "mail")
         stop.mail = true;
+    else if (word == "auction")
+        stop.auction = true;
     else
     {
         refusal = "unknown status";
@@ -186,6 +188,7 @@ bool TravelOrders::StartStatus(PlayerbotAI* botAI, Player* bot, TravelOrder cons
     if (std::holds_alternative<NewRpgInfo::Errands>(*next))
     {
         BankMail::TownRun& run = botAI->bankMail.townRun;
+        botAI->bankMail.saleRun = {};
         run.recipe = run.casts = 0;
         run.post = run.crafted = run.postDue = run.began = false;
         run.held.clear();

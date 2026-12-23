@@ -100,11 +100,11 @@ inline bool HoldsUp(ThreatStop& stop, bool ownFlag, std::uint32_t nowMs, bool sh
 
 // Whether the bot goes past the threats: from HoldsUp until a flag that was down goes up (now it can be attacked: it
 // waits anew) or none was near for THREAT_FREE_MS
-inline bool GoesPast(ThreatStop& stop, bool ownFlag, bool near, std::uint32_t nowMs)
+inline bool GoesPast(ThreatStop& stop, bool ownFlag, bool anyNear, std::uint32_t nowMs)
 {
     if (!stop.passes)
         return false;
-    if (near)
+    if (anyNear)
         stop.nearMs = nowMs;
     if ((ownFlag && !stop.flagged) || nowMs - stop.nearMs >= THREAT_FREE_MS)
         stop = ThreatStop{};
@@ -177,9 +177,9 @@ inline Way NearPart(Way const& way)
 {
     if (way.count < 2)
         return way;
-    Way near = WayOf(way.points[0], way.points.data() + 1, way.count - 1, way.fresh);
-    near.cut = near.cut || way.cut;
-    return near;
+    Way part = WayOf(way.points[0], way.points.data() + 1, way.count - 1, way.fresh);
+    part.cut = part.cut || way.cut;
+    return part;
 }
 
 // Any threat of the near picture in the way

@@ -45,7 +45,7 @@ void NoteEndCovered(PlayerbotAI* botAI);
 // A service (a visit's or an errand's stop, an inn, a flight master, a quest's giver, ender or talk) is not a pick: a
 // bot whose flag is down goes to the one it came for beside a threat, for nobody may attack it. So the walk's threats
 // lose those that cover it. For a bot whose flag is up it is closed until the threat leaves or the walk's patience ends
-void OpenService(PlayerbotAI* botAI, NearThreats& near);
+void OpenService(PlayerbotAI* botAI, NearThreats& threats);
 // Whether a giver seen on the way is closed to the bot: its flag is up, a threat covers the giver and it is not the
 // service the bot came for
 bool ClosedByThreat(PlayerbotAI* botAI, Cover const& cover, WorldObject const* giver);

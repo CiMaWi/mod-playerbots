@@ -45,9 +45,9 @@ struct BotStateFacts
     bool casting = false;
     bool looting = false;     // A loot target is set.
     bool resting = false;     // Sitting with a food or drink aura.
-    bool travelling = false;  // Travel target on its way.
-    bool working = false;     // Travel target at its destination.
-    std::string questTitle;   // The travel destination's quest, when it has one.
+    bool travelling = false;  // Holds a trip.
+    bool working = false;     // Quests without a trip.
+    std::string questTitle;   // The quest its status works on, when one is picked.
     std::string zone;
     std::string area;
     uint32_t mapId = 0;
@@ -130,7 +130,8 @@ enum class BotStateTopic : uint8_t
 // One raw entry of a topic; the bridge module filters, cuts and names the fields. Times are seconds.
 //   Inventory:  name, value = quality, extra = stack count, code 1 = equipped (0 = in a bag); equipped items first,
 //               then bag items by quality, best first
-//   Quests:     name = title, value = objectives done, extra = needed, code 0 active, 1 complete, 2 failed
+//   Quests:     name = title, value = objectives done, extra = needed, code 0 active, 1 complete, 2 failed, 3 given
+//               up (up to three, after the log; text = the reason word, empty: none)
 //   Cooldowns:  name = spell name, value = seconds left (rounded up), longest first
 //   Strategies: name, code 1 = combat (0 = non-combat)
 //   Spells:     name, value = rank (0 = none); the known rank of each active class spell (not passive, shown in the
@@ -215,6 +216,7 @@ bool ReadBotStateTopic(ObjectGuid const& botGuid, BotStateTopic topic, std::stri
 // LC20a `past.event` (LC22a's input): one of the bot's major record rows with every bot that took part
 struct PastParticipant
 {
+    uint64_t guid = 0;  // ObjectGuid raw value
     std::string name;
     std::vector<std::string> traits;  // Trait words, strongest first (BridgeBotTraits)
     std::string colour;               // Its colour line of the event; empty: none yet
@@ -239,9 +241,21 @@ bool ReadPastEvent(ObjectGuid const& botGuid, uint32_t eventId, PastEvent& event
 std::vector<NameCandidate> CarriedItemNames(Player* bot);
 std::vector<NameCandidate> KnownSpellNames(Player* bot);
 
-// LC18a: a town the bot knows (the where topic's rule), named by text, as the literal "x,y,z,map" the planner takes;
-// nothing for an unknown or unmatched name, or while the planner's indexes are not built. World thread, an online bot.
-std::optional<std::string> KnownTownSpot(Player* bot, std::string const& text);
+// LC40: what a place name of an order's `place` or of the topic `route` means: a literal "x,y,z,map", a listed place
+// (ResolveName's rule, one on another map as elsewhere) or a town the bot knows (the where topic's rule).
+struct NamedPlace
+{
+    uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::string name;   // the place's own name; "position" for a literal
+    std::string order;  // what the planner takes: the literal as given, the listed name, a town's centre as a literal
+};
+
+// Nothing for an unknown or unmatched name, or for a town while the planner's indexes are not built. World thread, an
+// online bot.
+std::optional<NamedPlace> ResolvePlace(Player* bot, std::string const& text);
 }  // namespace PlayerbotBridge
 
 #endif

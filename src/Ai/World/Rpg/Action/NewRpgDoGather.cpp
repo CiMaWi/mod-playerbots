@@ -19,6 +19,7 @@
 #include "GameObject.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
+#include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -26,6 +27,7 @@
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
+#include "PlaceFeed.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -107,6 +109,12 @@ struct StopEnd
     bool taken{false};
     std::string_view cause;
 };
+void NoteHarvester(Player* bot, ObjectGuid::LowType stop)
+{
+    std::lock_guard<std::mutex> lock(harvestNotesMutex);
+    harvestNotes[stop] = {bot->GetGUID().GetCounter(), std::max<uint32>(getMSTime(), 1)};
+}
+
 // Whether the bot's own gather cast went at the spawn since it reached the stop (the record NoteHarvestCast keeps)
 bool OwnCastSince(Player* bot, ObjectGuid::LowType spawnId, uint32 reachMs)
 {
@@ -247,11 +255,16 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         return true;
     }
 
-    // Full bags: no general slot free (economy EC5: the bag fill limit is the lap's planning, a single take asks for
-    // room of its own, Gather::TakeRoom). Stop farming and let the maintenance logic (sell/destroy) catch up.
+    // Full bags: no general slot free and no held stack takes the stop's main yield (economy EC56: the take would be
+    // refused for room). Stop farming and let the maintenance logic (sell/destroy) catch up.
     // Strength SG8: full bags are the needs' matter and do not end an earning; it waits while the needs' trip (an
     // interlude, after which it goes on) or the bag upkeep makes room
-    bool const bagsFull = Gather::NoSlotFree(AI_VALUE(uint8, "bag space"));
+    std::uint32_t const stop = data.nodeSpawnId       ? data.nodeSpawnId
+                               : data.circuit.empty() ? 0
+                                                      : data.circuit[data.next % data.circuit.size()];
+    // without a stop yet (a bridge order's first tick) the next tick judges the one targeted
+    bool const bagsFull =
+        Gather::NoSlotFree(AI_VALUE(uint8, "bag space")) && stop && !GatherPassBy::StacksStop(bot, stop);
     bool const earns = Planner::EarnRuns(botAI);
     if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
         Planner::SituationChanged(botAI);
@@ -274,7 +287,10 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
 
     bool runPeriodicChecks = !data.lastPassiveCheck || GetMSTimeDiffToNow(data.lastPassiveCheck) > passiveCheckInterval;
     if (runPeriodicChecks)
+    {
         data.lastPassiveCheck = getMSTime();
+        PlaceFeed::NoteArrival(botAI);
+    }
 
     if (runPeriodicChecks && LetGoCovered(data))
         return true;
@@ -666,8 +682,11 @@ void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
     if (node.IsCreatureOrVehicle())
     {
         auto* data = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data);
-        Creature* creature = data && data->creatureEntry ? botAI->GetCreature(node) : nullptr;
-        if (!creature || creature->GetEntry() != data->creatureEntry)
+        Creature* creature = botAI->GetCreature(node);
+        // Every skin is noted by its creature stop's key, so a bot that let the hide through knows its taker (EC57)
+        if (creature && creature->GetSpawnId())
+            NoteHarvester(botAI->GetBot(), creature->GetSpawnId() | Gather::CREATURE_STOP);
+        if (!creature || !data || !data->creatureEntry || creature->GetEntry() != data->creatureEntry)
             return;
         if (data->targetGuid.IsEmpty() && creature->isTappedBy(botAI->GetBot()))
         {
@@ -682,10 +701,18 @@ void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
     if (!go)
         return;
     // A node: the record, which the stop that resolves reads (DownStop), whether the status targets it yet or not
-    if (!go->GetSpawnId())
-        return;
+    if (go->GetSpawnId())
+        NoteHarvester(botAI->GetBot(), go->GetSpawnId());
+}
+
+ObjectGuid::LowType NewRpgDoGatherAction::LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs, uint32& agoMs)
+{
     std::lock_guard<std::mutex> lock(harvestNotesMutex);
-    harvestNotes[go->GetSpawnId()] = {botAI->GetBot()->GetGUID().GetCounter(), std::max<uint32>(getMSTime(), 1)};
+    auto const note = harvestNotes.find(spawnId);
+    if (note == harvestNotes.end())
+        return 0;
+    agoMs = GetMSTimeDiffToNow(note->second.ms);
+    return agoMs <= withinMs ? note->second.bot : 0;
 }
 
 void NewRpgDoGatherAction::ResolveStop(NewRpgInfo::DoGather& data, bool taken, bool writeOff, std::string_view cause)
