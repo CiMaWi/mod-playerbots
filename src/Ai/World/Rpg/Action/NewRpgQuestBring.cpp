@@ -79,6 +79,20 @@ Planner::QuestObjective const* WorkedObjective(NewRpgInfo::DoQuest const& data,
                : nullptr;
 }
 
+// Whether the bags hold every part of what the objective's item is made of
+bool HoldsParts(Player* bot, uint32 questId, Planner::QuestIndex const& index, Planner::QuestObjective const& objective)
+{
+    Planner::QuestRecord const* const record = index.Find(questId);
+    return record && std::all_of(objective.bring.parts.begin(), objective.bring.parts.end(),
+                                 [&](std::int32_t slot)
+                                 {
+                                     for (Planner::QuestObjective const& part : record->objectives)
+                                         if (part.poiIndex == slot)
+                                             return bot->GetItemCount(part.target) >= part.count;
+                                     return true;
+                                 });
+}
+
 Turn TurnNow(NewRpgInfo::DoQuest const& data, BringHow how)
 {
     return Planner::QuestBrings::TurnOf(how, data.broughtAt != 0,
@@ -282,6 +296,14 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     return true;
 }
 
+bool NewRpgDoQuestAction::MakesHere(NewRpgInfo::DoQuest const& data)
+{
+    std::shared_ptr<Planner::QuestIndex const> index;
+    Planner::QuestObjective const* const objective = WorkedObjective(data, index);
+    return objective && objective->bring.how == BringHow::Make && !objective->bring.entries.empty() &&
+           bot->GetItemCount(objective->bring.entries.front()) && HoldsParts(bot, data.questId, *index, *objective);
+}
+
 bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place)
 {
     if (bot->IsInCombat() || ItemUse::Pending(bot) || LootsBrought(data))
@@ -328,6 +350,15 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             return WalkOn(data, place, yards, false, data.place, bring.reach);
         if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
+        if (bring.how == BringHow::Make && !HoldsParts(bot, data.questId, *index, *objective))
+        {
+            // The parts are used up and more items are wanted: an order's next count drops this, a lone quest takes its
+            // next step, the next parts
+            if (data.order)
+                return false;
+            LeavePlace(data);
+            return true;
+        }
         data.useAskedAt = getMSTime();
         data.useWaitMs = 0;
         Item* const item = bot->GetItemByEntry(via);

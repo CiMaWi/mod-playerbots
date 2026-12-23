@@ -33,6 +33,7 @@
 #include "GridTerrainData.h"
 #include "Group.h"
 #include "ItemUsageValue.h"
+#include "ItemUse.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -327,6 +328,14 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
 
     if (!data.lastReachPOI)
     {
+        // An item is put together where the bot holds its parts, not where they come from
+        if (brings && MakesHere(data))
+        {
+            if (ItemUse::Pending(bot))
+                return false;
+            if (BringHere(data, data.pos))
+                return true;
+        }
         float const yards = bot->GetDistance(data.pos);
         if (yards > QUEST_ARRIVE_YARDS)
             return WalkOn(data, data.pos, yards, false, data.place, QUEST_ARRIVE_YARDS);

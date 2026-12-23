@@ -204,6 +204,8 @@ protected:
     // and the same for the open needs of an arrived order
     bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageBring(NewRpgInfo::DoQuest& data);
+    // Whether the item worked on can be made at once: that needs no place, only its parts in the bags
+    bool MakesHere(NewRpgInfo::DoQuest const& data);
     bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
     bool WorkBring(NewRpgInfo::DoQuest& data);
     // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
