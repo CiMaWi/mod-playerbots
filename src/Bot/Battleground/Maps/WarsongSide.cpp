@@ -96,26 +96,37 @@ public:
         rules.MusterAt = MUSTER[team];
         if (rules.OneLane)
             rules.Lane = LaneFor(team, state);
+        if (rules.QuietLane)
+            rules.CarryLane = QuietLane(state);
         return WarsongRulesFor(rules, _bothOutSinceMs ? std::optional(state.NowMs - *_bothOutSinceMs) : std::nullopt,
                                aim, state.Members.size());
     }
 
 private:
-    // The way with the fewest known enemies, for a while; dice among equals
-    uint8 LaneFor(TeamId team, SideState const& state)
+    // The way with the fewest known enemies; dice among equals
+    static uint8 QuietLane(SideState const& state)
     {
-        auto& [lane, sinceMs] = _lanes[team];
-        if (lane != ANY_LANE && state.NowMs - sinceMs < LANE_MS)
-            return lane;
         std::array<int, LANES.size()> foes{};
         for (size_t i = 0; i < LANES.size(); ++i)
             foes[i] = state.Enemies(LANES[i]).Number;
         int const fewest = *std::min_element(foes.begin(), foes.end());
+        uint8 lane = 0;
         uint32 equal = 0;
         for (size_t i = 0; i < LANES.size(); ++i)
             if (foes[i] == fewest && urand(1, ++equal) == 1)
                 lane = static_cast<uint8>(i);
-        sinceMs = state.NowMs;
+        return lane;
+    }
+
+    // One for a while, so that a group which sets out together takes the same
+    uint8 LaneFor(TeamId team, SideState const& state)
+    {
+        auto& [lane, sinceMs] = _lanes[team];
+        if (lane == ANY_LANE || state.NowMs - sinceMs >= LANE_MS)
+        {
+            lane = QuietLane(state);
+            sinceMs = state.NowMs;
+        }
         return lane;
     }
 

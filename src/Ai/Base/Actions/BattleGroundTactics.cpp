@@ -4216,9 +4216,11 @@ void BGTactics::UpdateWsgRouteLane()
     uint32 now = getMSTime();
     constexpr uint32 avoidWindow = 20 * IN_MILLISECONDS;
     bool avoidPreviousPath = _wsgAvoidPath && now - _wsgAvoidMs < avoidWindow;
-    std::optional<BgSide::Task> const task =
-        _wsgCarrying ? std::nullopt : AI_VALUE(std::optional<BgSide::Task>, "side task");
-    MidfieldLane const* chosen = task && task->Lane < lanes.size() ? &lanes[task->Lane] : nullptr;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    MidfieldLane const* chosen =
+        task && task->Lane < lanes.size() && _wsgCarrying == (task->Key.Kind == BgSide::TaskKind::Carry)
+            ? &lanes[task->Lane]
+            : nullptr;
     bool const isGiven = chosen;
     uint32 lowestDanger = UINT32_MAX;
     uint32 equalChoices = 0;

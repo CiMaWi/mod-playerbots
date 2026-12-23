@@ -33,6 +33,8 @@ struct MapRules
     std::optional<Point> MusterAt;
     bool OneLane = false;       // who goes for their flag crosses the field on one way
     uint8_t Lane = ANY_LANE;    // that one
+    bool QuietLane = false;     // our carrier takes the way with the fewest enemies the side knows of
+    uint8_t CarryLane = ANY_LANE;
     uint8_t Hunters = 4;        // after the carrier of our flag
     uint8_t FallenHands = 2;    // at a flag that lies on the ground
     bool RestEscorts = false;   // on a map without places: who is left goes with our carrier, else to the middle
@@ -283,6 +285,8 @@ private:
         task.Key.AboutFlag = true;
         if (task.Key.Kind == TaskKind::Take)
             task.Lane = _rules.Lane;
+        else if (task.Key.Kind == TaskKind::Carry)
+            task.Lane = _rules.CarryLane;
         task.Tools = _rules.CarrierTools && task.Key.Kind == TaskKind::Carry;
         task.FittestTakes = _rules.FittestTakes && task.Key.Kind == TaskKind::Take;
         task.Key.FlagOf = flag.Owner;

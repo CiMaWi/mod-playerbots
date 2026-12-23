@@ -15,7 +15,9 @@
 namespace BgSide
 {
 constexpr float MUSTER_RADIUS = 30.0f;
-constexpr float MUSTER_PASSED = 40.0f;  // this much nearer to the goal than the point is: it does not turn back
+constexpr float MUSTER_PASSED = 40.0f;      // this much nearer to the goal than the point is: on its way
+constexpr float MUSTER_NEAR_GOAL = 150.0f;  // from here on nobody turns back
+constexpr int MUSTER_FEWEST = 3;            // who go on without the others
 
 class Muster
 {
@@ -28,7 +30,7 @@ public:
     };
 
     // Who of the goers waits at the point or is on its way there; the others are to go on. They set out when `least` of
-    // them (or all, when they are fewer) are there, or `longestMs` after the first came.
+    // them (or all, when they are fewer) are there, or, once a few are, `longestMs` after the first came.
     std::vector<MemberId> Waiting(std::vector<Goer> const& goers, Point const& at, Point const& goal, int least,
                                   uint32_t longestMs, uint32_t nowMs)
     {
@@ -37,17 +39,26 @@ public:
                           return std::none_of(goers.begin(), goers.end(),
                                               [&](Goer const& goer) { return goer.Id == id && goer.Alive; });
                       });
+        int const all = static_cast<int>(goers.size());
+        int const fewest = std::min(MUSTER_FEWEST, all);
+        auto const isPast = [&](Goer const& goer)
+        { return _gone.contains(goer.Id) || Straight(goer.At, goal) < Straight(at, goal) - MUSTER_PASSED; };
+        auto const isNear = [&](Goer const& goer) { return Straight(goer.At, goal) < MUSTER_NEAR_GOAL; };
+        bool const manyPast = std::count_if(goers.begin(), goers.end(),
+                                            [&](Goer const& goer) { return goer.Alive && isPast(goer); }) >= fewest;
         int here = 0;
         std::vector<MemberId> waiting;
         for (Goer const& goer : goers)
         {
-            if (!goer.Alive || _gone.contains(goer.Id))
+            if (!goer.Alive)
                 continue;
-            if (Straight(goer.At, goal) < Straight(at, goal) - MUSTER_PASSED)
+            if (isNear(goer) || (isPast(goer) && manyPast))
             {
                 _gone.insert(goer.Id);
                 continue;
             }
+            // One or two who are left of a group turn back for the next one
+            _gone.erase(goer.Id);
             waiting.push_back(goer.Id);
             here += Straight(goer.At, at) <= MUSTER_RADIUS;
         }
@@ -58,7 +69,7 @@ public:
         }
         if (!_firstMs)
             _firstMs = nowMs;
-        if (here < std::min<int>(least, static_cast<int>(goers.size())) && nowMs - *_firstMs < longestMs)
+        if (here < std::min(least, all) && (here < fewest || nowMs - *_firstMs < longestMs))
             return waiting;
         for (Goer const& goer : goers)
             if (goer.Alive && Straight(goer.At, at) <= MUSTER_RADIUS)
