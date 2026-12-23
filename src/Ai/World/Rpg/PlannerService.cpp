@@ -1917,6 +1917,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         goals, goal.kind, executor,
         {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr || startRefused},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
     NoteStalled(bot, goals);
@@ -4786,7 +4787,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
         ++state.stateVersion;
         state.AskPlan(ASK_SITUATION);
         if (state.goals)
+        {
             state.goals->situationChanged = true;
+            GoalApply::EndSickStone(*state.goals, sick);
+        }
     }
     // Groups-2 GR18: a person's invitation no plan answered within its bound is declined `busy` (one atomic load while
     // none is held)
@@ -4906,9 +4910,11 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, bool const sick, std::function
     uint32 const sinceSnapshot = getMSTimeDiff(state.lastSnapshotMs, now);
     bool const first = !state.lastSnapshotMs;
     // Questing-4 QU35: a plan is asked for at moments (AskPlan), with one clock since planner-3 PV3 (PV.1): a bot in a
-    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start
+    // fallback status asks every FALLBACK_ASK_MS, so its idling ends at the first plan with an option that can start;
+    // the same clock asks for a refused stone's next try (planner-5 PY25)
     if (!first && state.goals &&
-        GoalApply::FallbackAskDue(state.goals->inFallback, sinceSnapshot, FallbackAskMsOf(botAI->testConstraints)))
+        GoalApply::FallbackAskDue(state.goals->inFallback || GoalApply::StoneWaits(*state.goals), sinceSnapshot,
+                                  FallbackAskMsOf(botAI->testConstraints)))
         state.AskPlan(ASK_OTHER);
     bool const due = first || state.snapshotDue;
     if (GoalsDataReady())

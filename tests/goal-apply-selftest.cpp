@@ -4012,6 +4012,74 @@ HomeSearch SearchHome(HomeRule const& rule, std::uint32_t seed, std::size_t sequ
     return got;
 }
 
+// Planner-5 PY25: a stone refused at its cast waits for its next try: the plan is asked at the fallback's clock with
+// the situation as its moment, until a stone's errand starts, the sickness ends or a bind's stone is offered no more
+void StoneRefusedRetry()
+{
+    using namespace Goals;
+    auto const stone = [](std::string_view reason, bool forced)
+    {
+        Option option;
+        option.kind = GoalKind::Errand;
+        option.minutes = 2.0f;
+        option.level = forced ? NeedLevel::None : NeedLevel::Pressing;
+        option.forced = forced;
+        option.reason = reason;
+        return option;
+    };
+    auto const planOf = [](std::vector<Option> options)
+    {
+        auto plan = std::make_shared<GoalPlan>();
+        plan->ranked.ok = true;
+        plan->ranked.options = std::move(options);
+        return plan;
+    };
+    Option rest;
+    rest.kind = GoalKind::SickWait;
+    rest.fallback = true;
+    rest.reason = SICK_REASON;
+    auto const sickPlan = planOf({stone(SICK_HEARTH_REASON, false), rest});
+    auto const verdict = [&](BotGoals const& goals)
+    {
+        ReplanInput in;
+        in.current = {GoalKind::SickWait, 0, 0.0f, false, false};
+        in.fresh = &sickPlan->ranked;
+        in.delta = MomentsOf(goals);
+        return ReplanDecision(in).verdict;
+    };
+
+    BotGoals goals;
+    goals.slot.Set(GoalOf(GoalKind::SickWait, 0, Source::Planner));
+    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Refused, Refusal::Trip);
+    NoteStoneStart(goals, "repair_due", StartResult::Refused, Refusal::Stone);
+    bool const silentBefore = !StoneWaits(goals) && verdict(goals) == ReplanVerdict::Stay;
+    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Refused, Refusal::Stone);
+    SpendMoments(goals);
+    Check(silentBefore && StoneWaits(goals) && !FallbackAskDue(StoneWaits(goals), FALLBACK_ASK_MS - 1) &&
+              FallbackAskDue(StoneWaits(goals), FALLBACK_ASK_MS) && MomentsOf(goals).situation &&
+              verdict(goals) == ReplanVerdict::Switch,
+          "PY25: a refused stone is asked for again after the fallback's clock, with a moment, and the plan switches "
+          "from the sick rest to it");
+    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::NotYet, Refusal::Start);
+    bool const waitsOn = StoneWaits(goals);
+    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Started, Refusal::Stone);
+    Check(waitsOn && !StoneWaits(goals) && verdict(goals) == ReplanVerdict::Stay,
+          "PY25: a try that could not start yet keeps the wait; the started stone ends it");
+    NoteStoneStart(goals, SICK_HEARTH_REASON, StartResult::Refused, Refusal::Stone);
+    EndSickStone(goals, true);
+    bool const whileSick = StoneWaits(goals);
+    EndSickStone(goals, false);
+    Check(whileSick && !StoneWaits(goals) && !FallbackAskDue(StoneWaits(goals), FALLBACK_ASK_MS),
+          "PY25: no asking after the sickness ends");
+    NoteStoneStart(goals, BOUND_HEARTH_REASON, StartResult::Refused, Refusal::Stone);
+    EndSickStone(goals, false);
+    TakePlan(goals, planOf({stone(BOUND_HEARTH_REASON, true)}), 1000);
+    bool const offered = StoneWaits(goals);
+    TakePlan(goals, planOf({rest}), 2000);
+    Check(offered && !StoneWaits(goals),
+          "PY25: a bind's stone waits without sickness while the plan offers it, and ends when it does not");
+}
+
 void NoOptionHome()
 {
     namespace H = Planner::GoalHarness;
@@ -4291,6 +4359,7 @@ int main()
 {
     QuestingMember();
     NoOptionHome();
+    StoneRefusedRetry();
     SquareKeys();
     RouteRules();
     RouteSwitch();

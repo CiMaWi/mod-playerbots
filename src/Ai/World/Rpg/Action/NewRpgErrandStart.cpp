@@ -1078,7 +1078,8 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word, bool 
               casting ? casting->GetSpellInfo()->Id : 0);
     if (!cast)
     {
-        // NQ5: the use itself failed (a moving bot is only stopped by it): the next plan casts
+        // NQ5: the use itself failed (a moving bot is only stopped by it): a plan asked after 30 s tries
+        // again (planner-5 PY25, GoalApply::NoteStoneStart)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", "stone",
                            static_cast<float>(Planner::Goals::GoalKind::Errand));
         return false;

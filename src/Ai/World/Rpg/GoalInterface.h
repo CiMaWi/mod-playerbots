@@ -903,6 +903,15 @@ inline SessionEnd SessionEndOf(SessionRun const& run, double minutes, std::uint3
     return minutes >= run.minutes ? SessionEnd::Time : SessionEnd::Running;
 }
 
+// Planner-5 PY25: a stone refused at its cast, by the kind that sent the bot: a sick bot's ends with the sickness, a
+// bind's (the no-option bound) when the plan offers it no more
+enum class StoneRefused : std::uint8_t
+{
+    None,
+    Sick,
+    Bound
+};
+
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
 struct BotGoals
 {
@@ -931,10 +940,11 @@ struct BotGoals
     std::uint32_t lastFallbackMs{0};
     std::uint32_t planVersion{0};  // the bot's state version its plan answers (Planner::BotState::stateVersion)
     bool situationChanged{false};  // level, zone, life or group changed since the last plan decided (MomentsOf)
-    bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since then
-    bool checkpoint{false};        // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
-    bool stall{false};             // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
-    bool group{false};             // groups and guilds WS13c (WS.34): the bot joined a questing group since then
+    StoneRefused stoneRefused{StoneRefused::None};  // PY25: waits for its next try (NoteStoneStart, StoneWaits)
+    bool orderEnded{false};                         // questing-4 QU34: the order a switch waited for ended since then
+    bool checkpoint{false};  // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
+    bool stall{false};       // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
+    bool group{false};       // groups and guilds WS13c (WS.34): the bot joined a questing group since then
     // Questing-4 QU37c: the route orders done (the variation draw's seed) and whether a variation was taken since the
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
@@ -1252,6 +1262,11 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
     goals.lastRejected = false;
     goals.lastFailed = false;
     goals.plan = std::move(plan);
+    // PY25: a bind's stone the plan offers no more is waited for no longer
+    if (goals.stoneRefused == StoneRefused::Bound && goals.plan && goals.plan->ranked.ok &&
+        std::none_of(goals.plan->ranked.options.begin(), goals.plan->ranked.options.end(),
+                     [](Goals::Option const& option) { return option.reason == Goals::BOUND_HEARTH_REASON; }))
+        goals.stoneRefused = StoneRefused::None;
     goals.planMs = planMs;
     at.memory = HeldPlanMemory(goals, std::move(at.memory));  // against this plan's time, as its orders' starts read it
     RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
@@ -1413,13 +1428,23 @@ inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool starte
         BreakOrder(goals.route);
 }
 
+// Planner-5 PY25: while a refused stone waits, the plan is asked at the fallback's clock (FallbackAskDue) and every
+// plan finds the situation changed, so that a replan may switch to it
+inline bool StoneWaits(BotGoals const& goals) { return goals.stoneRefused != StoneRefused::None; }
+
+inline void EndSickStone(BotGoals& goals, bool sick)
+{
+    if (!sick && goals.stoneRefused == StoneRefused::Sick)
+        goals.stoneRefused = StoneRefused::None;
+}
+
 // Questing-4 QU35 (review note 2): the moments a fresh plan is put up against (Goals::Delta). They are spent only where
 // a plan decides (a Take, a Replan, the idle step's full choice): a Keep leaves them for the next plan, since no clock
 // ranks the goal again
 inline Goals::Delta MomentsOf(BotGoals const& goals)
 {
     Goals::Delta moments;
-    moments.situation = goals.situationChanged;
+    moments.situation = goals.situationChanged || StoneWaits(goals);
     moments.orderEnd = goals.orderEnded;
     moments.checkpoint = goals.checkpoint;
     moments.stall = goals.stall;
@@ -2701,6 +2726,18 @@ enum class StartResult : std::uint8_t
     Retry,       // its kind failed as an interlude within the retry time (RetryWaits)
     NotYet       // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
 };
+
+// Planner-5 PY25: what a start of a stone's errand leaves: refused at the cast it waits, started it is over; a try
+// that could not start yet leaves the wait as it was
+inline void NoteStoneStart(BotGoals& goals, std::string_view reason, StartResult result, Refusal path)
+{
+    if (!Goals::HearthErrandReason(reason))
+        return;
+    if (result == StartResult::Started)
+        goals.stoneRefused = StoneRefused::None;
+    else if (result == StartResult::Refused && path == Refusal::Stone)
+        goals.stoneRefused = reason == Goals::BOUND_HEARTH_REASON ? StoneRefused::Bound : StoneRefused::Sick;
+}
 
 // The SwitchNotStarted row's word (PlannerService NoteNotStarted): no_option for a plan without one, else the result's,
 // and for a refused start the path that refused (planner-4 PW1). Pure
