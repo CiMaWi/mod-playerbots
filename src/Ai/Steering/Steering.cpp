@@ -76,6 +76,8 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SteeringSourceRules.h"
+#include "SteeringStore.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"

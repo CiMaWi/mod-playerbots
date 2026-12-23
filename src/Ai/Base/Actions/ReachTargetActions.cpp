@@ -15,6 +15,7 @@
 #include "PvpValues.h"
 #include "ServerFacade.h"
 #include "Steering.h"
+#include "SteeringStore.h"
 #include "Timer.h"
 #include "WorldLog.h"
 

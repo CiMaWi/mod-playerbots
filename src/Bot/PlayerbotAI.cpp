@@ -145,7 +145,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StallLog.h"
-#include "Steering.h"
+#include "SteeringStore.h"
 #include "SurvivalWatch.h"
 #include "TacticHooks.h"
 #include "TestCaster.h"

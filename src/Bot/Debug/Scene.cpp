@@ -32,6 +32,7 @@
 #include "SceneFormat.h"
 #include "Steering.h"
 #include "SteeringRules.h"
+#include "SteeringStore.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"

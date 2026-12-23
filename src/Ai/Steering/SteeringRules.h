@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 #ifdef STEERING_RULES_MUTANTS
 #include <chrono>
