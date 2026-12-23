@@ -226,8 +226,8 @@ bool FriendOrGuildMate(Player* bot, uint32 asker)
 
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
 // takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. A
-// test's bot reads only its crew's offers (TestConstraints::ReadsOffer)
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
+// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
                                        uint32 crew)
 {
@@ -278,7 +278,7 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
 // at Ready (WD26), may ask a party for: the catalogue's offered entries in its level band, with its faction's facts,
 // the tier by the core's disables (as OffersOf reads it), its meeting place and whether it is a first visit. The job
 // fills the quests and the walks and checks the members' band (Goals::FillDungeons, DungeonPartyOf). O(catalogue) per
-// snapshot. A bot under a test's constraints asks only under asks (TestConstraints::MayAskDungeon)
+// snapshot. An isolated test bot asks only under asks (TestConstraints::MayAskDungeon)
 std::vector<Goals::DungeonCandidate> DungeonsOf(Player* bot, TestConstraints::Set constraints)
 {
     std::vector<Goals::DungeonCandidate> candidates;
@@ -1076,7 +1076,9 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
     // job adds the trainer's spells
     situation.questsHeld = !TestConstraints::QuestChoicesAllowed(botAI->testConstraints);  // a test's noquest
     situation.fightsHeld = !TestConstraints::StartsFights(botAI->testConstraints);         // a test's nofight
-    situation.questingOnly = sPlayerbotAIConfig.Lone.TestQuestingOnly;  // the questing test's setting (WQ37)
+    // The questing test's setting (WQ37) or a test's questonly
+    situation.questingOnly =
+        TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);
     situation.governed = botAI->KeepsPossessions();
     // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
     // check (Goals::OfferRefusal); a test's joins takes every one it may take

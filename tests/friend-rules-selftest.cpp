@@ -218,6 +218,51 @@ void Cap()
     Check(!book.Find(10, 39) && Erased(changes, PairKey(10, 39)), "set 0 erases the pair");
 }
 
+// Who was a friend before they set out: twice the friend score, never less than the pair has, within the cap
+void Befriended()
+{
+    Tuning tuning = Small();
+    tuning.pointsPerGroupMinute = 0;  // no hidden way through the minutes
+    Book book;
+    Changes changes;
+    book.Befriend(2, 1, 100, tuning, changes);
+    Pair const* pair = book.Find(1, 2);
+    Check(pair && pair->score == 20 && pair->firstMet == 100 && pair->lastMet == 100 && !pair->groupSeconds &&
+              !pair->goals && changes.size() == 1 && !Erased(changes, PairKey(1, 2)),
+          "befriend: a new pair at twice the friend score, met now, no tallies, one row to write");
+    book.Befriend(1, 1, 100, tuning, changes);
+    book.Befriend(0, 1, 100, tuning, changes);
+    Check(book.Size() == 1, "befriend: no pair of one bot or with nobody");
+
+    // A pair that knows each other is raised to it, a stronger one keeps its score; the fading comes first
+    book.Set(3, 4, 100, 60, tuning, changes);
+    book.Goal(3, 4, 100, tuning, changes);
+    book.Befriend(3, 4, 100, tuning, changes);
+    Check(book.Find(3, 4)->score == 20 && book.Find(3, 4)->goals == 1 && book.Find(3, 4)->groupSeconds == 3600,
+          "befriend: a weaker pair is raised, its tallies stay");
+    book.Goal(3, 4, 100, tuning, changes);
+    book.Befriend(3, 4, 100, tuning, changes);
+    Check(book.Find(3, 4)->score == 35, "befriend: a stronger pair keeps its score");
+    book.Befriend(1, 2, 600, tuning, changes);
+    Check(book.Find(1, 2)->score == 20 && book.Find(1, 2)->lastMet == 600, "befriend: a faded pair is raised again");
+
+    Tuning low = Small();
+    low.maxScore = 15;
+    Book capped;
+    capped.Befriend(1, 2, 100, low, changes);
+    Check(capped.Find(1, 2)->score == 15, "befriend: never over the highest score");
+
+    // The cap holds: a third friend at the same score, met last, takes the place of one met before
+    Book full;
+    changes.clear();
+    full.Befriend(1, 2, 100, tuning, changes);
+    full.Befriend(1, 3, 101, tuning, changes);
+    full.Befriend(1, 4, 102, tuning, changes);
+    Check(full.FriendCount(1, 102, tuning) == 2 && full.Find(1, 4) && Erased(changes, PairKey(1, 2)),
+          "befriend: the friend cap holds");
+    Invariants(full, 102, tuning, "befriend");
+}
+
 // The view equals FriendsOf of every bot of the book, and lists no bot without pairs
 bool ViewMatches(FriendView const& view, Book const& book, uint32_t now, Tuning const& tuning)
 {
@@ -300,6 +345,7 @@ int main()
     Scores();
     Fading();
     Cap();
+    Befriended();
     View();
     Grammar();
     std::cout << "friend-rules: " << passed << " passed, " << failed << " failed\n";

@@ -4,20 +4,17 @@
  * or (at your option) any later version.
  */
 
-// Standalone check of the lifecycle rules (src/Bot/LifecycleRules.h): one case per cell of the table of events by
-// kind of random bot (the consolidation plan's bot-kind design, 4.1, plus upstream's bot), the eight console commands
-// for each kind, creation due for a new character, a bot made at a level and an established bot, the creation step
-// by the character's origin (stream, replacement, made at level, startup fill: global progression GP14), and the kind
-// by its inputs.
+// Standalone check of the lifecycle rules (src/Bot/LifecycleRules.h): the events a login schedules by kind of random
+// bot, the eight console commands for each kind, creation due for a new character, a bot made at a level and an
+// established bot, the creation step by the character's origin (stream, replacement, made at level, startup fill:
+// global progression GP14), the list of bots still to be created, and the kind by its inputs.
 #include <iostream>
 #include <string>
 
 #include "LifecycleRules.h"
 
 using LifecycleRules::ConsoleCommand;
-using LifecycleRules::Event;
 using LifecycleRules::Kind;
-using LifecycleRules::Outcome;
 
 namespace
 {
@@ -36,66 +33,17 @@ void Check(bool condition, std::string const& name)
     std::cout << "FAIL: " << name << "\n";
 }
 
-// The outcome is the same whatever creation due and the level say
-bool Always(Kind kind, Event event, Outcome outcome)
+void CheckLogin()
 {
-    for (bool creationDue : {false, true})
-        for (bool belowMin : {false, true})
-            if (LifecycleRules::WhenDue(kind, event, creationDue, belowMin) != outcome)
-                return false;
-    return true;
-}
-
-bool LoginRandomize(Kind kind, bool creationDue) { return LifecycleRules::AtLogin(kind, creationDue).randomize; }
-bool LoginTeleport(Kind kind, bool creationDue) { return LifecycleRules::AtLogin(kind, creationDue).teleport; }
-
-bool LoginNever(bool (*field)(Kind, bool), Kind kind) { return !field(kind, false) && !field(kind, true); }
-bool LoginAlways(bool (*field)(Kind, bool), Kind kind) { return field(kind, false) && field(kind, true); }
-
-void CheckTable()
-{
-    using LifecycleRules::WhenDue;
-
-    // Persistent bot: randomized once, as its creation; never teleported, revived or refreshed
-    Kind kind = Kind::Persistent;
-    Check(LoginRandomize(kind, true) && !LoginRandomize(kind, false) &&
-              WhenDue(kind, Event::Randomize, true, false) == Outcome::Creation &&
-              WhenDue(kind, Event::Randomize, false, false) == Outcome::None,
-          "persistent: randomize once, as its creation");
-    Check(LoginNever(LoginTeleport, kind) && Always(kind, Event::Teleport, Outcome::None),
-          "persistent: teleport never");
-    Check(Always(kind, Event::Death, Outcome::ReleaseAndRunBack), "persistent: dead and revive never");
-
-    // Arena server: never randomized; teleport and revive as upstream
-    kind = Kind::ArenaServer;
-    Check(LoginNever(LoginRandomize, kind) && Always(kind, Event::Randomize, Outcome::None),
-          "arena server: randomize never");
-    Check(LoginAlways(LoginTeleport, kind) && Always(kind, Event::Teleport, Outcome::RefreshAndTeleport),
-          "arena server: teleport as today");
-    Check(Always(kind, Event::Death, Outcome::ReviveByEvents), "arena server: dead and revive as today");
-
-    // Arena lab: the login schedules as upstream; at or above the minimum level nothing runs but the revive in
-    // place, below it a new character gets upstream's first randomize
-    kind = Kind::ArenaLab;
-    Check(LoginAlways(LoginRandomize, kind) && WhenDue(kind, Event::Randomize, false, true) == Outcome::Randomize &&
-              WhenDue(kind, Event::Randomize, true, true) == Outcome::Randomize &&
-              WhenDue(kind, Event::Randomize, false, false) == Outcome::None &&
-              WhenDue(kind, Event::Randomize, true, false) == Outcome::None,
-          "arena lab: randomize only a new character below the minimum level");
-    Check(WhenDue(kind, Event::Teleport, false, false) == Outcome::None &&
-              WhenDue(kind, Event::Teleport, true, false) == Outcome::None,
-          "arena lab: teleport never at the minimum level");
-    Check(WhenDue(kind, Event::Death, false, false) == Outcome::ReviveInPlace &&
-              WhenDue(kind, Event::Death, false, true) == Outcome::ReviveByEvents,
-          "arena lab: revived where it stands");
-
-    // Upstream's bot: upstream's lifecycle
-    kind = Kind::Upstream;
-    Check(LoginAlways(LoginRandomize, kind) && Always(kind, Event::Randomize, Outcome::Randomize),
-          "upstream: randomize and reschedule");
-    Check(LoginAlways(LoginTeleport, kind) && Always(kind, Event::Teleport, Outcome::RefreshAndTeleport),
-          "upstream: refresh and teleport for the level");
-    Check(Always(kind, Event::Death, Outcome::ReviveByEvents), "upstream: dead and revive");
+    auto const schedules = [](Kind kind, bool randomize, bool teleport)
+    {
+        LifecycleRules::LoginSchedule const login = LifecycleRules::AtLogin(kind);
+        return login.randomize == randomize && login.teleport == teleport;
+    };
+    Check(schedules(Kind::Persistent, false, false), "login: a persistent bot gets no event");
+    Check(schedules(Kind::ArenaServer, false, true), "login: arena server, teleport only");
+    Check(schedules(Kind::ArenaLab, true, true), "login: arena lab, both");
+    Check(schedules(Kind::Upstream, true, true), "login: upstream, both");
 }
 
 void CheckConsole()
@@ -108,8 +56,8 @@ void CheckConsole()
     static Name const NAMES[] = {
         {"init", ConsoleCommand::Init},         {"level", ConsoleCommand::Level},
         {"levelup", ConsoleCommand::LevelUp},   {"refresh", ConsoleCommand::Refresh},
-        {"teleport", ConsoleCommand::Teleport}, {"grind", ConsoleCommand::Grind},
-        {"revive", ConsoleCommand::Revive},     {"change_strategy", ConsoleCommand::ChangeStrategy}};
+        {"teleport", ConsoleCommand::Teleport}, {"revive", ConsoleCommand::Revive},
+        {"change_strategy", ConsoleCommand::ChangeStrategy}};
     struct KindName
     {
         char const* name;
@@ -150,42 +98,21 @@ void CheckCreation()
     Check(!LifecycleRules::CreationDue(false, false, 3600), "no creation: an hour played");
     Check(!LifecycleRules::CreationDue(false, false, 500000), "no creation: an established bot");
 
-    // Upkeep WU35, the night's candidates, each against CreationDue and WhenDue (before WU35 the first two gave
-    // Creation: the mark held whatever the played time, and a new character's creation repeated when its randomize
-    // event ran out)
-    auto const outcome = [](bool due)
-    { return LifecycleRules::WhenDue(LifecycleRules::Kind::Persistent, LifecycleRules::Event::Randomize, due, false); };
-    // marked made_at_level, 2 h played: the mark is dropped (a decision row), no creation, at once
+    // marked made_at_level, 2 h played: the mark is dropped (a decision row), no creation
     Check(CreationStepOf(false, true, false, 7200) == CreationStep::DropMark,
           "WU35: a played marked bot drops its mark");
-    Check(outcome(LifecycleRules::CreationDue(false, true, 7200)) == LifecycleRules::Outcome::None,
-          "WU35: no Creation for a played character with the mark");
-    Check(LifecycleRules::StepsAtOnce(CreationStepOf(false, true, false, 7200), true), "WU35: the drop does not wait");
-    // created 10 min ago, the randomize event run out: the created mark holds, whatever the played time
+    Check(!LifecycleRules::CreationDue(false, true, 7200), "WU35: no creation for a played character with the mark");
+    // the created mark holds, whatever the played time and the other marks
     Check(CreationStepOf(true, false, false, 600) == CreationStep::None, "WU35: a created bot is not created again");
-    Check(outcome(LifecycleRules::CreationDue(true, false, 600)) == LifecycleRules::Outcome::None,
-          "WU35: no Creation for a created one");
     Check(CreationStepOf(true, true, false, 0) == CreationStep::None,
           "WU35: a created bot's stale mark creates nothing");
-    // no mark, played time under an hour after hours of play (lost played time): the created mark holds
     Check(!LifecycleRules::CreationDue(true, false, 1200), "WU35: lost played time does not create a created bot");
-    // a played character without the mark: nothing
     Check(CreationStepOf(false, false, false, 7200) == CreationStep::None, "WU35: a played unmarked bot: nothing");
-    Check(outcome(LifecycleRules::CreationDue(false, false, 7200)) == LifecycleRules::Outcome::None,
-          "WU35: no Creation for a played character without the mark");
-    // an unplayed marked bot: Creation at once (before IsBusy and the randomize event)
     Check(CreationStepOf(false, true, false, 0) == CreationStep::Create, "WU35: an unplayed marked bot is created");
-    Check(outcome(LifecycleRules::CreationDue(false, true, 0)) == LifecycleRules::Outcome::Creation,
-          "WU35: Creation for an unplayed marked one");
-    Check(LifecycleRules::StepsAtOnce(CreationStepOf(false, true, false, 0), true), "WU35: its creation does not wait");
-    // an unmarked new character waits for an idle pass (the held test bots are left alone)
-    Check(!LifecycleRules::StepsAtOnce(CreationStepOf(false, false, false, 0), false),
-          "WU35: an unmarked creation waits");
 
     // Invariant over every input: a creation only for a bot without the created mark, without the as_player mark and
     // under an hour played; a dropped mark only for a marked, played, uncreated bot; the created mark alone only for
-    // an uncreated as_player bot; nothing at once without a mark; the factory's incremental randomize of a keeper only
-    // where the manager would create it
+    // an uncreated as_player bot; the factory's incremental randomize only where the manager would create it
     uint32_t const playedValues[] = {0, 1, 599, 3599, 3600, 3601, 7200, 45756, 500000};
     bool invariant = true;
     bool asPlayerNeverCreates = true;
@@ -203,8 +130,6 @@ void CheckCreation()
                         invariant = false;
                     if (asPlayer && step == CreationStep::Create)
                         asPlayerNeverCreates = false;
-                    if (LifecycleRules::StepsAtOnce(step, marked) && !marked && !asPlayer)
-                        invariant = false;
                     bool const factory = LifecycleRules::RandomizeAllowed(false, true, created, played);
                     if (factory != (CreationStepOf(created, false, false, played) == CreationStep::Create))
                         invariant = false;
@@ -213,8 +138,8 @@ void CheckCreation()
     Check(asPlayerNeverCreates, "GP14: an as_player bot never gets the factory's creation (any created, played)");
 }
 
-// GP14: one case per origin of a persistent bot's character, its marks as set at the save, then its first manager
-// pass at no played time, after an hour of play before the pass (a stop, a long first session), and once created
+// GP14: one case per origin of a persistent bot's character, its marks as set at the save, then the manager's first
+// look at no played time, after an hour of play before the pass (a stop, a long first session), and once created
 void CheckOrigin()
 {
     using LifecycleRules::CreationStep;
@@ -226,7 +151,7 @@ void CheckOrigin()
         char const* name;
         CreationStep first;   // at the first pass, no played time
         CreationStep played;  // at the first pass after an hour played
-        bool atOnce;          // the first pass's step does not wait for an idle bot
+        bool atOnce;          // the first step does not wait for an idle bot
     };
     OriginCase const cases[] = {
         {Origin::Stream, "stream", CreationStep::AsPlayer, CreationStep::AsPlayer, true},
@@ -242,10 +167,45 @@ void CheckOrigin()
         CreationStep const first = CreationStepOf(false, madeAtLevel, asPlayer, 0);
         Check(first == c.first, name + ": its first pass");
         Check(CreationStepOf(false, madeAtLevel, asPlayer, 3600) == c.played, name + ": its first pass after an hour");
-        Check(LifecycleRules::StepsAtOnce(first, madeAtLevel) == c.atOnce, name + ": the first step's wait");
+        Check(
+            (LifecycleRules::LookAt(first, madeAtLevel, false, true) == LifecycleRules::CreationLook::Run) == c.atOnce,
+            name + ": the first step's wait");
         Check(CreationStepOf(true, madeAtLevel, asPlayer, 0) == CreationStep::None, name + ": once created, nothing");
         Check(!(madeAtLevel && asPlayer), name + ": one mark at most");
     }
+}
+
+// The list of bots still to be created: who goes on it at the login, and what one look decides
+void CheckPending()
+{
+    using LifecycleRules::CreationLook;
+    using LifecycleRules::CreationPending;
+    using LifecycleRules::CreationStep;
+    using LifecycleRules::LookAt;
+    Check(!CreationPending(CreationStep::None, false, false), "list: a created or established bot stays off it");
+    Check(CreationPending(CreationStep::Create, false, false), "list: a new character");
+    Check(!CreationPending(CreationStep::Create, false, true), "list: a lab's held new character stays off it");
+    Check(CreationPending(CreationStep::Create, true, true), "list: a bot made at a level, held or not");
+    Check(CreationPending(CreationStep::AsPlayer, false, true), "list: an as_player bot, held or not");
+    Check(CreationPending(CreationStep::DropMark, true, true), "list: a mark to drop, held or not");
+
+    for (bool away : {false, true})
+        for (bool busy : {false, true})
+        {
+            std::string const name = std::string("look") + (away ? ", away" : "") + (busy ? ", busy" : "") + ": ";
+            // busy stands for a group too (WorldTravel::IsBusy): it never holds an as_player bot back
+            Check(LookAt(CreationStep::AsPlayer, false, away, busy) == CreationLook::Run, name + "as_player runs");
+            Check(LookAt(CreationStep::DropMark, true, away, busy) == CreationLook::Run, name + "a mark is dropped");
+            Check(LookAt(CreationStep::None, true, away, busy) == CreationLook::Leave, name + "a done bot leaves");
+            Check(LookAt(CreationStep::Create, true, away, busy) == (away ? CreationLook::Wait : CreationLook::Run),
+                  name + "made at a level waits only while away");
+            Check(LookAt(CreationStep::Create, false, away, busy) ==
+                      (away || busy ? CreationLook::Wait : CreationLook::Run),
+                  name + "a new character waits for an idle moment");
+        }
+
+    Check(std::string(LifecycleRules::AsPlayerReason(3599)) == "as_player", "row: as_player under an hour played");
+    Check(std::string(LifecycleRules::AsPlayerReason(3600)) == "as_player_late", "row: a catch-up says late");
 }
 
 void CheckRandomizeAllowed()
@@ -288,10 +248,11 @@ void CheckFactoryMoney()
 
 int main()
 {
-    CheckTable();
+    CheckLogin();
     CheckConsole();
     CheckCreation();
     CheckOrigin();
+    CheckPending();
     CheckRandomizeAllowed();
     CheckKind();
     CheckFactoryMoney();

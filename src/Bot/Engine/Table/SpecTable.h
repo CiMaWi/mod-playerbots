@@ -257,7 +257,7 @@ enum class Atom : uint8_t
     Trigger,
     CastAtMe,      // the current target casts at the bot in a school the row's spell stops (KC.25)
     TargetUnheld,  // the current target is neither frozen nor rooted (KC.43)
-    Unattacked,    // no unit attacks the bot (KC.45: the bot's attacker count is 0)
+    Unattacked,    // no unit or casting player is on the bot (KC.45: its "my attacker count" is 0)
     // The enemy picture (EnemyPicture.h, class matchups VM3). All are false against a creature but TargetIsCreature
     TargetIsPlayer,
     TargetIsCreature,
@@ -332,7 +332,8 @@ constexpr Term FearableOnMe(Styles... styles)
     return MakeTerm(Atom::FearableOnMe, (EnemyPictureRules::StyleBit(styles) | ...));
 }
 
-// The attacker atoms on the bot's attacker count: Attackers(n) at n or more, Unattacked at none (KC12b-1)
+// The attacker atoms on the bot's attacker count: Attackers(n) at n or more, Unattacked at none (KC12b-1). The count
+// takes in an open-world enemy player or pet that fights the bot without swinging at it, a caster (VW11)
 constexpr bool AttackerTermHolds(Term const& term, uint32_t attackers)
 {
     return term.atom == Atom::Unattacked ? attackers == 0 : attackers >= term.number;

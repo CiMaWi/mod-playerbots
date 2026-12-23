@@ -24,8 +24,7 @@
 // Strength SG6 (PLAN 3.3, 3.7): the choice in the planner, run by goal-model-selftest beside SyntheticChecks: the
 // strength option's place in the order of kinds, no choice away from a checkpoint, the bot's memory across checkpoints
 // through the planner state's own steps (GoalApply TakePlan, StartStrength, NoteStrengthEnd), and a table of
-// synthetic bot states with the goal each takes with and without the choice. A header of its own, as
-// GoalOfferHarness.h: the server's planner commands compile GoalModelHarness.h
+// synthetic bot states with the goal each takes with and without the choice
 namespace Planner
 {
 namespace GoalHarness

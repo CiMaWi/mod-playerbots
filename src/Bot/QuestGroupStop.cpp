@@ -31,13 +31,14 @@ QuestGroupBoard::RestHold QuestGroupBoard::NoteRestWait(uint64 member, uint32 no
     State::Entry* const entry = _state->EntryOf(member, &own);
     if (!entry || own->away)
         return answer;
-    if (own->restNode != node)
+    State::MemberAtStop& at = entry->stop.members[member];
+    if (at.restNode != node)
     {
-        own->restNode = node;
-        own->restWait = {};
+        at.restNode = node;
+        at.restWait = {};
     }
     Planner::QuestGroupRules::RestAnswer const step = Planner::QuestGroupRules::RestStepOf(
-        own->restWait, mateRests, std::max<uint32>(getMSTime(), 1), QuestGroupConfigStorage());
+        at.restWait, mateRests, std::max<uint32>(getMSTime(), 1), QuestGroupConfigStorage());
     answer.hold = step.step == Planner::QuestGroupRules::RestStep::Hold;
     answer.begun = step.begun;
     answer.over = step.step == Planner::QuestGroupRules::RestStep::Over;
@@ -69,9 +70,9 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
     State::Entry* const entry = _state->EntryOf(member, &own);
-    if (!entry || own->away || entry->hold.Held().node != node)
+    if (!entry || own->away || entry->stop.hold.Held().node != node)
         return view;
-    Planner::QuestFieldExec::Spot& spot = entry->spot;
+    Planner::QuestFieldExec::Spot& spot = entry->stop.spot;
     if (!spot.set || spot.node != node)
     {
         if (!found)
@@ -82,14 +83,15 @@ QuestGroupBoard::SpotView QuestGroupBoard::ReadSpot(uint64 member, uint32 node, 
     }
     _state->ReleaseSpot(*entry, member, member);
     // WS17f (WS.50): a member a party wait marked away is back at the spot; the plan counts it again
-    if (own->partyAway && std::hypot(atX - spot.x, atY - spot.y) <= AwarenessRules::STRENGTH.helpYards)
+    State::MemberAtStop& at = entry->stop.members[member];
+    if (at.partyAway && std::hypot(atX - spot.x, atY - spot.y) <= AwarenessRules::STRENGTH.helpYards)
     {
-        own->partyAway = false;
+        at.partyAway = false;
         ++entry->inputSeq;
     }
     view.on = true;
     view.idle = spot.Idle(getMSTime());
-    view.waiting = own->partyWaitMs != 0;
+    view.waiting = at.partyWaitMs != 0;
     view.x = spot.x;
     view.y = spot.y;
     view.z = spot.z;
@@ -104,10 +106,10 @@ bool QuestGroupBoard::MoveSpot(uint64 member, uint32 node, float x, float y, flo
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
     State::Entry* const entry = _state->EntryOf(member, &own);
-    if (!entry || own->away || entry->hold.Held().node != node || entry->spot.node != node)
+    if (!entry || own->away || entry->stop.hold.Held().node != node || entry->stop.spot.node != node)
         return false;
-    entry->spot.MoveTo(x, y, z);
-    entry->spot.Busy(member, getMSTime());
+    entry->stop.spot.MoveTo(x, y, z);
+    entry->stop.spot.Busy(member, getMSTime());
     _state->MarkWork(*entry, member);  // LG17
     return true;
 }
@@ -123,21 +125,25 @@ Planner::QuestFieldExec::SpotChoice QuestGroupBoard::MoveSpotOn(
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
     State::Entry* const entry = _state->EntryOf(member, &own);
-    if (!entry || own->away || entry->hold.Held().node != node)
+    if (!entry || own->away || entry->stop.hold.Held().node != node)
         return choice;
-    Planner::QuestFieldExec::Spot& spot = entry->spot;
+    Planner::QuestFieldExec::Spot& spot = entry->stop.spot;
     if (!spot.set || spot.node != node || spot.at != at)
         return choice;
-    own->place = place;
-    own->placeNode = node;
+    State::MemberAtStop& mine = entry->stop.members[member];
+    mine.place = place;
+    mine.placeNode = node;
     // The place: the nodes the present members published for this stop, each once
     std::vector<PlaceNode> nodes;
     for (auto const& [guid, mate] : entry->members)
-        if (!mate.away && !mate.partyAway && mate.placeNode == node)
-            for (PlaceNode const& one : mate.place)
+    {
+        State::MemberAtStop const& there = entry->stop.members[guid];
+        if (!mate.away && !there.partyAway && there.placeNode == node)
+            for (PlaceNode const& one : there.place)
                 if (std::none_of(nodes.begin(), nodes.end(),
                                  [&one](PlaceNode const& known) { return known.node == one.node; }))
                     nodes.push_back(one);
+    }
     uint32 const now = getMSTime();
     std::vector<Planner::QuestFieldExec::Candidate> none;
     choice = Planner::QuestFieldExec::SpotAnswer(none, spot, atX, atY, spot.Idle(now),
@@ -168,8 +174,8 @@ void QuestGroupBoard::NoteSpotBusy(uint64 member, uint32 node)
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
     State::Entry* const entry = _state->EntryOf(member, &own);
-    if (entry && !own->away && entry->spot.set && entry->spot.node == node)
-        entry->spot.Busy(member, getMSTime());
+    if (entry && !own->away && entry->stop.spot.set && entry->stop.spot.node == node)
+        entry->stop.spot.Busy(member, getMSTime());
 }
 
 void QuestGroupBoard::NoteKill(uint64 member)
@@ -191,7 +197,8 @@ void QuestGroupBoard::NoteSpotRelease(uint64 member)
     if (State::Entry* const entry = _state->EntryOf(member, &own))
     {
         _state->ReleaseSpot(*entry, member, member);
-        own->partyWaitMs = 0;  // a wait belongs to the order that stood at the stop: one back later waits anew
+        // A wait belongs to the order that stood at the stop: one back later waits anew
+        entry->stop.members[member].partyWaitMs = 0;
     }
 }
 
@@ -204,23 +211,27 @@ QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
     State::Entry* const entry = _state->EntryOf(member, &own);
-    if (!entry || own->away || entry->hold.Held().node != node)
+    if (!entry || own->away || entry->stop.hold.Held().node != node)
         return wait;
     uint32 const now = std::max<uint32>(getMSTime(), 1);
-    if (!own->partyWaitMs)
+    State::MemberAtStop& at = entry->stop.members[member];
+    if (!at.partyWaitMs)
     {
-        own->partyWaitMs = now;
+        at.partyWaitMs = now;
         wait.begun = true;
         return wait;
     }
-    if (!Planner::QuestGroupRules::PartyWaitOver(own->partyWaitMs, now, QuestGroupConfigStorage()))
+    if (!Planner::QuestGroupRules::PartyWaitOver(at.partyWaitMs, now, QuestGroupConfigStorage()))
         return wait;
     for (uint64 guid : missing)
     {
         auto const mate = entry->members.find(guid);
-        if (mate == entry->members.end() || mate->second.away || mate->second.partyAway)
+        if (mate == entry->members.end() || mate->second.away)
             continue;
-        mate->second.partyAway = true;
+        State::MemberAtStop& there = entry->stop.members[guid];
+        if (there.partyAway)
+            continue;
+        there.partyAway = true;
         _state->ReleaseSpot(*entry, guid, member);
         wait.over = true;
     }
@@ -229,7 +240,7 @@ QuestGroupBoard::PartyWait QuestGroupBoard::NotePartyWait(uint64 member, uint32 
     // until those at the spot hold, the plan drops the stop or the hold's bound ends it
     if (wait.over)
     {
-        own->partyWaitMs = 0;
+        at.partyWaitMs = 0;
         ++entry->inputSeq;
     }
     return wait;
@@ -241,6 +252,6 @@ void QuestGroupBoard::NotePartyReady(uint64 member)
         return;
     std::lock_guard<std::mutex> lock(_state->mutex);
     State::Member* own = nullptr;
-    if (_state->EntryOf(member, &own))
-        own->partyWaitMs = 0;
+    if (State::Entry* const entry = _state->EntryOf(member, &own))
+        entry->stop.members[member].partyWaitMs = 0;
 }

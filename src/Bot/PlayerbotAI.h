@@ -169,7 +169,8 @@ struct Store;
 enum StrategyType : uint32;
 
 bool IsRealPlayer(Player* player);
-// A client's player, or the headless test player (no PlayerbotAI); never a bot
+// The one answer to "is this a person" (BotKindRules::IsPerson): a client's player, a selfbot included, or the headless
+// test player; never a bot, also not one that is still logging in and has no AI yet
 bool IsPersonPlayer(Player* player);
 bool IsSelfBot(Player* player);
 bool IsAlliance(uint8 race);

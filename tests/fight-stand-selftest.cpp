@@ -11,6 +11,7 @@
 // - 10,000 random fact streams: places that fail, burn and gain, casts of three enemies, orders, back steps, heals;
 //   between them stretches in which nothing changes. Each check reads the facts, not the rule's words;
 // - a chase round a pillar with FightStandRules::Track, with and without a healer that watches (VP19);
+// - a healer on an open field that keeps off a caster, and one that does not (KeepsOff);
 // - joint streams: a floor with pillars, on which FightPlaceRules::Entries, this rule and SteeringRules::Decide move a
 //   bot in 0.2 s steps, with the real place search (FightCoverRules). In their last part the world stands still, and so
 //   must the bot: a loop between the sources would show.
@@ -56,7 +57,8 @@ constexpr int FORCED = 17;  // the forced cases
 constexpr int LONG = 18;    // walks longer than STAND_WALK_YARDS
 constexpr int CHASE = 19;   // a melee bot after an enemy that circles
 constexpr int WORDS = 20;   // why a bot stays open
-constexpr int GROUPS = 21;
+constexpr int OFF = 21;     // keeping off the enemies' range
+constexpr int GROUPS = 22;
 constexpr std::uint32_t STREAMS = 10000;
 constexpr std::uint32_t MUTANT_STREAMS = 1500;
 constexpr std::uint32_t JOINT_STREAMS = 600;
@@ -1938,7 +1940,12 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::DetourCircles, CHASE, "a way that gets shorter is a circle"},
                                {FS::Mutant::ForgetsLetGo, CHASE, "a circler left counts again at once"},
                                {FS::Mutant::BlamesCover, WORDS, "a bot nobody shoots at finds no cover"},
-                               {FS::Mutant::HidesTheWalk, WORDS, "a place too far for now is none"}};
+                               {FS::Mutant::HidesTheWalk, WORDS, "a place too far for now is none"},
+                               {FS::Mutant::OffForAll, OFF, "the healers' key makes ranged bots keep off"},
+                               {FS::Mutant::OffNeedsCover, OFF, "a place in the open is none"},
+                               {FS::Mutant::OffRunsOn, OFF, "a walk follows the one before at once"},
+                               {FS::Mutant::OffRestsNear, OFF, "the bot is well beside an enemy"},
+                               {FS::Mutant::OffFromTarget, OFF, "a ranged bot keeps off its target"}};
 
 void Streams(std::uint32_t streams, Counts& counts)
 {
@@ -1955,6 +1962,7 @@ void Reader();
 void LongWalks();
 void OpenWords();
 void Chases(bool prints);
+void KeepsOff(bool prints);
 
 void Mutants()
 {
@@ -1981,6 +1989,8 @@ void Mutants()
             OpenWords();
         if (row.invariant == CHASE)
             Chases(false);
+        if (row.invariant == OFF)
+            KeepsOff(false);
         found.push_back(failedBy);
     }
     FS::mutant = FS::Mutant::None;
@@ -2678,6 +2688,323 @@ void Chases(bool prints)
     expect(all({.circles = false}, "an enemy that runs away").begins == 0, "one that runs in sight is no circler");
 }
 
+// ---------------------------------------------------------------------------------------------- keeping off
+
+// An arena's floor without obstacles: everybody sees everybody
+struct Field
+{
+    static constexpr float WIDE = 45.0f;
+    static constexpr float DEEP = 35.0f;
+
+    static Point Inside(Point at) { return {std::clamp(at.x, -WIDE, WIDE), std::clamp(at.y, -DEEP, DEEP)}; }
+    static void FloorOf(Point centre, float yards, FC::Floor& floor)
+    {
+        std::vector<FC::Cell> cells;
+        for (float y = std::max(-DEEP, std::ceil(centre.y - yards)); y <= std::min(DEEP, centre.y + yards); y += 1.0f)
+            for (float x = std::max(-WIDE, std::ceil(centre.x - yards)); x <= std::min(WIDE, centre.x + yards);
+                 x += 1.0f)
+                if (FS::Yards({x, y}, centre) <= yards)
+                    cells.push_back({x, y, 0.0f});
+        FC::Build(floor, cells, centre, 0.0f, FC::CellsFor(yards));
+    }
+};
+
+struct FieldAsks
+{
+    mutable long rays = 0;
+
+    bool Hidden(std::uint16_t, std::size_t) const { return false; }
+    bool SeesAnchor(std::uint16_t) const { return ++rays; }
+    bool SeesHealer(std::uint16_t) const { return true; }
+    std::size_t Unseen(std::uint16_t) const { return 0; }
+    bool Straight(FC::Cell, FC::Cell) const { return true; }
+};
+
+struct OffSum  // [0]: the caster is after the patient, [1]: after the healer
+{
+    std::array<long, 2> steps{};
+    std::array<long, 2> in30{};
+    std::array<long, 2> in20{};
+    std::array<long, 2> walks{};
+    long places = 0;
+    long rays = 0;
+    long solves = 0;
+    double us = 0.0;
+    double most = 0.0;  // the largest share of one fight spent walking
+};
+
+Point Toward(Point from, Point to, float yards)
+{
+    float const apart = FS::Yards(from, to);
+    return apart <= yards ? to : SR::Add(from, SR::Scale(SR::Sub(to, from), yards / apart));
+}
+
+// One fight of 160 s: the patient fights a melee enemy on the spot; a caster holds 28 yd to the patient and changes its
+// place now and then, from the half on to the healer, whom it follows. `keeps` false: the healer stands, as without the
+// tactic. `restless`: the caster goes anywhere round its target every 3 s
+void PlayOff(std::uint32_t seed, bool keeps, float gain, OffSum& sum, bool restless = false)
+{
+    constexpr int STEPS = 800;
+    constexpr float STEP_YARDS = 1.4f;
+    constexpr float CASTS_FROM = 28.0f;
+    currentSeed = seed;
+    Generator gen(seed ^ 0x77777777u);
+    auto const round = [&](Point middle, float yards)
+    {
+        float const angle = gen.In(0.0f, 6.2832f);
+        return Field::Inside({middle.x + yards * std::cos(angle), middle.y + yards * std::sin(angle)});
+    };
+    Point const patient{gen.In(-15.0f, 15.0f), gen.In(-10.0f, 10.0f)};
+    Point bot = round(patient, 19.0f);
+    Point caster = round(patient, CASTS_FROM);
+    Point goal = caster;
+    float lowest = 100.0f;
+    FS::Keys keys;
+    keys.keepOff = true;
+    FS::Range const range{38.0f, 0.0f};
+    FS::State s;
+    FC::Floor floor;
+    FC::Walks walks;
+    FC::Stand here, best;
+    std::uint32_t now = 100000;
+    std::uint32_t solvedMs = 0;
+    std::uint32_t lookedMs = 0;
+    long walked = 0;
+    for (int step = 0; step < STEPS; ++step, now += 200)
+    {
+        currentStep = step;
+        std::size_t const half = step >= STEPS / 2;
+        if (step % 15 == 0)
+            lowest = gen.In(45.0f, 100.0f);
+        Point const target = half ? bot : patient;
+        if (step % (restless ? 15 : 40) == 0)
+        {
+            Point const line = SR::Sub(caster, target);
+            float const angle = std::atan2(line.y, line.x) + (restless ? 4.0f : 1.0f) * gen.In(-0.7f, 0.7f);
+            float const yards = half ? std::min(CASTS_FROM, FS::Yards(caster, target)) : CASTS_FROM;
+            goal = Field::Inside({target.x + yards * std::cos(angle), target.y + yards * std::sin(angle)});
+        }
+        if (FS::Yards(goal, target) > CASTS_FROM)
+            goal = Toward(target, goal, CASTS_FROM);
+        caster = Toward(caster, goal, STEP_YARDS);
+        ++sum.steps[half];
+        sum.in30[half] += FS::Yards(bot, caster) <= 30.0f;
+        sum.in20[half] += FS::Yards(bot, caster) <= 20.0f;
+        if (!keeps)
+            continue;
+
+        FS::Facts f;
+        f.nowMs = now;
+        f.steers = f.enemyPlayer = f.searched = true;
+        f.at = bot;
+        f.speed = 7.0f;
+        f.gain = gain;
+        f.budget = FS::BudgetOf(f.role, keys);
+        f.walk = FS::WalkOf(f.role, keys);
+        f.watched = Watched::Patient;
+        f.anchorId = 50;
+        f.lowestPct = lowest;
+        f.needed = lowest < FS::PATIENT_LINE_PCT;
+        f.healsFirst = lowest < FS::HEAL_FIRST_PCT;
+        std::array<FS::Foe, 2> const foes{
+            {{9, FS::Yards(bot, caster), FP::Style::Range, half != 0, caster},
+             {8, FS::Yards(bot, patient), FP::Style::Melee, false, {patient.x + 1.0f, patient.y}}}};
+        std::array<FC::Threat, 2> threats;
+        std::size_t const count = FS::ThreatsOf(foes, f.anchorId, threats);
+        f.keepsOff = count > 0;
+        FC::Wish wish;
+        FS::Bound(range, wish, FS::OFF_SPARE_YARDS);
+        wish.anchor = patient;
+        wish.budget = f.budget;
+        wish.walk = FS::WalkNow(f.walk, lowest, s.farRestMs != 0);
+        wish.longest = f.walk;
+        wish.threats = std::span(threats).first(count);
+        f.hereServes = FC::InReach(bot, wish);
+        FS::Left const left = FS::LastLeft(s, now);
+        wish.hasLeft = left.atMs != 0;
+        wish.left = left.at;
+        bool const farWay = FS::OnFarWay(s, f.walk);
+        if (!solvedMs || (now - solvedMs >= FC::SWEEP_MS && !(farWay && s.pulled)))
+        {
+            solvedMs = now;
+            FieldAsks const asks;
+            if (floor.cells.empty() || FS::Yards(floor.centre, bot) >= FC::FLOOR_MOVED_YARDS)
+                Field::FloorOf(bot, FC::FloorYards(f.walk), floor);
+            auto const start = std::chrono::steady_clock::now();
+            FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, {}, walks, FC::SearchYards(f.walk));
+            best = FC::Best(floor, walks, nullptr, {}, wish, asks);
+            here = FC::Judge(floor, nullptr, {bot.x, bot.y, 0.0f}, true, wish);
+            sum.us += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+            sum.rays += asks.rays;
+            ++sum.solves;
+            Check(OFF, !best.place.found || FC::InReach(best.place.at, wish),
+                  "a place lies out of the patient's reach");
+        }
+        FC::KeepOffAnew(here, wish.threats);
+        FC::KeepOffAnew(best, wish.threats);
+        f.here = here;
+        f.best = best;
+        if (s.stance == Stance::Near && now - lookedMs >= FC::CHECK_MS)
+        {
+            lookedMs = now;
+            f.heldAsked = true;
+            f.heldFails = FS::OutOfRange(FS::Yards(s.place.at, patient), range);
+            f.held = FC::Judge(floor, nullptr, {s.place.at.x, s.place.at.y, 0.0f}, true, wish);
+            f.held.cost += FC::WALK_WEIGHT * FS::Yards(bot, s.place.at);
+        }
+        FS::Result const r = FS::Step(f, s);
+        s = r.state;
+        sum.places += r.changed && s.stance == Stance::Near && s.why != Why::Here;
+        Check(OFF, !r.hasEntry || lowest >= FS::HEAL_FIRST_PCT, "a walk while a heal goes first");
+        if (r.hasEntry && FS::Yards(bot, s.place.at) > r.entry.range)
+        {
+            bot = Toward(bot, s.place.at, STEP_YARDS);
+            ++sum.walks[half];
+            ++walked;
+        }
+    }
+    currentStep = -1;
+    sum.most = std::max(sum.most, static_cast<double>(walked) / STEPS);
+}
+
+void KeepsOff(bool prints)
+{
+    currentCase = "keeping off";
+    using FP::Role;
+    auto const expect = [](bool pass, char const* what) { Check(OFF, pass, what); };
+    // The keys
+    FS::Keys heal;
+    heal.keepOff = true;
+    FS::Keys ranged;
+    ranged.keepOffRanged = true;
+    expect(FS::KeepsOffHere(Role::Healer, heal) && !FS::KeepsOffHere(Role::Ranged, heal) &&
+               FS::KeepsOffHere(Role::Ranged, ranged) && !FS::KeepsOffHere(Role::Healer, ranged),
+           "each key is its role's");
+    heal.keepOffRanged = true;
+    expect(FS::BudgetOf(Role::Melee, heal) == 0.0f && FS::BudgetOf(Role::Tank, heal) == 0.0f,
+           "a melee bot keeps off nobody");
+    expect(FS::BudgetOf(Role::Healer, heal) > 0.0f && !FS::AsksCover(FS::BudgetOf(Role::Healer, heal)) &&
+               FS::WalkOf(Role::Healer, heal) == 20.0f && FS::SideCostOf(Role::Healer, heal) == 0.0f,
+           "alone it asks for no cover and walks 20 yd");
+    heal.nearHeal = true;
+    expect(FS::BudgetOf(Role::Healer, heal) == FS::NEAR_BUDGET_YARDS && FS::WalkOf(Role::Healer, heal) == 20.0f,
+           "with the stand's key cover counts as ever");
+    heal.far14 = true;
+    expect(FS::WalkOf(Role::Healer, heal) == 14.0f, "a far key says how far");
+
+    // Whom it keeps off
+    std::array<FS::Foe, 4> const foes{{{1, 25.0f, FP::Style::Range, true, {25.0f, 0.0f}},
+                                       {2, 25.0f, FP::Style::Close, false, {0.0f, 25.0f}},
+                                       {3, 5.0f, FP::Style::Melee, true, {5.0f, 0.0f}},
+                                       {4, 9.0f, FP::Style::Melee, false, {0.0f, 9.0f}}}};
+    std::array<FC::Threat, 4> threats;
+    expect(FS::ThreatsOf(foes, 50, threats) == 3 && !threats[0].melee && !threats[1].melee && threats[2].melee &&
+               threats[2].at.y == 9.0f,
+           "every enemy but the melee one that comes along");
+    expect(FS::ThreatsOf(foes, 2, threats) == 2 && threats[1].melee, "not its own target");
+
+    // A place in the open is one, for a real gain only
+    FS::State const fresh;
+    auto const facts = []
+    {
+        FS::Facts f = Healer();
+        f.budget = FC::EXIT_FAR_YARDS;
+        f.walk = FS::OFF_WALK_YARDS;
+        f.mainEnemy = 0;
+        f.keepsOff = f.hereServes = true;
+        f.here.off = f.here.cost = 10.0f;
+        f.best = StandAt(Point{10.0f, 0.0f}, 10.0f, FC::EXIT_FAR_YARDS, 3.5f);
+        return f;
+    };
+    FS::Facts f = facts();
+    FS::Result r = FS::Step(f, fresh);
+    expect(NearAt(r, Why::Apart, f.best.place.at) && r.hasEntry && !std::strcmp(FS::WordOf(r.state.why), "off"),
+           "it walks out of range, to a place in the open");
+    f.here.off = f.here.cost = 6.0f;
+    expect(OpenFor(FS::Step(f, fresh), Why::NoCover), "not for less than the gain; and it is not well there");
+    f.here.off = f.here.cost = 0.0f;
+    expect(NearAt(FS::Step(f, fresh), Why::Here, f.at), "out of range it is well where it stands");
+    f.hereServes = false;
+    expect(FS::Step(f, fresh).state.stance == Stance::Open, "... but not out of its patient's sight");
+    f = facts();
+    f.healsFirst = true;
+    f.lowestPct = 45.0f;
+    expect(OpenFor(FS::Step(f, fresh), Why::Rest), "a heal goes first");
+    f = facts();
+    f.keepsOff = false;
+    expect(!FS::Step(f, fresh).hasEntry, "with nobody to keep off it walks nowhere");
+    // With cover asked for too, one cost for both
+    f = facts();
+    f.budget = FS::NEAR_BUDGET_YARDS;
+    f.mainEnemy = 9;
+    f.here.exitYards = 2.0f;
+    expect(NearAt(FS::Step(f, fresh), Why::Apart, f.best.place.at),
+           "a covered place in range is left for a better one");
+    f.best.off = 10.0f;
+    f.best.exitYards = 1.0f;
+    expect(NearAt(FS::Step(f, fresh), Why::Better, f.best.place.at), "one chosen for its cover says so");
+
+    // After a walk of 10 yd (1.4 s) no other for 9.5 s
+    f = facts();
+    r = FS::Step(f, fresh);
+    f.at = f.best.place.at;
+    f.heldAsked = true;
+    f.held = StandAt(f.at, 0.0f, FC::EXIT_FAR_YARDS, 10.0f);
+    f.held.off = 10.0f;
+    f.best = StandAt(Point{20.0f, 0.0f}, 10.0f, FC::EXIT_FAR_YARDS, 3.5f);
+    r = Go(f, r);
+    r = Go(f, r, 8000);
+    expect(!r.changed, "the next walk waits for its share of the time, longer than a place's hold");
+    expect(Go(f, r, 1500).changed, "... and then goes");
+
+    std::uint32_t const fights = quiet ? 12 : 100;
+    OffSum still, now, restless;
+    for (std::uint32_t seed = 1; seed <= fights; ++seed)
+    {
+        PlayOff(seed, false, FS::NEAR_GAIN_YARDS, still);
+        PlayOff(seed, true, FS::NEAR_GAIN_YARDS, now);
+        PlayOff(seed, true, FS::NEAR_GAIN_YARDS, restless, true);
+    }
+    auto const share = [](OffSum const& of, std::array<long, 2> const& what, std::size_t half)
+    { return static_cast<double>(what[half]) / static_cast<double>(std::max(1L, of.steps[half])); };
+    auto const show = [&](OffSum const& of, char const* what)
+    {
+        for (std::size_t half = 0; half < 2; ++half)
+            std::printf("off, %s, the caster after the %s: within 30 yd %.1f s of 80, within 20 yd %.1f, walks %.1f\n",
+                        what, half ? "healer" : "patient", 80.0 * share(of, of.in30, half),
+                        80.0 * share(of, of.in20, half), 80.0 * share(of, of.walks, half));
+        if (of.solves)
+            std::printf("off, %s: %.1f places a fight, walks at most %.1f %% of one; %.1f rays and %.0f us a solve\n",
+                        what, static_cast<double>(of.places) / static_cast<double>(fights), 100.0 * of.most,
+                        static_cast<double>(of.rays) / static_cast<double>(of.solves),
+                        of.us / static_cast<double>(of.solves));
+    };
+    if (prints)
+    {
+        show(still, "standing");
+        show(now, "the tactic");
+        show(restless, "a restless caster");
+        for (float const gain : {5.0f, 8.0f})
+        {
+            OffSum other;
+            for (std::uint32_t seed = 1; seed <= fights; ++seed)
+                PlayOff(seed, true, gain, other);
+            show(other, gain < 6.0f ? "gain 5" : "gain 8");
+        }
+#ifdef FIGHT_STAND_RULES_MUTANTS
+        OffSum eager;
+        FS::mutant = FS::Mutant::OffRunsOn;
+        for (std::uint32_t seed = 1; seed <= fights; ++seed)
+            PlayOff(seed, true, FS::NEAR_GAIN_YARDS, eager, true);
+        FS::mutant = FS::Mutant::None;
+        show(eager, "a restless caster, without the rest");
+#endif
+    }
+    expect(share(now, now.in30, 0) < 0.7 * share(still, still.in30, 0), "it is no less in the caster's range");
+    expect(now.in20[0] + now.in20[1] < (still.in20[0] + still.in20[1]) / 2, "nor in that of the short spells");
+    expect(std::max(now.most, restless.most) <= 0.17, "a healer walks more than its share");
+}
+
 // The reader's pure part (VP14a): when a step asks anything, whom a healer has to heal first, how long an order lasts
 void Reader()
 {
@@ -2792,11 +3119,18 @@ int main(int argc, char** argv)
                  argc > 4);
         return 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "off") == 0)
+    {
+        KeepsOff(true);
+        std::printf("keeping off: %ld passed, %ld failed\n", passedBy[OFF], failedBy[OFF]);
+        return failedBy[OFF] ? 1 : 0;
+    }
     Forced();
     Reader();
     LongWalks();
     OpenWords();
     Chases(true);
+    KeepsOff(true);
     std::printf("forced cases: %ld passed, %ld failed\n", passedBy[FORCED], failedBy[FORCED]);
     Counts counts;
     Streams(STREAMS, counts);

@@ -98,9 +98,9 @@ public:
     LootObjectStack* ActiveLootInteraction() const { return activeLootInteraction; }
     void LogPreGateMisses(uint32 work) const;
 
-    // One move the bot ordered (WT71; MeshMoveRules.h): kind, PathType bits, last step. counted: already counted
-    // elsewhere (a walk link's hop). PreGate flushes once per MeshMove::MISS_INTERVAL_MS
-    void NoteMeshMove(MeshMove::Kind kind, uint32 pathType, float lastStep, bool counted = false);
+    // One move the bot ordered (WT71; MeshMoveRules.h): kind, PathType bits. PreGate flushes once per
+    // MeshMove::MISS_INTERVAL_MS
+    void NoteMeshMove(MeshMove::Kind kind, uint32 pathType);
     // The MeshMiss rows of the moves counted so far, written now (PreGate's flush; `route flush`)
     void FlushMeshMoves(uint32 nowMs);
     // The check interval travel sets out of combat (GetReactDelay): a transport leg's scan, the loot's pace
