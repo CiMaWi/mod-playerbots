@@ -789,8 +789,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
         // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
         TravelWalk::ProbePoint const pointEnd = answer.points.empty() ? from : answer.points.back();
-        bool const pointCarried = ::GoTo::Carried(answer.type, MeshMove::LastStep(answer.points),
-                                                  yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
+        bool const pointCarried = ::GoTo::Carried(answer.type, yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
         if (::GoTo::AsksPlaceRegion(trips, pointCarried, answer.why) &&
             NewRpgInternal::NavTileLoaded(
                 bot, {place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}))
@@ -812,7 +811,7 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
-        bool carried = ::GoTo::Carried(answer.type, lastStep, endYards, reach);
+        bool carried = ::GoTo::Carried(answer.type, endYards, reach);
         order = {end.x, end.y, end.z, answer.type, lastStep, end.x, end.y};
         // A local piece's move ends at the holder's reach (pathing PA47, TravelWalk::ReachCut): its approach takes the
         // last yards to its stand point

@@ -77,8 +77,7 @@ inline float Dist3D(Vec const& a, Vec const& b)
 
 // The walk of `mode=nodes` (NV13b), the control: the far walk as it was until travel WT64g, which deleted it from the
 // module (the unjudged order, the FARFROMPOLY mask, the cone), so it models a walk no bot makes any more; `mode=follow`
-// uses none of these numbers but WALK_MAX_MOVES, and the hop below (HOP_MIN, IsHop) is this walk's, not the
-// follower's (TravelWalk::IsHop). That walk ordered its waypoint: within
+// uses none of these numbers but WALK_MAX_MOVES. That walk ordered its waypoint: within
 // WALK_ORDER_RANGE (3D) the waypoint itself; else the actual end of a path towards it, when the path type stays within
 // WALK_TYPE_OK and that end gains WALK_GAIN on the waypoint; else a stepping stone in the forward cone (two samples).
 // The order is a MotionMaster::MovePoint with a generated path and no forced destination: PointMovementGenerator and
@@ -93,24 +92,12 @@ constexpr float WALK_GAIN = 5.0f;
 constexpr std::uint32_t WALK_STUCK_MOVES = 5;
 constexpr std::uint32_t WALK_MAX_MOVES = 200;
 constexpr float WALK_CONE = 3.14159265f;  // the cone's width: (rand - 0.5) x this
-// The engine's hop (G33, NV19, NV19d). When the polygon path towards the target is partial and holds only the start
-// polygon (INCOMPLETE), PathGenerator::FindSmoothPath steers to the target unclamped ("the path is on the same
-// poly", v21 PathGenerator.cpp:998-1000, v20 :966-968): its smooth steps go to the polygon's edge, and at the end of
-// the corridor it copies that target in as the last point ("Reached end of path", v21 :1064-1065, v20 :1032-1033),
-// which may lie far off the mesh. Core v20 also appends the target to a smooth path of one point whatever the type
-// (:656, v21 for NORMAL paths only, :659). Both cores share the first; the bot walks the smooth part, then a straight
-// line to the last point. A smooth path has a point at least every SMOOTH_PATH_STEP_SIZE (4 yd) plus
-// SMOOTH_PATH_SLOP (0.3 yd), so an INCOMPLETE answer whose last leg is longer than this (2D) ends with the hop, on
-// either core. (Off-mesh connections also make a long leg; they lie inside a path, not at its end.)
-constexpr float HOP_MIN = 4.3f;
-
 // What a walk's moves were, as bits
 constexpr std::uint32_t WALK_MESH = 0x01;        // along a navmesh path
 constexpr std::uint32_t WALK_INCOMPLETE = 0x02;  // that path, or the one that chose the order, was INCOMPLETE
 constexpr std::uint32_t WALK_FARPOLY = 0x04;     // ... started or ended far from a polygon
-constexpr std::uint32_t WALK_STRAIGHT = 0x08;    // a straight line (NOPATH, NOT_USING_PATH, SHORTCUT, SHORT or a hop)
+constexpr std::uint32_t WALK_STRAIGHT = 0x08;    // a straight line (NOPATH, NOT_USING_PATH, SHORTCUT, SHORT)
 constexpr std::uint32_t WALK_CONE_STONE = 0x10;  // the order was a stepping stone of the cone
-constexpr std::uint32_t WALK_HOP = 0x20;         // the straight line was the engine's hop (IsHop)
 
 // The polygon areas a walk touches (`areas=all` reports them): the bits `AreaBit` makes of the area ids
 constexpr std::uint32_t AREA_LAVA = 0x01;
@@ -165,17 +152,10 @@ struct WalkAnswer
     std::uint32_t areas{0};       // AREA_* bits of the polygons under the path (set only under `areas=all`)
 };
 
-// The engine's hop (HOP_MIN): the answer's last point was copied in, not reached on the mesh
-inline bool IsHop(WalkAnswer const& answer)
-{
-    return (answer.type & PATH_INCOMPLETE) && answer.pointCount >= 2 &&
-           Dist2D(answer.beforeLast, answer.last) > HOP_MIN;
-}
-
 // Over water (G35, G53): the engine sets the points of a path owner that is no unit on the ground under them, the
 // bed; a swimming unit keeps them at the water level (WorldObject::UpdateAllowedPositionZ). The probe's answer is
-// lifted so: the points the walk reads (the last step, where it lands, the end its gain is measured at; the length's
-// last step with them) and the kept trace. The inner points stay where the engine set them: nothing reads their
+// lifted so: the points the walk reads (where it lands, the end its gain is measured at; the length's last step with
+// them) and the kept trace. The inner points stay where the engine set them: nothing reads their
 // height. level(point): the water level over a point under water, else no higher than the point; never pulls down
 template <class LevelFn>
 void LiftToWater(WalkAnswer& answer, LevelFn&& level)
@@ -213,7 +193,6 @@ struct WalkResult
 {
     bool followed{false};                                 // walked by WalkFollow
     TravelWalk::Mode followMode{TravelWalk::Mode::None};  // ... its last mode (TravelWalk::RowWord)
-    std::uint32_t hops{0};                                // ... the engine's hops it walked (TravelWalk::Judge)
     WalkEnd end{WalkEnd::Capped};
     std::uint32_t moves{0};
     std::uint32_t kinds{0};  // WALK_* bits of every move
@@ -231,9 +210,8 @@ inline std::uint32_t WalkTypeKinds(std::uint32_t type)
 }
 
 // One MovePoint order to target on its answer: where the bot ends, how it went and how far (PointMovementGenerator's
-// rule); the points it passes go to trace when given. A hop's answer is the path to its point before the last, then
-// a straight line. Over water the answer is lifted already (LiftToWater)
-inline std::uint32_t LandMove(Vec const& at, Vec const& target, WalkAnswer const& answer, bool hop, WalkStep& step,
+// rule); the points it passes go to trace when given. Over water the answer is lifted already (LiftToWater)
+inline std::uint32_t LandMove(Vec const& at, Vec const& target, WalkAnswer const& answer, WalkStep& step,
                               std::vector<Vec>* trace)
 {
     step = WalkStep{};
@@ -252,23 +230,16 @@ inline std::uint32_t LandMove(Vec const& at, Vec const& target, WalkAnswer const
         trace->insert(trace->end(), answer.points.begin() + 1, answer.points.end());
     else if (trace)
         trace->push_back(step.land);
-    if (hop)
-    {
-        step.straightYd = Dist3D(answer.beforeLast, answer.last);
-        step.meshYd = std::max(0.0f, answer.length - step.straightYd);
-        step.straightFrom = answer.beforeLast;
-        return WALK_STRAIGHT | WALK_HOP | (answer.pointCount > 2 ? WALK_MESH : 0u) | WalkTypeKinds(answer.type);
-    }
     step.meshYd = answer.length;
     return WALK_MESH | WalkTypeKinds(answer.type);
 }
 
-// One MovePoint order to target, asked of the engine; the hop is IsHop's
+// One MovePoint order to target, asked of the engine
 template <class PathFn>
 std::uint32_t WalkMove(Vec const& at, Vec const& target, PathFn& path, WalkStep& step, std::vector<Vec>* trace)
 {
     WalkAnswer const answer = path(at, target);
-    return LandMove(at, target, answer, IsHop(answer), step, trace);
+    return LandMove(at, target, answer, step, trace);
 }
 
 // A move's kinds, yards and areas added to the walk
@@ -374,8 +345,6 @@ inline TravelWalk::EngineAnswer FollowAnswer(WalkAnswer const& answer, Vec const
     TravelWalk::EngineAnswer engine;
     engine.result = answer.result;
     engine.type = answer.type;
-    if (answer.pointCount >= 2)
-        engine.lastStep = Dist3D(answer.beforeLast, answer.last);
     engine.gain = Dist3D(at, order) - Dist3D(order, answer.actualEnd);
     return engine;
 }
@@ -384,7 +353,7 @@ inline TravelWalk::EngineAnswer FollowAnswer(WalkAnswer const& answer, Vec const
 // NewRpgTravelWalk.cpp), by its own calls and numbers. points: the stored points it walks (TravelWalk::PickRows; none:
 // node to node), reversed: from the last. Each order is Target's, asked once and judged before the move as the
 // follower judges it: TravelWalk::Judge first (Fallback sends the rest of the link to the far node, Refuse ends the
-// walk where it stands, its hop TravelWalk::IsHop is walked and counted), then GoTo::LegCarried with the follower's
+// walk where it stands), then GoTo::Carried with the follower's
 // reach (an order not carried ends the walk refused), then TravelWalk::StillOrder (the same place ordered again
 // without motion ends it refused; a new place starts its strikes and its moved yards afresh, as the follower's new
 // destination does). The walk arrives within TravelLegs::WAYPOINT_YARDS of the far node, the follower's waypoint, and
@@ -440,11 +409,9 @@ WalkResult WalkFollow(Vec const& start, Vec const& end, Points const& points, bo
             result.end = WalkEnd::Refused;
             break;
         }
-        bool const hop = verdict == TravelWalk::Verdict::Hop;
         float const yards = Dist3D(at, order);
-        bool const carried =
-            answer.result && ::GoTo::LegCarried(answer.type, engine.lastStep, hop, Dist3D(order, answer.actualEnd),
-                                                yards, TravelWalk::REACH_YARDS);
+        bool const carried = answer.result && ::GoTo::Carried(answer.type, Dist3D(order, answer.actualEnd),
+                                                              TravelWalk::REACH_YARDS, yards);
         float const moved = accepted ? Dist3D(at, orderedAt) : std::numeric_limits<float>::max();
         if (!carried || TravelWalk::StillOrder(still, samePlace, moved, yards))
         {
@@ -456,7 +423,7 @@ WalkResult WalkFollow(Vec const& start, Vec const& end, Points const& points, bo
         orderedAt = at;
         float const before = Dist3D(at, end);
         WalkStep step;
-        AddStep(result, LandMove(at, order, answer, hop, step, trace), step);
+        AddStep(result, LandMove(at, order, answer, step, trace), step);
         ++result.moves;
         at = step.land;
         if (point != TravelWalk::NO_POINT)
@@ -473,7 +440,6 @@ WalkResult WalkFollow(Vec const& start, Vec const& end, Points const& points, bo
         result.end = WalkEnd::Arrived;
     result.reached = at;
     result.followMode = walk.mode;
-    result.hops = walk.hops;
     return result;
 }
 
@@ -518,12 +484,11 @@ inline char const* DirectionWord(Direction direction)
 
 inline std::string WalkKindsWord(std::uint32_t kinds)
 {
-    static constexpr std::array<std::pair<std::uint32_t, char const*>, 6> NAMES{{{WALK_MESH, "mesh"},
+    static constexpr std::array<std::pair<std::uint32_t, char const*>, 5> NAMES{{{WALK_MESH, "mesh"},
                                                                                  {WALK_INCOMPLETE, "incomplete"},
                                                                                  {WALK_FARPOLY, "farpoly"},
                                                                                  {WALK_STRAIGHT, "straight"},
-                                                                                 {WALK_CONE_STONE, "cone"},
-                                                                                 {WALK_HOP, "hop"}}};
+                                                                                 {WALK_CONE_STONE, "cone"}}};
     std::string text;
     for (auto const& [bit, name] : NAMES)
         if (kinds & bit)
@@ -666,9 +631,9 @@ inline LinkVerdict ClassifyLink(WalkResult const& fwd, WalkResult const* rev, Ve
 }
 
 // One direction in a row: `<name>=<ok|shortcut|stuck|capped|refused> moves=N kinds=a+b mesh=Y straight=Y at=x,y,z
-// [from=x,y,z] [areas=a+b] [walk=<mode> hops=N]` (at: where the walk ended; from: where its first straight move
+// [from=x,y,z] [areas=a+b] [walk=<mode>]` (at: where the walk ended; from: where its first straight move
 // began; areas: the hazard areas its paths touched, only when there are some; walk: `mode=follow`'s last mode, the
-// follower's walk_link word, and its hops)
+// follower's walk_link word)
 inline std::string DirectionValue(char const* name, WalkResult const& walk)
 {
     char text[256];
@@ -688,7 +653,7 @@ inline std::string DirectionValue(char const* name, WalkResult const& walk)
     {
         TravelWalk::LinkWalk state;
         state.mode = walk.followMode;
-        value += std::string(" walk=") + TravelWalk::RowWord(state) + " hops=" + std::to_string(walk.hops);
+        value += std::string(" walk=") + TravelWalk::RowWord(state);
     }
     return value;
 }

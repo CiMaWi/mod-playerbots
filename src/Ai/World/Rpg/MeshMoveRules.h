@@ -8,15 +8,14 @@
 #define PLAYERBOTS_MESHMOVERULES_H
 
 // The moves the navmesh did not carry (WT71, WT.51, DP.17), engine-free. Every move a bot orders is classified on its
-// path's answer (the PathType bits and the path's last step): carried by the mesh, or not (no path, a player's "no
-// polygon" line, a path cut to a straight line, a shortcut, an end far from the mesh, the engine's hop). The call site
+// path's answer (the PathType bits): carried by the mesh, or not (no path, a player's "no
+// polygon" line, a path cut to a straight line, a shortcut, an end far from the mesh). The call site
 // passes its kind; nothing is inferred. A bot counts per kind the moves it ordered and the ones not carried, and the
 // travel maintenance (BotTravel::PreGate) flushes them once per interval as one "MeshMiss" event row per kind with a
 // miss: source = the kind word, id = moves not carried, amount = moves ordered, the place = where the last one was
 // ordered. Counting is not repairing: a move accepted before is accepted now.
-// Already counted elsewhere, so not counted again here: the follower's hop at a walk link's end (walk_link rows' hops;
-// at its call sites the helper is told the hop is counted), a trip's off-mesh give-up (Decision trip off_mesh) and
-// the off-mesh snap (HonestyTeleport off_mesh_snap).
+// Already counted elsewhere, so not counted again here: a trip's off-mesh give-up (Decision trip off_mesh) and the
+// off-mesh snap (HonestyTeleport off_mesh_snap).
 // tests/mesh-move-selftest.cpp drives it with made-up answers.
 
 #include <cstddef>
@@ -31,13 +30,12 @@ constexpr std::uint32_t MISS_INTERVAL_MS = 5 * 60 * 1000;  // the flush interval
 
 enum class Class : std::uint8_t
 {
-    Carried,       // NORMAL or INCOMPLETE, no hop
+    Carried,       // NORMAL or INCOMPLETE
     NoPath,        // no path (or no answer)
     NotUsingPath,  // an end has no polygon: the engine's line
     Short,         // longer than the point limit: replaced by a straight line
     Shortcut,      // a straight line through obstacles
-    FarFromPoly,   // an end more than 7 yd from a polygon
-    Hop            // a partial path ending in a straight step longer than HOP_STEP_YARDS (TravelWalk::IsHop)
+    FarFromPoly    // an end more than 7 yd from a polygon
 };
 
 enum class Kind : std::uint8_t
@@ -74,7 +72,7 @@ inline char const* KindWord(Kind kind)
 }
 
 // The class of one path answer
-inline Class Classify(std::uint32_t type, float lastStep)
+inline Class Classify(std::uint32_t type)
 {
     using namespace TravelWalk;
     if (type & PATH_NOPATH)
@@ -89,11 +87,10 @@ inline Class Classify(std::uint32_t type, float lastStep)
         return Class::FarFromPoly;
     if (!(type & (PATH_NORMAL | PATH_INCOMPLETE)))
         return Class::NoPath;
-    // The hop is the follower's one hop test (TravelWalk::IsHop, which TravelWalk::Judge counts too)
-    return IsHop(type, lastStep) ? Class::Hop : Class::Carried;
+    return Class::Carried;
 }
 
-// The path's last segment (a shortcut's whole line); 0 for fewer than two points
+// The path's last segment (a shortcut's whole line), for the trace lines; 0 for fewer than two points
 template <class Points>
 float LastStep(Points const& points)
 {
@@ -117,14 +114,13 @@ struct Counters
     std::uint32_t flushedMs{0};  // the last flush's time; 0 = none yet
 };
 
-// One ordered move. counted: the class is already counted elsewhere (a walk link's hop), so only the move is. True
-// when a move not carried was counted (the caller then sets counters.last[kind])
-inline bool Note(Counters& counters, Kind kind, Class cls, bool counted)
+// One ordered move. True when a move not carried was counted (the caller then sets counters.last[kind])
+inline bool Note(Counters& counters, Kind kind, Class cls)
 {
     std::size_t const k = static_cast<std::size_t>(kind);
     if (counters.ordered[k] < UINT32_MAX)
         ++counters.ordered[k];
-    if (cls == Class::Carried || counted)
+    if (cls == Class::Carried)
         return false;
     if (counters.offmesh[k] < UINT32_MAX)
         ++counters.offmesh[k];

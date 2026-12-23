@@ -1018,7 +1018,7 @@ bool ExploreWalkCarried(float radius, float depth, bool aimOnGround, ReachRule r
     std::uint32_t const type = far ? 0x84u : 0x1u;
     float const endToAim = far ? aimToMesh : 0.8f;
     float const reach = rule(TriggerSize(radius, 0.0f, 0.0f, 0.0f), gap);
-    return GoTo::Carried(type, 2.0f, endToAim, reach);
+    return GoTo::Carried(type, endToAim, reach);
 }
 
 void ExploreReaches(ReachRule rule, bool aimOnGround)

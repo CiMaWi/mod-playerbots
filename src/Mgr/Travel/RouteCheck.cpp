@@ -346,8 +346,8 @@ void CheckNode(TravelGraph const& graph, std::uint32_t index)
 // The hazard areas an answer's path walks on (`areas=all`), read at its points and the middle of each leg: the nearest
 // polygon bots may use within a yard sideways and 4 yd up or down is lava, slime or fatigue water, and no plain polygon
 // (ground, water, steep ground) lies within HAZARD_PLAIN yd of the point, so a bank that borders a hazard does not
-// count. The end of a hop was copied in and is skipped. own: the caller's Detour query, else the map's
-std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop, dtNavMeshQuery const* own)
+// count. own: the caller's Detour query, else the map's
+std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, dtNavMeshQuery const* own)
 {
     MMapData& mmap = map->GetMapCollisionData().GetMMapData();
     dtNavMeshQuery const* query = own ? own : mmap.GetNavMeshQuery();
@@ -380,11 +380,10 @@ std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop
             return;
         areas |= bit;
     };
-    std::size_t const count = hop && !points.empty() ? points.size() - 1 : points.size();
-    for (std::size_t i = 0; i < count; ++i)
+    for (std::size_t i = 0; i < points.size(); ++i)
     {
         take(points[i]);
-        if (i + 1 < count)
+        if (i + 1 < points.size())
             take((points[i] + points[i + 1]) * 0.5f);
     }
     return areas;
@@ -427,7 +426,7 @@ WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool 
     G3D::Vector3 const& actual = path.GetActualEndPosition();
     answer.actualEnd = {actual.x, actual.y, actual.z};
     if (job.options.areasAll)
-        answer.areas = AreasUnder(probe->GetMap(), points, IsHop(answer), searcher.query);
+        answer.areas = AreasUnder(probe->GetMap(), points, searcher.query);
     // The water level (G35, G53), as a swimming unit's UpdateAllowedPositionZ finds it
     LiftToWater(answer,
                 [probe](Vec const& point)
@@ -856,21 +855,17 @@ void Finish(TravelGraph const& graph)
                 << "within " << TravelWalk::REACH_YARDS << " yd, the far node within " << TravelLegs::WAYPOINT_YARDS
                 << " yd; a point off the mesh or " << +TravelWalk::NO_PROGRESS_STRIKES << " orders gaining under "
                 << TravelWalk::PROGRESS_YARDS << " yd: the far node; no path at the far node: refused; an order not "
-                << "carried (GoTo::LegCarried: its path's end within " << TravelWalk::REACH_YARDS
-                << " yd of the order, "
+                << "carried (GoTo::Carried: its path's end within " << TravelWalk::REACH_YARDS << " yd of the order, "
                 << "beyond " << ::GoTo::LOCAL_RANGE_YARDS << " yd one gaining " << ::GoTo::LEG_GAIN_YARDS
-                << " yd) or one to the same place again without motion (TravelWalk::StillOrder): refused; the hop: a "
-                << "partial path's last step over " << TravelWalk::HOP_STEP_YARDS
-                << " yd (TravelWalk::IsHop), walked and counted (hops=); stuck after "
+                << " yd) or one to the same place again without motion (TravelWalk::StillOrder): refused; stuck after "
                 << +TravelWalk::NO_PROGRESS_STRIKES << " far-node orders gaining under " << TravelWalk::PROGRESS_YARDS
                 << " yd, at most " << WALK_MAX_MOVES << " moves; ok: on the mesh only, shortcut: with a straight move "
-                << "or a hop; over water the walk keeps the water level; MMAP_VERSION " << MMAP_VERSION << "\n";
+                << "; over water the walk keeps the water level; MMAP_VERSION " << MMAP_VERSION << "\n";
         else
             out << "# walk: MoveFarTo's, modelled (orders within " << WALK_ORDER_RANGE << " yd, arrival within "
                 << WALK_GOAL << " yd 3D, stuck after " << WALK_STUCK_MOVES << " moves without " << WALK_GAIN
                 << " yd gain, at most " << WALK_MAX_MOVES << " moves); ok: on the mesh only, shortcut: with a straight "
-                << "move (also the hop: an INCOMPLETE path whose last leg is over " << HOP_MIN << " yd, every core; "
-                << "MMAP_VERSION " << MMAP_VERSION << "); over water the walk keeps the water level\n";
+                << "move (MMAP_VERSION " << MMAP_VERSION << "); over water the walk keeps the water level\n";
         out << "# navmesh: " << sWorld->GetDataPath() << "mmaps\n";
         out << "# " << (job.stop ? "stopped" : "complete") << (job.limit ? ", first links only" : "") << ", "
             << Acore::StringFormat("{:.1f}", elapsed) << " s"

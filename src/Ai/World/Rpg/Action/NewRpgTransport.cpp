@@ -204,7 +204,7 @@ bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& 
     bool const found = path.CalculatePath(end.X, end.Y, end.Z, false);
     uint32 const type = path.GetPathType();
     Movement::PointsArray const& points = path.GetPath();
-    botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Deck, type, MeshMove::LastStep(points));
+    botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Deck, type);
     bool const normal = found && type == PATHFIND_NORMAL && points.size() > 1;
     // Where the path ends against the point asked for (both world points of this call's pose): a normal answer may lie
     // short of it, and then it is refused as no path is (WT.55)

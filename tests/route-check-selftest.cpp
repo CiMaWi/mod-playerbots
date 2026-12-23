@@ -51,20 +51,6 @@ int main()
         one.points = {at, last};
         return one;
     };
-    // Core v20's hop: the target appended to a one-point path, typed INCOMPLETE, actual end = last
-    auto const hopAnswer = [](std::uint32_t type, Vec const& at, Vec const& target)
-    {
-        WalkAnswer one;
-        one.result = true;
-        one.type = type;
-        one.beforeLast = at;
-        one.last = target;
-        one.actualEnd = target;
-        one.length = Dist3D(at, target);
-        one.pointCount = 2;
-        one.points = {at, target};
-        return one;
-    };
     auto const half = []() { return 0.5f; };
     // The mesh everywhere: one order along the path to the end
     std::vector<Vec> trace;
@@ -156,94 +142,6 @@ int main()
     walk = Walk(start, veryFar, creep, half);
     check(walk.end == WalkEnd::Capped && walk.moves == WALK_MAX_MOVES && DirectionOf(walk) == Direction::Capped,
           "WALK_MAX_MOVES moves without arrival: capped");
-
-    // The hop (G33): the mesh ends at x 40; from its edge core v20 appends the target (INCOMPLETE, two points, the
-    // actual end = the last point). The old model took it as a mesh move (ok); it is a straight line: shortcut
-    Vec const edge{40.0f, 0.0f, 10.0f};
-    Vec const sixtyEnd{60.0f, 0.0f, 10.0f};
-    auto const gap = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x <= 40.0f)
-            return answer(PATH_NORMAL, at, target);
-        if (at.x < 40.0f)
-            return answer(PATH_INCOMPLETE, at, edge);
-        return hopAnswer(PATH_INCOMPLETE, at, target);
-    };
-    walk = Walk(start, sixtyEnd, gap, half);
-    check(walk.end == WalkEnd::Arrived && walk.moves == 2 &&
-              walk.kinds == (WALK_MESH | WALK_INCOMPLETE | WALK_STRAIGHT | WALK_HOP) &&
-              std::fabs(walk.straightYd - 20.0f) < 0.01f && std::fabs(walk.meshYd - 40.0f) < 0.01f &&
-              walk.straightSeen && walk.firstStraight.x == 40.0f && DirectionOf(walk) == Direction::Shortcut,
-          "the hop over a gap: a straight line from the mesh's edge, shortcut");
-    check(DirectionValue("fwd", walk) ==
-              "fwd=shortcut moves=2 kinds=mesh+incomplete+straight+hop mesh=40 straight=20 at=60,0,10 from=40,0,10",
-          "a hop's direction value names it");
-    // The same world on core v21: NOPATH instead of the hop, the same class
-    auto const gapV21 = [&](Vec const& at, Vec const& target)
-    {
-        if (target.x <= 40.0f || at.x < 40.0f)
-            return gap(at, target);
-        WalkAnswer one = answer(PATH_NOPATH, at, at);
-        one.pointCount = 2;
-        return one;
-    };
-    WalkResult const v21Gap = Walk(start, sixtyEnd, gapV21, half);
-    check(DirectionOf(v21Gap) == Direction::Shortcut && !(v21Gap.kinds & WALK_HOP) &&
-              std::fabs(v21Gap.straightYd - 20.0f) < 0.01f,
-          "core v21 answers the gap NOPATH: the same shortcut, no hop");
-    // Which answers are hops
-    Vec const twenty{20.0f, 0.0f, 10.0f};
-    check(IsHop(hopAnswer(PATH_INCOMPLETE, start, twenty)) &&
-              IsHop(hopAnswer(PATH_INCOMPLETE | PATH_FARFROMPOLY, start, twenty)),
-          "two points, INCOMPLETE (also far from a polygon), 20 yd: a hop");
-    check(!IsHop(answer(PATH_INCOMPLETE, start, twenty)), "a smooth INCOMPLETE path of 6 points: no hop");
-    check(!IsHop(hopAnswer(PATH_INCOMPLETE, start, Vec{4.2f, 0.0f, 13.0f})),
-          "two points within one smooth step (4.2 yd 2D, 3 yd up): no hop");
-    check(!IsHop(hopAnswer(PATH_NORMAL, start, twenty)), "a NORMAL two-point path: no hop");
-    auto hopOnly = [&](Vec const& at, Vec const& target) { return hopAnswer(PATH_INCOMPLETE, at, target); };
-    WalkStep step;
-    std::uint32_t const hopKinds = WalkMove(start, twenty, hopOnly, step, nullptr);
-    check(hopKinds == (WALK_STRAIGHT | WALK_HOP | WALK_INCOMPLETE) && step.land.x == 20.0f &&
-              step.straightYd == 20.0f && step.meshYd == 0.0f && step.straightFrom.x == 0.0f,
-          "a hop move of two points: straight, lands on its last point");
-    // One rule on both cores (NV19d): core v21 makes the same line without the append, after smooth steps to the
-    // start polygon's edge (FindSmoothPath copies the unclamped target in as the last point): x 0, 4, 8, 12, then 100
-    auto const jumpAnswer = [](std::uint32_t type, Vec const& at, Vec const& target)
-    {
-        WalkAnswer one;
-        one.result = true;
-        one.type = type;
-        one.points = {at, Vec{at.x + 4.0f, at.y, at.z}, Vec{at.x + 8.0f, at.y, at.z}, Vec{at.x + 12.0f, at.y, at.z},
-                      target};
-        one.pointCount = 5;
-        one.beforeLast = one.points[3];
-        one.last = target;
-        one.actualEnd = target;
-        one.length = 12.0f + Dist3D(one.beforeLast, target);
-        return one;
-    };
-    Vec const hundred{100.0f, 0.0f, 10.0f};
-    check(IsHop(jumpAnswer(PATH_INCOMPLETE, start, hundred)) &&
-              IsHop(jumpAnswer(PATH_INCOMPLETE | PATH_FARFROMPOLY, start, hundred)),
-          "smooth steps, then a last leg of 88 yd, INCOMPLETE (also far from a polygon): a hop");
-    check(!IsHop(jumpAnswer(PATH_NORMAL, start, hundred)), "the same points on a NORMAL path: no hop");
-    check(!IsHop(jumpAnswer(PATH_INCOMPLETE, start, Vec{16.2f, 0.0f, 13.0f})),
-          "smooth steps, then a last leg of 4.2 yd (2D): no hop");
-    auto jumpOnly = [&](Vec const& at, Vec const& target) { return jumpAnswer(PATH_INCOMPLETE, at, target); };
-    std::vector<Vec> jumpTrace;
-    std::uint32_t const jumpKinds = WalkMove(start, hundred, jumpOnly, step, &jumpTrace);
-    check(jumpKinds == (WALK_MESH | WALK_STRAIGHT | WALK_HOP | WALK_INCOMPLETE) && step.land.x == 100.0f &&
-              std::fabs(step.meshYd - 12.0f) < 0.01f && std::fabs(step.straightYd - 88.0f) < 0.01f &&
-              step.straightFrom.x == 12.0f && jumpTrace.size() == 4 && jumpTrace.back().x == 100.0f,
-          "a hop move after smooth steps: mesh to the edge, then straight from it");
-    WalkResult const jumpWalk = Walk(start, end, jumpOnly, half);
-    check(jumpWalk.end == WalkEnd::Arrived && jumpWalk.moves == 1 && DirectionOf(jumpWalk) == Direction::Shortcut &&
-              jumpWalk.firstStraight.x == 12.0f && std::fabs(jumpWalk.meshYd - 12.0f) < 0.01f &&
-              std::fabs(jumpWalk.straightYd - 88.0f) < 0.01f,
-          "a walk whose one answer ends in that line: shortcut, the line from the mesh's edge");
-    check(DirectionValue("fwd", jumpWalk) ==
-              "fwd=shortcut moves=1 kinds=mesh+incomplete+straight+hop mesh=12 straight=88 at=100,0,10 from=12,0,10",
-          "that walk's direction value");
 
     // A mesh with a hole between x 80 and 100: the walk node to node goes around it (one mesh order)
     std::vector<Vec> const stored = {start, Vec{30, 0, 10}, Vec{60, 0, 10}, Vec{90, 0, 10}, Vec{120, 0, 10}};
@@ -405,9 +303,9 @@ int main()
     check(walk.end == WalkEnd::Arrived && walk.followMode == TravelWalk::Mode::Stored && inOrder &&
               orders.front().x <= look && DirectionOf(walk) == Direction::Ok && walk.kinds == WALK_MESH,
           "follow: stored points in order within LOOKAHEAD_YARDS, then the far node; arrived on the mesh");
-    check(DirectionValue("fwd", walk).find(" walk=stored hops=0") != std::string::npos &&
+    check(DirectionValue("fwd", walk).find(" walk=stored") != std::string::npos &&
               DirectionValue("fwd", Walk(start, end, meshTo, half)).find("walk=") == std::string::npos,
-          "follow: the row names the follower's walk word and hops; other modes do not");
+          "follow: the row names the follower's walk word; other modes do not");
     // The lookahead: the order is a stored point LOOKAHEAD_YARDS - 1 ahead, past a nearer one; one at
     // LOOKAHEAD_YARDS + 1 is not ordered yet
     auto const firstOrder = [&](float second)
@@ -464,31 +362,7 @@ int main()
     check(walk.end == WalkEnd::Arrived && walk.followMode == TravelWalk::Mode::Nodes && orders.size() == 1 &&
               orders[0].x == linkEnd.x,
           "follow: no stored points, node to node");
-    // The engine's hop: a last step over HOP_STEP_YARDS is walked and counted; one under it is a smooth step
-    auto const lastStep = [&](float yards)
-    {
-        return [yards](Vec const& at, Vec const& target)
-        {
-            WalkAnswer one;
-            one.result = true;
-            one.type = PATH_INCOMPLETE;
-            one.beforeLast = {target.x - yards, target.y, target.z};
-            one.last = target;
-            one.actualEnd = target;
-            one.length = Dist3D(at, target);
-            one.pointCount = 3;
-            return one;
-        };
-    };
-    walk = WalkFollow(start, linkEnd, std::vector<Vec>{}, false, lastStep(TravelWalk::HOP_STEP_YARDS + 1.0f));
-    WalkResult const smoothStep =
-        WalkFollow(start, linkEnd, std::vector<Vec>{}, false, lastStep(TravelWalk::HOP_STEP_YARDS - 1.0f));
-    check(walk.end == WalkEnd::Arrived && walk.hops == 1 && (walk.kinds & WALK_HOP) &&
-              DirectionOf(walk) == Direction::Shortcut &&
-              DirectionValue("fwd", walk).find(" hops=1") != std::string::npos && smoothStep.hops == 0 &&
-              !(smoothStep.kinds & WALK_STRAIGHT),
-          "follow: the hop over HOP_STEP_YARDS walked and counted, a shortcut kept in the graph");
-    // The follower's order rule (G52, GoTo::LegCarried): a far order whose path gains nothing on it is not carried,
+    // The follower's order rule (G52, GoTo::Carried): a far order whose path gains nothing on it is not carried,
     // so the walk ends refused where it stands (the model before PA7 walked it until stuck)
     walk = WalkFollow(start, linkEnd, std::vector<Vec>{}, false,
                       [&](Vec const& at, Vec const&) { return answer(PATH_INCOMPLETE, at, at); });
@@ -517,19 +391,6 @@ int main()
           "follow (G65, StillOrder): short of the waypoint, the orders that move nothing are refused before stuck");
     check(Dist3D(shortOfNode.reached, nearEnd) <= TravelWalk::REACH_YARDS,
           "mutant killed: arrival at REACH_YARDS would call that walk arrived");
-    // A NORMAL path's long last step is a smooth step on a slope, no hop (G51, TravelWalk::IsHop)
-    auto const slope = [&](Vec const& at, Vec const& target)
-    {
-        WalkAnswer one = answer(PATH_NORMAL, at, target);
-        one.beforeLast.z = target.z - (TravelWalk::HOP_STEP_YARDS + 1.0f);
-        return one;
-    };
-    walk = WalkFollow(start, linkEnd, std::vector<Vec>{}, false, slope);
-    check(walk.end == WalkEnd::Arrived && walk.hops == 0 && !(walk.kinds & WALK_HOP) &&
-              DirectionOf(walk) == Direction::Ok,
-          "follow (G51): a NORMAL path's long last step walks on, no hop counted");
-    check(FollowAnswer(slope(start, linkEnd), start, linkEnd).lastStep > TravelWalk::HOP_STEP_YARDS,
-          "mutant killed: the last step alone would count that slope step as a hop");
     // The water level (G35): the engine sets the probe on the bed; the walk lands at the surface, in every mode
     float const surface = 10.0f;
     auto const water = [&](Vec const&) { return surface; };
@@ -547,28 +408,6 @@ int main()
     WalkAnswer high = answer(PATH_NORMAL, start, end);
     LiftToWater(high, [&](Vec const&) { return end.z - 5.0f; });
     check(high.last.z == end.z && high.beforeLast.z == end.z, "the water level never pulls a point down");
-    // G53: over water the engine sets the probe's points on the bed, deeper than HOP_STEP_YARDS under the stored
-    // points at the surface; the step from a bed point up to a surface point is no hop once the answer is lifted (a
-    // partial answer: the hop is an INCOMPLETE path's, TravelWalk::IsHop)
-    float const bed = surface - TravelWalk::HOP_STEP_YARDS * 3.0f;
-    auto const bedAnswer = [&](Vec const& at, Vec const& target)
-    {
-        WalkAnswer one = answer(PATH_INCOMPLETE, at, target);
-        one.beforeLast.z = bed;  // the engine's point before the order's: on the bed
-        return one;
-    };
-    WalkResult const unlifted = WalkFollow(start, linkEnd, along, false, bedAnswer);
-    WalkResult const lifted = WalkFollow(start, linkEnd, along, false,
-                                         [&](Vec const& at, Vec const& target)
-                                         {
-                                             WalkAnswer one = bedAnswer(at, target);
-                                             LiftToWater(one, water);
-                                             return one;
-                                         });
-    check(unlifted.hops > 0 && lifted.end == WalkEnd::Arrived && lifted.hops == 0 && !(lifted.kinds & WALK_HOP) &&
-              DirectionOf(lifted) == Direction::Ok,
-          "the water level (G53): a bed point before a stored point at the surface is no hop");
-
     // The walk model's words
     CheckOptions options;
     check(options.Name() == "v21-nodes-40" && !options.SteepExcluded(), "default: v21, node to node, steep cost 40");
