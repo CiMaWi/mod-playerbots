@@ -145,20 +145,24 @@ bool AcceptQuestShareAction::Execute(Event event)
         return false;
     };
 
-    if (bot->HasQuest(quest))
+    // The core adds an auto-accept quest itself before this action runs (HandlePushQuestToParty), and marks the sharer
+    // only for a bot that did not have it: holding it here is a take
+    bool const coreAdded = bot->HasQuest(quest);
+    if (coreAdded && !qInfo->IsAutoAccept())
         return refuse(QUEST_PARTY_MSG_HAVE_QUEST, "have", "quest_already_have_error", "I have this quest");
 
-    if (!bot->CanTakeQuest(qInfo, false) || !bot->CanAddQuest(qInfo, false))
+    if (!coreAdded && (!bot->CanTakeQuest(qInfo, false) || !bot->CanAddQuest(qInfo, false)))
         return refuse(QUEST_PARTY_MSG_CANT_TAKE_QUEST, "cant_take", "quest_cant_take_error", "I can't take this quest");
 
     // A bot the quest log's rule covers takes a shared quest the one accept allows (questing WQ34)
-    if (!NewRpgHelpers::LogAccepts(botAI, bot, qInfo))
+    if (!coreAdded && !NewRpgHelpers::LogAccepts(botAI, bot, qInfo))
         return refuse(QUEST_PARTY_MSG_DECLINE_QUEST, "log_rule", "quest_cant_take_error", "I can't take this quest");
 
     if (sharer)
         sharer->SendPushToPartyResponse(bot, QUEST_PARTY_MSG_ACCEPT_QUEST);
 
-    bot->AddQuest(qInfo, master);
+    if (!coreAdded)
+        bot->AddQuest(qInfo, master);
     // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
     EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
 
