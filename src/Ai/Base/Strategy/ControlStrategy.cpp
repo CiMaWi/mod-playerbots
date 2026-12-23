@@ -141,9 +141,20 @@ void CcRefreshTable(Player* bot, CcBotState& state, uint32 nowMs)
     state.TableBuiltMs = nowMs;
 }
 
+// A form's own spells need the form, the others are refused in it (a cat's Cyclone, a healing druid's in the tree of
+// life), but for those that a talent frees from it (a warlock's in metamorphosis)
+bool CcFormTakes(Player const* bot, SpellInfo const* info)
+{
+    for (AuraEffect const* const ignore : bot->GetAuraEffectsByType(SPELL_AURA_MOD_IGNORE_SHAPESHIFT))
+        if (ignore->IsAffectedOnSpell(info))
+            return true;
+
+    return info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK;
+}
+
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
-// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell with Stances only in a
-// form the core accepts (G4d: bash in bear form, maim in cat form; the bot does not shift for a CC, and a failed cast
+// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell in a form
+// the core accepts (G4d: bash in bear form, maim in cat form; the bot leaves no form for a CC, and a failed cast
 // would back the row off). The test holds for every such row: sap and cheap shot need stealth (PickCc's NeedsStealth
 // already asked for it; Shadow Dance's IGNORE_SHAPESHIFT is not honoured), hibernate is not ready in a feral form;
 // psychic scream and shackle undead carry ALLOW_WHILE_NOT_SHAPESHIFTED and stay ready
@@ -162,8 +173,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        // A form's own spells need the form, the others are refused in it (a cat's Cyclone)
-        if (!info || info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK)
+        if (!info || !CcFormTakes(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -1174,6 +1184,11 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = false;
     if (!cast)
     {
+        // Refused before the core saw it: the bot still walks or turns to the target (PlayerbotAI::CastSpell). The next
+        // try goes out
+        if (botAI->LastPrepareResult() < 0)
+            return false;
+
         state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
         state.FailedUntilMs = getMSTime() + CC_FAILED_BACKOFF_MS;
         return false;
