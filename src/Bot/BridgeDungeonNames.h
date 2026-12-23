@@ -140,7 +140,7 @@ inline AimMeant AimOfName(std::string_view text, std::span<NameCandidate const> 
                           std::span<DungeonName const> dungeons)
 {
     AimMeant meant;
-    if (text == BridgeTexts::Acts::GROUP_AIM_QUESTING)
+    if (NameKey(text) == NameKey(BridgeTexts::Acts::GROUP_AIM_QUESTING))
     {
         meant.Questing = true;
         return meant;

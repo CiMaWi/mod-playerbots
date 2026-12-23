@@ -203,11 +203,14 @@ struct StepOutcome
     Refusal Why = Refusal::None;
 };
 
-// The group the next step of an order checks (groups-2 GR21c): the captured one, or after an applied join_group the
-// bot's group then. The join is the order's own group change, not a stale scope; "join me and follow" follows.
+// The group the next step of an order checks (groups-2 GR21c): the captured one, or after an applied join_group,
+// take_seat or leave_group the bot's group then (none after a leave). The order's own group change is not a stale
+// scope; "join me and follow" follows, "leave them and join me" joins.
 constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, uint64_t botGroup)
 {
-    return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
+    bool const regroups =
+        operation == Intent::JoinGroup || operation == Intent::TakeSeat || operation == Intent::LeaveGroup;
+    return regroups && result == Result::Applied ? botGroup : scope;
 }
 
 // GC25 (GC.23): whether the act ends a "wait here": every order a standing bot cannot carry out does. A new verb must

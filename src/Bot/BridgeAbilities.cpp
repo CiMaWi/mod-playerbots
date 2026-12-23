@@ -268,6 +268,8 @@ Result FocusHealOnce(ActFacts const& act, Refusal& why)
         return Refuse(why, Refusal::CannotNow);
 
     SetFocusHealTargetsAction focus(act.Ai);
+    // GC26: the new name replaces the old one (no act only ends focus healing)
+    RunCommand(focus, "focus heal", "none", act.Partner);
     return RunCommand(focus, "focus heal", "+" + target->GetName(), act.Partner);
 }
 
@@ -421,15 +423,19 @@ Refusal CastCheck(ActFacts const& act)
                                                                                          : Refusal::None;
 }
 
-// One cast through playerbots' own path: dismounted first, standing up and still (as CastCustomSpellAction; a seated
+// One cast through playerbots' own path: refused at once on the global cooldown or during a running cast (GC26: the
+// bot keeps its mount, seat and walk), else dismounted first, standing up and still (as CastCustomSpellAction; a seated
 // bot's CastSpell would only stand it up), then its CanCastSpell check (the core's cast check: a dead friend for a
-// resurrection, a target it may cast on, the global cooldown: an order that meets the bot's own cast is refused, the
-// speaker may ask again) and CastSpell. A refusal or a failure there writes one debug line of why.
+// resurrection, a target it may cast on; an order that meets the bot's own cast is refused, the speaker may ask again)
+// and CastSpell. A refusal or a failure there writes one debug line of why.
 Result CastOnce(ActFacts const& act, Refusal& why)
 {
     SpellInfo const* spell = sSpellMgr->GetSpellInfo(act.SpellId);
     Unit* target = CastTarget(act, spell);
     Player* bot = act.Bot;
+    if (bot->GetSpellHistory()->HasGlobalCooldown(spell) || bot->IsNonMeleeSpellCast(false, false, true))
+        return Refuse(why, Refusal::CannotNow);
+
     if (bot->IsMounted() && !bot->IsFlying() && !spell->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED))
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
@@ -455,6 +461,22 @@ Result CastOnce(ActFacts const& act, Refusal& why)
     return checked ? Result::Failed : Refuse(why, Refusal::CannotNow);
 }
 
+// Whether using the item would move its user (the hearthstone): travel is the planner's (LC.32), as for a cast.
+bool UseMovesUser(ItemTemplate const* item)
+{
+    for (auto const& use : item->Spells)
+    {
+        if (use.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE || use.SpellId <= 0)
+            continue;
+
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(use.SpellId);
+        for (uint8 index = 0; spell && index < MAX_SPELL_EFFECTS; ++index)
+            if (MovesUnit(spell->Effects[index].Effect))
+                return true;
+    }
+    return false;
+}
+
 // WI10a: the item the player named, used on the bot itself or on the named unit through the item-use framework
 // (ItemUse::Use, caller ability; C10: the game's own handler, never a hand-made effect). The bridge runs on the world
 // thread after the map threads joined, so the call is synchronous and its cause is the refusal, as CastOnce asks the
@@ -467,6 +489,9 @@ Result UseItemOnce(ActFacts const& act, Refusal& why)
     Item* item = bot->GetItemByEntry(act.ItemId);
     if (!item)
         return Refuse(why, Refusal::UnknownName);
+
+    if (UseMovesUser(item->GetTemplate()))
+        return Refuse(why, Refusal::CannotNow);
 
     ItemUse::Request const request = act.Target == bot ? ItemUse::OnSelf(item, ItemUse::Caller::Ability)
                                                        : ItemUse::OnUnit(item, act.Target, ItemUse::Caller::Ability);
@@ -528,6 +553,22 @@ public:
     bool At(Unit* target, TextEmotes emote) { return Emote(target, emote, true); }
 };
 
+// How long an ordered dance lasts (GC.24): the game's dance state goes on until something clears it
+constexpr Seconds DanceTime = 10s;
+
+void EndDanceLater(Player* bot)
+{
+    ObjectGuid const guid = bot->GetGUID();
+    bot->m_Events.AddEventAtOffset(
+        [guid]()
+        {
+            Player* dancer = ObjectAccessor::FindPlayer(guid);
+            if (dancer && dancer->IsInWorld() && dancer->GetUInt32Value(UNIT_NPC_EMOTESTATE) == EMOTE_STATE_DANCE)
+                dancer->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+        },
+        DanceTime);
+}
+
 // The gesture at the partner when the bot sees it; out of sight it names nobody.
 Result EmoteOnce(ActFacts const& act)
 {
@@ -537,7 +578,12 @@ Result EmoteOnce(ActFacts const& act)
 
     Gesture gesture(act.Ai);
     Unit* target = Perceives(act.Bot, act.Partner) ? act.Partner : nullptr;
-    return gesture.At(target, EmoteIds[choice]) ? Result::Applied : Result::Failed;
+    if (!gesture.At(target, EmoteIds[choice]))
+        return Result::Failed;
+
+    if (EmoteIds[choice] == TEXT_EMOTE_DANCE)
+        EndDanceLater(act.Bot);
+    return Result::Applied;
 }
 
 constexpr uint32 RollMinimum = 1;
@@ -562,12 +608,19 @@ Result ReadyOnce(ActFacts const& act)
     return RunCommand(ready, "ready", "", act.Partner);
 }
 
-// As LeaveGroupAction::Leave without its "Goodbye!" line. The bot's session queues the leave (CMSG_GROUP_DISBAND, a
-// client's leave: a leader's group passes on), so the bot is out of the group at its next session update.
+// As LeaveGroupAction::Leave without its "Goodbye!" line, but at once, as AssemblyMgr::LeaveForOffer (GC26; world
+// thread, after the maps), so a later step of the order can join: a queued CMSG_GROUP_DISBAND would come after it. A
+// client's leave (a leader's group passes on). The act's captured group is gone afterwards (a pair disbands).
 Result LeaveOnce(ActFacts const& act)
 {
-    act.Ai->LeaveOrDisbandGroup("bridge");
-    return Result::Applied;
+    Player* bot = act.Bot;
+    Group* group = bot->GetGroup();
+    if (!group || IsSelfBot(bot))
+        return Result::Failed;
+
+    EventLog::Emit(bot, EventLog::EventType::GroupLeave, "bridge", group->GetGUID().GetCounter());
+    group->RemoveMember(bot->GetGUID(), GROUP_REMOVEMETHOD_LEAVE);
+    return bot->GetGroup() == group ? Result::Failed : Result::Applied;
 }
 
 // The group a player may invite into: its leader or a raid assistant does.
@@ -742,6 +795,10 @@ Result ShareOnce(ActFacts const& act)
 // A quest the bot may take now: not had or done, its level and class, room in its log, and the log's one accept (LC33).
 Refusal AcceptCheck(ActFacts const& act)
 {
+    // GC26: a shared quest the bot already holds (one that accepts itself) is taken
+    if (act.Bot->HasQuest(act.QuestId))
+        return Refusal::None;
+
     Quest const* quest = sObjectMgr->GetQuestTemplate(act.QuestId);
     bool const gameTakes = quest && act.Bot->CanTakeQuest(quest, false) && act.Bot->CanAddQuest(quest, false);
     Refusal const answer = AcceptAnswer(gameTakes, NewRpgHelpers::KeepsLogRule(act.Ai),
@@ -758,6 +815,17 @@ Refusal AcceptCheck(ActFacts const& act)
 // bot, which tells its sharer and adds the quest. Applied when the quest is in the bot's log.
 Result AcceptOnce(ActFacts const& act)
 {
+    // GC26: held already, nothing changes. An open share is this quest only if the quest accepts itself and the sharer
+    // has it (the core notes a sharer for no other held quest): only that one is closed.
+    if (act.Bot->HasQuest(act.QuestId))
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(act.QuestId);
+        Player* sharer = ObjectAccessor::FindConnectedPlayer(act.Bot->GetDivider());
+        if (quest && quest->IsAutoAccept() && sharer && sharer->HasQuest(act.QuestId))
+            act.Bot->SetDivider(ObjectGuid::Empty);
+        return Result::Applied;
+    }
+
     WorldPacket offer(CMSG_PUSHQUESTTOPARTY);
     offer << act.QuestId;
     AcceptQuestShareAction accept(act.Ai);
@@ -1741,23 +1809,30 @@ std::vector<NameCandidate> LogQuests(Player* player)
 // The quests in the bot's log, by title; the planner still refuses a failed one.
 uint32_t QuestNamed(Player* bot, std::string const& name) { return IdNamed(LogQuests(bot), name); }
 
-// A quest of the sharer's log, by id or title: the sharer the core noted (the divider), still in the bot's group; 0
-// when nothing was shared or the sharer's log has no such quest.
+// A shared quest, by id or title: one of the sharer's log that the sharer can share (the sharer the core noted, the
+// divider, still in the bot's group), so a wrong name never closes a real share. Else one the bot holds already (GC26).
+// 0 for neither.
 uint32_t SharedQuestNamed(Player* bot, Group* group, uint32_t id, std::string const& name)
 {
     ObjectGuid const divider = bot->GetDivider();
     Player* sharer =
         divider && group && group->IsMember(divider) ? ObjectAccessor::FindConnectedPlayer(divider) : nullptr;
-    if (!sharer)
-        return 0;
+    if (sharer)
+    {
+        std::vector<NameCandidate> candidates = LogQuests(sharer);
+        std::erase_if(candidates, [sharer](NameCandidate const& candidate)
+                      { return !sharer->CanShareQuest(static_cast<uint32>(candidate.Id)); });
+        auto const meant = [id](NameCandidate const& candidate) { return candidate.Id == id; };
+        bool const held = id && std::any_of(candidates.begin(), candidates.end(), meant);
+        uint32_t const shared = !id ? IdNamed(candidates, name) : held ? id : 0;
+        if (shared)
+            return shared;
+    }
 
-    std::vector<NameCandidate> const candidates = LogQuests(sharer);
     if (!id)
-        return IdNamed(candidates, name);
+        return QuestNamed(bot, name);
 
-    bool const held = std::any_of(candidates.begin(), candidates.end(),
-                                  [id](NameCandidate const& candidate) { return candidate.Id == id; });
-    return held ? id : 0;
+    return bot->HasQuest(id) ? id : 0;
 }
 
 // The partner's spot as a literal "x,y,z,map", for the planner's place lookup.

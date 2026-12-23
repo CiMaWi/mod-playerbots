@@ -167,6 +167,7 @@ void Aims()
         {"Uldaman Reagent Run", 2202, 0.0f}, {"Deadmines", 77, 0.0f}, {"Wanted:  \"Hogger\"", 176, 0.0f}};
     auto const aim = [&log](char const* text) { return AimOfName(text, log, FINDER); };
     Check(aim("questing").Questing && !aim("questing").Quest && !aim("questing").Dungeon.Any(), "the word questing");
+    Check(aim("Questing").Questing && aim("QUESTING").Questing, "the word questing in any case");
     Check(aim("Wanted: Hogger").Quest == 176 && aim("hogger").Quest == 176, "a quest by title or a part of it");
     Check(aim("Deadmines").Quest == 77 && !aim("Deadmines").Dungeon.Any(), "a quest's whole title comes first");
     Check(aim("Uldaman").Dungeon.Id == 22 && !aim("Uldaman").Quest, "a dungeon comes before a part of a title");
