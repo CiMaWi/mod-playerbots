@@ -1,0 +1,122 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "GroupIntentsBot.h"
+
+#include <algorithm>
+#include <memory>
+
+#include "BotTactics.h"
+#include "GroupClaims.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
+#include "ReachRule.h"
+#include "Timer.h"
+
+namespace
+{
+GroupClaims::Store& StoreOf(PlayerbotAI* botAI)
+{
+    if (!botAI->groupClaims)
+        botAI->groupClaims = std::make_unique<GroupClaims::Store>();
+    return *botAI->groupClaims;
+}
+}  // namespace
+
+Unit* GroupIntents::EnemyPlayerOf(Player* reader, Player* player)
+{
+    if (!player->IsInCombat())
+        return nullptr;
+
+    auto const fights = [reader, player](Unit* unit)
+    {
+        return unit && unit->IsPlayer() && ReachRule::InReach(reader, unit) && unit->IsAlive() && !player->IsInSameRaidWith(unit->ToPlayer()) &&
+               player->IsValidAttackTarget(unit);
+    };
+    if (Unit* const selected = player->GetSelectedUnit(); fights(selected))
+        return selected;
+    Unit* const victim = player->GetVictim();
+    return fights(victim) ? victim : nullptr;
+}
+
+void GroupIntents::WriteTarget(PlayerbotAI* botAI, Unit* enemy)
+{
+    if (enemy)
+    {
+        if (botAI->GetBot()->GetGroup())
+            StoreOf(botAI).WriteIntent(GroupClaims::Intent::Target, enemy->GetGUID().GetRawValue(), getMSTime());
+    }
+    else if (botAI->groupClaims)
+        botAI->groupClaims->EndIntent(GroupClaims::Intent::Target, GroupClaims::IntentEnd::Dropped);
+}
+
+void GroupIntents::WriteBurst(PlayerbotAI* botAI, Unit* enemy, uint32 shownMs)
+{
+    if (enemy && botAI->GetBot()->GetGroup())
+        StoreOf(botAI).WriteIntent(GroupClaims::Intent::Burst, enemy->GetGUID().GetRawValue(), getMSTime(),
+                                   std::max(shownMs, GroupClaims::INTENT_KEEP_MS));
+}
+
+uint32 GroupIntents::Seen::MatesOn(ObjectGuid enemy) const
+{
+    return static_cast<uint32>(
+        std::count_if(mates.begin(), mates.begin() + count, [enemy](Mate const& mate) { return mate.enemy == enemy; }));
+}
+
+bool GroupIntents::Seen::BurstOn(ObjectGuid enemy) const
+{
+    return std::any_of(mates.begin(), mates.begin() + count,
+                       [enemy](Mate const& mate) { return mate.burst && mate.enemy == enemy; });
+}
+
+bool GroupIntents::Seen::HumanOn(ObjectGuid enemy) const
+{
+    return std::any_of(mates.begin(), mates.begin() + count,
+                       [enemy](Mate const& mate) { return mate.human && mate.enemy == enemy; });
+}
+
+GroupIntents::Seen GroupIntents::Read(PlayerbotAI* botAI, bool bots)
+{
+    using GroupClaims::Intent;
+    Seen seen;
+    Player* const bot = botAI->GetBot();
+    if (!bot->GetGroup())
+        return seen;
+
+    uint32 const nowMs = getMSTime();
+    uint32 const missPercent = bots ? botAI->GetTactics().GetSkillNoticeMissPercent() : 0;
+    bool const exempt = !bots || botAI->IsSkillExempt();
+    uint64 const reader = bot->GetGUID().GetCounter();
+    for (Player* member : ReachRule::MembersInReach(bot))
+    {
+        bool const human = IsRealPlayer(member) || IsSelfBot(member);
+        seen.hasHuman = seen.hasHuman || human;
+        if (member == bot || seen.count >= seen.mates.size() || !member->IsAlive())
+            continue;
+        if (human)
+        {
+            if (Unit* const enemy = EnemyPlayerOf(bot, member))
+                seen.mates[seen.count++] = {enemy->GetGUID(), true, false};
+            continue;
+        }
+
+        PlayerbotAI* const memberAI = bots ? GET_PLAYERBOT_AI(member) : nullptr;
+        if (!memberAI || !memberAI->groupClaims)
+            continue;
+        GroupClaims::Store const& store = *memberAI->groupClaims;
+        uint64 const mate = member->GetGUID().GetCounter();
+        GroupClaims::Goal const* const target = store.IntentOf(Intent::Target, nowMs);
+        if (!target || GroupClaims::MissesGoal(reader, mate, Intent::Target, *target, missPercent, exempt))
+            continue;
+        GroupClaims::Goal const* const burst = store.IntentOf(Intent::Burst, nowMs);
+        seen.mates[seen.count++] = {
+            ObjectGuid(target->unit), false,
+            burst && burst->unit == target->unit &&
+                !GroupClaims::MissesGoal(reader, mate, Intent::Burst, *burst, missPercent, exempt)};
+    }
+    return seen;
+}

@@ -127,6 +127,11 @@ namespace Awareness
 struct Store;
 }
 
+namespace TargetPick
+{
+struct State;
+}
+
 namespace Steering
 {
 struct Store;
@@ -863,6 +868,8 @@ public:
     std::unique_ptr<ItemUse::BotItems> botItems;
     // The usable list and the situation's cache (ItemUsable.h), lazily; not saved
     std::unique_ptr<ItemUse::BotUsable> botUsable;
+    // Which enemy player the bot fights and since when (PlayerTargetPick.h), lazily in its first such fight; not saved
+    std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved

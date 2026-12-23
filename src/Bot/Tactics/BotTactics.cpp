@@ -31,6 +31,7 @@
 #include "NaturalTurn.h"
 #include "PerfMonitor.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PvpTestCounters.h"
@@ -404,7 +405,10 @@ bool BotTactics::OnCheck(uint32 nowMs, bool busyModel, TacticContext probed)
 
     // CF.340: the focus counters are the base's, for every counting bot
     if (inputs.Counting)
+    {
         FocusSampleTarget(botAI, nowMs);
+        TargetPick::Sample(botAI, nowMs);
+    }
 
     // G5d: the Defensive tactic's health sampler, focus and opener while it is on here; deaths with a self-defensive
     // ready on both sides of a harness match

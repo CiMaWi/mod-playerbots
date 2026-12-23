@@ -90,6 +90,10 @@ struct BotUsable
     std::uint32_t bigFight{0};
     std::array<std::uint32_t, BIG_NOTED> bigSpells{};
     std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
+    // PvP targets VG11: the team against players, as last read
+    std::uint32_t teamMs{0};
+    bool teamFights{false};
+    CooldownRules::TeamFacts team;
     HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
     // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
     LiveRules::LossWindow loss;
@@ -119,11 +123,14 @@ float DamageTakenPerSecond(PlayerbotAI const* botAI);
 Rank RankOfUnit(Unit* unit);
 // The next UsableOf rebuilds and the next FightOffer is made again (after a use that changes a count or a cooldown)
 void MarkUsableDirty(PlayerbotAI* botAI);
-// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): against
-// a player the Defensive tactic's hold decides (holds: the hold is on); against any other unit a spell that is no big
-// cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a racial's burst)
-// ask the big cooldown rule (CooldownRules.h). A big spell's verdict is a big_cooldown decision row
+// The burst rule, its one definition (CF.203; the boost triggers, the big Damage rows and the sampler call it): a spell
+// that is no big cooldown (CombatRecord::BigCooldown) is used freely, while a big one and spell id 0 (an item's or a
+// racial's burst) ask CooldownRules.h: the big cooldown rule, against a player whether it is guarded or out of reach
+// (holds: it is), for the team's haste in a fight with players the team. A big spell's verdict is a big_cooldown
+// decision row
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds = nullptr);
+// PvP targets VG10: the burst rule's last answer on this big damage cooldown was its use on an enemy player
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId);
 // CF.208: a fight opens (CombatTally::OnEnter, beside awareness's open): the bot's fight serial advances, so the
 // ground, the hard-fight memory, the error's seed and the item_spend and big_cooldown marks are the fight's own. Never
 // makes the cache (a bot without one has nothing keyed to an earlier fight)
