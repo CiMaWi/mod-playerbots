@@ -83,6 +83,8 @@ constexpr uint32 BOMB_MS = 1000;                      // between two bombs
 constexpr uint32 BURN_MS = 6 * IN_MILLISECONDS;       // a bomb's fall and its burn
 constexpr uint32 SPOT_MIN_MS = 15 * IN_MILLISECONDS;
 constexpr uint32 SPOT_MAX_MS = 45 * IN_MILLISECONDS;
+constexpr uint32 LOST_WAIT_MS = 6 * IN_MILLISECONDS;  // the steps aside after a way that failed
+constexpr float LOST_STEP_YARDS = 30.0f;              // beyond the range in which its spot refuses a new start
 constexpr uint32 STAND_MIN_MS = 2 * IN_MILLISECONDS;
 constexpr uint32 STAND_MAX_MS = 4 * IN_MILLISECONDS;
 
@@ -296,6 +298,7 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
                 Note(bot, data, "taken", row.points[data.point].word, data.taken);
             }
             data.tried |= static_cast<uint8>(1u << data.point);
+            data.lostWays = 0;
             if (data.single ||
                 (!StandardIsDue(botAI, data, row) &&
                  !Objectives::GoesOn(data.taken,
@@ -312,12 +315,38 @@ bool NewRpgOutdoorPvpAction::Execute(Event /*event*/)
             // A failed walk ends the status, and `data` with it: nothing is read after this
             Objectives::Point const& place = row.points[data.point];
             float const reach = Objectives::WalkReach(place, ObjectiveCatalog::RadiusOf(row.area, data.point));
-            return Away(WorldPosition(row.map, place.x, place.y, place.FootZ()), reach).value_or(false);
+            return Way(data, WorldPosition(row.map, place.FootX(), place.FootY(), place.FootZ()), reach)
+                .value_or(false);
         }
         case Objectives::Step::Hold:
             return Hold(data, row, now);
     }
     return false;
+}
+
+std::optional<bool> NewRpgOutdoorPvpAction::Way(Visit& data, WorldPosition const& place, float reach)
+{
+    uint32 const now = Now();
+    if (data.lostMs && getMSTimeDiff(data.lostMs, now) < LOST_WAIT_MS)
+        return true;
+    data.lostMs = 0;
+    ::GoTo::Answer const answer = GoTo(place, reach, false);
+    if (answer == ::GoTo::Answer::There)
+        return std::nullopt;
+    if (answer == ::GoTo::Answer::Going)
+        return goTo->spent;
+    char const* const word = goTo->lost;
+    StatusEnd::Outcome const outcome = word ? ::GoTo::OutcomeOf(word) : StatusEnd::Outcome::Stuck;
+    if (!Objectives::SetsOutAgain(outcome, word ? word : "", data.lostWays))
+    {
+        RpgStatus::End(botAI, outcome, {.word = word});
+        return true;
+    }
+    ++data.lostWays;
+    data.lostMs = now;
+    Note(bot, data, "refused", "way", data.lostWays);
+    MoveRandomNear(LOST_STEP_YARDS);
+    return true;
 }
 
 std::optional<bool> NewRpgOutdoorPvpAction::FetchQuests(Visit& data, Objectives::AreaRow const& row, uint32 now)
@@ -352,7 +381,7 @@ std::optional<bool> NewRpgOutdoorPvpAction::FetchQuests(Visit& data, Objectives:
     // A failed walk ends the status, and `data` with it: nothing is read after this
     if (!data.giverMs)
     {
-        if (std::optional<bool> const walk = Away(data.giver, GIVER_SIGHT_YARDS))
+        if (std::optional<bool> const walk = Way(data, data.giver, GIVER_SIGHT_YARDS))
             return *walk;
         data.giverMs = data.setOutMs = now;
     }
@@ -559,7 +588,7 @@ bool NewRpgOutdoorPvpAction::Carry(Visit& data, Objectives::AreaRow const& row, 
             // A failed walk ends the status, and `data` with it: nothing is read after this
             Objectives::Depot const& depot = row.depots[bot->GetTeamId()];
             if (std::optional<bool> const walk =
-                    Away(WorldPosition(row.map, depot.x, depot.y, depot.z), DEPOT_REACH_YARDS))
+                    Way(data, WorldPosition(row.map, depot.x, depot.y, depot.z), DEPOT_REACH_YARDS))
                 return *walk;
             // The trip arrives beside another bot that stands there; the trigger is smaller than that
             if (!IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
@@ -622,7 +651,8 @@ bool NewRpgOutdoorPvpAction::Seek(Visit& data, Objectives::AreaRow const& row, u
     }
     // A failed walk ends the status, and `data` with it
     Objectives::Source const& place = sources[data.source];
-    if (std::optional<bool> const walk = Away(WorldPosition(row.map, place.x, place.y, place.z), SOURCE_REACH_YARDS))
+    if (std::optional<bool> const walk =
+            Way(data, WorldPosition(row.map, place.x, place.y, place.z), SOURCE_REACH_YARDS))
         return *walk;
     // There, and none in sight
     if (!data.arrivedMs)
@@ -789,7 +819,7 @@ std::optional<bool> NewRpgOutdoorPvpAction::PlantStandard(Visit& data, Objective
         return ForceToWait(LOOK_MS);
     // A failed walk ends the status, and `data` with it
     if (std::optional<bool> const walk =
-            Away(WorldPosition(row.map, row.graveyard.x, row.graveyard.y, row.graveyard.z), GIVER_SIGHT_YARDS))
+            Way(data, WorldPosition(row.map, row.graveyard.x, row.graveyard.y, row.graveyard.z), GIVER_SIGHT_YARDS))
         return *walk;
     if (data.load.IsEmpty())
     {
@@ -814,7 +844,7 @@ bool NewRpgOutdoorPvpAction::AskForStandard(Visit& data, Objectives::AreaRow con
 {
     Objectives::Standard const& own = row.standards[bot->GetTeamId()];
     // A failed walk ends the status, and `data` with it
-    if (std::optional<bool> const walk = Away(WorldPosition(row.map, own.x, own.y, own.z), GIVER_SIGHT_YARDS))
+    if (std::optional<bool> const walk = Way(data, WorldPosition(row.map, own.x, own.y, own.z), GIVER_SIGHT_YARDS))
         return *walk;
     if (!data.giverMs)
         data.giverMs = now;
@@ -943,7 +973,7 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
         return ThrowBomb(data, row, now);
     Objectives::RoostSite const& site = row.garrison.sites[verdict.site];
     // A failed walk ends the status, and `data` with it
-    if (std::optional<bool> const walk = Away(WorldPosition(row.map, site.x, site.y, site.z), SITE_REACH_YARDS))
+    if (std::optional<bool> const walk = Way(data, WorldPosition(row.map, site.x, site.y, site.z), SITE_REACH_YARDS))
         return *walk;
     // The last tick at the roost: a fight, a corpse run or a walk back since then does not count as time there
     uint32 const atSiteMs = std::exchange(data.tickMs, now);

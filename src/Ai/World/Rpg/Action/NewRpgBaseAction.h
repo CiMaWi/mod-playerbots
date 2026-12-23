@@ -78,7 +78,7 @@ protected:
     // under way) or Failed (a typed end, read here: its Stuck row is written and the status has ended with the cause
     // word's outcome). O(1) but one path query when the place or the bot's move changed. The route follower's legs
     // have their own judged walk (NewRpgTravelAction::MoveFarTo), which no status can call
-    ::GoTo::Answer GoTo(WorldPosition const& place, float reach);
+    ::GoTo::Answer GoTo(WorldPosition const& place, float reach, bool endsStatus = true);
     // GoTo for an executor, one line per site: nothing when the bot is there, else what Execute returns this tick
     // (false: the held trip's follower did nothing this tick, so the lower actions run as under travel's own status).
     // answer, when given: GoTo's own, for a caller that ends its work on a failed walk
@@ -238,6 +238,7 @@ private:
         bool ordered{false};  // a local order is under way
         bool local{false};    // a local piece was ordered and its end is not seen yet (walkflush)
         bool spent{false};    // Away's answer for the last tick
+        char const* lost{nullptr};  // the word of the last Failed (a literal), kept over its reset
         ObjectGuid object;    // an approach's object, the place its region was searched at and the search's end
         WorldPosition anchor;
         WorldPosition point;

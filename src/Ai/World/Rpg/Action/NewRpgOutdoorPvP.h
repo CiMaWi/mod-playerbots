@@ -42,6 +42,9 @@ public:
 private:
     // The party the bot is there with has ended or fallen apart (WOP22b): the visit has ended with it
     bool PartyOver(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
+    // To a place of the visit's, as Away; a way that failed is tried again from some steps aside, a few times, before
+    // it ends the status, and `data` with it
+    std::optional<bool> Way(NewRpgInfo::OutdoorPvP& data, WorldPosition const& place, float reach);
     // A visit for the area's quests goes to their giver first (WOP15). Empty: nothing to fetch, or it is done
     std::optional<bool> FetchQuests(NewRpgInfo::OutdoorPvP& data, Objectives::AreaRow const& row, uint32 now);
     // The area's state and, inside the radius, the bar: once a second
