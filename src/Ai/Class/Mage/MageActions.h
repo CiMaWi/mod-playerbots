@@ -185,6 +185,13 @@ public:
     CastConjureFoodAction(PlayerbotAI* botAI) : CastConjureConsumableAction(botAI, "conjure food") {}
 };
 
+// Food and drink in one (L75), made before the plain food and water once known (KC.52)
+class CastConjureRefreshmentAction : public CastConjureConsumableAction
+{
+public:
+    CastConjureRefreshmentAction(PlayerbotAI* botAI) : CastConjureConsumableAction(botAI, "conjure refreshment") {}
+};
+
 class CastConjureWaterAction : public CastConjureConsumableAction
 {
 public:
@@ -372,6 +379,15 @@ class CastIceLanceAction : public CastSpellAction
 {
 public:
     CastIceLanceAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "ice lance") {}
+};
+
+// KC.49: useful while the target stands inside the spell's own radius around the bot
+class CastArcaneExplosionAction : public CastSpellAction
+{
+public:
+    CastArcaneExplosionAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "arcane explosion") {}
+    ActionThreatType getThreatType() override { return ActionThreatType::Aoe; }
+    bool isUseful() override;
 };
 
 class CastBlizzardAction : public CastSpellAction

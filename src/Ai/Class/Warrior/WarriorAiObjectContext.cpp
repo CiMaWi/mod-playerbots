@@ -55,38 +55,24 @@ class WarriorTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     WarriorTriggerFactoryInternal()
     {
-        creators["hamstring"] = &WarriorTriggerFactoryInternal::hamstring;
         creators["victory rush"] = &WarriorTriggerFactoryInternal::victory_rush;
-        creators["battle shout"] = &WarriorTriggerFactoryInternal::battle_shout;
-        creators["rend on attacker"] = &WarriorTriggerFactoryInternal::rend_on_attacker;
         creators["bloodrage"] = &WarriorTriggerFactoryInternal::bloodrage;
-        creators["concussion blow"] = &WarriorTriggerFactoryInternal::concussion_blow;
         creators["sunder armor"] = &WarriorTriggerFactoryInternal::sunder_armor;
         creators["revenge"] = &WarriorTriggerFactoryInternal::revenge;
         creators["overpower"] = &WarriorTriggerFactoryInternal::overpower;
-        creators["mortal strike"] = &WarriorTriggerFactoryInternal::mortal_strike;
-        creators["thunder clap"] = &WarriorTriggerFactoryInternal::thunder_clap;
         creators["tactic interrupt pummel"] = &WarriorTriggerFactoryInternal::tactic_interrupt_pummel;
         creators["tactic interrupt pummel on enemy healer"] =
             &WarriorTriggerFactoryInternal::tactic_interrupt_pummel_on_enemy_healer;
         creators["taunt on snare target"] = &WarriorTriggerFactoryInternal::taunt_on_snare_target;
-        creators["spell reflection"] = &WarriorTriggerFactoryInternal::spell_reflection;
         creators["instant slam"] = &WarriorTriggerFactoryInternal::instant_slam;
-        creators["shockwave on snare target"] = &WarriorTriggerFactoryInternal::shockwave_on_snare_target;
         // creators["slam"] = &WarriorTriggerFactoryInternal::slam;
         creators["vigilance"] = &WarriorTriggerFactoryInternal::vigilance;
         creators["shattering throw trigger"] = &WarriorTriggerFactoryInternal::shattering_throw_trigger;
     }
 
 private:
-    static Trigger* hamstring(PlayerbotAI* botAI) { return new HamstringTrigger(botAI); }
     static Trigger* victory_rush(PlayerbotAI* botAI) { return new VictoryRushTrigger(botAI); }
-    static Trigger* battle_shout(PlayerbotAI* botAI) { return new BattleShoutTrigger(botAI); }
-    static Trigger* rend_on_attacker(PlayerbotAI* botAI) { return new RendDebuffOnAttackerTrigger(botAI); }
     static Trigger* bloodrage(PlayerbotAI* botAI) { return new BloodrageBuffTrigger(botAI); }
-    static Trigger* concussion_blow(PlayerbotAI* botAI) { return new ConcussionBlowTrigger(botAI); }
-    static Trigger* spell_reflection(PlayerbotAI* botAI) { return new SpellReflectionTrigger(botAI); }
-    static Trigger* shockwave_on_snare_target(PlayerbotAI* botAI) { return new ShockwaveSnareTrigger(botAI); }
     static Trigger* instant_slam(PlayerbotAI* botAI) { return new SlamInstantTrigger(botAI); }
     static Trigger* taunt_on_snare_target(PlayerbotAI* botAI) { return new TauntSnareTrigger(botAI); }
     static Trigger* tactic_interrupt_pummel(PlayerbotAI* botAI)
@@ -97,8 +83,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new PummelInterruptEnemyHealerSpellTrigger(botAI));
     }
-    static Trigger* thunder_clap(PlayerbotAI* botAI) { return new ThunderClapTrigger(botAI); }
-    static Trigger* mortal_strike(PlayerbotAI* botAI) { return new MortalStrikeDebuffTrigger(botAI); }
     static Trigger* overpower(PlayerbotAI* botAI) { return new OverpowerAvailableTrigger(botAI); }
     static Trigger* revenge(PlayerbotAI* botAI) { return new RevengeAvailableTrigger(botAI); }
     static Trigger* sunder_armor(PlayerbotAI* botAI) { return new SunderArmorDebuffTrigger(botAI); }

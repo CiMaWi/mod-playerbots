@@ -50,6 +50,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
@@ -497,9 +498,9 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         // Unused block. Useful only for timed logout.
 /*
         // check for instant logout
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
-        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(time(nullptr)))
+        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
             logout = true;
 
         if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
@@ -1893,7 +1894,7 @@ void PlayerbotMgr::TellError(std::string const botName, std::string const text)
 
 void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     if ((now - lastErrorTell) < sPlayerbotAIConfig.ErrorDelay / 1000)
         return;
 

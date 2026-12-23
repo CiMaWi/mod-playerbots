@@ -36,6 +36,7 @@
 #include "SharedDefines.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 
 namespace
 {
@@ -256,7 +257,7 @@ void ArenaTeamFormation::Update(uint32 diff)
 void ArenaTeamFormation::RunPass()
 {
     ++_pass;
-    time_t const now = time(nullptr);
+    time_t const now = GetEpochTime().count();
     uint32 joinsLeft = sPlayerbotAIConfig.ArenaTeamOptions.RecruitsPerPass;
     std::vector<Candidate> pool;
     bool poolBuilt = false;
@@ -657,7 +658,7 @@ bool ArenaTeamFormation::JoinBestTeam(Player* bot, std::vector<ArenaTeam*> const
             if (!team->AddMember(bot->GetGUID()))
                 continue;
 
-            OnJoined(bot, team, time(nullptr));
+            OnJoined(bot, team, GetEpochTime().count());
             return true;
         }
     }
@@ -690,7 +691,7 @@ void ArenaTeamFormation::OnJoined(Player* bot, ArenaTeam* team, time_t now)
 void ArenaTeamFormation::OnFounded(Player* bot, ArenaTeam const* team)
 {
     _tracks.erase(bot->GetGUID().GetCounter());
-    _teamChangedAt[team->GetId()] = time(nullptr);
+    _teamChangedAt[team->GetId()] = GetEpochTime().count();
     LOG_INFO("playerbots", "Arena formation: {} founded {} ({}v{})", bot->GetName(), team->GetName(), team->GetType(),
              team->GetType());
 }

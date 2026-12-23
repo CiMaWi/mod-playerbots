@@ -1111,7 +1111,7 @@ bool IsOffensiveChannel(Player* bot, Spell const* channel)
     if (!channel)
         return false;
 
-    if (Unit* unitTarget = channel->m_targets.GetUnitTarget())
+    if (Unit* unitTarget = ObjectAccessor::GetUnit(*bot, channel->m_targets.GetUnitTargetGUID()))
         return bot->IsHostileTo(unitTarget);
 
     return IsGroundChannelOnEnemies(channel);
