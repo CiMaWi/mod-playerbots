@@ -371,6 +371,25 @@ inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& pur
     return masterIsPerson || purpose == Kind::Company;
 }
 
+// GC7 (GR.25): the user's packets that also reach the random bots of their own group; every other packet of theirs is
+// an order and stays with their master-bound bots. The numbers are Opcodes.h's (checked in Playerbots.cpp)
+constexpr uint16_t OPCODE_PUSH_QUEST_TO_PARTY = 0x19D;
+constexpr uint16_t OPCODE_RAID_READY_CHECK = 0x322;
+constexpr uint16_t OPCODE_RAID_READY_CHECK_FINISHED = 0x3C6;
+
+inline bool ReachesCompany(uint16_t opcode)
+{
+    return opcode == OPCODE_PUSH_QUEST_TO_PARTY || opcode == OPCODE_RAID_READY_CHECK ||
+           opcode == OPCODE_RAID_READY_CHECK_FINISHED;
+}
+
+// GC7: whether a bot leaves a dungeon key to a person: it answers to another person (their alt), or a person is in its
+// group; a self bot loots keys for itself
+inline bool LeavesKeyToPerson(bool selfBot, bool otherPersonMaster, bool personInGroup)
+{
+    return !selfBot && (otherPersonMaster || personInGroup);
+}
+
 // PlayerbotSecurityLevel's numbers
 enum class Level : uint8_t
 {

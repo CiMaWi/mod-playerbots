@@ -40,9 +40,12 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestPackets.h"
 #include "RandomPlayerbotMgr.h"
+#include "ScriptMgr.h"
 #include "StringFormat.h"
 #include "TestPlayerConfig.h"
+#include "TradeData.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -936,6 +939,112 @@ bool TestPlayerMgr::Character::Attack(ChatHandler* handler, std::string const& t
     return true;
 }
 
+bool TestPlayerMgr::HandleShareCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    uint32 questId = 0;
+    if (!(in >> questId) || !questId)
+        return Fail(handler, "Usage: .playerbots testplayer share [as=<test player>] <quest id>");
+
+    return character->Share(handler, questId);
+}
+
+bool TestPlayerMgr::HandleTradeCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    std::string word;
+    uint32 copper = 0;
+    in >> word;
+    if (word == "offer" && in >> copper && copper)
+        return character->TradeOffer(handler, copper);
+    if (word.empty() || word == "offer")
+        return Fail(handler, "Usage: .playerbots testplayer trade [as=<test player>] <bot>|offer <copper>");
+
+    return character->Trade(handler, word);
+}
+
+bool TestPlayerMgr::Character::Share(ChatHandler* handler, uint32 questId)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    // The core drops a share it does not allow without a word
+    if (!player->GetGroup() || !player->CanShareQuest(questId))
+        return Fail(handler, Acore::StringFormat("Test player {} cannot share quest {}", _name, questId));
+
+    WorldPacket raw(CMSG_PUSHQUESTTOPARTY, 4);
+    raw << questId;
+    // As WorldSession::Update does: the hooks (the bots' copy of the packet) see it before the handler
+    if (!sScriptMgr->CanPacketReceive(_session, raw))
+        return Fail(handler, "A script refused the share");
+
+    WorldPackets::Quest::PushQuestToParty share(std::move(raw));
+    share.Read();
+    _session->HandlePushQuestToParty(share);
+    handler->PSendSysMessage("Test player {} shared quest {}", _name, questId);
+    return true;
+}
+
+bool TestPlayerMgr::Character::Trade(ChatHandler* handler, std::string const& botName)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    Player* other = ObjectAccessor::FindPlayerByName(botName);
+    if (!other || other == player)
+        return Fail(handler, Acore::StringFormat("{} is not online", botName));
+
+    WorldPacket packet(CMSG_INITIATE_TRADE, 8);
+    packet << other->GetGUID();
+    _session->HandleInitiateTradeOpcode(packet);
+    if (!player->GetTradeData())
+        return Fail(handler, Acore::StringFormat("Test player {} could not ask {} to trade", _name, other->GetName()));
+
+    handler->PSendSysMessage("Test player {} asked {} to trade", _name, other->GetName());
+    return true;
+}
+
+bool TestPlayerMgr::Character::TradeOffer(ChatHandler* handler, uint32 copper)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    TradeData* mine = player->GetTradeData();
+    if (!mine || !mine->IsWindowOpen())
+        return Fail(handler, "The trade window is not open");
+
+    WorldPacket gold(CMSG_SET_TRADE_GOLD, 4);
+    gold << copper;
+    _session->HandleSetTradeGoldOpcode(gold);
+
+    // The accept echoes the partner's offer version, as a client does
+    Player* other = mine->GetTrader();
+    WorldPacket accept(CMSG_ACCEPT_TRADE, 4);
+    accept << uint32(other->GetTradeData() ? other->GetTradeData()->GetServerStateIndex() : 0);
+    _session->HandleAcceptTradeOpcode(accept);
+    handler->PSendSysMessage("Test player {} offered {} copper to {}", _name, copper, other->GetName());
+    return true;
+}
+
 bool TestPlayerMgr::HandleReadyCheckCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -1048,13 +1157,31 @@ void TestPlayerMgr::OnPacketSent(ObjectGuid receiver, WorldPacket const& packet)
     if (packet.GetOpcode() != MSG_RAID_READY_CHECK_CONFIRM || packet.size() < ConfirmSize)
         return;
 
+    ObjectGuid const member(packet.read<uint64>(0));
+    uint8 const state = packet.read<uint8>(sizeof(uint64));
+    OnReadyAnswer(receiver, member, state);
+
     std::lock_guard<std::mutex> lock(_readyLock);
     if (_readyOpeners.count(receiver))
     {
-        ReadyAnswer& answer = _readyAnswers[ObjectGuid(packet.read<uint64>(0))];
-        answer.State = packet.read<uint8>(sizeof(uint64));
+        ReadyAnswer& answer = _readyAnswers[member];
+        answer.State = state;
         ++answer.Count;
     }
+}
+
+void TestPlayerMgr::OnReadyAnswer(ObjectGuid receiver, ObjectGuid member, uint8 state)
+{
+    {
+        std::lock_guard<std::mutex> lock(_hearLock);
+        if (!_hearers.count(receiver))
+            return;
+    }
+
+    // A bot's answer only, as for its chat lines
+    Player* speaker = ObjectAccessor::FindConnectedPlayer(member);
+    if (speaker && GET_PLAYERBOT_AI(speaker))
+        EventLog::Emit(speaker, EventLog::EventType::Heard, "ready", receiver.GetCounter(), state);
 }
 
 void TestPlayerMgr::CountQuestPacket(uint16 opcode)

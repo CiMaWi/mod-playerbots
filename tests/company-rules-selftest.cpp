@@ -1630,6 +1630,32 @@ void AimRules()
         "aim: back to questing");
     Check(!book.SetAim(8, Kind::Questing, 0), "aim: an asker without a purpose refuses");
 }
+// GC7 (GR.25): which of the user's packets reach the bots of their own group, and whose a dungeon key is
+void PersonButtonRules()
+{
+    Check(ReachesCompany(0x19D) && ReachesCompany(0x322) && ReachesCompany(0x3C6),
+          "buttons: a shared quest, a ready check and its end reach the group's bots");
+    uint32_t reached = 0;
+    for (uint32_t opcode = 0; opcode <= 0xFFFF; ++opcode)
+        reached += ReachesCompany(static_cast<uint16_t>(opcode));
+    Check(reached == 3, "buttons: no other packet of the user reaches them");
+
+    struct Row
+    {
+        char const* name;
+        bool selfBot, otherPersonMaster, personInGroup, leaves;
+    };
+    Row const rows[] = {
+        {"a bot group loots its keys", false, false, false, false},
+        {"a company bot leaves the key to the person", false, false, true, true},
+        {"an account alt leaves it to its master", false, true, true, true},
+        {"an alt whose master is elsewhere leaves it too", false, true, false, true},
+        {"a self bot loots keys for itself", true, false, true, false},
+    };
+    for (Row const& row : rows)
+        Check(LeavesKeyToPerson(row.selfBot, row.otherPersonMaster, row.personInGroup) == row.leaves,
+              std::string("key: ") + row.name);
+}
 }  // namespace
 
 int main()
@@ -1655,6 +1681,7 @@ int main()
     PersonJoinRules();
     JoinTable();
     AimRules();
+    PersonButtonRules();
     std::cout << "company-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

@@ -10,6 +10,7 @@
 #include "NewRpgHelpers.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "WorldLog.h"
 
 bool AcceptAllQuestsAction::ProcessQuest(Quest const* quest, Object* questGiver)
 {
@@ -117,63 +118,64 @@ bool AcceptQuestShareAction::Execute(Event event)
     uint32 quest;
     p >> quest;
 
-    Quest const* qInfo = sObjectMgr->GetQuestTemplate(quest);
-    if (!qInfo || !bot->GetDivider())
+    if (bot->GetDivider().IsEmpty())
         return false;
+
+    Quest const* qInfo = sObjectMgr->GetQuestTemplate(quest);
+    if (!qInfo)
+    {
+        bot->SetDivider(ObjectGuid::Empty);
+        return false;
+    }
 
     quest = qInfo->GetQuestId();
 
-    if (bot->HasQuest(quest))
+    // GC7: the sharer, who need not be the master, gets the game's party message for the answer
+    Player* sharer = ObjectAccessor::FindPlayer(bot->GetDivider());
+    bot->SetDivider(ObjectGuid::Empty);
+
+    // A person's refusal writes its row here; a mate's share writes its own (QuestShare::GiveShare)
+    auto const refuse = [&](QuestShareMessages message, char const* why, char const* textKey, char const* text)
     {
-        bot->SetDivider(ObjectGuid::Empty);
-        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "quest_already_have_error", "I have this quest", {}));
+        if (sharer)
+            sharer->SendPushToPartyResponse(bot, message);
+        if (sharer && IsPersonPlayer(sharer))
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Share, "refused", why, 0.0f, {}, quest);
+        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(textKey, text, {}));
         return false;
-    }
+    };
+
+    if (bot->HasQuest(quest))
+        return refuse(QUEST_PARTY_MSG_HAVE_QUEST, "have", "quest_already_have_error", "I have this quest");
+
+    if (!bot->CanTakeQuest(qInfo, false) || !bot->CanAddQuest(qInfo, false))
+        return refuse(QUEST_PARTY_MSG_CANT_TAKE_QUEST, "cant_take", "quest_cant_take_error", "I can't take this quest");
 
     // A bot the quest log's rule covers takes a shared quest the one accept allows (questing WQ34)
-    if (!bot->CanTakeQuest(qInfo, false) || !NewRpgHelpers::LogAccepts(botAI, bot, qInfo))
-    {
-        // can't take quest
-        bot->SetDivider(ObjectGuid::Empty);
-        botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "quest_cant_take_error", "I can't take this quest", {}));
+    if (!NewRpgHelpers::LogAccepts(botAI, bot, qInfo))
+        return refuse(QUEST_PARTY_MSG_DECLINE_QUEST, "log_rule", "quest_cant_take_error", "I can't take this quest");
 
-        return false;
+    if (sharer)
+        sharer->SendPushToPartyResponse(bot, QUEST_PARTY_MSG_ACCEPT_QUEST);
+
+    bot->AddQuest(qInfo, master);
+    // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
+    EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
+
+    if (bot->CanCompleteQuest(quest))
+        bot->CompleteQuest(quest);
+
+    // Runsttren: did not add typeid switch from WorldSession::HandleQuestgiverAcceptQuestOpcode!
+    // I think it's not needed, cause typeid should be TYPEID_PLAYER - and this one is not handled
+    // there and there is no default case also.
+
+    if (qInfo->GetSrcSpell() > 0)
+    {
+        bot->CastSpell(bot, qInfo->GetSrcSpell(), true);
     }
 
-    if (!bot->GetDivider().IsEmpty())
-    {
-        // send msg to quest giving player: the sharer, who need not be the master
-        if (Player* sharer = ObjectAccessor::FindPlayer(bot->GetDivider()))
-            sharer->SendPushToPartyResponse(bot, QUEST_PARTY_MSG_ACCEPT_QUEST);
-        bot->SetDivider(ObjectGuid::Empty);
-    }
-
-    if (bot->CanAddQuest(qInfo, false))
-    {
-        bot->AddQuest(qInfo, master);
-        // WS20c (WS.81): AddQuest writes no QuestAccept row (the core's hook sits above it): a share take is a take
-        EventLog::Emit(bot, EventLog::EventType::QuestAccept, "share", qInfo->GetQuestId(), bot->GetQuestLevel(qInfo));
-
-        if (bot->CanCompleteQuest(quest))
-            bot->CompleteQuest(quest);
-
-        // Runsttren: did not add typeid switch from WorldSession::HandleQuestgiverAcceptQuestOpcode!
-        // I think it's not needed, cause typeid should be TYPEID_PLAYER - and this one is not handled
-        // there and there is no default case also.
-
-        if (qInfo->GetSrcSpell() > 0)
-        {
-            bot->CastSpell(bot, qInfo->GetSrcSpell(), true);
-        }
-
-        botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-            "quest_accept", "Quest accepted", {}));
-        return true;
-    }
-
-    return false;
+    botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault("quest_accept", "Quest accepted", {}));
+    return true;
 }
 
 bool ConfirmQuestAction::Execute(Event event)
