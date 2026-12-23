@@ -1317,13 +1317,9 @@ void SpecRowTrigger::Resolve()
             relieve ? dynamic_cast<RelieveTargetValue*>(relieve->GetTargetValue()) : nullptr)
     {
         uint32 const ownId = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
-        bool interrupt = false;
-        for (size_t i = 0; i < found->Table().count && !interrupt; ++i)
-        {
-            spec::Row const& other = found->Table().rows[i];
-            interrupt = ownId && other.kind == spec::Kind::Interrupt && SpellIdOf(context, other.action) == ownId;
-        }
-        pick->KeepForCasts(interrupt);
+        pick->KeepForCasts(RelieveRowRules::KeptForCasts(found->Table().rows, found->Table().count, ownId,
+                                                         [context](spec::Row const& other)
+                                                         { return SpellIdOf(context, other.action); }));
     }
     if (DefensiveRowTrigger* const defensive = dynamic_cast<DefensiveRowTrigger*>(rule.owned.get()))
     {

@@ -1079,6 +1079,7 @@ struct ResolvedRow
     bool bigDefence = false;
     bool family = false;
     bool cooldown = false;
+    bool kept = false;  // a relieve row's tool, kept for a cast
     int resolves = 0;
 
     void Ask(std::uint32_t build, std::uint32_t version, bool known)
@@ -1095,6 +1096,9 @@ struct ResolvedRow
         family = ExclusiveRowRules::SameFamily(spec::Renewal("curse of agony", spec::Subject::Target), own,
                                                spec::Renewal("curse of the elements", spec::Subject::Target), other);
         cooldown = ResolveRules::KeepsCooldown(known ? 1719u : 0u, [](std::uint32_t) { return true; });
+        spec::Row const interrupt = spec::Interrupt("shield bash");
+        std::uint32_t const id = known ? 72u : 0u;
+        kept = RelieveRowRules::KeptForCasts(&interrupt, 1, id, [id](spec::Row const&) { return id; });
     }
 };
 
@@ -1111,11 +1115,12 @@ void TestResolveAgain()
     row.Ask(1, 1, false);
     row.Ask(1, 1, false);
     Check(row.resolves == 1, "the same build and standing resolve once");
-    Check(DefensiveRules::Due(hurt, row.bigDefence, running) && !row.family && !row.cooldown,
-          "an unknown spell reads not big, no family, no cooldown rule");
+    Check(DefensiveRules::Due(hurt, row.bigDefence, running) && !row.family && !row.cooldown && !row.kept,
+          "an unknown spell reads not big, no family, no cooldown rule, nothing kept");
     row.Ask(1, 2, true);
-    Check(row.resolves == 2 && !DefensiveRules::Due(hurt, row.bigDefence, running) && row.family && row.cooldown,
-          "a spell learned in between turns the big defence, the family and the big cooldown right");
+    Check(row.resolves == 2 && !DefensiveRules::Due(hurt, row.bigDefence, running) && row.family && row.cooldown &&
+              row.kept,
+          "a spell learned in between turns the big defence, family, big cooldown and relieve row right");
     row.Ask(2, 2, true);
     Check(row.resolves == 3, "a new engine build resolves again");
 
