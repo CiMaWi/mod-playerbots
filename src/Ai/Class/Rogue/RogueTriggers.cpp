@@ -5,16 +5,34 @@
  */
 
 #include "RogueTriggers.h"
+
 #include "GenericTriggers.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "SpellAuras.h"
 
 namespace
 {
-constexpr uint32 SPELL_STEALTH = 1784;
-constexpr uint32 SPELL_SPRINT_RANK_1 = 2983;
 constexpr uint32 SPELL_HUNGER_FOR_BLOOD = 51662;
 constexpr uint32 SPELL_HUNGER_FOR_BLOOD_AURA = 63848;
+// Hunger for Blood is renewed in its last 5 s (upstream's HFB_REFRESH_EARLY_MS)
+constexpr int32 HUNGER_FOR_BLOOD_RENEW_MS = 5 * IN_MILLISECONDS;
+}  // namespace
+
+bool RuptureForHungerTrigger::IsActive()
+{
+    if (!bot->HasSpell(SPELL_HUNGER_FOR_BLOOD))
+        return false;
+
+    Aura const* hunger = bot->GetAura(SPELL_HUNGER_FOR_BLOOD_AURA, bot->GetGUID());
+    if (hunger && hunger->GetDuration() > HUNGER_FOR_BLOOD_RENEW_MS)
+        return false;
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    if (!target || !target->IsAlive() || target->HasAuraState(AURA_STATE_BLEEDING))
+        return false;
+
+    return AI_VALUE2(uint8, "combo", "current target") > 0;
 }
 
 // bool AdrenalineRushTrigger::isPossible()
@@ -36,81 +54,4 @@ bool UnstealthTrigger::IsActive()
     return botAI->GetMaster() &&
            ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "group leader"), 10.0f) &&
            AI_VALUE2(bool, "moving", "group leader");
-}
-
-bool StealthTrigger::IsActive()
-{
-    if (bot->HasAura(SPELL_STEALTH) || bot->IsInCombat() || bot->GetSpellHistory()->HasCooldown(SPELL_STEALTH))
-        return false;
-
-    float distance = 30.f;
-
-    // Questing-3 QT35: the enemy the bot is about to engage, whoever chose the fight (a quest order too)
-    Unit* target = AI_VALUE(Unit*, "engage target");
-    if (target && !target->IsInWorld())
-    {
-        return false;
-    }
-
-    if (!target)
-        return false;
-
-    if (target && target->GetVictim())
-        distance -= 10;
-
-    if (target->isMoving() && target->GetVictim())
-        distance -= 10;
-
-    if (bot->InBattleground())
-        distance += 15;
-
-    if (bot->InArena())
-        distance += 15;
-
-    return target && ServerFacade::instance().GetDistance2d(bot, target) < distance;
-}
-
-bool SprintTrigger::IsPossible() { return bot->HasSpell(SPELL_SPRINT_RANK_1); }
-
-bool SprintTrigger::IsActive()
-{
-    if (bot->GetSpellHistory()->HasCooldown(SPELL_SPRINT_RANK_1))
-        return false;
-
-    float distance = botAI->GetMaster() ? 45.0f : 35.0f;
-    if (botAI->HasAura("stealth", bot))
-        distance -= 10;
-
-    bool targeted = false;
-
-    Unit* dps = AI_VALUE(Unit*, "dps target");
-    Unit* enemyPlayer = AI_VALUE(Unit*, "enemy player target");
-
-    if (enemyPlayer && !enemyPlayer->IsInWorld())
-    {
-        return false;
-    }
-    if (dps)
-        targeted = (dps == AI_VALUE(Unit*, "current target"));
-
-    if (enemyPlayer && !targeted)
-        targeted = (enemyPlayer == AI_VALUE(Unit*, "current target"));
-
-    if (!targeted)
-        return false;
-
-    if ((dps && dps->IsInCombat()) || enemyPlayer)
-        distance -= 10;
-
-    return AI_VALUE2(bool, "moving", "self target") &&
-           (AI_VALUE2(bool, "moving", "dps target") || AI_VALUE2(bool, "moving", "enemy player target")) && targeted &&
-           (ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "dps target"), distance) ||
-            ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "enemy player target"), distance));
-}
-
-bool ExposeArmorTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    return DebuffTrigger::IsActive() && !botAI->HasAura("sunder armor", target, false, false, -1, true) &&
-           AI_VALUE2(uint8, "combo", "current target") <= 3;
 }

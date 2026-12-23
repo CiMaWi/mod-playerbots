@@ -554,7 +554,7 @@ void BrokenRow(Found const& by, Unit* attacker, Unit* victim, Hit const& hit)
     if (spell && spell->HasAttribute(SPELL_ATTR4_DAMAGE_DOESNT_BREAK_AURAS))
         return;
     AuraEffect const* const control = BreakableControl(victim);
-    if (!control)
+    if (!control || CombatRecordRules::OwnSpellHit(control->GetId(), hit.spell))
         return;
     Found const caster = Find(control->GetCaster());
     int64 const start = StartOf(*by.state, attacker, victim, spell, hit.periodic);

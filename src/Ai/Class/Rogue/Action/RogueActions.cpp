@@ -5,19 +5,20 @@
  */
 
 #include "RogueActions.h"
+
 #include "Event.h"
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "RogueFinishingActions.h"
 
 namespace
 {
 constexpr uint32 BG_WS_SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 BG_WS_SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 BG_EY_NETHERSTORM_FLAG_SPELL = 34976;
-constexpr uint32 SPELL_MASTER_POISONER_RANK_3 = 58410;
-}
+}  // namespace
 
 bool CastStealthAction::isUseful()
 {
@@ -45,6 +46,12 @@ bool UnstealthAction::Execute(Event /*event*/)
     return true;
 }
 
+bool CastFeintAction::isUseful()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return CastMeleeSpellAction::isUseful() && !(target && target->IsPlayer());  // players have no threat
+}
+
 bool CastVanishAction::isUseful()
 {
     // do not use with WSG flag or EYE flag
@@ -52,16 +59,80 @@ bool CastVanishAction::isUseful()
            !bot->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL);
 }
 
-// The energy is the cast gate's (CF9): the former 35 restated the spell's cost and skipped the gate's evidence
-bool CastEnvenomAction::isUseful() { return CastMeleeSpellAction::isUseful(); }
-
-bool CastEnvenomAction::isPossible()
+// Envenom only while the bot's own Deadly Poison is on the target, read as the core reads it for Envenom's damage
+// (SpellEffects.cpp, any rank; KC.205, B-D094): no talent gate. The energy is the cast gate's (CF9)
+bool CastEnvenomAction::isUseful()
 {
-    // alternate to eviscerate if talents unlearned; CanCastSpell asks cooldown, cost and the test cast (CF9)
-    return bot->HasAura(SPELL_MASTER_POISONER_RANK_3) && CastMeleeSpellAction::isPossible();
+    Unit* const target = GetTarget();
+    return target &&
+           target->GetAuraEffect(SPELL_AURA_PERIODIC_DAMAGE, SPELLFAMILY_ROGUE, 0x00010000, 0, 0, bot->GetGUID()) &&
+           CastMeleeSpellAction::isUseful();
+}
+
+// Hunger for Blood needs a bleeding target (KC.205; the port of upstream #3082): the Rupture of `rupture for hunger`
+// supplies the bleed
+bool CastHungerForBloodAction::isUseful()
+{
+    Unit* const target = GetTarget();
+    return target && target->HasAuraState(AURA_STATE_BLEEDING) && CastBuffSpellAction::isUseful();
+}
+
+// KC16f review: the base's relieve pick has no health term (no relieve tool breaks by damage), so a stun is due on
+// every attacker of a non-tank; Kidney Shot spends combo points, which a healthy victim needs for the finishers
+bool CastKidneyShotReliefAction::isUseful()
+{
+    Unit* const target = GetTarget();
+    Unit* const victim = target ? target->GetVictim() : nullptr;
+    return victim && victim->GetHealthPct() < static_cast<float>(sPlayerbotAIConfig.MediumHealth) &&
+           CastRelieveSpellAction::isUseful();
 }
 
 bool CastTricksOfTheTradeOnMainTankAction::isUseful()
 {
     return CastSpellAction::isUseful() && AI_VALUE2(float, "distance", GetTargetName()) < 20.0f;
+}
+
+bool CastDismantleAction::isUseful()
+{
+    Unit* const target = GetTarget();
+    if (!target || target->HasUnitFlag(UNIT_FLAG_DISARMED))
+        return false;
+    bool const armed = target->IsPlayer() ? target->ToPlayer()->GetWeaponForAttack(BASE_ATTACK, true) != nullptr
+                                          : target->GetUInt32Value(UNIT_VIRTUAL_ITEM_SLOT_ID + BASE_ATTACK) != 0;
+    return armed && CastSpellAction::isUseful();
+}
+
+Unit* TricksDpsTargetValue::Calculate()
+{
+    Group* const group = bot->GetGroup();
+    if (!group)
+        return nullptr;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() ||
+            member->GetMapId() != bot->GetMapId() || !PlayerbotAI::IsDps(member) || bot->GetDistance(member) >= 20.0f ||
+            !bot->IsWithinLOSInMap(member))
+            continue;
+        return member;
+    }
+    return nullptr;
+}
+
+Value<Unit*>* CastTricksOfTheTradeOnDpsAction::GetTargetValue()
+{
+    return context->GetValue<Unit*>("tricks dps target");
+}
+
+bool CastTricksOfTheTradeOnDpsAction::isUseful() { return GetTarget() && CastBuffSpellAction::isUseful(); }
+
+bool CastPremeditationAction::isUseful() { return bot->GetComboPoints() == 0 && CastSpellAction::isUseful(); }
+
+bool CastPreparationAction::isUseful()
+{
+    // Evasion (5277, 26669) and Vanish (1856, 1857, 26889) by rank: the cooldown sits on the rank that was cast
+    for (uint32 const spellId : {5277u, 26669u, 1856u, 1857u, 26889u})
+        if (bot->GetSpellHistory()->HasCooldown(spellId))
+            return CastBuffSpellAction::isUseful();
+    return false;
 }
