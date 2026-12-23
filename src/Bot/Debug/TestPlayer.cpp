@@ -1115,6 +1115,20 @@ bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string cons
 
     if (partnerNames == "leave")
     {
+        if (player->InBattleground())
+        {
+            // As a client leaving by hand; the core ignores it in combat
+            WorldPacket packet(CMSG_LEAVE_BATTLEFIELD, 8);
+            packet << uint8(0) << uint8(0) << uint32(0) << uint16(0);
+            _session->HandleBattlefieldLeaveOpcode(packet);
+            if (player->InBattleground() && !player->IsBeingTeleportedFar())
+                return Fail(handler, "The test player is in combat and cannot leave the match");
+
+            handler->PSendSysMessage("Test player {} left its match", _name);
+            LOG_INFO("playerbots", "TestPlayer: {} left its match", _name);
+            return true;
+        }
+
         if (!player->InBattlegroundQueue())
             return Fail(handler, "The test player is in no queue");
 
