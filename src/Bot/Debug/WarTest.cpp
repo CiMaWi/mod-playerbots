@@ -9,6 +9,7 @@
 #include "BattlefieldMgr.h"
 #include "BattlefieldWG.h"
 #include "Chat.h"
+#include "NaturalTrace.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Playerbots.h"
@@ -24,6 +25,7 @@ namespace
 constexpr char const* USAGE =
     "Usage: .playerbots pvptest war start <bots of each side> [defender=alliance|horde] [minutes=<n>] "
     "[planA=off|<rule>:<n>,..] [planB=..] (A: the Alliance)";
+constexpr char const* TRACE = "war";
 
 Battlefield* War() { return sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG); }
 
@@ -144,6 +146,7 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
         war->EndBattle(false);
     }
 
+    NaturalTrace::EndMatch(TRACE);
     war->StartBattle();
     if (minutes)
         war->SetTimer(minutes * MINUTE * IN_MILLISECONDS);
@@ -158,6 +161,8 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
         {
             war->InvitePlayerToWar(player);
             war->PlayerAcceptInviteToWar(player);
+            // Written only where the server allows traces
+            NaturalTrace::Begin(player, TRACE, team == TEAM_ALLIANCE ? 'A' : 'B', "harness");
         }
 
         handler->PSendSysMessage("PVPTEST war: {} {} bots sent, defender {}", fighters.size(), NameOf(team),
@@ -173,6 +178,9 @@ bool WarTest::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     BattlefieldWG* const war = dynamic_cast<BattlefieldWG*>(War());
     if (!war)
         return CommandFail(handler, "Wintergrasp is off (Wintergrasp.Enable)");
+
+    if (!war->IsWarTime())
+        NaturalTrace::EndMatch(TRACE);
 
     WorldPackets::WorldState::InitWorldStates signs;
     war->FillInitialWorldStates(signs);
