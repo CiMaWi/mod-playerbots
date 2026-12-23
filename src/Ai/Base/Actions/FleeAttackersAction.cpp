@@ -22,6 +22,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PvpValues.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -104,12 +105,12 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
     nearestYards = 0.0f;
     uint32 foes = 0;
     // The PvP combat references hold whoever attacks the bot or it attacked. (getAttackers() holds only the units
-    // whose melee victim the bot is: no caster)
+    // whose melee victim the bot is: no caster.) The references outlive a vanish: a hidden attacker does not count
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;
         if (!other || !other->IsInWorld() || other->GetMapId() != bot->GetMapId() || !other->IsAlive() ||
-            other->IsTotem())
+            other->IsTotem() || IsHiddenEnemyPlayer(bot, other))
             continue;
         float const yards = bot->GetExactDist2d(other);
         if (!foes || yards < nearestYards)

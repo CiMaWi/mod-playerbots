@@ -73,6 +73,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
+#include "HiddenMemory.h"
 #include "ItemBuffRules.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
@@ -603,6 +604,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (TestWork(frame))
             return;
 
+        // What the bot sees of enemies that can hide, before the layer and the AI read it (HiddenMemory.h)
+        if (GetWork() & BotWork::Hidden)
+            HiddenMemory::Update(this, bot);
+
         // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
         if (frame.early & BotWork::Steer)
             Steering::Update(this, bot);
@@ -943,7 +948,7 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
 
                 // Ensure bot is facing target if necessary (G2a: the natural turn where it applies, else the snap)
                 if (spellTarget && !bot->HasInArc(CAST_ANGLE_IN_FRONT, spellTarget) &&
-                    (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT))
+                    (spellInfo->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) && bot->CanSeeOrDetect(spellTarget))
                     FaceTarget(spellTarget, TurnSnapSite::CastUpdate);
 
                 // The own cast as the bot sees it; stopped for a kick (user note 1) the engine runs in this check
@@ -4648,7 +4653,9 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     aiObjectContext->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 
-    restoreSelection();
+    if (oldSel || focusAct)
+        bot->SetSelection(
+            ObjectGuid(FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), focusAct)));
 
     if (HasStrategy("debug spell", BOT_STATE_NON_COMBAT))
     {

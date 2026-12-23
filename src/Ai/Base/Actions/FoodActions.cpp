@@ -10,6 +10,7 @@
 #include "EventLog.h"
 #include "GroupProvisions.h"
 #include "HealthTriggers.h"
+#include "HiddenMemory.h"
 #include "ItemBuffRules.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
@@ -95,6 +96,12 @@ char const* DisallowedFoodWhy(PlayerbotAI* botAI, Player* bot)
     // a transport leg's crossing waits for no meal: sitting holds the bot's checks up to 27 s (PA91)
     if (TravelHoldsUpkeep(botAI))
         return "travel";
+
+    // a hidden enemy player remembered near: no new meal; one that runs goes on
+    HiddenRules::Memory const* const memory = HiddenMemory::Read(botAI);
+    if (memory && HiddenRules::HoldsRest(*memory, bot->GetPositionX(), bot->GetPositionY()) &&
+        !RestToFullAction::MealRuns(bot))
+        return "hidden_enemy";
 
     if (bot->getClass() == CLASS_DRUID)
     {

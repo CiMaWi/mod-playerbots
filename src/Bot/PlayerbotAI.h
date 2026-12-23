@@ -133,6 +133,15 @@ namespace TargetPick
 struct State;
 }
 
+namespace HiddenMemory
+{
+struct Store;  // closed: only HiddenMemory.cpp knows it
+struct Free
+{
+    void operator()(Store* store) const;
+};
+}  // namespace HiddenMemory
+
 namespace Steering
 {
 struct Store;
@@ -432,6 +441,8 @@ enum : uint32
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
+    Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
+    Last = Hidden,          // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -875,6 +886,8 @@ public:
     std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
+    // The memory of hidden enemies (HiddenMemory.h), while an enemy that can hide is near; not saved
+    std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such

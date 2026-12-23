@@ -1515,6 +1515,16 @@
             "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-cover-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "fight-cover: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-place-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"
@@ -1523,6 +1533,16 @@
                 "/O2"
             ],
             "success": "counterexamples: 0[\\s\\S]*fight-place: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "fight-stand-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*fight-stand: \\d+ passed, 0 failed"
         },
         {
             "file": "fight-shift-selftest.cpp",
@@ -1534,6 +1554,19 @@
                 "/O2"
             ],
             "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "hidden-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "hidden-blind: 1000 pairs[\\s\\S]*hidden-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "strength-selftest.cpp",

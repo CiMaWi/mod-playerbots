@@ -36,6 +36,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
+#include "HiddenMemory.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
 #include "ItemSpendRules.h"
@@ -305,6 +306,23 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
                                 (group && victim->IsPlayer() && victim->IsAlive() &&
                                  group->IsMember(victim->GetGUID()) && bot->IsWithinDistInMap(victim, FRIEND_YARDS)));
     return true;
+}
+
+// A hidden enemy of the fight as the bot remembers it. Whom it attacks now is not known, so it waits
+void AddRecalled(Situation& situation, HiddenRules::Recalled const& recalled)
+{
+    if (situation.unitCount >= MAX_NEAR)
+        return;
+    NearUnit& listed = situation.units[situation.unitCount++];
+    listed.guid = recalled.guid;
+    listed.x = recalled.disc.x;
+    listed.y = recalled.disc.y;
+    listed.z = recalled.disc.z;
+    listed.level = recalled.level;
+    listed.rank = Rank::Player;
+    listed.healthPct = recalled.healthPct;
+    listed.inFight = true;
+    listed.recalled = true;
 }
 
 // WI18: a member's body lies where it died (not released: a ghost stands at the graveyard)
@@ -815,16 +833,24 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // the units: the current target first, the attackers, then the group's members near
     AiObjectContext* context = botAI->GetAiObjectContext();
     Unit* target = context->GetValue<Unit*>("current target")->Get();
+    if (!HiddenMemory::Shown(botAI, target))
+        target = nullptr;
     if (AddUnit(situation, bot, target))
         situation.target = 0;
     for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->Get())
-        AddUnit(situation, bot, botAI->GetUnit(guid));
+        if (Unit* const attacker = botAI->GetUnit(guid); HiddenMemory::Shown(botAI, attacker))
+            AddUnit(situation, bot, attacker);
     // the players in PvP combat with the bot, FleeAttackersAction::Foes's source: a caster, or the pack behind a
     // fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy, so "won")
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;
-        if (other && other->IsAlive() && !other->IsTotem())
+        if (!other)
+            continue;
+        HiddenRules::Judged const judged = HiddenMemory::Judge(botAI, other);
+        if (judged.by == HiddenRules::Answer::Recalled)
+            AddRecalled(situation, judged.recalled);
+        else if (judged.by == HiddenRules::Answer::Live && other->IsAlive() && !other->IsTotem())
             AddUnit(situation, bot, other);
     }
     std::uint8_t const coverBits = CoverBitsOf(usable.fight);
@@ -1422,11 +1448,11 @@ void TakeUsablePrints(PlayerbotAI* botAI, Player* bot)
         NearUnit const& unit = situation.units[i];
         LOG_INFO("playerbots",
                  "ITEM usable: {} unit #{} guid {} level {} rank {} health {:.0f} fight {} onBot {} controlled {} "
-                 "flees {} casts {} friendly {} yards {:.1f} rezPending {}",
+                 "flees {} casts {} friendly {} yards {:.1f} rezPending {} recalled {}",
                  name, i, ObjectGuid(unit.guid).GetCounter(), unit.level, static_cast<int>(unit.rank), unit.healthPct,
                  unit.inFight ? 1 : 0, unit.onBot ? 1 : 0, unit.controlled ? 1 : 0, unit.flees ? 1 : 0,
                  unit.casts ? 1 : 0, unit.friendly ? 1 : 0, bot->GetExactDist(unit.x, unit.y, unit.z),
-                 unit.rezPending ? 1 : 0);
+                 unit.rezPending ? 1 : 0, unit.recalled ? 1 : 0);
     }
 
     std::vector<UsableEntry> const& fight = usable->fight;
