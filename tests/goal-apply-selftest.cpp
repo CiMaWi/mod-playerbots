@@ -3785,7 +3785,7 @@ void QuestingMember()
                     situation.spots = {H::Spot(11, 150.0f, 10.0f)};
                     situation.bags.sellableSlots = 10;
                     situation.bags.vendor = {77, 1.0f, true};
-                    situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+                    situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0, {}}};
                     Ranked const alone = H::Rank(lone, situation);
                     Ranked const grouped = H::Rank(member, situation);
                     ++cases;

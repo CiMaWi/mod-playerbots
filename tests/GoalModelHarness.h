@@ -762,7 +762,7 @@ inline void Errands(std::vector<Check>& checks)
         Snapshot buyer = Bot(10, money);
         buyer.bagFree = 2;
         Situation offer = Base();
-        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0, {}}};
         Ranked const bagRanked = Rank(buyer, offer);
         bool const buys = Has(bagRanked, GoalKind::BuyBag);
         Add(checks, money == FLUSH ? "bag: a flush bot buys a bag worth its price" : "bag: a broke bot does not",
@@ -775,7 +775,7 @@ inline void Errands(std::vector<Check>& checks)
         Snapshot buyer = Bot(10, FLUSH);
         buyer.bagFree = 2;
         Situation offer = Base();
-        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+        offer.bagOffers = {{4496, 77, 1.0f, 400, 6, 0, {}}};
         offer.bagKept = FLUSH - 399;
         Ranked const short_ = Rank(buyer, offer);
         offer.bagKept = ReserveAt(10);
@@ -3527,7 +3527,7 @@ inline void QuestingOnly(std::vector<Check>& checks)
                     situation.waters = {fishing};
                     situation.bags.sellableSlots = 10;
                     situation.bags.vendor = {77, 1.0f, true};
-                    situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+                    situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0, {}}};
                     Ranked const off = Rank(bot, situation);
                     situation.questingOnly = true;
                     Ranked const on = Rank(bot, situation);
