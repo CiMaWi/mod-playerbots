@@ -75,6 +75,7 @@
 #include "SayAction.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
+#include "StrandActions.h"
 #include "SuggestWhatToDoAction.h"
 #include "TravelAction.h"
 #include "UseBuffsStrategy.h"
@@ -268,6 +269,7 @@ public:
         // Vehicles
         creators["enter vehicle"] = &ActionContext::enter_vehicle;
         creators["leave vehicle"] = &ActionContext::leave_vehicle;
+        creators["strand task"] = &ActionContext::strand_task;
         creators["hurl boulder"] = &ActionContext::hurl_boulder;
         creators["ram"] = &ActionContext::ram;
         creators["steam rush"] = &ActionContext::steam_rush;
@@ -515,6 +517,7 @@ private:
 
     // Vehicles
     static Action* enter_vehicle(PlayerbotAI* botAI) { return new EnterVehicleAction(botAI); }
+    static Action* strand_task(PlayerbotAI* botAI) { return new StrandTaskAction(botAI); }
     static Action* leave_vehicle(PlayerbotAI* botAI) { return new LeaveVehicleAction(botAI); }
     static Action* hurl_boulder(PlayerbotAI* botAI) { return new CastHurlBoulderAction(botAI); }
     static Action* ram(PlayerbotAI* botAI) { return new CastRamAction(botAI); }

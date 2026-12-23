@@ -22,8 +22,8 @@
 
 class Battleground;
 
-// loadouts WLO3b: the battlegrounds the harness forces (map=ws|ab|ey|av|ic, test only; never drawn by map=random). The
-// match goes by the arena's recipe, with the battleground's own template and queue and no arena type.
+// loadouts WLO3b: the battlegrounds the harness forces (map=ws|ab|ey|av|ic|sa, test only; never drawn by map=random).
+// The match goes by the arena's recipe, with the battleground's own template and queue and no arena type.
 struct ForcedGround
 {
     char const* Key;
@@ -31,11 +31,12 @@ struct ForcedGround
     size_t Roster;  // of a full side
 };
 
-constexpr std::array<ForcedGround, 5> ForcedGrounds = {{{"ws", BATTLEGROUND_WS, 10},
+constexpr std::array<ForcedGround, 6> ForcedGrounds = {{{"ws", BATTLEGROUND_WS, 10},
                                                         {"ab", BATTLEGROUND_AB, 15},
                                                         {"ey", BATTLEGROUND_EY, 15},
                                                         {"av", BATTLEGROUND_AV, 40},
-                                                        {"ic", BATTLEGROUND_IC, 40}}};
+                                                        {"ic", BATTLEGROUND_IC, 40},
+                                                        {"sa", BATTLEGROUND_SA, 15}}};
 
 bool IsForcedGround(BattlegroundTypeId type);
 // nullptr: the key names no battleground of the harness

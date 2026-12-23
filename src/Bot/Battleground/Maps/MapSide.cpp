@@ -119,6 +119,8 @@ std::unique_ptr<MapSide> MapSide::For(Battleground const& bg)
             return MakeAlteracSide();
         case BATTLEGROUND_IC:
             return MakeIsleSide();
+        case BATTLEGROUND_SA:
+            return MakeStrandSide();
         default:
             return nullptr;
     }

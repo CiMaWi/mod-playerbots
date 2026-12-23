@@ -148,6 +148,7 @@ struct Task
     uint8_t Spare = 0;  // a flag at its stand: this many more of ours than of theirs, less one; 0 takes it at once
     bool FittestTakes = false;  // who is hurt or heals leaves the flag to a better carrier beside it
     uint8_t Lane = ANY_LANE;    // the way across the field the whole group takes
+    std::optional<Point> DriveTo;  // where a crew takes its engine
     std::optional<Point> WaitsAt;  // for the rest of its group, before it sets out
     bool Tools = false;         // the carrier uses its class's own means on the run
     bool Turns = false;         // the carrier fights a lone pursuer

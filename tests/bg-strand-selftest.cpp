@@ -1,0 +1,155 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// clang++ -std=c++20 -I src/Bot/Battleground -I src/Bot/Battleground/Maps tests/bg-strand-selftest.cpp
+
+#include <cstdio>
+
+#include "SideAssign.h"
+#include "StrandRules.h"
+
+using namespace BgSide;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, char const* what)
+{
+    ok ? ++passed : ++failed;
+    if (!ok)
+        std::printf("FAIL %s\n", what);
+}
+
+Strand::Field Round(bool attack)
+{
+    Strand::Field field;
+    field.Attack = attack;
+    field.Runs = true;
+    field.SecondsLeft = 600;
+    std::array<Point, Strand::GATES> const at = {
+        {{1000, 100}, {1000, -100}, {800, 100}, {800, -100}, {600, 0}, {400, 0}}};
+    for (int i = 0; i < Strand::GATES; ++i)
+        field.Gates[i] = {at[i], {at[i].X + 40, at[i].Y}, {at[i].X - 40, at[i].Y}, at[i]};
+
+    field.Graveyards = {{{{900, 150}}, {{900, -150}}, {{700, 0}}}};
+    field.Parks = {{{{1200, 100}}, {{1200, -100}}, {{950, 200}}, {{950, -200}}}};
+    field.Relic = {350, 0};
+    return field;
+}
+
+SideState Army(int count, Point const& at)
+{
+    SideState state;
+    state.NowMs = 1000;
+    for (int i = 0; i < count; ++i)
+    {
+        Member member;
+        member.Id = static_cast<MemberId>(i + 1);
+        member.At = at;
+        state.Members.push_back(member);
+    }
+
+    return state;
+}
+
+Task const* Find(std::vector<Task> const& tasks, TaskKind kind, int place)
+{
+    for (Task const& task : tasks)
+    {
+        if (task.Key.Kind == kind && task.Key.Place == place)
+            return &task;
+    }
+
+    return nullptr;
+}
+
+int Hands(std::vector<Task> const& tasks)
+{
+    int hands = 0;
+    for (Task const& task : tasks)
+        hands += task.Wanted;
+
+    return hands;
+}
+
+void TestAttack()
+{
+    Strand::Field field = Round(true);
+    SideState state = Army(15, {1200, 0});
+    field.Parks[0].Waiting = field.Parks[1].Waiting = 2;
+    std::vector<Task> tasks = Strand::Tasks(state, field);
+    Task const* const crew = Find(tasks, TaskKind::Crew, Strand::PARK);
+    Check(crew && crew->Wanted == 2 && Find(tasks, TaskKind::Crew, Strand::PARK + 1), "both parks get drivers");
+    Task const* company = Find(tasks, TaskKind::Escort, 0);
+    Check(company && company->Wanted == 11, "the others go along on one lane");
+    Check(!Find(tasks, TaskKind::Take, Strand::GRAVEYARD), "no graveyard is open yet");
+    Check(!Find(tasks, TaskKind::CarryBomb, 0), "with engines nobody carries bombs");
+    Check(Hands(tasks) == 15, "everybody has something to do");
+
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 0 ? 3 : 0), 0, 0, 0}; };
+    Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 1), "the lane with fewer defenders");
+    field.Gates[0].State = Strand::GateState::Damaged;
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 0 ? 1 : 0), 0, 0, 0}; };
+    Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 0), "a damaged gate is gone on with");
+
+    state.Enemies = [](Point const&) { return Crowd(); };
+    field.Gates[0].State = Strand::GateState::Broken;
+    tasks = Strand::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Take, Strand::GRAVEYARD) && Find(tasks, TaskKind::Take, Strand::GRAVEYARD + 1) &&
+              !Find(tasks, TaskKind::Take, Strand::GRAVEYARD + 2),
+          "the graveyards behind the first line");
+    Check(Find(tasks, TaskKind::Escort, 2), "and on to the second line");
+    field.Parks[0].Waiting = field.Parks[1].Waiting = 0;
+    Check(Find(Strand::Tasks(state, field), TaskKind::CarryBomb, 2), "without engines bombs");
+
+    field.Gates[3].State = field.Gates[4].State = field.Gates[5].State = Strand::GateState::Broken;
+    tasks = Strand::Tasks(state, field);
+    Check(tasks.size() == 1 && tasks[0].Key.Place == Strand::RELIC && tasks[0].Wanted == 15, "all to the relic");
+    Check(Strand::Tasks(Army(0, {0, 0}), field).empty(), "nobody, nothing");
+}
+
+void TestDefence()
+{
+    Strand::Field field = Round(false);
+    SideState state = Army(15, {800, 0});
+    std::vector<Task> tasks = Strand::Tasks(state, field);
+    Task const* first = Find(tasks, TaskKind::Guard, 0);
+    Task const* second = Find(tasks, TaskKind::Guard, 1);
+    Check(first && second && first->Wanted + second->Wanted == 11 && first->Wanted - second->Wanted == 1,
+          "the same at both gates while nothing shows");
+    Check(Find(tasks, TaskKind::Gunner, 0) && Find(tasks, TaskKind::Gunner, 1), "guns at both");
+
+    field.TheirEngines = {{1060, -110}, {1050, -90}};
+    tasks = Strand::Tasks(state, field);
+    second = Find(tasks, TaskKind::Guard, 1);
+    Check(!Find(tasks, TaskKind::Guard, 0) && second, "the defence goes where the engines are");
+    Task const* const hunt = Find(tasks, TaskKind::HuntEngine, 1);
+    Check(hunt && hunt->Wanted == 5 && hunt->At.Y == -90, "a third hunts the one nearest to the gate");
+    Check(Hands(tasks) == 15, "everybody has something to do");
+
+    field.TheirEngines.clear();
+    field.Gates[1].State = Strand::GateState::Broken;
+    tasks = Strand::Tasks(state, field);
+    Check(!Find(tasks, TaskKind::Guard, 0) && Find(tasks, TaskKind::Guard, 2), "a fallen gate moves it a line back");
+    field.Gates[3].State = field.Gates[4].State = Strand::GateState::Broken;
+    tasks = Strand::Tasks(state, field);
+    Check(Find(tasks, TaskKind::Guard, 5) && Find(tasks, TaskKind::Guard, Strand::RELIC),
+          "the last gate and the relic");
+    field.Gates[5].State = Strand::GateState::Broken;
+    tasks = Strand::Tasks(state, field);
+    Check(tasks.size() == 1 && Find(tasks, TaskKind::Relieve, Strand::RELIC), "then only the relic");
+}
+}  // namespace
+
+int main()
+{
+    TestAttack();
+    TestDefence();
+    std::printf("bg-strand selftest: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}

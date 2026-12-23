@@ -66,5 +66,6 @@ std::unique_ptr<MapSide> MakeArathiSide();
 std::unique_ptr<MapSide> MakeEyeSide();
 std::unique_ptr<MapSide> MakeAlteracSide();
 std::unique_ptr<MapSide> MakeIsleSide();
+std::unique_ptr<MapSide> MakeStrandSide();
 
 #endif
