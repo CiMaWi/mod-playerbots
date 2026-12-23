@@ -74,6 +74,7 @@ struct Rules
 struct Gathering
 {
     std::optional<uint32_t> FirstMs;  // the first one came
+    bool WentIn = false;              // they go on until too few of them are left
     uint32_t NotBeforeMs = 0;         // too few came: until then nobody goes for him
 };
 
@@ -365,24 +366,26 @@ private:
         key.Place = CAPTAIN;
         // The tower beside his house has its own group
         auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
-        bool goesIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, needed, isOfGroup);
-        if (goesIn || !GoesIn(*_field.Captain, NEAR_CAPTAIN, 1, isOfGroup))
+        auto const isSent = [&](Member const& member) { return member.Holds == key; };
+        int const fewest = (needed + 1) / 2;
+        _gathering.WentIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, _gathering.WentIn ? fewest : needed, isOfGroup);
+        if (_gathering.WentIn || !GoesIn(*_field.Captain, NEAR_CAPTAIN, 1, isSent))
             _gathering.FirstMs.reset();
         else if (!_gathering.FirstMs)
             _gathering.FirstMs = _state.NowMs;
         else if (_state.NowMs - *_gathering.FirstMs >= _rules.CaptainWaitsMs)
         {
             // Worthier tasks have taken the others
-            if (!GoesIn(*_field.Captain, NEAR_CAPTAIN, (needed + 1) / 2, isOfGroup))
+            if (!GoesIn(*_field.Captain, NEAR_CAPTAIN, fewest, isOfGroup))
             {
-                _gathering = {.FirstMs = std::nullopt, .NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs};
+                _gathering = {.NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs};
                 return;
             }
 
-            goesIn = true;
+            _gathering = {.WentIn = true};
         }
 
-        AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
+        AddGroup(CAPTAIN, _gathering.WentIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
     }
 
     void Attack()

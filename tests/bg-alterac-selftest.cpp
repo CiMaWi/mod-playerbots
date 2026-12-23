@@ -301,11 +301,22 @@ void TestCaptain()
     };
     Check(Straight(*at(1000), field.CaptainRally) < 1.0f, "captain: four wait");
     Check(Straight(*at(92000), *field.Captain) < 1.0f, "captain: half of them go in after three waves");
+    stuck.Members[0].At = *field.Captain;
+    at(93000);
+    stuck.Members[0].At = field.CaptainRally;
+    Check(Straight(*at(94000), *field.Captain) < 1.0f, "captain: and are not called back");
     stuck.Members[0].At = stuck.Members[1].At = {0, 0};
     gathering = {};
     at(100000);
     Check(!at(191000) && !at(300000), "captain: with two the task goes for a while");
     Check(at(400000).has_value(), "captain: later they try again");
+
+    SideState riding = Army(40, {0, 0});
+    riding.Members[39].Human = true;
+    riding.Members[39].At = field.CaptainRally;
+    Alterac::Gathering alone;
+    Alterac::Tasks(riding, field, Spread(), alone);
+    Check(!alone.FirstMs, "captain: a person there does not start their wait");
 
     SideState persons = Army(40, {0, 0});
     for (int i = 0; i < 27; ++i)
