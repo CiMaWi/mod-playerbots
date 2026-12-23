@@ -276,6 +276,8 @@ bool FightDrinkAction::Execute(Event /*event*/)
     }
     if (bot->GetVictim())
         bot->AttackStop();
+    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))  // a shot would end the drink
+        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
     if (drinking->state.Now() == DrinkRules::Phase::Sit && !drinking->facts.seated)
     {
         // both at once when both are low, as a player sits down to them
