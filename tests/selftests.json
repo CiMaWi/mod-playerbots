@@ -1009,6 +1009,17 @@
             "success": "matchmaker: \\d+ passed, 0 failed"
         },
         {
+            "file": "skill-roll-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "{core}/src/common"
+            ],
+            "flags": [
+                "/utf-8"
+            ],
+            "success": "skill-roll: \\d+ passed, 0 failed"
+        },
+        {
             "file": "company-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

@@ -82,19 +82,16 @@ public:
     static uint8 Roll(uint32 guid, uint32 version);
     // The percentile of the first roll (version 1): Phi(z) of Roll's z, so normal 50/15 maps it to Roll(guid, 1)
     static double LegacyPercentile(uint32 guid);
-    // The standard normal CDF and its inverse (Acklam's rational approximation, two Halley steps; p clamped)
+    // The standard normal CDF
     static double NormalCdf(double z);
-    static double InverseNormalCdf(double p);
     // Percentile -> skill 1-99 through a distribution (uniform: min..max; normal: mean, sd), and the current one
     static uint8 SkillFromPercentile(double percentile, bool uniform, double mean, double sd, double low, double high);
     static uint8 SkillFromPercentile(double percentile);
     // Skill -> the percentile that maps to it under the current distribution (the midpoint of the skill's step)
     static double PercentileFromSkill(uint8 skill);
 
-    // .playerbots skill [<bot name|guid> [set <1-99>] | selftest]
+    // .playerbots skill [<bot name|guid> [set <1-99>]]
     static bool HandleSkillCommand(ChatHandler* handler, char const* args);
-    // .playerbots skill selftest: today's skills under the default, the order across distributions, the migration
-    static bool HandleSelftest(ChatHandler* handler);
 
 private:
     BotProfileMgr() = default;
