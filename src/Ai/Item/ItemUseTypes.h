@@ -299,6 +299,13 @@ enum class Cause : std::uint8_t
     Handler
 };
 
+// Whether a use refused for this cause lets the entry rest, so that the next answer has its turn. Not while a cast of
+// the bot's own runs, nor for a control on the bot: that ends by itself, and the item is asked for again
+constexpr bool RestsAfter(Cause cause)
+{
+    return cause != Cause::None && cause != Cause::Busy && cause != Cause::NoControl;
+}
+
 constexpr std::size_t CAUSE_COUNT = 30;
 constexpr std::array<std::string_view, CAUSE_COUNT> CAUSE_WORDS = {
     "none",         "no_effect", "no_item",    "not_equipped", "level",  "skill",      "class",     "cant_use",

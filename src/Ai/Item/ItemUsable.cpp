@@ -1229,6 +1229,12 @@ Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry)
     return request;
 }
 
+void DropOffer(PlayerbotAI* botAI)
+{
+    if (botAI && botAI->botUsable)
+        botAI->botUsable->offerMs = 0;
+}
+
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause)
 {
     if (!botAI || !botAI->botUsable)

@@ -250,6 +250,10 @@ void Expect(Cause got, Cause want, std::string const& what)
 
 void HandCases()
 {
+    Check(!RestsAfter(Cause::NoControl) && !RestsAfter(Cause::Busy) && !RestsAfter(Cause::None),
+          "an offer refused for lost control stands again at the next tick");
+    Check(RestsAfter(Cause::Handler) && RestsAfter(Cause::Range) && RestsAfter(Cause::NotReady),
+          "an offer refused for a cause that holds rests");
     Record const potion = Potion();
     Request const selfAsk = Ask(potion, TargetKind::Self);
     TargetView hurt = Self();

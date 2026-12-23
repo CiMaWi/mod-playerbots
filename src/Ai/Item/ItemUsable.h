@@ -145,6 +145,8 @@ Offer const& FightOffer(PlayerbotAI* botAI);
 UsableEntry const* OfferedEntry(PlayerbotAI* botAI, Offer const& offer);
 // The fight's request for the offer's entry: a worn piece by its slot, a carried one by its entry; the offer's target
 Request FightRequest(Player* bot, Offer const& offer, UsableEntry const& entry);
+// The offer is made anew at the next question; its entry does not rest
+void DropOffer(PlayerbotAI* botAI);
 // Check refused the offered entry: the offer skips it for a while (a refusal that holds, as out of sight, must not
 // keep the entries of the later needs from their turn) and is made again now
 void BlockOffered(PlayerbotAI* botAI, UsableEntry const& entry, Cause cause);
