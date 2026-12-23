@@ -271,9 +271,10 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
     {
         if (bring.reach > 0.0f && yards > bring.reach)
             return WalkOn(data, place, yards, false, data.place, bring.reach);
-        if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < BRING_ASK_MS)
+        if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < std::max(BRING_ASK_MS, data.useWaitMs))
             return false;
         data.useAskedAt = getMSTime();
+        data.useWaitMs = 0;
         Item* const item = bot->GetItemByEntry(via);
         if (!item)
         {
@@ -291,6 +292,9 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
         {
             LOG_DEBUG("playerbots", "[New RPG] {} quest {}: item {} refused, cause {}", bot->GetName(), data.questId,
                       via, ItemUse::CauseWord(result.cause));
+            // The item's cooldown is waited out
+            if (result.cause == ItemUse::Cause::NotReady)
+                data.useWaitMs = ItemUse::CooldownLeftMs(bot, result.spellId, via);
             if (Planner::QuestExec::RefusalOf(result.cause) != Planner::QuestExec::Refusal::GiveUp)
                 return false;
             RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
