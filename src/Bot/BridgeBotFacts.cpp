@@ -142,6 +142,37 @@ std::string DbcText(char const* text) { return text ? text : ""; }
 
 std::string MapName(MapEntry const* map) { return map ? DbcText(map->name[0]) : std::string(); }
 
+// LC41: the land a dungeon's door lies in: the continent its entrance map is, and for a door on Outland's map the one
+// its zone counts to. The DBC zone rectangles place the door (no terrain is loaded).
+MapEntry const* DoorLand(MapEntry const& dungeon)
+{
+    if (dungeon.entrance_map < 0)
+        return nullptr;
+
+    uint32 const door = static_cast<uint32>(dungeon.entrance_map);
+    if (door == MAP_OUTLAND)
+    {
+        for (AreaTableEntry const* area : sAreaTableStore)
+        {
+            if (area->mapid != door || area->zone != 0)
+                continue;
+
+            float x = dungeon.entrance_x;
+            float y = dungeon.entrance_y;
+            Map2ZoneCoordinates(x, y, area->ID);
+            // a zone without a rectangle leaves the point as it was
+            if ((x == dungeon.entrance_x && y == dungeon.entrance_y) || x < 0.f || x > 100.f || y < 0.f || y > 100.f)
+                continue;
+
+            if (std::optional<uint32> const land = ContinentOfZone(door, area->ID); land && *land != door)
+                return sMapStore.LookupEntry(*land);
+        }
+    }
+
+    MapEntry const* land = sMapStore.LookupEntry(door);
+    return land && land->IsContinent() ? land : nullptr;
+}
+
 // LC18e: a Visit row's place by the game's name and, for a zone or a dungeon, the continent it lies on
 std::pair<std::string, std::string> VisitPlaceNames(RecordRules::Row const& row, RecordRules::VisitPlace place)
 {
@@ -152,13 +183,12 @@ std::pair<std::string, std::string> VisitPlaceNames(RecordRules::Row const& row,
     if (place == RecordRules::VisitPlace::Zone)
     {
         AreaTableEntry const* zone = sAreaTableStore.LookupEntry(row.Zone);
+        std::optional<uint32> const land = ContinentOfZone(row.Map, row.Zone);
         return {zone ? DbcText(zone->area_name[0]) : std::string(),
-                map && map->IsContinent() ? MapName(map) : std::string()};
+                land ? MapName(sMapStore.LookupEntry(*land)) : std::string()};
     }
 
-    MapEntry const* land =
-        map && map->entrance_map >= 0 ? sMapStore.LookupEntry(static_cast<uint32>(map->entrance_map)) : nullptr;
-    return {MapName(map), land && land->IsContinent() ? MapName(land) : std::string()};
+    return {MapName(map), map ? MapName(DoorLand(*map)) : std::string()};
 }
 }  // namespace
 

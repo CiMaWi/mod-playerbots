@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,6 +26,10 @@ class Player;
 // log's events whether or not the world log runs. All rows are loaded with one query at startup (world thread); an
 // event scores, and a row above the low mark goes into memory under one short lock and to playerbots_bot_record with an
 // asynchronous write. No call queries the database after startup; readers get copies.
+// LC41: the continent map a zone counts to, if any: the draenei and blood elf start zones lie on Outland's map and
+// count to Kalimdor and the Eastern Kingdoms. DBC only, any thread.
+std::optional<uint32> ContinentOfZone(uint32 mapId, uint32 zone);
+
 class BotRecordMgr
 {
 public:

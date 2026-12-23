@@ -95,7 +95,7 @@ void RuleChecks()
         std::uint32_t lastId = 0;
         RecordRules::VisitAt redridge;
         redridge.Zone = 44;
-        redridge.Continent = true;
+        redridge.Continent = 0;
         book.Enter(redridge, now - 90 * 86400, lastId);
         RecordRules::Row deed;
         deed.EventKind = RecordRules::Kind::Quest;

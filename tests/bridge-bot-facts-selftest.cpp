@@ -118,7 +118,7 @@ int main()
     uint32_t lastId = 0;
     RecordRules::VisitAt elwynn;
     elwynn.Zone = 12;
-    elwynn.Continent = true;
+    elwynn.Continent = 0;
     book.Enter(elwynn, now - 3600, lastId);
     RecordRules::VisitAt deadmines;
     deadmines.Map = 36;

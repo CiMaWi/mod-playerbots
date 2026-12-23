@@ -383,9 +383,17 @@ struct VisitAt
     uint32_t Map = 0;
     uint32_t Zone = 0;
     uint32_t Area = 0;
-    bool Instance = false;   // a dungeon or raid map
-    bool Continent = false;  // one of the four continents
+    bool Instance = false;              // a dungeon or raid map
+    std::optional<uint32_t> Continent;  // the continent map the zone counts to, if any (map 0 is one)
 };
+
+// LC41: a continent row's place is the continent its zone counts to, which is not the zone's map for a start zone that
+// lies on another map; a row stored under that map moves with it. Other rows stay.
+inline void CountTo(Row& row, std::optional<uint32_t> continent)
+{
+    if (continent && VisitPlaceOf(row) == VisitPlace::Continent)
+        row.Map = *continent;
+}
 
 // A row an entry wrote: a new row, or one whose time it moved
 struct Visited
@@ -409,8 +417,8 @@ public:
         return _rows.emplace(key, std::move(row)).second;
     }
 
-    // The bot entered a zone at now: a dungeon or raid is one place (its map), elsewhere the zone, and on a continent
-    // the continent too. A new place takes the next event id; a known one moves its time, unless it is at now already.
+    // The bot entered a zone at now: a dungeon or raid is one place (its map), elsewhere the zone, and the continent
+    // it counts to. A new place takes the next event id; a known one moves its time, unless it is at now already.
     std::vector<Visited> Enter(VisitAt const& at, uint32_t now, uint32_t& lastEventId)
     {
         std::vector<Visited> written;
@@ -422,7 +430,7 @@ public:
             {
                 row.EventId = ++lastEventId;
                 row.EventKind = Kind::Visit;
-                row.Map = at.Map;
+                row.Map = place == VisitPlace::Continent ? id : at.Map;
                 row.Zone = at.Zone;
                 row.Area = at.Area;
                 row.Score = Score(Kind::Visit, Facts{});
@@ -441,7 +449,7 @@ public:
         {
             visit(VisitPlace::Zone, at.Zone);
             if (at.Continent)
-                visit(VisitPlace::Continent, at.Map);
+                visit(VisitPlace::Continent, *at.Continent);
         }
         return written;
     }
