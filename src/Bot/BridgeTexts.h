@@ -626,10 +626,13 @@ inline constexpr char const* TAKE_SEAT_STATE = "taking you into the party";
 
 // The catalogue's sentence of the act group_aim (groups-2 GR20): the person names what its company is for.
 inline constexpr char const* GROUP_AIM_SENTENCE =
-    "Set what the party you share with the person you are talking to is for: questing, or an elite quest of your log.";
+    "Set what the party you share with the person you are talking to is for: questing, an elite quest of your log, or "
+    "a dungeon to go to together.";
 
-// The parameter quest of group_aim: an elite quest of the bot's log by name, or the word GROUP_AIM_QUESTING.
-inline constexpr char const* GROUP_AIM_QUEST = "The elite quest of your log the party is for, or questing.";
+// The parameter quest of group_aim: an elite quest of the bot's log or a dungeon by name (groups-3 GC10), or the word
+// GROUP_AIM_QUESTING.
+inline constexpr char const* GROUP_AIM_QUEST =
+    "The elite quest of your log or the dungeon the party is for, by name, or questing.";
 inline constexpr char const* GROUP_AIM_QUESTING = "questing";
 
 // How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
@@ -948,6 +951,25 @@ inline constexpr char const* NO_OFFER = "You have not asked them to join your pa
 
 // What the model is told when group_aim finds no company in the bot's group (groups-2 GR20).
 inline constexpr char const* NO_COMPANY = "You and the person are not companions in one party.";
+
+// What the model is told when group_aim names a dungeon no bot of the party goes to (groups-3 GC10), the asked bot's
+// own reason: level, no_way, not_there.
+inline constexpr char const* DUNGEON_LEVEL = "That dungeon is not for your level.";
+inline constexpr char const* NO_WAY = "You know no way to that dungeon on foot.";
+inline constexpr char const* NOT_THERE = "Your party cannot take that dungeon on.";
+
+// What the model is told when the dungeon's name fits several wings (which_wing, groups-3 GC10): the wings by the
+// dungeon finder's names.
+inline constexpr char const* WINGS_MONASTERY =
+    "The Scarlet Monastery has four wings: Graveyard, Library, Armory and Cathedral. Ask which one they mean.";
+inline constexpr char const* WINGS_BLACKROCK_DEPTHS =
+    "Blackrock Depths has two parts: Prison and Upper City. Ask which one they mean.";
+inline constexpr char const* WINGS_STRATHOLME =
+    "Stratholme has two parts: Main Gate and Service Entrance. Ask which one they mean.";
+inline constexpr char const* WINGS_MARAUDON =
+    "Maraudon has three parts: Orange Crystals, Purple Crystals and Pristine Waters. Ask which one they mean.";
+inline constexpr char const* WINGS_DIRE_MAUL =
+    "Dire Maul has three wings: East, West and North. Ask which one they mean.";
 
 // What the model is told when the reason is quest_declined (accept_quest, LC33): why the bot takes no such quest.
 inline constexpr char const* QUEST_GREY = "That quest is beneath you by now.";

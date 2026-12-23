@@ -11,7 +11,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "CompanyRules.h"
@@ -46,6 +48,7 @@ struct Member
     bool tank = false;
     bool goes = true;    // a bot: Judge's answer for this dungeon
     float worth = 0.0f;  // a bot: the dungeon's worth to it (DungeonWish::JoinerWorth)
+    uint8_t roles = 0;   // the role bits its spec fills (WhoEntry::roles), a person's too
 };
 using Party = std::vector<Member>;
 
@@ -184,6 +187,48 @@ inline Answer Judge(DungeonWish::Dungeon const* dungeon, uint8_t level, bool loc
     return std::isfinite(dungeon->walkMinutes) && dungeon->walkMinutes >= 0.0f ? Answer::Goes : Answer::NoWay;
 }
 
+// Groups-3 GC10: the company's answer to a dungeon the person names, by its bots' answers (guid, answer): it goes with
+// one willing bot (Set). With none it stays a company, and the bot the person spoke to says its own reason, the first
+// one's when that bot does not judge
+inline CompanyRules::AimReply CompanyReply(std::vector<std::pair<uint32_t, Answer>> const& answers, uint32_t asked)
+{
+    using CompanyRules::AimReply;
+    Answer reason = answers.empty() ? Answer::NotThere : answers.front().second;
+    for (auto const& [guid, answer] : answers)
+    {
+        if (answer == Answer::Goes)
+            return AimReply::Set;
+        if (guid == asked)
+            reason = answer;
+    }
+    return reason == Answer::Level ? AimReply::Level : reason == Answer::NoWay ? AimReply::NoWay : AimReply::NotThere;
+}
+
+// Groups-3 GC10: the seats a named dungeon still asks for: the party's (DungeonWish::PartyRequestOf) with the person in
+// its own role. A bot that stays outside fills no role but keeps its place in the group, and a member whose role has no
+// seat left does the same, so the group's room bounds the seats: tank, healer, then damage
+inline std::vector<AssemblyRules::Slot> OpenSeats(Party const& party, uint8_t minLevel, uint8_t maxLevel)
+{
+    if (party.size() >= DungeonWish::PARTY_SIZE)
+        return {};
+
+    std::vector<uint8_t> seated;
+    for (Member const& member : party)
+    {
+        if (member.who == Who::RandomBot && !member.goes)
+            continue;
+        seated.push_back(member.roles);
+        if (!DungeonWish::PartyRequestOf(seated, minLevel, maxLevel))
+            seated.pop_back();
+    }
+    std::optional<AssemblyRules::Request> const request = DungeonWish::PartyRequestOf(seated, minLevel, maxLevel);
+    if (!request)
+        return {};
+    std::vector<AssemblyRules::Slot> seats = request->slots;
+    seats.resize(std::min(seats.size(), DungeonWish::PARTY_SIZE - party.size()));
+    return seats;
+}
+
 struct Entry
 {
     bool withPerson = false;
@@ -205,6 +250,44 @@ inline bool GoesInWithPerson(Entry const& entry)
 
     return entry.kind == Kind::Dungeon && entry.state == State::Ready && entry.dungeonMap &&
            entry.botMap != entry.dungeonMap && entry.personInside && entry.goes && !entry.ending;
+}
+
+// Whether a member walks to the meeting place and waits there (GroupPurposeRules::StillMeeting). With a person those
+// that go do so until it is inside (groups-3 GC10): the party may be Ready with open seats, before anybody walked there
+inline bool MeetsWithPerson(Entry const& entry)
+{
+    if (!entry.withPerson)
+        return GroupPurposeRules::StillMeeting(entry.kind, entry.state, entry.step);
+    if (!entry.goes || entry.ending || GoesInWithPerson(entry))
+        return false;
+
+    return entry.state == State::Gathering ||
+           (entry.kind == Kind::Dungeon && entry.state == State::Ready &&
+            entry.step <= GroupPurposeRules::SET_OUT_STEP && entry.botMap != entry.dungeonMap);
+}
+
+// The state a member's plan reads: one that goes in or meets gathers, one that stays outside has nothing to gather for
+inline State PlannedState(Entry const& entry)
+{
+    if (GoesInWithPerson(entry) || MeetsWithPerson(entry))
+        return State::Gathering;
+
+    return entry.state == State::Gathering ? State::Ready : entry.state;
+}
+
+// Groups-3 GC10: a dungeon a company's person named still seeks its open seats
+inline bool SeeksSeats(Purpose const& purpose)
+{
+    return purpose.kind == Kind::Dungeon && purpose.origin == Kind::Company &&
+           (purpose.state == State::Assembling || purpose.state == State::Gathering);
+}
+
+// Groups-3 GC10: a company's person may name a dungeon again until somebody of its party went in
+inline bool NamesAgain(Purpose const& purpose, bool personInside, bool ending)
+{
+    return SeeksSeats(purpose) ||
+           (purpose.kind == Kind::Dungeon && purpose.origin == Kind::Company && purpose.state == State::Ready &&
+            purpose.step <= GroupPurposeRules::SET_OUT_STEP && !personInside && !ending);
 }
 
 // How a member that goes in gets there (GroupPurposeRules::WayInOf). finder: the catalogue names the finder for its

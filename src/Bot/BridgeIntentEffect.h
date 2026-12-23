@@ -47,8 +47,9 @@ namespace PlayerbotBridge
 // (CompanyWishes::Board::Answer); NoWish when it has said none now. TakeSeat (take_seat, groups-2 GR19b) the person
 // takes the seat the bot's assembly offered it (AssemblyMgr::TakeSeat): GroupFull when no open slot takes it, Over when
 // the request ended, NoOffer when it offered the person none. GroupAim (group_aim, groups-2 GR20) the person names what
-// its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim): NoCompany when the bot's
-// group holds none, NotWithYou when another owns it.
+// its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim) or a dungeon by name
+// (groups-3 GC10, GroupPurposeMgr::NameDungeon): NoCompany when the bot's group holds none, NotWithYou when another
+// owns it, Wings* when the name fits several wings, DungeonLevel, NoWay or NotThere when no bot of it goes.
 enum class Intent : uint8_t
 {
     Follow,
@@ -136,7 +137,18 @@ enum class Refusal : uint8_t
     QuestAbroad,       // of another race's start zone.
     // LC29a: the partner is a bot and the act is no speech (PartnerRefusal). The catalogue lists it for every
     // such act; no row names it.
-    OnlyTalk
+    OnlyTalk,
+    // GroupAim with a dungeon (groups-3 GC10), after the others so that the world log's ids stay. No bot of the
+    // company goes; the asked one's own reason (DungeonCompanyRules::Answer):
+    DungeonLevel,  // its level is outside the dungeon's band.
+    NoWay,         // it has no way there on foot.
+    NotThere,      // bots cannot run it, or it is closed.
+    // The name fits several wings of one map (BridgeDungeonNames.h); one word on the wire, a sentence per map:
+    WingsMonastery,
+    WingsBlackrockDepths,
+    WingsStratholme,
+    WingsMaraudon,
+    WingsDireMaul
 };
 
 // Formation only: the wire shapes, mapped to playerbots formations (close -> near, spread -> far, line -> line).

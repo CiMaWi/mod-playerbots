@@ -98,7 +98,8 @@ enum class QuestFrom : uint8_t
 {
     Log,
     Shared,
-    Aim  // groups-2 GR20 (group_aim): a quest of the log, or the word questing (Acts::GROUP_AIM_QUESTING) or none: 0
+    Aim  // groups-2 GR20 (group_aim): a quest of the log, a dungeon (groups-3 GC10, BridgeDungeonNames.h), or the word
+         // questing (Acts::GROUP_AIM_QUESTING) or none: 0
 };
 
 struct ParamRow
@@ -180,9 +181,14 @@ RefusalText const& RefusalWords(Refusal reason);
 // Groups-2 GR18: join_group's rule for a person into the bot's group of bots (CompanyRules::PersonJoins), its
 // refusing term's word; None when the bot has no group or the group takes the person. World thread
 Refusal PersonJoinWord(Player* bot, Player* person);
-// Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing),
-// its refusing term's word; None when the person may set that aim. World thread
-Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId);
+// Groups-2 GR20: group_aim's rule (CompanyRules::AimAsked) for the person and a quest of the bot's log (0: questing) or
+// a dungeon's finder id (groups-3 GC10), its refusing term's word; None when the person may set that aim. World thread
+Refusal PersonAimWord(Player* bot, Player* person, uint32_t questId, uint32_t dungeonId = 0);
+// Groups-3 GC10: group_aim's effect on the bot's group, once PersonAimWord allows it. World thread
+Result PersonAim(Player* bot, uint32_t questId, uint32_t dungeonId);
+// Groups-3 GC10: the catalogue's dungeon a name means (DungeonOf): None with its finder id, UnknownName, or the refusal
+// that names the wings it fits
+Refusal DungeonNamed(std::string const& name, uint32_t& dungeonId);
 // Groups-2 GR20: follow's effect for a person of the bot's group, after the row's group checks: a random bot in a
 // company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
 // takes the person as master. World thread

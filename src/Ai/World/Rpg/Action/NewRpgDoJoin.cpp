@@ -111,9 +111,10 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         // The purpose's deadline, read again: a hand-over (dungeons WD5c) moves it, and the trip in (WD6a) runs to it
         data->joined = true;
         data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
-        // Groups-3 GC9: a person that goes in ends the wait at the meeting place
-        bool const held = GroupPurposeRules::WaitsToSetOut(purpose->kind, purpose->state, purpose->step) &&
-                          !GroupPurposeMgr::GoesIn(*purpose, bot);
+        // Groups-3 GC9: a person that goes in ends the wait at the meeting place; until then it lasts past the set-out,
+        // and a member that stays outside keeps none (GC10)
+        bool const meets = GroupPurposeMgr::Meets(*purpose, bot);
+        bool const held = purpose->state == GroupPurposeRules::State::Ready && meets;
         if (purpose->state == GroupPurposeRules::State::Ready && !held)
         {
             // Dungeons WD6a: a set-out party with a catalogue dungeon goes in (GroupPurposeRules::GoesIn); inside, the
@@ -143,6 +144,8 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
             return true;
         }
+        if (held && purpose->step >= GroupPurposeRules::SET_OUT_STEP)
+            return Stand(purpose->map, purpose->x, purpose->y, purpose->z);
         if (held)
             return Hold(purpose->map, purpose->x, purpose->y, purpose->z, purpose->asker,
                         purpose->kind == GroupPurposeRules::Kind::Dungeon ? purpose->target : 0);
@@ -159,7 +162,7 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             return Gather(*data, data->city->GetMapId(), data->city->GetPositionX(), data->city->GetPositionY(),
                           data->city->GetPositionZ());
         }
-        if (purpose->state != GroupPurposeRules::State::Gathering)
+        if (!meets)
             return true;  // Assembling again (a member was lost): the bot waits for the slot's new member
         return Gather(*data, purpose->map, purpose->x, purpose->y, purpose->z);
     }
@@ -329,8 +332,15 @@ bool NewRpgDoJoinAction::Stand(uint32 map, float x, float y, float z)
     if (bot->GetMapId() == map &&
         AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
         return true;
-    GoTo(WorldPosition(map, x, y, z), MEET_REACH_YARDS);
+    WalkOrStay(WorldPosition(map, x, y, z), MEET_REACH_YARDS);
     return true;
+}
+
+void NewRpgDoJoinAction::WalkOrStay(WorldPosition const& place, float reach)
+{
+    if (GoTo(place, reach) == ::GoTo::Answer::Failed && FollowFar::NoTripReaches(::GoTo::CauseOf(LostWayWord())) &&
+        bot->GetGroup())
+        GroupPurposeMgr::Instance().QueueNoWay(bot->GetGroup()->GetGUID().GetCounter(), bot->GetGUID().GetCounter());
 }
 
 bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
@@ -339,9 +349,7 @@ bool NewRpgDoJoinAction::GoIn(uint32 map, float x, float y, float z)
     // trigger (UsePortal), and the far teleport keeps the status that holds the trip. A refused or failed trip ends the
     // status by itself with its typed end (GoTo); the planner's Join (GoesIn) starts it again. Groups-3 GC9: a member
     // of a person's party that no way leads in stays outside instead, and says so
-    if (GoTo(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS) == ::GoTo::Answer::Failed &&
-        FollowFar::NoTripReaches(::GoTo::CauseOf(LostWayWord())) && bot->GetGroup())
-        GroupPurposeMgr::Instance().QueueNoWay(bot->GetGroup()->GetGUID().GetCounter(), bot->GetGUID().GetCounter());
+    WalkOrStay(WorldPosition(map, x, y, z), INSIDE_REACH_YARDS);
     return true;
 }
 

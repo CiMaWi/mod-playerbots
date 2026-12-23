@@ -149,23 +149,31 @@ inline Purpose MakeCompany(uint32_t owner, uint32_t group, Aim aim)
     return company;
 }
 
-// Groups-2 GR20 (group_aim): what the person may name as its company's aim: questing (quest 0) or an elite quest of
-// the bot's log that asks a group. NotCompany: the bot's group holds no company; NotOwner: the person does not own it;
-// NotGroup: the named quest asks no group
+// Groups-2 GR20 (group_aim): what the person may name as its company's aim: questing (quest 0), an elite quest of the
+// bot's log that asks a group, or a dungeon (groups-3 GC10). NotCompany: the bot's group holds no company; NotOwner:
+// the person does not own it; NotGroup: the named quest asks no group; NoRoom: the group is above a dungeon's five or a
+// raid; Level, NoWay, NotThere: no bot of the company goes there (DungeonCompanyRules::CompanyReply)
 enum class AimReply : uint8_t
 {
     Set,
     NotCompany,
     NotOwner,
-    NotGroup
+    NotGroup,
+    NoRoom,
+    Level,
+    NoWay,
+    NotThere
 };
 
 struct AimAsk
 {
-    bool company = false;     // the bot's group holds a company
-    bool owner = false;       // the person owns it
-    uint32_t quest = 0;       // 0: questing
-    bool groupQuest = false;  // the quest asks a group (elite, or suggested for more than one player)
+    bool company = false;                 // the bot's group holds a company
+    bool owner = false;                   // the person owns it
+    uint32_t quest = 0;                   // 0: questing
+    bool groupQuest = false;              // the quest asks a group (elite, or suggested for more than one player)
+    uint32_t dungeon = 0;                 // a dungeon's finder id instead of a quest
+    bool room = true;                     // the group is no raid and at most a dungeon's five
+    AimReply reply = AimReply::NotThere;  // the company's answer to the dungeon
 };
 
 inline AimReply AimAsked(AimAsk const& ask)
@@ -174,6 +182,8 @@ inline AimReply AimAsked(AimAsk const& ask)
         return AimReply::NotCompany;
     if (!ask.owner)
         return AimReply::NotOwner;
+    if (ask.dungeon)
+        return ask.room ? ask.reply : AimReply::NoRoom;
     if (ask.quest && !ask.groupQuest)
         return AimReply::NotGroup;
     return AimReply::Set;

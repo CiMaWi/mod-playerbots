@@ -80,6 +80,9 @@ private:
     void TakeAt(ObjectGuid guid, uint32 asker, uint32 giver, std::vector<uint32> const& quests, float yards);
     // The wait within the meeting radius, the walk back into it first (Hold's end; a finder row's member, WD6c)
     bool Stand(uint32 map, float x, float y, float z);
+    // The walk of a set-out party's member; one of a person's company that no way leads there stays outside and says so
+    // (GroupPurposeMgr::QueueNoWay)
+    void WalkOrStay(WorldPosition const& place, float reach);
     // A set-out member's trip in to the dungeon's arrival point (dungeons WD6a)
     bool GoIn(uint32 map, float x, float y, float z);
 };

@@ -1621,6 +1621,22 @@ void AimRules()
     Check(AimAsked(ask) == AimReply::Set, "aim: an elite quest is set");
     Check(AimFor(0).kind == Kind::Questing && AimFor(0).target == 0, "aim: quest 0 is questing");
     Check(AimFor(52).kind == Kind::EliteQuest && AimFor(52).target == 52, "aim: a quest is an elite quest's aim");
+    // Groups-3 GC10: a dungeon: the company's own checks first, then its room, then its bots' answer
+    AimAsk named;
+    named.dungeon = 4;
+    named.reply = AimReply::Set;
+    Check(AimAsked(named) == AimReply::NotCompany, "aim: a dungeon asks for a company, too");
+    named.company = true;
+    Check(AimAsked(named) == AimReply::NotOwner, "aim: a dungeon asks for the company's owner, too");
+    named.owner = true;
+    Check(AimAsked(named) == AimReply::Set, "aim: a dungeon a bot goes to is set");
+    for (AimReply const reply : {AimReply::Level, AimReply::NoWay, AimReply::NotThere})
+    {
+        named.reply = reply;
+        Check(AimAsked(named) == reply, "aim: with no willing bot the answer is its reason");
+    }
+    named.room = false;
+    Check(AimAsked(named) == AimReply::NoRoom, "aim: a raid or a sixth member has no room in a dungeon");
 
     Check(StaysFor(true, 0, false) && !StaysFor(false, 0, false), "stay: without an aim the review decides");
     Check(StaysFor(false, 52, true), "stay: the aim's quest still open keeps the member");

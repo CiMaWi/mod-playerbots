@@ -149,11 +149,10 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
     state.purposeBits = 0;
     if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = purposes.PurposeOf(bot))
     {
-        // Groups-3 GC9: a person's party goes in and out with its person at one state: a member on its way in plans as
-        // one that gathers (FillSnapshot)
-        GroupPurposeRules::State const planned = purpose->withPerson && GroupPurposeMgr::GoesIn(*purpose, bot)
-                                                     ? GroupPurposeRules::State::Gathering
-                                                     : purpose->state;
+        // Groups-3 GC9: a person's party goes in and out with its person at one state, so the key holds the state the
+        // plan reads (FillSnapshot)
+        GroupPurposeRules::State const planned =
+            purpose->withPerson ? GroupPurposeMgr::PlannedState(*purpose, bot) : purpose->state;
         state.purposeBits = STATE_PURPOSE_BIT |
                             ((static_cast<uint32>(planned) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
                             (GroupPurposeRules::MembersPlayFree(purpose->kind) ? STATE_PURPOSE_KIND_BIT : 0) |
@@ -1524,11 +1523,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
         // A dungeon party waiting to set out still meets (dungeons WD5f), and a set-out party's member goes in
         // (WD6a): the model's Join sees both as gathering, the way in at the dungeon's entrance; a finder row's member
-        // (WD6c) stays at the meeting place, where the finder's teleport takes it
+        // (WD6c) stays at the meeting place, where the finder's teleport takes it. With a person those that go meet
+        // until it is inside (groups-3 GC10)
         bool const goesIn = GroupPurposeMgr::GoesIn(*purpose, bot);
-        snapshot.purposeState = goesIn || GroupPurposeRules::StillMeeting(purpose->kind, purpose->state, purpose->step)
-                                    ? static_cast<uint8>(GroupPurposeRules::State::Gathering)
-                                    : static_cast<uint8>(purpose->state);
+        snapshot.purposeState = static_cast<uint8>(GroupPurposeMgr::PlannedState(*purpose, bot));
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposeTarget = purpose->target;

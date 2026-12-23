@@ -19,6 +19,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DungeonAsk.h"
+#include "DungeonCompanyRules.h"
 #include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
@@ -110,6 +111,17 @@ std::string PartySlots(Group const& group, Request& request)
         return "the members' roles leave no seat in a party";
     request.slots = std::move(party->slots);
     return "";
+}
+
+// WS17d: the party the slots join, for the fit: the asker first and, when it is in a group, its group
+std::vector<Planner::QuestGroupRules::Seat> SeatsWith(Player* asker)
+{
+    std::vector<Planner::QuestGroupRules::Seat> seats = {DungeonAsk::SeatOf(asker)};
+    if (Group* group = asker->GetGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource(); member && member != asker)
+                seats.push_back(DungeonAsk::SeatOf(member));
+    return seats;
 }
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
@@ -368,12 +380,7 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
         request.asker = questing->asker;
         reopens = true;
     }
-    // WS17d: the party the slots join, for the fit: the asker and, when it reopens, its group
-    request.party.push_back(DungeonAsk::SeatOf(asker));
-    if (Group* group = asker->GetGroup())
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-            if (Player* member = ref->GetSource(); member && member != asker)
-                request.party.push_back(DungeonAsk::SeatOf(member));
+    request.party = SeatsWith(asker);
     switch (Begin(request, _memory, now, tuning))
     {
         case Start::Ok:
@@ -411,6 +418,36 @@ std::string AssemblyMgr::Want(Player* asker, WantOrder const& order, int64* refu
     // The first step's offers now, or a hold until the who snapshot lists the asker
     Process(request.asker, now, tuning);
     return "";
+}
+
+bool AssemblyMgr::AskSeats(Player* asker, Request request)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::AskSeats");
+    uint32 const guid = asker->GetGUID().GetCounter();
+    GroupPurposeRules::Purpose const* purpose = GroupPurposeMgr::Instance().ByAsker(guid);
+    if (!purpose)
+        return false;
+
+    uint32 const now = Now();
+    Tuning const tuning = TuningNow();
+    uint32 const seconds = sPlayerbotAIConfig.Assembly.DeadlineSeconds;
+    PlayerbotAI const* const askerAI = GET_PLAYERBOT_AI(asker);
+    request.asker = guid;
+    request.crew = askerAI ? askerAI->testCrew.load(std::memory_order_relaxed) : 0;
+    request.kind = purpose->kind;
+    request.target = purpose->target;
+    // The family's deadline: at it the party goes with those it has (GroupPurposeMgr::KeepDungeon)
+    request.deadline = std::min(now + seconds, purpose->deadline);
+    request.party = SeatsWith(asker);
+    if (Begin(request, FailedMemory(), now, tuning) != Start::Ok || !_desk.Add(request, now))
+        return false;
+
+    Emit(request, "asked", static_cast<uint32>(request.slots.size()),
+         AssemblyRules::AskedAmount(seconds, AssemblyRules::OpenRoleMask(request.slots)));
+    LOG_INFO("playerbots", "Assembly: {} asked for its person's company, target {}, {}, {} s", asker->GetName(),
+             request.target, FormatNeeds(request), seconds);
+    Process(guid, now, tuning);
+    return true;
 }
 
 void AssemblyMgr::Process(uint32 asker, uint32 now, Tuning const& tuning)
@@ -564,8 +601,20 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     return true;
 }
 
+void AssemblyMgr::HandOverOpen(uint32 asker)
+{
+    if (Request* request = _desk.Find(asker))
+        request->state = State::Ready;
+    HandOver(asker);
+}
+
 void AssemblyMgr::Close(uint32 asker, EndReason reason, Step step)
 {
+    // Groups-3 GC10: the dungeon a company's person named is kept with the seats nobody took, or a member late for the
+    // meeting place
+    if (CountsAsFailed(reason) && GroupPurposeMgr::Instance().KeepDungeon(asker))
+        return;
+
     Withdraw(asker);
     _resume.erase(asker);
     // The purpose's end comes back as OnPurposeEnded; without a purpose the request still ends there
@@ -815,10 +864,15 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         }
         if (!wrong)
         {
+            // Groups-3 GC10: a company its person filled meanwhile takes no sixth into its dungeon
+            GroupPurposeRules::Purpose const* const purpose = purposes.ByAsker(askerGuid);
+            bool const full = group->GetMembersCount() >= MAXGROUPSIZE;
+            if (full && purpose && DungeonCompanyRules::SeeksSeats(*purpose))
+                wrong = "the company is full";
             // A raid only from the sixth member
-            if (!group->isRaidGroup() && group->GetMembersCount() >= 5)
+            else if (full && !group->isRaidGroup())
                 group->ConvertToRaid();
-            if (!group->AddMember(bot))
+            if (!wrong && !group->AddMember(bot))
                 wrong = "the group refused the member";
         }
         if (!wrong)
@@ -964,7 +1018,9 @@ void AssemblyMgr::TakeGone(uint32 now, Tuning const& tuning)
         {
             LOG_INFO("playerbots", "Assembly: {} {}: its request ends", NameOf(gone.asker),
                      gone.cannotCome ? "cannot come to its own meeting place" : "left its party");
-            Close(gone.asker, EndReason::Cancelled, Step::None);
+            // Groups-3 GC10: the dungeon a person named is the company's, not this bot's
+            if (!purposes.KeepDungeon(gone.asker))
+                Close(gone.asker, EndReason::Cancelled, Step::None);
         }
     }
     _takingGone.clear();

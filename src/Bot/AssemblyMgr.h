@@ -125,6 +125,13 @@ public:
     // World thread (the queued wants, the console): Want; for a dungeon request the bot's decision:dungeon row says
     // want or refused. Empty on success, else why
     std::string Ask(Player* asker, QueuedWant const& want);
+    // World thread (groups-3 GC10, GroupPurposeMgr::NameDungeon): the asker's dungeon purpose, just reopened from a
+    // person's company, seeks the request's open slots (the needs the purpose holds). The memory of failed requests is
+    // not asked: the person's word is no ask of the bot's own. False when the request cannot begin
+    bool AskSeats(Player* asker, AssemblyRules::Request request);
+    // World thread (groups-3 GC10, GroupPurposeMgr::KeepDungeon): the asker's request ends as if every slot were
+    // filled: handed over, not failed, nothing remembered
+    void HandOverOpen(uint32 asker);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
     // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to the asker's offer (a take or a

@@ -260,6 +260,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "bridge-dungeon-names-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bridge-dungeon-names: \\d+ checks, 0 failed"
+        },
+        {
             "file": "bridge-item-rule-selftest.cpp",
             "includes": [
                 "src/Bot"

@@ -113,6 +113,20 @@ public:
     // World thread (groups-2 GR20, group_aim): the company of `group` serves `aim` (Book::SetAim): saved, published,
     // `Purpose aim`. False when the group holds no company
     bool SetAim(uint32 group, CompanyRules::Aim const& aim);
+    // World thread (groups-3 GC10, group_aim with a dungeon): what the bots of `group` answer to the catalogue's
+    // `dungeon`, asked through `bot` (DungeonCompanyRules::CompanyReply). Reads only, says nothing
+    static CompanyRules::AimReply DungeonReply(Group const* group, uint32 dungeon, uint32 bot);
+    // World thread (groups-3 GC10): the person's company becomes the party of the dungeon it named: a willing bot asks,
+    // assembly seeks the open seats, the willing meet at the entrance and wait for the person. A person that stands
+    // inside already is followed (WalkIn); a named dungeon that nobody entered yet gives way to the new one. False when
+    // it cannot
+    bool NameDungeon(uint32 group, uint32 dungeon);
+    // World thread (groups-3 GC10): the company's person may name a dungeon again (DungeonCompanyRules::NamesAgain)
+    bool NamesAgain(GroupPurposeRules::Purpose const& purpose) const;
+    // World thread (groups-3 GC10, assembly): the search for a named dungeon's seats ends before every seat is taken:
+    // the party keeps the dungeon with those it has, `answer seats` where some stay open. False for any other purpose,
+    // whose request ends
+    bool KeepDungeon(uint32 asker);
     // World thread (WS3b): a questing group asks for an elite quest's helpers: its Ready purpose reopens as the
     // order's request (Book::Reopen); saved, published, `Purpose assembling`. False when the book refuses it
     bool Reopen(uint32 asker, GroupPurposeRules::SetOrder const& order);
@@ -154,6 +168,10 @@ public:
     // a set-out dungeon party and not on the dungeon's map yet; with a person in the party, it goes and a person stands
     // inside
     static bool GoesIn(ViewEntry const& purpose, Player const* bot);
+    // The bot's own thread (DungeonCompanyRules::MeetsWithPerson, PlannedState): it walks to the purpose's meeting
+    // place and waits there; the state its plan reads
+    static bool Meets(ViewEntry const& purpose, Player const* bot);
+    static GroupPurposeRules::State PlannedState(ViewEntry const& purpose, Player const* bot);
     // The bot's own thread: how it goes in, none while GoesIn is false (DungeonCompanyRules::WayInOf)
     static GroupPurposeRules::WayIn WayInOf(ViewEntry const& purpose, Player const* bot, bool finder);
     // Any thread, O(1) (WS13b, WS.33): whether the bot's group keeps it from its errands (NQ.15): every group but one
@@ -273,6 +291,8 @@ private:
     static void JudgeMembers(Group const* group, uint32 map, DungeonCatalog::Entry const* entry, PersonParty& party);
     static std::vector<DungeonCompanyRules::Member> PartyOf(Group const* group, DungeonCatalog::Entry const* entry,
                                                             PersonParty const& party);
+    // Groups-3 GC10: the asker tells the person that seats stay open; nothing with none open or the person inside
+    void SayOpenSeats(uint32 group);
     // The dungeon purpose passes from its asker to another member, with all that is kept by asker
     void PassDungeon(uint32 from, uint32 to);
     // Deletes the asker's stored row

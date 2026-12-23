@@ -556,6 +556,8 @@ void BotsAlone(uint32_t seed)
         Entry const entry{false, kind, state, step, map, botMap, dice.Coin(), dice.Coin(), dice.Coin()};
         Check(GoesInWithPerson(entry) == GroupPurposeRules::GoesIn(kind, state, step, map, botMap),
               "6: bots alone go in as before" + at);
+        Check(MeetsWithPerson(entry) == GroupPurposeRules::StillMeeting(kind, state, step),
+              "6: bots alone meet as before" + at);
 
         std::vector<Place> places;
         std::vector<MemberPlace> today;
@@ -839,6 +841,158 @@ void HelpAndEnd()
 }
 }  // namespace
 
+// Groups-3 GC10: the company's answer to a named dungeon
+void Named()
+{
+    using CompanyRules::AimReply;
+    Check(CompanyReply({{3, Answer::Level}, {4, Answer::Goes}}, 3) == AimReply::Set, "one willing bot makes the party");
+    Check(CompanyReply({{3, Answer::Level}, {4, Answer::NoWay}}, 4) == AimReply::NoWay &&
+              CompanyReply({{3, Answer::Level}, {4, Answer::NoWay}}, 3) == AimReply::Level,
+          "with none the asked bot says its own reason");
+    Check(CompanyReply({{3, Answer::NotThere}, {4, Answer::Level}}, 9) == AimReply::NotThere,
+          "an asked bot that does not judge says the first one's");
+    Check(CompanyReply({}, 3) == AimReply::NotThere, "no bot judges: not there");
+}
+
+// Groups-3 GC10: who waits at the meeting place, what its plan reads and when the person may name a dungeon again
+void Meeting()
+{
+    using GroupPurposeRules::ALL_IN_STEP;
+    using GroupPurposeRules::SET_OUT_STEP;
+    Entry waits{true, Kind::Dungeon, State::Ready, 0, DUNGEON_MAP, 0, false, true, false};
+    for (uint8_t const step : {uint8_t(0), SET_OUT_STEP})
+    {
+        waits.step = step;
+        Check(MeetsWithPerson(waits) && PlannedState(waits) == State::Gathering, "it waits for its person outside");
+    }
+    Entry entry = waits;
+    entry.personInside = true;
+    Check(!MeetsWithPerson(entry) && GoesInWithPerson(entry) && PlannedState(entry) == State::Gathering,
+          "the person inside ends the wait: it goes in");
+    entry = waits;
+    entry.goes = false;
+    Check(!MeetsWithPerson(entry) && PlannedState(entry) == State::Ready, "one that stays outside walks nowhere");
+    entry.state = State::Gathering;
+    entry.step = 0;
+    Check(!MeetsWithPerson(entry) && PlannedState(entry) == State::Ready, "nor while the others gather");
+    entry.goes = true;
+    Check(MeetsWithPerson(entry), "the willing gather");
+    entry.state = State::Assembling;
+    Check(!MeetsWithPerson(entry) && PlannedState(entry) == State::Assembling,
+          "nobody walks while the seats are sought");
+    entry = waits;
+    entry.step = ALL_IN_STEP;
+    Check(!MeetsWithPerson(entry), "no meeting once all were in");
+    entry = waits;
+    entry.botMap = DUNGEON_MAP;
+    Check(!MeetsWithPerson(entry), "one inside walks to no meeting place");
+
+    Purpose named;
+    named.kind = Kind::Dungeon;
+    named.origin = Kind::Company;
+    Check(SeeksSeats(named) && NamesAgain(named, false, false), "named again while the seats are sought");
+    named.state = State::Ready;
+    Check(!SeeksSeats(named) && NamesAgain(named, false, false), "and while the party waits for the person");
+    Check(!NamesAgain(named, true, false) && !NamesAgain(named, false, true), "not from inside, nor at the run's end");
+    named.step = ALL_IN_STEP;
+    Check(!NamesAgain(named, false, false), "not once all were in");
+    Purpose bots;
+    bots.kind = Kind::Dungeon;
+    Check(!SeeksSeats(bots) && !NamesAgain(bots, false, false), "a dungeon bots chose is not the person's to name");
+}
+
+// The person's role by the bots' roles: every company of one person and one to four bots, each going or staying
+void Seats()
+{
+    using AssemblyRules::Role;
+    using AssemblyRules::RoleBit;
+    uint8_t const tank = RoleBit(Role::Tank);
+    uint8_t const healer = RoleBit(Role::Healer);
+    uint8_t const damage = RoleBit(Role::Damage);
+    auto const words = [](std::vector<AssemblyRules::Slot> const& slots)
+    {
+        std::string text;
+        for (AssemblyRules::Slot const& slot : slots)
+            text += slot.role == Role::Tank ? 't' : slot.role == Role::Healer ? 'h' : 'd';
+        return text;
+    };
+    auto const party = [](uint8_t person, std::vector<uint8_t> const& bots, uint32_t staysMask = 0)
+    {
+        Party members = {Member{1, Who::Person, true}};
+        members.front().roles = person;
+        for (uint32_t i = 0; i < bots.size(); ++i)
+        {
+            Member bot{10 + i};
+            bot.roles = bots[i];
+            bot.goes = !(staysMask >> i & 1);
+            members.push_back(bot);
+        }
+        return members;
+    };
+
+    struct Row
+    {
+        uint8_t person;
+        std::vector<uint8_t> bots;
+        uint32_t stays;
+        char const* seats;
+        char const* what;
+    };
+    for (Row const& row : std::vector<Row>{
+             {tank, {healer, damage}, 0, "dd", "the user tanks: two damage dealers"},
+             {tank, {damage, damage}, 0, "hd", "the user tanks beside damage: a healer and one more"},
+             {healer, {damage, damage}, 0, "td", "the user heals: a tank and a damage dealer"},
+             {damage, {damage, damage}, 0, "th", "the user deals damage: a tank and a healer"},
+             {damage, {tank, healer}, 0, "dd", "the user deals damage beside both"},
+             {tank, {tank, healer}, 0, "dd", "a second tank deals damage"},
+             {healer, {tank, healer, damage}, 0, "d", "a second healer deals damage"},
+             {damage, {tank}, 0, "hdd", "one bot: three seats"},
+             {damage, {damage, damage, damage}, 0, "t", "surplus damage keeps its place: the tank comes first"},
+             {damage, {damage, damage}, 2, "th", "a bot that stays outside keeps its place"},
+             {damage, {tank, healer}, 1, "td", "the tank that stays outside leaves its role open"},
+             {tank, {healer, damage, damage, damage}, 0, "", "five ask for nobody"},
+             {tank, {healer, damage, damage, damage}, 8, "", "five with one outside ask for nobody"}})
+    {
+        std::string const seats = words(OpenSeats(party(row.person, row.bots, row.stays), 15, 21));
+        Check(seats == row.seats, std::string("seats: ") + row.what + ": " + seats);
+    }
+
+    uint32_t parties = 0;
+    uint32_t wrong = 0;
+    std::vector<uint8_t> const kinds = {tank, healer, damage};
+    for (uint8_t const person : kinds)
+        for (uint32_t count = 1; count <= 4; ++count)
+            for (uint32_t code = 0; code < (count == 1 ? 3u : count == 2 ? 9u : count == 3 ? 27u : 81u); ++code)
+                for (uint32_t stays = 0; stays < (1u << count); ++stays)
+                {
+                    std::vector<uint8_t> bots;
+                    for (uint32_t i = 0, rest = code; i < count; ++i, rest /= 3)
+                        bots.push_back(kinds[rest % 3]);
+                    Party const members = party(person, bots, stays);
+                    std::vector<AssemblyRules::Slot> const seats = OpenSeats(members, 15, 21);
+                    bool hasTank = person == tank;
+                    bool hasHealer = person == healer;
+                    for (uint32_t i = 0; i < count; ++i)
+                        if (!(stays >> i & 1))
+                        {
+                            hasTank |= bots[i] == tank;
+                            hasHealer |= bots[i] == healer;
+                        }
+                    uint32_t const room = 4 - count;
+                    std::string const text = words(seats);
+                    bool const ok =
+                        seats.size() == room && (text.find('t') != std::string::npos) == (!hasTank && room > 0) &&
+                        (text.find('h') != std::string::npos) == (!hasHealer && room > (hasTank ? 0u : 1u)) &&
+                        std::all_of(seats.begin(), seats.end(), [](AssemblyRules::Slot const& slot)
+                                    { return slot.minLevel == 15 && slot.maxLevel == 21 && !slot.member; });
+                    ++parties;
+                    wrong += ok ? 0 : 1;
+                }
+    std::cout << "seats: " << parties << " companies\n";
+    Check(!wrong, "every company asks for its missing tank, healer and damage within its room: " +
+                      std::to_string(wrong) + " wrong");
+}
+
 int main()
 {
     int dungeons = 0;
@@ -852,6 +1006,9 @@ int main()
     BotsAlone(4002);
     Changes();
     Judged();
+    Named();
+    Meeting();
+    Seats();
     Inside();
     FirstAndStart();
     HelpAndEnd();

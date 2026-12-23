@@ -21,6 +21,7 @@
 #include "AcceptQuestAction.h"
 #include "AssemblyMgr.h"
 #include "AttackAction.h"
+#include "BridgeDungeonNames.h"
 #include "BridgeGoals.h"
 #include "BridgeItemRule.h"
 #include "BridgeNames.h"
@@ -34,6 +35,7 @@
 #include "CompanyJoinRules.h"
 #include "CompanyWishes.h"
 #include "DungeonAsk.h"
+#include "DungeonCatalog.h"
 #include "EmoteAction.h"
 #include "Event.h"
 #include "EventLog.h"
@@ -89,6 +91,7 @@ struct ActFacts
     uint32_t QuestId;
     uint32_t ItemId = 0;
     uint32_t SpellId = 0;
+    uint32_t DungeonId = 0;
 };
 
 namespace
@@ -747,16 +750,10 @@ Refusal SeatCheck(ActFacts const& act)
 }
 
 // group_aim (groups-2 GR20): PersonAimWord below (the test player's aim stand-in calls it too)
-Refusal AimCheck(ActFacts const& act) { return PersonAimWord(act.Bot, act.Partner, act.QuestId); }
+Refusal AimCheck(ActFacts const& act) { return PersonAimWord(act.Bot, act.Partner, act.QuestId, act.DungeonId); }
 
-// The company's aim (GroupPurposeMgr::SetAim), at once
-Result AimOnce(ActFacts const& act, Refusal&)
-{
-    return act.BotGroup && GroupPurposeMgr::Instance().SetAim(act.BotGroup->GetGUID().GetCounter(),
-                                                              CompanyRules::AimFor(act.QuestId))
-               ? Result::Applied
-               : Result::Failed;
-}
+// The company's aim, at once
+Result AimOnce(ActFacts const& act, Refusal&) { return PersonAim(act.Bot, act.QuestId, act.DungeonId); }
 
 // take_seat (groups-2 GR19b): the person takes the seat the bot's request offered it, on the world thread: seated in
 // the bot's group at once, else full, over or no_offer
@@ -880,7 +877,10 @@ constexpr Refusal AcceptRefusals[] = {Refusal::NotInGroup,   Refusal::UnknownNam
 
 constexpr Refusal WishRefusals[] = {Refusal::NotWithYou, Refusal::NoWish};
 constexpr Refusal SeatRefusals[] = {Refusal::GroupFull, Refusal::Over, Refusal::NoOffer, Refusal::CannotNow};
-constexpr Refusal AimRefusals[] = {Refusal::NotWithYou, Refusal::NoCompany, Refusal::UnknownName, Refusal::CannotNow};
+constexpr Refusal AimRefusals[] = {Refusal::NotWithYou,           Refusal::NoCompany,       Refusal::UnknownName,
+                                   Refusal::WingsMonastery,       Refusal::WingsStratholme, Refusal::WingsMaraudon,
+                                   Refusal::WingsBlackrockDepths, Refusal::WingsDireMaul,   Refusal::CannotNow,
+                                   Refusal::DungeonLevel,         Refusal::NoWay,           Refusal::NotThere};
 
 constexpr Refusal Common[] = {Refusal::Battleground, Refusal::Travelling, Refusal::Dead};
 
@@ -921,7 +921,15 @@ constexpr RefusalText RefusalTexts[] = {
     {Refusal::QuestImpossible, "quest_declined", BridgeTexts::Refusals::QUEST_IMPOSSIBLE},
     {Refusal::QuestOutranked, "quest_declined", BridgeTexts::Refusals::QUEST_OUTRANKED},
     {Refusal::QuestAbroad, "quest_declined", BridgeTexts::Refusals::QUEST_ABROAD},
-    {Refusal::OnlyTalk, "only_talk", BridgeTexts::Refusals::ONLY_TALK}};
+    {Refusal::OnlyTalk, "only_talk", BridgeTexts::Refusals::ONLY_TALK},
+    {Refusal::DungeonLevel, "level", BridgeTexts::Refusals::DUNGEON_LEVEL},
+    {Refusal::NoWay, "no_way", BridgeTexts::Refusals::NO_WAY},
+    {Refusal::NotThere, "not_there", BridgeTexts::Refusals::NOT_THERE},
+    {Refusal::WingsMonastery, "which_wing", BridgeTexts::Refusals::WINGS_MONASTERY},
+    {Refusal::WingsBlackrockDepths, "which_wing", BridgeTexts::Refusals::WINGS_BLACKROCK_DEPTHS},
+    {Refusal::WingsStratholme, "which_wing", BridgeTexts::Refusals::WINGS_STRATHOLME},
+    {Refusal::WingsMaraudon, "which_wing", BridgeTexts::Refusals::WINGS_MARAUDON},
+    {Refusal::WingsDireMaul, "which_wing", BridgeTexts::Refusals::WINGS_DIRE_MAUL}};
 
 constexpr bool RefusalTextsInOrder()
 {
@@ -929,7 +937,7 @@ constexpr bool RefusalTextsInOrder()
         if (static_cast<std::size_t>(RefusalTexts[index].Code) != index)
             return false;
 
-    return static_cast<std::size_t>(Refusal::OnlyTalk) + 1 == std::size(RefusalTexts);
+    return static_cast<std::size_t>(Refusal::WingsDireMaul) + 1 == std::size(RefusalTexts);
 }
 static_assert(RefusalTextsInOrder(), "one text per Refusal, in the enum's order");
 
@@ -1296,8 +1304,8 @@ Refusal PersonJoinWord(Player* bot, Player* person)
 
 // group_aim (groups-2 GR20): the person names what its company is for (CompanyRules::AimAsked): a company in the
 // bot's group, owned by the person, and questing or an elite quest of the bot's log (one that asks a group: elite, or
-// suggested for more than one player)
-Refusal PersonAimWord(Player* bot, Player* person, uint32 questId)
+// suggested for more than one player), or a dungeon one of its bots goes to (groups-3 GC10)
+Refusal PersonAimWord(Player* bot, Player* person, uint32 questId, uint32 dungeonId)
 {
     if (questId && bot->FindQuestSlot(questId) >= bot->GetQuestLogSize())
         return Refusal::UnknownName;
@@ -1306,11 +1314,21 @@ Refusal PersonAimWord(Player* bot, Player* person, uint32 questId)
     uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
     GroupPurposeRules::Purpose const* company = groupId ? GroupPurposeMgr::Instance().ByGroupNow(groupId) : nullptr;
     CompanyRules::AimAsk ask;
-    ask.company = company && company->kind == GroupPurposeRules::Kind::Company;
-    ask.owner = company && company->asker == person->GetGUID().GetCounter();
+    // Groups-3 GC10: a dungeon the company goes to but nobody entered yet may be named again; its asker is a bot then
+    bool const again = dungeonId && company && GroupPurposeMgr::Instance().NamesAgain(*company);
+    ask.company = company && (again || company->kind == GroupPurposeRules::Kind::Company);
+    ask.owner = company && person->GetGUID().GetCounter() ==
+                               (again ? CompanyRules::FirstPerson(GroupPurposeMgr::RosterOf(group)) : company->asker);
     ask.quest = questId;
     Quest const* quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
     ask.groupQuest = quest && (quest->GetType() == QUEST_TYPE_ELITE || quest->GetSuggestedPlayers() > 1);
+    // Only a company the person owns asks its bots
+    if (dungeonId && ask.company && ask.owner)
+    {
+        ask.dungeon = dungeonId;
+        ask.room = !group->isRaidGroup() && group->GetMembersCount() <= MAXGROUPSIZE;
+        ask.reply = GroupPurposeMgr::DungeonReply(group, dungeonId, bot->GetGUID().GetCounter());
+    }
     switch (CompanyRules::AimAsked(ask))
     {
         case CompanyRules::AimReply::NotCompany:
@@ -1318,10 +1336,50 @@ Refusal PersonAimWord(Player* bot, Player* person, uint32 questId)
         case CompanyRules::AimReply::NotOwner:
             return Refusal::NotWithYou;
         case CompanyRules::AimReply::NotGroup:
+        case CompanyRules::AimReply::NoRoom:
             return Refusal::CannotNow;
-        default:
-            return Refusal::None;
+        case CompanyRules::AimReply::Level:
+            return Refusal::DungeonLevel;
+        case CompanyRules::AimReply::NoWay:
+            return Refusal::NoWay;
+        case CompanyRules::AimReply::NotThere:
+            return Refusal::NotThere;
+        case CompanyRules::AimReply::Set:
+            break;
     }
+    return Refusal::None;
+}
+
+Result PersonAim(Player* bot, uint32 questId, uint32 dungeonId)
+{
+    Group const* group = bot->GetGroup();
+    if (!group)
+        return Result::Failed;
+
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    uint32 const groupId = group->GetGUID().GetCounter();
+    bool const set =
+        dungeonId ? purposes.NameDungeon(groupId, dungeonId) : purposes.SetAim(groupId, CompanyRules::AimFor(questId));
+    return set ? Result::Applied : Result::Failed;
+}
+
+namespace
+{
+std::vector<DungeonName> CatalogueNames()
+{
+    std::vector<DungeonName> names;
+    if (std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current())
+        for (DungeonCatalog::Entry const& entry : catalogue->entries)
+            names.push_back({entry.row.id, entry.mapId, entry.name});
+    return names;
+}
+}  // namespace
+
+Refusal DungeonNamed(std::string const& name, uint32& dungeonId)
+{
+    DungeonMeant const meant = DungeonOf(name, CatalogueNames());
+    dungeonId = meant.Id;
+    return meant.Id ? Refusal::None : WingsRefusal(meant.WingsOf);
 }
 
 // The "follow" command (FollowChatShortcutAction) for a person of the bot's group. A random bot takes no master
@@ -1721,19 +1779,25 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
 
     if (ParamRow const* quest = ParamOf(row, OrderField::QuestId))
     {
-        // GR20: an aim's quest may be the word questing, or none (0)
-        bool const questing =
-            quest->Quests == QuestFrom::Aim &&
-            (act.Request.QuestName.empty() ? !act.Request.QuestId
-                                           : act.Request.QuestName == BridgeTexts::Acts::GROUP_AIM_QUESTING);
-        if (questing)
+        // GR20: an aim's quest may be the word questing, or none (0); GC10: or a dungeon
+        bool questing = quest->Quests == QuestFrom::Aim && act.Request.QuestName.empty() && !act.Request.QuestId;
+        if (quest->Quests == QuestFrom::Aim && !act.Request.QuestName.empty())
+        {
+            AimMeant const meant = AimOfName(act.Request.QuestName, LogQuests(bot), CatalogueNames());
+            if (meant.Dungeon.WingsOf)
+                return Refuse(why, WingsRefusal(meant.Dungeon.WingsOf));
+            questing = meant.Questing;
+            act.QuestId = meant.Quest;
+            act.DungeonId = meant.Dungeon.Id;
+        }
+        else if (questing)
             act.QuestId = 0;
         else if (quest->Quests == QuestFrom::Shared)
             act.QuestId = SharedQuestNamed(bot, act.BotGroup, act.Request.QuestId, act.Request.QuestName);
         else
             act.QuestId = act.Request.QuestName.empty() ? act.Request.QuestId : QuestNamed(bot, act.Request.QuestName);
 
-        if (!act.QuestId && !questing)
+        if (!act.QuestId && !act.DungeonId && !questing)
             return Refuse(why, Refusal::UnknownName);
     }
 

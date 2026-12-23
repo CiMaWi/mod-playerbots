@@ -474,12 +474,17 @@ bool TestPlayerMgr::HandleAimCommand(ChatHandler* handler, char const* args)
     std::string aim;
     in >> botName >> aim;
     uint32 questId = 0;
-    if (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING)
+    std::string dungeon;
+    if (aim == "dungeon")
+        std::getline(in >> std::ws, dungeon);
+    else if (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING)
         questId = static_cast<uint32>(std::strtoul(aim.c_str(), nullptr, 10));
-    if (botName.empty() || (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING && !questId))
-        return Fail(handler, "Usage: .playerbots testplayer aim [as=<test player>] <bot> questing|<quest id>");
+    if (botName.empty() || (aim != BridgeTexts::Acts::GROUP_AIM_QUESTING && !questId && dungeon.empty()))
+        return Fail(handler,
+                    "Usage: .playerbots testplayer aim [as=<test player>] <bot> questing|<quest id>|"
+                    "dungeon <finder id or name>");
 
-    return character->Aim(handler, botName, questId);
+    return character->Aim(handler, botName, questId, dungeon);
 }
 
 bool TestPlayerMgr::HandleFollowCommand(ChatHandler* handler, char const* args)
@@ -913,9 +918,10 @@ bool TestPlayerMgr::Character::Join(ChatHandler* handler, std::string const& bot
 }
 
 // group_aim's stand-in (groups-2 GR20): the row's group rule (the person in the bot's group), its rule
-// (PlayerbotBridge::PersonAimWord) and its effect (GroupPurposeMgr::SetAim); a refusal is the verb's result, said with
-// its word
-bool TestPlayerMgr::Character::Aim(ChatHandler* handler, std::string const& botName, uint32 questId)
+// (PlayerbotBridge::PersonAimWord) and its effect (PlayerbotBridge::PersonAim); a refusal is the verb's result, said
+// with its word. A dungeon (groups-3 GC10) by its finder id or a name, looked up as the bridge does
+bool TestPlayerMgr::Character::Aim(ChatHandler* handler, std::string const& botName, uint32 questId,
+                                   std::string const& dungeon)
 {
     Player* player = OnlinePlayer();
     if (!player)
@@ -926,17 +932,23 @@ bool TestPlayerMgr::Character::Aim(ChatHandler* handler, std::string const& botN
         return Fail(handler, Acore::StringFormat("{} is not online", botName));
 
     Group* group = bot->GetGroup();
-    PlayerbotBridge::Refusal why = group && group->IsMember(player->GetGUID())
-                                       ? PlayerbotBridge::PersonAimWord(bot, player, questId)
-                                       : PlayerbotBridge::Refusal::NotWithYou;
+    PlayerbotBridge::Refusal why = PlayerbotBridge::Refusal::None;
+    uint32 dungeonId = static_cast<uint32>(std::strtoul(dungeon.c_str(), nullptr, 10));
+    if (!group || !group->IsMember(player->GetGUID()))
+        why = PlayerbotBridge::Refusal::NotWithYou;
+    else if (!dungeon.empty() && !dungeonId)
+        why = PlayerbotBridge::DungeonNamed(dungeon, dungeonId);
+    if (why == PlayerbotBridge::Refusal::None)
+        why = PlayerbotBridge::PersonAimWord(bot, player, questId, dungeonId);
     std::string word = "applied";
     if (why != PlayerbotBridge::Refusal::None)
         word = Acore::StringFormat("refused {}", PlayerbotBridge::RefusalWords(why).Word);
-    else if (!GroupPurposeMgr::Instance().SetAim(group->GetGUID().GetCounter(), CompanyRules::AimFor(questId)))
+    else if (PlayerbotBridge::PersonAim(bot, questId, dungeonId) != PlayerbotBridge::Result::Applied)
         word = "failed";
 
-    handler->PSendSysMessage("Test player {} group_aim {} {}: {}", _name, botName, questId, word);
-    LOG_INFO("playerbots", "TestPlayer: {} group_aim {} {}: {}", _name, botName, questId, word);
+    std::string const aim = dungeon.empty() ? std::to_string(questId) : Acore::StringFormat("dungeon {}", dungeonId);
+    handler->PSendSysMessage("Test player {} group_aim {} {}: {}", _name, botName, aim, word);
+    LOG_INFO("playerbots", "TestPlayer: {} group_aim {} {}: {}", _name, botName, aim, word);
     return true;
 }
 

@@ -92,7 +92,8 @@ public:
     // (seated, full, over, no_offer) is the verb's result
     static bool HandleTakeCommand(ChatHandler* handler, char const* args);
     // Groups-2 GR20, stand-ins of two bridge rows for cases with the bridge off: `aim [as=<test player>] <bot>
-    // questing|<quest id>` is group_aim (PlayerbotBridge::PersonAimWord, then GroupPurposeMgr::SetAim), `follow
+    // questing|<quest id>|dungeon <finder id or name>` is group_aim (PlayerbotBridge::PersonAimWord, then
+    // PlayerbotBridge::PersonAim; a dungeon since groups-3 GC10, by the bridge's own name lookup), `follow
     // [as=<test player>] <bot>` is follow (PlayerbotBridge::PersonFollow); each answers applied, failed or refused
     // <word>
     static bool HandleAimCommand(ChatHandler* handler, char const* args);
@@ -142,7 +143,7 @@ private:
         bool Join(ChatHandler* handler, std::string const& botName);
         bool Enter(ChatHandler* handler, uint32 dungeon);
         bool Take(ChatHandler* handler, std::string const& botName);
-        bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId);
+        bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId, std::string const& dungeon);
         bool Follow(ChatHandler* handler, std::string const& botName);
         bool Walk(ChatHandler* handler, std::string const& where);
         bool TakeQuest(ChatHandler* handler, uint32 questId);
