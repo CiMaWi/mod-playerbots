@@ -240,6 +240,7 @@ struct State
     Mind What;
     std::array<Eye, KIND_COUNT> Eyes{};
     uint32 Fight = 0;
+    float Longer = 1.0f;  // a test's factor on how long a stretch lasts
 };
 
 // The kind's cached answer. clock: gives the time, asked only while a stretch may run
@@ -273,7 +274,8 @@ uint32 ComesUp(State& state, Kind kind, BurdensNow&& burdens, uint32 nowMs)
     if (kind == Kind::Cooldown && Overlooks(state, Kind::Keep, [nowMs] { return nowMs; }))
         return 0;
 
-    uint32 const lastsMs = DrawMs(state.What, kind, eye.Strength, burdens(), nowMs);
+    uint32 const lastsMs =
+        static_cast<uint32>(DrawMs(state.What, kind, eye.Strength, burdens(), nowMs) * state.Longer);
     eye.Drawn = true;
     eye.UntilMs = nowMs + lastsMs;
     eye.LooksUntilMs = eye.UntilMs + LOOK_MS;
@@ -311,6 +313,7 @@ template <typename Bot>
 void Read(State& state, Bot const* botAI, bool healer, bool tank, std::span<Line const> lines = LINES)
 {
     float const factor = Tune::Value(botAI, Tune::Key::Overlook, 1.0f);
+    state.Longer = Tune::Value(botAI, Tune::Key::OverlookLasts, 1.0f);
     for (Eye& eye : state.Eyes)
     {
         eye.Strength = OFF;

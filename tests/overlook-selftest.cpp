@@ -223,6 +223,19 @@ void TestLines()
     };
     Check(strengthBy("overlook:0") == 0.0f && strengthBy("overlook:2") == 1.0f && strengthBy("pace:0") == 0.5f,
           "the factor scales the lines, 0 turns all off, without it they stand");
+
+    // the length of the stretches of a side
+    auto const lastsBy = [](Bot const& bot)
+    {
+        Overlook::State longer;
+        longer.What = MindOf(1);
+        Overlook::Read(longer, &bot, false, false, LinesAt(1.0f));
+        uint32 const nowMs = MomentOf(longer, Kind::Refresh, true, 1000);
+        return Overlook::ComesUp(longer, Kind::Refresh, [] { return 0u; }, nowMs);
+    };
+    uint32 const plain = lastsBy(PLAIN);
+    uint32 const tripled = lastsBy(Set("overlook.lasts:3"));
+    Check(plain > 0 && tripled >= plain * 3 && tripled <= plain * 3 + 3, "a stretch lasts by the test's factor");
     Tune::TuneSet set;
     std::string error;
     Check(!Tune::Parse("overlook:2.1", set, error) && !Tune::Parse("overlook:-1", set, error), "the factor is 0 to 2");
