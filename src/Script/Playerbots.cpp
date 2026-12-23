@@ -816,8 +816,6 @@ public:
         if (playerbotMgr != nullptr && channel->GetFlags() & 0x18)
             playerbotMgr->HandleCommand(type, command);
 
-        sRandomPlayerbotMgr.HandleCommand(type, command, player);
-
         return true;
     }
 
