@@ -299,6 +299,18 @@ void TestPlaces()
         board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]).Foe(10, AT[LM]);
         CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take FA 5, Take GM 4",
                    "more than it is worth: let go, and take elsewhere");
+        board.Rules.Yields = 3;
+        CheckState(board, "Guard ST 2, Guard BS 2, Take FA 6, Take GM 5", "nobody is sent into it");
+    }
+    {
+        Board board;
+        board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]).Foe(3, AT[LM]);
+        board.Rules.Reliefs = 2;
+        CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take FA 5, Take GM 4", "no help while it stands");
+        board.Assault(LM, Side::Them, 40);
+        CheckState(board, "Relieve LM 4, Guard ST 2, Guard BS 2, Take FA 7", "help once it changes hands");
+        board.Rules.Reliefs = 3;
+        CheckState(board, "Guard ST 2, Guard BS 2, Take LM 6, Take FA 5", "or none then");
     }
     {
         Board board;
@@ -321,6 +333,9 @@ void TestPlaces()
         Board board;
         board.Own({ST, BS, LM}).Put(2, AT[ST]).Put(11, AT[BS]).Put(2, AT[LM]);
         board.Goal = {AimKind::KeepLead, 3};
+        board.Rules.GoesOn = true;
+        CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Take FA 5, Take GM 4", "or on to the next place");
+        board.Rules.GoesOn = false;
         CheckState(board, "Guard ST 2, Guard BS 2, Guard LM 2, Reserve 9", "enough places and ahead: a reserve");
         Check(Straight(board.Tasks().back().At, AT[BS]) < 1.0f || Straight(board.Tasks().back().At, AT[LM]) < 1.0f,
               "the reserve waits in the middle of what is held");

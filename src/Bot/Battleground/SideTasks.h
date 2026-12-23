@@ -56,6 +56,9 @@ struct MapRules
     // Which places get help. 0: none, their guards are on their own; 1: all; 2: those that are changing hands; 3: those
     // that still stand
     uint8_t Reliefs = 1;
+    // So many enemies more than ours at a place that gets no help, and nobody is sent there to guard it. 0: guards stay
+    uint8_t Yields = 0;
+    bool GoesOn = false;           // whether a side that holds enough places and leads still takes more
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
@@ -303,7 +306,7 @@ private:
             task.Key.Place = place.Id;
             return;
         }
-        if (!quiet)
+        if (!quiet || (_rules.Yields && enemies >= friends + _rules.Yields))
             return;
         // Quiet, held as it is, or let go: the guards stay, delay and call
         Task& task = Add(TaskKind::Guard, place.At, quiet, 1, WORTH_GUARD * place.Worth, TaskEnd::PlaceLost);
@@ -507,7 +510,7 @@ private:
         }
 
         bool const enough = _aim.Kind == AimKind::KeepLead && _aim.Places && _held >= _aim.Places;
-        if (!enough && (free >= _rules.GroupLeast || _small))
+        if ((!enough || _rules.GoesOn) && (free >= _rules.GroupLeast || _small))
             AddGroups(free);
         if (int const left = Free())
         {
@@ -575,7 +578,8 @@ private:
         std::vector<Goal> goals;
         for (Place const& place : _state.Places)
         {
-            if (IsTasked(place.Id))
+            // One of ours without a task is let go: there is nothing to take before the enemy has
+            if (IsTasked(place.Id) || (place.Owner == Side::Us && place.Assault != Side::Them))
                 continue;
             TaskKey key;
             key.Kind = TaskKind::Take;
