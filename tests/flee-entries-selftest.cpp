@@ -459,6 +459,14 @@ void TestGround()
     Check(Gained(walked) == 0.0f && walked.states.front() == State::CannotMove, "rooted: the bot waits for its end");
 }
 
+void TestNowhereToGo()
+{
+    constexpr bool ends = FleeRules::NowhereToGo(State::NoWay) && FleeRules::NowhereToGo(State::NoGround);
+    constexpr bool runs = !FleeRules::NowhereToGo(State::Pressed) && !FleeRules::NowhereToGo(State::Blocked) &&
+                          !FleeRules::NowhereToGo(State::NoProgress) && !FleeRules::NowhereToGo(State::CannotMove);
+    Check(ends && runs, "nowhere to go: walled in or on a deck, not while a step is ordered or the bot is held");
+}
+
 void TestSources()
 {
     // The two flights are two owners: neither's entries go with the other's, and the fight gives way to both
@@ -492,6 +500,7 @@ int main()
     TestOthers();
     TestLook();
     TestGround();
+    TestNowhereToGo();
     TestSources();
     std::printf("flee-entries: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

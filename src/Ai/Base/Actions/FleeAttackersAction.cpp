@@ -73,14 +73,19 @@ bool FleeAttackersAction::Execute(Event /*event*/)
         flight.mapId = bot->GetMapId();
         flight.startX = bot->GetPositionX();
         flight.startY = bot->GetPositionY();
+        flight.stayX = flight.startX;
+        flight.stayY = flight.startY;
         LOG_DEBUG("playerbots", "[Flee] {} begins at ({:.1f}, {:.1f}, {:.1f}): {} foes, the nearest {:.1f} yd off",
                   bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), foes, nearestYards);
     }
 
     bool const canMove = IsMovingAllowed();
     SteeringRules::Report const* const step = Steering::FleesPlayers(botAI) ? Steering::Read(botAI) : nullptr;
-    bool const noWay = step && step->state == SteeringRules::State::NoWay;
-    FleeRules::Outcome const outcome = FleeRules::Judge(flight, foes, nearestYards, canMove, noWay, nowMs, limits);
+    bool const noWay = step && FleeRules::NowhereToGo(step->state);
+    bool const staysPut = FleeRules::StaysPut(flight, bot->GetPositionX(), bot->GetPositionY(), canMove, nowMs, limits);
+    FleeRules::Outcome outcome = FleeRules::Judge(flight, foes, nearestYards, canMove, noWay, nowMs, limits);
+    if (outcome == FleeRules::Outcome::None && staysPut)
+        outcome = FleeRules::Outcome::Cornered;
     if (outcome != FleeRules::Outcome::None)
     {
         End(flight, outcome, foes, nearestYards, nowMs);
@@ -242,8 +247,7 @@ bool FleeAttackersAction::Run(FleeRules::Flight& flight, std::vector<Unit*> cons
     // Not free to move (rooted, stunned, feared) or nowhere to go (blocked all round; a lift's deck, where the layer
     // orders nothing): the bot may fight back where it stands. The entries stay, so it runs at the layer's first step
     // that finds a way
-    if (!canMove || !step || step->state == SteeringRules::State::CannotMove ||
-        step->state == SteeringRules::State::NoWay || step->state == SteeringRules::State::NoGround)
+    if (!canMove || !step || step->state == SteeringRules::State::CannotMove || FleeRules::NowhereToGo(step->state))
         return false;
 
     // It runs: it attacks nobody meanwhile (a bot that could not move may have fought back)
