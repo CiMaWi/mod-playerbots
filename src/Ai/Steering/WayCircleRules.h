@@ -1,0 +1,176 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_WAYCIRCLERULES_H
+#define _PLAYERBOT_WAYCIRCLERULES_H
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "AwarenessRules.h"
+#include "WayRoundRules.h"
+
+// What the way round is asked with (awareness-supervised INTERFACE.md §1, *Input*): the notice circles from the
+// awareness picture, and the floor's points as WayRoundRules::Floor takes them. Game-free, for the selftest
+// (tests/way-circle-selftest.cpp)
+namespace WayCircleRules
+{
+using AwarenessRules::Seen;
+using WayRoundRules::Circle;
+using WayRoundRules::Spot;
+
+static_assert(AwarenessRules::PICTURE_SIZE <= WayRoundRules::CIRCLES_MAX);
+static_assert(AwarenessRules::PATH_AHEAD_POINTS <= WayRoundRules::AHEAD_MAX);
+
+// The floor's height band, up and down from the bot: the highest straight climb the cells join over the disc
+constexpr float FLOOR_BAND_YARDS = WayRoundRules::CLIMB * WayRoundRules::FLOOR_RADIUS_YARDS;
+
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+// The selftest's wrong rules; none of it exists outside the test's build
+enum class Mutant : std::uint8_t
+{
+    None,
+    BusyHasCircle,
+    PictureIsNew,
+    StaysBehind,
+    LatticeOfTheBot,
+    CutsTheLast,
+    OnePiece
+};
+inline Mutant mutant = Mutant::None;
+inline bool Is(Mutant one) { return mutant == one; }
+#endif
+
+// A creature that would attack the bot on sight and is not busy
+inline bool HasCircle(Seen const& seen)
+{
+    if (!AwarenessRules::CountsForPoint(seen))
+        return false;
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::BusyHasCircle))
+        return true;
+#endif
+    return seen.busy == AwarenessRules::Busy::Idle || seen.busy == AwarenessRules::Busy::OnPath;
+}
+
+// It wanders or has a path, also while it pauses
+inline bool Moves(Seen const& seen)
+{
+    return seen.wanderYards > 0.0f || seen.motion == AwarenessRules::Motion::Wandering ||
+           seen.motion == AwarenessRules::Motion::Path;
+}
+
+// Its circle `ageSeconds` after the picture was made, not judged yet (shut). placeNow: its place where
+// the caller knows it; else a creature on a path has gone on along it
+inline Circle CircleOf(Seen const& seen, Spot const* placeNow, float ageSeconds)
+{
+    Circle circle;
+    circle.id = seen.guid;
+    circle.at = {seen.x, seen.y, seen.z};
+    circle.radius = seen.reachYards;
+    circle.bandYards = seen.bandYards;
+    float yards = 0.0f;
+    Spot from = circle.at;
+    for (std::size_t i = 0; i < seen.aheadCount && seen.aheadSpeed > 0.0f; ++i)
+    {
+        Spot const to{seen.aheadX[i], seen.aheadY[i], seen.aheadZ[i]};
+        yards += WayRoundRules::Yards(from, to);
+        circle.ahead[i] = to;
+        circle.aheadSeconds[i] = yards / seen.aheadSpeed;
+        ++circle.aheadCount;
+        from = to;
+    }
+
+    float age = ageSeconds;
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::PictureIsNew))
+        age = 0.0f;
+#endif
+    Spot now = placeNow ? *placeNow : WayRoundRules::PlaceAt(circle, age);
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::StaysBehind) && !placeNow)
+        now = circle.at;
+#endif
+    std::uint8_t left = 0;
+    for (std::size_t i = 0; i < circle.aheadCount; ++i)
+        if (circle.aheadSeconds[i] > age)
+        {
+            circle.ahead[left] = circle.ahead[i];
+            circle.aheadSeconds[left++] = circle.aheadSeconds[i] - age;
+        }
+    circle.aheadCount = left;
+    circle.at = now;
+    return circle;
+}
+
+// What a grid whose points lie at centre + offset + k * FLOOR_STEP_YARDS adds, in [0, FLOOR_STEP_YARDS), to lie at
+// whole multiples of the step
+inline float LatticeOffset(float centre)
+{
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (Is(Mutant::LatticeOfTheBot))
+        return 0.0f;
+#endif
+    double const step = WayRoundRules::FLOOR_STEP_YARDS;
+    float const offset = static_cast<float>(std::ceil(centre / step) * step - centre);
+    return offset < WayRoundRules::FLOOR_STEP_YARDS ? offset : 0.0f;
+}
+
+// More points than the floor has cells: only those nearest to the bot's height stay. heightOf(point): its height
+template <class Point, class HeightOf>
+void CutByHeight(std::vector<Point>& points, float botZ, HeightOf const& heightOf)
+{
+    if (points.size() <= WayRoundRules::CELLS_MAX)
+        return;
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+    if (!Is(Mutant::CutsTheLast))
+#endif
+        std::nth_element(points.begin(), points.begin() + static_cast<std::ptrdiff_t>(WayRoundRules::CELLS_MAX),
+                         points.end(), [botZ, &heightOf](Point const& a, Point const& b)
+                         { return std::abs(heightOf(a) - botZ) < std::abs(heightOf(b) - botZ); });
+    points.erase(points.begin() + static_cast<std::ptrdiff_t>(WayRoundRules::CELLS_MAX), points.end());
+}
+
+// Numbers the pieces of floor: a polygon takes the number of the first earlier piece it is the same as, else a new one.
+// same(a, b): both lie on one piece
+template <class Ref, class Same>
+class Pieces
+{
+public:
+    explicit Pieces(Same const& same) : _same(same) {}
+
+    std::uint32_t Of(Ref ref)
+    {
+#ifdef WAY_CIRCLE_RULES_MUTANTS
+        if (Is(Mutant::OnePiece))
+            return 0;
+#endif
+        // Neighbours in the grid mostly share a polygon
+        if (_first.empty() || ref != _lastRef)
+        {
+            std::size_t piece = 0;
+            while (piece < _first.size() && _first[piece] != ref && !_same(_first[piece], ref))
+                ++piece;
+            if (piece == _first.size())
+                _first.push_back(ref);
+            _lastRef = ref;
+            _last = static_cast<std::uint32_t>(piece);
+        }
+        return _last;
+    }
+
+private:
+    Same const& _same;
+    std::vector<Ref> _first;
+    Ref _lastRef{};
+    std::uint32_t _last = 0;
+};
+}  // namespace WayCircleRules
+
+#endif

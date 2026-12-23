@@ -1,0 +1,217 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "WalkWay.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <vector>
+
+#include "Awareness.h"
+#include "EngineRules.h"
+#include "GameTime.h"
+#include "Map.h"
+#include "MapCollisionData.h"
+#include "PathGenerator.h"
+#include "PerfMonitor.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "Steering.h"
+#include "Timer.h"
+#include "WayCircleRules.h"
+
+namespace Steering
+{
+namespace
+{
+using WayRoundRules::Spot;
+using Clock = std::chrono::steady_clock;
+
+enum RowOf : std::uint8_t
+{
+    ROW_FLOOR,     // the floor's points, about once every 15 yd of a walk
+    ROW_LOOK,      // a step of the choice without its questions, and the test whether the walk source starts
+    ROW_MARKING,   // the judgements of one look
+    ROW_QUESTION,  // the search, its ground questions included
+    ROWS
+};
+
+PerformanceData* Row(RowOf which)
+{
+    static std::array<PerformanceData*, ROWS> const rows{sPerfMonitor.acquire(PERF_MON_VALUE, "steering way floor"),
+                                                         sPerfMonitor.acquire(PERF_MON_VALUE, "steering way look"),
+                                                         sPerfMonitor.acquire(PERF_MON_VALUE, "steering way marking"),
+                                                         sPerfMonitor.acquire(PERF_MON_VALUE, "steering way question")};
+    if (!PerfMonitor::IsEnabled())
+        return nullptr;
+    return rows[which];
+}
+
+void ReadFloor(Player* bot, Spot const& at, WayRoundRules::Floor& floor)
+{
+    PerfMonitorScope const scope(Row(ROW_FLOOR));
+    PathRegion disc;
+    disc.centre = G3D::Vector3(at.x, at.y, at.z);
+    disc.greatest = WayRoundRules::FLOOR_RADIUS_YARDS;
+    disc.below = WayCircleRules::FLOOR_BAND_YARDS;
+    disc.above = WayCircleRules::FLOOR_BAND_YARDS;
+    Map* const map = bot->GetMap();
+    std::vector<PathRegion::Point> found =
+        PathGenerator::FloorPoints(map, disc, WayRoundRules::FLOOR_STEP_YARDS, WayCircleRules::LatticeOffset(at.x),
+                                   WayCircleRules::LatticeOffset(at.y));
+    WayCircleRules::CutByHeight(found, at.z, [](PathRegion::Point const& point) { return point.at.z; });
+
+    MMAP::MeshTables const* const tables = map->GetMapCollisionData().GetMMapData().GetMeshTables();
+    auto const same = [tables](dtPolyRef a, dtPolyRef b) { return !tables || tables->cornerFloor.Same(a, b); };
+    WayCircleRules::Pieces<dtPolyRef, decltype(same)> pieces(same);
+    std::vector<WayRoundRules::FloorPoint> points;
+    points.reserve(found.size());
+    for (PathRegion::Point const& point : found)
+        points.push_back({{point.at.x, point.at.y, point.at.z}, pieces.Of(point.ref)});
+    floor.Build(at, points.data(), points.size());
+}
+
+// What WalkChoiceRules::Step asks for
+struct WayAsks
+{
+    Player* bot;
+    WayStore& way;
+    Clock::duration spent{};
+
+    WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk& walk)
+    {
+        // Several hundred KB of search arrays: one for each map thread, made at its first question
+        thread_local std::unique_ptr<WayRoundRules::Scratch> const scratch = std::make_unique<WayRoundRules::Scratch>();
+
+        Clock::time_point const began = Clock::now();
+        if (!way.floor || WayRoundRules::Yards(way.floor->middle, in.bot) > WayRoundRules::FLOOR_MOVE_YARDS)
+        {
+            if (!way.floor)
+                way.floor = std::make_unique<WayRoundRules::Floor>();
+            ReadFloor(bot, in.bot, *way.floor);
+        }
+        auto const ground = [this](Spot const& a, Spot const& b)
+        {
+            return GroundAt(bot, G3D::Vector3(a.x, a.y, a.z), std::atan2(b.y - a.y, b.x - a.x),
+                            WayRoundRules::Yards(a, b))
+                .reached;
+        };
+        WayRoundRules::Answer answer;
+        {
+            PerfMonitorScope const scope(Row(ROW_QUESTION));
+            answer = WayRoundRules::Ask(in, *way.floor, walk, *scratch, ground);
+        }
+        spent += Clock::now() - began;
+        return answer;
+    }
+
+    std::uint64_t RunPast() const { return 0; }  // AV6a
+};
+}  // namespace
+
+void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
+                 WayStore& way, std::uint32_t now)
+{
+    AwarenessRules::Picture const& picture = Awareness::Look(botAI);
+    float const age = static_cast<float>(getMSTimeDiff(picture.builtMs, now)) / 1000.0f;
+    way.circleCount = 0;
+    way.hidden = 0;
+    way.moves = 0;
+    for (std::uint8_t i = 0; i < picture.count; ++i)
+    {
+        AwarenessRules::Seen const& seen = picture.units[i];
+        if (!WayCircleRules::HasCircle(seen) || std::find(wanted.begin(), wanted.end(), seen.guid) != wanted.end())
+            continue;
+        SteeringRules::Unit const* const end = store.units.data() + store.unitCount;
+        SteeringRules::Unit const* const close = std::find_if(
+            store.units.data(), end, [&seen](SteeringRules::Unit const& unit) { return unit.id == seen.guid; });
+        // Since the picture was made it began a fight, ran home or no longer attacks
+        if (close != end && (close->side != SteeringRules::Side::Enemy || close->aggroReach <= 0.0f ||
+                             SteeringRules::Fights(*close) || SteeringRules::Busy(*close)))
+            continue;
+        Spot const place = close != end ? Spot{close->x, close->y, close->z} : Spot{};
+        std::uint32_t const bit = 1u << way.circleCount;
+        way.circles[way.circleCount++] = WayCircleRules::CircleOf(seen, close != end ? &place : nullptr, age);
+        if (!seen.inSight)
+            way.hidden |= bit;
+        if (WayCircleRules::Moves(seen))
+            way.moves |= bit;
+    }
+}
+
+void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now)
+{
+    if (!way.circleCount)
+    {
+        way.markCount = 0;
+        return;
+    }
+    PerfMonitorScope const scope(Row(ROW_MARKING));
+    bool const kept = way.markCount && getMSTimeDiff(way.markedMs, now) < WalkChoiceRules::WATCH_MS;
+    std::array<WayMark, WayRoundRules::CIRCLES_MAX> const before = way.marks;
+    std::size_t const beforeCount = kept ? way.markCount : 0;
+    if (!kept)
+        way.markedMs = now;
+    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
+    std::uint64_t const nowMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
+    float const fightSeconds = Awareness::FightSeconds(botAI);
+    float pace = 0.0f;
+    way.markCount = way.circleCount;
+    for (std::size_t c = 0; c < way.circleCount; ++c)
+    {
+        WayRoundRules::Circle& circle = way.circles[c];
+        WayMark& mark = way.marks[c];
+        auto const end = before.begin() + static_cast<std::ptrdiff_t>(beforeCount);
+        auto const old =
+            std::find_if(before.begin(), end, [&circle](WayMark const& one) { return one.id == circle.id; });
+        if (old != end)
+            mark = *old;
+        else
+        {
+            AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, circle.id);
+            mark.id = circle.id;
+            // The combat engine refuses one it dropped while its mark lasts
+            mark.take = answer.take && (dropped.Empty() || !dropped.Holds(circle.id, nowMs));
+            mark.unknown = answer.reason == AwarenessRules::TargetReason::Unknown;
+            mark.fightSeconds = 0.0f;
+            if (mark.take)
+            {
+                if (pace <= 0.0f)
+                    pace = Awareness::MealPace(botAI);
+                mark.fightSeconds = AwarenessRules::FightPriceOf(fightSeconds, answer.healthLost, pace);
+            }
+        }
+        circle.entry = mark.take ? WayRoundRules::Entry::Fight : WayRoundRules::Entry::Shut;
+        circle.fightSeconds = mark.fightSeconds;
+        if (mark.unknown)
+            way.moves |= 1u << c;
+    }
+}
+
+bool WayMeets(WayRoundRules::Input const& in)
+{
+    PerfMonitorScope const scope(Row(ROW_LOOK));
+    return WayRoundRules::Meets(in, WayRoundRules::MEET_YARDS, in.numbers.sightYards);
+}
+
+WalkChoiceRules::WalkOut StepWay(Player* bot, WayStore& way, WalkChoiceRules::WalkIn const& in)
+{
+    WayAsks asks{bot, way};
+    Clock::time_point const began = Clock::now();
+    WalkChoiceRules::WalkOut const out = WalkChoiceRules::Step(way.state, in, asks);
+    if (PerformanceData* const row = Row(ROW_LOOK))
+        row->RecordNs(static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - began - asks.spent).count()));
+    return out;
+}
+
+void FreeWay(WayStore& way)
+{
+    way.floor.reset();
+    way.markCount = 0;
+}
+}  // namespace Steering

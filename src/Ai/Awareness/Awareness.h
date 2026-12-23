@@ -455,6 +455,11 @@ std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 // start before the store exists
 float FightSeconds(PlayerbotAI* botAI);
 
+// AV4a (awareness-supervised INTERFACE.md §2, AV.25): the share of its maximum health the bot gets back a second while
+// it sits out of combat: its own regeneration and the best food it carries (AwarenessRules::FightPriceOf's pace). A
+// scan of the usable list: once a question, not once a creature. The bot's map thread
+float MealPace(PlayerbotAI* botAI);
+
 // A creature template's rank as awareness's table reads it: its rank, a dungeon boss's flag as Boss (groups and guilds
 // WS3a: the planner's quest gather rates a quest's kill targets by it). Any thread: the template is read only
 AwarenessRules::Rank RankOf(CreatureTemplate const* creatureTemplate);

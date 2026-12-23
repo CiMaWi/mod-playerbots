@@ -849,14 +849,14 @@ private:
     Priced Line(Spot const& a, Spot const& b, float yards, float margin, bool overFloor, std::uint32_t among) const
     {
         float const length = Yards(a, b);
-        std::uint32_t near = 0;
+        std::uint32_t close = 0;
         for (std::uint32_t left = among; left; left &= left - 1)
         {
             int const c = Lowest(left);
             if (Yards(Between(a, b, ShareNearest(a, b, _about[c])), _about[c]) < _reach[c])
-                near |= 1u << c;
+                close |= 1u << c;
         }
-        if (!near && !overFloor)
+        if (!close && !overFloor)
             return {length, true};
         int const steps = std::max(1, static_cast<int>(std::ceil(length)));
         float cost = 0.0f;
@@ -888,7 +888,7 @@ private:
             float edge = NO_WAY;
             std::uint32_t shut = 0;
             std::uint32_t fight = 0;
-            for (std::uint32_t left = near; left; left &= left - 1)
+            for (std::uint32_t left = close; left; left &= left - 1)
             {
                 int const c = Lowest(left);
                 Circle const& circle = _in.circles[c];

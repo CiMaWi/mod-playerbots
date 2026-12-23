@@ -1,0 +1,72 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_WALKWAY_H
+#define _PLAYERBOT_WALKWAY_H
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+
+#include "G3D/Vector3.h"
+#include "SteeringRules.h"
+#include "WalkChoiceRules.h"
+
+class Player;
+class PlayerbotAI;
+
+// The game side of a walk's question (awareness-supervised INTERFACE.md §1, §2): the circles with their prices, the
+// floor and the ground that WalkChoiceRules::Step asks for. All on the bot's map thread
+namespace Steering
+{
+struct Store;
+
+// The judgement of one creature, kept between two looks
+struct WayMark
+{
+    std::uint64_t id = 0;
+    bool take = false;
+    bool unknown = false;  // it could not be judged
+    float fightSeconds = 0.0f;
+};
+
+// The walk's side of a store (Store::way): made at the walk's first ReadCircles. The state lasts as long as the walk to
+// the same end, the floor and the marks only while the walk source holds (FreeWay)
+struct WayStore
+{
+    WalkChoiceRules::WalkState state;
+    std::array<WayRoundRules::Circle, WayRoundRules::CIRCLES_MAX> circles{};
+    std::size_t circleCount = 0;
+    std::uint32_t hidden = 0;  // WalkIn::hidden and WalkIn::moves over `circles`
+    std::uint32_t moves = 0;
+    std::array<WayMark, WayRoundRules::CIRCLES_MAX> marks{};
+    std::size_t markCount = 0;
+    std::uint32_t markedMs = 0;
+    std::unique_ptr<WayRoundRules::Floor> floor;  // about 70 KB
+};
+
+// The circles of the awareness picture now, all shut, but for the `wanted` ids and the busy creatures. The places are
+// those of store.units where it holds the creature: call it after the near fill
+void ReadCircles(PlayerbotAI* botAI, Player* bot, Store const& store, std::span<std::uint64_t const> wanted,
+                 WayStore& way, std::uint32_t now);
+// The judgement on each circle: a fight with its price, else shut. A creature is judged again after
+// WalkChoiceRules::WATCH_MS; `moves` also gets those that could not be judged. After every ReadCircles whose circles go
+// to StepWay
+void MarkCircles(PlayerbotAI* botAI, WayStore& way, std::uint32_t now);
+// Whether the walk source would start: while it is off, ask this before MarkCircles
+bool WayMeets(WayRoundRules::Input const& in);
+// WalkChoiceRules::Step with this walk's floor and the engine's ground. in.way's circles are way.circles
+WalkChoiceRules::WalkOut StepWay(Player* bot, WayStore& way, WalkChoiceRules::WalkIn const& in);
+// The walk source is given back
+void FreeWay(WayStore& way);
+
+// The ground's answer for one straight piece from `from` (Steering.cpp, §8)
+SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards);
+}  // namespace Steering
+
+#endif

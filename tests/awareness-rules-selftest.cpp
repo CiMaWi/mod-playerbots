@@ -13926,6 +13926,51 @@ void TestAt61FightTime()
     Check(FightSecondsOf(time) == 16.0f, "AT61: with a fled fight of 30 s (its flight in it) the mean is not 16 s");
 }
 
+// AV4a (AV.25): the health a fight costs, a share of the side's at full health, and the price in seconds
+void TestAv4aPrice()
+{
+    auto const same = [](float a, float b) { return std::abs(a - b) < 0.001f; };
+    // A bot of worth 2.5 against 1.0: (1 / 2.5)^2
+    TargetAnswer const one = TargetAt(Linked({Foe(101)}), 101);
+    Check(one.take && same(one.healthLost, 0.16f), "AV4a: an ordinary creature does not cost worth 2.5 0.16");
+    TargetAnswer const hurt = TargetAt(Linked({Foe(101)}, 60.0f), 101);
+    Check(hurt.ours < one.ours && hurt.healthLost == one.healthLost,
+          "AV4a: health already missing counts as a cost of the fight");
+    Check(TargetAt(Linked({Foe(101)}), 101).healthLost < TargetAt(Linked({Foe(101, 2)}), 101).healthLost,
+          "AV4a: a creature 2 levels above does not cost more");
+    Seen half = Foe(101);
+    half.healthPct = 50.0f;
+    Check(same(TargetAt(Linked({half}), 101).healthLost, 0.08f), "AV4a: a creature at half health does not cost half");
+    TargetAnswer const joined = TargetAt(Linked({Foe(101), Foe(102)}), 101, {102});
+    Check(joined.weight == 1732 && same(joined.healthLost, 1.732f * 1.732f / 6.25f),
+          "AV4a: a joiner's strength is not in the cost");
+    // A member of worth 2.5 beside the bot: (1 / 5)^2, also when it is hurt
+    Seen mate = Friend(201, Kind::Group, 5.0f, 0.0f);
+    Check(same(TargetAt(Linked({Foe(101), mate}), 101).healthLost, 0.04f), "AV4a: a member beside does not share it");
+    mate.healthPct = 30.0f;
+    Check(same(TargetAt(Linked({Foe(101), mate}), 101).healthLost, 0.04f),
+          "AV4a: a hurt member's missing health counts as a cost of the fight");
+    TargetAnswer const boss = TargetAt(Linked({Foe(101, 0, 0, Rank::Boss)}), 101);
+    Check(!boss.take && boss.healthLost == 1.0f, "AV4a: more than the whole health is lost");
+    Check(TargetAt(Linked({Foe(101)}), 999).healthLost == 0.0f, "AV4a: an unknown target costs health");
+
+    Check(FightPriceOf(10.0f, 0.16f, 0.02f) == 18.0f, "AV4a: 10 s and 16 of 100 health at 2 a second are not 18 s");
+    Check(FightPriceOf(10.0f, 0.0f, 0.0f) == 10.0f && std::isfinite(FightPriceOf(10.0f, 1.0f, 0.0f)),
+          "AV4a: without regeneration a fight has no price");
+
+    // The route's heights: from the nodes, cut as the place is; without them the unit's own
+    Seen walker = Foe(301);
+    walker.z = 10.0f;
+    float const xs[] = {20.0f, 40.0f};
+    float const ys[] = {0.0f, 0.0f};
+    float const zs[] = {14.0f, 24.0f};
+    SetRouteAhead(walker, xs, ys, 2, 30.0f, zs);
+    Check(walker.aheadCount == 2 && walker.aheadZ[0] == 14.0f && walker.aheadZ[1] == 19.0f,
+          "AV4a: the route's heights are not its nodes', the last cut halfway");
+    SetRouteAhead(walker, xs, ys, 2, 30.0f);
+    Check(walker.aheadZ[0] == 10.0f && walker.aheadZ[1] == 10.0f, "AV4a: a route without heights leaves the unit's");
+}
+
 void TestLt1bTrail()
 {
     // The walk in from 60 yd south; a step under TRAIL_STEP_YARDS keeps nothing
@@ -17555,6 +17600,7 @@ int main(int argc, char** argv)
     TestAt4aPrice();
     TestLt1bTrail();
     TestAt61FightTime();
+    TestAv4aPrice();
     TestAu22aCooldowns();
     TestAu22bLeave();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");

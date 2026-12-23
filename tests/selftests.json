@@ -1803,6 +1803,14 @@
             "success": "walk-choice: \\d+ passed, 0 failed"
         },
         {
+            "file": "way-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering",
+                "src/Ai/Awareness"
+            ],
+            "success": "way-circle: \\d+ passed, 0 failed"
+        },
+        {
             "file": "way-round-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"

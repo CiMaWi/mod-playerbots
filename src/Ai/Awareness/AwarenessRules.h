@@ -341,6 +341,9 @@ struct Seen
     std::uint8_t aheadCount = 0;
     float aheadX[PATH_AHEAD_POINTS] = {};
     float aheadY[PATH_AHEAD_POINTS] = {};
+    // AV4a: their heights, and the pace in yd/s it walks the route at, 0 when unknown
+    float aheadZ[PATH_AHEAD_POINTS] = {};
+    float aheadSpeed = 0.0f;
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
     // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
     float wanderYards = 0.0f;
@@ -1113,6 +1116,16 @@ inline std::uint32_t StrengthKeptAt(Picture const& picture, std::int16_t ref, do
     return StrengthKept(BaseOf(unit), unit.levelDiff, unit.healthPct, reserve);
 }
 
+// AV4a: the same at full health
+inline double StrengthWholeAt(Picture const& picture, std::int16_t ref)
+{
+    if (ref == THE_BOT)
+        return StrengthFull(picture.self.worth, 0);
+    if (ref < 0 || ref >= picture.count || picture.units[ref].busy == Busy::Dead)
+        return 0.0;
+    return StrengthFull(BaseOf(picture.units[ref]), picture.units[ref].levelDiff);
+}
+
 // The worth's two decayed sums (kept by Awareness::Store from the login on, AW.40): the strength beaten, squared, and
 // the health it cost, as shares. At login they hold the prior alone, so the worth is WORTH_START
 struct Worth
@@ -1255,6 +1268,16 @@ inline FightTime Timed(FightTime time, FightLesson const& fight, std::uint32_t m
 inline float FightSecondsOf(FightTime const& time)
 {
     return time.fights ? static_cast<float>(time.seconds / time.fights) : FIGHT_SECONDS_FIRST;
+}
+
+// AV4a: what a fight costs a walk (awareness-supervised INTERFACE.md §2, AV.25), in seconds: the fight, then the rest
+// that gives back `healthLost` (TargetAnswer), a share of the bot's health, at `pace`, that share a second. A bot that
+// gives back next to nothing rests at MEAL_PACE_LEAST, so a fight it takes always has a price
+constexpr float MEAL_PACE_LEAST = 1.0f / 600.0f;
+
+inline float FightPriceOf(float fightSeconds, float healthLost, float pace)
+{
+    return fightSeconds + healthLost / std::max(pace, MEAL_PACE_LEAST);
 }
 
 // The sums after a fight: unchanged for a fight it does not learn from; else both decay and the health it cost is
@@ -1611,12 +1634,14 @@ constexpr bool CountsForPoint(Seen const& unit)
 
 // AW50 (§3.2): a creature's route ahead, from its place through the `nodes` points (`xs`, `ys`) in the order it walks
 // them, cut where the summed length reaches `yards`: at most PATH_AHEAD_POINTS points, a point within 0.1 yd of the
-// one before skipped. A wait at a node counts as no time
-inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::size_t nodes, float yards)
+// one before skipped. A wait at a node counts as no time. `zs`: the nodes' heights, else the unit's own
+inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::size_t nodes, float yards,
+                          float const* zs = nullptr)
 {
     unit.aheadCount = 0;
     float fromX = unit.x;
     float fromY = unit.y;
+    float fromZ = unit.z;
     float left = yards;
     for (std::size_t i = 0; i < nodes && left > 0.0f && unit.aheadCount < PATH_AHEAD_POINTS; ++i)
     {
@@ -1626,10 +1651,13 @@ inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::siz
         float const part = std::min(1.0f, left / step);
         unit.aheadX[unit.aheadCount] = fromX + part * (xs[i] - fromX);
         unit.aheadY[unit.aheadCount] = fromY + part * (ys[i] - fromY);
+        float const toZ = zs ? zs[i] : unit.z;
+        unit.aheadZ[unit.aheadCount] = fromZ + part * (toZ - fromZ);
         ++unit.aheadCount;
         left -= step;
         fromX = xs[i];
         fromY = ys[i];
+        fromZ = toZ;
     }
 }
 
@@ -1803,6 +1831,9 @@ struct TargetAnswer
     UnitList joins;            // the units given the bot in step 2, slots of the picture asked
     std::uint8_t others = 0;   // AT2a: the enemies beside the target, the joiners and those already fighting
     std::array<Joiner, JOINERS_NAMED> named{};  // AT2a: the first of `joins`
+    // AV4a (AV.25): the share of its health the bot's side loses in this fight, at most 1: (`weight` / the side's
+    // strength at full health) squared, the worth's own equation (WorthOf). 0 for an unknown target
+    float healthLost = 0.0f;
 };
 
 constexpr char const* Word(TargetAnswer const& answer) { return answer.take ? "take" : "leave"; }
@@ -2208,6 +2239,11 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     answer.others = static_cast<std::uint8_t>(sides.against.size > 0 ? sides.against.size - 1 : 0);
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
     answer.weight = PriceOf(taken, sides.against);
+    double full = StrengthWholeAt(taken, self);
+    for (std::uint8_t i = 0; i < sides.beside.size; ++i)
+        full += StrengthWholeAt(taken, sides.beside.refs[i]);
+    double const share = full > 0.0 ? answer.weight / full : 1.0;
+    answer.healthLost = static_cast<float>(std::min(1.0, share * share));
     answer.take = Takes(answer.ours, answer.weight) && (!careful || alone);
     if (!answer.take)
         answer.reason = StrengthAt(picture, target) > answer.ours ? TargetReason::Strong : TargetReason::Many;

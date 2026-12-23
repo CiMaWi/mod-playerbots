@@ -53,6 +53,8 @@ struct WalkSeen
 
 // The shift source's side of a store (AU12a, Steering.cpp): behind a pointer, so its rule's header stays out of here
 struct ShiftStore;
+// The walk's question and its floor (AV4a, WalkWay.h), behind a pointer for the same reason
+struct WayStore;
 
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
@@ -255,6 +257,8 @@ struct Store
     std::unique_ptr<ShiftStore> shift;
     std::uint32_t shiftLeads = 0;
     std::uint32_t shiftSteps = 0;
+    // AV4a: freed at the walk's end; a death, a teleport and a change of map end it too
+    std::unique_ptr<WayStore> way;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next

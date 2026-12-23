@@ -64,6 +64,7 @@
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
+#include "WalkWay.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -1197,7 +1198,8 @@ SteeringRules::Bot BotOf(Player* bot)
     return me;
 }
 
-// The ground's answer for one straight piece from `from` (§8)
+}  // namespace
+
 SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
 {
     PerfMonitorScope const scope(Row(ROW_GROUND));
@@ -1222,6 +1224,8 @@ SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, floa
     return answer;
 }
 
+namespace
+{
 // The bot for the attention rule: its place, and its velocity toward its spline's next point
 SteeringRules::Watcher WatcherOf(Player* bot)
 {
@@ -3368,6 +3372,7 @@ void Update(PlayerbotAI* botAI, Player* bot)
         if (!bot->IsAlive() || bot->GetMapId() != store->mapId || bot->GetInstanceId() != store->instanceId)
         {
             End(botAI, bot, *store, bot->IsAlive() ? EndWhy::Moved : EndWhy::Died);
+            store->way.reset();
             store->mapId = bot->GetMapId();
             store->instanceId = bot->GetInstanceId();
         }
@@ -3392,8 +3397,10 @@ void Update(PlayerbotAI* botAI, Player* bot)
 
 void Teleported(PlayerbotAI* botAI)
 {
-    if (botAI->steering)
-        End(botAI, botAI->GetBot(), *botAI->steering, EndWhy::Moved);
+    if (!botAI->steering)
+        return;
+    End(botAI, botAI->GetBot(), *botAI->steering, EndWhy::Moved);
+    botAI->steering->way.reset();
 }
 
 bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
