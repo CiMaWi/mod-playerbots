@@ -2097,12 +2097,14 @@ Playerbots.WorldPvp.Flag.Margin = 0
 # Defaults: 40, 80
 
 # The flight from enemy players (FleeAttackersAction). A bot that flees runs from the enemy players in PvP combat with
-# it. Its flight ends as escaped when it is out of PvP combat or Flee.EscapeYards from every one of them; as cornered
-# when its nearest attacker got no farther from it for Flee.CorneredSeconds (the best distance so far, in steps of
-# 1 yd: a bot that cannot shake a pursuer turns and fights; the time it cannot move, rooted or stunned, does not
-# count, and the measure starts again when it can move); or by its bound after Flee.BoundSeconds. After cornered or
-# the bound it stands and fights and does not flee again in that PvP combat. A persistent bot in the open world flees
-# when it left its fight by its enthusiasm and an enemy player attacks it (Enthusiasm's thresholds, below).
+# it (a pet counts as its owner, where the owner is). A flight begins within Flee.EscapeYards of the nearest one. It
+# ends as escaped when the bot is out of PvP combat or half as far again as Flee.EscapeYards from every one of them;
+# as cornered when the nearest, within 10 yd, got no farther from it for Flee.CorneredSeconds (the best distance so
+# far, in steps of 1 yd: a bot that cannot shake a pursuer turns and fights; the time it cannot move, rooted or
+# stunned, does not count, and the measure starts again when it can move); or by its bound after Flee.BoundSeconds.
+# After cornered or the bound it stands and fights and does not flee again in that PvP combat. A persistent bot in the
+# open world flees when it left its fight by its enthusiasm and an enemy player attacks it (Enthusiasm's thresholds,
+# below).
 # (Ranges: EscapeYards 1-2000; CorneredSeconds 1-600; BoundSeconds 1-600.) Defaults: 40, 6, 30
 
 # No camping (persistent bots in the open world). The ghost of a bot whose corpse has an enemy player (alive, of the

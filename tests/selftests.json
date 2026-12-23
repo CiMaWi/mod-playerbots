@@ -596,6 +596,20 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "hinder-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "hinder-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "opened-on-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "opened-on-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "flee-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
