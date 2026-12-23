@@ -38,9 +38,14 @@ struct Seen
     std::array<uint32, 8> spells{};
     uint8 count = 0;
     bool dispels = false;
+    uint32 set = 0;  // the spell, when it sets a mark or damage over time on an enemy player
+    DispelRules::Set kind = DispelRules::Set::Other;
 };
 Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit);
 void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit);
+
+// The bot set this on an enemy player too short a while ago to set it again. Asked when it is not on the player
+bool SetWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit);
 }  // namespace DispelFacts
 
 #endif

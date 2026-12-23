@@ -45,12 +45,15 @@ struct Variant
     float press = 3.0f;      // seconds of way at which a big cooldown is pressed (TargetRules::NEAR_S)
     float lust = 0.5f;       // the share of damage dealers that must profit from the team's haste
     float gap = 0.0f;        // seconds without a dispel or mark after one, but for a lost control or an immunity
+    float redot = 0.0f;      // seconds before removed damage over time is put back
+    float seen = 0.0f;      // 1: a healer by what the bot saw
     float worth = 0.0f;      // 1: the rule of VG15 for dispels and marks
     float quiet = 0.0f;     // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 
 Variant const& Of(PlayerbotAI* botAI);
-float Extra(PlayerbotAI* botAI, Variant const& variant, Unit* unit);
+float Extra(PlayerbotAI* botAI, Variant const& variant, Unit* unit, bool healer);
+void Compare(Player const* enemy, bool healer, bool byBar);
 uint32 Held(PlayerbotAI* botAI, uint32 changedMs);  // on the scale of HOLD_MS
 float Press(PlayerbotAI* botAI);
 float Lust(PlayerbotAI* botAI);

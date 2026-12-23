@@ -220,15 +220,6 @@ public:
             state.stacks = aura->GetStackAmount();
             state.leftMs = aura->GetMaxDuration() > 0 ? aura->GetDuration() : -1;
         }
-        // PvP targets VG15: a mark that an enemy player had removed would be removed again
-        if (unit && on->IsPlayer() && TargetTrial::Worth(botAI) && IsMark())
-        {
-            uint64 const guid = on->GetGUID().GetRawValue();
-            if (state.present)
-                mark.See(guid, state.leftMs, getMSTime());
-            else if (mark.Waits(guid, getMSTime()))
-                return false;
-        }
         // the lead is read only where it decides: the effect at its stack target, with a duration
         if (!state.present || state.stacks < stackTarget || state.leftMs < 0)
             return spec::RenewalDue(state, stackTarget, 0);
@@ -242,23 +233,6 @@ private:
     bool mine;
     Value<uint32>* spellId = nullptr;
     Value<Unit*>* unit = nullptr;
-    DispelRules::Mark mark;
-
-    // An effect a dispel takes that only marks: no damage, control or slow of its own
-    bool IsMark() const
-    {
-        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId->Get());
-        if (!info || info->Dispel == DISPEL_NONE)
-            return false;
-        return std::all_of(info->Effects.begin(), info->Effects.end(),
-                           [](SpellEffectInfo const& effect)
-                           {
-                               uint32 const aura = effect.ApplyAuraName;
-                               return !effect.IsEffect() ||
-                                      (effect.IsAura() && !DispelRules::IsControl(aura) &&
-                                       !DispelRules::IsHinder(aura) && !DispelRules::IsDamageOverTime(aura));
-                           });
-    }
 };
 
 // A Taunt row (CF.125): the target left the bot, and no taunt of another bot of the group is seen on it (never missed)

@@ -7,6 +7,8 @@
 #include "TargetTrial.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -17,6 +19,7 @@
 #include "Log.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "StringFormat.h"
 #include "ReachRule.h"
 #include "SpellAuraDefines.h"
 #include "SpellInfo.h"
@@ -73,6 +76,8 @@ Table Load()
                                                     {"lust", &v.lust},
                                                     {"gap", &v.gap},
                                                     {"worth", &v.worth},
+                                                    {"seen", &v.seen},
+                                                    {"redot", &v.redot},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -134,7 +139,7 @@ TargetTrial::Variant const& TargetTrial::Of(PlayerbotAI* botAI)
     return table[index];
 }
 
-float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit)
+float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit, bool healer)
 {
     Player* const enemy = unit->ToPlayer();
     if (!enemy)
@@ -143,7 +148,7 @@ float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit)
     Player* const bot = botAI->GetBot();
     bool const melee = PlayerbotAI::IsMelee(bot);
     float extra = 0.0f;
-    if (PlayerbotAI::IsHeal(enemy))
+    if (v.seen > 0.0f ? healer : PlayerbotAI::IsHeal(enemy))
         extra += melee ? v.healerM : v.healerR;
     else if (PlayerbotAI::IsRanged(enemy))
         extra += melee ? v.casterM : v.casterR;
@@ -178,6 +183,22 @@ float TargetTrial::Extra(PlayerbotAI* botAI, Variant const& v, Unit* unit)
             extra += (v.teamEhp * health + v.teamReach * way) / static_cast<float>(dealers);
     }
     return extra;
+}
+
+// How often the seen healer is the one by talents; to the log once in 20000
+void TargetTrial::Compare(Player const* enemy, bool healer, bool byBar)
+{
+    static std::array<std::atomic<uint32>, 8 * 12> counts;
+    static std::atomic<uint32> all{0};
+    bool const real = PlayerbotAI::IsHeal(const_cast<Player*>(enemy));
+    ++counts[enemy->getClass() * 8 + byBar * 4 + real * 2 + healer];
+    if (++all % 20000)
+        return;
+    std::string line;
+    for (uint32 i = 0; i < counts.size(); ++i)
+        if (uint32 const n = counts[i])
+            line += Acore::StringFormat(" c{}{}{}{}:{}", i / 8, i & 4 ? "bar" : "", i & 2 ? "H" : "d", i & 1 ? "=H" : "=d", n);
+    LOG_INFO("playerbots", "TARGET_TRIALS healers:{}", line);
 }
 
 float TargetTrial::Press(PlayerbotAI* botAI) { return Of(botAI).press; }

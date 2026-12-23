@@ -172,6 +172,32 @@ constexpr bool BeforeCreatures(Facts const& facts, bool current)
     return CanAct(facts) && (facts.onBot || facts.reachS <= (current || facts.human ? NEAR_CURRENT_S : NEAR_S));
 }
 
+// The last cast bar an enemy showed that says what it is
+enum class Bar : std::uint8_t
+{
+    None,
+    Heal,
+    Damage
+};
+
+// What a player sees of an enemy that may be a healer: its class, its form, the size of its mana bar and its casts
+struct HealerSigns
+{
+    bool healerClass = false;  // priest, paladin, shaman or druid
+    bool damageForm = false;   // a form that keeps it from healing
+    float mana = 0.0f;         // its mana bar over what its class and level have without gear
+    Bar bar = Bar::None;
+};
+
+constexpr float HEALER_MANA = 3.5f;  // [E] a mana bar this much larger belongs to a caster
+
+constexpr bool IsHealer(HealerSigns const& signs)
+{
+    if (!signs.healerClass || signs.damageForm)
+        return false;
+    return signs.bar == Bar::None ? signs.mana >= HEALER_MANA : signs.bar == Bar::Heal;
+}
+
 constexpr int NONE = -1;
 
 struct Choice

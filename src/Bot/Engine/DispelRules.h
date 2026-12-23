@@ -76,6 +76,7 @@ struct UnitFacts
     bool self = false;            // the dispeller itself
     bool diseaseBlocked = false;  // SPELL_DISEASE_BLOCK is on it
     bool pause = false;           // the bot has just dispelled (Removed::Pauses)
+    bool cleaned = false;         // an effect on it takes this type off already, again and again
 };
 
 constexpr bool IsControl(std::uint32_t aura)
@@ -170,14 +171,15 @@ constexpr Tier EnemyTierOf(AuraFacts const& aura)
 }
 
 // Whether removing a player's effect of this tier is worth the cast (VG15). A lost control and an immunity always are.
-// Else not in the pause, not what was just put back, and not the lowest tier; of an enemy's buffs only a heal or shield
-// with enough left, less damage taken, or a real boost: more speed alone is not
+// Else not in the pause, not while an effect on the unit does it anyway, not what was just put back, and not the lowest
+// tier. Of an enemy's buffs only a heal or shield with enough left, less damage taken, or a real boost: more speed alone
+// is not
 constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
 {
     using namespace CombatKinds::Data;
     if (tier == Tier::Control || tier == Tier::None)
         return true;
-    if (tier == Tier::Rest || unit.pause || aura.cameBack)
+    if (tier == Tier::Rest || unit.pause || unit.cleaned || aura.cameBack)
         return false;
     if (unit.friendly)
         return true;
@@ -197,6 +199,14 @@ constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
     return false;
 }
 
+// What an effect does to an enemy that a dispel can take off it
+enum class Set : std::uint8_t
+{
+    Other,  // it hinders or controls, or no dispel takes it
+    Mark,
+    DamageOverTime
+};
+
 // What the bot has dispelled of late: the effects of the type that were on the unit at each cast. Which of them the
 // cast took is not known, but one that is younger than the cast has been put back since
 struct Removed
@@ -210,19 +220,34 @@ struct Removed
 
     std::array<Entry, 16> entries{};
     std::size_t next = 0;
+    // What the bot set on enemies: marks (unit 0, on whichever enemy) and damage over time
+    std::array<Entry, 16> sets{};
+    std::size_t nextSet = 0;
     std::uint32_t lastMs = 0;
     bool any = false;
 
     constexpr void Note(std::uint64_t unit, std::uint32_t spell, std::uint32_t nowMs)
     {
-        for (Entry& entry : entries)
-            if (entry.unit == unit && entry.spell == spell)
-            {
-                entry.castMs = nowMs;
-                return;
-            }
-        entries[next] = Entry{unit, spell, nowMs};
-        next = (next + 1) % entries.size();
+        Put(entries, next, Entry{unit, spell, nowMs});
+    }
+
+    constexpr void NoteSet(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs)
+    {
+        if (kind != Set::Other)
+            Put(sets, nextSet, Entry{kind == Set::Mark ? 0 : unit, spell, nowMs});
+    }
+
+    // A mark (it neither harms nor hinders by itself) pays for its cast only while it stays. One missing so soon after
+    // the bot set it was removed, or the bot turned to another enemy and may turn again: either way the next would not
+    // stay long. Damage over time missing so soon was removed, and would be again
+    constexpr bool SetWaits(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs,
+                            std::uint32_t againMs) const
+    {
+        std::uint32_t const waitMs = kind == Set::Mark ? MARK_WAIT_MS : againMs;
+        for (Entry const& entry : sets)
+            if (entry.spell && entry.spell == spell && entry.unit == (kind == Set::Mark ? 0 : unit))
+                return kind != Set::Other && nowMs - entry.castMs < waitMs;
+        return false;
     }
 
     constexpr void Cast(std::uint32_t nowMs)
@@ -241,28 +266,19 @@ struct Removed
                 return nowMs - entry.castMs < RETURN_MS && ageMs < nowMs - entry.castMs;
         return false;
     }
-};
 
-// A mark: an effect on an enemy that neither harms nor hinders it by itself. Missing before its time on the player it
-// was last seen on, it was removed, and would be again
-struct Mark
-{
-    std::uint64_t unit = 0;
-    std::uint32_t seenMs = 0;
-    std::int32_t leftMs = 0;
-
-    constexpr void See(std::uint64_t on, std::int32_t left, std::uint32_t nowMs)
+private:
+    template <std::size_t N>
+    static constexpr void Put(std::array<Entry, N>& list, std::size_t& at, Entry const& entry)
     {
-        unit = on;
-        leftMs = left;
-        seenMs = nowMs;
-    }
-
-    constexpr bool Waits(std::uint64_t on, std::uint32_t nowMs) const
-    {
-        std::uint32_t const since = nowMs - seenMs;
-        return unit && unit == on && since < MARK_WAIT_MS &&
-               (leftMs < 0 || static_cast<std::uint32_t>(leftMs) > since);
+        for (Entry& old : list)
+            if (old.unit == entry.unit && old.spell == entry.spell)
+            {
+                old = entry;
+                return;
+            }
+        list[at] = entry;
+        at = (at + 1) % N;
     }
 };
 

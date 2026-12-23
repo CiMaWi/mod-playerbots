@@ -202,6 +202,44 @@ bool HealedNow(Unit* unit, std::span<Unit* const> enemies)
     return false;
 }
 
+// What the enemy casts now, where it tells a healer from a damage dealer
+TargetRules::Bar BarOf(Unit const* unit)
+{
+    Spell const* spell = unit->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!spell)
+        spell = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    if (!spell)
+        return TargetRules::Bar::None;
+    if (spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_HEAL))
+        return TargetRules::Bar::Heal;
+    return spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_SCHOOL_DAMAGE) ? TargetRules::Bar::Damage
+                                                                        : TargetRules::Bar::None;
+}
+
+bool LooksLikeHealer(Player const* player, TargetRules::Bar bar)
+{
+    TargetRules::HealerSigns signs;
+    signs.bar = bar;
+    uint8 const playerClass = player->getClass();
+    signs.healerClass = playerClass == CLASS_PRIEST || playerClass == CLASS_PALADIN || playerClass == CLASS_SHAMAN ||
+                        playerClass == CLASS_DRUID;
+    switch (player->GetShapeshiftForm())
+    {
+        case FORM_SHADOW:
+        case FORM_MOONKIN:
+        case FORM_CAT:
+        case FORM_BEAR:
+        case FORM_DIREBEAR:
+            signs.damageForm = true;
+            break;
+        default:
+            break;
+    }
+    signs.mana = static_cast<float>(player->GetMaxPower(POWER_MANA)) /
+                 static_cast<float>(std::max<uint32>(player->GetCreateMana(), 1));
+    return TargetRules::IsHealer(signs);
+}
+
 // The bot's slot for the unit; a new one takes an empty slot, else the one read longest ago, never the bot's own target
 Sight& SightOf(State& state, ObjectGuid unit, uint32 nowMs)
 {
@@ -333,7 +371,16 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     }
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
-    facts.extra = TargetTrial::Extra(botAI, TargetTrial::Of(botAI), unit);
+    // Healers cast damage spells too, the others hardly a heal; a priest that deals damage shows it by its form
+    if (sight.bar != TargetRules::Bar::Heal)
+        if (TargetRules::Bar const bar = BarOf(unit); bar == TargetRules::Bar::Heal ||
+            (bar == TargetRules::Bar::Damage && unit->getClass() != CLASS_PRIEST))
+            sight.bar = bar;
+    Player const* const player = unit->ToPlayer();
+    bool const healer = player && LooksLikeHealer(player, sight.bar);
+    if (player)
+        TargetTrial::Compare(player, healer, sight.bar != TargetRules::Bar::None);
+    facts.extra = TargetTrial::Extra(botAI, TargetTrial::Of(botAI), unit, healer);
     facts.onBot = unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
     return facts;
 }

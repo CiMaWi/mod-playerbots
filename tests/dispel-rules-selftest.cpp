@@ -341,15 +341,13 @@ void PlayerChecks()
     wrapped.Note(1, 139, 0xFFFFFF00u);
     Check(wrapped.Pauses(100) && wrapped.CameBack(1, 139, 50, 200), "the clock may wrap");
 
-    Mark mark;
-    Check(!mark.Waits(1, 1000), "a mark never seen is set");
-    mark.See(1, 60000, 1000);
-    Check(mark.Waits(1, 1500) && !mark.Waits(1, 1000 + MARK_WAIT_MS), "a mark that was removed waits, not for ever");
-    Check(!mark.Waits(2, 1500), "a new enemy is marked");
-    mark.See(1, 400, 1000);
-    Check(!mark.Waits(1, 1500), "a mark that ran out is renewed");
-    mark.See(1, -1, 1000);
-    Check(mark.Waits(1, 1500), "one without an end did not run out");
+    Removed marks;
+    Check(!marks.MarkWaits(53338, 1000), "a mark never set is set");
+    marks.NoteMark(53338, 1000);
+    Check(marks.MarkWaits(53338, 1500) && !marks.MarkWaits(53338, 1000 + MARK_WAIT_MS),
+          "a mark set a moment ago waits, not for ever");
+    Check(!marks.MarkWaits(47865, 1500), "another mark does not");
+    Check(!marks.Pauses(1500) && !marks.CameBack(1, 53338, 100, 1500), "a mark is no dispel");
 }
 }  // namespace
 
