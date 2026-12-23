@@ -222,7 +222,9 @@ void Forced()
     ends([](FS::Facts& l) { l.at.x += 8.0f; }, End::Moved, "... a throw");
     ends([](FS::Facts&) {}, End::Long, "... 20 s", 20000);
     FS::Result const order = next([](FS::Facts& l) { l.ordered = true; });
-    Check(order.ended == End::Order && !order.hasEntry, "an order ends it");
+    Check(order.ended == End::Order && !order.hasEntry && order.state.circleRestMs, "an order ends it");
+    FS::Result const fight = next([](FS::Facts& l) { l.enemyPlayer = false; });
+    Check(fight.ended == End::Fight && !fight.hasEntry && fight.state.circleRestMs, "... the fight's end");
     // After another: not at the first look
     FS::Facts other = f;
     other.chaser.after = false;
@@ -331,7 +333,7 @@ void Streams(std::uint32_t streams)
                 began = f.nowMs;
             }
             Check(!circles || f.nowMs - began <= FS::CIRCLE_MAX_MS, "no longer than CIRCLE_MAX_MS");
-            if (was && !circles && r.ended != End::Order)
+            if (was && !circles)
                 lastEnd = f.nowMs;
             state = r.state;
         }

@@ -1157,6 +1157,8 @@ struct Stepper
     {
         if (s.stance != Stance::Open && r.ended == End::None)
             r.ended = end;
+        if (s.stance == Stance::Circle)
+            s.circleRestMs = Stamp(f.nowMs + AGAIN_MS);
     }
 
     void Open(Why why)
@@ -1488,7 +1490,6 @@ struct Stepper
             return true;
         }
         Ends(end);
-        s.circleRestMs = Stamp(f.nowMs + AGAIN_MS);
         return false;
     }
 
