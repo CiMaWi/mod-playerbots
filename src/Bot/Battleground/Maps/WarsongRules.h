@@ -85,6 +85,29 @@ inline bool Turns(Chase const& chase, bool before)
     return chase.HomeYards > nearlyThere && chase.OwnHealth >= least && chase.OwnHealth + behind >= chase.EnemyHealth;
 }
 
+constexpr float COMPANY_YARDS = 25.0f;
+constexpr float BEHIND_YARDS = 90.0f;
+
+// Who could go with the carrier
+struct Company
+{
+    int With = 0;     // mates within COMPANY_YARDS
+    int Behind = 0;   // more of them within BEHIND_YARDS
+    int Hunters = 0;  // enemies who are after the carrier
+    float HomeYards = 0.0f;
+    uint32_t WaitedMs = 0;  // on this trip
+};
+
+// A carrier that runs ahead of its own people meets the next enemies alone. While nobody is after it, it gives them
+// time
+inline bool WaitsForCompany(Company const& company, uint32_t mostMs)
+{
+    constexpr int wanted = 2;
+    constexpr float nearlyThere = 150.0f;
+    return company.With < wanted && company.With + company.Behind >= wanted && !company.Hunters &&
+           company.HomeYards > nearlyThere && company.WaitedMs < mostMs;
+}
+
 // Whether the carrier can bring the flag in now, or our own flag is home by the time the carrier is there
 inline bool ScoresSoon(SideState const& state, Flag const& ours, Point const& carrier)
 {

@@ -25,6 +25,7 @@
 #include "Chat.h"
 #include "CraftRules.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "DungeonAsk.h"
 #include "FlightMap.h"
 #include "GameEventMgr.h"
@@ -149,6 +150,25 @@ std::unordered_set<ObjectGuid::LowType> AbsentEventSpawns(Guids const& guids)
     for (std::size_t const event : running)
         if (std::size_t const at = events - 1 - event; at < guids.size())
             spawns.insert(guids[at].begin(), guids[at].end());
+    return spawns;
+}
+
+// World thread, at the build: the spawns of the arena season that runs, its vendors. The season is a game event of its
+// own, started before the indexes are built and running for the 30 days the core gives it
+std::unordered_set<ObjectGuid::LowType> ArenaSeasonSpawns()
+{
+    std::unordered_set<ObjectGuid::LowType> spawns;
+    QueryResult result = WorldDatabase.Query("SELECT eventEntry FROM game_event_arena_seasons");
+    if (!result)
+        return spawns;
+    auto const& guids = sGameEventMgr->GameEventCreatureGuids;
+    do
+    {
+        uint16 const event = result->Fetch()[0].Get<uint8>();
+        std::size_t const at = sGameEventMgr->GetEventMap().size() - 1 + event;
+        if (sGameEventMgr->IsActiveEvent(event) && at < guids.size())
+            spawns.insert(guids[at].begin(), guids[at].end());
+    } while (result->NextRow());
     return spawns;
 }
 
@@ -316,7 +336,9 @@ GatherInput GatherWorld()
     };
     std::unordered_map<uint32, Reactions> reactions;  // per faction template
 
-    std::unordered_set<ObjectGuid::LowType> const creatureEvents = EventCreatureSpawns();
+    std::unordered_set<ObjectGuid::LowType> creatureEvents = EventCreatureSpawns();
+    for (ObjectGuid::LowType const guid : ArenaSeasonSpawns())
+        creatureEvents.erase(guid);
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
         if (!botMaps.count(data.mapid) || creatureEvents.count(guid))

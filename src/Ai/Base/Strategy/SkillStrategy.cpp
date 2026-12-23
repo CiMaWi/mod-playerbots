@@ -179,12 +179,6 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"attack enemy flag carrier", C::TargetSwitch},
         // Out of a ground effect (G0h3-b; a reaction only)
         {"avoid aoe", C::Movement},
-        // Cover and line of sight (G2e, G2f; reactions only, Playerbots.Natural.Reaction.Positioning.Enable)
-        {"regain los", C::Positioning},
-        {"break los", C::Positioning},
-        {"pillar step", C::Positioning},
-        // A kite episode's first step is a reaction to the melee (G3a)
-        {"kite step", C::Positioning},
     };
     return table;
 }
@@ -252,8 +246,6 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
             return ReactionAnswer::SwitchTarget;
         case SkillNoticeCategory::Movement:
             return ReactionAnswer::LeaveGround;
-        case SkillNoticeCategory::Positioning:
-            return ReactionAnswer::TakePosition;
         default:
             return ReactionAnswer::None;
     }
@@ -298,7 +290,6 @@ uint8 ReactionImportance(SkillNoticeCategory category)
         case SkillNoticeCategory::Defensive:
             return 6;
         case SkillNoticeCategory::Movement:
-        case SkillNoticeCategory::Positioning:
         case SkillNoticeCategory::Heal:
             return 5;
         case SkillNoticeCategory::CrowdControlBreak:
@@ -333,8 +324,6 @@ char const* SkillNoticeCategoryName(SkillNoticeCategory category)
             return "target switch";
         case SkillNoticeCategory::Movement:
             return "movement";
-        case SkillNoticeCategory::Positioning:
-            return "positioning";
         case SkillNoticeCategory::Heal:
             return "heal";
         default:
@@ -355,14 +344,8 @@ float SkillMultiplier::GetValue(Action* action)
     if (category == SkillNoticeCategory::None)
         return 1.0f;
 
-    // Reactions only, without a counter: the heals, avoid aoe (G0h3-b), and with their Positioning part regain los,
-    // break los and pillar step (G2e, G2f), else at once
-    bool const positioning = category == SkillNoticeCategory::Positioning;
-    bool const uncounted =
-        positioning || category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
-    if (positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
-        return 1.0f;
-
+    // Reactions only, without a counter: the heals and avoid aoe (G0h3-b)
+    bool const uncounted = category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
     if (botAI->GetBotSkill().Full())
         return 1.0f;
 
@@ -524,8 +507,6 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
                 return nullptr;
 
             return open(ReactionKeys::OnHealth(target, firstLookMs));
-        case ReactionAnswer::TakePosition:
-            return open({Kind::Danger, 0, dangerId, firstLookMs});
         case ReactionAnswer::SwitchTarget:
             return open({Kind::BetterTarget, unit, 0, firstLookMs});
         default:
@@ -636,8 +617,7 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
     ReactionBusyState const& busy = botAI->GetTactics().GetReactionBusy();
     uint32 const now = getMSTime();
     bool const interrupt = actionClass.Answer == ReactionAnswer::Interrupt;
-    if (!target && actionClass.Answer != ReactionAnswer::LeaveGround &&
-        actionClass.Answer != ReactionAnswer::TakePosition)
+    if (!target && actionClass.Answer != ReactionAnswer::LeaveGround)
         target = action->GetTarget();
 
     // A press the bot could no longer hold back when the bar it picked went

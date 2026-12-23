@@ -31,10 +31,8 @@
 #include "GuardStrategy.h"
 #include "GuildStrategy.h"
 #include "ItemFightStrategy.h"
-#include "KiteTacticStrategy.h"
 #include "LfgStrategy.h"
 #include "LootNonCombatStrategy.h"
-#include "LosTacticStrategy.h"
 #include "MaintenanceStrategy.h"
 #include "MarkRtiStrategy.h"
 #include "MeleeCombatStrategy.h"
@@ -46,6 +44,7 @@
 #include "PullStrategy.h"
 #include "QuestStrategies.h"
 #include "RTSCStrategy.h"
+#include "SearchTacticStrategy.h"
 #include "RacialsStrategy.h"
 #include "RangedCombatStrategy.h"
 #include "ReactionStrategy.h"
@@ -89,9 +88,7 @@ public:
         creators["tactic cc"] = &StrategyContext::tactic_cc;
         creators["pvp cc"] = &StrategyContext::pvp_cc;
         creators["tactic interrupt"] = &StrategyContext::tactic_interrupt;
-        creators["tactic los"] = &StrategyContext::tactic_los;
-        creators["tactic pillar"] = &StrategyContext::tactic_pillar;
-        creators["tactic kite"] = &StrategyContext::tactic_kite;
+        creators["tactic search"] = &StrategyContext::tactic_search;
         creators["world pvp"] = &StrategyContext::world_pvp;
         creators["distance"] = &StrategyContext::distance;
         creators["retreat"] = &StrategyContext::retreat;
@@ -121,6 +118,8 @@ public:
         creators["arathi"] = &StrategyContext::arathi;
         creators["eye"] = &StrategyContext::eye;
         creators["isle"] = &StrategyContext::isle;
+        creators["strand"] = &StrategyContext::strand;
+        creators["war"] = &StrategyContext::war;
         creators["arena"] = &StrategyContext::arena;
         creators["mount"] = &StrategyContext::mount;
         creators["rtsc"] = &StrategyContext::rtsc;
@@ -157,9 +156,7 @@ private:
     static Strategy* tactic_cc(PlayerbotAI* botAI) { return new TacticCcStrategy(botAI); }
     static Strategy* pvp_cc(PlayerbotAI* botAI) { return new PvpCcStrategy(botAI); }
     static Strategy* tactic_interrupt(PlayerbotAI* botAI) { return new TacticInterruptStrategy(botAI); }
-    static Strategy* tactic_los(PlayerbotAI* botAI) { return new TacticLosStrategy(botAI); }
-    static Strategy* tactic_pillar(PlayerbotAI* botAI) { return new TacticPillarStrategy(botAI); }
-    static Strategy* tactic_kite(PlayerbotAI* botAI) { return new TacticKiteStrategy(botAI); }
+    static Strategy* tactic_search(PlayerbotAI* botAI) { return new TacticSearchStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
     static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }
     static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }
@@ -202,6 +199,8 @@ private:
     static Strategy* arathi(PlayerbotAI* botAI) { return new ArathiStrategy(botAI); }
     static Strategy* eye(PlayerbotAI* botAI) { return new EyeStrategy(botAI); }
     static Strategy* isle(PlayerbotAI* botAI) { return new IsleStrategy(botAI); }
+    static Strategy* strand(PlayerbotAI* botAI) { return new StrandStrategy(botAI); }
+    static Strategy* war(PlayerbotAI* botAI) { return new WarStrategy(botAI); }
     static Strategy* arena(PlayerbotAI* botAI) { return new ArenaStrategy(botAI); }
     static Strategy* rtsc(PlayerbotAI* botAI) { return new RTSCStrategy(botAI); }
     static Strategy* attack_tagged(PlayerbotAI* botAI) { return new AttackTaggedStrategy(botAI); }

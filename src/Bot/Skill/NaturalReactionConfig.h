@@ -199,9 +199,6 @@ struct ReactionParams
     ReactionQueueParams Queue;
     ReactionReevalParams Reeval;
     ReactionMemoryParams Memory;
-    // The Positioning category (G2e, G2f): regain los, break los and pillar step as reactions (a reaction only, like
-    // Movement: no notice counter)
-    bool PositioningEnable = false;
 };
 
 template <typename Struct>

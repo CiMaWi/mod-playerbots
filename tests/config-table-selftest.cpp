@@ -22,10 +22,8 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -522,10 +520,6 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(AvoidFamily, 10, "Avoid");
         visit(InterruptFamily, 37, "Interrupt");
         visit(FakeFamily, 20, "Fake");
-        visit(LosFamily, 14, "Los");
-        visit(PillarFamily, 7, "Pillar");
-        visit(KiteFamily, 15, "Kite");
-        visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
         visit(SkillFamily, 12, "Skill");
@@ -533,7 +527,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 15, "Reaction");
+        visit(ReactionFamily, 14, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
@@ -543,7 +537,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(ReactionReevalFamily, 4, "Reaction reeval");
         visit(ReactionMemoryFamily, 2, "Reaction memory");
         visit(CadenceFamily, 4, "Cadence");
-        visit(NaturalFacingFamily, 24, "Natural facing");
+        visit(NaturalFacingFamily, 22, "Natural facing");
         visit(NaturalTrackFamily, 24, "Natural track");
         visit(NaturalPathFamily, 25, "Natural path");
         visit(NaturalTraceFamily, 8, "Natural trace");
@@ -556,11 +550,11 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(WorldPvpFamily, 7, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 33, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
-        visit(PvpGearFamily, 7, "PvP gear");
+        visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
-        visit(ArenaTeamFamily, 28, "Arena team");
-        visit(LadderFamily, 5, "Ladder");
-        visit(MatchmakerFamily, 10, "Ladder matchmaker");
+        visit(ArenaTeamFamily, 27, "Arena team");
+        visit(LadderFamily, 8, "Ladder");
+        visit(MatchmakerFamily, 9, "Ladder matchmaker");
         visit(AcquaintanceFamily, 15, "Acquaintance");
         visit(MatchLogFamily, 3, "Match log");
         visit(PvpTestFamily, 3, "PvP test");
@@ -783,8 +777,8 @@ void TestTacticFamilies()
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Kite.Enable", "1"},
-                     {"Playerbots.Tactics.Kite.Scope", " pve, Arena "},
+    reader.values = {{"Playerbots.Tactics.Fake.Enable", "1"},
+                     {"Playerbots.Tactics.Fake.Scope", " pve, Arena "},
                      {"Playerbots.Tactics.Dispel.Scope", "Moon"},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
@@ -800,9 +794,9 @@ void TestTacticFamilies()
     Check(missing("Playerbots.Tactics.OwnCc.Enable") == 0 && missing("Playerbots.Tactics.OwnCc.Scope") == 0 &&
               missing("Playerbots.Tactics.OwnCc.KnownFromSkill") == 0,
           "tactics: no key of a tactic's family is listed, a missing one never warns");
-    ConfigFamily<TacticSettings> const& kite = TacticSettingsFamily(static_cast<uint32>(TacticId::Kite));
-    Check(std::string(kite.Prefix) == "Playerbots.Tactics.Kite." && kite.Rows[0].Kind == ConfigKind::Retired &&
-              kite.Rows[1].Kind == ConfigKind::Retired && kite.Rows[2].Kind == ConfigKind::Tuning,
+    ConfigFamily<TacticSettings> const& fake = TacticSettingsFamily(static_cast<uint32>(TacticId::Fake));
+    Check(std::string(fake.Prefix) == "Playerbots.Tactics.Fake." && fake.Rows[0].Kind == ConfigKind::Retired &&
+              fake.Rows[1].Kind == ConfigKind::Retired && fake.Rows[2].Kind == ConfigKind::Tuning,
           "tactics: Enable and Scope are retired rows, the gate values tuning values");
 
     // The keys of the removed tactics Hold and Plan: known, so an old config that sets one gets no warning; not read
@@ -953,21 +947,20 @@ void TestNaturalMoveFamilies()
     TurnConfig turn;
     FakeReader turnEmpty;
     LoadConfigFamily(NaturalFacingFamily, turn, turnEmpty, warn);
-    Check(turn.Enable == false && turn.Mode == 1 && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
-              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 2,
-          "facing: the defaults, only Enable and Mode listed (a missing one warns)");
+    Check(turn.Enable == false && turn.CorrectionDelayMaxMs == 250 && turn.InSightYards == 60 &&
+              turn.Contexts == worldPvp && turnEmpty.missingWarnings.size() == 1,
+          "facing: the defaults, only Enable listed (a missing one warns)");
     FakeReader turnReader;
     turnReader.values = {{"Playerbots.Natural.Facing.Enable", "1"},
-                         {"Playerbots.Natural.Facing.Mode", "0"},
                          {"Playerbots.Natural.Facing.InSightYards", "900"},
                          {"Playerbots.Natural.Facing.CorrectionDelayMinMs", "400"},
                          {"Playerbots.Natural.Facing.KeyboardDegPerS", "70000"},
                          {"Playerbots.Natural.Facing.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 4 && turn.Enable && turn.Mode == 1 &&
+    Check(LoadConfigFamily(NaturalFacingFamily, turn, turnReader, warn) == 3 && turn.Enable &&
               turn.InSightYards == 500 && turn.KeyboardDegPerS == 60000 && turn.CorrectionDelayMinMs == 400 &&
               turn.CorrectionDelayMaxMs == 400 && turn.ContextsText == "Arena,Battleground,World" &&
               turn.Contexts == worldPvp,
-          "facing: Mode 0 raised to 1, two values clamped, Max raised to Min, a bad contexts text keeps the default");
+          "facing: two values clamped, Max raised to Min, a bad contexts text keeps the default");
 
     TrackConfig track;
     FakeReader trackEmpty;
@@ -1050,19 +1043,20 @@ void TestWorldFamilies()
     LoadConfigFamily(LadderFamily, ladder, ladderEmpty, warn);
     LoadConfigFamily(MatchmakerFamily, matchmaker, ladderEmpty, warn);
     Check(ladder.Role == 0 && ladder.ServerId.empty() && ladder.DepartTimeoutSeconds == 600 &&
-              ladder.ContactMinutes == 15 && ladder.PoolTeams == 0 && !matchmaker.Enable &&
-              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 &&
-              matchmaker.Skirmish && matchmaker.PoolOnly && ladderEmpty.missingWarnings.size() == 8,
-          "ladder: the defaults; the role, the server id and the five listed tuning keys warn when missing");
+              ladder.ContactMinutes == 15 && ladder.Teams2v2 == 60 && ladder.Teams3v3 == 40 && ladder.Teams5v5 == 20 &&
+              ladder.KeptTeams == 3 && ladder.TeamBots() == 340 && !matchmaker.Enable &&
+              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
+              ladderEmpty.missingWarnings.size() == 11,
+          "ladder: the defaults; the role, the server id and the eight listed tuning keys warn when missing");
     FakeReader ladderReader;
     ladderReader.values = {{"Playerbots.Ladder.Role", "7"},
-                           {"Playerbots.Ladder.PoolTeams", "9999"},
+                           {"Playerbots.Ladder.Teams3v3", "9999"},
                            {"Playerbots.Ladder.Matchmaker.DelayMinSeconds", "20"},
                            {"Playerbots.Ladder.Matchmaker.DelayMaxSeconds", "5"},
                            {"Playerbots.Ladder.Matchmaker.MaxPicks", "0"}};
     Check(
-        LoadConfigFamily(LadderFamily, ladder, ladderReader, warn) == 2 && ladder.Role == 2 && ladder.PoolTeams == 5000,
-        "ladder: Role 0 to 2 and PoolTeams 0 to 5000 clamp with a warning");
+        LoadConfigFamily(LadderFamily, ladder, ladderReader, warn) == 2 && ladder.Role == 2 && ladder.Teams3v3 == 5000,
+        "ladder: Role 0 to 2 and Teams3v3 0 to 5000 clamp with a warning");
     Check(LoadConfigFamily(MatchmakerFamily, matchmaker, ladderReader, warn) == 1 && matchmaker.MaxPicks == 1 &&
               matchmaker.DelayMinSeconds == 20 && matchmaker.DelayMaxSeconds == 20,
           "ladder matchmaker: a delay maximum below the minimum rises to it (the Finish rule), MaxPicks clamps");

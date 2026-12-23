@@ -7,10 +7,8 @@
 #include "PlayerbotAIConfig.h"
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -18,6 +16,7 @@
 #include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BisListMgr.h"
+#include "BotArenaTeams.h"
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
@@ -158,10 +157,6 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       Auction(AuctionConfigStorage()),
       Questing(QuestingConfigStorage()),
       ItemUse(ItemUseConfigStorage()),
-      TacticLos(LosConfigStorage()),
-      TacticPillar(PillarConfigStorage()),
-      TacticKite(KiteConfigStorage()),
-      TacticJump(JumpConfigStorage()),
       ArenaTeamOptions(ArenaTeamConfigStorage()),
       ArenaRecruitOptions(ArenaRecruitConfigStorage())
 {
@@ -496,12 +491,14 @@ bool PlayerbotAIConfig::Initialize()
     RandomBotAutoJoinABBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinABBrackets", "6");
     RandomBotAutoJoinAVBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinAVBrackets", "3");
     RandomBotAutoJoinEYBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinEYBrackets", "2");
+    RandomBotAutoJoinSABrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinSABrackets", "1");
     RandomBotAutoJoinICBrackets = sConfigMgr->GetOption<std::string>("Playerbots.RandomBotAutoJoinICBrackets", "1");
 
     RandomBotAutoJoinBGWSCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGWSCount", 1);
     RandomBotAutoJoinBGABCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGABCount", 1);
     RandomBotAutoJoinBGAVCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGAVCount", 0);
     RandomBotAutoJoinBGEYCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGEYCount", 1);
+    RandomBotAutoJoinBGSACount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGSACount", 0);
     RandomBotAutoJoinBGICCount = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinBGICCount", 0);
 
     RandomBotAutoJoinBGRatedArena2v2Count =
@@ -952,7 +949,8 @@ bool PlayerbotAIConfig::Initialize()
     }
 
     PlayerbotGuildMgr::instance().Init();
-    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here before the registry is built
+    BotArenaTeams::Instance().Load();    // Every team is still in memory
+    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
     sRandomItemMgr.InitAfterAhBot();
@@ -1145,6 +1143,8 @@ void PlayerbotAIConfig::ApplyLadderRole()
         RandomBotArenaTeam3v3Count = 0;
         RandomBotArenaTeam5v5Count = 0;
         DeleteRandomBotArenaTeams = false;
+        // An arena server is an arena-only server
+        ArenaOnly.Enable = true;
     }
     else if (Ladder.Role == LADDER_ROLE_MAIN)
     {

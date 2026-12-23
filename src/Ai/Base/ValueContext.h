@@ -52,7 +52,6 @@
 #include "ItemForSpellValue.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
-#include "KiteTacticStrategy.h"
 #include "LastMovementValue.h"
 #include "LastSaidValue.h"
 #include "LastSpellCastTimeValue.h"
@@ -63,7 +62,6 @@
 #include "LogLevelValue.h"
 #include "LootStrategyValue.h"
 #include "LootValues.h"
-#include "LosTacticStrategy.h"
 #include "MaintenanceValues.h"
 #include "NearestCorpsesValue.h"
 #include "NearestFriendlyPlayersValue.h"
@@ -378,10 +376,6 @@ public:
         creators["fishing spot"] = &ValueContext::fishing_spot;
         creators["wait for attack time"] = &ValueContext::wait_for_attack_time;
         creators["combat start time"] = &ValueContext::combat_start_time;
-        creators["cover plan"] = &ValueContext::cover_plan;
-        creators["los state"] = &ValueContext::los_state;
-        creators["pillar state"] = &ValueContext::pillar_state;
-        creators["kite state"] = &ValueContext::kite_state;
         creators["equip pushed"] = &ValueContext::equip_pushed;
     }
 
@@ -674,10 +668,6 @@ private:
     }
     static UntypedValue* wait_for_attack_time(PlayerbotAI* botAI) { return new WaitForAttackTimeValue(botAI); }
     static UntypedValue* combat_start_time(PlayerbotAI* botAI) { return new CombatStartTimeValue(botAI); }
-    static UntypedValue* cover_plan(PlayerbotAI* botAI) { return new CoverPlanValue(botAI); }
-    static UntypedValue* los_state(PlayerbotAI* botAI) { return new LosStateValue(botAI); }
-    static UntypedValue* pillar_state(PlayerbotAI* botAI) { return new PillarStateValue(botAI); }
-    static UntypedValue* kite_state(PlayerbotAI* botAI) { return new KiteStateValue(botAI); }
     static UntypedValue* equip_pushed(PlayerbotAI* botAI) { return new EquipPushedValue(botAI); }
 };
 

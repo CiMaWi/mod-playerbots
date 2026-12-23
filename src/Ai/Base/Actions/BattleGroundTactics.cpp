@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 
+#include "AlteracRules.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "BattleGroundJoinAction.h"
@@ -28,10 +29,15 @@
 #include "BattlegroundRV.h"
 #include "BattlegroundSA.h"
 #include "BattlegroundWS.h"
+#include "CellImpl.h"
 #include "Event.h"
 #include "GameGraveyard.h"
 #include "GameObject.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "HiddenMemory.h"
 #include "IVMapMgr.h"
+#include "IsleRules.h"
 #include "LastMovementValue.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
@@ -1757,6 +1763,9 @@ bool BGTactics::Execute(Event /*event*/)
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;
 
+        if (PlayerHasFlag::Stays(botAI))
+            return false;
+
         if (useBuff())
             return true;
 
@@ -1941,6 +1950,10 @@ bool BGTactics::moveToStart(bool force)
 bool BGTactics::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
+    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
+    if (bg && bg->GetBgTypeID(true) == BATTLEGROUND_AV && getName() == "check flag")
+        return PlaceHold::CapturedBy(bot) || PressesFlag();
+
     return !(bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && getName() == "move to objective");
 }
 
@@ -1984,6 +1997,7 @@ bool WsgObjectiveRouteAction::isUseful()
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false, false, true) &&
+                  !PlayerHasFlag::Stays(botAI) &&
                   (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
         return false;
@@ -2008,6 +2022,9 @@ bool BGTactics::ExecuteWsgRoute()
     _wsgState._wsgRouteBlocked = false;
     ValidateWsgRoute();
     UpdateWsgRouteLane();
+    // A corridor that leads past the gathering point goes on far behind it
+    if (IsNearWsgMuster())
+        ClearWsgRoute();
     CheckWsgRouteProgress();
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
     if (lastMove.priority > MovementPriority::MOVEMENT_NORMAL &&
@@ -2034,10 +2051,26 @@ bool BGTactics::ExecuteWsgRoute()
         return moved;
     }
 
+    // Nor does it jump down from the level it is to wait on
+    if (IsNearWsgMuster())
+        return false;
+
     WsgJumpResult jumpResult = WsJumpDown();
     if (jumpResult == WsgJumpResult::Blocked)
         _wsgState._wsgRouteBlocked = true;
     return jumpResult == WsgJumpResult::Moved;
+}
+
+bool BGTactics::IsNearWsgMuster()
+{
+    constexpr float walksStraight = 150.0f;
+    constexpr float sameLevel = 12.0f;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
+        return false;
+
+    PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
+    return goal.isSet() && std::fabs(goal.z - bot->GetPositionZ()) < sameLevel;
 }
 
 bool BGTactics::CanStartWsgRouteFallback()
@@ -2058,7 +2091,7 @@ bool WsgObjectiveApproachAction::Execute(Event /*event*/) { return moveToObjecti
 
 bool WsgObjectiveCorridorAction::isUseful()
 {
-    return CanStartWsgRouteFallback() && WsgObjectiveRouteAction::isUseful();
+    return CanStartWsgRouteFallback() && !IsNearWsgMuster() && WsgObjectiveRouteAction::isUseful();
 }
 
 bool WsgObjectiveCorridorAction::Execute(Event /*event*/) { return selectObjectiveWp(vPaths_WS); }
@@ -2145,7 +2178,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
            healTarget->GetMap() == player->GetMap() && player->IsFriendlyTo(healTarget) &&
            healTarget->GetHealthPct() < sPlayerbotAIConfig.MediumHealth &&
            player->IsWithinDistInMap(healTarget, sPlayerbotAIConfig.HealDistance) &&
-           player->IsWithinLOSInMap(healTarget);
+           Steering::SeesToAct(player, healTarget);
 }
 
 std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
@@ -2154,7 +2187,10 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
     if (task.WaitsAt)
     {
-        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
+        constexpr float aboveTerraces = 45.0f;
+        Position point(task.WaitsAt->X, task.WaitsAt->Y);
+        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
+                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
         constexpr float musterSpread = 8.0f;
         return bot->GetRandomPoint(point, musterSpread);
     }
@@ -2167,7 +2203,8 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
         GameObject const* const dropped = bot->GetMap()->GetGameObject(warsong->GetDroppedFlagGUID(owner));
         return dropped && dropped->isSpawned() ? std::optional(dropped->GetPosition()) : std::nullopt;
     }
-    if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve)
+    bool const isOrdered = task.Key.OrderedBy != BgSide::NO_MEMBER;
+    if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve && !isOrdered)
         return std::nullopt;
 
     constexpr float roomRadius = 80.0f;
@@ -2179,6 +2216,138 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     if (task.Key.Kind == TaskKind::Reserve)
         goal = bot->GetRandomPoint(goal, reserveSpread);
     return goal;
+}
+
+void BGTactics::WaitForCompany(BgSide::Point const& at)
+{
+    constexpr float above = 5.0f;  // higher up are the roofs of caves
+    PositionInfo pos;
+    pos.Set(at.X, at.Y, bot->GetMap()->GetHeight(at.X, at.Y, bot->GetPositionZ() + above), bot->GetMapId());
+    AI_VALUE(PositionMap&, "position")["bg objective"] = pos;
+}
+
+// A walk stops before a creature too strong for one alone. Whoever goes for a captain or a general, or into a mine, means
+// to meet it and those who stand around it
+void BGTactics::GoForCreature(Creature const* goal)
+{
+    constexpr float hall = 40.0f;
+    std::list<Unit*> around;
+    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(goal, bot, hall);
+    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(goal, around, check);
+    Cell::VisitObjects(goal, searcher, hall);
+    std::erase_if(around, [&](Unit const* unit) { return !unit->IsCreature() || unit == goal; });
+    around.sort([&](Unit const* a, Unit const* b) { return goal->GetExactDistSq(a) < goal->GetExactDistSq(b); });
+    if (around.size() >= SteeringRules::WALK_BESIDE_MAX)
+        around.resize(SteeringRules::WALK_BESIDE_MAX - 1);
+
+    for (Unit const* const unit : around)
+        Steering::NoteWalkBeside(botAI, unit->GetGUID());
+
+    Steering::NoteWalkBeside(botAI, goal->GetGUID());
+}
+
+bool BGTactics::TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective)
+{
+    namespace Isle = BgSide::Isle;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return false;
+
+    TeamId const team = bot->GetBgTeamId();
+    BgSide::PlaceId const place = task->Key.Place;
+    if (task->WaitsAt)
+    {
+        WaitForCompany(*task->WaitsAt);
+        return true;
+    }
+
+    if (place < Isle::NODES && task->Key.Kind != BgSide::TaskKind::Crew)
+        objective = isle->GetBGObject(isle->GetICNodePoint(place).gameobject_type);
+    else if (place == Isle::BOSS || place == Isle::OUR_KEEP)
+        objective = isle->GetBGCreature((team == TEAM_ALLIANCE) == (place == Isle::BOSS)
+                                            ? BG_IC_NPC_OVERLORD_AGMAR
+                                            : BG_IC_NPC_HIGH_COMMANDER_HALFORD_WYRMBANE);
+    if (objective)
+        return true;
+
+    // Before their gate, or in reserve
+    constexpr float spread = 12.0f;
+    constexpr float keepsIts = 15.0f;
+    if (bot->GetExactDist2d(task->At.X, task->At.Y) < (place == Isle::OUR_WALL ? CONTACT_DISTANCE : keepsIts))
+        return true;
+
+    Position goal(task->At.X, task->At.Y);
+    bool const isWall = place == Isle::OUR_WALL;
+    goal.m_positionZ = bot->GetMap()->GetHeight(goal.GetPositionX(), goal.GetPositionY(), isWall ? 92.0f : 60.0f);
+    if (!isWall)
+        goal = bot->GetRandomPoint(goal, spread);
+
+    PositionInfo pos;
+    pos.Set(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ(), bot->GetMapId());
+    context->GetValue<PositionMap&>("position")->Get()["bg objective"] = pos;
+    return true;
+}
+
+bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
+{
+    namespace Alterac = BgSide::Alterac;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return false;
+
+    TeamId const team = bot->GetBgTeamId();
+    BgSide::PlaceId const place = task->Key.Place;
+    if (task->WaitsAt)
+    {
+        WaitForCompany(*task->WaitsAt);
+        return true;
+    }
+
+    if (place < Alterac::NODES)
+    {
+        // The banner of whoever has the node now
+        for (auto const* const nodes : {&AV_AttackObjectives_Horde, &AV_AttackObjectives_Alliance})
+        {
+            for (auto const& [node, banner] : *nodes)
+            {
+                if (node == place)
+                    objective = av->GetBGObject(banner);
+            }
+        }
+
+        if (place == BG_AV_NODES_SNOWFALL_GRAVE)
+            objective = av->GetBGObject(BG_AV_OBJECT_FLAG_N_SNOWFALL_GRAVE);
+    }
+    else if (place == Alterac::CAPTAIN || place == Alterac::BOSS)
+    {
+        bool const isBoss = place == Alterac::BOSS;
+        Creature* const chief =
+            av->GetBGCreature(team == TEAM_HORDE ? (isBoss ? AV_CREATURE_A_BOSS : AV_CPLACE_A_CAPTAIN)
+                                                 : (isBoss ? AV_CREATURE_H_BOSS : AV_CPLACE_H_CAPTAIN));
+        // Before the group has gathered its task is at the rally
+        if (chief && chief->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
+            objective = chief;
+    }
+    else if (place == Alterac::OUR_CAPTAIN)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_H_CAPTAIN : AV_CPLACE_A_CAPTAIN);
+    else if (place == Alterac::MINE)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_MINE_S_3 : AV_CPLACE_MINE_N_3);
+
+    if (objective)
+        return true;
+
+    constexpr float spread = 5.0f;
+    Position goal(task->At.X, task->At.Y);
+    if (place == Alterac::BOSS)
+        goal = team == TEAM_HORDE ? AV_BOSS_WAIT_H : AV_BOSS_WAIT_A;
+    else
+        goal.m_positionZ = bot->GetMap()->GetHeight(goal.GetPositionX(), goal.GetPositionY(), MAX_HEIGHT);
+
+    goal = bot->GetRandomPoint(goal, spread);
+    PositionInfo pos;
+    pos.Set(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ(), bot->GetMapId());
+    context->GetValue<PositionMap&>("position")->Get()["bg objective"] = pos;
+    return true;
 }
 
 std::optional<Position> BGTactics::ArathiTaskGoal()
@@ -2217,8 +2386,9 @@ std::optional<Position> BGTactics::EyeTaskGoal()
             flag = bot->GetMap()->GetGameObject(eye->GetDroppedFlagGUID());
         if (flag)
             return flag->GetPosition();
-        // The map shows every player where a carrier is, but not how high
-        if (Player const* const carrier = ObjectAccessor::GetPlayer(*bot, eye->GetFlagPickerGUID()))
+        // The map shows every player where a carrier is, but not how high. Who is to take the next flag waits for it
+        Player const* const carrier = ObjectAccessor::GetPlayer(*bot, eye->GetFlagPickerGUID());
+        if (carrier && task->Key.Kind != TaskKind::Take)
             if (carrier->GetBgTeamId() == bot->GetBgTeamId() || bot->CanSeeOrDetect(carrier))
                 return carrier->GetPosition();
     }
@@ -2252,6 +2422,11 @@ bool BGTactics::selectObjective(bool reset)
         case BATTLEGROUND_AV:
         {
             BattlegroundAV* av = static_cast<BattlegroundAV*>(bg);
+            Steering::ForgetWalkBeside(botAI);
+            // With an objective nothing below picks another
+            if (TakeAlteracTask(av, BgObjective) && !BgObjective)
+                return true;
+
             TeamId team = bot->GetTeamId();
             uint8 role = context->GetValue<uint32>("bg role")->Get();
             AVBotStrategy strategy = static_cast<AVBotStrategy>(OwnStrategy(bot));
@@ -2590,6 +2765,9 @@ bool BGTactics::selectObjective(bool reset)
             // --- Movement logic for any valid objective ---
             if (BgObjective)
             {
+                if (Creature const* const foe = BgObjective->ToCreature())
+                    GoForCreature(foe);
+
                 Position objPos = BgObjective->GetPosition();
 
                 Optional<uint8> linkedNodeId;
@@ -3346,8 +3524,13 @@ bool BGTactics::selectObjective(bool reset)
             if (inVehicle && !controlsVehicle)
                 return false;
 
+            // Who drives goes for the gate as before; the others do what the side asks
+            bool const isPlanned = !controlsVehicle && TakeIsleTask(isleOfConquestBG, BgObjective);
+            if (isPlanned && !BgObjective)
+                return true;
+
             /* TACTICS */
-            if (bot->GetTeamId() == TEAM_HORDE)  // HORDE
+            if (!isPlanned && bot->GetTeamId() == TEAM_HORDE)  // HORDE
             {
                 bool gateOpen = false;
                 if (GameObject* pGO = bg->GetBGObject(BG_IC_GO_DOODAD_PORTCULLISACTIVE02))
@@ -3501,7 +3684,7 @@ bool BGTactics::selectObjective(bool reset)
                 }
             }
 
-            if (bot->GetTeamId() == TEAM_ALLIANCE)  // ALLIANCE
+            if (!isPlanned && bot->GetTeamId() == TEAM_ALLIANCE)  // ALLIANCE
             {
                 bool gateOpen = false;
                 if (GameObject* pGO = bg->GetBGObject(BG_IC_GO_HORDE_KEEP_PORTCULLIS))
@@ -3684,10 +3867,17 @@ bool BGTactics::moveToObjective(bool ignoreDist)
 
     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
     // The side has another task for this bot than the one it is under way for
-    std::optional<BgSide::Task> const task = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY) && pos.isSet()
-                                                 ? AI_VALUE(std::optional<BgSide::Task>, "side task")
-                                                 : std::nullopt;
-    if (task && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)
+    std::optional<BgSide::Task> const task =
+        pos.isSet() ? AI_VALUE(std::optional<BgSide::Task>, "side task") : std::nullopt;
+    // The other maps' goals may lie away from the task's own spot
+    bool const isWaiting = task && task->WaitsAt;
+    bool const isByTask = bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY || bgType == BATTLEGROUND_AV ||
+                          isWaiting ||
+                          (task && bgType == BATTLEGROUND_WS && task->Key.OrderedBy != BgSide::NO_MEMBER);
+    bool const setsOut = _waited && !isWaiting;
+    _waited = isWaiting;
+    if (task && (setsOut ||
+                 (isByTask && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)))
     {
         resetObjective();
         pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
@@ -3702,7 +3892,7 @@ bool BGTactics::moveToObjective(bool ignoreDist)
         // Use portals in Isle of Conquest Base
         if (bgType == BATTLEGROUND_IC)
         {
-            if (IsLockedInsideKeep())
+            if (!DefendsOwnKeep() && IsLockedInsideKeep())
                 return true;
         }
 
@@ -4659,6 +4849,33 @@ bool BGTactics::FightsForFlagFirst(GameObject const* flag)
     return enemies && around(AI_VALUE(GuidVector, "nearest friendly players")) + 1 < enemies + task->Spare - 1;
 }
 
+// In a fight at a place the one nobody hits goes to the banner: to stop it the enemy must leave the others alone
+bool BGTactics::PressesFlag()
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    // One whose capture was broken fights for a while: the capture takes ten seconds
+    constexpr uint32 fightsFor = 20000;
+    if (!task || !task->Presses || (_pressedMs && GetMSTimeDiffToNow(_pressedMs) < fightsFor) ||
+        !bot->getAttackers().empty() ||
+        BgSide::Straight(task->At, {bot->GetPositionX(), bot->GetPositionY()}) > BgSide::AT_PLACE)
+        return false;
+
+    bool isHeldForMe = false;
+    for (ObjectGuid const& guid : AI_VALUE(GuidVector, "nearest friendly players"))
+    {
+        Player* const player = ObjectAccessor::GetPlayer(*bot, guid);
+        if (!player || player == bot || !player->IsAlive() || !player->IsWithinDist(bot, BgSide::AT_PLACE))
+            continue;
+
+        if (PlaceHold::CapturedBy(player))
+            return false;
+
+        isHeldForMe |= player->IsInCombat();
+    }
+
+    return isHeldForMe;
+}
+
 /**
  * @brief Handles flag/base capturing gameplay in battlegrounds
  *
@@ -4766,6 +4983,12 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     if (ReturnToPlace() || (bgType != BATTLEGROUND_WS && StopCapture()))
         return true;
 
+    constexpr float pressReach = 25.0f;
+    bool const presses =
+        (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_IC || bgType == BATTLEGROUND_AV) && PressesFlag();
+    if (presses)
+        closeObjects = AI_VALUE(GuidVector, "nearest game objects no los");
+
     if (closeObjects.empty())
         return false;
 
@@ -4796,7 +5019,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
 
         // Check if we're in range (using double range for enemy detection)
         float const dist = bot->GetDistance(go);
-        if (flagRange && dist > flagRange * 2.0f)
+        if (flagRange && dist > (presses ? pressReach : flagRange * 2.0f))
         {
             continue;
         }
@@ -4806,9 +5029,16 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     }
 
     // If we found a valid flag/base to interact with
-    if (bgType != BATTLEGROUND_WS && bgType != BATTLEGROUND_AV)
+    if (bgType != BATTLEGROUND_WS && (bgType != BATTLEGROUND_AV || presses))
     {
-        if (targetFlag)
+        if (presses && targetFlag && bot->CanUseBattlegroundObject(targetFlag))
+        {
+            if (bot->GetDistance(targetFlag) > flagRange)
+                return MoveTo(bot->GetMapId(), targetFlag->GetPositionX(), targetFlag->GetPositionY(),
+                              targetFlag->GetPositionZ()) ||
+                       bot->isMoving();
+        }
+        else if (targetFlag && bgType != BATTLEGROUND_AV)
         {
             // Engage an enemy at the flag before attempting the capture
             if (Unit* enemy = PlaceHold::EnemyAtFlag(botAI, targetFlag, flagRange * 2.0f))
@@ -4957,6 +5187,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                 Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
                 spell->m_targets.SetGOTarget(go);
                 spell->prepare(&spell->m_targets);
+                if (presses)
+                    _pressedMs = getMSTime();
 
                 botAI->WaitForSpellCast(spell);
 
@@ -5338,6 +5570,18 @@ bool BGTactics::SeesEnemyNear(Position const& point, float range)
 }
 
 // check Isle of Conquest Keep position
+// Its task is inside its own keep: the way out is not for it
+bool BGTactics::DefendsOwnKeep()
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return false;
+
+    BgSide::PlaceId const keep = bot->GetBgTeamId() == TEAM_ALLIANCE ? NODE_TYPE_GRAVEYARD_A : NODE_TYPE_GRAVEYARD_H;
+    return task->Key.Place == BgSide::Isle::OUR_KEEP || task->Key.Place == BgSide::Isle::OUR_WALL ||
+           task->Key.Place == keep;
+}
+
 bool BGTactics::IsLockedInsideKeep()
 {
     Battleground* bg = bot->GetBattleground();
@@ -5514,7 +5758,8 @@ bool ArenaTactics::Execute(Event /*event*/)
     Unit* target = bot->GetVictim();
     if (target && !IsHiddenEnemyPlayer(bot, target))
     {
-        bool losBlocked = !bot->IsWithinLOSInMap(target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
+        bool losBlocked =
+            !Steering::SeesToAct(bot, target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
 
         if (losBlocked)
         {
@@ -5532,6 +5777,10 @@ bool ArenaTactics::Execute(Event /*event*/)
             }
         }
     }
+
+    // Positioning VP23: on guard the bot is not sent off to the middle
+    if (HiddenMemory::GuardStays(botAI))
+        return false;
 
     if (!bot->IsInCombat())
         return moveToCenter(bg);

@@ -33,6 +33,7 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SidePlan.h"
 #include "SpellAuras.h"
 #include "StatsWeightCalculator.h"
 
@@ -137,7 +138,11 @@ bool MarkEnding(uint32 guid)
 bool OnPvpMap(Player* bot)
 {
     Map* const map = bot->FindMap();
-    return map && map->IsBattlegroundOrArena();
+    if (map && map->IsBattlegroundOrArena())
+        return true;
+
+    // Wintergrasp's war is fought in the open world
+    return !bot->InBattleground() && SidePlans::InMatch(bot);
 }
 
 // The PvP plan each bot's last swap executed (world thread): `loadout plan` prints it, the way back takes the keys
@@ -189,7 +194,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.guid = item->GetGUID().GetCounter();
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
-    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
+    out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE) || proto->MaxCount == 1;
     out.score = calc.CalculatePiece(item, slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;
@@ -582,6 +587,25 @@ void QueueConverge(Player* bot)
         return;
 
     PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<LoadoutSwapOperation>(bot->GetGUID()));
+}
+
+bool ConvergeWhenAble(Player* bot, uint8_t group)
+{
+    using LoadoutRules::SwapStep;
+    if (!OwnsBuild(bot))
+        return true;
+
+    LoadoutRules::SwapInput const in = InputOf(bot, -1);
+    if (in.want != group)
+        return false;
+
+    bool const holds = !LoadoutStore::StoredSlots(bot, LoadoutStoreRules::PVP_SET).empty();
+    SwapStep const step = LoadoutRules::SwapStepOf(in, LoadoutRules::GearMatches(in.want, WearsPvpSet(bot), holds));
+    if (step == SwapStep::Swap)
+        QueueConverge(bot);
+
+    // A queued swap may yet meet a fight, so it is asked about again
+    return step != SwapStep::Defer && step != SwapStep::Wait && step != SwapStep::Swap;
 }
 
 void OnMapChanged(Player* bot)
