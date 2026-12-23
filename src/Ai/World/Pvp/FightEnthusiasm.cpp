@@ -137,13 +137,13 @@ std::atomic<ConfigValues const*> publishedValues{&defaultValues};
 EnthusiasmValues const& Values() { return publishedValues.load(std::memory_order_acquire)->enthusiasm; }
 
 // In PvP combat or holding an alive enemy player (or its pet) as its attack target, on an open-world map
-// (battlegrounds and arenas leave the value alone). The target is the victim, or what the AI holds as its current
-// target: a caster has no victim, and one whose casts do not reach a runner has no PvP combat either, so it chased
-// without draining (wp-leave run 4: a shaman and a priest)
+// (battlegrounds, arenas and Wintergrasp's war leave the value alone). The target is the victim, or what the AI holds
+// as its current target: a caster has no victim, and one whose casts do not reach a runner has no PvP combat either, so
+// it chased without draining (wp-leave run 4: a shaman and a priest)
 bool EngagedNow(PlayerbotAI* botAI, Player* bot)
 {
     Map const* const map = bot->GetMap();
-    bool const openWorld = map && !map->Instanceable();
+    bool const openWorld = map && !map->Instanceable() && !SidePlans::InMatch(bot);
     bool const pvpCombat = openWorld && !bot->GetCombatManager().GetPvPCombatRefs().empty();
     // The target only when the references do not answer already (most ticks of an engaged bot)
     Unit* held = openWorld && !pvpCombat ? bot->GetVictim() : nullptr;
@@ -742,7 +742,12 @@ void NoteEnthusiasmDeath(Player* killer, Player* killed)
     }
 }
 
-bool OpenWorld(Map const* map) { return map && !map->Instanceable(); }
+// A death there drains the willingness; one in a match, Wintergrasp's war too, does not
+bool DiedInOpenWorld(Player const* killed)
+{
+    Map const* const map = killed->GetMap();
+    return map && !map->Instanceable() && !SidePlans::InMatch(killed);
+}
 
 class WorldPvpPlayerScript : public PlayerScript
 {
@@ -755,7 +760,7 @@ public:
     // The player's map thread
     void OnPlayerPVPKill(Player* killer, Player* killed) override
     {
-        if (!killer || !killed || !OpenWorld(killer->GetMap()))
+        if (!killer || !killed || !DiedInOpenWorld(killed))
             return;
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp hooks")
                                                         : nullptr);
@@ -767,7 +772,7 @@ public:
     void OnPlayerKilledByCreature(Creature* killer, Player* killed) override
     {
         Player* const owner = killer ? killer->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-        if (!owner || !killed || owner == killed || !OpenWorld(killed->GetMap()))
+        if (!owner || !killed || owner == killed || !DiedInOpenWorld(killed))
             return;
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp hooks")
                                                         : nullptr);
