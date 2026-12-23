@@ -70,6 +70,9 @@ DemandAnswer const& DemandOf(PlayerbotAI* botAI, std::uint32_t entry = 0);
 DemandVerdict DemandVerdictOf(PlayerbotAI* botAI, std::uint32_t entry);
 // One unit's worth to the bot (ItemWorth's useWorthEach), 0: not demand's item
 std::uint32_t DemandWorthEach(PlayerbotAI* botAI, std::uint32_t entry);
+// Whether a raid is set for the bot (PvE development WPE33): it serves a live purpose Raid. Demand then wants raid
+// amounts (RaidUsePerHour). Any thread that may read the bot's group
+bool RaidSet(Player const* bot);
 // Whether demand answers for this bot: a persistent bot and a built index
 bool DemandAnswers(PlayerbotAI* botAI);
 // The units of the item the bags carry that are kept stock (planner PN49, WorldTravel::KeptUnits): every

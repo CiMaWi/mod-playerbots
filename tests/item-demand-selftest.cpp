@@ -384,6 +384,44 @@ void BuffCases()
           "well-fed: the meal fills the well_fed slot (2 kept of 3)");
 }
 
+// A set raid raises the use items' amounts by role (PvE development WPE33): more potions, buffs a vendor sells bought
+// with none held; food and water unchanged
+void RaidCases()
+{
+    Holding offers;
+    offers.Offer(SUPERIOR_HEALING);
+    offers.Offer(SUPERIOR_MANA);
+    offers.Offer(MAMMOTH_MEAL);
+    auto const ask = [&offers](std::uint8_t cls, Role role, bool raid, float thrift = 0.0f)
+    {
+        DemandInput input = Bot(cls, 80, role, offers, thrift);
+        input.raidSet = raid;
+        return Demand(input);
+    };
+    DemandAnswer const plain = ask(1, Role::Tank, false);
+    DemandAnswer const tank = ask(1, Role::Tank, true);
+    DemandAnswer const melee = ask(1, Role::Melee, true);
+    DemandAnswer const healer = ask(5, Role::Healer, true);
+    DemandAnswer const caster = ask(8, Role::Caster, true);
+    Show("warrior tank 80, a set raid", tank);
+    Show("priest healer 80, a set raid", healer);
+    Check(LineOf(tank, DemandSlot::Heal).wantedStock > LineOf(melee, DemandSlot::Heal).wantedStock &&
+              LineOf(melee, DemandSlot::Heal).wantedStock > LineOf(plain, DemandSlot::Heal).wantedStock,
+          "raid: more healing potions than without one, a tank the most");
+    Check(LineOf(healer, DemandSlot::Mana).wantedStock > LineOf(caster, DemandSlot::Mana).wantedStock &&
+              LineOf(tank, DemandSlot::Mana).wantedStock == 0,
+          "raid: a healer wants the most mana potions, a warrior none");
+    Check(LineOf(plain, DemandSlot::WellFed).buyUnits == 0 && LineOf(tank, DemandSlot::WellFed).buyUnits > 0,
+          "raid: buff food none of which is held is a vendor buy only with a raid set");
+    Check(LineOf(tank, DemandSlot::Food).wantedStock == LineOf(plain, DemandSlot::Food).wantedStock &&
+              LineOf(healer, DemandSlot::Drink).wantedStock ==
+                  LineOf(ask(5, Role::Healer, false), DemandSlot::Drink).wantedStock,
+          "raid: food and water are wanted as before");
+    Check(LineOf(ask(1, Role::Tank, true, -1.0f), DemandSlot::Heal).wantedStock <
+              LineOf(tank, DemandSlot::Heal).wantedStock,
+          "raid: a spendthrift still keeps less than the average bot");
+}
+
 void FoodCases()
 {
     Holding holding;
@@ -2491,6 +2529,7 @@ int main(int argc, char** argv)
         HealCases();
         ManaCases();
         BuffCases();
+        RaidCases();
         FoodCases();
         UpkeepCases();
         StockLifeCases();

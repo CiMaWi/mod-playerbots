@@ -20,6 +20,7 @@
 #include "BotTraitMgr.h"
 #include "CraftedUses.h"
 #include "GlyphReader.h"
+#include "GroupPurposeMgr.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
 #include "ItemMarketRules.h"
@@ -364,6 +365,7 @@ DemandInput InputOf(PlayerbotAI* botAI, Player* bot, Role role, DemandList const
     input.earnCopperPerMinute = static_cast<std::uint32_t>(std::clamp(rates.EarnCopperPerMinute, 0.0f, 4294967295.0f));
     input.deathCopper = DeathCopper(input.earnCopperPerMinute, 0);
     input.persistent = botAI->KeepsPossessions();
+    input.raidSet = RaidSet(bot);
     input.control = InControl(botAI, bot);
     for (std::size_t i = 0; i < input.upkeepUsePerHour.size() && i < measure.UsePerHour.size(); ++i)
         input.upkeepUsePerHour[i] = measure.UsePerHour[i];
@@ -396,6 +398,12 @@ std::uint32_t HeldCount(std::vector<DemandHeld> const& held, std::uint32_t entry
     return 0;
 }
 }  // namespace
+
+bool RaidSet(Player const* bot)
+{
+    std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+    return purpose && purpose->kind == GroupPurposeRules::Kind::Raid;
+}
 
 bool DemandAnswers(PlayerbotAI* botAI)
 {

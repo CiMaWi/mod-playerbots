@@ -214,6 +214,7 @@ struct DemandInput
     std::uint32_t deathCopper{0};
     bool persistent{false};
     bool control{false};  // the control cohort (WI.10): the same answer, printed
+    bool raidSet{false};  // a raid is set for the bot (PvE development WPE33): raid amounts by role
     std::array<float, Planner::UPKEEP_STOCK_COUNT> upkeepUsePerHour{};  // SlotMeasure::UsePerHour; 0: the default
     std::array<float, DEMAND_SLOT_COUNT> slotUsePerHour{};              // a measured slot rate; 0: none
     std::span<UsableEntry const> list;
@@ -334,6 +335,28 @@ constexpr bool IsBuffDemandSlot(DemandSlot slot)
 }
 
 constexpr bool IsCoatDemandSlot(DemandSlot slot) { return slot == DemandSlot::CoatMain || slot == DemandSlot::CoatOff; }
+
+// Use per hour a set raid asks for, by the bot's role (PvE development WPE33): a floor under the measured or default
+// rate, so thrift and the stock cap still shape the stock; 0: the raid asks nothing of the slot. A tank drinks more
+// healing potions, a healer more mana potions
+constexpr float RaidUsePerHour(DemandSlot slot, Role role, bool usesMana)
+{
+    switch (slot)
+    {
+        case DemandSlot::Heal:
+            return role == Role::Tank ? 5.0f : 3.0f;
+        case DemandSlot::Mana:
+            return !usesMana ? 0.0f : (role == Role::Healer ? 6.0f : 3.0f);
+        case DemandSlot::Flask:
+        case DemandSlot::BattleElixir:
+        case DemandSlot::GuardianElixir:
+            return 1.0f;
+        case DemandSlot::WellFed:
+            return 2.0f;
+        default:
+            return 0.0f;
+    }
+}
 
 // The upkeep stock kind a slot's stock is (NE8a: the cap's stack, the use measure's kind): food, water, poison for
 // the hands, a use item for every other slot
@@ -705,9 +728,10 @@ inline DemandAnswer Demand(DemandInput const& input)
     {
         // A buff none of is held is no vendor buy, and a buff food none of is held no craft: a market's business
         // (MarketWants) and the cooks' (EC.14)
+        // (a set raid's buffs are bought from a vendor who sells them too)
         if (!item.entry.count && IsBuffDemandSlot(item.slot))
         {
-            item.offered = false;
+            item.offered = item.offered && input.raidSet && RaidUsePerHour(item.slot, input.role, input.usesMana) > 0;
             item.made = item.made && item.slot != DemandSlot::WellFed;
         }
         DemandDetail::Judge(input, bot, hands, item);
@@ -915,6 +939,8 @@ inline DemandAnswer Demand(DemandInput const& input)
         }
         else
             line.usePerHour = DEMAND_USE_PER_HOUR[s];
+        if (input.raidSet)
+            line.usePerHour = std::max(line.usePerHour, RaidUsePerHour(slot, input.role, input.usesMana));
         if (!rogueHand || slotMeasured)
         {
             std::uint32_t const mainCap = (poisonCap + 1) / 2;

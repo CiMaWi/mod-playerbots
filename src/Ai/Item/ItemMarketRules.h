@@ -243,9 +243,10 @@ inline std::vector<MarketWant> MarketWants(DemandInput const& input, std::span<M
     {
         std::size_t const s = static_cast<std::size_t>(slot);
         DemandLine const& line = demand.lines[s];
-        float const rate = std::isfinite(input.slotUsePerHour[s]) && input.slotUsePerHour[s] > 0.0f
-                               ? input.slotUsePerHour[s]
-                               : DEMAND_USE_PER_HOUR[s];
+        float rate = std::isfinite(input.slotUsePerHour[s]) && input.slotUsePerHour[s] > 0.0f ? input.slotUsePerHour[s]
+                                                                                              : DEMAND_USE_PER_HOUR[s];
+        if (input.raidSet)
+            rate = std::max(rate, RaidUsePerHour(slot, input.role, input.usesMana));
         std::uint32_t const stock =
             UpkeepNeeds::StockUnits(rate, input.thrift, UpkeepNeeds::StockCap(StockKindOf(slot)));
         MarketDetail::Picked picked;
