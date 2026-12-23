@@ -2788,6 +2788,7 @@ FightPlaceRules::Why KeepFight(PlayerbotAI* botAI, Player* bot, Store& store, st
     // before this step
     bool const behind = store.stand && FightStandRules::HoldsBot(store.stand->state.stance);
     f.standHolds = store.stand && store.stand->holds;
+    f.standYields = f.standHolds && store.stand->state.stance == FightStandRules::Stance::StepOut;
     f.otherSource = !OnlyFightSources(store.list) || behind;
     f.foreignMoves = foreign;
     f.foreignEnds = generator != CHASE_MOTION_TYPE && generator != FOLLOW_MOTION_TYPE;
@@ -3462,6 +3463,9 @@ std::size_t OutFacts(PlayerbotAI* botAI, Player* bot, Store& store, std::span<Fi
     wish.most = reach - FightStandRules::OUT_SPARE_YARDS;
     wish.walk = FightStandRules::OUT_WALK_YARDS;
     wish.from = out ? stand.outFrom : f.at;
+    // Too far for any point: no floor and no walk is asked
+    if (FightStandRules::Yards(f.at, wish.target) > wish.most + wish.walk)
+        return asked;
     if (patient)
     {
         wish.hasMate = true;

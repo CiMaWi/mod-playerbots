@@ -1558,8 +1558,7 @@ void Outward(Tally& tally, int seeds, bool prints)
     if (prints)
         std::printf(
             "toward an enemy: %ld have a point, found %.0f %%, in the first look %.0f %%, %.2f looks; within 3 yd of "
-            "the "
-            "nearest %.0f %%; the mate in sight %.0f %% of those where it can be\n",
+            "the nearest %.0f %%; the mate in sight %.0f %% of those where it can be\n",
             exist, 100.0 * static_cast<double>(found) / static_cast<double>(std::max(1L, exist)),
             100.0 * static_cast<double>(first) / static_cast<double>(std::max(1L, exist)),
             static_cast<double>(looks) / static_cast<double>(std::max(1L, exist)),

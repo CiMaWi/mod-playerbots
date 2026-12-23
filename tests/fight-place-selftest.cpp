@@ -853,6 +853,22 @@ void Hidden()
     int const back = Find(s, Rank::FightBack, SR::Kind::FartherThan);
     Check(14, back >= 0 && s.entries[back].range < 7.0f && w.memory.back.yards <= 0.0f && w.memory.back.ended,
           "a back step ends, the keep-out of the enemy's reach stays");
+    // A held enemy that is after the bot: a hide begins no step back, a step out for a control does (VP18b)
+    for (bool const yields : {false, true})
+    {
+        w = Base(FP::Role::Healer, 30.0f, 4.0f, 0.0f);
+        w.f.enemyId = 1;
+        w.f.enemyReach = 5.0f;
+        w.f.enemyMoves = false;
+        w.f.enemyHoldEnds = true;
+        w.f.hardFight = w.f.enemyIsPlayers = true;
+        UnitOf(w, 1).targetsBot = true;
+        w.f.standHolds = true;
+        w.f.standYields = yields;
+        Step(w, s, false);
+        Check(14, (w.memory.back.yards > 0.0f) == yields && !rows(Rank::FightReach, SR::Kind::Within),
+              "a step back is seen on a step out alone, the reach on neither");
+    }
 }
 
 // CF.114: a point move of other code that has the bot ends the place row and its tries; the row comes back only when
@@ -2966,7 +2982,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 61> MUTANTS{{
+constexpr std::array<MutantRow, 62> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -3025,6 +3041,7 @@ constexpr std::array<MutantRow, 61> MUTANTS{{
     {FP::Mutant::HardByUnseen, "counts a player the bot does not perceive", 13},
     {FP::Mutant::ReachWhileHidden, "walks a bot behind cover back into sight", 14},
     {FP::Mutant::HoldsWhileHidden, "stops a bot on its way behind cover", 14},
+    {FP::Mutant::StepOutStaysStruck, "begins no step back on a step out", 14},
     {FP::Mutant::PlaceForgetsHealer, "goes behind the target out of its healer's sight", 0},
     {FP::Mutant::PlaceNeedsHealer, "leaves the place though the healer does not see it anyway", 0},
     {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},

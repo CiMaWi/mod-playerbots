@@ -118,13 +118,12 @@ constexpr std::uint32_t STRIKES_MAX = 2;
 constexpr std::uint32_t CIRCLE_MAX_MS = 20000;
 constexpr std::uint32_t AGAIN_MS = 8000;  // [E] no other circle for so long after one
 // StepOut (§1.20); its line for the members' health is PATIENT_LINE_PCT
-constexpr float OUT_WALK_YARDS = 14.0f;      // [E] the walk to the point at most: 2 s
-constexpr float OUT_SPARE_YARDS = 3.0f;      // [E] the point lies this far within the control's reach ...
-constexpr float OUT_THERE_YARDS = 1.0f;      // ... and the bot stands for the cast from this far within it on
-constexpr std::uint32_t OUT_MAX_MS = 5000;   // [E] so long it waits for its control to go out
-constexpr std::uint32_t OUT_REST_MS = 8000;  // [E] no other step out for so long after one
-constexpr std::uint32_t OUT_KNOWN_MS =
-    2000;  // [E] an enemy neither the bot nor its patient has seen for longer is none
+constexpr float OUT_WALK_YARDS = 14.0f;       // [E] the walk to the point at most: 2 s
+constexpr float OUT_SPARE_YARDS = 3.0f;       // [E] the point lies this far within the control's reach ...
+constexpr float OUT_THERE_YARDS = 1.0f;       // ... and the bot stands for the cast from this far within it on
+constexpr std::uint32_t OUT_MAX_MS = 5000;    // [E] so long it waits for its control to go out
+constexpr std::uint32_t OUT_REST_MS = 8000;   // [E] no other step out for so long after one
+constexpr std::uint32_t OUT_KNOWN_MS = 2000;  // [E] an enemy unseen by the bot and its patient for longer is none
 static_assert(OUT_SPARE_YARDS > OUT_THERE_YARDS + NEAR_RADIUS, "else the bot rests at its point and is not there");
 static_assert(OUT_WALK_YARDS <= FightCoverRules::SEARCH_WALK_YARDS, "else no floor holds the walk");
 static_assert(OUT_WALK_YARDS / FightPlaceRules::RUN_SPEED * 1000.0f < OUT_MAX_MS / 2, "else no time for the cast");
