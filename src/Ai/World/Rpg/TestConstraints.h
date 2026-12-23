@@ -203,6 +203,9 @@ constexpr Set ISOLATED = Bit(65);
 // "questing only" for this bot alone (Playerbots.Test.QuestingOnly, WQ37, does it for every bot), so a scenario that
 // needs it shares a server start with any other (bit 66)
 constexpr Set QUESTONLY = Bit(66);
+// the planner offers no move to a far place (events WHE3d), so a case's bot plans the quests where the case put it (bit
+// 67)
+constexpr Set NOFAR = Bit(67);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -354,6 +357,8 @@ constexpr Row ROWS[] = {
     {"questonly", Kind::Other, QUESTONLY,
      "questing only (QuestingOnly: planner situation and idle pick): as Playerbots.Test.QuestingOnly, for this bot; "
      "nothing to apply"},
+    {"nofar", Kind::Other, NOFAR,
+     "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -592,6 +597,8 @@ inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
 inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
 // nozonedraw, read where the planner's situation is built (Goals::Situation::noZoneDraw; nothing to apply or undo)
 inline bool ZoneDrawHeld(Set set) { return (set & NOZONEDRAW) != 0; }
+// nofar, read where the planner's situation is built (Goals::Situation::noFar; nothing to apply or undo)
+inline bool FarHeld(Set set) { return (set & NOFAR) != 0; }
 // quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
 // undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
 inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }

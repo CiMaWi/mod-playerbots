@@ -379,6 +379,15 @@ Unit* PartyMemberToHealReach::Calculate()
     return unit ? unit : patient;
 }
 
+bool PartyMemberToHeal::PatientCritical(PlayerbotAI* botAI)
+{
+    if (!PlayerbotAI::IsHeal(botAI->GetBot()))
+        return false;
+    PartyMemberToHeal* const pick =
+        dynamic_cast<PartyMemberToHeal*>(botAI->GetAiObjectContext()->GetValue<Unit*>("party member to heal"));
+    return pick && pick->Get() && pick->Facts().eff == HealRules::Tier::Critical;
+}
+
 bool PartyMemberToHeal::Heals(SpellInfo const* info)
 {
     if (!info)

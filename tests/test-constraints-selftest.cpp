@@ -469,6 +469,11 @@ bool RowWorks(Row const& row)
         return untouched && ZoneDrawHeld(NOZONEDRAW) && ZoneDrawHeld(HOLD | NOZONEDRAW) && !ZoneDrawHeld(0) &&
                !ZoneDrawHeld(STATES & ~NOZONEDRAW) && !ZoneDrawHeld(HOLD) && !DrawHeld(NOZONEDRAW) &&
                !ZoneDrawHeld(NODRAW) && !(NOZONEDRAW & HOLD) && !EndsStatus(0, NOZONEDRAW);
+    // Only nofar keeps the planner's far option from the bot (events WHE3d): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "nofar")
+        return untouched && FarHeld(NOFAR) && FarHeld(HOLD | NOFAR) && !FarHeld(0) && !FarHeld(STATES & ~NOFAR) &&
+               !FarHeld(HOLD) && !(NOFAR & HOLD) && !EndsStatus(0, NOFAR);
     // A bot forms questing groups while free forming is on, an isolated one only under qgroups (groups and guilds
     // WS13c, WS.31, WS.45; consolidation-3 CN19b): nothing on the bot changes, the hold never sets it, ends no status
     if (name == "qgroups")
@@ -681,7 +686,7 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly",
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly, nofar",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

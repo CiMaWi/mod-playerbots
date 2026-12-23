@@ -27,6 +27,12 @@ class CastExposeArmorAction : public CastDebuffSpellAction
 {
 public:
     CastExposeArmorAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "expose armor", false, 25.0f) {}
+    // Only for a durable target (KC.204), and no player is one: the base's life time skips players (KC.268)
+    bool isUseful() override
+    {
+        Unit* target = GetTarget();
+        return target && !target->IsPlayer() && CastDebuffSpellAction::isUseful();
+    }
 };
 
 class CastRuptureAction : public CastDebuffSpellAction
@@ -39,6 +45,19 @@ class CastKidneyShotAction : public CastMeleeSpellAction
 {
 public:
     CastKidneyShotAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "kidney shot") {}
+};
+
+// KC.202: Kidney Shot as the stun that saves health, on the base's relieve pick (`relieve target`), in melee reach;
+// useful only while the pick's victim is below the medium health line: the stun spends the finishers' points
+class CastKidneyShotReliefAction : public CastRelieveSpellAction
+{
+public:
+    CastKidneyShotReliefAction(PlayerbotAI* botAI) : CastRelieveSpellAction(botAI, "kidney shot")
+    {
+        range = ATTACK_DISTANCE;
+    }
+
+    bool isUseful() override;
 };
 
 #endif
