@@ -72,6 +72,8 @@ struct Rules
     float LaneWorth = 3.0f;  // enemies the damaged gate may have more than the other
     float LaneStick = 8.0f;  // and the gate the company is at already
     float OnFootSeconds = 45.0f;
+    int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
+    bool SalliesOut = false;  // the guards of a gate meet who shoots at it instead of waiting behind it
 };
 
 // The lines of gates from the beach inwards
@@ -232,6 +234,7 @@ private:
         std::array<int, 2> const gates = {first, second};
         int const count = first == second ? 1 : 2;
         std::array<int, 2> danger = {};
+        std::array<Point, 2> stands = {_field.Gates[first].Behind, _field.Gates[second].Behind};
         for (int i = 0; i < count; ++i)
         {
             Gate const& gate = _field.Gates[gates[i]];
@@ -251,7 +254,10 @@ private:
                 Add(TaskKind::Gunner, gates[i], *gate.Guns, std::min(_rules.Gunners, gate.GunsLeft), WORTH_GUNS);
 
             if (nearest)
-                Add(TaskKind::HuntEngine, gates[i], *nearest, std::max(_hands / 3, 2), WORTH_HUNT);
+                Add(TaskKind::HuntEngine, gates[i], *nearest, std::max(_hands / _rules.HunterShare, 2), WORTH_HUNT);
+
+            if (_rules.SalliesOut && danger[i])
+                stands[i] = nearest ? *nearest : gate.Before;
         }
 
         // Before anything shows both gates get the same, later each by what comes there
@@ -261,7 +267,7 @@ private:
         {
             int const share = count == 1 ? free : all ? free * danger[i] / all : (free + 1 - i) / 2;
             if (share)
-                Add(TaskKind::Guard, gates[i], _field.Gates[gates[i]].Behind, share, WORTH_GATE);
+                Add(TaskKind::Guard, gates[i], stands[i], share, WORTH_GATE);
         }
     }
 

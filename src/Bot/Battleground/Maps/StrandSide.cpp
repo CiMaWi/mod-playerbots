@@ -98,8 +98,9 @@ public:
 
         field.Relic = Strand::ObjectAt(BG_SA_TITAN_RELIC);
         state.Named.push_back({Strand::RELIC, field.Relic, field.Attack ? Side::Them : Side::Us});
-        if (field.Runs)
-            state.Extra = Strand::Tasks(state, field);
+        // The defenders are let out before the attackers land
+        if (field.Runs || !field.Attack)
+            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant));
 
         return {};
     }
@@ -115,6 +116,16 @@ public:
     }
 
 private:
+    static Strand::Rules NumbersOf(uint8 variant)
+    {
+        Strand::Rules rules;
+        rules.SalliesOut = variant == 1 || variant == 2;
+        if (variant == 2 || variant == 3)
+            rules.HunterShare = 1;
+
+        return rules;
+    }
+
     static void Count(Battleground& bg, uint32 number, bool isOurs, Strand::Park& park, std::vector<Point>& theirs)
     {
         // GetBGCreature reports every engine that is not built yet as an error

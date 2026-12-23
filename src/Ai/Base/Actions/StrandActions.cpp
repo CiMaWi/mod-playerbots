@@ -68,11 +68,17 @@ bool StrandTaskAction::isUseful()
 {
     Battleground* const bg = bot->GetBattleground();
     BattlegroundSA* const strand = bg ? bg->ToBattlegroundSA() : nullptr;
-    if (!strand || bg->GetStatus() != STATUS_IN_PROGRESS || !strand->IsRoundRunning() || !bot->IsAlive())
+    if (!strand || !bot->IsAlive())
+        return false;
+
+    // The defenders take up their places while the attackers are still at sea
+    bool const isAttacker = strand->GetAttackers() == bot->GetBgTeamId();
+    bool const isRunning = bg->GetStatus() == STATUS_IN_PROGRESS && strand->IsRoundRunning();
+    if (!isRunning && (isAttacker || bg->GetStatus() == STATUS_WAIT_LEAVE))
         return false;
 
     // On foot a fight comes first; whoever opens the relic goes on with it
-    return bot->GetVehicle() || !bot->IsInCombat() || strand->GetAttackers() == bot->GetBgTeamId();
+    return bot->GetVehicle() || !bot->IsInCombat() || isAttacker;
 }
 
 bool StrandTaskAction::Execute(Event /*event*/)

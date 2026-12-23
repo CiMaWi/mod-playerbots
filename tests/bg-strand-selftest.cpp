@@ -139,6 +139,15 @@ void TestDefence()
     Check(hunt && hunt->Wanted == 5 && hunt->At.Y == -90, "a third hunts the one nearest to the gate");
     Check(Hands(tasks) == 15, "everybody has something to do");
 
+    Check(second && second->At.X == 960, "its guards wait behind it");
+    Strand::Rules sally;
+    sally.SalliesOut = true;
+    sally.HunterShare = 1;
+    tasks = Strand::Tasks(state, field, sally);
+    Check(Find(tasks, TaskKind::HuntEngine, 1)->Wanted == 15, "or everybody goes for the engine");
+    sally.HunterShare = 3;
+    Check(Find(Strand::Tasks(state, field, sally), TaskKind::Guard, 1)->At.Y == -90, "or the guards meet it");
+
     field.TheirEngines.clear();
     field.Gates[1].State = Strand::GateState::Broken;
     tasks = Strand::Tasks(state, field);
