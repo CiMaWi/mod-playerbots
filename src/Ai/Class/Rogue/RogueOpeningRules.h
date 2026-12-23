@@ -23,6 +23,10 @@ inline constexpr std::uint32_t ASKED_MS = 1000;
 // At or below this health a Vanish buys the second opening; above it the first still runs
 inline constexpr float SECOND_OPENING_HEALTH = 60.0f;
 
+// The points on a player: at this many the stun, from this many on no Slice and Dice
+inline constexpr std::uint8_t STUN_POINTS = 4;
+inline constexpr std::uint8_t FINISH_POINTS = 3;
+
 struct OpeningHold
 {
     std::uint32_t reachedMs{0};  // since when the target stands in reach, 0: it does not

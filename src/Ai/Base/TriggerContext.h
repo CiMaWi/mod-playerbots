@@ -41,7 +41,6 @@
 #include "TrinketStrategy.h"
 #include "UseBuffsStrategy.h"
 #include "WaitForAttackTriggers.h"
-#include "Ward.h"
 #include "WorldPvpStrategy.h"
 
 class PlayerbotAI;
@@ -197,7 +196,6 @@ public:
 
         creators["no drink"] = &TriggerContext::no_drink;
         creators["no food"] = &TriggerContext::no_food;
-        creators["gates open soon"] = &TriggerContext::gates_open_soon;
 
         creators["behind target"] = &TriggerContext::behind_target;
         creators["not behind target"] = &TriggerContext::not_behind_target;
@@ -235,6 +233,8 @@ public:
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
+        creators["opening stun"] = &TriggerContext::opening_stun;
+        creators["gates open soon"] = &TriggerContext::gates_open_soon;
         creators["bg invite active"] = &TriggerContext::bg_invite_active;
         creators["inside bg"] = &TriggerContext::inside_bg;
         creators["player has no flag"] = &TriggerContext::player_has_no_flag;
@@ -301,6 +301,7 @@ public:
         creators["errands status"] = &TriggerContext::errands_status;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
+        creators["kill on the way"] = &TriggerContext::kill_on_the_way;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
         creators["visit active"] = &TriggerContext::visit_active;
@@ -369,7 +370,6 @@ private:
     static Trigger* not_behind_target(PlayerbotAI* botAI) { return new IsNotBehindTargetTrigger(botAI); }
     static Trigger* not_facing_target(PlayerbotAI* botAI) { return new IsNotFacingTargetTrigger(botAI); }
     static Trigger* no_drink(PlayerbotAI* botAI) { return new NoDrinkTrigger(botAI); }
-    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* no_food(PlayerbotAI* botAI) { return new NoFoodTrigger(botAI); }
     static Trigger* LightAoe(PlayerbotAI* botAI) { return new LightAoeTrigger(botAI); }
     static Trigger* MediumAoe(PlayerbotAI* botAI) { return new MediumAoeTrigger(botAI); }
@@ -486,6 +486,8 @@ private:
     static Trigger* new_player_nearby(PlayerbotAI* botAI) { return new NewPlayerNearbyTrigger(botAI); }
     static Trigger* bg_waiting(PlayerbotAI* botAI) { return new BgWaitingTrigger(botAI); }
     static Trigger* bg_active(PlayerbotAI* botAI) { return new BgActiveTrigger(botAI); }
+    static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
+    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* bg_invite_active(PlayerbotAI* botAI) { return new BgInviteActiveTrigger(botAI); }
     static Trigger* inside_bg(PlayerbotAI* botAI) { return new InsideBGTrigger(botAI); }
     static Trigger* player_has_no_flag(PlayerbotAI* botAI) { return new PlayerHasNoFlag(botAI); }
@@ -543,6 +545,7 @@ private:
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
+    static Trigger* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }

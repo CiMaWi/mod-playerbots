@@ -16,9 +16,11 @@
 
 #include "AuctionLineTypes.h"
 #include "BankMailTypes.h"
+#include "CraftLineTypes.h"
 #include "CraftRules.h"
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "SaleOrderTypes.h"
 #include "UnspentRules.h"
 #include "VisitState.h"
 
@@ -116,6 +118,8 @@ struct CraftVisitData
     uint32 sourceBefore{0};   // the first reagent's or the processed item's count before the cast
     int32 lastResult{-1};     // the last refused cast's SpellCastResult, -1 = none
     uint32 fire{0};           // the spell that lights the station where the bot stands first (WR15); 0: none or lit
+    bool forSale{false};      // the casts are for sale, set as the visit begins (EC40b)
+    uint64 copperEach{0};     // a product's materials' cost then, copper (AuctionMemory::Made)
 };
 
 // What the rows of an ask say beside its terms (auction house AH14c): whether its price was made up, the percent one
@@ -171,11 +175,19 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
+    // Economy EC55b (EC.22): the bag and the piece of gear a crafter could make that the bot asks for at this visit
+    // (CraftedAsks.h), each chosen once; 0 = none. gearOffered: a bit per slot the visit found an offer for
+    bool bagAskBuilt{false};
+    uint32 bagAsk{0};
+    uint32 bagAskWorth{0};
+    uint32 gearAsk{0};
+    uint32 gearOffered{0};
     // Resale (AH22): a flipper's lines, built once after the gear lines (AuctionVisit.cpp BuildResaleLines); one
     // purchase per visit
     std::vector<AuctionRules::BuyLine> resaleLines;
     bool resaleBuilt{false};
     bool resaleTaken{false};
+    bool saleBuilt{false};  // economy EC40b: the sale orders (BotBankMail::saleRun) built once, after the resale lines
     // Profession coverage WPC18: the green the visit's line names, to disenchant for its path (AuctionVisit.cpp
     // BuildGreenLine, built once with the gear lines); 0 = none
     uint32 greenItem{0};
@@ -193,6 +205,7 @@ struct AuctionVisitData
     uint8 awaitOwner{0};                  // AuctionRules::LineOwner (the factor row, AH11e)
     uint32 awaitWorth{0};  // the drawn worth for the units the lot covers, copper at the neutral exchange
     uint32 awaitUnits{0};  // the lot's units
+    uint8 awaitSlot{AuctionRules::NO_USE_SLOT};  // the line's use slot (the buy row)
     bool awaitBag{false};
     bool awaitGear{false};
     bool awaitResale{false};
@@ -231,6 +244,11 @@ struct TownRun
     uint32 lastRecipe{0};
     std::vector<std::pair<uint32, uint32>> held;    // per reagent: units in the bags, the bank and the mail at the plan
     std::vector<std::pair<uint32, uint32>> vendor;  // per reagent: the units the plan buys at a supply vendor (EC21)
+    // Economy EC61: the line this run was planned from, its craft's visit running, and a visit of the trip that was
+    // interrupted since the plan
+    WorldTravel::CraftTried planned;
+    bool open{false};
+    bool cut{false};
 };
 
 struct BotBankMail
@@ -244,6 +262,8 @@ struct BotBankMail
     AuctionVisitData auctionData;
     StrengthTrip strengthTrip;
     TownRun townRun;
+    WorldTravel::CraftTried triedRun;  // economy EC61: the line of the last town run that made nothing
+    SaleInputs::Run saleRun;           // economy EC40b: the products the trip buys inputs for, crafts and posts
     // Planner PN9: the crafts whose last visit made nothing for the station's or the core's own answer, each with the
     // state it ended at; the craft queue skips them until that state changes (CraftVisit.cpp, QueuedCraft)
     std::vector<CraftRules::FailedCraft> failedCrafts;

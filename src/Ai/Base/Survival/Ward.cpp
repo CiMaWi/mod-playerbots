@@ -80,11 +80,3 @@ bool WardBareTrigger::IsActive()
     Battleground const* const bg = bot->GetBattleground();
     return bg && (bg->isArena() || bg->GetStatus() == STATUS_WAIT_JOIN) && bot->GetGroup() && BuffTrigger::IsActive();
 }
-
-bool GatesOpenSoonTrigger::IsActive()
-{
-    // a stealthed rogue is done: its stealth action would cast again (it asks no aura in an arena)
-    Battleground const* const bg = bot->GetBattleground();
-    return bg && bg->isArena() && !bot->HasStealthAura() && bg->GetStatus() == STATUS_WAIT_JOIN &&
-           bg->GetStartDelayTime() > 0 && bg->GetStartDelayTime() <= LAST_MS;
-}

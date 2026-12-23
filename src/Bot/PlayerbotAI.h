@@ -147,6 +147,10 @@ namespace TargetPick
 struct State;
 }
 
+namespace TeamRead
+{
+struct Store;
+}
 namespace HiddenMemory
 {
 struct Store;  // closed: only HiddenMemory.cpp knows it
@@ -949,6 +953,8 @@ public:
     // What the bot saw of its enemies (EnemyPicture.h), made at the first note or question in a fight with
     // players; not saved
     std::unique_ptr<EnemyPicture::Store> enemyPicture;
+    // How the bot reads its team's fight in an arena (TeamRead.h), made when first asked; not saved
+    std::unique_ptr<TeamRead::Store> teamRead;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

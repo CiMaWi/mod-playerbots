@@ -67,17 +67,4 @@ private:
     WardOf const of;
 };
 
-// PvP survival (VR16): the last seconds before the gates of an arena open: a short protection put up now covers the
-// first exchange, and its cooldown runs while the sides walk (in a battleground the walk outlasts it). A buff needs
-// more than 30 s left when the gates open: the arena removes the others. A rogue goes into stealth now.
-class GatesOpenSoonTrigger : public Trigger
-{
-public:
-    static constexpr int32 LAST_MS = 12 * IN_MILLISECONDS;
-
-    GatesOpenSoonTrigger(PlayerbotAI* botAI) : Trigger(botAI, "gates open soon") {}
-
-    bool IsActive() override;
-};
-
 #endif

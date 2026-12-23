@@ -373,21 +373,34 @@ void FillBags(Player* bot, Snapshot& snapshot)
 {
     snapshot.bagSlots = static_cast<uint16>(BagSlots(bot));
     uint32 free = 0;
-    auto const count = [&free](Item const* item)
+    auto const stack = [&snapshot](Item const* item)
+    {
+        if (item && item->GetCount() < item->GetTemplate()->GetMaxStackSize())
+            snapshot.partStacks.push_back(item->GetEntry());
+    };
+    auto const count = [&free, &stack](Item const* item)
     {
         if (!item)
             ++free;
+        stack(item);
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         count(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
     for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
     {
         Bag const* bag = bot->GetBagByPos(bagSlot);
-        if (!bag || bag->GetTemplate()->Class != ITEM_CLASS_CONTAINER ||
-            bag->GetTemplate()->SubClass != ITEM_SUBCLASS_CONTAINER)
+        if (!bag)
             continue;
+        bool const general = bag->GetTemplate()->Class == ITEM_CLASS_CONTAINER &&
+                             bag->GetTemplate()->SubClass == ITEM_SUBCLASS_CONTAINER;
         for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-            count(bag->GetItemByPos(static_cast<uint8>(slot)));
+        {
+            Item const* item = bag->GetItemByPos(static_cast<uint8>(slot));
+            if (general)
+                count(item);
+            else
+                stack(item);
+        }
     }
     snapshot.bagFree = static_cast<uint16>(free);
     snapshot.unarmed = !bot->GetWeaponForAttack(BASE_ATTACK);

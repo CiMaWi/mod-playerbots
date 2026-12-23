@@ -21,6 +21,7 @@
 #include "ObjectMgr.h"
 #include "ObjectiveCrowd.h"
 #include "ObjectiveTable.h"
+#include "PlaceMemoryState.h"
 #include "QuestDef.h"
 #include "QuestOrderTypes.h"
 #include "StatusEndTypes.h"
@@ -268,6 +269,7 @@ struct NewRpgInfo
         // and way then, the stops it took and resolved; the status's end enters it in the tally
         uint32 spanStartMs{0};
         GatherRate::Span span;
+        GatherPlaces::Visit visit;  // what a greedy bot's memory of places notes of it (economy EC36b)
     };
     // RPG_DO_FISH: a fishing trip (professions WR16b, NewRpgDoFish.h): the place the order or plan named, the stand
     // probed there and the water it faces, what the pole replaced, the casts so far

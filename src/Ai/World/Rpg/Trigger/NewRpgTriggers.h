@@ -40,6 +40,14 @@ public:
     bool IsActive() override;
 };
 
+// The bot holds a kill on the way (economy EC9b, GatherPassBy::HoldsKill)
+class KillOnTheWayTrigger : public Trigger
+{
+public:
+    KillOnTheWayTrigger(PlayerbotAI* botAI) : Trigger(botAI, "kill on the way") {}
+    bool IsActive() override;
+};
+
 // A follower's step at its master's vessel has work (NewRpgInternal::FollowAboardDue, WT70d-b): the "follow aboard"
 // action
 class FollowAboardTrigger : public Trigger
