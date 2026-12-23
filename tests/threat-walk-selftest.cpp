@@ -892,7 +892,7 @@ void Clock()
                     ++times;
                     firstMs = firstMs ? firstMs : ms;
                 }
-            std::uint32_t const patienceMs = shortened ? (flag ? 15000 : 5000) : (flag ? 180000 : 60000);
+            std::uint32_t const patienceMs = shortened ? (flag ? 30000 : 10000) : (flag ? 180000 : 60000);
             Check(times == 1 && firstMs == 1000 + patienceMs, "clock: past once, after the patience");
             Check(GoesPast(stop, flag, true, 200000), "clock: it goes past while they are near");
             Check(GoesPast(stop, flag, false, 200000 + THREAT_FREE_MS - 1),

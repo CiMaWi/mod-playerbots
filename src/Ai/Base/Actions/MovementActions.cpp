@@ -61,6 +61,7 @@
 #include "SpellInfo.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "TravelLegRules.h"
 #include "Tune.h"
 #include "Unit.h"
 #include "Vehicle.h"
@@ -1111,6 +1112,10 @@ void MovementAction::UpdateMovementState()
         const bool isSwimming = bot->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING);
         const bool isWaterWalking = bot->HasUnitMovementFlag(MOVEMENTFLAG_WATERWALKING);
         const bool hasGravityDisabled = bot->HasUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+        // A follower flies when its leader does; a fly aura without a mount (an encounter's) lifts the bot where it is
+        const bool ownFlyer = !master && bot->HasIncreaseMountedFlightSpeedAura();
+        const TravelLegs::FlyFlag ownFlag =
+            TravelLegs::FlyFlagOf(isFlying, airLine, !bot->movespline->Finalized(), bot->GetPositionZ(), gZ);
         bool movementFlagsUpdated = false;
 
         // handle water (fragile logic do not alter without testing every detail, animation and transition)
@@ -1145,7 +1150,7 @@ void MovementAction::UpdateMovementState()
         }
 
         // handle flying
-        if (wantsFly && !isFlying && isMasterFlying)
+        if (wantsFly && !isFlying && (ownFlyer ? ownFlag == TravelLegs::FlyFlag::Set : isMasterFlying))
         {
             bot->AddUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
             bot->AddUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
@@ -1162,6 +1167,13 @@ void MovementAction::UpdateMovementState()
         else if (!isMasterFlying && isFlying && onGroundZ)
         {
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_CAN_FLY);
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
+            bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
+            movementFlagsUpdated = true;
+        }
+        else if (ownFlyer && ownFlag == TravelLegs::FlyFlag::Clear)
+        {
+            // CAN_FLY stays: the mount can lift off again
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_DISABLE_GRAVITY);
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
             movementFlagsUpdated = true;

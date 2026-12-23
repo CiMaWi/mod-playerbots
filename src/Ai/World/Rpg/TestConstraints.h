@@ -249,7 +249,7 @@ constexpr Row ROWS[] = {
     {"freeride", Kind::Other, FREERIDE, "route request: every ride of a transport link costs no time"},
     {"shortgiveup", Kind::Other, SHORTGIVEUP,
      "quest executor: the give-up limit and the stall row's limit are two minutes without progress; a walk or a rest "
-     "held up by a player it keeps away from: goes past after a twelfth of its wait; its place given up for a "
+     "held up by a player it keeps away from: goes past after a sixth of its wait; its place given up for a "
      "player and the way off: a twelfth of their times"},
     {"walkflush", Kind::Other, WALKFLUSH,
      "route start, a held trip's end, GoTo's local piece: the MeshMiss rows written where a walk starts and ends"},

@@ -8,6 +8,7 @@
 #define _PLAYERBOT_FLEERULES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 
@@ -47,6 +48,9 @@ constexpr float CLEAR_FACTOR = 1.5f;
 // Farther behind than this a pursuer corners nobody: one who is as fast as the bot does not catch it, and one who
 // stops to cast falls back. The flight goes on until its bound
 constexpr float CORNERED_YARDS = 10.0f;
+// A bot that runs and stays within this circle for the cornered time has run into a bay: attackers who shoot stay
+// farther off than CORNERED_YARDS, and it would run on the spot, hitting nobody, until its bound
+constexpr float STAYS_YARDS = 8.0f;
 // A turn adds at most this much to the time without a gain, so a pause of the bot's AI (a stun, a delay) counts once
 constexpr std::uint32_t TURN_MS = 1000;
 
@@ -70,6 +74,10 @@ struct Flight
     std::uint32_t mapId = 0;
     float startX = 0.0f;
     float startY = 0.0f;
+    // The middle of the circle it has not left, and for how long (StaysPut)
+    float stayX = 0.0f;
+    float stayY = 0.0f;
+    std::uint32_t stayMs = 0;
     // The way out taken last, and when it was looked for (FleeEntries.h)
     std::optional<float> way;
     std::uint32_t lookMs = 0;
@@ -97,8 +105,8 @@ inline void Begin(Flight& flight, float nearestYards, std::uint32_t nowMs)
 }
 
 // One turn of a flight under way. `foes`: the enemy players in PvP combat with the bot, `nearestYards` the nearest's
-// distance; `canMove`: the bot is not rooted, stunned or the like; `noWay`: the steering layer's last step found no
-// ground to flee over in any direction (WP63). The time without a gain counts only turns in which the bot can move and
+// distance; `canMove`: the bot is not rooted, stunned or the like; `noWay`: the steering layer's last step had
+// nowhere to go (NowhereToGo, WP63). The time without a gain counts only turns in which the bot can move and
 // the nearest attacker is close behind, and the measure starts again from where he is after that. Without a way out it
 // counts however far he is: who shoots needs not come near
 inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, bool canMove, bool noWay,
@@ -119,6 +127,21 @@ inline Outcome Judge(Flight& flight, std::uint32_t foes, float nearestYards, boo
     }
     flight.noGainMs += turnMs;
     return flight.noGainMs >= limits.corneredMs ? Outcome::Cornered : Outcome::None;
+}
+
+// Whether the bot, free to move, got no farther than STAYS_YARDS from one place for the cornered time. Asked at each
+// turn of the flight, before Judge (which notes the turn's time); the time it cannot move does not count
+inline bool StaysPut(Flight& flight, float x, float y, bool canMove, std::uint32_t nowMs, Limits const& limits)
+{
+    if (!canMove || std::hypot(x - flight.stayX, y - flight.stayY) >= STAYS_YARDS)
+    {
+        flight.stayX = x;
+        flight.stayY = y;
+        flight.stayMs = 0;
+        return false;
+    }
+    flight.stayMs += std::min<std::uint32_t>(nowMs - flight.lastMs, TURN_MS);
+    return flight.stayMs >= limits.corneredMs;
 }
 
 inline void End(Flight& flight, Outcome outcome)

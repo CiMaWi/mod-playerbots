@@ -168,6 +168,55 @@ void TestNoWay()
     Check(Judge(flight, 1, 30.0f, true, true, 31000, LIMITS) == Outcome::Bound, "no way: the bound still holds");
 }
 
+// The turns of a flight whose attackers shoot from 20 yd off; `at` gives the bot's x by the ms since its begin
+template <typename Place, typename Moves>
+Outcome RunFrom(Flight& flight, std::uint32_t& now, std::uint32_t forMs, Place&& at, Moves&& moves)
+{
+    std::uint32_t const begin = now;
+    while (now - begin < forMs)
+    {
+        now += TICK;
+        bool const canMove = moves(now - begin);
+        bool const stays = StaysPut(flight, at(now - begin), 0.0f, canMove, now, LIMITS);
+        Outcome const outcome = Judge(flight, 1, 20.0f, canMove, false, now, LIMITS);
+        if (outcome != Outcome::None || stays)
+            return outcome != Outcome::None ? outcome : Outcome::Cornered;
+    }
+    return Outcome::None;
+}
+
+void TestStaysPut()
+{
+    // Into a bay after 28 yd, then to and fro on 4 yd of it: the time runs from the last place it left
+    Flight flight = Begun(20.0f, 1000);
+    std::uint32_t now = 1000;
+    auto const bay = [](std::uint32_t ms) {
+        return ms < 4000 ? 7.0f * ms / 1000.0f : ms % 2000 < 1000 ? 28.0f : 24.0f;
+    };
+    Check(RunFrom(flight, now, 60000, bay, Always) == Outcome::Cornered && now - 1000 >= 9000 && now - 1000 <= 10500,
+          "stays put: on the spot in a bay it is cornered, though nobody comes near");
+    // Slowed to a third it still leaves the circle
+    flight = Begun(20.0f, 1000);
+    now = 1000;
+    Check(RunFrom(
+              flight, now, 60000, [](std::uint32_t ms) { return 2.1f * ms / 1000.0f; }, Always) == Outcome::Bound,
+          "stays put: a slowed bot runs on");
+    // A root's time does not count, nor does a pause of the AI beyond one turn
+    flight = Begun(20.0f, 1000);
+    now = 1000;
+    Check(RunFrom(
+              flight, now, 5000, [](std::uint32_t) { return 0.0f; }, Always) == Outcome::None &&
+              RunFrom(
+                  flight, now, 3000, [](std::uint32_t) { return 0.0f; }, [](std::uint32_t) { return false; }) ==
+                  Outcome::None &&
+              RunFrom(
+                  flight, now, 5000, [](std::uint32_t) { return 0.0f; }, Always) == Outcome::None,
+          "stays put: a root starts the time again");
+    flight = Begun(20.0f, 1000);
+    Check(!StaysPut(flight, 0.0f, 0.0f, true, 9000, LIMITS) && flight.stayMs == TURN_MS,
+          "stays put: 8 s without a turn count as one turn");
+}
+
 void TestRooted()
 {
     // Rooted for 6 s with the attackers closing in to 2 yd: the time does not run, and the measure starts again at
@@ -297,6 +346,7 @@ int main()
     TestEscaped();
     TestCornered();
     TestNoWay();
+    TestStaysPut();
     TestRooted();
     TestBound();
     TestDue();

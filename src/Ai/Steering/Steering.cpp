@@ -970,8 +970,8 @@ FightShiftRules::UnitFacts ShiftFactsOf(Player* bot, Unit* unit)
     return more;
 }
 
-// Whether the bot is in the air. The flag alone does not say it: a bot that rides its flying mount on the ground
-// carries it too (TravelLegs::InTheAir)
+// Whether the bot is in the air. The flag alone does not say it: a bot that has landed on its flying mount carries it
+// until its next move (TravelLegs::FlyFlagOf), and one with a flying leader on the ground too
 bool InTheAir(Player* bot)
 {
     if (!bot->IsFlying())

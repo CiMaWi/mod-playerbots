@@ -29,6 +29,14 @@ struct Foe
     SteeringRules::Point at;
 };
 
+// The layer's step had nowhere to go: blocked all round, or no ground of its own under the bot (a lift's or a ship's
+// deck). The bot fights back where it stands, and Judge's clock runs however far off the attackers are: on a deck the
+// ones who shoot hold their distance, and only the bound ended such a flight
+constexpr bool NowhereToGo(SteeringRules::State state)
+{
+    return state == SteeringRules::State::NoWay || state == SteeringRules::State::NoGround;
+}
+
 // An enemy player who is not in the fight, whom the bot keeps out of the reach of
 struct Threat
 {

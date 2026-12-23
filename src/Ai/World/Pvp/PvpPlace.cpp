@@ -43,9 +43,12 @@ namespace WorldPvp
 {
 namespace
 {
-static_assert(PLACE_SHORT == SteeringRules::THREAT_PATIENCE_SHORT && PLACE_SHORT == AwarenessRules::LEAVE_PLAYER_SHORT,
-              "shortgiveup shortens them alike");
+static_assert(PLACE_SHORT == AwarenessRules::LEAVE_PLAYER_SHORT, "shortgiveup shortens them alike");
 static_assert(PLACE_COVERED_MS < SteeringRules::THREAT_PATIENCE_MS, "a bot judges its place before it goes past");
+// A held bot may look only every five seconds
+static_assert(PLACE_COVERED_MS / PLACE_SHORT + 6 * IN_MILLISECONDS <
+                  SteeringRules::THREAT_PATIENCE_MS / SteeringRules::THREAT_PATIENCE_SHORT,
+              "... also under shortgiveup");
 static_assert(FailedAttempts::AREA_YARDS == AwarenessRules::LEAVE_AWAY_YARDS, "the bot leaves the ground it gives up");
 
 // The Status row's word of a place given up
