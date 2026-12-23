@@ -175,6 +175,10 @@ void TestMuster()
     Check(!waits(), "three go with their company");
     state.Members[10].At = state.Home;
     Check(waits(), "not without it");
+    state.Enemies = [&](Point const& at) { return at.Y > 3300 && at.X > 4900 ? Crowd{25} : Crowd(); };
+    Check(!waits(), "nor do they wait while most of the enemy are elsewhere");
+    Check(!Find(Wintergrasp::Tasks(state, field), TaskKind::Take, 1), "who are left alone there");
+    state.Enemies = [](Point const&) { return Crowd(); };
     for (int i = 3; i < 6; ++i)
         drive(i);
     Check(!waits(), "but many engines need no company");

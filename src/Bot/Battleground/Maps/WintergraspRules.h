@@ -68,6 +68,7 @@ struct Rules
     int CrewHands = 6;        // sent to build at a time
     int EnginesTogether = 3;  // of the attackers, that go on from the muster
     int Company = 10;         // that goes on with them
+    int Busy = 18;            // enemies at the workshops that leave the gate open
     int QuietGuards = 2;      // at a workshop of ours
     int FarHands = 8;         // for a workshop that is not the nearest to take
     int Gunners = 4;
@@ -222,8 +223,14 @@ private:
         if (engines < together)
             return true;
 
-        // Many are strong enough alone, and none stands still to be broken
-        return company < Share(_rules.Company) && engines < 2 * _rules.EnginesTogether && Foes(line.Muster) <= company;
+        // Many are strong enough alone, few hold the gate while most fight elsewhere, and none stands still to be
+        // broken
+        int elsewhere = 0;
+        for (Workshop const& workshop : _field.Workshops)
+            elsewhere += Foes(workshop.At);
+
+        return company < Share(_rules.Company) && engines < 2 * _rules.EnginesTogether &&
+               elsewhere < Share(_rules.Busy) && Foes(line.Muster) <= company;
     }
 
     // Drivers keep theirs; the next engines are built at one place. The number of those that drive
@@ -300,7 +307,12 @@ private:
         for (size_t i = 0; i < theirs.size(); ++i)
         {
             Workshop const& workshop = _field.Workshops[theirs[i]];
-            int const hands = std::max(Share(_rules.FarHands), Foes(workshop.At) + 1);
+            int const foes = Foes(workshop.At);
+            int const hands = std::max(Share(_rules.FarHands), foes + 1);
+            // Whom most of the enemy hold off there, they do not hold off at the gate
+            if (isSiege && foes > Free() / 2)
+                continue;
+
             if (i && !isSiege)
                 Add(TaskKind::Take, theirs[i], workshop.At, hands, WORTH_FAR);
             else if (!i)

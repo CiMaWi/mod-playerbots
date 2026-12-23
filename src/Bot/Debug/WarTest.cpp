@@ -108,6 +108,31 @@ std::string LinesOf(Battlefield const& war)
     return text;
 }
 
+// The engines nobody drives, which still count among those a side may have
+std::string LeftEnginesOf(Battlefield const& war)
+{
+    constexpr float wholeField = 2500.0f;
+    Player* eye = nullptr;
+    for (ObjectGuid const& guid : war.GetPlayersInWarSet(war.GetAttackerTeam()))
+        if (eye = ObjectAccessor::FindPlayer(guid); eye)
+            break;
+
+    std::string text;
+    if (!eye)
+        return text;
+
+    std::list<Creature*> engines;
+    eye->GetCreatureListWithEntryInGrid(
+        engines, {BgSide::Wintergrasp::ENGINES.begin(), BgSide::Wintergrasp::ENGINES.end()}, wholeField);
+    for (Creature const* const engine : engines)
+        if (!BgSide::Wintergrasp::DriverOf(engine))
+            text += Acore::StringFormat(" left {} {:.0f},{:.0f},{:.0f} hp {:.0f}{};", engine->GetEntry(),
+                                        engine->GetPositionX(), engine->GetPositionY(), engine->GetPositionZ(),
+                                        engine->GetHealthPct(), engine->IsAlive() ? "" : " dead");
+
+    return text;
+}
+
 // Each engine with a driver: whose, which, where, how high above the ground the walking map knows, its health and
 // how it moves
 std::string EnginesOf(Battlefield const& war)
@@ -324,7 +349,7 @@ bool WarTest::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
         sign(VehNumWorldState[TEAM_HORDE]), sign(MaxVehNumWorldState[TEAM_ALLIANCE]),
         sign(MaxVehNumWorldState[TEAM_HORDE]), workshops, buildings(Wintergrasp::LINE_OBJECTS),
         buildings(Wintergrasp::TOWER_OBJECTS), WhereTheyAre(*war), LinesOf(*war));
-    if (std::string const engines = EnginesOf(*war); !engines.empty())
+    if (std::string const engines = EnginesOf(*war) + LeftEnginesOf(*war); !engines.empty())
         handler->PSendSysMessage("PVPTEST engines:{}", engines);
 
     return true;
