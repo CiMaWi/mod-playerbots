@@ -1966,7 +1966,8 @@ void RunCcSelftest(ChatHandler* handler)
     {
         bool const spells = CcOldActionName("polymorph", true) && CcOldActionName("cyclone", true) &&
                             CcOldActionName("hibernate", true) && CcOldActionName("entangling roots", true) &&
-                            CcOldActionName("fear", true) && CcOldActionName("banish", true);
+                            CcOldActionName("fear", true) && CcOldActionName("banish", true) &&
+                            CcOldActionName("repentance", true);
         check(spells, "a crowd control spell action of the old cc strategies is not muted");
         check(CcOldActionName("scare beast", false) && CcOldActionName("freezing trap", false),
               "the hunter's scare beast or freezing trap action is not muted");
@@ -1975,9 +1976,8 @@ void RunCcSelftest(ChatHandler* handler)
               "a spell-named action that is no crowd control class is muted");
         check(!CcOldActionName("cyclone on cc", true) && !CcOldActionName("fear on cc", true) &&
                   !CcOldActionName("scare beast on cc", true) && !CcOldActionName("scare beast on cc", false) &&
-                  !CcOldActionName("sap", true) && !CcOldActionName("repentance", true) &&
-                  !CcOldActionName("shackle undead", true),
-              "a creator name or a rotation CC (sap, repentance, shackle) is muted");
+                  !CcOldActionName("sap", true) && !CcOldActionName("shackle undead", true),
+              "a creator name or a rotation CC (sap, shackle) is muted");
     }
 
     handler->PSendSysMessage("TACTICS selftest cc: {} ({} checks, {} failed)", failures ? "FAIL" : "PASS", checks,
