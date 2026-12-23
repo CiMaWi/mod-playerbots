@@ -59,11 +59,12 @@ void ReactionEngine::Init()
     Reset();
     ++buildCount;
 
+    uint32 typeMask = 0;
     hasTargetExclusions = false;
     for (auto& pair : strategies)
     {
         Strategy* strategy = pair.second;
-        strategyTypeMask |= strategy->GetType();
+        typeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
         strategy->builtFor = state;
         strategy->InitReactionMultipliers(multipliers);
@@ -73,6 +74,7 @@ void ReactionEngine::Init()
             actionNodeFactories.creators[iter.first] = iter.second;
         }
     }
+    strategyTypeMask.store(typeMask, std::memory_order_relaxed);
 }
 
 bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow const* own)

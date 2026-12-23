@@ -187,8 +187,6 @@ Engine::~Engine(void)
 
 void Engine::Reset()
 {
-    strategyTypeMask = 0;
-
     ActionNode* action = nullptr;
 
     while ((action = queue.Pop()) != nullptr)
@@ -227,11 +225,12 @@ void Engine::Init()
     Reset();
     ++buildCount;
 
+    uint32 typeMask = 0;
     hasTargetExclusions = false;
     for (std::map<std::string, Strategy*>::iterator i = strategies.begin(); i != strategies.end(); i++)
     {
         Strategy* strategy = i->second;
-        strategyTypeMask |= strategy->GetType();
+        typeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
         strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
@@ -241,6 +240,7 @@ void Engine::Init()
             actionNodeFactories.creators[iter.first] = iter.second;
         }
     }
+    strategyTypeMask.store(typeMask, std::memory_order_relaxed);
 
     if (testMode)
     {
@@ -954,11 +954,12 @@ bool Engine::removeStrategy(std::string const name, bool init)
     return true;
 }
 
-void Engine::removeAllStrategies()
+void Engine::removeAllStrategies(bool init)
 {
     strategies.clear();
     defaultsKept = false;
-    Init();
+    if (init)
+        Init();
 }
 
 void Engine::toggleStrategy(std::string const name)

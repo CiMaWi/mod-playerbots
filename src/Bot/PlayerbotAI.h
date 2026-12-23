@@ -491,6 +491,11 @@ public:
     static bool IsCaster(Player* player, bool bySpec = false);
     static bool IsRangedDps(Player* player, bool bySpec = false);
     static bool IsCombo(Player* player);
+    // The role questions below count the group members within the reach of the player they ask about (C11, map chunks
+    // MD4c); in an instance that is every member on its map.
+    // The member flagged Main Tank, at any distance, else the first living tank within reach
+    static ObjectGuid GetMainTankGuid(Player* player);
+    // mod-ale's Lua binding (an upstream module we do not edit) calls this; module code passes the player
     static ObjectGuid GetMainTankGuid(Group* group);
     static bool IsMainTank(Player* player);
     static bool IsExplicitMainTank(Player* player);

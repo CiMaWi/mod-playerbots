@@ -2544,7 +2544,7 @@ void PlayerbotAI::SelectiveResetStrategies(BotState type)
     if (!e)
         return;
 
-    e->removeAllStrategies();
+    e->removeAllStrategies(false);
 
     if (type == BOT_STATE_COMBAT)
         AiFactory::AddDefaultCombatStrategies(bot, this, e);
@@ -2845,7 +2845,7 @@ Strategy* PlayerbotAI::GetStrategy(std::string const name, BotState type)
 void PlayerbotAI::ResetStrategies(bool /*load*/)
 {
     for (uint8 i = 0; i < BOT_STATE_MAX; i++)
-        engines[i]->removeAllStrategies();
+        engines[i]->removeAllStrategies(false);
 
     AiFactory::AddDefaultCombatStrategies(bot, this, engines[BOT_STATE_COMBAT]);
     AiFactory::AddDefaultNonCombatStrategies(bot, this, engines[BOT_STATE_NON_COMBAT]);
@@ -2917,6 +2917,18 @@ bool PlayerbotAI::IsRangedDps(Player* player, bool bySpec)
     return IsRanged(player, bySpec) && IsDps(player, bySpec);
 }
 
+namespace
+{
+// Whether the role of a group member may be read for a question about `player`: the member is within the reach of
+// `player`, and of the bot that asks. The bot may ask about another member (the victim of a creature), and in a
+// chunk task a member near that one but far from the bot is another thread's. A role comes from the strategies of a
+// bot, and from the talents and auras of a person.
+bool CountsForRoles(Player const* player, Player const* member)
+{
+    return ReachRule::InReach(player, member) && !ChunkPass::PlayerOutOfTask(*member->GetMap(), *member);
+}
+}  // namespace
+
 // If true, indexLivingOnly excludes dead group members from the index, meaning living members shift
 // up to fill the gap. Example: if assist heal 0 dies, then assist heal 1 becomes assist heal 0.
 // By default, it is false, meaning roles remain stable across deaths.
@@ -2940,7 +2952,7 @@ bool PlayerbotAI::IsAssistHealOfIndex(Player* player, uint8 index, bool indexLiv
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || (indexLivingOnly && !member->IsAlive()) || !IsHeal(member))
+        if (!CountsForRoles(player, member) || (indexLivingOnly && !member->IsAlive()) || !IsHeal(member))
             continue;
 
         bool isAssistant = group->IsAssistant(member->GetGUID());
@@ -2993,7 +3005,7 @@ bool PlayerbotAI::IsAssistRangedDpsOfIndex(Player* player, uint8 index, bool ind
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || (indexLivingOnly && !member->IsAlive()) || !IsRangedDps(member))
+        if (!CountsForRoles(player, member) || (indexLivingOnly && !member->IsAlive()) || !IsRangedDps(member))
             continue;
 
         bool isAssistant = group->IsAssistant(member->GetGUID());
@@ -3054,7 +3066,7 @@ int32 PlayerbotAI::GetAssistTankIndex(Player* player)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member)
+        if (!CountsForRoles(player, member))
         {
             continue;
         }
@@ -3085,7 +3097,7 @@ int32 PlayerbotAI::GetGroupSlotIndex(Player* player)
     {
         Player* member = ref->GetSource();
 
-        if (!member)
+        if (!CountsForRoles(player, member))
         {
             continue;
         }
@@ -3115,7 +3127,7 @@ int32 PlayerbotAI::GetRangedIndex(Player* player)
     {
         Player* member = ref->GetSource();
 
-        if (!member)
+        if (!CountsForRoles(player, member))
         {
             continue;
         }
@@ -3148,7 +3160,7 @@ int32 PlayerbotAI::GetClassIndex(Player* player, uint8 cls)
     {
         Player* member = ref->GetSource();
 
-        if (!member)
+        if (!CountsForRoles(player, member))
         {
             continue;
         }
@@ -3180,7 +3192,7 @@ int32 PlayerbotAI::GetRangedDpsIndex(Player* player)
     {
         Player* member = ref->GetSource();
 
-        if (!member)
+        if (!CountsForRoles(player, member))
         {
             continue;
         }
@@ -3213,7 +3225,7 @@ int32 PlayerbotAI::GetMeleeIndex(Player* player)
     {
         Player* member = ref->GetSource();
 
-        if (!member)
+        if (!CountsForRoles(player, member))
         {
             continue;
         }
@@ -3363,8 +3375,9 @@ bool PlayerbotAI::IsDps(Player* player, bool bySpec)
     return false;
 }
 
-ObjectGuid PlayerbotAI::GetMainTankGuid(Group* group)
+ObjectGuid PlayerbotAI::GetMainTankGuid(Player* player)
 {
+    Group* group = player ? player->GetGroup() : nullptr;
     if (!group)
         return ObjectGuid::Empty;
 
@@ -3378,20 +3391,25 @@ ObjectGuid PlayerbotAI::GetMainTankGuid(Group* group)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && IsTank(member) && member->IsAlive())
+        if (CountsForRoles(player, member) && IsTank(member) && member->IsAlive())
             return member->GetGUID();
     }
 
     return ObjectGuid::Empty;
 }
 
+ObjectGuid PlayerbotAI::GetMainTankGuid(Group* group)
+{
+    GroupReference* first = group ? group->GetFirstMember() : nullptr;
+    return GetMainTankGuid(first ? first->GetSource() : nullptr);
+}
+
 bool PlayerbotAI::IsMainTank(Player* player)
 {
-    Group* group = player->GetGroup();
-    if (!group)
+    if (!player->GetGroup())
         return IsTank(player);
 
-    ObjectGuid const mainTankGuid = GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = GetMainTankGuid(player);
     return !mainTankGuid.IsEmpty() && player->GetGUID() == mainTankGuid;
 }
 
@@ -3435,7 +3453,7 @@ bool PlayerbotAI::IsBotMainTank(Player* player)
     for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
     {
         Player* member = gref->GetSource();
-        if (!member)
+        if (!CountsForRoles(player, member))
             continue;
 
         int32 memberAssistTankIndex = GetAssistTankIndex(member);
@@ -3463,7 +3481,7 @@ uint32 PlayerbotAI::GetGroupTankNum(Player* player)
     {
         Player* member = ref->GetSource();
 
-        if (!member)
+        if (!CountsForRoles(player, member))
             continue;
 
         if (IsTank(member) && member->IsAlive())
@@ -3478,11 +3496,10 @@ bool PlayerbotAI::IsAssistTank(Player* player)
     if (!IsTank(player))
         return false;
 
-    Group* group = player->GetGroup();
-    if (!group)
+    if (!player->GetGroup())
         return false;
 
-    return player->GetGUID() != GetMainTankGuid(group);
+    return player->GetGUID() != GetMainTankGuid(player);
 }
 
 // If true, indexLivingOnly excludes dead group members from the index, meaning living members shift
@@ -3497,7 +3514,7 @@ bool PlayerbotAI::IsAssistTankOfIndex(Player* player, uint8 index, bool indexLiv
     if (!group)
         return false;
 
-    ObjectGuid const mainTankGuid = GetMainTankGuid(group);
+    ObjectGuid const mainTankGuid = GetMainTankGuid(player);
 
     if (player->GetGUID() == mainTankGuid)
         return false;
@@ -3513,7 +3530,7 @@ bool PlayerbotAI::IsAssistTankOfIndex(Player* player, uint8 index, bool indexLiv
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || (indexLivingOnly && !member->IsAlive()) || !IsTank(member) ||
+        if (!CountsForRoles(player, member) || (indexLivingOnly && !member->IsAlive()) || !IsTank(member) ||
             member->GetGUID() == mainTankGuid)
         {
             continue;
