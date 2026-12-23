@@ -12,7 +12,6 @@
 #include "AiObjectContext.h"
 #include "AnswerRules.h"
 #include "BotTactics.h"
-#include "CcTacticStrategy.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -30,6 +29,7 @@
 #include "SpellMgr.h"
 #include "SurvivalPick.h"
 #include "Timer.h"
+#include "TrinketStrategy.h"
 #include "WorldLog.h"
 
 namespace

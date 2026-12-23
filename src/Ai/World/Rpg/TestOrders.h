@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "Define.h"
 #include "TestConstraintTypes.h"
@@ -21,6 +22,10 @@ class PlayerbotAI;
 namespace Tune
 {
 struct TuneSet;  // Tune.h
+}
+namespace Without
+{
+struct Set;  // Without.h
 }
 
 // GM orders for tests (`playerbots route go|stop|transport|constraint|hold|release|aboard|quest|start|flush|sight`):
@@ -40,7 +45,11 @@ struct TravelOrder
     uint32 aboard{0};   // `route aboard`: the transport entry to stand the bot on; 0 = none
     uint32 quest{0};    // `route quest`: the quest in the bot's log to start DoQuest for; 0 = none
     uint32 tactics{0};  // the row `tactics` (CF.335): the tactic set its `on` puts into the bot's mask
-    std::shared_ptr<Tune::TuneSet const> tune;  // and the settings it gives the bot (Tune.h); null: none
+    std::shared_ptr<Tune::TuneSet const> tune;    // and the settings it gives the bot (Tune.h); null: none
+    std::shared_ptr<Without::Set const> without;  // and what it leaves out (Without.h); null: nothing
+    // The match harness's skill change (PlayerbotAI::SetPvpSkill's skill and first roll), so the bot takes it on its
+    // map thread (test bench VT5b)
+    std::optional<std::pair<std::uint8_t, std::uint8_t>> skill;
     bool field{false};    // `route field` (questing WQ19a): a field order at dest on the bot's map
     float minutes{0.0f};  // and its stay
     float detour{0.0f};   // and the way's allowance in yards (planner PN48; a way's rides in minutes)

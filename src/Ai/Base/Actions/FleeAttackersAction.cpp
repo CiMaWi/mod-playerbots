@@ -119,8 +119,7 @@ std::vector<Unit*> FleeAttackersAction::Pursuers() const
             owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap() && owner->IsAlive())
             other = owner;
         if (other->IsInWorld() && other->GetMapId() == bot->GetMapId() && other->IsAlive() &&
-            !IsHiddenEnemyPlayer(bot, other) &&
-            std::find(pursuers.begin(), pursuers.end(), other) == pursuers.end())
+            !IsHiddenEnemyPlayer(bot, other) && std::find(pursuers.begin(), pursuers.end(), other) == pursuers.end())
             pursuers.push_back(other);
     }
     return pursuers;
@@ -221,7 +220,10 @@ bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, float nearestYards, 
         }
     }
     if (over)
-        note("none", flight.hinderKnown ? "late" : foes.empty() && held ? "held" : "no_tool",
+        note("none",
+             flight.hinderKnown     ? "late"
+             : foes.empty() && held ? "held"
+                                    : "no_tool",
              foes.empty() ? nullptr : foes.front());
     return false;
 }

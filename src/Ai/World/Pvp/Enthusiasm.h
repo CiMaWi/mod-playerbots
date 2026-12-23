@@ -94,6 +94,7 @@ struct EnthusiasmValues
     float joinFactionHelpfulness = 0.0f;
     float joinGroupAttacked = 0.0f;
     float joinGraveyard = 0.0f;
+    float joinObjective = 0.0f;
     float graveyardYards = 0.0f;
     float joinBalanceMax = 0.0f;
     float fleeBase = 0.0f;
@@ -132,6 +133,7 @@ inline EnthusiasmValues FromConfig(WorldPvpConfig const& config)
     values.joinFactionHelpfulness = zeal.JoinFactionHelpfulness;
     values.joinGroupAttacked = zeal.JoinGroupAttacked;
     values.joinGraveyard = zeal.JoinGraveyard;
+    values.joinObjective = zeal.JoinObjective;
     values.graveyardYards = static_cast<float>(config.GraveyardYards);
     values.joinBalanceMax = zeal.JoinBalanceMax;
     values.fleeBase = zeal.FleeBase;
@@ -314,6 +316,7 @@ struct JoinFacts
     bool targetAttacksGroup = false;    // attacks a member of the bot's group
     bool nearGraveyard = false;         // the bot is within graveyardYards of a graveyard or spirit healer
     float balance = EVEN_BALANCE;       // LocalBalance, cached at the scan's cadence
+    bool atObjective = false;           // at an outdoor PvP objective the bot wants to hold (WP66)
 };
 
 // Whether the target already fights the bot's side: it attacks a player of the bot's faction or a group member
@@ -349,14 +352,18 @@ inline float JoinThreshold(JoinFacts const& facts, EnthusiasmValues const& value
         threshold -= values.joinGroupAttacked;
     if (facts.nearGraveyard)
         threshold += values.joinGraveyard;
+    if (facts.atObjective)
+        threshold -= values.joinObjective;
     return threshold + BalanceJoinShift(facts.balance, values);
 }
 
 // The lowest join threshold a bot of these traits could have, joining or starting: below it the bot skips the
 // enemy-player scan
-inline float LowestJoinThreshold(float aggression, float helpfulness, EnthusiasmValues const& values)
+inline float LowestJoinThreshold(float aggression, float helpfulness, EnthusiasmValues const& values,
+                                 bool atObjective = false)
 {
     JoinFacts facts;
+    facts.atObjective = atObjective;
     facts.aggression = aggression;
     facts.helpfulness = helpfulness;
     facts.balance = 1.0f;
@@ -538,6 +545,7 @@ enum class Modifier : uint8_t
     JoinHelpfulness,
     JoinGroup,
     JoinGraveyard,
+    JoinObjective,
     JoinBehind,
     JoinLead,
     FleeBase,
@@ -590,6 +598,7 @@ inline std::array<ModifierRow, MODIFIER_COUNT> ModifierTable(EnthusiasmValues co
         {"the same, most helpful bot (Helpfulness)", C::JoinThreshold, F::Shift, -v.joinFactionHelpfulness},
         {"target attacks a group member", C::JoinThreshold, F::Shift, -v.joinGroupAttacked},
         {"near a graveyard or spirit healer", C::JoinThreshold, F::Shift, v.joinGraveyard},
+        {"at an objective it wants to hold", C::JoinThreshold, F::Shift, -v.joinObjective},
         {"local balance, clearly behind", C::JoinThreshold, F::Shift, v.joinBalanceMax},
         {"local balance, clearly leading", C::JoinThreshold, F::Shift, -v.joinBalanceMax},
         {"base", C::FleeThreshold, F::Shift, v.fleeBase},

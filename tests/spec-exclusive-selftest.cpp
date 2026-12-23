@@ -742,10 +742,10 @@ void Tables()
               size(hunter::MarksmanshipTable.View(), "aspect of the hawk") == 8 &&
               size(hunter::SurvivalTable.View(), "aspect of the pack") == 8,
           "families: each hunter table's aspect family holds 8 rows");
-    Check(size(warlock::AfflictionTable.View(), "curse of agony") == 6 &&
-              size(warlock::DemonologyTable.View(), "curse of doom") == 6 &&
-              size(warlock::DestructionTable.View(), "curse of the elements") == 6,
-          "families: each warlock table's curse family holds 6 rows (Target and TargetMine one unit)");
+    Check(size(warlock::AfflictionTable.View(), "curse of agony") == 9 &&
+              size(warlock::DemonologyTable.View(), "curse of doom") == 9 &&
+              size(warlock::DestructionTable.View(), "curse of the elements") == 9,
+          "families: each warlock table's curse family holds 9 rows (Target and TargetMine one unit)");
     Check(size(mage::ArcaneTable.View(), "molten armor") == 2 && size(mage::FrostTable.View(), "mage armor") == 2,
           "families: the mage armor family holds 2 rows");
     Check(size(warlock::AfflictionTable.View(), "corruption on attacker") == 0 &&

@@ -39,6 +39,7 @@
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
+#include "Without.h"
 #include "WorldLogBotState.h"
 
 // A spec table's bands sit on the engine's constants (SpecTable.h cannot include Strategy.h)
@@ -464,6 +465,14 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             if (rejects)
                 rejects->Add(botAI, action, action->getName(), CombatTrace::RejectReason::Vetoed, relevance,
                              "fight permission", 0.0f);
+        }
+        else if (Without::LeavesAction(botAI, *actionNode))
+        {
+            // VT17: a test's side plays without this action; its alternatives stand in as for an impossible one, so
+            // only where the action was useful
+            LogAction("A:%s - LEFT OUT", action->getName().c_str());
+            if (action->isUseful())
+                MultiplyAndPush(actionNode->getAlternatives(), relevance + 0.003f, false, event, "alt");
         }
         else if (bool const follower = idleTrip && action->getName() == "new rpg travel";
                  ClearRefusal(botAI, castRead) && action->isUseful())

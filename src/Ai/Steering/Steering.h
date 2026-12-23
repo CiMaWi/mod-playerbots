@@ -20,6 +20,7 @@
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "ThreatWalkRules.h"
 
 class ChatHandler;
 class Multiplier;
@@ -170,6 +171,15 @@ struct Store
     std::uint32_t walkAttacks = 0;
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
+    // WP67a (ThreatWalkRules.h): the players the bot keeps away from. How long they have held it up; when the near
+    // picture last held one (0: none in it); whether the walk's act is about them, `kept` the long way then; their way
+    // round's gain and its last step (0: none); where the walk's wait began
+    SteeringRules::ThreatStop threatStop;
+    std::uint32_t threatMs = 0;
+    bool threatLed = false;
+    SteeringRules::RoundGain roundGain;
+    std::uint32_t roundMs = 0;
+    SteeringRules::Point holdAt;
     // The recovery's stay (AS15, AS.56, §19.5): where the bot rested when a creature came near (the entry's point
     // while it holds), and how often the entry was set
     float recoverX = 0.0f;
@@ -345,6 +355,9 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
 // caller renews it each tick it walks and never clears it. On the bot's map thread
 void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal);
+// WP67a: whether the walk leaves a waypoint out because of a player it keeps away from: the place lies in that player's
+// reach, or behind the bot on the way it went round of. Its trip goes on to the next one. O(units of the near picture)
+bool GoneRound(PlayerbotAI* botAI, float x, float y);
 // PI1: a creature beside the goal, by the same rules but without a stamp: one that blocked the walk, whose fight the
 // caller takes or which it passes by its own choice. It stays named until it is dead or gone (up to
 // SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
@@ -401,6 +414,10 @@ bool Carried(Player* bot);
 // bot stands and the source Recover sets its stay. The layer renews the stay while a creature is near and the bot
 // still recovers, and withdraws it otherwise. Call it before a source's Clear that would empty the list (EndFlight)
 void Recover(PlayerbotAI* botAI);
+// WP67a: a bot that rests to full asks this at each step of its rest, for an ordinary rest has no watch: when a player
+// it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
+// creature moves it. A bot held up too long with its flag down rests where it is (SteeringRules::HoldsUp)
+void GuardRest(PlayerbotAI* botAI);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t

@@ -96,6 +96,37 @@ void Table()
     }
 }
 
+// The keys of the list: a rule switched on or off, and two sides with different values reading their own
+void Sides()
+{
+    Tune::TuneSet set;
+    std::string error;
+    Check(Tune::Parse("flee:0", set, error) && Tune::Parse("flee:1", set, error) &&
+              !Tune::Parse("flee:0.5", set, error) && set.Empty() && error == "tune: flee is 0 or 1" &&
+              !Tune::Parse("flee:2", set, error),
+          "switch: an on/off rule takes 0 or 1 only");
+
+    Tune::TuneSet first;
+    Tune::TuneSet second;
+    bool const parsed =
+        Tune::Parse("flee:0+cc.lead:600", first, error) && Tune::Parse("cc.lead:100", second, error);
+    Bot sideA;
+    Bot sideB;
+    sideA.testConstraints = sideB.testConstraints = TestConstraints::TACTICS;
+    sideA.testTune = std::make_shared<Tune::TuneSet const>(first);
+    sideB.testTune = std::make_shared<Tune::TuneSet const>(second);
+    Check(parsed && !Tune::Value(&sideA, Tune::Key::Flee, true) && Tune::Value(&sideB, Tune::Key::Flee, true) &&
+              Tune::Value(&sideA, Tune::Key::CcLead, 300u) == 600u &&
+              Tune::Value(&sideB, Tune::Key::CcLead, 300u) == 100u,
+          "sides: each reads its own values, a key it does not have gives the default");
+
+    constexpr Tune::KeyInfo MANY[Tune::CAPACITY] = {};
+    static_assert(std::size(MANY) == 64);
+    Tune::TuneSet high;
+    high.mask = std::uint64_t{1} << 63;
+    Check(high.Has(63) && !high.Has(31), "capacity: the set holds 64 keys");
+}
+
 void Read()
 {
     Tune::Key const key = static_cast<Tune::Key>(0);
@@ -123,6 +154,7 @@ int main()
     Text();
     Table();
     Read();
+    Sides();
     std::printf("tune: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

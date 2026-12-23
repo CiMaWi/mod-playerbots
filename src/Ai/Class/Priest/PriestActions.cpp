@@ -6,6 +6,7 @@
 
 #include "PriestActions.h"
 
+#include "EnemyPicture.h"
 #include "Event.h"
 #include "GroupIntentsBot.h"
 #include "Live.h"
@@ -23,6 +24,12 @@ bool CastFadeAction::isUseful()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
     return bot->GetGroup() && !(target && target->IsPlayer());  // players have no threat
+}
+
+// Against players: attackers at range count for its rows, and it would reach none of them
+bool CastPsychicScreamAction::isUseful()
+{
+    return CastSpellAction::isUseful() && EnemyPicture::FearReaches(botAI, AI_VALUE2(uint32, "spell id", getSpell()));
 }
 
 bool CastRemoveShadowformAction::isUseful() { return botAI->HasAura("shadowform", AI_VALUE(Unit*, "self target")); }
@@ -82,4 +89,19 @@ bool CastGuardianSpiritOnPartyAction::Execute(Event event)
         return false;
     Survival::NoteProtects(botAI, target, getName(), spell);
     return true;
+}
+
+Unit* CastFearWardAction::GetTarget()
+{
+    Group* const group = PlayerbotAI::IsHeal(bot) ? nullptr : bot->GetGroup();
+    if (group)
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const mate = ref->GetSource();
+            if (mate && mate != bot && mate->IsInWorld() && mate->IsInMap(bot) && mate->IsAlive() &&
+                PlayerbotAI::IsHeal(mate) && bot->IsWithinDistInMap(mate, sPlayerbotAIConfig.SpellDistance) &&
+                !botAI->HasAura(spell, mate))
+                return mate;
+        }
+    return bot;
 }

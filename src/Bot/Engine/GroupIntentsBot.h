@@ -57,8 +57,7 @@ struct Seen
     bool HumanOn(ObjectGuid enemy) const;  // a person fights it
 };
 
-// bots: the bots' goals too, else only the persons'
-Seen Read(PlayerbotAI* botAI, bool bots);
+Seen Read(PlayerbotAI* botAI);
 }  // namespace GroupIntents
 
 #endif

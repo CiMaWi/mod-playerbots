@@ -93,10 +93,6 @@ struct BotUsable
     std::uint32_t bigFight{0};
     std::array<std::uint32_t, BIG_NOTED> bigSpells{};
     std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
-    // PvP targets VG11: the team against players, as last read
-    std::uint32_t teamMs{0};
-    bool teamFights{false};
-    CooldownRules::TeamFacts team;
     HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
     // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
     LiveRules::LossWindow loss;

@@ -10,9 +10,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -136,6 +138,9 @@ inline uint8_t ParseClassName(std::string const& name)
 
 inline std::string SlotText(PvpTestCompSlot const& slot) { return ClassName(slot.ClassId) + "/" + slot.Spec; }
 
+// A slot "class/any" takes the class in any spec (low levels, where a pool has few bots of a spec)
+constexpr char const* AnySpec = "any";
+
 // "warlock/afflic+priest/shadow;mage/fire+mage/frost": comps of arenaType slots each
 inline bool ParseComps(std::string const& list, uint8_t arenaType, std::vector<std::vector<PvpTestCompSlot>>& comps,
                        std::string& error)
@@ -147,14 +152,15 @@ inline bool ParseComps(std::string const& list, uint8_t arenaType, std::vector<s
         {
             std::vector<std::string> const parts = Split(slotText, '/');
             uint8_t const classId = parts.size() == 2 ? ParseClassName(ToLower(parts[0])) : 0;
-            SpecName const* spec = classId ? FindSpecByName(classId, ToLower(parts[1])) : nullptr;
-            if (!spec)
+            std::string const specName = classId ? ToLower(parts[1]) : std::string();
+            SpecName const* spec = classId ? FindSpecByName(classId, specName) : nullptr;
+            if (!spec && specName != AnySpec)
             {
                 error = "Bad comp slot '" + slotText + "' (class/spec, e.g. warlock/afflic)";
                 return false;
             }
 
-            comp.push_back({classId, spec->Engine});
+            comp.push_back({classId, spec ? spec->Engine : AnySpec});
         }
 
         if (comp.size() != arenaType)
@@ -194,9 +200,10 @@ bool SidesOverlap(std::vector<Id> const& first, std::vector<Id> const& second)
                        [&second](Id const& id) { return std::find(second.begin(), second.end(), id) != second.end(); });
 }
 
-// The comps draw: per slot side A takes a free bot of the class and spec (seeded), side B the free one of the same
-// class and spec whose equipment is nearest in item level; no bot twice. picks gets side A's and side B's bot of each
-// filled slot. Returns the text of the slots with fewer than two free bots, empty when the roster is full.
+// The comps draw: per slot side A takes a free bot of the class and spec (seeded; a candidate without a spec, and any
+// spec for "class/any", go by class), side B the free one nearest to it: the same spec, then the nearest level, then
+// the nearest item level; no bot twice. picks gets side A's and side B's bot of each filled slot. Returns the text of
+// the slots with fewer than two free bots, empty when the roster is full.
 template <typename Candidate, typename Id, typename Usable>
 std::string DrawComp(std::vector<PvpTestCompSlot> const& comp, std::vector<Candidate> const& candidates,
                      std::set<Id> const& inUse, uint32_t seed, Usable usable,
@@ -211,7 +218,8 @@ std::string DrawComp(std::vector<PvpTestCompSlot> const& comp, std::vector<Candi
         uint32_t inPool = 0;
         for (Candidate const& candidate : candidates)
         {
-            if (candidate.ClassId != wanted.ClassId || candidate.Spec != wanted.Spec)
+            bool const specFits = wanted.Spec == AnySpec || candidate.Spec.empty() || candidate.Spec == wanted.Spec;
+            if (candidate.ClassId != wanted.ClassId || !specFits)
                 continue;
 
             ++inPool;
@@ -235,8 +243,9 @@ std::string DrawComp(std::vector<PvpTestCompSlot> const& comp, std::vector<Candi
         Candidate const* first = free[generator() % free.size()];
         auto const distance = [first](Candidate const* other)
         {
-            return first->ItemLevel > other->ItemLevel ? first->ItemLevel - other->ItemLevel
-                                                       : other->ItemLevel - first->ItemLevel;
+            return std::make_tuple(
+                other->Spec != first->Spec, std::abs(int(first->Level) - int(other->Level)),
+                std::abs(static_cast<long long>(first->ItemLevel) - static_cast<long long>(other->ItemLevel)));
         };
         Candidate const* second = nullptr;
         for (Candidate const* candidate : free)

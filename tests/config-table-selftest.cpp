@@ -530,7 +530,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(JumpFamily, 10, "Jump");
         for (uint32 index = 0; index < TACTIC_COUNT; ++index)
             visit(TacticSettingsFamily(index), 5, TACTIC_DEFINITIONS[index].ConfigName);
-        visit(SkillFamily, 14, "Skill");
+        visit(SkillFamily, 12, "Skill");
         visit(SkillGateFamily, 6, "Skill gate");
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
@@ -556,7 +556,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
         visit(WorldPvpFamily, 7, "World PvP");
-        visit(WorldPvpEnthusiasmFamily, 32, "World PvP enthusiasm");
+        visit(WorldPvpEnthusiasmFamily, 33, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
         visit(PvpGearFamily, 7, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
@@ -842,7 +842,7 @@ void TestSkillFamilies()
                      {"Playerbots.Skill.Max", "20"},
                      {"Playerbots.Skill.Mean", "120"},
                      {"Playerbots.Skill.ReactFactorAtSkill1", "2.5"},
-                     {"Playerbots.Skill.NoticeDelayMsAtSkill99", "5"},
+                     {"Playerbots.Skill.NoticeMissPercentAtSkill99", "5"},
                      {"Playerbots.Skill.KnowledgeSpread", "80"},
                      {"Playerbots.Skill.CurveExponent", "0.01"}};
     uint32 const warned =
