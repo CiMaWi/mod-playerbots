@@ -43,6 +43,10 @@ int main()
     Check(HealthAllows(100, 65), "100 % taps");
     Check(HealthAllows(50, 40) && !HealthAllows(40, 40), "the bound follows the configured line");
 
+    // among enemy players only a nearly empty mana bar asks for it
+    Check(!ManaAsksAmongPlayers(60) && !ManaAsksAmongPlayers(21), "players about: 60 % and 21 % mana wait");
+    Check(ManaAsksAmongPlayers(20) && ManaAsksAmongPlayers(0), "players about: 20 % and no mana tap");
+
     // the upkeep trigger: both callers read the one bound
     Check(UpkeepDue(90, 65, true, 84), "upkeep: 84 % mana, 90 % health is due");
     Check(!UpkeepDue(90, 65, true, 85), "upkeep: 85 % mana is not due");

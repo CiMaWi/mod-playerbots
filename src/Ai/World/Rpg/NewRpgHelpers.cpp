@@ -97,6 +97,12 @@ bool KeepsLogRule(PlayerbotAI* botAI)
     return botAI && (OnOrder(botAI) || Planner::Owns(botAI) || !ObjectiveQuests::OfVisit(botAI).empty());
 }
 
+bool HolidayRuns(Quest const* quest)
+{
+    uint16 const event = quest->GetEventIdForQuest();
+    return event && Acore::EventCalendar::IsGoverned(event) && sGameEventMgr->IsActiveEvent(event);
+}
+
 bool HolidayEnded(Quest const* quest)
 {
     uint16 const event = quest->GetEventIdForQuest();
@@ -193,7 +199,7 @@ Planner::QuestLog::Refusal LogAccept::Refuses(Quest const* quest)
     Planner::QuestRecord const* record = _index ? _index->Find(quest->GetQuestId()) : nullptr;
     if (!Planner::FarTaste::TakesIn(_bot->GetZoneId(), _bot->getRace(), _bot->GetLevel(),
                                     quest->GetRequiredClasses() != 0,
-                                    record && (record->abroadRaces & _bot->getRaceMask())))
+                                    record && (record->abroadRaces & _bot->getRaceMask()), HolidayRuns(quest)))
         return Planner::QuestLog::Refusal::Abroad;
     Planner::QuestLog::Facts const facts{
         .grayLevel = _grayLevel, .givenUp = _givenUp, .yellowTakes = _yellowTakes, .objectiveQuests = _objectiveQuests};
@@ -372,7 +378,7 @@ bool IsQuestWorthDoing(Player* bot, Quest const* quest)
     if (quest->IsRepeatable())
         return false;
 
-    if (quest->IsSeasonal())
+    if (quest->IsSeasonal() && !HolidayRuns(quest))
         return false;
 
     return true;

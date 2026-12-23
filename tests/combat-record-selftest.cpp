@@ -272,6 +272,9 @@ void BreakRules()
     // the timer bit: a swing (0) or an auto-repeat shot; an unknown hit (-1) and a cast are none
     Check(TimerHit(0, false) && TimerHit(75, true), "a swing and an auto-repeat shot run on a timer");
     Check(!TimerHit(-1, false) && !TimerHit(133, false), "an unknown hit and a cast run on none");
+    Check(OwnSpellHit(1776, 1776), "the control's own spell breaks none (Gouge's damage)");
+    Check(!OwnSpellHit(1776, 75) && !OwnSpellHit(1776, 0) && !OwnSpellHit(1776, -1),
+          "another spell, a swing and an unknown hit break it");
     Check(RuleFails([](std::int64_t start, std::int64_t controlAge, std::int64_t freeAge, bool, std::int64_t decision)
                     { return RuleAtStart(start, controlAge, freeAge, true, decision); }, false) > 0,
           "mutant refused: rule 3 given to a spell that is not auto-repeat");

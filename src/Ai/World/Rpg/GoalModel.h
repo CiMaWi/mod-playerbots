@@ -958,7 +958,7 @@ private:
     // explorer's factor; the option's worth leaves that factor out
     void AddFarRoute(RoutePlan const& route)
     {
-        RoutePlan const* best = BestFarRoute(route, _bot.race, _bot.level);
+        RoutePlan const* best = _situation.noFar ? nullptr : BestFarRoute(route, _bot.race, _bot.level);
         if (!best)
             return;
         QuestOrder const& first = best->orders.front();
@@ -1947,7 +1947,7 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
         return ClassQuests::Route::No;
-    float const count = record->xpBase ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
+    float const count = record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
     bool unknown = false;
     for (std::uint32_t const index : record->givers)
     {
