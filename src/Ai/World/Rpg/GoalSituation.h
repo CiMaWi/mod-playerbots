@@ -184,6 +184,22 @@ struct SessionGoal
     std::uint32_t zone{0};
 };
 
+// What a plan's fill had for the gather session under way (economy EC57, the trace of a session replaced): an option of
+// the fill, its line's own circuit (OfferSessionGoal), or why neither
+enum class SessionOffer : std::uint8_t
+{
+    None,  // no gather session under way as the plan was asked
+    Held,
+    Offered,
+    NoPlace,  // the session's first stop not found again, or on another map
+    NoStop,   // no usable stop of the line left worth its walk
+    Stalled,  // the zone's gathering ended for danger
+    Bags,     // no room for a take
+    Count
+};
+constexpr std::array<std::string_view, static_cast<std::size_t>(SessionOffer::Count)> SESSION_OFFER_WORDS{
+    "asked_before", "held", "offered", "no_place", "no_stop", "stalled", "bags"};
+
 // Whether a plan's option (its kind and target; for a gather its line and zone, Option::gatherLine and gatherZone)
 // goes on with the session under way
 inline bool SessionHolds(SessionGoal const& goal, GoalKind kind, std::uint32_t target, std::uint16_t line,
@@ -362,6 +378,7 @@ struct Situation
     SessionRules::SessionInput session;
     // The session under way (GoalApply::SessionRun): its goal stays the session option in every plan until it ends
     std::optional<SessionGoal> sessionGoal;
+    SessionOffer sessionOffer{SessionOffer::None};  // what the fill had for it (EC57)
     // Strength SG8 (PLAN 3.6): the circuit an earning Choose named walks (Strength::EarnCircuit), kept apart from the
     // profession's gather option in nodes; none when no earning was chosen or no circuit fetches copper
     std::optional<GatherNode> earn;

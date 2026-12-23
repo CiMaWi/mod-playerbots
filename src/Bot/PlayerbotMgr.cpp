@@ -26,6 +26,7 @@
 #include "Define.h"
 #include "EarnFeed.h"
 #include "EventLog.h"
+#include "GatherPassBy.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
@@ -35,6 +36,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlaceFeed.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "PlayerbotGuildMgr.h"
@@ -505,6 +507,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         // G0j-b: a lab copy gets its own talents back before the save (O(1), nothing to do without copies)
         LabCopyMgr::Instance().OnLogout(bot);
         EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
+        PlaceFeed::OnLogout(bot, botAI);
         bot->SaveToDB(false, false);
 
         WorldSession* botWorldSessionPtr = bot->GetSession();
@@ -574,6 +577,7 @@ void PlayerbotHolder::DisablePlayerBot(ObjectGuid guid)
         LOG_DEBUG("playerbots", "Bot {} logged out", bot->GetName().c_str());
 
         BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);  // with its row, before the AI goes
+        GatherPassBy::FreeWayPet(botAI);                         // economy EC9b: the held pet's own react state
         LabCopyMgr::Instance().OnLogout(bot);
         bot->SaveToDB(false, false);
 
@@ -634,6 +638,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // World thread: the bank and the mail as the character load brought them, so the AI never queries them
     BankMail::BuildBankKnowledge(botAI);
     EarnFeed::OnLogin(bot, botAI);  // economy EC4: the stored income record, or the band's e
+    PlaceFeed::OnLogin(bot);        // economy EC36b: the row of its memory of places
 
     Player* master = botAI->GetMaster();
 

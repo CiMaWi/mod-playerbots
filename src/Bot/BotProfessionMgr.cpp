@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PlaceFeed.h"
 #include "PlannerCommands.h"
 #include "PlannerRecipes.h"
 #include "Player.h"
@@ -277,6 +278,9 @@ bool BotProfessionMgr::HandleProfessionsCommand(ChatHandler* handler, char const
 
     if (target == "rates")  // read-only: the observed minutes per take per zone and way (WPC13b); `set` a GM's fixture
         return Planner::HandleRatesCommand(handler, std::vector<std::string>(words.begin() + 1, words.end()));
+
+    if (target == "places")  // a greedy bot's memory of the places that paid (economy EC36b); changes: a GM's fixture
+        return PlaceFeed::HandlePlacesCommand(handler, std::vector<std::string>(words.begin() + 1, words.end()));
 
     if (target == "visit")  // a GM test: the profession trainer stop's handler on the trainer in reach
     {

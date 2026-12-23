@@ -19,6 +19,7 @@
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Mail.h"
+#include "PlaceFeed.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -154,6 +155,8 @@ void OnMoney(Player* player, int32 amount)
         std::string_view const word =
             EventLog::MoneySourceWord(EventLog::lootMoneyOpen, EventLog::SourceWordOf(EventLog::CurrentSource()));
         copper = WorldTravel::Earn::IncomeOf(measure, EventLog::CountsAsIncome(word), static_cast<uint32>(amount));
+        if (EventLog::lootMoneyOpen)
+            PlaceFeed::NoteCoins(botAI, copper);  // economy EC36b
     }
 
     uint32 const nowMs = getMSTime();

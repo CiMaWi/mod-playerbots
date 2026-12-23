@@ -526,24 +526,33 @@ inline void Errands(std::vector<Check>& checks)
     Add(checks, "errand: full bags near a vendor sell", TopIs(ranked, GoalKind::Errand, 77, "bags_full_vendor_near"),
         Summary(ranked));
 
-    // WPC9: above the gather status's bag limit no circuit is planned (GatherLive FillGatherCircuit asks the limit);
-    // the errand the bot then needs ranks
-    Snapshot over = bot;
-    over.bagSlots = 16;
-    over.bagFree = 3;
-    Snapshot under = bot;
-    under.bagSlots = 48;
-    under.bagFree = 10;
-    std::uint32_t const overUsed = Gather::BagUsedPercent(over.bagSlots, over.bagFree);
-    std::uint32_t const underUsed = Gather::BagUsedPercent(under.bagSlots, under.bagFree);
-    // NQ29: 81 % is wanted, so the sale rides on a vendor at hand
+    // Economy EC56: a lap needs room for one take (a free slot or a held stack of a node's main yield), not a share
+    // of free bags; without it no circuit is planned (GatherLive FillGatherCircuit) and the errand then ranks
+    auto const lapStarts = [](std::uint32_t free, std::vector<std::uint32_t> const& stacks)
+    {
+        Gather::Node node;
+        node.yields = {{2770, 2.0, 0, 5, 0}};
+        std::vector<Gather::Node> nodes{node};
+        Gather::KeepRoomy(nodes, free, stacks);
+        return !nodes.empty();
+    };
+    Snapshot almost = bot;
+    almost.bagSlots = 20;
+    almost.bagFree = 2;
+    std::uint32_t const used = Gather::BagUsedPercent(almost.bagSlots, almost.bagFree);
+    // NQ29: the bags are wanted, so the sale rides on a vendor at hand
     Situation handy = situation;
-    handy.bags.vendor.walkMinutes = WorldTravel::WalkMinutes(20.0f, over.runSpeed);
-    Ranked const overRanked = Rank(over, handy);
-    Add(checks, "errand (WPC9): a gatherer at 81 % gets no circuit and its sale at hand ranks, at 79 % the circuit is",
-        overUsed == 81 && Gather::BagsTooFull(overUsed) && Has(overRanked, GoalKind::Errand) && underUsed == 79 &&
-            !Gather::BagsTooFull(underUsed),
-        Summary(overRanked) + " " + std::to_string(overUsed) + " " + std::to_string(underUsed));
+    handy.bags.vendor.walkMinutes = WorldTravel::WalkMinutes(20.0f, almost.runSpeed);
+    Ranked const almostRanked = Rank(almost, handy);
+    Add(checks, "errand (EC56): a gatherer at 90 % starts its lap and its sale at hand ranks",
+        used == 90 && lapStarts(almost.bagFree, {}) && Has(almostRanked, GoalKind::Errand),
+        Summary(almostRanked) + " " + std::to_string(used));
+    // the control: the old limit held this lap back above 80 % used bags
+    auto const oldLimit = [](std::uint32_t percent) { return percent <= 80; };
+    Add(checks, "errand (EC56): control: the old 80 % limit refuses the lap at 90 %",
+        !oldLimit(used) && oldLimit(used) != lapStarts(almost.bagFree, {}), std::to_string(used));
+    Add(checks, "errand (EC56): without a free slot or a held stack no lap starts, on a held stack one does",
+        !lapStarts(0, {}) && !lapStarts(0, {765}) && lapStarts(0, {2770}), "");
 
     ReplanInput in;
     in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
@@ -5043,6 +5052,11 @@ inline void TownRunErrand(std::vector<Check>& checks)
             crafts(heldRanked) && !crafts(farRanked),
         said("lag", lagRanked, lag) + ", " + said("none", noneRanked, none) + ", " + said("nolag", noLagRanked, noLag) +
             ", " + said("held", heldRanked, held) + ", " + said("far", farRanked, distant) + "; " + Summary(lagRanked));
+    WorldTravel::ErrandSnapshot tried = lag;
+    tried.Tried = WorldTravel::CraftTriedOf(lag);
+    Ranked const triedRanked = ranked(tried);
+    Add(checks, "town run (EC61): the line of the last run that made nothing gets no craft errand",
+        crafts(lagRanked) && !crafts(triedRanked), said("tried", triedRanked, tried));
     Add(checks, "town run (EC42): the run's walk is to its farthest stop (the supply vendor beyond the town)",
         vendorRun.worthCopper > 0.0f && std::abs(vendorRun.walkMinutes - vendorWalk) < 0.01f,
         "walk " + std::to_string(vendorRun.walkMinutes) + " of " + std::to_string(vendorWalk));
