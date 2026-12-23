@@ -1037,12 +1037,21 @@ void TestCalls()
         Check(book.Listen(board.State, {std::nullopt, std::nullopt}).empty(), "who does not guard it says nothing");
         board.State.Members[0].Holds = board.State.Members[1].Holds = ours;
         Check(Said(book.Listen(board.State, {ours, ours})) == "help 5 by 1", "a guard calls who it meets before it");
+        board.Put(1, BASE);
+        board.State.Members[0].Alive = board.State.Members[1].Alive = false;
+        std::vector<std::optional<TaskKey>> const next = {ours, ours, ours};
+        board.State.NowMs += 20 * SECOND;
+        Check(book.Listen(board.State, next).empty(), "not clear while they stand where the dead guard met them");
+        board.Foes.clear();
+        board.State.NowMs += 20 * SECOND;
+        Check(Said(book.Listen(board.State, next)) == "clear 0 by 3", "clear once they are gone");
+        board.State.Members[0].Alive = board.State.Members[1].Alive = true;
         CallBook far;
         for (Member& member : board.State.Members)
             member.At.X = BASE.X + 90.0f;
         board.Foes.clear();
         board.Foe(5, board.State.Members[0].At);
-        Check(far.Listen(board.State, {ours, ours}).empty(), "but not from the middle of the field");
+        Check(far.Listen(board.State, next).empty(), "but not from the middle of the field");
     }
 }
 

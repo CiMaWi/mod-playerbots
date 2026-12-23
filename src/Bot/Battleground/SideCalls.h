@@ -83,6 +83,7 @@ private:
         uint32_t CalledMs = 0;
         uint32_t FoesMs = 0;
         int Number = 0;
+        Point SeenAt;         // where they were then
         bool Called = false;  // ever
         bool Alarmed = false;
         bool AskedForHelp = false;
@@ -152,7 +153,14 @@ private:
         }
 
         if (foes)
+        {
             spot.FoesMs = state.NowMs;
+            spot.SeenAt = seenAt;
+        }
+        else if (spot.Alarmed && state.Enemies(spot.SeenAt).Number)
+        {
+            spot.FoesMs = state.NowMs;  // the guard who met them is gone, they are not
+        }
 
         if (by == NO_MEMBER || !MayCall(spot, state.NowMs, QUIET_MS))
             return;
