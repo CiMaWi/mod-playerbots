@@ -107,6 +107,11 @@ void TestEngines()
 void TestKeeps()
 {
     Isle::Field field = Opening();
+    field.Engines[0].Assault = Side::Us;
+    std::vector<Task> const held = Isle::Tasks(Army(40, {500, 0}), field);
+    Task const* const company = Find(held, TaskKind::Escort, Isle::GATE);
+    Check(company && Straight(company->At, field.Engines[0].At) < 1, "nobody idles while the first engines come");
+    field.Engines[0].Assault = Side::Nobody;
     field.Engines[0].Owner = Side::Us;
     field.TheirsIsOpen = true;
     std::vector<Task> tasks = Isle::Tasks(Army(40, {500, 0}), field);

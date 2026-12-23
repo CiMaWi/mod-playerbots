@@ -108,7 +108,7 @@ public:
         AddSmall(_field.Air, _rules.AirHands, WORTH_AIR);
         if (_field.TheirsIsOpen)
             GoIn();
-        else if (haveEngines)
+        else if (haveEngines || std::ranges::any_of(_field.Engines, ComesToUs))
             Add(TaskKind::Escort, GATE, CompanyAt(), Free(), 1, WORTH_GATE);
 
         return std::move(_tasks);
@@ -202,6 +202,8 @@ private:
         task.Together = true;
     }
 
+    static bool ComesToUs(Node const& node) { return node.Assault == Side::Us; }
+
     // Before their gate nobody lives long alone, and an engine alone neither: they go at the engine's pace, and wait
     // where it is built
     Point CompanyAt() const
@@ -213,6 +215,12 @@ private:
         {
             if (node.Owner == Side::Us && node.Assault != Side::Them)
                 return node.Waiting ? node.Park : node.At;
+        }
+
+        for (Node const& node : _field.Engines)
+        {
+            if (ComesToUs(node))
+                return node.At;
         }
 
         return _field.BeforeTheirGate;
