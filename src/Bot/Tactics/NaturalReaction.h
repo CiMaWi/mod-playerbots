@@ -20,7 +20,7 @@
 // kick, a debuff to dispel, a new target) after a human reaction time: log-normal with a median and a spread lerped
 // over skill, at least MinMs, drawn from a hash through the inverse normal CDF (no generator state). An event behind
 // the bot (outside its view cone) costs a penalty, and so does a change of focus from another category.
-// Pure functions: no bots, no config singleton, so .playerbots tactics selftest reaction drives them with synthetic
+// Pure functions: no bots, no config singleton, so tests/tactics-selftest (suite reaction) drives them with synthetic
 // hashes, skills and times. PlayerbotAI::SetPvpSkill caches a ReactionState per bot; SkillMultiplier keeps one
 // ReactionEvent per notice category and the bot's ReactionFocus. Hidden like the skill: only GM commands show them.
 // End to end: the target counts from the event's server time (a cast bar's start, an aura's application)
@@ -44,8 +44,8 @@ struct ReactionState
 };
 
 // Per bot, cached by SetPvpSkill from its attributes: the prices of G0h3's parts (all 0 at skill 0: full ability).
-// The parts' Enable is read at each event, so .reload config and .playerbots rndbot reload switch them for logged-in
-// bots; changed prices reach a bot at its next skill load.
+// The parts' Enable is read at each event, so .reload config switches them for logged-in bots;
+// changed prices reach a bot at its next skill load.
 struct ReactionTypeState
 {
     float HickMsPerDoubling = 0.0f;

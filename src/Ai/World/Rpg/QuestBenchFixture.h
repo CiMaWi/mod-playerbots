@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 9;           // 9: a talk credit's way (questing-coverage WQC1)
+constexpr std::uint32_t FORMAT = 11;          // 11: a talk credit's way (questing-coverage WQC1)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -68,9 +68,9 @@ template <typename Io, Is<QuestRecord> S>
 void Fields(Io& io, S& s)
 {
     io(s.id, s.level, s.minLevel, s.maxLevel, s.raceMask, s.classMask, s.zoneOrSort, s.type, s.suggestedPlayers,
-       s.flags, s.xpBase, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup, s.breadcrumbFor, s.givers,
-       s.enders, s.objectives, s.prevAny, s.event, s.eventUse, s.refused, s.impossible, s.worldState, s.abroadRaces,
-       s.foeLevel, s.foeRank);
+       s.flags, s.xpBase, s.holidayRuns, s.holidayPays, s.copperReward, s.prev, s.next, s.nextInChain, s.exclusiveGroup,
+       s.breadcrumbFor, s.givers, s.enders, s.objectives, s.prevAny, s.event, s.eventUse, s.refused, s.impossible,
+       s.worldState, s.abroadRaces, s.foeLevel, s.foeRank);
 }
 
 template <typename Io, Is<QuestRelation> S>

@@ -82,8 +82,7 @@ void CheckBusy()
     using WorldTravel::BusyInput;
     BusyInput base;
     base.Honest = true;
-    base.LegacyIdle = false;
-    Check(!WorldTravel::IsBusy(base), "persistent, nothing in progress: free (legacy busy ignored)");
+    Check(!WorldTravel::IsBusy(base), "persistent, nothing in progress: free");
 
     auto const busyWith = [&base](bool BusyInput::* field)
     {
@@ -104,11 +103,7 @@ void CheckBusy()
     legacy.HasGoal = true;
     legacy.InCombat = true;
     legacy.MidActivity = true;
-    legacy.LegacyIdle = true;
-    Check(!WorldTravel::IsBusy(legacy), "other setups: legacy idle is free");
-    legacy = BusyInput{};
-    legacy.LegacyIdle = false;
-    Check(WorldTravel::IsBusy(legacy), "other setups: legacy travel is busy");
+    Check(!WorldTravel::IsBusy(legacy), "other setups: never busy");
 }
 
 void CheckStuck()

@@ -58,7 +58,7 @@ constexpr std::uint16_t PVP = 0x0010;
 constexpr std::uint16_t DAILY = 0x0020;
 constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
-constexpr std::uint16_t SEASONAL = 0x0100;
+constexpr std::uint16_t SEASONAL = 0x0100;       // of a holiday that does not run this session
 constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
 // Groups-guilds WS2a (plan 3.9 point 5): a holder can share it with its group (the core's QUEST_FLAGS_SHARABLE)
 constexpr std::uint16_t SHAREABLE = 0x0400;
@@ -309,6 +309,10 @@ struct QuestRecord
     std::uint32_t suggestedPlayers{0};
     std::uint16_t flags{0};  // QuestFlag
     std::uint32_t xpBase{0};
+    // A quest of a holiday that runs this session (NewRpgHelpers::HolidayRuns)
+    bool holidayRuns{false};
+    // Such a quest that pays an item: it counts as a quest without XP too (Counts)
+    bool holidayPays{false};
     std::int32_t copperReward{0};  // negative: the quest takes money
     std::int32_t prev{0};          // > 0 must be rewarded first, < 0 must be active
     std::uint32_t next{0};         // the quest that needs this one
@@ -344,6 +348,8 @@ struct QuestRecord
     std::uint8_t foeRank{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
+    // Whether it counts as a quest in the worth (Take::PartsOf)
+    bool Counts() const { return xpBase || holidayPays; }
     // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
     // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
     // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
