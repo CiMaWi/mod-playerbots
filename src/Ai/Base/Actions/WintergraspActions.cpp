@@ -326,6 +326,11 @@ bool WarTaskAction::GoTo(Point const& at, float near)
 std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
 {
     bool const isInside = Wintergrasp::IsInside(At(mover)) || Wintergrasp::IsOnFrontWall(mover);
+    // Their engines' portals lead beside the front court, and the walking map knows a way from there through its walls
+    Position const* const slope = bot->GetVehicle() && Defends(*bot) ? Wintergrasp::SlopeBeside(At(mover)) : nullptr;
+    if (slope && IsGateWhole(mover))
+        return MoveTo(bot->GetMapId(), slope->GetPositionX(), slope->GetPositionY(), slope->GetPositionZ());
+
     if (isInside == (Wintergrasp::IsInside(at) || Wintergrasp::IsAtFrontGuns(at)))
         return {};
 
@@ -337,14 +342,8 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
 
     if (bot->GetVehicle())
     {
-        // Their portals lead beside the front court, and the walking map knows a way back through its walls
         if (!isInside)
-        {
-            Position const* const slope = Wintergrasp::SlopeBeside(At(mover));
-            return slope ? std::optional(MoveTo(bot->GetMapId(), slope->GetPositionX(), slope->GetPositionY(),
-                                                slope->GetPositionZ()))
-                         : std::nullopt;
-        }
+            return {};
 
         GameObject const* const portal = mover.FindNearestGameObject(Wintergrasp::ENGINE_PORTAL, WHOLE_FORTRESS);
         return portal &&

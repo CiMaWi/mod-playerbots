@@ -83,6 +83,31 @@ std::string WhereTheyAre(Battlefield const& war)
     return text;
 }
 
+// The health of the lines before the relic, in percent
+std::string LinesOf(Battlefield const& war)
+{
+    constexpr float wholeField = 2500.0f;
+    std::string text;
+    for (ObjectGuid const& guid : war.GetPlayersInWarSet(war.GetAttackerTeam()))
+    {
+        Player const* const player = ObjectAccessor::FindPlayer(guid);
+        if (!player)
+            continue;
+
+        for (uint32 const entry : BgSide::Wintergrasp::LINE_OBJECTS)
+        {
+            GameObject const* const building = player->FindNearestGameObject(entry, wholeField);
+            auto const* const value = building ? building->GetGOValue() : nullptr;
+            text += value && value->Building.MaxHealth
+                        ? Acore::StringFormat(" {}%", value->Building.Health * 100 / value->Building.MaxHealth)
+                        : " ?";
+        }
+        break;
+    }
+
+    return text;
+}
+
 // Each engine with a driver: whose, which, where, how high above the ground the walking map knows, its health and
 // how it moves
 std::string EnginesOf(Battlefield const& war)
@@ -292,13 +317,13 @@ bool WarTest::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     // 1 to 3 nobody's, 4 to 6 the Horde's, 7 to 9 the Alliance's: whole, damaged, destroyed
     handler->PSendSysMessage(
         "PVPTEST war: {} defender {} left {} s; bots {}:{} dead {}:{} ranked {}:{} engines {}:{} of {}:{}; workshops "
-        "ne nw se sw {}lines {}towers {};{}",
+        "ne nw se sw {}lines {}towers {};{}; lines{}",
         war->IsWarTime() ? "runs" : "over", NameOf(war->GetDefenderTeam()), war->GetTimer() / IN_MILLISECONDS,
         war->GetPlayersInWarSet(TEAM_ALLIANCE).size(), war->GetPlayersInWarSet(TEAM_HORDE).size(), dead[TEAM_ALLIANCE],
         dead[TEAM_HORDE], ranked[TEAM_ALLIANCE], ranked[TEAM_HORDE], sign(VehNumWorldState[TEAM_ALLIANCE]),
         sign(VehNumWorldState[TEAM_HORDE]), sign(MaxVehNumWorldState[TEAM_ALLIANCE]),
         sign(MaxVehNumWorldState[TEAM_HORDE]), workshops, buildings(Wintergrasp::LINE_OBJECTS),
-        buildings(Wintergrasp::TOWER_OBJECTS), WhereTheyAre(*war));
+        buildings(Wintergrasp::TOWER_OBJECTS), WhereTheyAre(*war), LinesOf(*war));
     if (std::string const engines = EnginesOf(*war); !engines.empty())
         handler->PSendSysMessage("PVPTEST engines:{}", engines);
 
