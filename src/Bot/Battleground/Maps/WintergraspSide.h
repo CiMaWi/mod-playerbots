@@ -41,6 +41,17 @@ inline bool IsInside(Point const& at)
     return (at.X > 5163.0f && at.Y > 2747.0f && at.Y < 2934.0f) || (at.X > 5279.0f && at.Y > 2631.0f && at.Y < 3047.0f);
 }
 
+// The front wall's top reaches farther out than its foot
+inline bool IsOnFrontWall(WorldObject const& object)
+{
+    return object.GetPositionZ() > 416.0f && object.GetPositionX() > 5140.0f && object.GetPositionX() < 5180.0f;
+}
+
+inline bool IsAtFrontGuns(Point const& at)
+{
+    return at.X > 5145.0f && at.X < 5164.0f && at.Y > 2810.0f && at.Y < 2872.0f;
+}
+
 // The height of the ground at a spot of the plan, from the height of what stands nearest: there are walls and roofs
 // above some
 inline float FloorAt(Map const& map, Point const& at)

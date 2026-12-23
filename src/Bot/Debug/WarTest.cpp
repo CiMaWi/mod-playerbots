@@ -121,19 +121,27 @@ bool WarTest::HandleStartCommand(ChatHandler* handler, char const* args)
 
     std::array<std::string, PVP_TEAMS_COUNT> plans;
     uint32 minutes = 0;
+    TeamId defender = war->GetDefenderTeam();
     for (size_t index = 1; index < tokens.size(); ++index)
     {
         size_t const equals = tokens[index].find('=');
         std::string const key = ToLower(tokens[index].substr(0, equals));
         std::string const value = equals == std::string::npos ? "" : ToLower(tokens[index].substr(equals + 1));
         if (key == "defender" && (value == "alliance" || value == "horde"))
-            war->SetDefenderTeam(value == "alliance" ? TEAM_ALLIANCE : TEAM_HORDE);
+            defender = value == "alliance" ? TEAM_ALLIANCE : TEAM_HORDE;
         else if (key == "minutes" && Acore::StringTo<uint32>(value))
             minutes = *Acore::StringTo<uint32>(value);
         else if ((key == "plana" || key == "planb") && SidePlans::IsOrder(value))
             plans[key == "plana" ? TEAM_ALLIANCE : TEAM_HORDE] = value;
         else
             return CommandFail(handler, USAGE);
+    }
+
+    // Only a lost war gives the fortress with all that belongs to it to the other side
+    if (defender != war->GetDefenderTeam())
+    {
+        war->StartBattle();
+        war->EndBattle(false);
     }
 
     war->StartBattle();

@@ -208,7 +208,7 @@ private:
     {
         Line const& line = _field.Lines[_line];
         std::vector<int> const ours = WorkshopsOf(true, _field.Relic);
-        int const engines = ours.empty() ? 0 : AddCrews(ours.front(), _hands, line.Before);
+        int const engines = AddCrews(ours.empty() ? NOWHERE : ours.front(), _hands, line.Before);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -292,6 +292,7 @@ private:
     }
 
     static constexpr int ENGINE_DANGER = 4;
+    static constexpr int NOWHERE = -1;
 
     SideState const& _state;
     Field const& _field;

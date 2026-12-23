@@ -1948,9 +1948,9 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
         return false;
     }
 
-    // leave group if leader is rndbot
+    // leave group if leader is rndbot; a war's raid ends with the war
     Group* group = bot->GetGroup();
-    if (group && !group->isLFGGroup() && IsRandomBot(group->GetLeader()))
+    if (group && !group->isLFGGroup() && !group->isBFGroup() && IsRandomBot(group->GetLeader()))
     {
         botAI->LeaveOrDisbandGroup("random_leader");
         LOG_INFO("playerbots", "Bot {} remove from group since leader is random bot.", bot->GetName().c_str());

@@ -47,6 +47,7 @@
 #include "PvpKeep.h"
 #include "Random.h"
 #include "ScriptMgr.h"
+#include "SidePlan.h"
 #include "Spell.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
@@ -91,7 +92,7 @@ BotPlace PlaceOf(PlayerbotAI* botAI)
     if (!map)
         return place;
     place.openWorld = !map->Instanceable();
-    place.battleground = bot->InBattleground() || bot->InArena();
+    place.battleground = SidePlans::InMatch(bot);  // Wintergrasp's war, too: its sides are there to fight
     if (!place.openWorld || place.battleground)
         return place;
     place.persistent = botAI->IsPersistentBot();
@@ -751,7 +752,7 @@ bool MayTake(PlayerbotAI* botAI, Unit* unit)
     TakeFacts facts;
     facts.pvpRealm = sWorld->IsPvPRealm();
     facts.openWorld = map && !map->Instanceable();
-    facts.battleground = bot->InBattleground() || bot->InArena();
+    facts.battleground = SidePlans::InMatch(bot);
     facts.duel = bot->duel && bot->duel->Opponent == side;
     if (MayTakePlayer(facts))
         return true;

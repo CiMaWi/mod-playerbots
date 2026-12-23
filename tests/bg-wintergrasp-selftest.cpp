@@ -127,6 +127,11 @@ void TestCrews()
               tasks[AssignTasks(state, tasks)[10]].Key.Kind == TaskKind::Crew,
           "a driver keeps the engine");
     Check(company && company->At.X == 5050 && company->Wanted >= 20, "the rest goes with the engines");
+    for (Wintergrasp::Workshop& workshop : field.Workshops)
+        workshop.Owner = Side::Them;
+    Check(Doing(state, Wintergrasp::Tasks(state, field), TaskKind::Crew) == 1,
+          "a driver keeps the engine when the last workshop falls");
+    field.Workshops[0].Owner = Side::Us;
     field.Lines[0].Broken = true;
     Check(Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, 0)->DriveTo->X == field.Lines[1].Before.X,
           "the next line once the gate is down");

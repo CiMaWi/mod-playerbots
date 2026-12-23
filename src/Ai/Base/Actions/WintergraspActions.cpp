@@ -22,6 +22,7 @@ using namespace BgSide;
 constexpr uint32 GUN_SHOT = 51421;
 constexpr float GUN_YARDS = 70.0f;
 constexpr float AT_SPOT = 12.0f;
+constexpr uint32 OPENS = 6247;  // the relic's lock
 constexpr uint32 GNOMISH_ENGINEER = 30499;
 constexpr uint32 GOBLIN_MECHANIC = 30400;
 
@@ -58,8 +59,14 @@ Creature* EngineNear(Player const& bot, Unit const& from, float yards)
     return nearest;
 }
 
-// The nearest standing wall, gate or tower that the plan sends engines to
-GameObject* BuildingNear(Unit const& from)
+bool Defends(Player const& bot)
+{
+    Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+    return war && war->GetDefenderTeam() == bot.GetTeamId();
+}
+
+// The nearest standing gate or tower that the plan sends engines to: nobody harms a building of their own
+GameObject* BuildingNear(Unit const& from, bool defends)
 {
     constexpr float reach = 100.0f;
     GameObject* nearest = nullptr;
@@ -70,8 +77,11 @@ GameObject* BuildingNear(Unit const& from)
             (!nearest || from.GetExactDist2d(building) < from.GetExactDist2d(nearest)))
             nearest = building;
     };
-    std::ranges::for_each(Wintergrasp::LINE_OBJECTS, look);
-    std::ranges::for_each(Wintergrasp::TOWER_OBJECTS, look);
+    if (defends)
+        std::ranges::for_each(Wintergrasp::TOWER_OBJECTS, look);
+    else
+        std::ranges::for_each(Wintergrasp::LINE_OBJECTS, look);
+
     return nearest;
 }
 }  // namespace
@@ -93,8 +103,9 @@ bool WarTaskAction::Execute(Event /*event*/)
         return false;
 
     // One click ends the war
-    if (task->Key.Kind == TaskKind::Take && task->Key.Place == Wintergrasp::RELIC && TakeRelic())
-        return true;
+    if (task->Key.Kind == TaskKind::Take && task->Key.Place == Wintergrasp::RELIC)
+        return Click(bot->FindNearestGameObject(GO_WINTERGRASP_TITAN_S_RELIC, AT_SPOT), OPENS) ||
+               GoTo(task->At, CONTACT_DISTANCE);
 
     if (bot->IsInCombat())
         return false;
@@ -166,7 +177,7 @@ bool WarTaskAction::Drive(Task const* task)
         return true;
     }
 
-    GameObject const* const building = BuildingNear(*base);
+    GameObject const* const building = BuildingNear(*base, Defends(*bot));
     if (building && base->GetExactDist2d(building) <= shot->Yards + AT_SPOT / 2)
     {
         if (base->isMoving())
@@ -224,16 +235,6 @@ bool WarTaskAction::Hunt(Task const& task)
     return AI_VALUE(Unit*, "current target") != engine && Attack(engine);
 }
 
-bool WarTaskAction::TakeRelic()
-{
-    GameObject* const relic = bot->FindNearestGameObject(GO_WINTERGRASP_TITAN_S_RELIC, AT_SPOT);
-    if (!relic || relic->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) || !relic->IsWithinDistInMap(bot))
-        return false;
-
-    bot->StopMoving();
-    return Use(*relic);
-}
-
 bool WarTaskAction::GoTo(Point const& at, float near)
 {
     Unit const* const mover = bot->GetVehicleBase() ? bot->GetVehicleBase() : bot;
@@ -250,8 +251,8 @@ bool WarTaskAction::GoTo(Point const& at, float near)
 // have portals of their own. The others wait for a gate to break
 std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
 {
-    bool const isInside = Wintergrasp::IsInside(At(mover));
-    if (isInside == Wintergrasp::IsInside(at))
+    bool const isInside = Wintergrasp::IsInside(At(mover)) || Wintergrasp::IsOnFrontWall(mover);
+    if (isInside == (Wintergrasp::IsInside(at) || Wintergrasp::IsAtFrontGuns(at)))
         return {};
 
     constexpr float wholeFortress = 400.0f;
@@ -259,9 +260,7 @@ std::optional<bool> WarTaskAction::PassWall(Unit const& mover, Point const& at)
     if (!gate || gate->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED)
         return {};
 
-    Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
-    bool const isOurs = war && war->GetDefenderTeam() == bot->GetTeamId();
-    if (!isOurs)
+    if (!Defends(*bot))
         return isInside ? std::nullopt : std::optional(false);
 
     if (bot->GetVehicle())

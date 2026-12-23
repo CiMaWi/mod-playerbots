@@ -1115,9 +1115,9 @@ public:
                          });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
-            // Opt-in PvP test jobs; returns at once when none runs
             // Wintergrasp: a timer add; once a second its invitations and the plans of its sides
             TimeHookCall("WorldHook War", [diff] { WarWatch::Update(diff); });
+            // Opt-in PvP test jobs; returns at once when none runs
             TimeHookCall("WorldHook PvpTest", [diff] { PvpTestMgr::Instance().Update(diff); });
             // Opt-in arena team moves; returns at once when none is pending
             TimeHookCall("WorldHook Ladder", [diff] { LadderMgr::Instance().Update(diff); });

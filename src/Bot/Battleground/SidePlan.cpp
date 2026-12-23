@@ -625,7 +625,7 @@ bool SidePlans::Order(Battlefield& war, TeamId team, std::string const& order) {
 
 void SidePlans::UpdateWar(Battlefield& war)
 {
-    if (war.IsWarTime())
+    if (war.IsEnabled() && war.IsWarTime())
         Make(war)->Update(WarMatch(war));
     else if (Find(WAR))
         Remove(WAR);

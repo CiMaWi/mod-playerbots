@@ -24,8 +24,10 @@ protected:
     bool IsEmpty(Creature const* engine) const;
     // The driver's own shot at a building; the engine stands within its reach
     bool Shoot(GameObject const& building, uint32 shot);
-    // As a player's click does
+    // As a player's click does, where no lock asks for a spell
     bool Use(GameObject const& object);
+    // Where one does: the spell a click casts then
+    bool Click(GameObject* object, uint32 opens);
 };
 
 #endif

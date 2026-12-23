@@ -82,10 +82,14 @@ void Release(Battlefield const& war)
     std::erase_if(fighters,
                   [&](ObjectGuid const& guid)
                   {
-                      if (war.IsWarTime() && war.IsPlayerInBattlefield(guid))
+                      if (war.IsEnabled() && war.IsPlayerInBattlefield(guid))
                           return false;
 
-                      Player* const player = ObjectAccessor::FindPlayer(guid);
+                      // One between two maps is asked again
+                      Player* const player = ObjectAccessor::FindConnectedPlayer(guid);
+                      if (player && !player->IsInWorld())
+                          return false;
+
                       if (PlayerbotAI* const botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
                           botAI->ResetStrategies();
 
@@ -103,10 +107,10 @@ void WarWatch::Update(uint32 diff)
 
     waited = 0;
     Battlefield* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
-    if (!war || !war->IsEnabled())
+    if (!war)
         return;
 
-    if (war->IsWarTime())
+    if (war->IsEnabled() && war->IsWarTime())
     {
         TakeInvitations(*war);
         for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})

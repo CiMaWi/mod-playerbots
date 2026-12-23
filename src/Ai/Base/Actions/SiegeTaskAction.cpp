@@ -9,6 +9,7 @@
 #include "Player.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "SpellMgr.h"
 #include "Vehicle.h"
 
 void SiegeTaskAction::GetOff()
@@ -52,5 +53,23 @@ bool SiegeTaskAction::Use(GameObject const& object)
     WorldPacket packet(CMSG_GAMEOBJ_USE);
     packet << object.GetGUID();
     bot->GetSession()->HandleGameObjectUseOpcode(packet);
+    return true;
+}
+
+// A relic hangs high above the floor, so its own box says who reaches it
+bool SiegeTaskAction::Click(GameObject* object, uint32 opens)
+{
+    if (!object || !object->isSpawned() || object->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) ||
+        !object->IsWithinDistInMap(bot))
+        return false;
+
+    GetOff();
+    bot->StopMoving();
+    Spell* const spell = new Spell(bot, sSpellMgr->GetSpellInfo(opens), TRIGGERED_NONE);
+    spell->m_targets.SetGOTarget(object);
+    if (spell->prepare(&spell->m_targets) != SPELL_CAST_OK)
+        return false;
+
+    botAI->WaitForSpellCast(spell);
     return true;
 }

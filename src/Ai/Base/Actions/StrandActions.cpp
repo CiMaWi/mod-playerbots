@@ -104,7 +104,7 @@ bool StrandTaskAction::Execute(Event /*event*/)
         {
             uint32 const number =
                 place == Strand::RELIC ? uint32(BG_SA_TITAN_RELIC) : Strand::FLAG_OBJECTS[place - Strand::GRAVEYARD];
-            return Click(strand.GetBGObject(number)) || GoTo(strand, task->At, CONTACT_DISTANCE);
+            return Click(strand.GetBGObject(number), OPENS) || GoTo(strand, task->At, CONTACT_DISTANCE);
         }
         case TaskKind::Crew:
         {
@@ -283,24 +283,6 @@ bool StrandTaskAction::CarryBomb(BattlegroundSA& strand, Task const& task)
         return GoTo(strand, At(*nearest), CONTACT_DISTANCE);
 
     return Use(*nearest);
-}
-
-// The relic hangs high above the floor, so its own box says who reaches it
-bool StrandTaskAction::Click(GameObject* object)
-{
-    if (!object || !object->isSpawned() || object->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) ||
-        !object->IsWithinDistInMap(bot))
-        return false;
-
-    GetOff();
-    bot->StopMoving();
-    Spell* const spell = new Spell(bot, sSpellMgr->GetSpellInfo(OPENS), TRIGGERED_NONE);
-    spell->m_targets.SetGOTarget(object);
-    if (spell->prepare(&spell->m_targets) != SPELL_CAST_OK)
-        return false;
-
-    botAI->WaitForSpellCast(spell);
-    return true;
 }
 
 // Nothing stops a bot at a closed gate: its way leads through a broken one of each line that lies between
