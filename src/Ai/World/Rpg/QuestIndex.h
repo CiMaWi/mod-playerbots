@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -1336,6 +1337,17 @@ inline bool RefusedFor(QuestRecord const& quest, std::uint8_t side) { return sid
 
 // WQ38: whether the quest is on the list of quests known to be impossible (QuestRecord::impossible)
 inline bool Listed(QuestRecord const& quest) { return !quest.impossible.empty(); }
+
+// WPC44b (WPC.40): the cause word of a quest listed only for items a bot may bring from elsewhere (traded or bought)
+constexpr char const* ITEMS_CAUSE = "items";
+
+// WPC44b: Listed for a bot: a quest listed as `items` is open to it while it holds them. `supplied`: the quests whose
+// items the bot holds (SuppliedOf, Snapshot::supplied), ascending
+inline bool ListedFor(QuestRecord const& quest, std::span<std::uint32_t const> supplied)
+{
+    return Listed(quest) &&
+           !(quest.impossible == ITEMS_CAUSE && std::binary_search(supplied.begin(), supplied.end(), quest.id));
+}
 
 // Whether a character of this race, class and level may take the quest (the template's limits; chain and
 // reputation rules are not here). WT36a: and the executor does every objective of it for the race's side; WQ38: and

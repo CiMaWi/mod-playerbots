@@ -78,7 +78,7 @@ struct Facts
     // in a snapshot built without it: the bot may then take nothing
     std::span<std::uint32_t const> takeable;
     // WPC44a: of them, the quests that ask only for items and whose items the bot holds (Snapshot::supplied): the
-    // executor's refusal does not keep the bot from them
+    // executor's refusal does not keep the bot from them, nor a listing as `items` (WPC44b, ListedFor)
     std::span<std::uint32_t const> supplied{};
     // Outdoor-pvp-objectives WOP15: the objectives' quests, for a bot that visits one for them. Their work is the
     // visit's, so neither their kind, their repeating nor the executor's refusal keeps the bot from them; whether a
@@ -327,7 +327,7 @@ inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
         return Reason::InLog;
     if (Holds(bot.givenUp, quest.id))
         return Reason::GivenUp;
-    if (Listed(quest))
+    if (ListedFor(quest, bot.supplied))
         return Reason::Impossible;
     if (!objective && (quest.flags & REPEAT_FLAGS))
         return Reason::Repeatable;

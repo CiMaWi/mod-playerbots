@@ -99,14 +99,16 @@ struct Offer
     float greenWork{0.0f};     // GreenWork of the whole quest
 };
 
-inline Offer OfferOf(QuestRecord const& quest, bool gameAllows, bool holidayEnded)
+// `supplied`: the quests whose items the bot holds (ListedFor)
+inline Offer OfferOf(QuestRecord const& quest, bool gameAllows, bool holidayEnded,
+                     std::span<std::uint32_t const> supplied = {})
 {
     return {.id = quest.id,
             .level = quest.level,
             .repeats = (quest.flags & REPEATS) != 0,
             .holidayEnded = holidayEnded,
             .gameAllows = gameAllows,
-            .listed = Listed(quest)};
+            .listed = ListedFor(quest, supplied)};
 }
 
 // The bot's facts for the accept

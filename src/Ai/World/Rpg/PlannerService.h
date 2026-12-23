@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -72,6 +73,12 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
 // (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
+struct QuestIndex;
+// Map thread only: of `takeable` (ascending), the quests that ask only for items and whose items the bags hold in full,
+// less the units `path` uses (null: no path), and whose price and standing the bot has (Take::Supplied). One answer for
+// the plan (FillSupplied) and the accept (LogAccept, WPC44b)
+std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std::span<std::uint32_t const> takeable,
+                                      SkillPath::Path const* path);
 // Map thread only: of snapshot.takeable, the quests that ask only for items and whose items the bags hold in full, less
 // the units `path` uses (null: no path), into snapshot.supplied (WPC44a, Take::Supplied); after FillTakeable. Read anew
 // for each snapshot, so a craft or a purchase counts at the next plan. PerfMonitor row `planner supplied`

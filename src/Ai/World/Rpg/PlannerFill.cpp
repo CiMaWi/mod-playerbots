@@ -1278,18 +1278,12 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
     }
 }
 
-void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path)
+std::vector<std::uint32_t> SuppliedOf(Player* bot, QuestIndex const& quests, std::span<std::uint32_t const> takeable,
+                                      SkillPath::Path const* path)
 {
-    if (PlannerPool::IsWorkerThread())
-        LOG_ERROR("playerbots", "Thread check: planner supplied quests read on a worker");
-    RowTimer const timer("planner supplied");
-    snapshot.supplied.clear();
-    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    if (!quests)
-        return;
-    std::vector<std::uint32_t> const items = Take::BroughtItems(*quests, snapshot.takeable);
+    std::vector<std::uint32_t> const items = Take::BroughtItems(quests, takeable);
     if (items.empty())
-        return;
+        return {};
     std::vector<std::uint32_t> units(items.size());
     auto const count = [&items, &units](Item const* item)
     {
@@ -1305,8 +1299,8 @@ void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path)
         if (Bag const* bag = bot->GetBagByPos(bagSlot))
             for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                 count(bag->GetItemByPos(static_cast<uint8>(slot)));
-    snapshot.supplied = Take::Supplied(
-        *quests, snapshot.takeable, [&items, &units](std::uint32_t item)
+    std::vector<std::uint32_t> supplied = Take::Supplied(
+        quests, takeable, [&items, &units](std::uint32_t item)
         { return units[static_cast<std::size_t>(std::lower_bound(items.begin(), items.end(), item) - items.begin())]; },
         [path](std::uint32_t item)
         {
@@ -1315,7 +1309,7 @@ void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path)
         });
     // The core completes a quest only with its price and its standing too (Player::CanCompleteQuest)
     std::erase_if(
-        snapshot.supplied,
+        supplied,
         [bot](std::uint32_t id)
         {
             Quest const* quest = sObjectMgr->GetQuestTemplate(id);
@@ -1326,6 +1320,17 @@ void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path)
             return (money < 0 && !bot->HasEnoughMoney(-money)) ||
                    (faction && bot->GetReputationMgr().GetReputation(faction) < quest->GetRepObjectiveValue());
         });
+    return supplied;
+}
+
+void FillSupplied(Player* bot, Snapshot& snapshot, SkillPath::Path const* path)
+{
+    if (PlannerPool::IsWorkerThread())
+        LOG_ERROR("playerbots", "Thread check: planner supplied quests read on a worker");
+    RowTimer const timer("planner supplied");
+    snapshot.supplied.clear();
+    if (std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr)
+        snapshot.supplied = SuppliedOf(bot, *quests, snapshot.takeable, path);
 }
 
 // questing-2 QS5 (d), strength SG9 (SG.5): the lag a reward item closes on its slot (Strength::ClosedLag, in tenths of

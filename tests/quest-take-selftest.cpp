@@ -835,13 +835,17 @@ QuestRecord ItemQuest(std::uint32_t id, std::vector<std::pair<std::uint32_t, std
 }
 
 // `countsAll`: the mutant that counts worn and banked units, as Player::GetItemCount does; `ignoresPath`: the one that
-// gives the quest the path's units
-int SuppliedCases(bool print, bool countsAll, bool ignoresPath)
+// gives the quest the path's units. WPC44b: `ignoresWord`: the one that refuses a quest listed as `items` whatever the
+// bags hold; `anyWord`: the one that opens a row of any word to the holder
+int SuppliedCases(bool print, bool countsAll, bool ignoresPath, bool ignoresWord = false, bool anyWord = false)
 {
     int wrong = 0;
     auto const verdicts = [&](std::vector<QuestRecord> quests, std::vector<Units> const& held)
     {
         QuestExec::MarkRefusals(quests);
+        for (QuestRecord& quest : quests)
+            if (anyWord && Listed(quest))
+                quest.impossible = ITEMS_CAUSE;
         QuestIndex const index = IndexOf(std::move(quests));
         Lists lists;
         lists.takeable = {QUEST, SECOND};
@@ -863,7 +867,8 @@ int SuppliedCases(bool print, bool countsAll, bool ignoresPath)
         facts.supplied = supplied;
         std::string words;
         for (QuestRecord const& quest : index.quests)
-            words += (words.empty() ? "" : " ") + Answer(Take::May(quest, facts));
+            words += (words.empty() ? "" : " ") +
+                     (ignoresWord && Listed(quest) ? std::string("impossible") : Answer(Take::May(quest, facts)));
         return words;
     };
     auto const expect = [&](char const* name, std::string const& got, std::string const& want)
@@ -907,8 +912,13 @@ int SuppliedCases(bool print, bool countsAll, bool ignoresPath)
     red.level = 30;
     expect("supplied and red", verdicts({red}, {{HELM, 4}, {GAUNTLETS, 2}}), "red");
     QuestRecord listed = helms;
+    // WPC44b (WPC.40): a quest listed for items alone is open to the bot that holds them, and to no other
     listed.impossible = "items";
-    expect("supplied and listed", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "impossible");
+    expect("listed for its items, held", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "yes");
+    expect("listed for its items, one short", verdicts({listed}, {{HELM, 3}, {GAUNTLETS, 2}}), "impossible");
+    listed.impossible = "ours";
+    expect("listed with another word, held", verdicts({listed}, {{HELM, 4}, {GAUNTLETS, 2}}), "impossible");
+    expect("listed with another word, nothing held", verdicts({listed}, {}), "impossible");
     QuestRecord other = helms;
     other.id = 102;
     expect("held but not in the game's answer", verdicts({other}, {{HELM, 4}, {GAUNTLETS, 2}}), "unsupported");
@@ -920,6 +930,9 @@ void SuppliedQuests()
     SuppliedCases(true, false, false);
     Check(SuppliedCases(false, true, false) == 2, "supplied: the mutant that counts worn and banked units is caught");
     Check(SuppliedCases(false, false, true) == 2, "supplied: the mutant that takes the path's units is caught");
+    Check(SuppliedCases(false, false, false, true) == 1, "supplied: the mutant that ignores the items word is caught");
+    Check(SuppliedCases(false, false, false, false, true) == 1,
+          "supplied: the mutant that opens a row of any word is caught");
     // A chain's later quest is judged when it comes: the refusal still ends the chain's worth
     std::vector<QuestRecord> one{ItemQuest(QUEST, {{HELM, 1}})};
     QuestExec::MarkRefusals(one);

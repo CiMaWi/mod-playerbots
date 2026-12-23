@@ -310,6 +310,21 @@ void Table()
         Check(is(onVisit(REPEATABLE, true), "repeats"), "accept: a visit lets no other repeatable quest through");
     }
     Check(!may(LISTED) && is(refusal(LISTED), "listed"), "accept: a quest listed as impossible is refused (QU.11)");
+    {
+        // Profession coverage WPC44b (WPC.40): the word `items` opens a listed quest to the bot that holds its items
+        Ids const held{LISTED};
+        QuestRecord items = listed;
+        items.impossible = "items";
+        auto const word = [&](QuestRecord const& quest, Ids const& supplied)
+        { return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, true, false, supplied), FactsOf(bot))); };
+        Check(is(word(items, held), "none"), "accept: a quest listed for items is taken with them held");
+        Check(is(word(items, {}), "listed"), "accept: and refused without them");
+        Check(is(word(listed, held), "listed") && is(word(listed, {}), "listed"),
+              "accept: a row of another word is refused either way");
+        QuestLog::Offer blind = QuestLog::OfferOf(items, true, false, held);
+        blind.listed = Planner::Listed(items);  // the mutant: the word ignored
+        Check(!QuestLog::Accepts(blind, FactsOf(bot)), "accept: the mutant that ignores the word is caught");
+    }
     Check(QuestLog::Abandon(HeldOf(listed, false), GrayLevel(20)) == Drop::Keep,
           "abandon: a held listed quest stays until it is grey");
     // A failed quest's drop notes one give-up of its own word; no other drop does (questing-4 QU28)
