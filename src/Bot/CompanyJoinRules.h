@@ -144,10 +144,21 @@ inline Priced Price(Invitation const& invitation, QGR::Tuning const& tuning, Kno
 
 // A bot of the group a person asks to join (the bridge's join_group): `member` holds its figures with the person in
 // (shared) and its own plan's (alone), its level, friendship and sociability as the join rule reads them
+// Groups-3 GC21 (GC.15): whether the group knows what a mate would get with the person in: its figures from a plan of
+// the group (Priced), not worked out yet (NotYet), or never (NoPlan: the group makes no plan, a meet or one formed by
+// hand)
+enum class Weighed : uint8_t
+{
+    Priced,
+    NotYet,
+    NoPlan
+};
+
 struct Mate
 {
     QGR::Member member;
     uint32_t score = 0;  // Knows(mate, person)
+    Weighed weighed = Weighed::Priced;
 };
 
 struct Asked
@@ -161,7 +172,9 @@ struct Asked
 // The group's join rule with the person as the newcomer (plan 3.6): full when a person is in already (one per company,
 // GroupRoute::Seated) or the party would pass five (the cap counts bots, not the person); busy while a seat holds the
 // group; level by any bot's gap; then every bot's stay test at the size with the person in (QuestGroupRules::Margin),
-// its share at the person (AtPerson) raised by knowing the person as in Price. The first bot that fails says the word
+// its share at the person (AtPerson) raised by knowing the person as in Price. The first bot that fails says the word.
+// GC21 (GC.15): only a priced bot is tested; when none refuses and one is not priced yet the answer is busy (the ask
+// makes the group work the price out); a group that makes no plan is asked by full, busy and level alone
 inline Reply PersonJoins(Asked const& asked, QGR::Tuning const& tuning, Knowing const& knowing)
 {
     if (Holds(asked.roster, Who::Person) || asked.roster.size() > MAX_BOTS)
@@ -173,8 +186,14 @@ inline Reply PersonJoins(Asked const& asked, QGR::Tuning const& tuning, Knowing 
             return Reply::Level;
 
     size_t const size = asked.mates.size() + 1;
+    bool unpriced = false;
     for (Mate const& mate : asked.mates)
     {
+        if (mate.weighed != Weighed::Priced)
+        {
+            unpriced = unpriced || mate.weighed == Weighed::NotYet;
+            continue;
+        }
         float const own = mate.member.alone.Rate();
         if (own <= 0.0f && Knows(mate.score, knowing))
             continue;
@@ -183,7 +202,7 @@ inline Reply PersonJoins(Asked const& asked, QGR::Tuning const& tuning, Knowing 
         if (!(worth >= own * (1.0f - QGR::Margin(mate.member, tuning, size))))
             return Detail::Short(mate.score, knowing);
     }
-    return Reply::Take;
+    return unpriced ? Reply::Busy : Reply::Take;
 }
 }  // namespace CompanyRules
 

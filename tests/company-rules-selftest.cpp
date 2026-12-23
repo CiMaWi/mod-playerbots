@@ -1508,6 +1508,27 @@ void PersonJoinRules()
     Check(Joins(AskedOf({keen, Mate{idleMate, 0}})) == Reply::Stranger,
           "person joins: a member with no stop near the person has no pass (its time there earns nothing, GR16d)");
 
+    // Groups-3 GC21 (GC.15): an unpriced mate is busy, a priced mate that refuses speaks first; full, seated and level
+    // come before it; a group that makes no plan is asked by those three alone
+    Mate const unpriced{MateOf(0.0f), 0, Weighed::NotYet};
+    Mate const loses{MateOf(0.5f), 0};
+    Check(Joins(AskedOf({keen, unpriced})) == Reply::Busy && Joins(AskedOf({unpriced, unpriced})) == Reply::Busy,
+          "person joins: an unpriced mate gives `busy`");
+    Check(Joins(AskedOf({unpriced, loses})) == Reply::Stranger && Joins(AskedOf({loses, unpriced})) == Reply::Stranger,
+          "person joins: a priced mate that refuses speaks before an unpriced one");
+    Mate const far{MateOf(0.0f, PERSON_LEVEL + 5), 0, Weighed::NotYet};
+    Asked unpricedFull = AskedOf({unpriced});
+    unpricedFull.roster.push_back(Member{99, Who::Person, false});
+    Asked unpricedSeated = AskedOf({far});
+    unpricedSeated.standing = Standing::Seated;
+    Check(Joins(unpricedFull) == Reply::Full && Joins(unpricedSeated) == Reply::Busy &&
+              Joins(AskedOf({keen, far})) == Reply::Level,
+          "person joins: full, seated and level come before the price");
+    Mate const meet{MateOf(0.0f), 0, Weighed::NoPlan};
+    Check(Joins(AskedOf({meet, meet})) == Reply::Take &&
+              Joins(AskedOf({meet, Mate{MateOf(0.0f, PERSON_LEVEL + 5), 0, Weighed::NoPlan}})) == Reply::Level,
+          "person joins: a group that makes no plan answers by full, busy and level alone");
+
     // Exhaustive for strangers: the group takes exactly when every member passes the join rule's stay test at the size
     // with the person in (QuestGroupRules::Stays)
     std::array<float, 5> const shares = {0.0f, 0.5f, 0.8f, 0.9f, 1.0f};

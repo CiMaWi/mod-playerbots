@@ -173,7 +173,7 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
         "group {} members {} inputs {} version {} node {} stops {} jobs {} out {} dropped {} failed {} held {} away {} "
         "waits {} waiting {} left {} stop {} ends {} shares {} due {} loot {}",
         id, members, written, version, node, published && published->route ? published->route->orders.size() : 0,
-        entry ? entry->jobs : 0, entry && entry->inFlight ? 1 : 0, entry ? entry->dropped : 0,
+        entry ? entry->jobs : 0, entry && entry->turn.inFlight ? 1 : 0, entry ? entry->dropped : 0,
         entry ? entry->failed : 0, held.empty() ? "-" : held, entry ? static_cast<uint32>(entry->away) : 0,
         entry ? entry->waits : 0, entry && entry->stop.hold.WaitFromMs() ? 1 : 0, entry ? entry->stop.hold.Left() : 0,
         entry ? entry->stop.hold.Held().node : 0, entry ? entry->stopEnds : 0, shares.empty() ? "-" : shares,
@@ -233,6 +233,19 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
             uint32 const gave = entry ? entry->gaveWay : 0;
             if (std::to_string(gave) != value)
                 gap(Acore::StringFormat("gaveway {} not {}", gave, value));
+        }
+        // GC21: every bot of the roster has a price (a person's ask is answered by it)
+        else if (key == "priced" && (value == "yes" || value == "no"))
+        {
+            bool const priced = entry && std::all_of(entry->roster.begin(), entry->roster.end(),
+                                                     [entry](uint64 guid)
+                                                     {
+                                                         auto const it = entry->members.find(guid);
+                                                         return it != entry->members.end() &&
+                                                                (it->second.price || it->second.inputs.person);
+                                                     });
+            if (priced != (value == "yes"))
+                gap(Acore::StringFormat("priced {}", priced ? "yes" : "no"));
         }
         else if (key == "loot" && (value == "free" || value == "other"))
         {

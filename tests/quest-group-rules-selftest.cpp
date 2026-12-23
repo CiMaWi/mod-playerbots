@@ -130,6 +130,10 @@ void Table()
     Check(Leaver(reviewed, 0b1111u, tuning) == 3, "a member reviewed too and shorter still leaves first");
     Check(Leaver(reviewed, 0b0100u, tuning) == -1 && Leaver(reviewed, 0u, tuning) == -1,
           "nobody leaves when those reviewed stay");
+    // Groups-3 GC21: the job weighs the members to price too, but only the review's mask judges
+    Check(
+        Leaver(reviewed, 0b0101u, tuning) == 0 && Shortfall(reviewed[3], tuning, 4) > Shortfall(reviewed[0], tuning, 4),
+        "a member only priced never leaves, however short it falls");
     // Groups-2 GR16d (plan 3.4(c)): a company member with nothing of its own near its person and work of its own
     // elsewhere does not stay and is the leaver; one with no work of its own anywhere stays; the person, never
     // reviewed, is never the leaver
@@ -2060,6 +2064,23 @@ void EventSearch()
     std::printf("events: %d stop rows as before, %d the counters lost, %d waits, %d moves\n", same, lost, waits, moves);
 }
 
+// Groups-3 GC21: a plan asked for by someone else than a member (PlanTurn)
+void PlanTurnTable()
+{
+    PlanTurn turn;
+    Check(!turn.Due(true) && !turn.inFlight, "plan turn: nothing wanted, nothing due");
+    turn.Want();
+    Check(turn.Due(true) && !turn.Due(false), "plan turn: due once wanted, nothing out and all written");
+    turn.Launch(7);
+    Check(!turn.wanted && turn.inFlight == 7 && !turn.Due(true), "plan turn: a launch clears the want");
+    turn.Want();
+    Check(!turn.Due(true), "plan turn: never due with a job out");
+    turn.Answer(6);
+    Check(turn.inFlight == 7, "plan turn: another job's answer leaves the flag");
+    turn.Answer(7);
+    Check(!turn.inFlight && turn.Due(true), "plan turn: a want made while a job was out is due at its answer");
+}
+
 int main()
 {
     Table();
@@ -2081,6 +2102,7 @@ int main()
     ApartTable();
     EventTable();
     EventSearch();
+    PlanTurnTable();
     std::printf("quest-group-rules: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

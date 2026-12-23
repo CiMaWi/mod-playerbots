@@ -576,6 +576,9 @@ Refusal PersonJoinRefusal(Player* bot, Player* person, Group* own)
          purpose->kind != GroupPurposeRules::Kind::Meet) ||
         own->isRaidGroup())
         asked.standing = CompanyRules::Standing::Seated;
+    // GC21 (GC.15): only a questing group makes plans, so only there can a mate be unpriced
+    bool const plans = purpose && purpose->kind == GroupPurposeRules::Kind::Questing;
+    bool unpriced = false;
     for (GroupReference* ref = own->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
@@ -585,11 +588,19 @@ Refusal PersonJoinRefusal(Player* bot, Player* person, Group* own)
         CompanyRules::Mate mate;
         mate.member.level = static_cast<uint8>(member->GetLevel());
         mate.member.seat = DungeonAsk::SeatOf(member);
-        QuestGroupBoard::Instance().MateOf(member->GetGUID().GetRawValue(), mate.member);
+        if (!QuestGroupBoard::Instance().MateOf(member->GetGUID().GetRawValue(), mate.member))
+        {
+            mate.weighed = plans ? CompanyRules::Weighed::NotYet : CompanyRules::Weighed::NoPlan;
+            unpriced = unpriced || plans;
+        }
         mate.score = FriendMgr::Knows(member->GetGUID().GetCounter(), person->GetGUID().GetCounter());
         asked.mates.push_back(mate);
     }
-    switch (CompanyRules::PersonJoins(asked, QuestGroupConfigStorage(), CompanyConfigStorage().KnowingOf()))
+    CompanyRules::Reply const reply =
+        CompanyRules::PersonJoins(asked, QuestGroupConfigStorage(), CompanyConfigStorage().KnowingOf());
+    if (unpriced && reply == CompanyRules::Reply::Busy)
+        QuestGroupBoard::Instance().AskPrice(own->GetGUID().GetCounter());
+    switch (reply)
     {
         case CompanyRules::Reply::Full:
             return Refusal::GroupFull;

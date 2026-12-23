@@ -312,6 +312,28 @@ inline int Leaver(std::span<Member const> members, std::uint32_t reviewed, Tunin
     return leaver;
 }
 
+// Groups-3 GC21: a group's one plan job at a time, and a plan asked for by someone else than a member (a price for a
+// person's ask, GC.15). `Due`: a member's planner tick is to fetch the share early, so that its write launches the job
+struct PlanTurn
+{
+    std::uint64_t inFlight = 0;  // the job out (its id), 0: none
+    bool wanted = false;
+
+    void Want() { wanted = true; }
+    void Launch(std::uint64_t job)
+    {
+        inFlight = job;
+        wanted = false;
+    }
+    void Answer(std::uint64_t job)
+    {
+        if (inFlight == job)
+            inFlight = 0;
+    }
+    // `complete`: every member has written or is away
+    bool Due(bool complete) const { return wanted && !inFlight && complete; }
+};
+
 // WS17d (WS.51): the newcomer's fit with the group of `members`, in points (SeatFit.h)
 inline int FitOf(Member const& newcomer, std::span<Member const> members, Tuning const& tuning)
 {
