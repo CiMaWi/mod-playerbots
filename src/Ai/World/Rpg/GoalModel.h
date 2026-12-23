@@ -895,7 +895,7 @@ private:
     // Dungeons WD5e (plan section 3.4): the asker's far choice of the quest goal, one option per dungeon the map thread
     // listed. Its reason of its own is its dungeon quests, counted as questing counts a quest (QU38), the first visit
     // adding to them and never making one: DungeonWish::AskerOption, which also refuses a dungeon outside the band, a
-    // closed tier, an unoffered one, a lockout, no way, and a request assembly's memory or the party cap blocks. Its
+    // closed tier, an unoffered one, a lockout, no way, and a request assembly's memory blocks. Its
     // worth is in quests over the party's minutes, as the route's (RoutePlan::worth), so the two meet by their figure
     // inside Tier::Quest; never converted by the band's rate. None for a dead bot; a live purpose and the sick gate
     // drop it in Add (a dungeon fights: not peaceful), a test's noquest does not (no quest goal of its own). WD26: a
@@ -924,13 +924,6 @@ private:
                 continue;
             Option option;
             option.kind = GoalKind::Dungeon;
-            if (candidate.capped)
-            {
-                // WE4: a wish the party cap held back, counted as a drop (only a real option: no count of candidates)
-                option.target = candidate.id;
-                Drop(option, CAP_REASON);
-                continue;
-            }
             option.target = candidate.id;
             option.place = candidate.place;
             option.minutes = wish->minutes;
@@ -1502,7 +1495,7 @@ private:
     // (FillStrengthDungeon), asked through the request entry the quest reason uses with the reason `gear`. Its worth is
     // the joiner's gear part (DungeonWish::GearOption, no loot worth), its minutes the party's. A lone bot's alone:
     // none with a live purpose (a questing one too) or in a group, dead or sick. The rule is checked again here, so a
-    // figure that no longer holds (capped, blocked, outside Eligible) makes no option
+    // figure that no longer holds (blocked, outside Eligible) makes no option
     void AddStrengthDungeon()
     {
         if (!_ranked.strength || _ranked.strength->choice.remedy != Strength::Remedy::Dungeon || Sick() ||
@@ -1512,7 +1505,7 @@ private:
         std::uint32_t const id = _situation.strength.dungeonId;
         auto const candidate = std::find_if(_situation.dungeons.begin(), _situation.dungeons.end(),
                                             [id](DungeonCandidate const& listed) { return listed.id == id; });
-        if (candidate == _situation.dungeons.end() || candidate->capped)
+        if (candidate == _situation.dungeons.end())
             return;
 
         DungeonWish::Tuning const tuning;
@@ -2116,8 +2109,8 @@ inline bool GearDungeonAsked(Snapshot const& bot, Situation const& situation)
 
 // Dungeons-2 WE9 (WE.6, plan 3.6): gear's dungeon figure for Choose (ChoiceOf) and AddStrengthDungeon, from the walks
 // FillDungeons searched: the candidate DungeonWish::GearOption makes an option for (in band, tier open, offered, a
-// way, not blocked by assembly's memory) and the party cap does not hold back, the soonest the party finishes, ties
-// the lowest id. None leaves no dungeon eligible. The job's: the walk is its search, so the map thread fills nothing
+// way, not blocked by assembly's memory), the soonest the party finishes, ties the lowest id.
+// None leaves no dungeon eligible. The job's: the walk is its search, so the map thread fills nothing
 inline void FillStrengthDungeon(Snapshot const& bot, Situation& situation)
 {
     StrengthInputs& in = situation.strength;
@@ -2133,8 +2126,6 @@ inline void FillStrengthDungeon(Snapshot const& bot, Situation& situation)
     facts.strength = bot.strength;
     for (DungeonCandidate const& candidate : situation.dungeons)
     {
-        if (candidate.capped)
-            continue;
         std::optional<DungeonWish::Option> const wish =
             DungeonWish::GearOption(candidate.facts, facts, candidate.blocked, tuning);
         if (!wish)
@@ -2151,7 +2142,7 @@ inline void FillStrengthDungeon(Snapshot const& bot, Situation& situation)
 // Dungeons WD5e: each candidate's dungeon quests from the job's quest index (the joiner's collection,
 // DungeonWish::QuestsOn), then the walk to its meeting place, as an offer's, only for one with a quest and no block:
 // the other candidates ask no search. Dungeons-2 WE9: for a bot asking for its gear (GearDungeonAsked) also one
-// without a quest, not capped; then gear's figure (FillStrengthDungeon). A harness hands in candidates with both filled
+// without a quest; then gear's figure (FillStrengthDungeon). A harness hands in candidates with both filled
 inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float runSpeed, Situation& situation)
 {
     // Dungeons WD26: a grouped asker's quests are its group's (its plan's); without that plan it asks nothing, so no
@@ -2165,8 +2156,7 @@ inline void FillDungeons(Snapshot const& bot, RouteContext const& context, float
         if (candidate.quests.empty() && context.quests)
             candidate.quests = party ? DungeonWish::QuestsOn(*context.quests, party->dungeonQuests, candidate.facts.map)
                                      : DungeonWish::QuestsOn(*context.quests, bot, candidate.facts.map);
-        if (std::isnan(candidate.facts.walkMinutes) && !candidate.blocked &&
-            (!candidate.quests.empty() || (gearAsked && !candidate.capped)))
+        if (std::isnan(candidate.facts.walkMinutes) && !candidate.blocked && (!candidate.quests.empty() || gearAsked))
             candidate.facts.walkMinutes = WayMinutes(bot, context, runSpeed, candidate.place);
     }
     FillStrengthDungeon(bot, situation);

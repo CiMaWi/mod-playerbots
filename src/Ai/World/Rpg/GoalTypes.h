@@ -30,7 +30,6 @@ namespace Planner
 namespace Goals
 {
 using WorldTravel::NeedLevel;
-constexpr char const* CAP_REASON = "cap";    // a dungeon option the party cap held back (dungeons WE4)
 constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate drops what it may not take (NR3)
 // NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
 // it uses the stone, then runs its errand at the inn (the errand option's place is the bind)

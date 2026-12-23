@@ -22,6 +22,7 @@
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
+#include "ObjectUse.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
@@ -144,11 +145,14 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
         bot->StopMoving();
     ServerFacade::instance().SetFacingTo(bot, go);
 
-    WorldPacket use(CMSG_GAMEOBJ_USE, 8);
-    use << guid;
-    bot->GetSession()->HandleGameObjectUseOpcode(use);
+    // Planner-5 PY23: by its lock, as a client opens it
+    ObjectUse::Result const used = ObjectUse::Use(bot, go, ItemUse::Caller::Chat);
+    if (used.state == ObjectUse::State::Locked)
+        return fail("gameobject_nonloot_locked_error", "This non-loot object requires an opening spell or key");
+    if (used.state == ObjectUse::State::Refused)
+        return fail("gameobject_open_failed_error", "Could not approach or open the game object");
 
-    go = botAI->GetGameObject(guid);
+    go = used.way == Planner::QuestExec::ObjectWay::Use ? botAI->GetGameObject(guid) : nullptr;
     if (go && go->isSpawned() && go->IsWithinDistInMap(bot, INTERACTION_DISTANCE))
     {
         WorldPacket report(CMSG_GAMEOBJ_REPORT_USE, 8);

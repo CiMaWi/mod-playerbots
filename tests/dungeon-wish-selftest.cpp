@@ -1151,37 +1151,6 @@ void SetOutTakes(std::uint64_t seed)
     Check(!broke, "search: never past the wait, held while takes are pending, the old answers with none");
 }
 
-// Dungeons WE4: the party limit follows the online count; asking purposes never count
-void CapRules(std::uint64_t seed)
-{
-    using DungeonWish::AtLimit;
-    using DungeonWish::PartyLimit;
-    Check(PartyLimit(10, 2170, 1) == 21, "limit: 2170 online at 1 per hundred is 21");
-    Check(PartyLimit(10, 500, 1) == 10 && PartyLimit(10, 0, 1) == 10 && PartyLimit(10, 5000, 0) == 10,
-          "limit: a small share, no bots or no share keep the configured floor");
-    Check(PartyLimit(1, 100000, 0) == 1, "limit: the overlay's 1 with no share is exactly 1");
-    Check(PartyLimit(0xFFFFFFFFu, 0xFFFFFFFFu, 1000) == 0xFFFFFFFFu && PartyLimit(1, 0xFFFFFFFFu, 1000) == 0xFFFFFFFFu,
-          "limit: no overflow at the extreme inputs");
-    Check(!AtLimit(0, 1) && !AtLimit(9, 10) && AtLimit(10, 10) && AtLimit(11, 10), "at limit: false below, true at it");
-
-    Draw draw(seed ^ 0xca9u);
-    std::uint32_t broke = 0;
-    for (std::uint32_t round = 0; round < 5000; ++round)
-    {
-        std::uint32_t const configured = draw.Range(1, 1000);
-        std::uint32_t const online = draw.Range(0, 20000);
-        std::uint32_t const share = draw.Range(0, 1000);
-        std::uint32_t const limit = PartyLimit(configured, online, share);
-        bool const ok = limit >= configured && PartyLimit(configured, online + draw.Range(0, 5000), share) >= limit &&
-                        PartyLimit(configured, online, share + draw.Range(0, 100)) >= limit &&
-                        (!online || !share ? limit == configured : true) &&
-                        limit == std::max<std::uint64_t>(configured, std::uint64_t{online} * share / 100) &&
-                        !AtLimit(limit - 1, limit) && AtLimit(limit, limit);
-        broke += !ok;
-    }
-    Check(!broke, "search: the limit is never below the configured count, follows online count and share");
-}
-
 void Search(std::uint64_t seed)
 {
     std::cout << "seed=" << Hex(seed) << " cases=" << CASES << "\n";
@@ -1223,7 +1192,6 @@ int main(int argc, char** argv)
     InsideQuests();
     TakeLists(seed);
     SetOutTakes(seed);
-    CapRules(seed);
     Search(seed);
 
     std::cout << "dungeon-wish: " << passed << " passed, " << failed << " failed\n";

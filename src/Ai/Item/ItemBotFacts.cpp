@@ -108,9 +108,10 @@ std::uint32_t EnchantOf(Record const& record)
 }  // namespace
 
 // No names, no ids: the spell data says it
-PoisonKind PoisonKindOf(Record const& record)
+PoisonKind PoisonKindOf(Record const& record) { return PoisonKindOfEnchant(EnchantOf(record)); }
+
+PoisonKind PoisonKindOfEnchant(std::uint32_t enchantId)
 {
-    std::uint32_t const enchantId = EnchantOf(record);
     SpellItemEnchantmentEntry const* enchant = enchantId ? sSpellItemEnchantmentStore.LookupEntry(enchantId) : nullptr;
     if (!enchant)
         return PoisonKind::None;
@@ -128,6 +129,8 @@ PoisonKind PoisonKindOf(Record const& record)
                 return PoisonKind::Deadly;
             if (spell->Effects[e].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
                 kind = PoisonKind::Instant;
+            else if (spell->Effects[e].ApplyAuraName == SPELL_AURA_MOD_DECREASE_SPEED && kind == PoisonKind::None)
+                kind = PoisonKind::Slowing;
         }
     }
     return kind;
