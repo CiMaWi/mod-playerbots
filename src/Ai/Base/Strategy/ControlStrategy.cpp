@@ -1231,7 +1231,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
 
     ready = CcRowsFor(ready, pick.use);
     if (chosen && !pick.onMoon)
-        ready = CcRowsThatTake(ready, state, target);
+        ready = CcRowsThatTake(ready, bot, state, target);
     if (!ready)
         return {};
 
