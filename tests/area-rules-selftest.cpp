@@ -7,12 +7,15 @@
 // Standalone check of the area rule (src/Bot/Engine/AreaRules.h, combat-foundation CF14a, CF.126): the spell's shapes
 // from its effects (circle, persistent area, cone and its angles, chain and its jumps, the default); the count round
 // the row's own centre, in its radius, less the exclusions, a chain capped at its targets; I-FP10 (no area spell breaks
-// a control while the fight has a free enemy, none reaches a creature outside the fight), also over random packs
-// against a brute-force geometry; the ground place and its ties. Exit code 1 on a failed check.
+// a control while the fight has a free enemy), also over random packs against a brute-force geometry; the cast gate
+// (KD.7: an attack wakes no idle creature, an escape may) and the row it reads from an event's source; a chain's later
+// jumps; the ground place and its ties. Exit code 1 on a failed check.
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "AreaRules.h"
@@ -63,6 +66,7 @@ struct Unit
     bool excluded = false;  // a strategy's area exclusion
     bool controlled = false;
     float boundary = 0.0f;  // the boundary radius: a cone's near reach
+    Creature creature{};    // one that is no enemy of the fight
 };
 
 Tally CountIn(Area const& area, std::vector<Unit> const& units)
@@ -73,8 +77,8 @@ Tally CountIn(Area const& area, std::vector<Unit> const& units)
         bool const in = Contains(area, u.pos, u.size, u.boundary);
         if (u.enemy)
             AddEnemy(tally, in, u.excluded, u.controlled);
-        else
-            AddBystander(tally, in);
+        else if (in && Idle(u.creature))
+            tally.idle = true;
     }
     return tally;
 }
@@ -399,6 +403,96 @@ void ConeNear()
           "mutant refused: the near reach without the unit's boundary radius");
 }
 
+spec::Row const* NoRow() { return nullptr; }
+
+void Gate()
+{
+    // a Whirlwind's circle round the bot, its target in reach and one creature 6 yd behind it
+    Area const area = Circle({0, 0, 0}, 8.0f);
+    auto refuses = [&](Point place, Creature creature, spec::Row const* row, bool freeEnemy = true)
+    {
+        std::vector<Unit> units = {{{3, 0, 0}}, {place, 0.0f, false, false, false, 0.0f, creature}};
+        return GateRefuses(CountIn(area, units), freeEnemy, [row]() { return row; });
+    };
+    Point const near{-6, 0, 0};
+    spec::Row const spender = spec::Spender("whirlwind");
+    Check(refuses(near, {}, &spender), "KD.7: an attack beside an idle creature is refused");
+    Check(refuses(near, {}, &spender, false), "also with no free enemy");
+    Check(refuses(near, {}, nullptr), "a cast from no table row is an attack");
+    Check(!refuses({-12, 0, 0}, {}, &spender), "an idle creature outside the area refuses nothing");
+    Creature fighting;
+    fighting.inCombat = true;
+    Check(!refuses(near, fighting, &spender), "a creature in combat is no idle one, whoever it fights");
+    Creature critter;
+    critter.critter = true;
+    Check(!refuses(near, critter, &spender), "a critter refuses nothing");
+    Creature dead;
+    dead.alive = false;
+    Check(!refuses(near, dead, &spender), "nor a dead creature");
+    Creature own;
+    own.ownTarget = true;
+    Check(!refuses(near, own, &spender), "nor the cast's own target: a pull");
+
+    spec::Row const nova = spec::MoveTool("frost nova", spec::Purpose::Escape);
+    spec::Row const freed = spec::MoveTool("frost nova", spec::Purpose::Free);
+    spec::Row const closing = spec::MoveTool("shockwave", spec::Purpose::Close);
+    spec::Row const defence = spec::Defensive("psychic scream", spec::HealthTier::Low);
+    spec::Row const control = spec::Control("psychic scream", spec::ControlUse::Relieve);
+    spec::Row const upkeep = spec::Renewal("thunder clap", spec::Subject::Target);
+    spec::Row const wave = spec::Aoe("blast wave", spec::Centre::Self, 2);
+    spec::Row const waveAway = spec::MoveTool("blast wave", spec::Purpose::Escape);
+    Check(!refuses(near, {}, &nova) && !refuses(near, {}, &freed), "KD.7: an escape row may wake it");
+    Check(!refuses(near, {}, &defence) && !refuses(near, {}, &control), "so may a defence and a control row");
+    Check(refuses(near, {}, &closing), "a tool that closes in is an attack");
+    Check(refuses(near, {}, &upkeep) && refuses(near, {}, &wave), "an upkeep and an area row are attacks");
+    Check(!refuses(near, {}, &waveAway), "by the row, not the spell");
+
+    Tally held;
+    held.controlled = true;
+    Check(GateRefuses(held, true, [&]() { return &nova; }), "an escape breaks no control beside a free enemy");
+    Check(!GateRefuses(held, false, NoRow), "every enemy held: the cast may break one");
+
+    std::string_view strategy;
+    std::size_t index = 0;
+    Check(spec::ParseRowSource("frost pve#12 frost nova", strategy, index) && strategy == "frost pve" && index == 12,
+          "a row's source gives its strategy and index");
+    Check(spec::ParseRowSource("fury#3", strategy, index) && strategy == "fury" && index == 3, "before it is resolved");
+    Check(!spec::ParseRowSource("enemy out of melee", strategy, index) && !spec::ParseRowSource("", strategy, index) &&
+              !spec::ParseRowSource("#3 x", strategy, index) && !spec::ParseRowSource("fury# x", strategy, index),
+          "another source is no row's");
+}
+
+void Chains()
+{
+    SpellView bolt = Spell(Effect(Category::Other, 0.0f, 3));
+    Shape const chain = ShapeOf(bolt);
+    Check(chain.kind == ShapeKind::Chain && chain.bounces && Near(SearchRadius(chain), 20.0f),
+          "Chain Lightning looks two jumps round its target");
+    SpellView shot = bolt;
+    shot.damageClass = DamageClass::Ranged;
+    Check(!ShapeOf(shot).bounces && Near(SearchRadius(ShapeOf(shot)), JUMP_RANGED), "Multi-Shot looks one jump");
+    Check(Near(SearchRadius(Circle({0, 0, 0}, 8.0f).shape), 8.0f), "a circle looks its radius");
+
+    auto sees = [](Link const*, Link const*) { return true; };
+    // three in a line behind the target, 9 yd apart: the chain of three reaches the second, not the third
+    std::vector<Link> line = {{{27, 0, 0}}, {{9, 0, 0}}, {{18, 0, 0}}};
+    WalkChain(chain, {}, line, sees);
+    Check(line[1].hit && line[2].hit && !line[0].hit, "three in a line: the chain goes on from unit to unit");
+    // the nearest goes first: one aside takes a jump from the line
+    std::vector<Link> aside = {{{9, 0, 0}}, {{18, 0, 0}}, {{0, 5, 0}}};
+    WalkChain(chain, {}, aside, sees);
+    Check(aside[2].hit && !aside[1].hit, "the nearest unit is the next one");
+    std::vector<Link> gap = {{{11, 0, 0}}, {{18, 0, 0}}};
+    WalkChain(chain, {}, gap, sees);
+    Check(!gap[0].hit && !gap[1].hit, "out of one jump the chain ends");
+    gap[0].size = 1.5f;
+    WalkChain(chain, {}, gap, sees);
+    Check(gap[0].hit && gap[1].hit, "a body counts to the jump");
+    std::vector<Link> wall = {{{5, 0, 0}}, {{-6, 0, 0}}};
+    WalkChain(chain, {}, wall, [&](Link const* from, Link const* to) { return from || to != &wall[0]; });
+    Check(!wall[0].hit && wall[1].hit, "no jump to a unit out of sight");
+}
+
 void Vetoes()
 {
     Area area = Circle({30, 0, 0}, 8.0f);
@@ -420,9 +514,7 @@ void Vetoes()
 
     std::vector<Unit> withIdle = pack;
     withIdle.push_back(Unit{{35, 0, 0}, 0.0f, false});
-    Check(!Live(shape, CountIn(area, withIdle), 3, true), "I-FP10: a creature outside the fight in the shape");
-    withIdle.back().pos = {45, 0, 0};
-    Check(Live(shape, CountIn(area, withIdle), 3, true), "one beside the shape vetoes nothing");
+    Check(Live(shape, CountIn(area, withIdle), 3, true), "an idle creature is the cast gate's, not the row's");
     Check(!Live(shape,
                 CountIn(area,
                         {Unit{{35, 0, 0}, 0.0f, false}, Unit{{36, 0, 0}, 0.0f, false}, Unit{{34, 0, 0}, 0.0f, false}}),
@@ -430,7 +522,8 @@ void Vetoes()
           "bystanders are no count");
 
     // I-FP10 over random packs, against a brute-force geometry: a live area never holds a control (with a free
-    // enemy) nor a bystander, and counts exactly the free enemies within radius + body
+    // enemy), and an attack the gate passes no bystander either; it counts exactly the free enemies within radius +
+    // body
     std::uint32_t seed = 12345;
     auto next = [&seed]()
     {
@@ -461,7 +554,8 @@ void Vetoes()
         }
         bool const freeEnemy = next() > 0.3f;
         std::uint32_t const need = 1 + static_cast<std::uint32_t>(next() * 3.0f);
-        bool const live = Live(a.shape, CountIn(a, units), need, freeEnemy);
+        Tally const counted = CountIn(a, units);
+        bool const live = Live(a.shape, counted, need, freeEnemy) && !GateRefuses(counted, freeEnemy, NoRow);
 
         std::uint32_t hits = 0;
         bool bad = false;
@@ -527,6 +621,8 @@ int main()
     ConeNear();
     Counts();
     Vetoes();
+    Gate();
+    Chains();
     Ground();
     std::cout << "area-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

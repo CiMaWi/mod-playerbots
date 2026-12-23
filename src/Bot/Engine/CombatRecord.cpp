@@ -1207,7 +1207,7 @@ Press PressBefore(PlayerbotAI* botAI, SpellInfo const* info, Unit* target, float
         at = {point[0], point[1], point[2]};
     // CF.300 (4): the cast gate's own search, up to four held units for the `area_unit` rows
     HeldInArea found;
-    HeldInCastArea(botAI, info, target, point ? &at : nullptr, static_cast<std::uint8_t>(press.areaUnits.size()),
+    HeldInCastArea(botAI, info, target, point ? &at : nullptr, static_cast<std::uint8_t>(press.areaUnits.size()), false,
                    found);
     if (found.placed)
     {

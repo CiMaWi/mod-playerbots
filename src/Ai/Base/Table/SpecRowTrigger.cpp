@@ -676,9 +676,8 @@ AreaRules::Point PointOf(WorldObject const* object)
 
 // An Aoe row's rule (CF14a, CF.126, I-FP10): the fight's enemies in the spell's own shape at the row's centre, at least
 // the row's count (less the strategies' area exclusions), with no unit under a control damage breaks while the fight
-// has a free enemy and no creature outside the fight in the shape (AreaRules). One pass over `attackers` per check;
-// the shape read once per spell id; the bystanders (`area bystanders`: the creatures of `possible targets`, at most
-// once a second per bot, shared by every area row, CF.130) read only for a check the count and the control veto pass
+// has a free enemy in the shape (AreaRules); idle creatures are the cast gate's (KD.7). One pass over `attackers` per
+// check; the shape read once per spell id
 class AreaRowTrigger : public Trigger
 {
 public:
@@ -689,7 +688,6 @@ public:
         spellId = context->GetValue<uint32>("spell id", spell);
         attackers = context->GetValue<GuidVector>("attackers");
         currentTarget = context->GetValue<Unit*>("current target");
-        bystanders = context->GetValue<GuidVector>("area bystanders");
     }
 
     bool IsActive() override
@@ -729,25 +727,7 @@ public:
             AreaRules::AddEnemy(tally, in, in && excluding && exclusions.count(guid),
                                 in && CombatTarget::BreakableControl(botAI, unit));
         }
-        if (!AreaRules::Enough(shape, tally, count))
-            return false;
-        bool const freeEnemy = tally.controlled && AttackersValue::FreeEnemy(botAI);
-        if (AreaRules::BreaksControl(tally, freeEnemy))
-            return false;
-
-        for (ObjectGuid const guid : bystanders->RefGet())
-        {
-            if (std::find(enemies.begin(), enemies.end(), guid) != enemies.end())
-                continue;
-            Unit* const unit = botAI->GetUnit(guid);
-            if (!unit || !unit->IsAlive() || unit->IsCritter())
-                continue;
-            AreaRules::AddBystander(
-                tally, AreaRules::Contains(area, PointOf(unit), unit->GetObjectSize(), unit->GetBoundaryRadius()));
-            if (tally.idle)
-                break;
-        }
-        return AreaRules::Live(shape, tally, count, freeEnemy);
+        return AreaRules::Live(shape, tally, count, tally.controlled && AttackersValue::FreeEnemy(botAI));
     }
 
 private:
@@ -789,7 +769,6 @@ private:
     Value<uint32>* spellId = nullptr;
     Value<GuidVector>* attackers = nullptr;
     Value<Unit*>* currentTarget = nullptr;
-    Value<GuidVector>* bystanders = nullptr;
     Value<ObjectGuid>* ground = nullptr;
     uint32 shapeId = 0;
     AreaRules::Shape shape;

@@ -13,6 +13,7 @@
 #include "AiObjectContext.h"
 #include "AoeValues.h"
 #include "AttackersValue.h"
+#include "BotRpgState.h"
 #include "BotTactics.h"
 #include "CastBreakRules.h"
 #include "CastPayNow.h"
@@ -34,6 +35,7 @@
 #include "ReactionEngine.h"
 #include "RogueOpeningRules.h"
 #include "ServerFacade.h"
+#include "SpecTableStrategy.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -287,21 +289,35 @@ static PerfMonitorOperation* StartCastTest()
     return PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast test", nullptr) : nullptr;
 }
 
+// The combat table's row whose action the engine tests now; null for a cast from anywhere else
+static spec::Row const* CastRow(PlayerbotAI* botAI)
+{
+    std::string_view name;
+    size_t index = 0;
+    std::string const* const source = botAI->rpgState->castSource;
+    if (!source || !spec::ParseRowSource(*source, name, index))
+        return nullptr;
+    SpecTableStrategy* const strategy =
+        dynamic_cast<SpecTableStrategy*>(botAI->GetStrategy(std::string(name), BOT_STATE_COMBAT));
+    return strategy && index < strategy->Table().count ? &strategy->Table().rows[index] : nullptr;
+}
+
 // CF.169 (1), CF.300, CF.302: while the fight has a free enemy, a spell is refused when the core's own search of its
-// damaging area finds a unit under a control damage breaks; the "Cast area gate" row times the placement and the search
+// damaging area finds a unit under a control damage breaks. KD.7: an attack is refused when its area holds an idle
+// creature, in a fight or not. The "Cast area gate" row times the placement and the search
 static bool AreaGateRefuses(PlayerbotAI* botAI, SpellInfo const* spellInfo, Unit* target, AreaRules::Point const* point)
 {
     bool const freeEnemy = AttackersValue::FreeEnemy(botAI);
-    if (!freeEnemy)
-        return false;
     PerfMonitorOperation* const pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast area gate", nullptr) : nullptr;
     HeldInArea found;
     AreaRules::Tally tally;
-    tally.controlled = HeldInCastArea(botAI, spellInfo, target, point, 1, found) > 0;
+    tally.controlled = HeldInCastArea(botAI, spellInfo, target, point, freeEnemy ? 1 : 0, true, found) > 0;
+    tally.idle = found.idle;
+    bool const refuses = AreaRules::GateRefuses(tally, freeEnemy, [botAI]() { return CastRow(botAI); });
     if (pmo)
         pmo->finish();
-    return AreaRules::BreaksControl(tally, freeEnemy);
+    return refuses;
 }
 
 bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
@@ -501,7 +517,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
 
     // CF.169 (1): no damage of the bot starts on a unit held by a control damage breaks while the fight has a free
-    // enemy; an area spell asks it here at its own centre (CF.300)
+    // enemy, and no attack wakes an idle creature (KD.7); an area spell asks both here at its own centre (CF.300)
     if (AreaGateRefuses(this, spellInfo, target, nullptr))
     {
         castRefusal = CombatTally::CastRefusal::Held;
@@ -667,7 +683,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
     if (!CanPayFor(bot, spellInfo, nullptr, castRefusal, powerGate))
         return false;
 
-    // CF.169 (1), as the unit overload: an area at the point
+    // CF.169 (1), KD.7, as the unit overload: an area at the point
     AreaRules::Point const point{x, y, z};
     if (AreaGateRefuses(this, spellInfo, nullptr, &point))
     {

@@ -16,6 +16,7 @@
 #include "Action.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "BotRpgState.h"
 #include "BotStepRows.h"
 #include "BotTravel.h"
 #include "CombatNames.h"
@@ -92,6 +93,25 @@ bool ClearRefusal(PlayerbotAI* botAI, bool watched)
 struct EventSourceAccess : Event
 {
     static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
+};
+
+// BotRpgState::castSource while the event's action is tested and run; an event without a source keeps the outer one (an
+// action another action runs)
+class CastSourceScope
+{
+public:
+    CastSourceScope(PlayerbotAI* botAI, Event const& event) : held(botAI->rpgState->castSource), outer(held)
+    {
+        if (std::string const& source = EventSourceAccess::Of(event); !source.empty())
+            held = &source;
+    }
+    ~CastSourceScope() { held = outer; }
+    CastSourceScope(CastSourceScope const&) = delete;
+    CastSourceScope& operator=(CastSourceScope const&) = delete;
+
+private:
+    std::string const*& held;
+    std::string const* outer;
 };
 
 // PA58a trace (debug log, G183): a held trip on a walk leg whose follower has not acted for 20 s, at most once per
@@ -446,6 +466,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             continue;
 
         Event event = basket->getEvent();
+        CastSourceScope const castSource(botAI, event);
         ActionNode* actionNode = queue.Pop();  // NOTE: Pop() deletes basket
         Action* action = InitializeAction(actionNode);
 
@@ -874,6 +895,7 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
             q->Qualify(qualifier);
     }
 
+    CastSourceScope const castSource(botAI, event);
     if (!action->isUseful())
     {
         delete actionNode;

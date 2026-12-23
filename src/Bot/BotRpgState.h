@@ -27,6 +27,9 @@ struct BotRpgState
     BankMail::BotBankMail bankMail;
     CombatTally::Fight fightTally;
     CombatTally::CastRefusal castRefusal = CombatTally::CastRefusal::None;
+    // The source of the event whose action an engine tests or runs now (a table row's: SpecRowTrigger::getName), for
+    // the cast gate's row; null outside
+    std::string const* castSource = nullptr;
     CombatTally::PowerGate powerGate;
     RpgMemos rpgMemos;
     Objectives::Memory objectiveMemory;
