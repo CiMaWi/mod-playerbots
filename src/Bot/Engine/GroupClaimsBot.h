@@ -64,6 +64,9 @@ struct Trap
 };
 Trap TrapSpellOf(SpellInfo const* spell);
 
+// The cast heals: by an effect of its own, or as a channel whose ticks cast a heal (Penance, Tranquility, Divine Hymn)
+bool IsHeal(SpellInfo const* spell);
+
 // Damage breaks what the spell puts on a unit (CF.141 (2)): ControlRules::ControlBreaks read on the spell's effects and
 // aura interrupt flags, the core's break-by-damage test on the spell instead of the aura; a spell that lays a trap by
 // the spell its trap casts (TrapSpellOf)

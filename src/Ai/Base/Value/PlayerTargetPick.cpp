@@ -19,6 +19,7 @@
 #include "CombatTarget.h"
 #include "FightListRules.h"
 #include "Group.h"
+#include "GroupClaimsBot.h"
 #include "GroupIntentsBot.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -225,7 +226,7 @@ bool HealedNow(Unit* unit, std::span<Unit* const> enemies)
     for (Unit* caster : enemies)
     {
         Spell const* const spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-        if (!spell || !spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_HEAL))
+        if (!spell || !GroupClaims::IsHeal(spell->GetSpellInfo()))
             continue;
         ObjectGuid const selected = caster->GetTarget();
         bool const friendly = std::any_of(enemies.begin(), enemies.end(),
@@ -244,7 +245,7 @@ TargetRules::Bar BarOf(Unit const* unit)
         spell = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
     if (!spell)
         return TargetRules::Bar::None;
-    if (spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_HEAL))
+    if (GroupClaims::IsHeal(spell->GetSpellInfo()))
         return TargetRules::Bar::Heal;
     return spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_SCHOOL_DAMAGE) ? TargetRules::Bar::Damage
                                                                         : TargetRules::Bar::None;
