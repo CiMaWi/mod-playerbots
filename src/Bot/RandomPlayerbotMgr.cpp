@@ -26,6 +26,7 @@
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BotArenaTeams.h"
 #include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
@@ -2271,10 +2272,11 @@ void RandomPlayerbotMgr::InitArenaTeams()
 
     RandomPlayerbotFactory::LoadArenaTeamData();
 
-    LOG_INFO("playerbots", "Bot arena teams: 2v2={}/{}, 3v3={}/{}, 5v5={}/{}",
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_2v2), sPlayerbotAIConfig.RandomBotArenaTeam2v2Count,
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_3v3), sPlayerbotAIConfig.RandomBotArenaTeam3v3Count,
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_5v5), sPlayerbotAIConfig.RandomBotArenaTeam5v5Count);
+    BotArenaTeams const& teams = BotArenaTeams::Instance();
+    LOG_INFO("playerbots", "World bot arena teams: 2v2={}/{}, 3v3={}/{}, 5v5={}/{}",
+             teams.Count(ARENA_TYPE_2v2, ArenaTeamPurpose::World), sPlayerbotAIConfig.RandomBotArenaTeam2v2Count,
+             teams.Count(ARENA_TYPE_3v3, ArenaTeamPurpose::World), sPlayerbotAIConfig.RandomBotArenaTeam3v3Count,
+             teams.Count(ARENA_TYPE_5v5, ArenaTeamPurpose::World), sPlayerbotAIConfig.RandomBotArenaTeam5v5Count);
 }
 
 void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot)

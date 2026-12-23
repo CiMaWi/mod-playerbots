@@ -20,6 +20,7 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
+#include "BotArenaTeams.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -79,19 +80,6 @@ uint32 AverageMmr(ArenaTeam* team)
         sum += member.MatchMakerRating;
 
     return team->GetMembersSize() ? sum / team->GetMembersSize() : 0;
-}
-
-// Every member is a random bot: no real player's team, no team of a player's own bots
-bool IsRandomBotTeam(ArenaTeam* team)
-{
-    for (ArenaTeamMember const& member : team->GetMembers())
-    {
-        CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(member.Guid);
-        if (!entry || !sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId))
-            return false;
-    }
-
-    return team->GetMembersSize() > 0;
 }
 
 // Why an online member must not be taken away from what it does; nullptr: free
@@ -654,7 +642,9 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
     bool const poolOnly = sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly;
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
     {
-        if (team->GetType() != arenaType || (poolOnly ? !LadderMgr::IsPoolTeam(team) : !IsRandomBotTeam(team)))
+        ArenaTeamPurpose const purpose = BotArenaTeams::Instance().PurposeOf(id);
+        if (team->GetType() != arenaType || purpose == ArenaTeamPurpose::None ||
+            (poolOnly && purpose != ArenaTeamPurpose::Ladder))
             continue;
 
         MatchmakerCandidate candidate;
@@ -743,7 +733,7 @@ bool Matchmaker::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
         sPlayerbotAIConfig.Ladder.Matchmaker.Window, sPlayerbotAIConfig.Ladder.Matchmaker.WindowGrowth,
         sPlayerbotAIConfig.Ladder.Matchmaker.MmrWidth, sPlayerbotAIConfig.Ladder.Matchmaker.RecentOpponents,
         sPlayerbotAIConfig.Ladder.Matchmaker.TimeoutSeconds, sPlayerbotAIConfig.Ladder.Matchmaker.MaxPicks,
-        sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly ? "pool teams" : "every random bot team",
+        sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly ? "ladder teams" : "every random bot team",
         matchmaker._requests.size(), matchmaker._reserved.size());
 
     uint32 const now = getMSTime();

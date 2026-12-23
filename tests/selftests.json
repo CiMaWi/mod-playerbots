@@ -356,6 +356,13 @@
             "success": "loadout-grant: \\d+ passed, 0 failed"
         },
         {
+            "file": "partner-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "partner-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "piece-worth-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"

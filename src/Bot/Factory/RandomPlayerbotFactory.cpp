@@ -13,6 +13,7 @@
 #include "ArenaSeasonMgr.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
+#include "BotArenaTeams.h"
 #include "BotKind.h"
 #include "BotProfileMgr.h"
 #include "BotStores.h"
@@ -22,7 +23,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "DatabaseEnv.h"
-#include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "LocaleColumns.h"
 #include "Log.h"
 #include "PlayerbotAI.h"
@@ -102,10 +103,10 @@ std::vector<uint32> RefillLimits(std::vector<std::pair<uint32, uint32>> const& a
         }
     }
 
-    // The roster's count while the roster accounts hold no character, else none; plus main's ladder pool as
+    // The roster's count while the roster accounts hold no character, else none; plus main's ladder teams as
     // CalculateTotalAccountCount has it
     uint32 const ladderPool =
-        sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN ? 2 * sPlayerbotAIConfig.Ladder.PoolTeams : 0;
+        sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN ? sPlayerbotAIConfig.Ladder.TeamBots() : 0;
     // While the level-1 stream is on it fills the roster: a start makes none of it (GP13)
     uint32 const target = PopulationPolicy::RefillTarget(Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots),
                                                          held, ladderPool, Population::StreamOn());
@@ -592,9 +593,9 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
     // resize when the refill is capped)
     maxBots = static_cast<int>(Population::RosterAccountBotCount(static_cast<uint32>(maxBots)));
 
-    // Main's ladder pool may be away on arena servers, outside the online count
+    // Main's ladder teams may be away on arena servers, outside the online count
     if (sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN)
-        maxBots += 2 * sPlayerbotAIConfig.Ladder.PoolTeams;
+        maxBots += static_cast<int>(sPlayerbotAIConfig.Ladder.TeamBots());
 
     // Calculate number of accounts needed for RNDbots
     // Result is rounded up for maxBots not cleanly divisible by the divisor
@@ -1056,42 +1057,6 @@ bool RandomPlayerbotFactory::IsBotArenaTeam(ArenaTeam const* team)
 
 void RandomPlayerbotFactory::LoadArenaTeamData()
 {
-    _configTargets = {
-        {ARENA_TYPE_2v2, sPlayerbotAIConfig.RandomBotArenaTeam2v2Count},
-        {ARENA_TYPE_3v3, sPlayerbotAIConfig.RandomBotArenaTeam3v3Count},
-        {ARENA_TYPE_5v5, sPlayerbotAIConfig.RandomBotArenaTeam5v5Count},
-    };
-
-    _botArenaTeamRegistry.clear();
-
-    LadderMgr& ladder = LadderMgr::Instance();
-    bool const pool = ladder.PoolOn();
-    for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
-    {
-        if (!IsBotArenaTeam(team))
-            continue;
-
-        // Main's ladder pool (Playerbots.Ladder.PoolTeams): its pairs stay out of the joins and the formation
-        if (pool && LadderMgr::IsPoolTeam(team))
-            continue;
-
-        CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
-        if (!entry)
-            continue;
-
-        ArenaType type = static_cast<ArenaType>(team->GetType());
-        _botArenaTeamRegistry[type].push_back(id);
-    }
-
-    // Teams away on an arena server still count against the targets, so creation does not replace them
-    for (auto const& [type, target] : _configTargets)
-    {
-        std::vector<uint32> away;
-        ladder.CollectAwayTeams(type, away);
-        if (!away.empty())
-            _botArenaTeamRegistry[type].insert(_botArenaTeamRegistry[type].end(), away.begin(), away.end());
-    }
-
     _availableArenaTeamNames.clear();
 
     // Join on the localized name so already-taken localized names are filtered out
@@ -1180,8 +1145,8 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
             return;
     }
 
-    // Main's ladder pool takes the free bots at the maximum level while it is short
-    if (LadderMgr::Instance().PoolWants(bot))
+    // Main's ladder takes the free bots at the maximum level while it is short of them
+    if (LadderTeams::Instance().Wants(bot))
         return;
 
     TeamId const botTeam = bot->GetTeamId();
@@ -1217,6 +1182,7 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
             continue;
         }
 
+        BotArenaTeams::Instance().OnJoined(bot->GetGUID(), team->GetId());
         SeedTeamRating(team);
         return;
     }
@@ -1224,7 +1190,8 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
     // No joinable team available, create one if under target count
     for (ArenaType type : order)
     {
-        if (GetBotArenaTeamCount(type) < _configTargets[type])
+        if (BotArenaTeams::Instance().Count(type, ArenaTeamPurpose::World) <
+            BotArenaTeams::Wanted(type, ArenaTeamPurpose::World))
         {
             CreateBotArenaTeam(bot, type);
             if (ArenaTeamFormation::IsActive())
@@ -1255,7 +1222,8 @@ void RandomPlayerbotFactory::CreateBotArenaTeam(Player* bot, ArenaType type)
     SetRandomRatingAndEmblem(arenateam);
     arenateam->SaveToDB();
     sArenaTeamMgr->AddArenaTeam(arenateam);
-    _botArenaTeamRegistry[type].push_back(arenateam->GetId());
+    BotArenaTeams::Instance().SetPurpose(arenateam, ArenaTeamPurpose::World);
+    BotArenaTeams::Instance().OnJoined(bot->GetGUID(), arenateam->GetId());
 
     LOG_DEBUG("playerbots", "Created {}v{} arena team '{}' with captain {}", type, type, teamName, bot->GetName());
 }
@@ -1271,29 +1239,34 @@ void RandomPlayerbotFactory::SetRandomRatingAndEmblem(ArenaTeam* team)
     team->SetEmblem(backgroundColor, emblemStyle, emblemColor, borderStyle, borderColor);
 }
 
-uint32 RandomPlayerbotFactory::CreatePairArenaTeam(Player* founder, ObjectGuid captain, ObjectGuid partner)
+ArenaTeam* RandomPlayerbotFactory::CreateLadderTeam(Player* founder, uint8 type, std::vector<ObjectGuid> const& members)
 {
-    // A founder that is no member joins and leaves at once, so it needs a free 2v2 slot
+    // A founder that is no member joins and leaves at once, so it needs a free slot of the size
+    ObjectGuid const captain = members.front();
     bool const founderIsCaptain = founder->GetGUID() == captain;
-    if (!founderIsCaptain && (founder->GetArenaTeamId(ARENA_SLOT_2v2) ||
-                              sCharacterCache->GetCharacterArenaTeamIdByGuid(founder->GetGUID(), ARENA_SLOT_2v2)))
-        return 0;
+    uint8 const slot = ArenaTeam::GetSlotByType(type);
+    if (!founderIsCaptain && (founder->GetArenaTeamId(slot) ||
+                              sCharacterCache->GetCharacterArenaTeamIdByGuid(founder->GetGUID(), slot)))
+        return nullptr;
 
     std::string teamName = CreateRandomArenaTeamName();
     if (teamName.empty())
-        return 0;
+        return nullptr;
 
     ArenaTeam* team = new ArenaTeam();
-    if (!team->Create(founder->GetGUID(), ARENA_TYPE_2v2, teamName, 0, 0, 0, 0, 0))
+    if (!team->Create(founder->GetGUID(), type, teamName, 0, 0, 0, 0, 0))
     {
         LOG_ERROR("playerbots", "Error creating arena team {}", teamName);
         delete team;
         _availableArenaTeamNames.push_back(std::move(teamName));
-        return 0;
+        return nullptr;
     }
 
     sArenaTeamMgr->AddArenaTeam(team);
-    bool const added = (founderIsCaptain || team->AddMember(captain)) && team->AddMember(partner);
+    bool added = true;
+    for (ObjectGuid const guid : members)
+        added = added && (guid == founder->GetGUID() || team->AddMember(guid));
+
     if (!founderIsCaptain)
     {
         if (added)
@@ -1304,23 +1277,23 @@ uint32 RandomPlayerbotFactory::CreatePairArenaTeam(Player* founder, ObjectGuid c
 
     if (!added)
     {
-        LOG_ERROR("playerbots", "Ladder pool: arena team {} could not take its members; disbanded", teamName);
+        LOG_ERROR("playerbots", "Ladder teams: arena team {} could not take its members; disbanded", teamName);
         team->Disband(nullptr);
         delete team;
-        return 0;
+        return nullptr;
     }
+
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    store.SetPurpose(team, ArenaTeamPurpose::Ladder);
+    for (ObjectGuid const guid : members)
+        store.OnJoined(guid, team->GetId());
 
     SetRandomRatingAndEmblem(team);
     SeedTeamRating(team);
-
     team->SaveToDB(true);
-    std::string captainName;
-    std::string partnerName;
-    sCharacterCache->GetCharacterNameByGuid(captain, captainName);
-    sCharacterCache->GetCharacterNameByGuid(partner, partnerName);
-    LOG_INFO("playerbots", "Ladder pool: arena team {} <{}> for {} and {}", team->GetId(), teamName, captainName,
-             partnerName);
-    return team->GetId();
+    LOG_INFO("playerbots", "Ladder teams: {} <{}> ({}v{}) founded: {}", team->GetId(), teamName, type, type,
+             PartnerRules::LineUp(store.SpecsOf(team)));
+    return team;
 }
 
 uint32 RandomPlayerbotFactory::SeedRating(double meanPercentile, double spread, double noise)
@@ -1392,33 +1365,15 @@ std::string RandomPlayerbotFactory::CreateTestBotName()
     }
 }
 
-bool RandomPlayerbotFactory::IsRegisteredBotArenaTeam(uint8 type, uint32 teamId)
-{
-    auto const it = _botArenaTeamRegistry.find(static_cast<ArenaType>(type));
-    return it != _botArenaTeamRegistry.end() &&
-           std::find(it->second.begin(), it->second.end(), teamId) != it->second.end();
-}
-
-uint32 RandomPlayerbotFactory::GetBotArenaTeamCount(ArenaType type)
-{
-    auto it = _botArenaTeamRegistry.find(type);
-    return it != _botArenaTeamRegistry.end() ? static_cast<uint32>(it->second.size()) : 0;
-}
-
 void RandomPlayerbotFactory::CollectJoinableBotArenaTeams(ArenaType type, TeamId faction, uint8 level,
                                                           std::vector<ArenaTeam*>& out)
 {
-    auto it = _botArenaTeamRegistry.find(type);
-    if (it == _botArenaTeamRegistry.end())
-        return;
-
     // A formation roster may hold more members than the team size
     uint32 const capacity =
         ArenaTeamFormation::IsActive() ? ArenaTeamFormation::MaxRoster(type) : static_cast<uint32>(type);
-    for (uint32 teamId : it->second)
+    for (ArenaTeam* team : BotArenaTeams::Instance().InMemory(type, ArenaTeamPurpose::World))
     {
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-        if (!team || team->GetMembersSize() >= capacity)
+        if (team->GetMembersSize() >= capacity)
             continue;
 
         CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
@@ -1445,7 +1400,7 @@ void RandomPlayerbotFactory::DeleteBotArenaTeams()
             team->Disband(nullptr);
     }
 
-    _botArenaTeamRegistry.clear();
+    BotArenaTeams::Instance().ForgetAll();
     LOG_INFO("playerbots", "Deleted {} random bot arena teams", teamsToDisband.size());
 }
 

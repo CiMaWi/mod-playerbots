@@ -15,22 +15,22 @@
 #include <sstream>
 #include <string>
 
-#include "AiFactory.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamConfig.h"
 #include "ArenaTeamMgr.h"
-#include "BotProfileMgr.h"
+#include "BotArenaTeams.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Common.h"
 #include "CompStrength.h"
 #include "Config.h"
-#include "Group.h"
+#include "Containers.h"
+#include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
-#include "PvpTestRecord.h"
 #include "Random.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
@@ -44,133 +44,22 @@ namespace
 // One summary line every this many passes
 constexpr uint32 SummaryEveryPasses = 5;
 constexpr uint32 PercentMax = 100;
-// Closeness of a candidate whose skill (or whose team's) is unknown
-constexpr float UnknownCloseness = 0.5f;
-// Every candidate keeps a small chance in a weighted pick
-constexpr float MinPickWeight = 0.05f;
-constexpr float MinTemperature = 0.01f;
 constexpr char const* DefaultCompsFile = "comp-strength.json";
 // A larger file is refused (today's is about 60 KB)
 constexpr std::uintmax_t MaxCompsFileBytes = 16 * 1024 * 1024;
 constexpr uint32 CompsCheckSeconds = 300;
 constexpr size_t LineUpsShown = 3;
 constexpr size_t SpecsShown = 6;
-
-// Class synergy, from the classes alone (members may be offline)
-constexpr float SynergyBase = 0.5f;
-constexpr float SynergyFirstHealer = 0.3f;
-constexpr float SynergyDamageBesideHealer = 0.2f;
-constexpr float SynergyTankAndHealer = 0.1f;
-constexpr float SynergySameClass = 0.3f;
-constexpr float SynergyNoHealerInThree = 0.2f;
-constexpr size_t TeamSizeNeedingHealer = 3;
+// The free bots one pass scores (a random draw): bounds its time on the world thread
+constexpr size_t ScoredPerPass = 200;
 
 std::array<ArenaType, 3> constexpr ArenaTypes{ARENA_TYPE_2v2, ARENA_TYPE_3v3, ARENA_TYPE_5v5};
 
-bool CanHeal(uint8 cls)
-{
-    return cls == CLASS_PRIEST || cls == CLASS_PALADIN || cls == CLASS_DRUID || cls == CLASS_SHAMAN;
-}
-
-bool CanTank(uint8 cls)
-{
-    return cls == CLASS_WARRIOR || cls == CLASS_PALADIN || cls == CLASS_DRUID || cls == CLASS_DEATH_KNIGHT;
-}
-
-bool IsPureDamage(uint8 cls)
-{
-    return cls == CLASS_ROGUE || cls == CLASS_MAGE || cls == CLASS_WARLOCK || cls == CLASS_HUNTER;
-}
-
-char const* ClassName(uint8 cls)
-{
-    switch (cls)
-    {
-        case CLASS_WARRIOR:
-            return "Warrior";
-        case CLASS_PALADIN:
-            return "Paladin";
-        case CLASS_HUNTER:
-            return "Hunter";
-        case CLASS_ROGUE:
-            return "Rogue";
-        case CLASS_PRIEST:
-            return "Priest";
-        case CLASS_DEATH_KNIGHT:
-            return "Death Knight";
-        case CLASS_SHAMAN:
-            return "Shaman";
-        case CLASS_MAGE:
-            return "Mage";
-        case CLASS_WARLOCK:
-            return "Warlock";
-        case CLASS_DRUID:
-            return "Druid";
-        default:
-            return "?";
-    }
-}
-
-float Lerp(float bottom, float top, float percentile) { return bottom + (top - bottom) * percentile; }
-
-float Tolerance(float percentile)
-{
-    return std::max(1.0f, Lerp(static_cast<float>(sPlayerbotAIConfig.ArenaTeamOptions.ToleranceBottom),
-                               static_cast<float>(sPlayerbotAIConfig.ArenaTeamOptions.ToleranceTop), percentile));
-}
-
 uint32 LeaveChance(float percentile)
 {
-    return static_cast<uint32>(
-        std::lround(Lerp(static_cast<float>(sPlayerbotAIConfig.ArenaTeamOptions.LeaveChanceBottom),
-                         static_cast<float>(sPlayerbotAIConfig.ArenaTeamOptions.LeaveChanceTop), percentile)));
-}
-
-// Weighted random index (weights >= 0; every one gets MinPickWeight on top)
-size_t PickWeighted(std::vector<float> const& weights)
-{
-    float total = 0.0f;
-    for (float weight : weights)
-        total += weight + MinPickWeight;
-
-    float roll = frand(0.0f, total);
-    for (size_t i = 0; i < weights.size(); ++i)
-    {
-        roll -= weights[i] + MinPickWeight;
-        if (roll <= 0.0f)
-            return i;
-    }
-
-    return weights.size() - 1;
-}
-
-// Softmax pick over scores: every option keeps a weight above 0, so no pick is ever certain
-size_t PickSoftmax(std::vector<float> const& scores, float temperature)
-{
-    float const best = *std::max_element(scores.begin(), scores.end());
-    std::vector<float> weights;
-    weights.reserve(scores.size());
-    float total = 0.0f;
-    for (float score : scores)
-    {
-        weights.push_back(std::exp((score - best) / std::max(temperature, MinTemperature)));
-        total += weights.back();
-    }
-
-    float rest = frand(0.0f, total);
-    for (size_t i = 0; i < weights.size(); ++i)
-    {
-        rest -= weights[i];
-        if (rest < 0.0f)
-            return i;
-    }
-
-    return weights.size() - 1;
-}
-
-size_t PickBest(std::vector<float> const& weights)
-{
-    return static_cast<size_t>(std::distance(weights.begin(), std::max_element(weights.begin(), weights.end())));
+    ArenaTeamConfig const& options = sPlayerbotAIConfig.ArenaTeamOptions;
+    return static_cast<uint32>(std::lround(PartnerRules::Lerp(static_cast<float>(options.LeaveChanceBottom),
+                                                              static_cast<float>(options.LeaveChanceTop), percentile)));
 }
 }  // namespace
 
@@ -197,54 +86,10 @@ uint32 ArenaTeamFormation::MinRoster(uint32 type)
     return std::clamp<uint32>(sPlayerbotAIConfig.ArenaTeamOptions.MinMembers, type, MaxRoster(type));
 }
 
-float ArenaTeamFormation::ClassSynergy(std::vector<uint8> const& teamClasses, uint8 candidateClass)
-{
-    bool teamHealer = false;
-    bool teamTank = false;
-    uint32 sameClass = 0;
-    for (uint8 cls : teamClasses)
-    {
-        teamHealer = teamHealer || CanHeal(cls);
-        teamTank = teamTank || CanTank(cls);
-        if (cls == candidateClass)
-            ++sameClass;
-    }
-
-    bool const candidateHealer = CanHeal(candidateClass);
-    float synergy = SynergyBase - SynergySameClass * static_cast<float>(sameClass);
-    if (!teamHealer && candidateHealer)
-        synergy += SynergyFirstHealer;
-
-    if (teamHealer && IsPureDamage(candidateClass))
-        synergy += SynergyDamageBesideHealer;
-
-    if ((teamTank && candidateHealer) || (teamHealer && CanTank(candidateClass)))
-        synergy += SynergyTankAndHealer;
-
-    if (teamClasses.size() + 1 >= TeamSizeNeedingHealer && !teamHealer && !candidateHealer)
-        synergy -= SynergyNoHealerInThree;
-
-    return std::clamp(synergy, 0.0f, 1.0f);
-}
-
-float ArenaTeamFormation::FitScore(bool skillKnown, float skillDiff, float tolerance,
-                                   std::vector<uint8> const& teamClasses, uint8 candidateClass, float synergyWeight)
-{
-    float const closeness =
-        skillKnown ? std::max(0.0f, 1.0f - std::fabs(skillDiff) / std::max(tolerance, 1.0f)) : UnknownCloseness;
-    float const weight = std::clamp(synergyWeight, 0.0f, 1.0f);
-    return closeness * (1.0f - weight) + ClassSynergy(teamClasses, candidateClass) * weight;
-}
-
 void ArenaTeamFormation::Update(uint32 diff)
 {
-    if (!IsActive())
-    {
-        _timer = 0;
-        return;
-    }
-
-    // The line-up strengths are read once the option is on, then again when the file changes (a new fit)
+    // The line-up strengths (the ladder teams use them too) are read once the option is on, then again when the file
+    // changes (a new fit)
     if (sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable)
     {
         if (!_compsTried)
@@ -267,6 +112,12 @@ void ArenaTeamFormation::Update(uint32 diff)
         }
     }
 
+    if (!IsActive())
+    {
+        _timer = 0;
+        return;
+    }
+
     _timer += diff;
     if (_timer < sPlayerbotAIConfig.ArenaTeamOptions.UpdateSeconds * IN_MILLISECONDS)
         return;
@@ -281,6 +132,8 @@ void ArenaTeamFormation::RunPass()
     ++_pass;
     time_t const now = GetEpochTime().count();
     uint32 joinsLeft = sPlayerbotAIConfig.ArenaTeamOptions.RecruitsPerPass;
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    store.Sweep();
     std::vector<Candidate> pool;
     bool poolBuilt = false;
     bool const logSummary = _pass % SummaryEveryPasses == 0;
@@ -289,21 +142,12 @@ void ArenaTeamFormation::RunPass()
 
     for (ArenaType type : ArenaTypes)
     {
-        auto const it = RandomPlayerbotFactory::_botArenaTeamRegistry.find(type);
-        if (it == RandomPlayerbotFactory::_botArenaTeamRegistry.end())
-            continue;
-
-        std::vector<ArenaTeam*> teams;
-        for (uint32 teamId : it->second)
-        {
-            if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId))
-                teams.push_back(team);
-        }
-
+        store.NoteSpecs(type, ArenaTeamPurpose::World);
+        std::vector<ArenaTeam*> teams = store.InMemory(type, ArenaTeamPurpose::World);
         if (teams.empty())
             continue;
 
-        // Ladder position: the share of the type's bot teams with a lower rating (0 bottom, 1 top)
+        // The share of the type's world teams with a lower rating (0 bottom, 1 top)
         std::vector<uint32> ratings;
         ratings.reserve(teams.size());
         for (ArenaTeam const* team : teams)
@@ -317,13 +161,22 @@ void ArenaTeamFormation::RunPass()
             _percentiles[team->GetId()] = static_cast<float>(std::distance(ratings.begin(), lower)) / span;
         }
 
-        for (ArenaTeam* team : teams)
+        typeTeams.emplace_back(type, std::move(teams));
+    }
+
+    // A team that lost since the last pass may lose a member; one still in a match waits for the next pass
+    for (auto it = _lost.begin(); it != _lost.end();)
+    {
+        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(*it);
+        if (team && LadderMgr::IsTeamBusy(team))
         {
-            if (TrackLosses(team))
-                TryLeave(team, now);
+            ++it;
+            continue;
         }
 
-        typeTeams.emplace_back(type, std::move(teams));
+        it = _lost.erase(it);
+        if (team)
+            TryLeave(team, now);
     }
 
     // Teams below MinRoster fill up to it first (every type); then teams between it and the max roster may take one
@@ -380,47 +233,12 @@ void ArenaTeamFormation::RunPass()
         for (std::string const& line : LineUpLines())
             LOG_INFO("playerbots", "Arena formation line-ups: {}", line);
     }
-
-    // Members no team listed this pass (deleted teams, members removed elsewhere)
-    for (auto it = _tracks.begin(); it != _tracks.end();)
-    {
-        if (it->second.SeenPass != _pass)
-            it = _tracks.erase(it);
-        else
-            ++it;
-    }
 }
 
-bool ArenaTeamFormation::TrackLosses(ArenaTeam* team)
+void ArenaTeamFormation::NoteLoss(uint32 teamId)
 {
-    bool lost = false;
-    for (ArenaTeamMember const& member : team->GetMembers())
-    {
-        auto [it, inserted] = _tracks.try_emplace(member.Guid.GetCounter());
-        MemberTrack& track = it->second;
-        if (inserted || track.TeamId != team->GetId() || member.SeasonGames < track.SeasonGames ||
-            member.SeasonWins < track.SeasonWins)
-        {
-            track = MemberTrack{team->GetId(), member.SeasonGames, member.SeasonWins, 0, 0, _pass};
-            continue;
-        }
-
-        uint32 const games = member.SeasonGames - track.SeasonGames;
-        uint32 const wins = member.SeasonWins - track.SeasonWins;
-        uint32 const losses = games > wins ? games - wins : 0;
-        // The order of several matches within one pass is unknown: the losses count after the wins
-        if (wins)
-            track.LossStreak = 0;
-
-        track.LossStreak += losses;
-        track.LossesSinceJoin += losses;
-        track.SeasonGames = member.SeasonGames;
-        track.SeasonWins = member.SeasonWins;
-        track.SeenPass = _pass;
-        lost = lost || losses > 0;
-    }
-
-    return lost;
+    if (IsActive() && BotArenaTeams::Instance().PurposeOf(teamId) == ArenaTeamPurpose::World)
+        _lost.insert(teamId);
 }
 
 void ArenaTeamFormation::TryLeave(ArenaTeam* team, time_t now)
@@ -435,105 +253,42 @@ void ArenaTeamFormation::TryLeave(ArenaTeam* team, time_t now)
         return;
 
     // The leaver: the longest loss streak, then the most losses since joining, then random (skill plays no part)
-    ArenaTeamMember const* leaverMember = nullptr;
-    MemberTrack const* leaverTrack = nullptr;
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    ObjectGuid leaverGuid;
+    std::string leaverName;
+    uint32 streak = 0;
+    uint32 losses = 0;
     uint32 ties = 0;
     for (ArenaTeamMember const& member : team->GetMembers())
     {
-        auto const it = _tracks.find(member.Guid.GetCounter());
-        if (it == _tracks.end() || it->second.TeamId != teamId)
-            continue;
-
-        MemberTrack const& track = it->second;
-        bool better =
-            !leaverTrack || track.LossStreak > leaverTrack->LossStreak ||
-            (track.LossStreak == leaverTrack->LossStreak && track.LossesSinceJoin > leaverTrack->LossesSinceJoin);
-        bool const tie = leaverTrack && track.LossStreak == leaverTrack->LossStreak &&
-                         track.LossesSinceJoin == leaverTrack->LossesSinceJoin;
-        if (tie)
+        uint32 const memberStreak = store.LossStreak(member.Guid, teamId);
+        uint32 const memberLosses = store.Losses(member.Guid, teamId);
+        bool better = !leaverGuid || memberStreak > streak || (memberStreak == streak && memberLosses > losses);
+        if (leaverGuid && memberStreak == streak && memberLosses == losses)
             better = urand(0, ties++) == 0;
         else if (better)
             ties = 1;
 
         if (better)
         {
-            leaverMember = &member;
-            leaverTrack = &track;
+            leaverGuid = member.Guid;
+            leaverName = member.Name;
+            streak = memberStreak;
+            losses = memberLosses;
         }
     }
 
-    if (!leaverMember || leaverTrack->LossStreak < sPlayerbotAIConfig.ArenaTeamOptions.LossStreakToConsider)
-        return;
-
-    // Never while the team plays or queues
-    Player* captain = ObjectAccessor::FindConnectedPlayer(team->GetCaptain());
-    if (captain && (captain->InBattleground() || captain->InBattlegroundQueue()))
-        return;
-
-    ObjectGuid const leaverGuid = leaverMember->Guid;
-    Player* leaver = ObjectAccessor::FindConnectedPlayer(leaverGuid);
-    if (leaver && (leaver->InBattleground() || leaver->InBattlegroundQueue()))
+    if (!leaverGuid || streak < sPlayerbotAIConfig.ArenaTeamOptions.LossStreakToConsider)
         return;
 
     uint32 const chance = std::min(LeaveChance(LadderPercentile(teamId)), PercentMax);
     if (!chance || urand(1, PercentMax) > chance)
         return;
 
-    std::string const leaverName = leaverMember->Name;
-    uint32 const streak = leaverTrack->LossStreak;
+    Player* leaver = ObjectAccessor::FindConnectedPlayer(leaverGuid);
+    if (!store.RemoveMember(team, leaverGuid))
+        return;
 
-    // The captain queues and stays in every pair: a leaving captain hands the team over first (an online member, then
-    // the shortest loss streak, then random)
-    if (leaverGuid == team->GetCaptain())
-    {
-        ObjectGuid successor;
-        std::string successorName;
-        bool successorOnline = false;
-        uint32 successorStreak = 0;
-        uint32 successorTies = 0;
-        for (ArenaTeamMember const& member : team->GetMembers())
-        {
-            if (member.Guid == leaverGuid)
-                continue;
-
-            bool const online = ObjectAccessor::FindConnectedPlayer(member.Guid) != nullptr;
-            uint32 const memberStreak = LossStreakOf(member.Guid, teamId);
-            bool better = !successor || (online && !successorOnline) ||
-                          (online == successorOnline && memberStreak < successorStreak);
-            bool const tie = successor && online == successorOnline && memberStreak == successorStreak;
-            if (tie)
-                better = urand(0, successorTies++) == 0;
-            else if (better)
-                successorTies = 1;
-
-            if (better)
-            {
-                successor = member.Guid;
-                successorName = member.Name;
-                successorOnline = online;
-                successorStreak = memberStreak;
-            }
-        }
-
-        if (!successor)
-            return;
-
-        team->SetCaptain(successor);
-        LOG_INFO("playerbots", "Arena formation: {} is the new captain of {}", successorName, team->GetName());
-    }
-
-    // Out of the team's standing arena group (the captain re-forms it)
-    if (leaver)
-    {
-        if (Group* group = leaver->GetGroup())
-        {
-            if (team->IsMember(group->GetLeaderGUID()))
-                group->RemoveMember(leaverGuid);
-        }
-    }
-
-    team->DelMember(leaverGuid, true);
-    _tracks.erase(leaverGuid.GetCounter());
     _leftTeam[leaverGuid.GetCounter()] = teamId;
     _teamChangedAt[teamId] = now;
     ++_leaves;
@@ -558,12 +313,19 @@ void ArenaTeamFormation::BuildPool(std::vector<Candidate>& pool) const
         if (bot->InBattleground() || bot->InBattlegroundQueue() || bot->IsInCombat())
             continue;
 
-        bool teamed = false;
-        for (uint8 slot = ARENA_SLOT_2v2; slot <= ARENA_SLOT_5v5 && !teamed; ++slot)
-            teamed = bot->GetArenaTeamId(slot) || sCharacterCache->GetCharacterArenaTeamIdByGuid(bot->GetGUID(), slot);
+        if (BotArenaTeams::IsTeamless(bot->GetGUID()) && !LadderTeams::Instance().Wants(bot))
+            pool.push_back(Candidate{bot->GetGUID(), {}, LeftTeamOf(bot->GetGUID()), false});
+    }
 
-        if (!teamed)
-            pool.push_back(Candidate{bot->GetGUID(), LeftTeamOf(bot->GetGUID()), false});
+    Acore::Containers::RandomShuffle(pool);
+    pool.resize(std::min(pool.size(), ScoredPerPass));
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    for (Candidate& candidate : pool)
+    {
+        if (Player* bot = ObjectAccessor::FindConnectedPlayer(candidate.Guid))
+            store.NoteSpec(bot);
+
+        candidate.Partner = store.PartnerOf(candidate.Guid);
     }
 }
 
@@ -591,46 +353,31 @@ void ArenaTeamFormation::Recruit(ArenaTeam* team, std::vector<Candidate>& pool, 
 
     TeamId const faction = Player::TeamIdForRace(captain->Race);
     uint32 const roster = std::min(target, MaxRoster(team->GetType()));
-    float const percentile = LadderPercentile(team->GetId());
+    BotArenaTeams const& store = BotArenaTeams::Instance();
+    PartnerRules::Settings const settings = BotArenaTeams::Settings();
+    CompStrength::SizeTable const* strengths = StrengthsOf(team->GetType());
+    PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()));
 
     while (joinsLeft && team->GetMembersSize() < roster)
     {
-        std::vector<size_t> indices;
+        PartnerRules::Team const rule = store.TeamOf(team, LadderPercentile(team->GetId()));
         std::vector<float> fits;
-        bool strength = false;
-        for (size_t i = 0; i < pool.size(); ++i)
+        for (Candidate const& candidate : pool)
         {
-            if (pool[i].Taken || pool[i].LeftTeamId == team->GetId())
-                continue;
-
-            Player* bot = ObjectAccessor::FindConnectedPlayer(pool[i].Guid);
-            if (!bot || bot->GetTeamId() != faction ||
-                !RandomPlayerbotFactory::SameArenaBracket(captain->Level, bot->GetLevel()))
-                continue;
-
-            bool usedStrength = false;
-            float const fit = TeamFit(team, bot, &usedStrength);
-            if (fit < 0.0f)
-                continue;
-
-            indices.push_back(i);
-            fits.push_back(fit);
-            strength = strength || usedStrength;
+            Player* bot = candidate.Taken || candidate.LeftTeamId == team->GetId()
+                              ? nullptr
+                              : ObjectAccessor::FindConnectedPlayer(candidate.Guid);
+            bool const possible = bot && bot->GetTeamId() == faction &&
+                                  RandomPlayerbotFactory::SameArenaBracket(captain->Level, bot->GetLevel());
+            fits.push_back(possible ? PartnerRules::Score(rule, candidate.Partner, strengths, field, settings)
+                                    : PartnerRules::Unfit);
         }
 
-        if (indices.empty())
+        size_t const pick = PartnerRules::Pick(fits, rule.Percentile, settings, frand(0.0f, 1.0f));
+        if (pick >= pool.size())
             return;
 
-        // Strict at the top (the best score), forgiving at the bottom (weighted random). With line-up strengths a
-        // softmax whose temperature falls with the percentile: the top mostly takes the best, never surely
-        size_t pick = 0;
-        if (strength)
-            pick = PickSoftmax(fits, Lerp(sPlayerbotAIConfig.ArenaTeamOptions.CompLearningTemperatureBottom,
-                                          sPlayerbotAIConfig.ArenaTeamOptions.CompLearningTemperatureTop, percentile));
-        else
-            pick = frand(0.0f, 1.0f) < percentile ? PickBest(fits) : PickWeighted(fits);
-
-        Candidate& candidate = pool[indices[pick]];
+        Candidate& candidate = pool[pick];
         candidate.Taken = true;
         Player* bot = ObjectAccessor::FindConnectedPlayer(candidate.Guid);
         if (!bot || !team->AddMember(candidate.Guid))
@@ -645,35 +392,42 @@ bool ArenaTeamFormation::JoinBestTeam(Player* bot, std::vector<ArenaTeam*> const
 {
     PLAYERBOT_CHECK_WORLD_THREAD("ArenaTeamFormation::JoinBestTeam");
 
-    // Teams short of members first; among them the bot picks weighted by fit (each team's tolerance is its strictness)
-    std::vector<ArenaTeam*> needy;
-    std::vector<float> needyFits;
-    std::vector<ArenaTeam*> others;
-    std::vector<float> otherFits;
+    // Teams short of members first; among them the bot picks by fit, a good team more often than a poor one
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    store.NoteSpec(bot);
+    PartnerRules::Partner const partner = store.PartnerOf(bot->GetGUID());
+    PartnerRules::Settings const settings = BotArenaTeams::Settings();
+    std::map<uint32, PartnerRules::Field> fields;
     uint32 const leftTeamId = LeftTeamOf(bot->GetGUID());
-    for (ArenaTeam* team : candidates)
+    for (bool const isShort : {true, false})
     {
-        if (!team || team->GetId() == excludedTeamId || team->GetId() == leftTeamId)
-            continue;
-
-        float const fit = TeamFit(team, bot);
-        if (fit < 0.0f)
-            continue;
-
-        bool const isShort = team->GetMembersSize() < MinRoster(team->GetType());
-        (isShort ? needy : others).push_back(team);
-        (isShort ? needyFits : otherFits).push_back(fit);
-    }
-
-    for (auto* teams : {&needy, &others})
-    {
-        std::vector<float>& fits = teams == &needy ? needyFits : otherFits;
-        while (!teams->empty())
+        std::vector<float> fits;
+        for (ArenaTeam* team : candidates)
         {
-            size_t const pick = PickWeighted(fits);
-            ArenaTeam* team = (*teams)[pick];
-            teams->erase(teams->begin() + pick);
-            fits.erase(fits.begin() + pick);
+            float fit = PartnerRules::Unfit;
+            uint32 const type = team->GetType();
+            if (team->GetId() != excludedTeamId && team->GetId() != leftTeamId &&
+                (team->GetMembersSize() < MinRoster(type)) == isShort)
+            {
+                auto it = fields.find(type);
+                if (it == fields.end())
+                    it = fields.emplace(type, store.FieldOf(static_cast<uint8>(type))).first;
+
+                fit = PartnerRules::Score(store.TeamOf(team, LadderPercentile(team->GetId())), partner,
+                                          StrengthsOf(type), it->second, settings);
+            }
+
+            fits.push_back(fit);
+        }
+
+        for (;;)
+        {
+            size_t const pick = PartnerRules::Pick(fits, 0.0f, settings, frand(0.0f, 1.0f));
+            if (pick >= candidates.size())
+                break;
+
+            fits[pick] = PartnerRules::Unfit;
+            ArenaTeam* team = candidates[pick];
             if (!team->AddMember(bot->GetGUID()))
                 continue;
 
@@ -687,63 +441,42 @@ bool ArenaTeamFormation::JoinBestTeam(Player* bot, std::vector<ArenaTeam*> const
 
 void ArenaTeamFormation::OnJoined(Player* bot, ArenaTeam* team, time_t now)
 {
-    _tracks.erase(bot->GetGUID().GetCounter());
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    std::string strength;
+    if (CompStrength::SizeTable const* strengths = StrengthsOf(team->GetType()))
+    {
+        std::vector<std::string> others;
+        for (ArenaTeamMember const& member : team->GetMembers())
+            if (member.Guid != bot->GetGUID())
+                others.push_back(store.SpecOf(member.Guid));
+
+        strength = Acore::StringFormat(
+            ", adds strength {:+.3f} at percentile {:.2f}",
+            CompStrength::AddedStrength(*strengths, team->GetType(), others, store.SpecOf(bot->GetGUID())),
+            LadderPercentile(team->GetId()));
+    }
+
+    store.OnJoined(bot->GetGUID(), team->GetId());
     _teamChangedAt[team->GetId()] = now;
     ++_joins;
-    std::string strength;
-    float value = 0.0f;
-    if (AddedStrength(team, bot, value))
-        strength =
-            Acore::StringFormat(", adds strength {:+.3f} at percentile {:.2f}", value, LadderPercentile(team->GetId()));
-
     LOG_INFO("playerbots", "Arena formation: {} joined {} ({}v{}, rating {}, roster {}{})", bot->GetName(),
              team->GetName(), team->GetType(), team->GetType(), team->GetRating(), team->GetMembersSize(), strength);
 }
 
 void ArenaTeamFormation::OnFounded(Player* bot, ArenaTeam const* team)
 {
-    _tracks.erase(bot->GetGUID().GetCounter());
     _teamChangedAt[team->GetId()] = GetEpochTime().count();
     LOG_INFO("playerbots", "Arena formation: {} founded {} ({}v{})", bot->GetName(), team->GetName(), team->GetType(),
              team->GetType());
 }
 
-float ArenaTeamFormation::TeamFit(ArenaTeam* team, Player* candidate, bool* usedStrength) const
+CompStrength::SizeTable const* ArenaTeamFormation::StrengthsOf(uint32 size) const
 {
-    std::vector<uint8> classes;
-    float skillSum = 0.0f;
-    uint32 skillCount = 0;
-    for (ArenaTeamMember const& member : team->GetMembers())
-    {
-        classes.push_back(member.Class);
-        float skill = 0.0f;
-        if (LookupBotSkill(member.Guid.GetCounter(), skill))
-        {
-            skillSum += skill;
-            ++skillCount;
-        }
-    }
+    if (!CompStrengthOn())
+        return nullptr;
 
-    float candidateSkill = 0.0f;
-    bool const known = skillCount && LookupBotSkill(candidate->GetGUID().GetCounter(), candidateSkill);
-    float const diff = known ? candidateSkill - skillSum / static_cast<float>(skillCount) : 0.0f;
-    float const tolerance = Tolerance(LadderPercentile(team->GetId()));
-    if (known && std::fabs(diff) > tolerance)
-        return -1.0f;
-
-    float const fit = FitScore(known, diff, tolerance, classes, candidate->getClass(),
-                               sPlayerbotAIConfig.ArenaTeamOptions.SynergyWeight);
-    float added = 0.0f;
-    if (!AddedStrength(team, candidate, added))
-        return fit;
-
-    if (usedStrength)
-        *usedStrength = true;
-
-    float const weight =
-        Lerp(sPlayerbotAIConfig.ArenaTeamOptions.CompLearningWeightBottom,
-             sPlayerbotAIConfig.ArenaTeamOptions.CompLearningWeightTop, LadderPercentile(team->GetId()));
-    return Lerp(fit, CompStrength::Chance(added), weight);
+    auto const it = _comps->Sizes.find(size);
+    return it != _comps->Sizes.end() ? &it->second : nullptr;
 }
 
 bool ArenaTeamFormation::CompStrengthOn() const
@@ -825,93 +558,35 @@ bool ArenaTeamFormation::LoadComps(std::string& message)
     return true;
 }
 
-std::string ArenaTeamFormation::MemberEntry(ObjectGuid guid, uint8 cls) const
-{
-    auto const it = _entries.find(guid.GetCounter());
-    if (it != _entries.end() && it->second.first == _pass)
-        return it->second.second;
-
-    if (Player* player = ObjectAccessor::FindConnectedPlayer(guid))
-    {
-        std::string entry = PvpTestRecordWriter::ClassName(cls);
-        std::string const spec = AiFactory::GetPlayerSpecName(player);
-        if (!spec.empty())
-            entry += "/" + spec;
-
-        std::transform(entry.begin(), entry.end(), entry.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        _entries[guid.GetCounter()] = {_pass, entry};
-        return entry;
-    }
-
-    return it != _entries.end() ? it->second.second : PvpTestRecordWriter::ClassName(cls);
-}
-
-std::vector<std::string> ArenaTeamFormation::RosterEntries(ArenaTeam* team, ObjectGuid without) const
-{
-    std::vector<std::string> entries;
-    for (ArenaTeamMember const& member : team->GetMembers())
-        if (member.Guid != without)
-            entries.push_back(MemberEntry(member.Guid, member.Class));
-
-    std::sort(entries.begin(), entries.end());
-    return entries;
-}
-
-bool ArenaTeamFormation::AddedStrength(ArenaTeam* team, Player* candidate, float& value) const
-{
-    if (!CompStrengthOn())
-        return false;
-
-    auto const it = _comps->Sizes.find(team->GetType());
-    if (it == _comps->Sizes.end())
-        return false;
-
-    value = CompStrength::AddedStrength(it->second, team->GetType(), RosterEntries(team, candidate->GetGUID()),
-                                        MemberEntry(candidate->GetGUID(), candidate->getClass()));
-    return true;
-}
-
 std::vector<std::string> ArenaTeamFormation::LineUpLines() const
 {
+    BotArenaTeams const& store = BotArenaTeams::Instance();
     std::vector<std::string> lines;
     for (ArenaType type : ArenaTypes)
     {
-        auto const it = RandomPlayerbotFactory::_botArenaTeamRegistry.find(type);
-        if (it == RandomPlayerbotFactory::_botArenaTeamRegistry.end())
-            continue;
-
-        uint32 teams = 0;
-        std::map<std::string, uint32> counts;
-        for (uint32 teamId : it->second)
+        for (ArenaTeamPurpose const purpose : {ArenaTeamPurpose::Ladder, ArenaTeamPurpose::World})
         {
-            ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-            if (!team)
+            std::vector<ArenaTeam*> const teams = store.InMemory(type, purpose);
+            if (teams.empty())
                 continue;
 
-            std::string key;
-            for (std::string const& entry : RosterEntries(team))
-                key += (key.empty() ? "" : "+") + entry;
+            std::map<std::string, uint32> counts;
+            for (ArenaTeam* team : teams)
+                ++counts[PartnerRules::LineUp(store.SpecsOf(team))];
 
-            ++teams;
-            ++counts[key];
+            std::vector<std::pair<uint32, std::string>> ranked;
+            for (auto const& [key, count] : counts)
+                ranked.emplace_back(count, key);
+
+            std::sort(ranked.begin(), ranked.end(), [](auto const& a, auto const& b)
+                      { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+            std::string top;
+            for (size_t i = 0; i < std::min(ranked.size(), LineUpsShown); ++i)
+                top += Acore::StringFormat("{}{} {}", top.empty() ? "" : ", ", ranked[i].second, ranked[i].first);
+
+            lines.push_back(Acore::StringFormat("{}v{} {}: {} teams, {} line-ups; most: {}", type, type,
+                                                BotArenaTeams::PurposeName(purpose), teams.size(), counts.size(), top));
         }
-
-        if (!teams)
-            continue;
-
-        std::vector<std::pair<uint32, std::string>> ranked;
-        for (auto const& [key, count] : counts)
-            ranked.emplace_back(count, key);
-
-        std::sort(ranked.begin(), ranked.end(), [](auto const& a, auto const& b)
-                  { return a.first != b.first ? a.first > b.first : a.second < b.second; });
-        std::string top;
-        for (size_t i = 0; i < std::min(ranked.size(), LineUpsShown); ++i)
-            top += Acore::StringFormat("{}{} {}", top.empty() ? "" : ", ", ranked[i].second, ranked[i].first);
-
-        lines.push_back(
-            Acore::StringFormat("{}v{}: {} teams, {} line-ups; most: {}", type, type, teams, counts.size(), top));
     }
 
     return lines;
@@ -921,12 +596,6 @@ float ArenaTeamFormation::LadderPercentile(uint32 teamId) const
 {
     auto const it = _percentiles.find(teamId);
     return it != _percentiles.end() ? it->second : 0.0f;
-}
-
-uint32 ArenaTeamFormation::LossStreakOf(ObjectGuid guid, uint32 teamId) const
-{
-    auto const it = _tracks.find(guid.GetCounter());
-    return it != _tracks.end() && it->second.TeamId == teamId ? it->second.LossStreak : 0;
 }
 
 uint32 ArenaTeamFormation::LeftTeamOf(ObjectGuid guid) const
@@ -963,33 +632,30 @@ void ArenaTeamFormation::OnPairFormed(uint32 teamId, uint32 teamSeasonGames)
 bool ArenaTeamFormation::HandleTeamsCommand(ChatHandler* handler, char const* /*args*/)
 {
     ArenaTeamFormation const& formation = Instance();
+    BotArenaTeams const& store = BotArenaTeams::Instance();
     handler->PSendSysMessage("Bot arena teams (formation {}):", IsActive() ? "on" : "off");
     uint32 shown = 0;
     for (ArenaType type : ArenaTypes)
     {
-        auto const it = RandomPlayerbotFactory::_botArenaTeamRegistry.find(type);
-        if (it == RandomPlayerbotFactory::_botArenaTeamRegistry.end())
-            continue;
-
-        for (uint32 teamId : it->second)
+        for (ArenaTeamPurpose const purpose : {ArenaTeamPurpose::Ladder, ArenaTeamPurpose::World})
         {
-            ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-            if (!team)
-                continue;
-
-            std::string roster;
-            for (ArenaTeamMember const& member : team->GetMembers())
+            for (ArenaTeam* team : store.InMemory(type, purpose))
             {
-                uint32 const losses = member.SeasonGames - std::min(member.SeasonWins, member.SeasonGames);
-                roster += Acore::StringFormat("{}{}{} ({}, {}/{}, streak {})", roster.empty() ? "" : ", ",
-                                              member.Guid == team->GetCaptain() ? "*" : "", member.Name,
-                                              ClassName(member.Class), member.SeasonWins, losses,
-                                              formation.LossStreakOf(member.Guid, teamId));
-            }
+                std::string roster;
+                for (ArenaTeamMember const& member : team->GetMembers())
+                {
+                    uint32 const losses = member.SeasonGames - std::min(member.SeasonWins, member.SeasonGames);
+                    roster += Acore::StringFormat("{}{}{} ({}, {}/{}, streak {})", roster.empty() ? "" : ", ",
+                                                  member.Guid == team->GetCaptain() ? "*" : "", member.Name,
+                                                  store.SpecOf(member.Guid), member.SeasonWins, losses,
+                                                  store.LossStreak(member.Guid, team->GetId()));
+                }
 
-            handler->PSendSysMessage("#{} <{}> {}v{} rating {}, roster {}: {}", teamId, team->GetName(), type, type,
-                                     team->GetRating(), team->GetMembersSize(), roster);
-            ++shown;
+                handler->PSendSysMessage("#{} <{}> {} {}v{} rating {}, roster {}: {}", team->GetId(), team->GetName(),
+                                         BotArenaTeams::PurposeName(purpose), type, type, team->GetRating(),
+                                         team->GetMembersSize(), roster);
+                ++shown;
+            }
         }
     }
 
@@ -1042,33 +708,25 @@ bool ArenaTeamFormation::HandleCompsCommand(ChatHandler* handler, char const* ar
 
     if (mode == "teams")
     {
+        BotArenaTeams const& store = BotArenaTeams::Instance();
         uint32 shown = 0;
         for (ArenaType type : ArenaTypes)
         {
-            auto const it = RandomPlayerbotFactory::_botArenaTeamRegistry.find(type);
-            if (it == RandomPlayerbotFactory::_botArenaTeamRegistry.end())
-                continue;
-
-            for (uint32 teamId : it->second)
+            CompStrength::SizeTable const* strengths = formation.StrengthsOf(type);
+            for (ArenaTeamPurpose const purpose : {ArenaTeamPurpose::Ladder, ArenaTeamPurpose::World})
             {
-                ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-                if (!team)
-                    continue;
-
-                std::vector<std::string> const entries = formation.RosterEntries(team);
-                std::string roster;
-                for (std::string const& entry : entries)
-                    roster += (roster.empty() ? "" : "+") + entry;
-
-                std::string strength = "unknown";
-                if (formation.CompStrengthOn() && formation._comps->Sizes.contains(type))
-                    strength = Acore::StringFormat("{:+.3f}",
-                                                   CompStrength::Strength(formation._comps->Sizes.at(type), entries));
-
-                handler->PSendSysMessage("#{} <{}> {}v{} rating {}, percentile {:.2f}, strength {}: {}", teamId,
-                                         team->GetName(), type, type, team->GetRating(),
-                                         formation.LadderPercentile(teamId), strength, roster);
-                ++shown;
+                for (ArenaTeam* team : store.InMemory(type, purpose))
+                {
+                    std::vector<std::string> const specs = store.SpecsOf(team);
+                    std::string const strength =
+                        strengths ? Acore::StringFormat("{:+.3f}", CompStrength::Strength(*strengths, specs))
+                                  : "unknown";
+                    handler->PSendSysMessage("#{} <{}> {} {}v{} rating {}, percentile {:.2f}, strength {}: {}",
+                                             team->GetId(), team->GetName(), BotArenaTeams::PurposeName(purpose), type,
+                                             type, team->GetRating(), store.Percentile(team), strength,
+                                             PartnerRules::LineUp(specs));
+                    ++shown;
+                }
             }
         }
 

@@ -18,6 +18,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotArenaTeams.h"
 #include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
@@ -60,6 +61,7 @@
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
+#include "LadderTeams.h"
 #include "LoadoutBuy.h"
 #include "LoadoutStore.h"
 #include "LoadoutSwap.h"
@@ -1117,6 +1119,7 @@ public:
             TimeHookCall("WorldHook PvpTest", [diff] { PvpTestMgr::Instance().Update(diff); });
             // Opt-in arena team moves; returns at once when none is pending
             TimeHookCall("WorldHook Ladder", [diff] { LadderMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook LadderTeams", [diff] { LadderTeams::Instance().Update(diff); });
             // Opt-in answers to real players' arena queues; idle without one
             TimeHookCall("WorldHook Matchmaker", [diff] { Matchmaker::Instance().Update(diff); });
             // Deferred PvP gear unwears, opt-in buying; returns at once when idle
@@ -1237,6 +1240,7 @@ public:
         BGTactics::ClearBotStrategies(bg->GetInstanceID());
         FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
+        BotArenaTeams::QueueMatchEnd(bg, winnerTeam);  // Map thread: the bots' losses in their arena teams
         PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }

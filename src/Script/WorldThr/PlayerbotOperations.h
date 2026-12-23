@@ -11,6 +11,7 @@
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
+#include "BotArenaTeams.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
@@ -711,6 +712,28 @@ public:
 
 private:
     ObjectGuid m_botGuid;
+};
+
+// A rated arena match's end (BotArenaTeams::QueueMatchEnd): the bots' losses in their teams
+class ArenaMatchEndOperation : public PlayerbotOperation
+{
+public:
+    explicit ArenaMatchEndOperation(std::vector<BotArenaTeams::MatchPlayer> players) : m_players(std::move(players)) {}
+
+    bool Execute() override
+    {
+        BotArenaTeams::Instance().OnMatchEnd(m_players);
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return m_players.front().Guid; }
+
+    std::string GetName() const override { return "ArenaMatchEnd"; }
+
+    bool IsValid() const override { return true; }
+
+private:
+    std::vector<BotArenaTeams::MatchPlayer> m_players;
 };
 
 // A real player's arena team invite to a bot (ArenaTeamAcceptAction): the hidden acceptance rule reads the acquaintance

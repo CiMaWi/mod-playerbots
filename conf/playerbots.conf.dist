@@ -2182,19 +2182,24 @@ Playerbots.Ladder.DepartTimeoutSeconds = 600
 # Default: 15
 Playerbots.Ladder.ContactMinutes = 15
 
-# Main role (Playerbots.Ladder.Role = 1): the number of 2v2 teams in the ladder pool (0-5000). A pool team is two
-# random bots at the maximum level that are in no other arena team; the teams away on an arena server count. While
-# the pool is short, main pairs free bots at the maximum level of one faction into new 2v2 teams every 30 s (at most
-# 10 per check; a pair of offline bots is founded by an online bot below the maximum level, which leaves at once), and
-# the random bot arena team assignment leaves such bots to the pool. Pool teams stay out of the random bot team joins
-# and the formation. An automatic Playerbots.RandomBotAccountCount counts 2 bots per pool team on top of
-# MaxRandomBots, so main still fills its online cap while the pool is away. Ignored with any other role.
-# Commands: .playerbots ladder pool status|build|selftest
-# Default: 0 (no pool)
-Playerbots.Ladder.PoolTeams = 0
+# Main role (Playerbots.Ladder.Role = 1): the number of ladder teams of each size (0-5000), those away on an arena
+# server included. A ladder team has exactly the members its size needs, all random bots at the maximum level that are
+# in no other arena team, and it keeps them: only a player's team invite or a deleted bot opens a place. Every 30 s main
+# refills teams short of a member, then founds missing ones (at most 10 per check) from free bots of one faction, the
+# partners chosen as Playerbots.ArenaTeam.Formation.Enable describes; a team of offline bots is founded by an online
+# bot below the maximum level, which leaves at once. While a team is missing, the world's bot teams
+# (Playerbots.RandomBotArenaTeam*Count) leave such bots to the ladder. An automatic Playerbots.RandomBotAccountCount
+# counts the ladder teams' bots on top of MaxRandomBots, so main still fills its online cap while they are away.
+# Ignored with any other role. What a team is for is kept in playerbots_arena_team; the first start with the table
+# empty makes ladder teams of the 2v2 pairs at the maximum level (with a ladder role) and world teams of all others.
+# Commands: .playerbots ladder pool status|build
+# Default: 60, 40, 20 (340 bots)
+Playerbots.Ladder.Teams2v2 = 60
+Playerbots.Ladder.Teams3v3 = 40
+Playerbots.Ladder.Teams5v5 = 20
 
 # Main: answers each 2v2 arena queue of a real player's group (rated, and skirmish with
-# Playerbots.Ladder.Matchmaker.Skirmish) with one resident pool team (Playerbots.Ladder.PoolTeams), queued a few
+# Playerbots.Ladder.Matchmaker.Skirmish) with one resident ladder team (Playerbots.Ladder.Teams2v2), queued a few
 # seconds later, so the core pairs the two: set the worldserver's Arena.MaxRatingDifference = 0 and keep bot rated
 # arena auto-join off (Playerbots.Ladder.Role = 1 does that). The team is drawn at random around the group's MMR,
 # weighted by 1 / (1 + (distance / MmrWidth)^2), inside a window of Window + WindowGrowth per second of the
@@ -2232,8 +2237,8 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Answer skirmish (unrated) queues too, drawn without the MMR weight
 # Default: 1
 
-# Draw only pool teams (Playerbots.Ladder.PoolTeams, the ladder residents in memory here). 0: every 2v2 team of
-# random bots in memory, also the formation rosters of up to 4 (the captain and the next free members play; a
+# Draw only ladder teams (Playerbots.Ladder.Teams2v2, those in memory here). 0: every 2v2 team of
+# random bots in memory, also the world teams' rosters of up to 3 (the captain and the next free members play; a
 # member in a battleground or its queue still makes the team busy)
 # Default: 1
 
@@ -3073,22 +3078,27 @@ Playerbots.ArenaTeam.Seed.Spread = 800
 Playerbots.ArenaTeam.Seed.NoiseSd = 100
 
 # Arena team formation (1 = on, 0 = off)
-# When 1, randombot arena teams are formed by partner score instead of at random, and their rosters change over time.
-# A score from skill closeness (the hidden skill; unknown skill counts as neutral) and class
-# synergy (a healer beside damage dealers, tank and healer, no class twice) decides which team a bot joins. A roster may
+# When 1, the world's bot arena teams (Playerbots.RandomBotArenaTeam*Count) are formed by partner score instead of at
+# random, and their rosters change over time. The score holds skill closeness (the hidden skill; unknown skill counts as
+# neutral), how strong the line-up is (or class synergy without strengths, see below), and a small bonus for a spec few
+# teams have. Every team of 5 and four of five teams of 3 take a healer, none more than two (a team of 2: one), and no
+# line-up is made by more than a tenth of the teams. An offline bot counts by its stored spec. The ladder teams of
+# Playerbots.Ladder.Teams* choose their partners by the same rule, whatever this option says. A roster may
 # hold more members than the team size (up to MaxRoster); every queue takes a random set of the available members
-# (the captain is always in: only the captain queues). After a lost match the member with the longest current loss
-# streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team over
-# first. A bot never joins the team it left last again (remembered in memory until it leaves another team; a restart
+# (the captain is always in: only the captain queues). After a lost rated match the member with the longest current
+# loss streak (then the most losses since joining; skill plays no part) may leave; a leaving captain hands the team
+# over first, and a team whose last member leaves ends. A bot never joins the team it left last again (remembered in
+# memory until it leaves another team; a restart
 # forgets it). Teams short of members recruit online randombots without a team (same faction and arena bracket), the
 # teams below MinMembers first. Teams low on the bot ladder are forgiving (rare leaves, a wide skill tolerance,
-# weighted-random picks: more varied pairings), teams at the top strict (frequent leaves, a narrow tolerance, the
-# best-scoring recruit). The values in between follow the team's rating rank among the bot teams of its type. Every
+# more varied picks), teams at the top strict (frequent leaves, a narrow tolerance, nearly always the
+# best-scoring recruit). The values in between follow the team's rating rank among the world teams of its type. Every
 # membership change runs on the world thread every
-# UpdateSeconds; loss streaks are kept in memory only (a restart starts them at 0). The starting values below are not
+# UpdateSeconds; the loss streaks survive a restart (playerbots_bot_arena). The starting values below are not
 # tuned yet. GM command: .playerbots arena teams (works from the console) lists every bot team and its roster.
 #   UpdateSeconds (5..3600): the pass interval.
-#   MaxRoster2v2 (2..4), MaxRoster3v3 (3..6), MaxRoster5v5 (5..10): the most members a team holds.
+#   MaxRoster2v2 (2..4), MaxRoster3v3 (3..6), MaxRoster5v5 (5..10): the most members a team holds (3, 4 and 6: one
+#     spare).
 #   MinMembers (2..10, never below the team size): fewer members recruit; a team at this size loses no member.
 #   RandomPair (1/0): the queuing members are a random set of the roster, else the roster order (as before).
 #   RepickEachQueue (1/0): with RandomPair, a roster larger than the team size re-forms its group with a fresh random
@@ -3097,7 +3107,7 @@ Playerbots.ArenaTeam.Seed.NoiseSd = 100
 #   LeaveChanceBottom, LeaveChanceTop (0..100 percent): the chance per lost match at the bottom and the top.
 #   MinTeamStaySeconds (0..86400): no member leaves a team within this time after its last join or leave.
 #   ToleranceBottom, ToleranceTop (1..98 skill points): the largest skill gap to the team's mean a recruit may have.
-#   SynergyWeight (0.0..1.0): the share of class synergy in the score (the rest is skill closeness).
+#   SynergyWeight (0.0..1.0): the share of class synergy in the score without line-up strengths.
 #   RecruitsPerPass (0..100): the most recruits per pass, over all teams.
 #   RecruitAboveMinChance (0..100 percent): the chance per pass that a team between MinMembers and its max roster takes
 #     one more member (not within MinTeamStaySeconds of its last change). 0 = only teams below MinMembers recruit, so

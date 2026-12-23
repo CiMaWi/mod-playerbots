@@ -21,12 +21,14 @@ void FinishMatchmaker(MatchmakerConfig& out)
 
 using LadderRow = ConfigRow<LadderConfig>;
 
-constexpr std::array<LadderRow, 5> LadderRows = {{
+constexpr std::array<LadderRow, 7> LadderRows = {{
     {"Role", &LadderConfig::Role, 0, 2, ConfigKind::Role},
     {"ServerId", &LadderConfig::ServerId, 0, 0, ConfigKind::Role},
     {"DepartTimeoutSeconds", &LadderConfig::DepartTimeoutSeconds, 5, 86400, ConfigKind::TuningListed},
     {"ContactMinutes", &LadderConfig::ContactMinutes, 0, 1440, ConfigKind::TuningListed},
-    {"PoolTeams", &LadderConfig::PoolTeams, 0, 5000, ConfigKind::TuningListed},
+    {"Teams2v2", &LadderConfig::Teams2v2, 0, 5000, ConfigKind::TuningListed},
+    {"Teams3v3", &LadderConfig::Teams3v3, 0, 5000, ConfigKind::TuningListed},
+    {"Teams5v5", &LadderConfig::Teams5v5, 0, 5000, ConfigKind::TuningListed},
 }};
 
 using MatchmakerRow = ConfigRow<MatchmakerConfig>;

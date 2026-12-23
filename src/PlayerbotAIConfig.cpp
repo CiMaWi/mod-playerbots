@@ -19,6 +19,7 @@
 #include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BisListMgr.h"
+#include "BotArenaTeams.h"
 #include "BotAttributes.h"
 #include "BotKind.h"
 #include "BotKindRules.h"
@@ -955,7 +956,8 @@ bool PlayerbotAIConfig::Initialize()
     }
 
     PlayerbotGuildMgr::instance().Init();
-    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here before the registry is built
+    BotArenaTeams::Instance().Load();    // Every team is still in memory
+    LadderMgr::Instance().LoadRoster();  // Ladder role: drops the teams not hosted here
     sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
     sRandomItemMgr.InitAfterAhBot();

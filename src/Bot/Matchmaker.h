@@ -143,7 +143,7 @@ private:
 
     static MatchmakerSettings Settings();
     static char const* PhaseName(Phase phase);
-    // The 2v2 teams the matchmaker may draw (pool teams, or every random bot team with PoolOnly = 0) with their
+    // The 2v2 teams the matchmaker may draw (ladder teams, or every random bot team with PoolOnly = 0) with their
     // state; reasons (optional) says why a team is busy or pinned
     static void BuildCandidates(Player* leader, uint8 arenaType, std::vector<MatchmakerCandidate>& candidates,
                                 std::vector<CandidateTeam>& teams, std::vector<std::string>* reasons);
