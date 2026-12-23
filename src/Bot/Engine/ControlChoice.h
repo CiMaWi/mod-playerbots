@@ -111,7 +111,8 @@ constexpr float WorthOf(Enemy const& enemy, bool killOpen, Weights const& weight
 template <typename Lands>
 Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, Weights const& weights = WEIGHTS)
 {
-    auto const open = [&](std::size_t i) { return UseOf(enemies[i]) != Use::None && lands(i, UseOf(enemies[i])); };
+    auto const open = [&](std::size_t i)
+    { return UseOf(enemies[i]) != Use::None && static_cast<float>(lands(i, UseOf(enemies[i]))) > 0.0f; };
     auto const own = [&]
     {
         for (std::size_t i = 0; i < enemies.size(); ++i)
@@ -136,7 +137,10 @@ Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, W
         bool killOpen = false;
         for (std::size_t other = 0; other < enemies.size(); ++other)
             killOpen = killOpen || (other != i && enemies[other].healthPct <= KILL_PCT);
-        float const worth = WorthOf(enemy, killOpen, weights);
+        float worth = WorthOf(enemy, killOpen, weights);
+        if (UseOf(enemy) != Use::None)
+            if (float const gain = static_cast<float>(lands(i, UseOf(enemy))); gain != 1.0f)
+                worth = (1.0f + worth) * gain;
         if ((best.index == Choice::NONE || worth > bestWorth) && open(i))
         {
             best = Choice{i, JobOf(enemy)};

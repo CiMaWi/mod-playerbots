@@ -53,6 +53,9 @@
     X(CcOwnFirst, "cc.ownfirst", Tune::ON_OFF, 0.0f, 1.0f)  \
     X(CcSpare, "cc.spare", Tune::ON_OFF, 0.0f, 1.0f)        \
     X(CcWorth, "cc.worth", "ms", 0.0f, 6000.0f)             \
+    X(CcDispelled, "cc.dispelled", "ms", 0.0f, 6000.0f)     \
+    X(CcTime, "cc.time", Tune::ON_OFF, 0.0f, 1.0f)          \
+    X(CcNet, "cc.net", "ms", 0.0f, 6000.0f)                 \
     X(CcHold, "cc.hold", Tune::ON_OFF, 0.0f, 1.0f)          \
     X(CcWalk, "cc.walk", "yd", 0.0f, 40.0f)                 \
     X(CcNoDelay, "cc.nodelay", Tune::ON_OFF, 0.0f, 1.0f)    \

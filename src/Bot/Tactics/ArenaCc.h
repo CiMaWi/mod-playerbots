@@ -201,6 +201,7 @@ struct CcSpellData
     uint32 BaseMs = 0;           // the aura's longest duration at the row's rank (a bot's table: its highest known)
     uint32 PvpCapMs = 0;         // GetDiminishingReturnsLimitDuration: a player target of a player caster (0 = none)
     uint32 CastMs = 0;
+    uint8 Dispel = 0;  // DispelType of the aura, 0 none
     float RangeYards = 0.0f;
     bool DamageInterrupts = false;  // AURA_INTERRUPT_FLAG_TAKE_DAMAGE on the aura (printed by the selftest)
     bool Valid = false;
@@ -488,6 +489,7 @@ struct CcParams
     uint8 DrMissPct = 0;
     uint32 ChainLeadMs = 0;
     uint32 MinExpectedMs = 0;
+    uint32 MinNetMs = 0;
     uint8 WrongTargetPct = 0;
     uint32 HoldMs = 0;
     bool StopsWhenBehind = false;
@@ -566,8 +568,15 @@ struct CcPickInput
     // and their pets, the target too) within CC_SELF_AOE_COUNT_YARDS of the bot; filled only when such a row is ready
     CcRowMask InstantMask = 0;
     uint8 AoeEnemies = 0;
+<<<<<<< HEAD
     float SolidWeight = 1.0f;  // trial: times the length of a control that damage does not break
     uint32 MaxCastMs = 0;      // trial: no control with a longer cast, 0 for any
+=======
+    uint32 DispelMask = 0;    // the types (1 << DispelType) that a free enemy beside the target takes off a friend
+    uint32 DispelledMs = 0;   // what a control of such a type lasts at most, 0: not asked
+    bool LessCast = false;    // the cast time is taken off what a control lasts
+    uint32* NetMs = nullptr;  // out: what the picked control lasts by all of this
+>>>>>>> 6ef1929b06ba2ea8cfa27c2e887f009d0f7e6ba1
 };
 
 // A player takes the rows usable on players; a creature (a pet too) the rows whose creature types include its own
@@ -641,10 +650,22 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
         if (params.DrAware && (!expectedMs || expectedMs < params.MinExpectedMs))
             continue;
 
+        uint32 netMs = expectedMs;
+        if (input.DispelledMs && ((input.DispelMask >> spell.Dispel) & 1u))
+            netMs = std::min(netMs, input.DispelledMs);
+        if (input.LessCast)
+            netMs = netMs > spell.CastMs ? netMs - spell.CastMs : 0;
+        if ((input.DispelledMs || input.LessCast) && netMs < params.MinNetMs)
+            continue;
+
         usable |= bit;
+<<<<<<< HEAD
         expected[index] = option.BreaksOnDamage || spell.DamageInterrupts
                               ? expectedMs
                               : static_cast<uint32>(static_cast<float>(expectedMs) * input.SolidWeight);
+=======
+        expected[index] = netMs;
+>>>>>>> 6ef1929b06ba2ea8cfa27c2e887f009d0f7e6ba1
         if ((CC_SELF_AOE_ROWS & bit) && ((input.InstantMask & bit) || input.AoeEnemies >= 2))
         {
             preferred |= bit;
@@ -671,6 +692,8 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
         }
     }
 
+    if (input.NetMs)
+        *input.NetMs = bestMs;
     return best;
 }
 

@@ -296,6 +296,7 @@ struct CcTargetPick
     Unit* unit = nullptr;
     ControlChoice::Use use = ControlChoice::Use::Any;
     bool onMoon = false;
+    uint32 dispels = 0;  // CcPickInput::DispelMask
 };
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
@@ -351,17 +352,59 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemies.push_back(enemy);
     }
 
-    auto const lands = [&](std::size_t index, ControlChoice::Use use)
+    // Who of them, free now, takes which kind of control off a friend
+    std::array<uint8, 8> dispellers{};
+    auto const dispelsOf = [&](std::size_t index) -> uint32
+    {
+        if (enemies[index].held)
+            return 0;
+        switch (units[index]->getClass())
+        {
+            case CLASS_PRIEST:
+                return (1u << DISPEL_MAGIC) | (1u << DISPEL_DISEASE);
+            case CLASS_PALADIN:
+                return (1u << DISPEL_MAGIC) | (1u << DISPEL_DISEASE) | (1u << DISPEL_POISON);
+            case CLASS_MAGE:
+                return 1u << DISPEL_CURSE;
+            case CLASS_DRUID:
+                return (1u << DISPEL_CURSE) | (1u << DISPEL_POISON);
+            case CLASS_SHAMAN:
+                return (1u << DISPEL_DISEASE) | (1u << DISPEL_POISON) |
+                       (enemies[index].healer ? 1u << DISPEL_CURSE : 0);
+            default:
+                return 0;
+        }
+    };
+    for (std::size_t i = 0; i < units.size(); ++i)
+        for (uint32 type = 0; type < dispellers.size(); ++type)
+            dispellers[type] += (dispelsOf(i) >> type) & 1u;
+    auto const dispelledOn = [&](std::size_t index)
+    {
+        uint32 mask = 0;
+        for (uint32 type = 1; type < dispellers.size(); ++type)
+            if (dispellers[type] > ((dispelsOf(index) >> type) & 1u))
+                mask |= 1u << type;
+        return mask;
+    };
+    bool const byTime = Tune::Value(botAI, Tune::Key::CcTime, false);
+    auto const lands = [&](std::size_t index, ControlChoice::Use use) -> float
     {
         Unit* const unit = units[index];
         CcRowMask const rows =
             CcRowsThatTake(CcRowsFor(CcComboRowsOn(bot, state, state.ReadyMask, comboMask, unit), use), state, unit);
         if (!rows || CcImmuneAll(unit))
-            return false;
+            return 0.0f;
 
+        uint32 netMs = 0;
         CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
         input.TeamDotOn = use == ControlChoice::Use::Solid;
-        return PickCc(input, state.Spells, params) != CC_NO_ROW && bot->IsWithinLOSInMap(unit);
+        input.DispelMask = dispelledOn(index);
+        input.DispelledMs = Tune::Value(botAI, Tune::Key::CcDispelled, 0u);
+        input.LessCast = byTime;
+        input.NetMs = &netMs;
+        if (PickCc(input, state.Spells, params) == CC_NO_ROW || !bot->IsWithinLOSInMap(unit))
+            return 0.0f;
+        return byTime ? std::max(static_cast<float>(netMs), 1.0f) / 1000.0f : 1.0f;
     };
     ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands, weights);
 
@@ -421,7 +464,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     }
     if (choice.index == ControlChoice::Choice::NONE)
         return {};
-    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false};
+    return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false,
+                        dispelledOn(choice.index)};
 }
 
 // The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
@@ -984,6 +1028,8 @@ bool CcReadyTrigger::IsActive()
     bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
     CcParams params = state.Params;
     if (chosen)
+        params.MinNetMs = Tune::Value(botAI, Tune::Key::CcNet, 0u);
+    if (chosen)
         params.MinExpectedMs = Tune::Value(botAI, Tune::Key::CcWorth, CC_WORTH_MS);
     bool const chains = params.Chains && config.CcChainEnable != 0;
     CcTargetPick pick;
@@ -1079,6 +1125,12 @@ bool CcReadyTrigger::IsActive()
     // A chain adds control only (G4c-a review NOTE 1: a root's damage would break the team's CC and control nothing)
     input.ControlOnly = (onMoon && target == ccTarget) || view.AuraOnTarget;
     input.ActiveGroup = activeGroup;
+    if (chosen && !onMoon)
+    {
+        input.DispelMask = pick.dispels;
+        input.DispelledMs = Tune::Value(botAI, Tune::Key::CcDispelled, 0u);
+        input.LessCast = Tune::Value(botAI, Tune::Key::CcTime, false);
+    }
     // G4c-b DotGuard: no CC that damage breaks on a target the team's periodic damage hits (a bot that keeps its
     // team's CC); G6d-a: not for a class of Avoid.DotGuardExemptClasses
     input.TeamDotOn =
