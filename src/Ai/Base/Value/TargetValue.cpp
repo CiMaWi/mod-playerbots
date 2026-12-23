@@ -5,6 +5,7 @@
  */
 
 #include "TargetValue.h"
+
 #include "CombatManager.h"
 #include "CombatTarget.h"
 #include "LastMovementValue.h"
@@ -79,8 +80,12 @@ Unit* FindTargetStrategy::GetResult() { return result; }
 
 Unit* TargetValue::FindTarget(FindTargetStrategy* strategy, GuidSet const& exclusions)
 {
-    GuidVector attackers = botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get();
-    for (ObjectGuid const guid : attackers)
+    return FindTargetAmong(botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get(), strategy, exclusions);
+}
+
+Unit* TargetValue::FindTargetAmong(GuidVector const& units, FindTargetStrategy* strategy, GuidSet const& exclusions)
+{
+    for (ObjectGuid const guid : units)
     {
         Unit* unit = botAI->GetUnit(guid);
         if (!unit || exclusions.find(guid) != exclusions.end())

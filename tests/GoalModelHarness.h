@@ -3888,14 +3888,38 @@ inline void CompanyWishes(std::vector<Check>& checks)
     bool const table =
         want(GoalKind::Errand, "repair") == Want::Errand && want(GoalKind::BuyBag) == Want::Errand &&
         want(GoalKind::Errand, BOUND_HEARTH_REASON) == Want::Errand && want(GoalKind::Hearth, "home") == Want::Hearth &&
+        want(GoalKind::Errand, SICK_HEARTH_REASON) == Want::Hearth &&
         want(GoalKind::Quest, ClassQuests::REASON_WORD) == Want::ClassQuest &&
         want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
         want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
         want(GoalKind::Gather) == Want::Other && want(GoalKind::Fish) == Want::Other &&
-        want(GoalKind::MoveZone) == Want::Other && want(GoalKind::TravelElsewhere) == Want::Other &&
+        want(GoalKind::Objective) == Want::Other && want(GoalKind::MoveZone) == Want::Other &&
+        want(GoalKind::TravelElsewhere) == Want::Other &&
         want(GoalKind::Quest, ROUTE_FAR_REASON, TargetType::Route) == Want::Other &&
         want(GoalKind::Quest, ROUTE_REASON, TargetType::Route) == Want::None && want(GoalKind::SickWait) == Want::None;
     Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");
+
+    // GC5 (GR.23): a sick member's stone home is its wish (hearth) before it goes; a lone sick bot keeps it
+    Snapshot sick = worn;
+    sick.sickMs = 60000;
+    sick.sickErrandOpen = true;
+    auto const stone = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& option) { return option.reason == SICK_HEARTH_REASON; });
+    };
+    // No errand in reach: the sick bot's one way to one is its stone
+    Situation const nowhere = Base();
+    Ranked const sickAlone = Rank(sick, nowhere);
+    Ranked const sickMember = Rank(company(sick), nowhere);
+    Situation stoneGoing = nowhere;
+    stoneGoing.wishGoing.kind = GoalKind::Errand;
+    stoneGoing.wishGoing.reason = SICK_HEARTH_REASON;
+    Ranked const sickGoes = Rank(company(sick), stoneGoing);
+    Add(checks, "company wishes: a sick member ranks no stone before its wish goes (the wish is hearth)",
+        stone(sickAlone) && !stone(sickMember) && sickMember.wish && sickMember.wish->reason == SICK_HEARTH_REASON &&
+            WantOf(*sickMember.wish) == CompanyRules::Want::Hearth && stone(sickGoes),
+        Summary(sickAlone) + " | " + Summary(sickMember) + " | " + Summary(sickGoes));
 }
 
 // Groups-2 GR16d: a test's noquest holds the quest goals a company member would choose, never its share (the way to

@@ -19,12 +19,14 @@
 
 #include "AiObjectContext.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CastPayNow.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "ChatHelper.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "Corpse.h"
@@ -37,6 +39,7 @@
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "EventWanted.h"
+#include "FightLinkRules.h"
 #include "GameGraveyard.h"
 #include "GameTime.h"
 #include "GearLevelRules.h"
@@ -46,6 +49,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "HeldTrip.h"
+#include "HiddenMemory.h"
 #include "ItemUsable.h"
 #include "LastSpellCastValue.h"
 #include "Log.h"
@@ -63,6 +67,8 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpThreat.h"
+#include "ReachRule.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathBridge.h"
@@ -77,6 +83,7 @@
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "Timer.h"
+#include "Tokenize.h"
 #include "TravelGraph.h"
 #include "TravelLegRules.h"
 #include "TravelMgr.h"
@@ -359,6 +366,75 @@ void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, Awarenes
     AwarenessRules::SetRouteAhead(seen, xs, ys, count, AwarenessRules::PATH_AHEAD_SECONDS * speed);
 }
 
+// The unit is the bot, a member of its group or a unit one of them owns: the bot knows whom it is in PvP combat with
+bool OfBotsSide(Player* bot, Unit const* unit)
+{
+    Player const* const owner = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    Group const* const group = bot->GetGroup();
+    return owner && (owner == bot || (group && group->IsMember(owner->GetGUID())));
+}
+
+// A player or a player's unit within the bot's reach that lives and that the unit may attack
+bool IsFoeOf(Player* bot, Unit* unit, Unit* other)
+{
+    return other && ReachRule::InReach(bot, other) && other->IsControlledByPlayer() && other->IsAlive() &&
+           unit->IsValidAttackTarget(other);
+}
+
+// The foe a player's harmful cast (or its wand or automatic shots) is aimed at, nullptr for none. The spell's own
+// target, not the selection: the two differ when the caster selects somebody else during the cast
+Unit* CastsAt(Player* bot, Unit* unit)
+{
+    if (!unit->IsPlayer())
+        return nullptr;
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+    {
+        Spell const* const spell = unit->GetCurrentSpell(type);
+        if (!spell || spell->IsTriggered() || !spell->GetSpellInfo() || spell->GetSpellInfo()->IsPositive())
+            continue;
+        ObjectGuid const guid = spell->m_targets.GetUnitTargetGUID();
+        Unit* const target = guid ? ObjectAccessor::GetUnit(*unit, guid) : nullptr;
+        if (IsFoeOf(bot, unit, target))
+            return target;
+    }
+    return nullptr;
+}
+
+// Whether the bot can know that the two are in PvP combat: one of them is of its side. A fight with the bot's pet is
+// one with the bot, and the other way round
+bool KnownReference(Player* bot, Unit* unit, Unit* other)
+{
+    if (!OfBotsSide(bot, unit) && !OfBotsSide(bot, other))
+        return false;
+    if (unit->IsInCombatWith(other))
+        return true;
+    return other->GetCharmerOrOwnerPlayerOrPlayerItself() == bot &&
+           (unit->IsInCombatWith(bot) || (bot->GetPet() && unit->IsInCombatWith(bot->GetPet())));
+}
+
+// Whom the unit fights (FightLinkRules::FightsWhom), 0 for nobody
+std::uint64_t FightsGuidOf(Player* bot, Unit* unit)
+{
+    Unit const* const victim = unit->GetVictim();
+    FightLinkRules::LinkFacts facts;
+    facts.victim = victim ? victim->GetGUID().GetRawValue() : 0;
+    facts.player = unit->IsPlayer();
+    if (!facts.player)
+        return FightLinkRules::FightsWhom(facts);
+    facts.inCombat = unit->IsInCombat();
+    if (Unit const* const target = CastsAt(bot, unit))
+        facts.castsAt = target->GetGUID().GetRawValue();
+    ObjectGuid const selected = unit->GetTarget();
+    if (!facts.castsAt && facts.inCombat && selected && selected.GetRawValue() != facts.victim)
+    {
+        Unit* const other = ObjectAccessor::GetUnit(*unit, selected);
+        facts.selected = selected.GetRawValue();
+        facts.selectedIsFoe = IsFoeOf(bot, unit, other);
+        facts.reference = facts.selectedIsFoe && KnownReference(bot, unit, other);
+    }
+    return FightLinkRules::FightsWhom(facts);
+}
+
 // The one grid visit: creatures, pets and players in one pass, both sides
 struct Worker
 {
@@ -448,6 +524,7 @@ struct Worker
         {
             seen.type = UnitType::Player;
             seen.playerClass = player->getClass();
+            seen.pvpFlagged = WorldPvp::ShowsEnemyFlag(bot, player);
         }
         else if (pet)
         {
@@ -518,7 +595,7 @@ struct Worker
         seen.motion = MotionOf(unit, creature && !pet, generator);
         if (creature && creature->IsInEvadeMode())
             seen.busy = Busy::Evading;
-        else if (unit->IsInCombat())
+        else if (unit->IsInCombat() || CastsAt(bot, unit))
             seen.busy = Busy::Fighting;
         else if (creature && generator == WAYPOINT_MOTION_TYPE)
         {
@@ -539,7 +616,7 @@ struct Worker
             }
             RouteAhead(creature, spline, seen);
         }
-        seen.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
+        seen.fightsGuid = FightsGuidOf(bot, unit);
         seen.taggedByOther = creature && creature->hasLootRecipient() && !creature->isTappedBy(bot);
         return seen;
     }
@@ -641,8 +718,7 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     GearLevelRules::Worn const worn = botAI ? WornBy(bot) : GearLevelRules::Worn{};
     self.avgItemLevel = static_cast<float>(GearLevelRules::AverageItemLevel(worn));
     self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
-    Unit* victim = bot->GetVictim();
-    self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
+    self.fightsGuid = FightsGuidOf(bot, bot);
     Store const* const own = botAI ? botAI->awareness.get() : nullptr;
     self.worth = GearedWorth(own, GearFactorOf(bot, worn));
     FillSide(bot, own, self.petShare, self.petPct);
@@ -664,6 +740,8 @@ void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, s
     {
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(picture.units[i].guid));
         picture.units[i].inSight = unit && bot->IsWithinLOSInMap(unit);
+        if (botAI && unit && picture.units[i].type == UnitType::Player)
+            HiddenMemory::Meet(botAI, unit);
     }
     picture.builtMs = nowMs;
     store.built = true;
@@ -677,6 +755,7 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);
+    WorldPvp::MarkThreats(botAI, bot, store.picture, nowMs);
     Picture const& picture = store.picture;
 
     bool full = false;
@@ -1043,6 +1122,23 @@ std::string SlotsText(AwarenessRules::UnitList const& list)
     return text;
 }
 
+// The names in a list, sorted, comma separated, a space as `_`; `none` for empty
+std::string NamesText(Player* bot, Picture const& picture, AwarenessRules::UnitList const& list)
+{
+    std::vector<std::string> names;
+    for (std::uint8_t i = 0; i < list.size; ++i)
+    {
+        std::int16_t const ref = list.refs[i];
+        names.push_back(ref >= 0 && ref < picture.count ? NameOf(bot, picture.units[ref]) : bot->GetName());
+    }
+    std::sort(names.begin(), names.end());
+    std::string text;
+    for (std::string const& name : names)
+        text += (text.empty() ? "" : ",") + name;
+    std::replace(text.begin(), text.end(), ' ', '_');
+    return text.empty() ? "none" : text;
+}
+
 // Who would join the named target, as `aw look` and `aw check` print it
 struct Join
 {
@@ -1334,7 +1430,8 @@ constexpr char const* JUDGE_USAGE =
     "Usage: .playerbots aw judge <bot> point <x> <y> <z> | from <self|entry|guid:<counter>|name> "
     "<here|home|ahead <yd>|behind <yd>|toward <yd>|away <yd>> "
     "[expect=<clear|reached|inview|outview|takeable|untakeable|supported|unsupported,..>] | "
-    "sides <self|name|entry|guid:<counter>> [expect=<holds|outweighed>] | "
+    "sides <self|name|entry|guid:<counter>> [helpers=<none|name,..>] [enemies=<none|name,..>] "
+    "[expect=<holds|outweighed>] | "
     "target <name|entry|guid:<counter>> [expect=<take|leave|none|strong|many|unknown|joins0,..>] | "
     "fight [expect=<stay|leave|none|judged|player|helped|instance|fled,..>]";
 constexpr char const* SAFE_USAGE =
@@ -1342,6 +1439,24 @@ constexpr char const* SAFE_USAGE =
 // The search's largest radius: the centre and 6 rings fill CANDIDATES_MAX
 constexpr float SAFE_RADIUS_MAX = 6.0f * AwarenessRules::RING_STEP_YARDS;
 }  // namespace
+
+std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
+
+Picture const* OpenWorldPicture(PlayerbotAI* botAI)
+{
+    Player* const fighter = botAI->GetBot();
+    if (fighter && fighter->IsInWorld() && !fighter->GetMap()->Instanceable() &&
+        fighter->GetCombatManager().HasPvPCombat())
+        return &Read(botAI, false);
+
+    Store const* const store = botAI->awareness.get();
+    Player const* const bot = botAI->GetBot();
+    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
+        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
+                                 bot->IsInCombat() || !bot->IsAlive()))
+        return nullptr;
+    return &store->picture;
+}
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }
 
@@ -1464,8 +1579,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     }
     // FindSafePoint reads the picture again: the rules ask it after every judgement, and no slot is read after it
     float const z = bot->GetPositionZ();
-    auto const clearPoint = [botAI, waits, z](float x, float y)
-    {
+    auto const clearPoint = [botAI, waits, z](float x, float y) {
         return waits ? FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS)
                      : AwarenessRules::SafePoint{};
     };
@@ -1787,9 +1901,24 @@ static Optional<Position> PointFrom(PlayerbotAI* botAI, Player* bot, std::vector
     return Position(x, y, z);
 }
 
-// `aw judge <bot> sides|target <unit>`: the call's answer about the unit PickUnit names (`self` the bot), as a line
+// `helpers=` or `enemies=` with its names sorted as NamesText lists them
+std::string SortedNames(std::string_view word)
+{
+    std::size_t const start = word.find('=') + 1;
+    std::vector<std::string> names;
+    for (std::string_view const name : Acore::Tokenize(word.substr(start), ',', false))
+        names.emplace_back(name);
+    std::sort(names.begin(), names.end());
+    std::string text(word.substr(0, start));
+    for (std::size_t i = 0; i < names.size(); ++i)
+        text += (i ? "," : "") + names[i];
+    return text;
+}
+
+// `aw judge <bot> sides|target <unit>`: the call's answer about the unit PickUnit names (`self` the bot), as a line.
+// `lists`: the exact members the test wants, as SortedNames gives them
 static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* bot, std::string_view word, bool sides,
-                             std::vector<std::string_view> const& expect)
+                             std::vector<std::string_view> expect, std::vector<std::string> const& lists)
 {
     std::uint64_t guid = bot->GetGUID().GetRawValue();
     std::string name = bot->GetName();
@@ -1809,6 +1938,8 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
     }
     std::string text;
     std::vector<std::string_view> got;
+    std::string helpers;
+    std::string enemies;
     if (sides)
     {
         AwarenessRules::SidesAnswer const answer = JudgeSides(botAI, guid);
@@ -1816,7 +1947,12 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
                                    answer.holds ? "holds" : "outweighed", Figure(answer.ours), Figure(answer.theirs),
                                    answer.helpers.size, SlotsText(answer.helpers), answer.enemies.size,
                                    SlotsText(answer.enemies));
-        got = {answer.holds ? "holds" : "outweighed"};
+        Picture const& judged = botAI->awareness->picture;
+        helpers = "helpers=" + NamesText(bot, judged, answer.helpers);
+        enemies = "enemies=" + NamesText(bot, judged, answer.enemies);
+        text += Acore::StringFormat(" | {} {}", helpers, enemies);
+        got = {answer.holds ? "holds" : "outweighed", helpers, enemies};
+        expect.insert(expect.end(), lists.begin(), lists.end());
     }
     else
     {
@@ -1925,6 +2061,13 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     }
     if (bySides || byTarget)
     {
+        std::vector<std::string> lists;
+        while (bySides && words.size() > 2 &&
+               (words.back().starts_with("helpers=") || words.back().starts_with("enemies=")))
+        {
+            lists.push_back(SortedNames(words.back()));
+            words.pop_back();
+        }
         if (!expectOk || words.size() != 2)
         {
             handler->SendErrorMessage(JUDGE_USAGE);
@@ -1936,7 +2079,7 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
             handler->SendErrorMessage("AW: the bot is not in the world");
             return false;
         }
-        return JudgeUnitCommand(handler, botAI, bot, words[1], bySides, expect);
+        return JudgeUnitCommand(handler, botAI, bot, words[1], bySides, expect, lists);
     }
     bool const byPoint = words.size() == 4 && words[0] == "point";
     bool const byUnit = (words.size() == 3 || words.size() == 4) && words[0] == "from";
@@ -2606,9 +2749,10 @@ AwarenessRules::Reason ReasonOf(Player* bot, Store const& store, Seen const& now
     facts.lastBusy = was ? was->busy : Busy::Idle;
     facts.chosen = chosen;
     facts.struckFirst = struckFirst;
-    // An evading creature's reach is the one it has at home (AW7): it would not attack now
+    // An evading creature's reach is the one it has at home (AW7): it would not attack now. A player attacks by its own
+    // choice, never because the bot came within its reach (WP66)
     Seen const& used = was ? *was : now;
-    facts.reached = used.busy != Busy::Evading &&
+    facts.reached = used.type == UnitType::Creature && used.busy != Busy::Evading &&
                     AwarenessRules::Covers(used, bot->GetPositionX(), bot->GetPositionY(), REACH_BOUND_YARDS);
     bool const free = !was || was->busy == Busy::Idle || was->busy == Busy::OnPath;
     if (now.type != UnitType::Creature || !free)
@@ -2801,12 +2945,21 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
         else
             unweighed = true;
     };
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     auto add = [&](auto const& refs)
     {
         for (auto const& [guid, ref] : refs)
         {
             Unit* unit = ref->GetOther(bot);
-            if (!unit || !unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
+            if (!unit)
+                continue;
+            // A hidden player or pet: only that a player is in the fight, and that scope needs no record
+            if (HiddenMemory::Judge(botAI, unit).by != HiddenRules::Answer::Live)
+            {
+                fight.player = true;
+                continue;
+            }
+            if (!unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
                 continue;
             Creature const* creature = unit->ToCreature();
             if (creature && creature->IsInEvadeMode())
@@ -2863,7 +3016,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
     fight.waitTarget = store.finishWait.target;
     fight.waitedMs = getMSTime() - store.finishWait.sinceMs;
-    FillCooldowns(bot, fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr, fight);
+    Unit* const target = fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr;
+    FillCooldowns(bot, HiddenMemory::Shown(botAI, target) ? target : nullptr, fight);
     return fight;
 }
 
@@ -2876,7 +3030,8 @@ bool ActsAgain(Player* bot, Store const& store)
         if (!((answer.still >> i) & 1u))
             continue;
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(answer.chasers[i]));
-        if (unit && unit->IsAlive() && AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
+        if (HiddenMemory::Shown(GET_PLAYERBOT_AI(bot), unit) && unit->IsAlive() &&
+            AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
             return true;
     }
     return false;
@@ -3207,6 +3362,9 @@ void OnFightTick(PlayerbotAI* botAI)
         entered(combat.GetPvECombatRefs());
         entered(combat.GetPvPCombatRefs());
     }
+    if (!(botAI->GetWork() & BotWork::Hidden))
+        for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+            HiddenMemory::Meet(botAI, ref->GetOther(bot));
     // A dead bot's fight is not judged (its references drop at the death)
     AwarenessRules::FightWhy why = AwarenessRules::UnitsChanged(lastRefs, refs, newcomer);
     // AT5a: an enemy that could not act acts again: judged again, as at a join
@@ -4401,6 +4559,15 @@ std::uint32_t DeathsInRow(PlayerbotAI* botAI)
     return std::max<std::uint32_t>(1, botAI->awareness ? botAI->awareness->row : 0);
 }
 
+std::uint32_t SecondsSinceDeath(PlayerbotAI* botAI)
+{
+    if (!botAI->awareness || !botAI->awareness->died)
+        return 0;
+
+    std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
+    return wall - std::min(wall, botAI->awareness->died);
+}
+
 bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
 {
     Store const* store = botAI->awareness.get();
@@ -5205,7 +5372,7 @@ void JudgeLeave(PlayerbotAI* botAI)
     facts.ground = GroundAt(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), level,
                             bot->GetTeamId(), facts.sick ? DangerRules::SICK : DangerRules::HEALTHY);
     facts.deathsInRow = DeathsInRow(botAI);
-    facts.ownedByPlayer = botAI->HasGameClientMaster();
+    facts.ownedByPlayer = BotKind::StandsWithPerson(botAI);  // GC5: a company member stays where it was raised
     facts.inBattleground = bot->InBattleground();
     AwarenessRules::LeaveCause const cause = AwarenessRules::LeaveAtRise(facts);
     if (cause == AwarenessRules::LeaveCause::Stay)

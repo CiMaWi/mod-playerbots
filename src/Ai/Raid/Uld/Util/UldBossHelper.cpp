@@ -5,6 +5,9 @@
  */
 
 #include "UldBossHelper.h"
+
+#include <mutex>
+
 #include "GameObject.h"
 #include "Group.h"
 #include "ObjectAccessor.h"
@@ -14,8 +17,6 @@
 #include "ScriptedCreature.h"
 #include "Timer.h"
 #include "World.h"
-
-#include <mutex>
 
 const Position ULDUAR_THORIM_NEAR_ARENA_CENTER = Position(2134.9854f, -263.11853f, 419.8465f);
 const Position ULDUAR_THORIM_NEAR_ENTRANCE_POSITION = Position(2172.4355f, -258.27957f, 418.47162f);

@@ -64,6 +64,15 @@ int main()
 
     Check(ChunkGrid::Default::Reach == 8, "the reach is 8 search cells");
 
+    // VP1b: only an enemy player's unit the bot does not perceive is hidden
+    for (int bits = 0; bits < 8; ++bits)
+    {
+        bool const ofPlayer = bits & 1;
+        bool const friendly = bits & 2;
+        bool const perceived = bits & 4;
+        Check(ReachRule::Hidden(ofPlayer, friendly, perceived) == (bits == 1), "hidden: case " + std::to_string(bits));
+    }
+
     // Same map, in a chunk task
     Check(InReach(true, true, true, bot, along(30.0, 0.0)), "30 yd on the same map in a task: within reach");
     Check(!InReach(true, true, true, bot, along(700.0, 0.0)), "700 yd on the same map in a task: beyond reach");

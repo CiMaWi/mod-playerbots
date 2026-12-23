@@ -30,9 +30,9 @@
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CcState.h"
-#include "CcTacticStrategy.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "ControlStrategy.h"
 #include "EngineRules.h"
 #include "FocusState.h"
 #include "Group.h"
@@ -58,6 +58,9 @@
 #include "TacticGate.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
+#include "TrinketStrategy.h"
+#include "Tune.h"
+#include "Without.h"
 #include "WorldSession.h"
 
 namespace
@@ -2134,6 +2137,9 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage("TACTICS {}: context {}, skill {}", name, TacticContextName(botAI->GetTacticContext()),
                              botAI->GetPvpSkill());
     handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
+    handler->PSendSysMessage("  tune: {} (the same row; Tune.h)", Tune::Describe(botAI));
+    handler->PSendSysMessage("  without: {} (the same row; Without.h)",
+                             botAI->testWithout ? botAI->testWithout->text : "none");
 
     uint32 here = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
@@ -2165,19 +2171,17 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
         "  skill gate: {}; real master {}, Playerbots.Skill.ExemptRealMasterBots {}, curve {:.2f}",
         botAI->GetPvpSkill() == 0 ? "full ability (skill 0)" : (exempt ? "full ability (exempt)" : "skill applies"),
         realMaster ? "yes" : "no", config.Skill.ExemptRealMasterBots ? 1 : 0, config.SkillGate.CurveExponent);
-    handler->PSendSysMessage(
-        "  effective: known {}, effort {}, react factor {:.3f}, notice miss {} %, delay up to {} ms",
-        full ? "all" : FormatTacticMask(gate.KnownMask), full ? SKILL_GATE_FULL : gate.Effort,
-        exempt ? 1.0f : botAI->GetTactics().GetEffectiveSkillReactFactor(),
-        exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent(),
-        exempt ? 0u : botAI->GetTactics().GetSkillNoticeDelayMs());
+    handler->PSendSysMessage("  effective: known {}, effort {}, react factor {:.3f}, notice miss {} %",
+                             full ? "all" : FormatTacticMask(gate.KnownMask), full ? SKILL_GATE_FULL : gate.Effort,
+                             exempt ? 1.0f : botAI->GetTactics().GetEffectiveSkillReactFactor(),
+                             exempt ? 0u : botAI->GetTactics().GetSkillNoticeMissPercent());
     ReactionState const& reaction = botAI->GetTactics().GetReactionState();
-    handler->PSendSysMessage("  natural reaction: contexts {}; median {:.0f} ms, sigma {:.3f}",
-                             FormatTacticScope(config.NaturalReaction.Contexts), std::exp(reaction.Mu), reaction.Sigma);
+    handler->PSendSysMessage("  natural reaction: median {:.0f} ms, sigma {:.3f}", std::exp(reaction.Mu),
+                             reaction.Sigma);
     ReactionParams const& timing = config.NaturalReaction;
     handler->PSendSysMessage(
         "  natural timing: cadence contexts {}, check {} ms, stagger {} ms; here: scope {}, combat {}, faster "
-        "check {}, stretch {}; end to end with the faster check (ping {} ms, display {} ms, ticks {})",
+        "check {}, stretch {}; on top of every reaction ping {} ms, display {} ms, for the busy stop ticks {}",
         FormatTacticScope(config.NaturalCadence.Contexts), config.NaturalCadence.CheckMs,
         config.NaturalCadence.StaggerMs, botAI->GetTactics().IsInNaturalTimingScope() ? "yes" : "no",
         botAI->GetTactics().IsInNaturalTimingCombat() ? "yes" : "no",

@@ -35,8 +35,8 @@
 // G3a: the Kite tactic's game side (the policy in ArenaKite.h, the numbers in KiteConfig). A healer or caster with an
 // enemy melee player on it (from "fight enemies") snares it, steps round a pillar, takes a tested jump spot (G2g-b's
 // table; none yet) or steps towards a partner, else away; moves share the Los tactic's relocation guards (G2e, G2f).
-// For a bot that knows the tactic the old "flee" is zeroed in scope (DT.3). The sense (the melee, the meleeDistX10
-// samples, the opponent memory's LOS-break rays) runs at most once per second per ranged bot.
+// For a bot that knows the tactic the old "flee" is zeroed in scope (DT.3). The sense (the melee, the chaser and the
+// opponent memory's LOS-break rays) runs at most once per second per ranged bot that knows the tactic.
 
 namespace
 {
@@ -62,7 +62,7 @@ KiteParams const& BotKiteParams(PlayerbotAI* botAI, Player* bot, KiteBotState& s
 
     KiteGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Foresight = botAI->GetTactics().GetAttribute(BotAttribute::Foresight);
     in.Effort = botAI->GetTactics().GetSkillEffort();
@@ -178,8 +178,8 @@ void WatchLosBreaks(PlayerbotAI* botAI, Player* bot, Battleground* bg, KiteBotSt
     }
 }
 
-// Once per KITE_SENSE_MS: the nearest free melee player on the bot (the chaser), the meleeDistX10/meleeNearMs sample
-// (both arms: the tactic on or off), a crowd control on an enemy, and with the memory read (arenas) the LOS breaks
+// Once per KITE_SENSE_MS: the nearest free melee player on the bot (the chaser), a crowd control on an enemy, and with
+// the memory read (arenas) the LOS breaks. The meleeDistX10/meleeNearMs sample is Occasion's (every side counts it)
 void SenseKite(PlayerbotAI* botAI, Player* bot, Battleground* bg, KiteBotState& state, bool memory, uint32 nowMs)
 {
     if (!KiteSenseDue(state, nowMs))
@@ -243,15 +243,6 @@ void SenseKite(PlayerbotAI* botAI, Player* bot, Battleground* bg, KiteBotState& 
             casterYards[index] = yards;
             break;
         }
-    }
-
-    KiteSample const sample = KiteTakeSample(config, state.SenseMs, nearest, nowMs);
-    if (sample.Counted)
-    {
-        botAI->CountTactic(TacticCounter::MeleeDistX10, sample.DistX10);
-        botAI->CountTactic(TacticCounter::MeleeDistN);
-        if (sample.NearMs)
-            botAI->CountTactic(TacticCounter::MeleeNearMs, sample.NearMs);
     }
 
     state.ChaserGuid = chaser ? chaser->GetGUID().GetRawValue() : 0;
@@ -382,10 +373,7 @@ float TacticKiteMultiplier::GetValue(Action* action)
 
 bool MeleeOnMeTrigger::IsActive()
 {
-    bool const enabled = botAI->TacticEnabledHere(TacticId::Kite);
-    Battleground* bgHere = bot->GetBattleground();
-    // With the tactic off the sense only counts (the harness's baseline arm): only while the bot counts (CS25b)
-    if (!enabled && !(bgHere && botAI->IsPvpTestCounting()))
+    if (!botAI->TacticEnabledHere(TacticId::Kite))
         return false;
 
     uint32 const nowMs = getMSTime();
@@ -395,9 +383,7 @@ bool MeleeOnMeTrigger::IsActive()
     if (!state.Ranged || !bot->IsAlive() || KiteIdle(bg))
         return false;
 
-    SenseKite(botAI, bot, bg, state, enabled && params.Memory, nowMs);
-    if (!enabled)
-        return false;
+    SenseKite(botAI, bot, bg, state, params.Memory, nowMs);
 
     bool const meleeOn = state.ChaserGuid != 0;
     if (KiteNoteMelee(state, params, meleeOn, nowMs) == KiteEpisodeEvent::GaveUp)

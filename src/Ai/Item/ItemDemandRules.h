@@ -399,6 +399,9 @@ inline bool DemandSlotOf(UsableEntry const& entry, Record const& record, bool us
     return false;
 }
 
+// What a rogue keeps of its slowing poison: one stack
+inline constexpr std::uint32_t SLOWING_POISON_STOCK = 20;
+
 namespace DemandDetail
 {
 struct Item  // one (entry, record) of the list, in the canonical order
@@ -639,6 +642,7 @@ inline DemandAnswer Demand(DemandInput const& input)
     std::size_t heldItems = 0;  // the cap counts held and offered entries apart: an offer never pushes a held one out
     std::size_t offeredItems = 0;
     std::size_t madeItems = 0;  // nor does what the bot makes push an offer out
+    std::uint32_t slowingLeft = SLOWING_POISON_STOCK;
     for (std::size_t const i : order)
     {
         UsableEntry const& entry = input.list[i];
@@ -669,6 +673,25 @@ inline DemandAnswer Demand(DemandInput const& input)
         if (input.cls == UpkeepNeeds::CLASS_ROGUE && item.record->exclude == Exclude::Coating &&
             !item.record->needs.classMask)
             item.made = false;
+        // A rogue's slowing poison is for fights with players only (BuffBot::slows): no hand's stock, a stack is kept
+        if (item.poison == PoisonKind::Slowing)
+        {
+            if (entry.count == 0 || slowingLeft == 0)
+                continue;
+            bool const usable = item.canUse && CoatsWeapons(input.cls) && input.offHand.found &&
+                                DemandDetail::NeedsMet(input, item.record->needs) &&
+                                Detail::ItemFits(*item.record, input.offHand);
+            DemandKeep keep;
+            keep.entry = entry.item.entry;
+            keep.slot = DemandSlot::CoatOff;
+            keep.held = entry.count;
+            keep.keepUnits = usable ? std::min(entry.count, slowingLeft) : 0;
+            keep.verdict = usable ? DemandVerdict::Keep : DemandVerdict::Unusable;
+            keep.worthCopperEach = usable ? std::max<std::uint32_t>(entry.replaceCopper, 1) : 0;
+            slowingLeft -= keep.keepUnits;
+            answer.keeps.push_back(keep);
+            continue;
+        }
         if (!DemandSlotOf(item.entry, *item.record, input.usesMana, item.slot))
             continue;
         ++capped;
@@ -966,7 +989,7 @@ inline DemandAnswer Demand(DemandInput const& input)
             line.buyUnits = line.wantedStock - line.held;
     }
 
-    answer.keeps.reserve(pending.size());
+    answer.keeps.reserve(answer.keeps.size() + pending.size());
     for (Pending const& p : pending)
     {
         if (p.keep.held == 0)

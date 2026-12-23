@@ -391,6 +391,16 @@ void TestPacking()
     Check(UnpackTime(more, 0) == 40 && UnpackTime(more, 1) == 1234 - 100 - 200 - 300 - 40 &&
               UnpackTime(more, 2) == 70 && ((more >> 45) & PERCENT_MASK) == 100 && ((more >> 52) & PERCENT_MASK) == 33,
           "FightMore amount: controlled, acting, cap, health and power at the pull");
+    Check((SkillBand(0) >> 59) == 1 && (SkillBand(1) >> 59) == 2 && (SkillBand(35) >> 59) == 2 &&
+              (SkillBand(36) >> 59) == 3 && (SkillBand(65) >> 59) == 3 && (SkillBand(66) >> 59) == 4 &&
+              (SkillBand(99) >> 59) == 4,
+          "the skill third: none, low, mid, high at their edges");
+    Summary full = s;
+    full.pullPowerPct = 100;
+    std::uint64_t const banded = MoreAmount(full) | SkillBand(99);
+    Check(MoreAmount(full) < (std::uint64_t{1} << 59) && ((banded >> 52) & PERCENT_MASK) == 100 &&
+              (banded & ((std::uint64_t{1} << 59) - 1)) == MoreAmount(full) && banded < (std::uint64_t{1} << 63),
+          "the skill third sits above the fields and leaves them unchanged");
     std::uint32_t const id = FightId((5u) | (3u << 10) | (2u << 20));
     Check((id >> VERSION_SHIFT) == 1 && (id & 1023) == 5 && ((id >> 10) & 1023) == 3 && ((id >> 20) & 1023) == 2,
           "Fight id carries version 1 above the counts");
