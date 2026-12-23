@@ -32,6 +32,55 @@ std::string_view NameOf(TeamId team)
     return team == TEAM_ALLIANCE ? "alliance" : team == TEAM_HORDE ? "horde" : "nobody";
 }
 
+// How many of each side stand near which spot
+std::string WhereTheyAre(Battlefield const& war)
+{
+    using BgSide::Point;
+    struct Spot
+    {
+        std::string_view Name;
+        Point At;
+    };
+    static constexpr std::array<Spot, 12> spots = {{{"ne", {4949, 2432}},
+                                                    {"nw", {4949, 3342}},
+                                                    {"se", {4398, 2356}},
+                                                    {"sw", {4391, 3304}},
+                                                    {"gate", {5118, 2841}},
+                                                    {"court", {5220, 2841}},
+                                                    {"inner", {5320, 2841}},
+                                                    {"relic", {5440, 2841}},
+                                                    {"keepshop", {5392, 2708}},
+                                                    {"tower_w", {4557, 3624}},
+                                                    {"tower_s", {4398, 2822}},
+                                                    {"tower_e", {4459, 1944}}}};
+    constexpr float near = 90.0f;
+    std::array<std::array<uint32, PVP_TEAMS_COUNT>, spots.size() + 1> counts = {};
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        for (ObjectGuid const& guid : war.GetPlayersInWarSet(team))
+        {
+            Player const* const player = ObjectAccessor::FindPlayer(guid);
+            if (!player || !player->IsAlive())
+                continue;
+
+            Point const at = {player->GetPositionX(), player->GetPositionY()};
+            auto const nearest =
+                std::ranges::min_element(spots, {}, [&](Spot const& spot) { return BgSide::Straight(spot.At, at); });
+            size_t const index =
+                BgSide::Straight(nearest->At, at) < near ? static_cast<size_t>(nearest - spots.begin()) : spots.size();
+            ++counts[index][team];
+        }
+    }
+
+    std::string text;
+    for (size_t index = 0; index < counts.size(); ++index)
+        if (counts[index][TEAM_ALLIANCE] + counts[index][TEAM_HORDE])
+            text += Acore::StringFormat(" {} {}:{}", index < spots.size() ? spots[index].Name : "way",
+                                        counts[index][TEAM_ALLIANCE], counts[index][TEAM_HORDE]);
+
+    return text;
+}
+
 // Random bots of the level cap that do nothing else
 std::vector<Player*> Fighters(TeamId team, size_t number)
 {
@@ -156,13 +205,13 @@ bool WarTest::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     // 1 to 3 nobody's, 4 to 6 the Horde's, 7 to 9 the Alliance's: whole, damaged, destroyed
     handler->PSendSysMessage(
         "PVPTEST war: {} defender {} left {} s; bots {}:{} dead {}:{} ranked {}:{} engines {}:{} of {}:{}; workshops "
-        "ne nw se sw {}lines {}towers {}",
+        "ne nw se sw {}lines {}towers {};{}",
         war->IsWarTime() ? "runs" : "over", NameOf(war->GetDefenderTeam()), war->GetTimer() / IN_MILLISECONDS,
         war->GetPlayersInWarSet(TEAM_ALLIANCE).size(), war->GetPlayersInWarSet(TEAM_HORDE).size(), dead[TEAM_ALLIANCE],
         dead[TEAM_HORDE], ranked[TEAM_ALLIANCE], ranked[TEAM_HORDE], sign(VehNumWorldState[TEAM_ALLIANCE]),
         sign(VehNumWorldState[TEAM_HORDE]), sign(MaxVehNumWorldState[TEAM_ALLIANCE]),
         sign(MaxVehNumWorldState[TEAM_HORDE]), workshops, buildings(Wintergrasp::LINE_OBJECTS),
-        buildings(Wintergrasp::TOWER_OBJECTS));
+        buildings(Wintergrasp::TOWER_OBJECTS), WhereTheyAre(*war));
     return true;
 }
 
