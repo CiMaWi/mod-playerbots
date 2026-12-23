@@ -202,7 +202,10 @@ bool NewRpgDoJoinAction::Meet(NewRpgInfo::DoJoin::GuildMeet& meet)
                                  bot->GetPositionZ() - meeting->z))
     {
         if (!meet.arrived)
+        {
             Planner::NoteAttendance(botAI, bot, GuildRules::ATTEND_ARRIVED, meet.guild, meet.start, 0.0f);
+            GuildBook::Instance().PushArrival(meet.guild, bot->GetGUID().GetCounter());
+        }
         meet.arrived = true;
         return true;
     }

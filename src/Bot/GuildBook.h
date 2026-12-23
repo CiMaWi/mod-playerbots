@@ -8,8 +8,10 @@
 #define _PLAYERBOT_GUILDBOOK_H
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -85,7 +87,9 @@ GuildRules::MasterTask MasterTaskOf(uint32 bot);
 // everything the core could refuse is asked before the leave, so no bot is without a guild between its leave and its
 // join. A leader left alone for a charter's life ends its guild.
 // It also plans each guild's next meeting once the last one ended, and its leader writes the standing one into the
-// message of the day; while the leader is offline the message waits. Who comes is not decided here.
+// message of the day; while the leader is offline the message waits. Who comes is not decided here. Shortly before the
+// wait at the meeting ends it splits the members that came into dungeon parties and asks assembly for each, once per
+// meeting; a restart within that minute may ask again.
 class GuildBook
 {
 public:
@@ -116,6 +120,8 @@ public:
         uint32 invited = 0;                             // the bot (guid counter) whose answer is awaited, 0 = none
         uint32 invitedAt = 0;                           // game time
         std::unordered_map<uint32, uint32> refusals{};  // by the bot's guid counter: the game time of its no
+        std::set<uint32> arrived{};  // guid counters: who came to the current meeting, there now or not
+        bool formed = false;         // the current meeting's parties were asked for, or there was none to ask for
     };
 
     struct Charter
@@ -148,6 +154,9 @@ public:
     void Shutdown();
     // World thread. A deleted bot (BotStores): its guilds have no founder from now on, its charter is gone
     void ForgetBot(uint32 bot);
+
+    // Any thread (the bot's own): the bot stands at its guild's meeting; queue only
+    void PushArrival(uint32 guild, uint32 bot);
 
     // World thread. The bot stands at a guild master: it does there what it has to do (Guilds::MasterTaskOf), through
     // the core's handlers and for its own money
@@ -241,10 +250,16 @@ private:
     // Counts the running time since the guild's last look to its offline members and to a guild of one
     void TallyAbsence(uint32 id, Entry& entry, Guild const& guild, uint32 now);
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
-    // Plans the next meeting when none stands, and keeps its announcement
+    void TakeArrivals();
+    // Plans the next meeting when none stands, forms the standing one's parties in time, and keeps its announcement
     void Meet(uint32 id, uint32 now);
     // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason
     std::string_view PlanNext(uint32 id, GuildRules::Meeting const& last, uint32 now);
+    // The members at the meeting, split into parties (GuildRules::SplitMeeting), each asked for; the row says why none
+    void FormParties(uint32 id, Entry const& entry, Guild const& guild);
+    // The party's request, offered to its other members alone: by the split's asker, else by the first member that
+    // assembly does not refuse. False when it refuses all
+    bool AskParty(uint32 id, GuildRules::MeetingParty const& party) const;
     // The member leaves by the core; the last one's leave ends the guild and its entry
     void Remove(uint32 bot, uint32 id);
     // An open member whose span is over weighs its friends' guilds and a raiding one, and goes to the first worth it
@@ -294,6 +309,9 @@ private:
     // A member's rows to write and to delete: the guild and the bot
     std::set<std::pair<uint32, uint32>> _dirtyMembers;
     std::set<std::pair<uint32, uint32>> _deletedMembers;
+    std::mutex _arrivalsLock;
+    std::vector<std::pair<uint32, uint32>> _arrivals;  // under the lock: the guild and the bot
+    std::atomic<bool> _arrivalsQueued{false};
     uint32 _cursor = 0;
     std::map<uint32, Charter> _charters;  // by the founder's guid counter; ordered as _entries
     std::unordered_set<uint32> _dirtyCharters;

@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -20,10 +23,16 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "DisableMgr.h"
+#include "DungeonAsk.h"
+#include "DungeonCatalog.h"
+#include "DungeonCatalogRules.h"
+#include "DungeonWishRules.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "FriendsConfig.h"
 #include "GameTime.h"
+#include "GroupPurposeMgr.h"
 #include "GroupPurposeRules.h"
 #include "Guild.h"
 #include "GuildMgr.h"
@@ -67,7 +76,8 @@ constexpr uint32 CENSUS_EVERY_SECONDS = GuildRules::HOUR;
 constexpr uint32 MAX_FIXTURE_DAYS = 3650;
 constexpr std::string_view EVENT_AT = "at=";
 constexpr std::string_view EVENT_END = "end";
-constexpr size_t MOTD_LENGTH = 128;  // characters: the client's limit and the core's column
+constexpr std::string_view PARTIES_REFUSED = "refused";  // assembly took no party of the split
+constexpr size_t MOTD_LENGTH = 128;                      // characters: the client's limit and the core's column
 constexpr char const* SHOW_USAGE = "GUILDS show: wants <member or guild name>";
 constexpr char const* CHECK_USAGE =
     "GUILDS check: wants <member, bot or guild name>, then any of entry=yes, entry=none, aim=, members=, target=, "
@@ -98,6 +108,41 @@ uint32 SincePlayed(int32 then, int32 now) { return now > then ? static_cast<uint
 int32 PlayedBy(Player* bot) { return static_cast<int32>(bot->GetTotalPlayedTime()); }
 
 ObjectGuid PlayerGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Player>(guid); }
+
+// What the split needs of a member that came, or nothing when it is not there to be asked: gone, dead, or taken
+std::optional<GuildRules::Attendee> AttendeeAt(Guilds::GuildMeeting const& meeting, uint32 guild, uint32 guid)
+{
+    Player* bot = ObjectAccessor::FindPlayer(PlayerGuid(guid));
+    if (!bot || !GET_PLAYERBOT_AI(bot) || bot->GetGuildId() != guild || !bot->IsAlive() || bot->GetGroup() ||
+        GroupPurposeMgr::Instance().ByAsker(guid) || bot->GetMapId() != meeting.map ||
+        !AssemblyRules::AtMeeting(bot->GetPositionX() - meeting.x, bot->GetPositionY() - meeting.y,
+                                  bot->GetPositionZ() - meeting.z))
+        return std::nullopt;
+
+    GuildRules::PartyRole role = GuildRules::PartyRole::Damage;
+    AssemblyRules::Role const own = DungeonWish::AskerRole(DungeonAsk::SpecRoles(bot));
+    if (own == AssemblyRules::Role::Tank)
+        role = GuildRules::PartyRole::Tank;
+    else if (own == AssemblyRules::Role::Healer)
+        role = GuildRules::PartyRole::Healer;
+    return GuildRules::Attendee{guid, role, bot->GetLevel()};
+}
+
+// The dungeons a bot of this side may ask for now, whatever its level
+std::vector<GuildRules::MeetingDungeon> OpenDungeons(TeamId team)
+{
+    std::vector<GuildRules::MeetingDungeon> dungeons;
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    if (!catalogue)
+        return dungeons;
+
+    DungeonCatalog::Team const side = team == TEAM_HORDE ? DungeonCatalog::Team::Horde : DungeonCatalog::Team::Alliance;
+    for (DungeonCatalog::Entry const& entry : catalogue->entries)
+        if (entry.row.offered && entry.ReachOf(side) != DungeonCatalog::Reach::Unknown &&
+            !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry.mapId, nullptr))
+            dungeons.push_back({entry.row.id, entry.askFrom, entry.maxLevel});
+    return dungeons;
+}
 
 ObjectGuid ItemGuid(uint32 guid) { return ObjectGuid::Create<HighGuid::Item>(guid); }
 
@@ -687,6 +732,8 @@ void GuildBook::Update()
         return;
 
     uint32 const now = Now();
+    if (_arrivalsQueued.load(std::memory_order_relaxed))
+        TakeArrivals();
     if (!_entries.empty())
     {
         auto next = _entries.upper_bound(_cursor);
@@ -1598,10 +1645,88 @@ void GuildBook::Meet(uint32 id, uint32 now)
     if (!guild)
         return;
 
-    Entry const& entry = found->second;
+    Entry& entry = found->second;
     if (!GuildRules::IsStanding(entry.meeting.time, now) && guild->GetMemberCount() >= GuildRules::MEETING_MEMBERS)
         PlanNext(id, entry.meeting.time, now);
+    if (!entry.formed && GuildRules::IsTimeToForm(entry.meeting.time, now))
+    {
+        entry.formed = true;
+        FormParties(id, entry, *guild);
+    }
     KeepNotice(*guild, entry.meeting, now);
+}
+
+void GuildBook::PushArrival(uint32 guild, uint32 bot)
+{
+    std::lock_guard<std::mutex> const lock(_arrivalsLock);
+    _arrivals.emplace_back(guild, bot);
+    _arrivalsQueued.store(true, std::memory_order_relaxed);
+}
+
+void GuildBook::TakeArrivals()
+{
+    std::vector<std::pair<uint32, uint32>> taken;
+    {
+        std::lock_guard<std::mutex> const lock(_arrivalsLock);
+        taken.swap(_arrivals);
+        _arrivalsQueued.store(false, std::memory_order_relaxed);
+    }
+
+    for (auto const& [guild, bot] : taken)
+        if (auto const found = _entries.find(guild); found != _entries.end())
+            found->second.arrived.insert(bot);
+}
+
+void GuildBook::FormParties(uint32 id, Entry const& entry, Guild const& guild)
+{
+    std::vector<GuildRules::Attendee> attendees;
+    for (uint32 const bot : entry.arrived)
+        if (std::optional<GuildRules::Attendee> const attendee = AttendeeAt(entry.meeting, id, bot))
+            attendees.push_back(*attendee);
+
+    size_t const came = attendees.size();
+    TeamId const team = static_cast<TeamId>(sCharacterCache->GetCharacterTeamByGuid(guild.GetLeaderGUID()));
+    GuildRules::MeetingSplit const split =
+        GuildRules::SplitMeeting(std::move(attendees), OpenDungeons(team), id, entry.meeting.time.start);
+    uint32 asked = 0;
+    for (GuildRules::MeetingParty const& party : split.parties)
+        if (AskParty(id, party))
+            ++asked;
+
+    std::string_view const reason =
+        !split.parties.empty() && !asked ? PARTIES_REFUSED : GuildRules::SplitEndWord(split.end);
+    WorldLog::Decision(guild.GetLeaderGUID().GetCounter(), WorldLogFormat::DecisionKind::Guild, "party", reason,
+                       static_cast<float>(asked),
+                       {{"attendees", static_cast<float>(came)},
+                        {"arrived", static_cast<float>(entry.arrived.size())},
+                        {"split", static_cast<float>(split.parties.size())}},
+                       id);
+}
+
+bool GuildBook::AskParty(uint32 id, GuildRules::MeetingParty const& party) const
+{
+    std::vector<uint32> askers = {party.asker};
+    std::copy_if(party.members.begin(), party.members.end(), std::back_inserter(askers),
+                 [&party](uint32 member) { return member != party.asker; });
+    for (uint32 const asker : askers)
+    {
+        Player* bot = ObjectAccessor::FindPlayer(PlayerGuid(asker));
+        if (!bot)
+            continue;
+
+        std::vector<uint32> others;
+        std::copy_if(party.members.begin(), party.members.end(), std::back_inserter(others),
+                     [asker](uint32 member) { return member != asker; });
+        if (DungeonAsk::AskFor(bot, party.dungeon, std::move(others)).empty())
+        {
+            Emit(bot, "party", id, party.dungeon);
+            return true;
+        }
+        // The cap refuses each of them alike
+        if (DungeonAsk::AtCap())
+            return false;
+    }
+    return false;
 }
 
 std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last, uint32 now)
@@ -1655,6 +1780,8 @@ std::string_view GuildBook::PlanNext(uint32 id, GuildRules::Meeting const& last,
                      spot.GetPositionX(),
                      spot.GetPositionY(),
                      spot.GetPositionZ()};
+    entry.arrived.clear();
+    entry.formed = false;
     _dirty.insert(id);
     Emit(guild.GetLeaderGUID().GetCounter(), "event", id, band.members);
     return {};

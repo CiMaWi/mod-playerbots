@@ -823,6 +823,13 @@ std::vector<std::string> CaseFails(Rules const& rules, int& cases)
                IsTimeToCome(member.meeting, start - 1650, std::nullopt, false) &&
                IsTimeToCome(member.meeting, start - 1650, 40.0f, false),
            "attend: from too far away it is asked when one from the limit sets out");
+    Meeting const forming = MeetingFrom(start);
+    uint32_t const waitEnds = start + MEETING_WAIT;
+    expect(!IsTimeToForm(forming, start) && !IsTimeToForm(forming, waitEnds - MEETING_FORMS_BEFORE - 1) &&
+               IsTimeToForm(forming, waitEnds - MEETING_FORMS_BEFORE) && IsTimeToForm(forming, waitEnds - 1) &&
+               !IsTimeToForm(forming, waitEnds),
+           "the parties form in the last minute of the wait, not before and not after");
+    expect(!IsTimeToForm({start, waitEnds - 30}, waitEnds - 20), "an ended meeting forms no party");
     expect(MeetingFrom(start).start == start && MeetingFrom(start).end == member.meeting.end,
            "meeting: the end follows the start");
     expect(attends([&](AttendFacts& f) { untilStart(f, -659); }) == Attendance::Comes &&

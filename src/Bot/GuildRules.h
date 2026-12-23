@@ -748,6 +748,7 @@ constexpr uint32_t DEFAULT_MEETING_GAP = 10 * HOUR;  // of a raiding guild, from
 constexpr uint32_t OTHERS_MEETING_GAPS = 3;          // another guild's gap is so many of them
 constexpr uint32_t MEETING_NOTICE = HOUR / 2;        // at least so long between its announcement and its start
 constexpr uint32_t MEETING_WAIT = HOUR / 4;          // after the start, for those who come late
+constexpr uint32_t MEETING_FORMS_BEFORE = 60;        // seconds before the wait ends: its parties are asked for
 constexpr uint32_t MEETING_LASTS = 2 * HOUR;         // after the wait: a dungeon run
 
 struct LevelBand
@@ -788,6 +789,13 @@ struct Meeting
 inline bool IsStanding(Meeting const& meeting, uint32_t now) { return now < meeting.end; }
 
 constexpr Meeting MeetingFrom(uint32_t start) { return {start, start + MEETING_WAIT + MEETING_LASTS}; }
+
+// The last part of the wait: who comes late is counted, and who gets no seat is let go by the wait's own end
+constexpr bool IsTimeToForm(Meeting const& meeting, uint32_t now)
+{
+    uint32_t const waitEnds = meeting.start + MEETING_WAIT;
+    return now < meeting.end && now >= waitEnds - MEETING_FORMS_BEFORE && now < waitEnds;
+}
 
 // What the guild's message of the day needs: `shown`, it is the last meeting's announcement
 enum class NoticeStep : uint8_t
