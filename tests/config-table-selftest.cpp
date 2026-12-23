@@ -550,11 +550,11 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(WorldPvpFamily, 7, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 33, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
-        visit(PvpGearFamily, 7, "PvP gear");
+        visit(PvpGearFamily, 5, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
-        visit(ArenaTeamFamily, 28, "Arena team");
-        visit(LadderFamily, 5, "Ladder");
-        visit(MatchmakerFamily, 10, "Ladder matchmaker");
+        visit(ArenaTeamFamily, 27, "Arena team");
+        visit(LadderFamily, 8, "Ladder");
+        visit(MatchmakerFamily, 9, "Ladder matchmaker");
         visit(AcquaintanceFamily, 15, "Acquaintance");
         visit(MatchLogFamily, 3, "Match log");
         visit(PvpTestFamily, 3, "PvP test");
@@ -777,8 +777,8 @@ void TestTacticFamilies()
     std::vector<std::string> warnings;
     auto const warn = [&warnings](std::string const& text) { warnings.push_back(text); };
     FakeReader reader;
-    reader.values = {{"Playerbots.Tactics.Kite.Enable", "1"},
-                     {"Playerbots.Tactics.Kite.Scope", " pve, Arena "},
+    reader.values = {{"Playerbots.Tactics.Fake.Enable", "1"},
+                     {"Playerbots.Tactics.Fake.Scope", " pve, Arena "},
                      {"Playerbots.Tactics.Dispel.Scope", "Moon"},
                      {"Playerbots.Tactics.Cc.KnownFromSkill", "150"},
                      {"Playerbots.Tactics.Cc.UseChanceAtSkill1", "40"}};
@@ -1043,19 +1043,20 @@ void TestWorldFamilies()
     LoadConfigFamily(LadderFamily, ladder, ladderEmpty, warn);
     LoadConfigFamily(MatchmakerFamily, matchmaker, ladderEmpty, warn);
     Check(ladder.Role == 0 && ladder.ServerId.empty() && ladder.DepartTimeoutSeconds == 600 &&
-              ladder.ContactMinutes == 15 && ladder.PoolTeams == 0 && !matchmaker.Enable &&
-              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 &&
-              matchmaker.Skirmish && matchmaker.PoolOnly && ladderEmpty.missingWarnings.size() == 8,
-          "ladder: the defaults; the role, the server id and the five listed tuning keys warn when missing");
+              ladder.ContactMinutes == 15 && ladder.Teams2v2 == 60 && ladder.Teams3v3 == 40 && ladder.Teams5v5 == 20 &&
+              ladder.KeptTeams == 3 && ladder.TeamBots() == 340 && !matchmaker.Enable &&
+              matchmaker.DelayMinSeconds == 3 && matchmaker.DelayMaxSeconds == 8 && matchmaker.MmrWidth == 150 && matchmaker.Skirmish &&
+              ladderEmpty.missingWarnings.size() == 11,
+          "ladder: the defaults; the role, the server id and the eight listed tuning keys warn when missing");
     FakeReader ladderReader;
     ladderReader.values = {{"Playerbots.Ladder.Role", "7"},
-                           {"Playerbots.Ladder.PoolTeams", "9999"},
+                           {"Playerbots.Ladder.Teams3v3", "9999"},
                            {"Playerbots.Ladder.Matchmaker.DelayMinSeconds", "20"},
                            {"Playerbots.Ladder.Matchmaker.DelayMaxSeconds", "5"},
                            {"Playerbots.Ladder.Matchmaker.MaxPicks", "0"}};
     Check(
-        LoadConfigFamily(LadderFamily, ladder, ladderReader, warn) == 2 && ladder.Role == 2 && ladder.PoolTeams == 5000,
-        "ladder: Role 0 to 2 and PoolTeams 0 to 5000 clamp with a warning");
+        LoadConfigFamily(LadderFamily, ladder, ladderReader, warn) == 2 && ladder.Role == 2 && ladder.Teams3v3 == 5000,
+        "ladder: Role 0 to 2 and Teams3v3 0 to 5000 clamp with a warning");
     Check(LoadConfigFamily(MatchmakerFamily, matchmaker, ladderReader, warn) == 1 && matchmaker.MaxPicks == 1 &&
               matchmaker.DelayMinSeconds == 20 && matchmaker.DelayMaxSeconds == 20,
           "ladder matchmaker: a delay maximum below the minimum rises to it (the Finish rule), MaxPicks clamps");

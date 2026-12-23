@@ -17,7 +17,7 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+dispel,-los), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// (tacticsA=+dispel,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
 // one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {

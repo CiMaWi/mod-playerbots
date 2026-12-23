@@ -1031,11 +1031,11 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 currentSpell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         }
     }
-    else if (NewRpgErrandsAction::HoldTameChannel(this))
+    else if (bool tame = NewRpgErrandsAction::HoldTameChannel(this); tame || NewRpgDoQuestAction::UseInFight(this))
     {
-        // Tame Beast cast again in the fight of the beast that broke its channel (its stun or knockback, WU21b-2)
+        // Tame Beast cast again after the beast broke its channel (WU21b-2), or a quest item on the foe made weak
         YieldThread(bot, GetReactDelay());
-        NoteReturn(this, "tame_recast");
+        NoteReturn(this, tame ? "tame_recast" : "quest_use_in_fight");
         return true;
     }
 
@@ -7365,7 +7365,7 @@ uint32 PlayerbotAI::GetReactDelay()
     // way, which the end of its move wakes, and for one without work. Work is a quest, an errand trip, or a plan
     // asked for by a bot without a status. A wait an action asked for is longer and stays (YieldThread only raises)
     NewRpgStatus const status = rpgInfo.GetStatus();
-    if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
+    if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false, false, true) &&
         (status == RPG_DO_QUEST || status == RPG_ERRANDS || status == RPG_OUTDOOR_PVP ||
          (planner.pending && status == RPG_IDLE)))
         return BotEvents::STEP_CHECK_MS;

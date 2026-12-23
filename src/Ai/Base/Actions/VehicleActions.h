@@ -18,8 +18,15 @@ public:
     EnterVehicleAction(PlayerbotAI* botAI, std::string const& name = "enter vehicle") : MovementAction(botAI, name) {}
 
     bool Execute(Event event) override;
+
 protected:
     bool EnterVehicle(Unit* vehicleBase, bool moveIfFar);
+
+private:
+    // Isle of Conquest: a gun on the own keep's wall that has an enemy engine to shoot at
+    bool WantsGun(Unit const* gun) const;
+    // At the engine nearest to it
+    bool FireGun();
 };
 
 class LeaveVehicleAction : public MovementAction

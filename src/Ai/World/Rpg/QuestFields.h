@@ -267,10 +267,18 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
         return 0;
     std::uint32_t const wanted = std::max<std::uint32_t>(objective.count, 1);
     std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
-    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(QUEST_ITEMS))
+    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(slot.items.size()))
         return wanted;
     std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
     return held >= wanted ? 0 : wanted - held;
+}
+
+// Whether a use waits for its item, which the world must give first (QuestObjective::needs)
+inline bool Waits(QuestRecord const& quest, QuestObjective const& objective, QuestSlot const& slot)
+{
+    return objective.needs != POI_NONE &&
+           std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
+                       { return item.poiIndex == objective.needs && LeftOf(item, slot) > 0; });
 }
 
 inline float SecondsOf(QuestObjective const& objective)
@@ -292,13 +300,15 @@ inline NeedKind KindOf(QuestExec::Work work)
         case QuestExec::Work::Object:
             return NeedKind::Object;
         case QuestExec::Work::Use:
+        case QuestExec::Work::Bring:  // the act that brings the source out
             return NeedKind::Use;
         case QuestExec::Work::Cast:
             return NeedKind::Cast;
         case QuestExec::Work::Explore:
             return NeedKind::Explore;
         case QuestExec::Work::Talk:
-        case QuestExec::Work::Beat:  // questing-4 QU25: the giver beaten down, its sources KillEntries' (eventUse.seek)
+        case QuestExec::Work::Beat:    // questing-4 QU25: the giver beaten down
+        case QuestExec::Work::Escort:  // WQC1: its scene guarded
             return NeedKind::Talk;
         default:
             return NeedKind::Other;
@@ -366,10 +376,30 @@ inline std::vector<NeedSource> SourcesOf(QuestIndex const& index, QuestRecord co
 {
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
     std::vector<NeedSource> sources;
+    // What the act is done at, and the sources it brings out, which a look takes when they are in sight
+    if (QuestBring const& bring = objective.bring; bring.how != BringHow::None)
+    {
+        if (BringsAtTarget(bring.how))
+            for (std::uint32_t const entry : bring.entries)
+                AddSource(sources, bring.how == BringHow::Object ? FieldKind::Object : FieldKind::Creature, entry,
+                          1.0f);
+        for (std::uint32_t const entry : objective.seek)
+            AddSource(sources, FieldKind::Creature, entry, 1.0f);
+        for (std::uint32_t const entry : objective.seekObjects)
+            AddSource(sources, FieldKind::Object, entry, 1.0f);
+        return sources;
+    }
     switch (kind)
     {
-        case NeedKind::Kill:
         case NeedKind::Talk:
+            // WQC1: a credit another creature's talk gives; an event's beaten giver (questing-4 QU25)
+            if (objective.talk.creature)
+            {
+                AddSource(sources, FieldKind::Creature, objective.talk.creature, 1.0f);
+                break;
+            }
+            [[fallthrough]];
+        case NeedKind::Kill:
             for (std::uint32_t const entry : QuestExec::KillEntries(objective))
                 AddSource(sources, FieldKind::Creature, entry, 1.0f);
             break;
@@ -586,7 +616,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
                 continue;
             QuestObjective const& objective = QuestExec::ObjectiveAt(*quest, at);
             std::uint32_t const left = Detail::LeftOf(objective, slot);
-            if (!left)
+            if (!left || Detail::Waits(*quest, objective, slot))
                 continue;
             NeedKind const kind = Detail::KindOf(QuestExec::WorkOf(objective, team));
             std::vector<NeedSource> sources = Detail::SourcesOf(index, *quest, at, kind);

@@ -14,9 +14,10 @@ UntypedValue* ValueContext::side_task(PlayerbotAI* botAI) { return new SideTaskV
 
 SidePlan* SideTaskValue::Plan()
 {
-    if (!bot->InBattleground())
+    uint32 const match = SidePlans::MatchOf(bot);
+    if (!match)
         _plan.reset();
-    else if (!_plan || _plan->Match() != bot->GetBattlegroundId() || _plan->Ended())
+    else if (!_plan || _plan->Match() != match || _plan->Ended())
         _plan = SidePlans::Of(bot);
     return _plan && !_plan->Ended() ? _plan.get() : nullptr;
 }

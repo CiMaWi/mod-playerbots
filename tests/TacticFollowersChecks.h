@@ -110,8 +110,8 @@ void RunFollowerChecks(Check const& check)
     check(TacticCheckLive(offTable, plain), "tactics off, memory on: a bot in a battleground is live");
     plain.Probed = TacticContext::OpenWorldPvp;
     check(!TacticCheckLive(offTable, plain), "tactics off, memory on: open-world PvP is not live");
-    check(TacticFollowersOfMask(TacticBit(TacticId::Fake) | TacticBit(TacticId::Search)) == 0,
-          "no follower reads the Fake or Search bits");
+    check(TacticFollowersOfMask(TacticBit(TacticId::Fake) | TacticBit(TacticId::Dispel)) == 0,
+          "no follower reads the Fake or Dispel bits");
 }
 
 #endif

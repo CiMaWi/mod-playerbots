@@ -1314,7 +1314,7 @@ inline uint32_t LogoutSelftest(std::vector<std::string>& failures)
     struct Row
     {
         char const* name;
-        bool LogoutFacts::* field;
+        bool LogoutFacts::*field;
         bool trimChanges;
         bool rotationChanges;
     };
@@ -1331,7 +1331,8 @@ inline uint32_t LogoutSelftest(std::vector<std::string>& failures)
                                    {"instanceable map, no dungeon", &LogoutFacts::onInstanceableMap, true, false},
                                    {"game-client master", &LogoutFacts::gameClientMaster, false, true},
                                    {"dead (a body or a ghost)", &LogoutFacts::dead, true, true},
-                                   {"a live group purpose", &LogoutFacts::purpose, true, true}};
+                                   {"a live group purpose", &LogoutFacts::purpose, true, true},
+                                   {"a kept ladder team", &LogoutFacts::keptTeam, true, true}};
 
     LogoutFacts const clear;
     check(MayLogOut(clear) && LogoutKeeps(clear) == 0, "no fact set: the rule lets the bot go");

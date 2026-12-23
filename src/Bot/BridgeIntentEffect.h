@@ -49,6 +49,8 @@ namespace PlayerbotBridge
 // the request ended, NoOffer when it offered the person none. GroupAim (group_aim, groups-2 GR20) the person names what
 // its company is for, questing or an elite quest of the bot's log (GroupPurposeMgr::SetAim): NoCompany when the bot's
 // group holds none, NotWithYou when another owns it.
+// SideOrder (side_order, battlegrounds VB20a) the person asks the bots of its side in a battleground to guard, take or
+// help a place, to come with it, or to go on as they like (SidePlan::Ask). The only act there, and there alone.
 enum class Intent : uint8_t
 {
     Follow,
@@ -80,7 +82,8 @@ enum class Intent : uint8_t
     WishHold,
     WishGo,
     TakeSeat,
-    GroupAim
+    GroupAim,
+    SideOrder
 };
 
 enum class Result : uint8_t

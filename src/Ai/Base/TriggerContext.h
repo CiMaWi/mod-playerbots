@@ -23,6 +23,7 @@
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
 #include "NamedObjectContext.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgStrategy.h"
 #include "NewRpgTriggers.h"
 #include "PullTriggers.h"
@@ -220,6 +221,7 @@ public:
 
         creators["bg waiting"] = &TriggerContext::bg_waiting;
         creators["bg active"] = &TriggerContext::bg_active;
+        creators["war active"] = &TriggerContext::war_active;
         creators["opening stun"] = &TriggerContext::opening_stun;
         creators["gates open soon"] = &TriggerContext::gates_open_soon;
         creators["bg invite active"] = &TriggerContext::bg_invite_active;
@@ -286,6 +288,7 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
+        creators["quest scene"] = &TriggerContext::quest_scene;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["ghost trip held"] = &TriggerContext::ghost_trip_held;
         creators["kill on the way"] = &TriggerContext::kill_on_the_way;
@@ -464,6 +467,7 @@ private:
     static Trigger* new_player_nearby(PlayerbotAI* botAI) { return new NewPlayerNearbyTrigger(botAI); }
     static Trigger* bg_waiting(PlayerbotAI* botAI) { return new BgWaitingTrigger(botAI); }
     static Trigger* bg_active(PlayerbotAI* botAI) { return new BgActiveTrigger(botAI); }
+    static Trigger* war_active(PlayerbotAI* botAI) { return new WarActiveTrigger(botAI); }
     static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
     static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* bg_invite_active(PlayerbotAI* botAI) { return new BgInviteActiveTrigger(botAI); }
@@ -521,6 +525,7 @@ private:
     static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
     static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
+    static Trigger* quest_scene(PlayerbotAI* botAI) { return new QuestSceneTrigger(botAI); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* ghost_trip_held(PlayerbotAI* botAI) { return new GhostTripHeldTrigger(botAI); }
     static Trigger* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayTrigger(botAI); }

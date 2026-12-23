@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PVPTRIGGERS_H
 #define PLAYERBOTS_PVPTRIGGERS_H
 
+#include "CarrierTurnValue.h"
 #include "ObjectGuid.h"
 #include "Trigger.h"
 
@@ -46,6 +47,9 @@ public:
     static bool IsCapturingFlag(Player* bot);
     // Has the enemy's flag in Warsong, wherever it stands
     static bool Carries(Player* bot);
+    // Has it and stays for now, to fight or for its people (CarrierTurnValue)
+    static bool Stays(PlayerbotAI* botAI);
+    static CarrierStay Stay(PlayerbotAI* botAI);
     // Has it and is to go on, fight or not
     static bool IsUnderWay(PlayerbotAI* botAI);
 };
@@ -140,6 +144,15 @@ class BgActiveTrigger : public Trigger
 {
 public:
     BgActiveTrigger(PlayerbotAI* botAI) : Trigger(botAI, "bg active", 1) {}
+
+    bool IsActive() override;
+};
+
+// A match outside the battlegrounds: Wintergrasp's war
+class WarActiveTrigger : public Trigger
+{
+public:
+    WarActiveTrigger(PlayerbotAI* botAI) : Trigger(botAI, "war active", 1) {}
 
     bool IsActive() override;
 };

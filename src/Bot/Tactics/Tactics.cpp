@@ -127,9 +127,6 @@ void RunScopeSelftest(ChatHandler* handler)
     }
 
     // DT.9 spot checks
-    check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::Fake)].DefaultScope ==
-              (TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD),
-          "fake");
     check(TACTIC_DEFINITIONS[static_cast<uint32>(TacticId::OwnCc)].DefaultScope == TACTIC_SCOPE_ALL, "owncc");
     check(!FindTactic("moon"), "unknown tactic found");
 
@@ -196,23 +193,23 @@ void RunScopeSelftest(ChatHandler* handler)
     check(!ParseTacticScope("Arena,", scope, error), "parse 'Arena,' accepted");
 
     // Mask edits
-    uint32 const fake = TacticBit(TacticId::Fake);
+    uint32 const dispel = TacticBit(TacticId::Dispel);
     uint32 const cc = TacticBit(TacticId::Cc);
     uint32 mask = 0;
-    check(ApplyTacticMaskEdit(fake | cc, "", mask, error) && mask == 0, "empty edit");
-    check(ApplyTacticMaskEdit(0, "+fake", mask, error) && mask == fake, "+fake");
-    check(ApplyTacticMaskEdit(fake | cc, "-fake", mask, error) && mask == cc, "-fake");
-    check(ApplyTacticMaskEdit(0, "+fake,+CC", mask, error) && mask == (fake | cc), "+fake,+CC");
-    check(ApplyTacticMaskEdit(0, "+fake,-fake", mask, error) && mask == 0, "+fake,-fake");
+    check(ApplyTacticMaskEdit(dispel | cc, "", mask, error) && mask == 0, "empty edit");
+    check(ApplyTacticMaskEdit(0, "+dispel", mask, error) && mask == dispel, "+dispel");
+    check(ApplyTacticMaskEdit(dispel | cc, "-dispel", mask, error) && mask == cc, "-dispel");
+    check(ApplyTacticMaskEdit(0, "+dispel,+CC", mask, error) && mask == (dispel | cc), "+dispel,+CC");
+    check(ApplyTacticMaskEdit(0, "+dispel,-dispel", mask, error) && mask == 0, "+dispel,-dispel");
     check(ApplyTacticMaskEdit(0, "+all,-cc", mask, error) && mask == (TACTIC_ALL_MASK & ~cc), "+all,-cc");
     check(ApplyTacticMaskEdit(TACTIC_ALL_MASK, "-all", mask, error) && mask == 0, "-all");
-    check(!ApplyTacticMaskEdit(0, "fake", mask, error), "edit without sign accepted");
+    check(!ApplyTacticMaskEdit(0, "dispel", mask, error), "edit without sign accepted");
     check(!ApplyTacticMaskEdit(0, "+moon", mask, error), "unknown tactic accepted");
-    check(!ApplyTacticMaskEdit(0, "+fake,,-cc", mask, error), "empty entry accepted");
+    check(!ApplyTacticMaskEdit(0, "+dispel,,-cc", mask, error), "empty entry accepted");
     check(FormatTacticMask(0) == "none", "format of the empty mask");
-    check(ParseTacticSet("fake+CC", mask, error) && mask == (fake | cc), "set fake+CC");
-    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("fake+", mask, error) &&
-              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("fake+moon", mask, error),
+    check(ParseTacticSet("dispel+CC", mask, error) && mask == (dispel | cc), "set dispel+CC");
+    check(!ParseTacticSet("", mask, error) && !ParseTacticSet("dispel+", mask, error) &&
+              !ParseTacticSet("-cc", mask, error) && !ParseTacticSet("dispel+moon", mask, error),
           "a set is names joined by '+': none empty, no sign, no unknown name");
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)
     {

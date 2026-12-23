@@ -52,6 +52,7 @@
 #include "NewRpgDoGather.h"
 #include "NewRpgDoJoin.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgVisitAction.h"
 #include "OutfitAction.h"
 #include "PetsAction.h"
@@ -71,6 +72,7 @@
 #include "SearchTacticStrategy.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
+#include "StrandActions.h"
 #include "StrikeTotemAction.h"
 #include "SuggestWhatToDoAction.h"
 #include "TrinketStrategy.h"
@@ -78,6 +80,7 @@
 #include "UseItemAction.h"
 #include "VehicleActions.h"
 #include "WaitForAttackAction.h"
+#include "WintergraspActions.h"
 #include "WorldBuffAction.h"
 #include "XpGainAction.h"
 
@@ -257,6 +260,8 @@ public:
         // Vehicles
         creators["enter vehicle"] = &ActionContext::enter_vehicle;
         creators["leave vehicle"] = &ActionContext::leave_vehicle;
+        creators["strand task"] = &ActionContext::strand_task;
+        creators["war task"] = &ActionContext::war_task;
         creators["hurl boulder"] = &ActionContext::hurl_boulder;
         creators["ram"] = &ActionContext::ram;
         creators["steam rush"] = &ActionContext::steam_rush;
@@ -301,6 +306,7 @@ public:
         creators["new rpg wander random"] = &ActionContext::new_rpg_wander_random;
         creators["new rpg wander npc"] = &ActionContext::new_rpg_wander_npc;
         creators["new rpg do quest"] = &ActionContext::new_rpg_do_quest;
+        creators["guard quest scene"] = &ActionContext::guard_quest_scene;
         creators["new rpg attack quest target"] = &ActionContext::new_rpg_attack_quest_target;
         creators["kill on the way"] = &ActionContext::kill_on_the_way;
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
@@ -495,6 +501,8 @@ private:
 
     // Vehicles
     static Action* enter_vehicle(PlayerbotAI* botAI) { return new EnterVehicleAction(botAI); }
+    static Action* strand_task(PlayerbotAI* botAI) { return new StrandTaskAction(botAI); }
+    static Action* war_task(PlayerbotAI* botAI) { return new WarTaskAction(botAI); }
     static Action* leave_vehicle(PlayerbotAI* botAI) { return new LeaveVehicleAction(botAI); }
     static Action* hurl_boulder(PlayerbotAI* botAI) { return new CastHurlBoulderAction(botAI); }
     static Action* ram(PlayerbotAI* botAI) { return new CastRamAction(botAI); }
@@ -540,6 +548,7 @@ private:
     static Action* new_rpg_wander_random(PlayerbotAI* botAI) { return new NewRpgWanderRandomAction(botAI); }
     static Action* new_rpg_wander_npc(PlayerbotAI* botAI) { return new NewRpgWanderNpcAction(botAI); }
     static Action* new_rpg_do_quest(PlayerbotAI* botAI) { return new NewRpgDoQuestAction(botAI); }
+    static Action* guard_quest_scene(PlayerbotAI* botAI) { return new GuardQuestSceneAction(botAI); }
     static Action* new_rpg_attack_quest_target(PlayerbotAI* botAI) { return new NewRpgAttackQuestTargetAction(botAI); }
     static Action* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayAction(botAI); }
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }

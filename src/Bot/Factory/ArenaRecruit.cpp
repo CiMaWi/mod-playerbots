@@ -11,11 +11,13 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "AcquaintanceMgr.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "BotArenaTeams.h"
 #include "BotProfileMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -28,7 +30,9 @@
 #include "PlayerbotTextMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringConvert.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
+#include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -171,9 +175,11 @@ void ArenaRecruit::ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid)
         return;
     }
 
-    if (bot->GetArenaTeamId(team->GetSlot()))
+    BotArenaTeams& store = BotArenaTeams::Instance();
+    uint32 const sameSize = bot->GetArenaTeamId(team->GetSlot());
+    if (sameSize && store.PurposeOf(sameSize) == ArenaTeamPurpose::None)
     {
-        // Already in a team of that size, as the plain accept action says
+        // Already in a player's team of that size, as the plain accept action says
         SayText(bot, "arena_team_already_in_team", "Sorry, I am already in such team");
         WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
         bot->GetSession()->HandleArenaTeamDeclineOpcode(data);
@@ -200,6 +206,41 @@ void ArenaRecruit::ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid)
 
     if (result == RecruitResult::Accept)
     {
+        // What the core would refuse, before the bot leaves its own team
+        CharacterCacheEntry const* captain = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
+        bool const full = team->GetMembersSize() >= team->GetType() * 2u;
+        bool const otherFaction = !captain || Player::TeamIdForRace(captain->Race) != bot->GetTeamId();
+        if (full || (otherFaction && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA)))
+        {
+            WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
+            bot->GetSession()->HandleArenaTeamDeclineOpcode(data);
+            LOG_INFO("playerbots", "Bot {} <{}> declines Arena Team invite of <{}> (team {}): {}",
+                     bot->GetGUID().ToString(), bot->GetName(), inviter->GetName(), team->GetId(),
+                     full ? "the team is full" : "of the other faction");
+            return;
+        }
+
+        // The player's team comes before the bots' own, whatever its size; not in the middle of a match
+        std::vector<ArenaTeam*> own;
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
+            if (uint32 const id = bot->GetArenaTeamId(slot); store.PurposeOf(id) != ArenaTeamPurpose::None)
+                if (ArenaTeam* ownTeam = sArenaTeamMgr->GetArenaTeamById(id))
+                    own.push_back(ownTeam);
+
+        if (std::any_of(own.begin(), own.end(), [](ArenaTeam* ownTeam)
+                        { return !TeamActivity::Instance().MayTake(ownTeam, TeamActivity::Use::Members); }))
+        {
+            SayText(bot, "arena_team_recruit_busy", "My team is in the middle of a match. Ask me again afterwards.");
+            WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
+            bot->GetSession()->HandleArenaTeamDeclineOpcode(data);
+            LOG_INFO("playerbots", "Bot {} <{}> declines Arena Team invite of <{}> (team {}): its team is busy",
+                     bot->GetGUID().ToString(), bot->GetName(), inviter->GetName(), team->GetId());
+            return;
+        }
+
+        for (ArenaTeam* ownTeam : own)
+            store.RemoveMember(ownTeam, botGuid);
+
         WorldPacket data(CMSG_ARENA_TEAM_ACCEPT);
         bot->GetSession()->HandleArenaTeamAcceptOpcode(data);
         SayText(bot, "arena_team_recruit_accept", "Gladly. Let's see what we can do together.");
