@@ -46,6 +46,7 @@ inline bool HearthErrandReason(std::string_view reason)
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
+constexpr char const* RUNE_REASON = "rune";  // class combat 2 KD4b: a runeforge, for a weapon without its rune
 // NQ32 (NQ.18): wanted stock bought at a vendor at hand (the repair and the training at hand keep their own words)
 constexpr char const* STOCK_REASON = "stock";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
@@ -56,7 +57,7 @@ constexpr char const* STRENGTH_EARN_REASON = "earn";
 
 inline bool OwnStopReason(std::string_view reason)
 {
-    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON;
+    return reason == TRAINING_REASON || reason == RIDING_REASON || reason == PET_REASON || reason == RUNE_REASON;
 }
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 // The questing test's setting (Playerbots.Test.QuestingOnly, questing WQ37): an option that does not serve levelling
@@ -367,9 +368,9 @@ inline CraftRun CraftRunOf(WorldTravel::ErrandSnapshot const& snapshot, WorldTra
 struct OwnStop
 {
     bool due{false};
-    std::uint32_t target{0};   // the need's trainer key, else its mount vendor; the pet's beast entry
+    std::uint32_t target{0};   // the need's trainer key, else its mount vendor; the pet's beast entry; the rune's spell
     Place place;               // the beast's spawn; a class trainer's: the spawn the journey was priced to (NQ25)
-    std::uint32_t entry{0};    // a class trainer's creature entry, with `place` (NQ25)
+    std::uint32_t entry{0};    // a class trainer's creature entry, a runeforge's object entry, with `place` (NQ25)
     float walkMinutes{-1.0f};  // < 0: none known; a class trainer's: the journey's (NQ7)
     bool safe{false};          // NR3, a sick bot's only: the walk stays in the bot's safe area (Vendor::safe)
 };

@@ -4246,6 +4246,35 @@ inline void OwnStops(std::vector<Check>& checks)
         farPlaced.training.walkMinutes == FAR_WALK && journeys == NeedBridge::TRAINER_SEARCHES,
         std::to_string(farPlaced.training.walkMinutes) + " min, " + std::to_string(journeys) + " journeys");
 
+    // Class combat 2 KD4b: a weapon without its rune (the map thread's due) is a trip of its own to the runeforge the
+    // journey reaches, named by the rune; training due with it names the one errand; no due rune, or no route to any
+    // forge, makes none
+    {
+        constexpr std::uint32_t RUNE = 53344;
+        constexpr std::uint32_t FORGE = 190557;
+        auto const runed = [&](Situation situation, bool due, std::uint32_t map)
+        {
+            situation.rune.due = due;
+            situation.rune.target = RUNE;
+            situation.forgesSeen = {{FORGE, -1.0f, false, {map, 5.0f, 0.0f, 0.0f}}};
+            NeedBridge::PlaceRuneStop(situation, bot.position, journey);
+            return situation;
+        };
+        Ranked const rune = Rank(bot, runed(base, true, KALIMDOR_MAP));
+        Ranked const right = Rank(bot, runed(base, false, KALIMDOR_MAP));
+        Ranked const noRoute = Rank(bot, runed(base, true, OUTLAND_MAP));
+        Ranked const withTraining = Rank(bot, runed(filled(base, {training(SPELL_PRICE, true)}), true, KALIMDOR_MAP));
+        Option const* const top = Top(rune);
+        Add(checks,
+            "own stop (KD4b): a weapon that lacks its rune is the trip to the forge the journey reaches; the right "
+            "rune or no route makes none; due training names the trip both share",
+            TopIs(rune, GoalKind::Errand, RUNE, RUNE_REASON) && top->trainerEntry == FORGE &&
+                top->place.map == KALIMDOR_MAP && top->level >= NeedLevel::Pressing && top->peaceful &&
+                !Has(right, GoalKind::Errand) && !Has(noRoute, GoalKind::Errand) &&
+                TopIs(withTraining, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && errands(withTraining) == 1,
+            Summary(rune) + " / " + Summary(right) + " / " + Summary(noRoute) + " / " + Summary(withTraining));
+    }
+
     // The trip of its own: pressing training is offered the trainer 45 minutes and a continent away (no price in
     // experience); a running order with little of its quest left keeps it waiting, the checkpoint takes it; one
     // ability waiting (wanted) makes no option however the trainer lies

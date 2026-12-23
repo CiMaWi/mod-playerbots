@@ -40,6 +40,7 @@
 #include "DungeonVisits.h"
 #include "DungeonWishRules.h"
 #include "EarnFeed.h"
+#include "EnchantPieces.h"
 #include "FarTaste.h"
 #include "Formulas.h"
 #include "FriendMgr.h"
@@ -787,6 +788,38 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
     return std::numeric_limits<float>::infinity();
 }
 
+// Class combat 2 KD4b: a death knight whose worn weapon lacks its rune, and each map's nearest runeforge (the bot's map
+// from where it stands, the others from its bind, as the class trainers), which the job prices by the journey
+// (NeedBridge::PlaceRuneStop). A few spell lookups; the forges only while a rune is due. Not for a sick bot
+void FillRuneStop(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation)
+{
+    std::vector<EnchantPieces::DueRune> const due = BankMail::RunesToCast(botAI, bot);
+    if (due.empty())
+        return;
+    situation.rune.due = true;
+    situation.rune.target = due.front().spell;
+    uint32 const here = bot->GetMapId();
+    std::vector<uint32> maps{here};
+    if (bot->m_homebindMapId != here)
+        maps.push_back(bot->m_homebindMapId);
+    for (uint32 const map : indexes.MapsWith(ServiceKind::Station))
+        if (map != here && map != bot->m_homebindMapId)
+            maps.push_back(map);
+    for (uint32 const map : maps)
+    {
+        bool const atBind = map != here;
+        for (Nearby const& found : indexes.StationNearest(
+                 CraftRules::Focus::RUNEFORGE, map, atBind ? bot->m_homebindX : bot->GetPositionX(),
+                 atBind ? bot->m_homebindY : bot->GetPositionY(), atBind ? bot->m_homebindZ : bot->GetPositionZ(), 1))
+        {
+            Service const& forge = indexes.services[found.index];
+            situation.forgesSeen.push_back(
+                {forge.entry, atBind ? -1.0f : WorldTravel::WalkMinutes(found.distance, bot->GetSpeed(MOVE_RUN)), false,
+                 Place{forge.mapId, forge.x, forge.y, forge.z}});
+        }
+    }
+}
+
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
 // first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the riding trainers, the vendors
 // that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its walk stays in its safe area. NQ7 (NQ.20): the
@@ -1074,6 +1107,8 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot, bool questing = fa
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr, questing);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
         FillOwnStopsSeen(bot, *indexes, goals ? goals->plan.get() : nullptr, situation, sick ? &*sick : nullptr);
+        if (!sick)
+            FillRuneStop(botAI, bot, *indexes, situation);
         // WS18g: its class trainers on its map within the errand walk and its riding trainers in reach, as services
         if (questing && !sick)
         {

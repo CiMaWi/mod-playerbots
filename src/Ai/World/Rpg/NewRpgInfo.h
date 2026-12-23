@@ -373,6 +373,10 @@ struct NewRpgInfo
         // queue's crafts looked at so far (one craft visit each, a bounded number per stop)
         bool craft{false};
         uint8 craftsTried{0};
+        // Class combat 2 KD4b: the stop is a runeforge, where a death knight puts the runes its weapons lack on; the
+        // casts started there
+        bool rune{false};
+        uint8 runesTried{0};
         // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
         bool auction{false};
     };

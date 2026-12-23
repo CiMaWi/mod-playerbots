@@ -688,6 +688,11 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                     order.trainer = goal.trainerEntry;
                     order.trainerPlace = PositionOf(goal.place);
                 }
+                else if (goal.reason == Goals::RUNE_REASON && goal.trainerEntry)
+                {
+                    order.forge = goal.trainerEntry;
+                    order.forgePlace = PositionOf(goal.place);
+                }
                 order.strengthGear = goal.reason == Goals::STRENGTH_GEAR_REASON;  // strength SG7: the buy trip
                 if (goal.kind == Goals::GoalKind::BuyBag)
                 {

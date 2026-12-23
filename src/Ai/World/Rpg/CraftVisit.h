@@ -10,9 +10,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "CraftRules.h"
 #include "Define.h"
+#include "EnchantPieces.h"
 #include "ObjectGuid.h"
 #include "Visit.h"
 
@@ -89,6 +91,13 @@ bool FireBurnsNear(Player* bot, uint32 focus);
 // it needs one) CraftRules::ChooseStation finds within reach yards (a cook: a burning fire or its own, WR15). tried
 // moves past the crafts looked at. False: none started
 bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach);
+// Class combat 2 KD4b, the bot's map thread: the runes a death knight's worn weapons lack (EnchantPieces::DueRunes)
+// that no record of a failed cast refuses; none for a bot that keeps no possessions. The planner's rune need, the
+// trip's forge stop and the cast there read it
+std::vector<EnchantPieces::DueRune> RunesToCast(PlayerbotAI* botAI, Player* bot);
+// The forge stop of an errand trip: one craft visit per due rune at the runeforge within reach yards, at most
+// RUNE_STOP_CASTS; tried counts them. rune is cleared once nothing is left to do there
+void RuneStop(PlayerbotAI* botAI, uint8& tried, float reach, bool& rune, bool& visited);
 // Economy EC40b, the bot's map thread: the bot knows the recipe, holds its tools and has its station within reach yards
 // (or lights it, WR15), so its bought inputs can be crafted where it stands; the reagents are not asked
 bool CanCraftHere(PlayerbotAI* botAI, Recipes::Recipe const& recipe, float reach);

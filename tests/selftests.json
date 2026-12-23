@@ -1309,6 +1309,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "rune-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "RUNE rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
             "file": "craft-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

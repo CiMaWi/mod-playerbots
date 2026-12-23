@@ -13,7 +13,6 @@
 
 #include "AccountMgr.h"
 #include "AiFactory.h"
-#include "DruidAiObjectContext.h"
 #include "AiObjectContext.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
@@ -22,6 +21,8 @@
 #include "ClassQuestCompletion.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "DruidAiObjectContext.h"
+#include "EnchantPieces.h"
 #include "EventLog.h"
 #include "EventLogFormat.h"
 #include "GemReader.h"
@@ -5768,12 +5769,16 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         if (!item || !item->GetOwner())
             continue;
 
-        if (item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
+        // Class combat 2 KD4b: a death knight's weapon gets its rune, whatever its quality, and no other enchant
+        uint32 const rune = EnchantPieces::RuneOf(bot, slot);
+        if (!rune && item->GetTemplate() && item->GetTemplate()->Quality < ITEM_QUALITY_UNCOMMON)
             continue;
-        int32 bestEnchantId = -1;
+        int32 bestEnchantId = rune ? static_cast<int32>(EnchantPieces::PermanentEnchantOf(rune)) : -1;
         float bestScore = 0;
         for (uint32 const& enchantSpell : enchantSpellIdCache)
         {
+            if (rune)
+                break;
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(enchantSpell);
             if (!spellInfo)
                 continue;

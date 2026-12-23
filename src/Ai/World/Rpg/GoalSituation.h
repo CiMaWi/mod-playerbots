@@ -331,6 +331,7 @@ struct Situation
     OwnStop training;         // NR14: the class trainer
     OwnStop riding;           // the riding trainer, or the mount vendor for a known rank
     OwnStop pet;              // a hunter's beast to tame
+    OwnStop rune;             // class combat 2 KD4b: the runeforge for a weapon without its rune (the map thread's due)
     // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the riding trainers and the
     // vendors that sell a mount for gold within the errand walk; the class trainers of the bot's class on every map,
     // map by map (the bot's map, the bind's, the others), each map's nearest first (NQ7: no walk cut, the job prices
@@ -338,6 +339,8 @@ struct Situation
     std::vector<StopSeen> trainersSeen;
     std::vector<StopSeen> mountVendorsSeen;
     std::vector<StopSeen> classTrainersSeen;
+    // KD4b, a due rune's only: each map's nearest runeforge, in the class trainers' map order
+    std::vector<StopSeen> forgesSeen;
     // The map thread left the list out: the last plan found none of its stops due (Planner FillOwnStopsSeen)
     bool trainersSkipped{false};
     bool mountVendorsSkipped{false};
