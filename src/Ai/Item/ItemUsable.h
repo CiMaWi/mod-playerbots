@@ -29,6 +29,11 @@ namespace Live
 struct Kept;
 }
 
+namespace Survival
+{
+struct Pick;
+}
+
 // The bot's usable list and its situation (item use plan WI15a, INTERFACE 2.3): what the bot wears and carries that
 // has a use effect, rebuilt when its bags, its gear or an enchantment change (PlayerScript hooks: a dirty mark, never
 // per tick), and the small snapshot the fight's triggers take. Map thread of the bot only.
@@ -89,6 +94,7 @@ struct BotUsable
     LiveRules::LossWindow loss;
     LiveRules::PlayerFight playerFight;
     std::shared_ptr<Live::Kept> liveKept;  // Live::Of's last readings
+    std::shared_ptr<Survival::Pick> flightPick;  // Survival::PickFor's last answer
 };
 
 // The list, rebuilt first when it is dirty; empty for a player without an AI
