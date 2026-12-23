@@ -54,7 +54,7 @@ constexpr std::array<TacticStrategyRow, 14> TACTIC_STRATEGY_ROWS = {{
 }};
 
 // The classes whose cleanses free a partner of crowd control: paladin 2, priest 5, shaman 7 (SharedDefines.h's
-// Classes; the number here keeps the header free of the core, so the tactics selftest compiles it alone)
+// Classes; the number here keeps the header free of the core, so tests/tactics-selftest compiles it alone)
 constexpr bool TacticCleanser(uint8 classId) { return classId == 2 || classId == 5 || classId == 7; }
 
 // Is the row's strategy in an engine built in this context for a bot with this mask

@@ -4569,6 +4569,12 @@ bool LeapServes(Player* bot, Unit const* target, float x, float y)
 
 bool EnemyCasts(Unit const* unit) { return unit->IsNonMeleeSpellCast(false, false, true); }
 
+bool HeldNear(Player* bot, Unit* enemy)
+{
+    return enemy && enemy->IsPlayer() && (enemy->isFrozen() || enemy->HasRootAura()) &&
+           bot->GetExactDist2d(enemy) < FightPlaceRules::HELD_YARDS;
+}
+
 void NoteTooClose(PlayerbotAI* botAI)
 {
     Store& store = StoreOf(botAI);

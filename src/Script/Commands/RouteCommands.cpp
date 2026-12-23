@@ -89,7 +89,7 @@ public:
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
             {"relog", HandleRouteRelogCommand, SEC_GAMEMASTER, Console::Yes},
             {"probe", HandleRouteProbeCommand, SEC_GAMEMASTER, Console::Yes},
-            {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
+            {"newborn", HandleRouteNewbornCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
             {"crew", HandleRouteCrewCommand, SEC_GAMEMASTER, Console::Yes},
@@ -773,22 +773,21 @@ public:
         return true;
     }
 
-    // `playerbots route clearevent <bot> <event>` (a test's fixture, upkeep WU35): deletes a random bot's manager
-    // event, e.g. its randomize event, so its timer has run out
-    static bool HandleRouteClearEventCommand(ChatHandler* handler, PlayerIdentifier target, std::string event)
+    // `playerbots route newborn <bot>` (a test's fixture): the persistent bot is marked as_player and not created, as
+    // the level-1 stream saves its characters, and goes on the manager's list as at its login
+    static bool HandleRouteNewbornCommand(ChatHandler* handler, PlayerIdentifier target)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
         Player* bot = botAI->GetBot();
-        if (sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()) != bot)
+        if (sRandomPlayerbotMgr.GetPlayerBot(bot->GetGUID()) != bot || !botAI->IsPersistentBot())
         {
-            handler->SendErrorMessage("ROUTE clearevent: {} is not a random bot", bot->GetName());
+            handler->SendErrorMessage("ROUTE newborn: {} is not a persistent bot", bot->GetName());
             return false;
         }
-        PLAYERBOT_CHECK_WORLD_THREAD("HandleRouteClearEventCommand");
-        sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), event, 0);
-        handler->PSendSysMessage("ROUTE clearevent: {} {} cleared", bot->GetName(), event);
+        sRandomPlayerbotMgr.MarkNewborn(bot);
+        handler->PSendSysMessage("ROUTE newborn: {} waits for its creation", bot->GetName());
         return true;
     }
 

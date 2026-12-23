@@ -16,8 +16,6 @@
 void WorldPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("world pvp retreat", {NextAction("flee attackers", ACTION_EMERGENCY + 1.0f)}));
-    // Open-world fights VW13: below the defensives that save a life now, above everything else
-    triggers.push_back(new TriggerNode("attacker at hand", {NextAction("hold off", ACTION_EMERGENCY + 0.5f)}));
 }
 
 bool WorldPvpRetreatTrigger::IsActive()

@@ -19,5 +19,6 @@ void GenericRogueNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trig
                                        { NextAction("sprint", ACTION_EMERGENCY + 1) }));
     triggers.push_back(new TriggerNode("enemy flagcarrier near",
                                        { NextAction("sprint", ACTION_EMERGENCY + 2) }));
+    triggers.push_back(new TriggerNode("gates open soon", {NextAction("stealth", 40.0f)}));
     triggers.push_back(new TriggerNode("often", { NextAction("unstealth", 30.0f) }));
 }

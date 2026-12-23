@@ -35,6 +35,8 @@ public:
     // Any thread: copies, by ordinal and by event id
     std::vector<PastRules::Statement> Statements(uint32 guid);
     std::vector<PastRules::Colour> Colours(uint32 guid);
+    // Any thread: the highest shared id of all statements, 0 for none (a new circle's id is above it, BotCircleMgr.h)
+    uint32 MaxSharedId();
     // World thread (the colour checks the bot's record row). None when applied and written
     PastRules::Refusal SetStatement(uint32 guid, PastRules::Statement statement);
     PastRules::Refusal Revise(uint32 guid, uint8 ordinal, uint8 version, std::string text);

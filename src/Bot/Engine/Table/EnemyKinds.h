@@ -36,9 +36,10 @@ enum Tool : std::uint32_t
     ManaAttack = 1u << 16,
     Reset = 1u << 17,   // clears the clocks of other tools
     Horror = 1u << 18,  // no ward and no tremor
-    Charm = 1u << 19    // charm and sleep: a tremor ends them, a ward does not stop them
+    Charm = 1u << 19,   // charm and sleep: a tremor ends them, a ward does not stop them
+    BigHeal = 1u << 20  // a heal, or what makes one instant, that turns a fight and has a clock
 };
-constexpr std::size_t TOOL_KINDS = 20;
+constexpr std::size_t TOOL_KINDS = 21;
 
 // How the enemy fights, as seen
 enum class Style : std::uint8_t
