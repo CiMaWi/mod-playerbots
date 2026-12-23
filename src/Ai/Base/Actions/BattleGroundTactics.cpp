@@ -4620,10 +4620,16 @@ void BGTactics::CheckWsgRouteProgress()
     if (_wsgStalledSamples < stalledSamplesLimit)
         return;
 
+    // Thrown or charged onto a slope no way leads from: down or over to the corridor in one leap
+    Position const to(next.x, next.y, next.z);
+    PathGenerator way(bot);
+    way.CalculatePath(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
     _wsgAvoidPath = _wsgPath;
     _wsgAvoidMs = now;
     ClearWsgRoute();
     ClearWsgLane();
+    if (way.GetPathType() & PATHFIND_NOPATH)
+        JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
 }
 
 bool BGTactics::MoveToWsgWaypoint()
