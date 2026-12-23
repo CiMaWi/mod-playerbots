@@ -11,6 +11,7 @@
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
 #include "BattlegroundIC.h"
+#include "BridgeNames.h"
 #include "Chat.h"
 #include "GameGraveyard.h"
 #include "ObjectAccessor.h"
@@ -565,6 +566,35 @@ void SidePlan::Fell(Player const* killer, Player const* killed)
     OneSide& side = _sides[killer->GetBgTeamId()];
     std::lock_guard<std::mutex> const lock(side.SightingLock);
     side.Sightings.Fell(IdOf(killer), killed->GetGUID().GetRawValue(), getMSTime());
+}
+
+SidePlan::Asked SidePlan::Ask(Player* person, OrderKind kind, std::string const& place, int number)
+{
+    BgSide::Order order;
+    order.From = IdOf(person);
+    order.Kind = kind;
+    order.Leads = person->GetGroup() && person->GetGroup()->IsLeader(person->GetGUID());
+    order.At = {person->GetPositionX(), person->GetPositionY()};
+    order.Number = number;
+    if (!place.empty())
+    {
+        std::vector<MapSide::Landmark> const marks = _map->Landmarks(person->GetBgTeamId());
+        std::vector<PlayerbotBridge::NameCandidate> names;
+        for (MapSide::Landmark const& mark : marks)
+            names.push_back({mark.Name, names.size(), Straight(mark.At, order.At)});
+
+        PlayerbotBridge::NameResult const match = PlayerbotBridge::ResolveName(place, names);
+        if (match.Kind == PlayerbotBridge::NameMatch::None)
+            return Asked::NoPlace;
+
+        order.At = marks[match.Index].At;
+    }
+
+    if (!_sides[person->GetBgTeamId()].Orders.Give(order, getMSTime()))
+        return Asked::Nothing;
+
+    _nextPassMs = getMSTime();
+    return Asked::Taken;
 }
 
 std::optional<Task> SidePlan::TaskOf(Player const* member) const

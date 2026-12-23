@@ -635,6 +635,20 @@ inline constexpr char const* GROUP_AIM_QUESTING = "questing";
 // How the act group_aim reads in the bot's state. {quest} stands for the parameter of that name.
 inline constexpr char const* GROUP_AIM_STATE = "making {quest} the party's aim";
 
+// The catalogue's sentence of the act side_order (battlegrounds VB20a), and of its parameters.
+inline constexpr char const* SIDE_ORDER_SENTENCE =
+    "In a battleground, have bots of your side do what the person you are talking to asks: the nearest that fit go.";
+inline constexpr char const* SIDE_ORDER_ORDER =
+    "guard a place, take it, help there, come with the person, or free: take their last order back.";
+inline constexpr char const* const SIDE_ORDER_WORDS[] = {"guard", "take", "help", "come", "free"};
+inline constexpr char const* SIDE_ORDER_PLACE =
+    "A place of this battleground by its name, or here: where the person is.";
+inline constexpr char const* SIDE_ORDER_HERE = "here";
+inline constexpr char const* SIDE_ORDER_NUMBER = "How many bots are asked for.";
+
+// How the act side_order reads in the bot's state. {order}, {place} stand for the parameters of that name.
+inline constexpr char const* SIDE_ORDER_STATE = "passing on the order to {order}: {place}";
+
 // The catalogue's sentence of the act share_quest.
 inline constexpr char const* SHARE_QUEST_SENTENCE = "Share a quest of your log with your group.";
 

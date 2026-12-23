@@ -164,6 +164,8 @@ struct AbilityRow
     // 8. A verb of the old wire form only (LC17a: attack_own_target, replaced by attack): out of the catalogue and of
     //    AbilityRows, not part of the hash.
     bool OldFormOnly = false;
+    // 9. Done in a battleground, and nowhere else; every other row is refused there.
+    bool InBattleground = false;
 };
 
 // Null for a verb without a row: the three without an effect (IsUnavailable) and any value outside the enum. Both
@@ -178,7 +180,7 @@ bool IsUnavailable(Intent operation);
 
 // The number of Intent values: the rows' verbs and the three without one (BridgeAbilities.cpp checks it against the
 // table). A new verb is appended to Intent, given its row and counted here; mod-ollama-chat asserts its own count.
-constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::GroupAim) + 1;
+constexpr std::size_t IntentCount = static_cast<std::size_t>(Intent::SideOrder) + 1;
 
 // The wire's verb of an operation: its row's name, else the word the three without a row have on the wire; empty for
 // a value outside the enum. FindIntent is the inverse: a row by name, then the three; none for any other word.

@@ -1080,6 +1080,8 @@ void TestOrders()
     Check(at(ST) == 5, "five to the stables");
     order(person, OrderKind::Guard, ST, 3);
     Check(at(ST) == 3, "the newer order replaces the older one");
+    book.Give({person.Id, OrderKind::Guard, false, NO_PLACE, AT[ST], 4}, board.State.NowMs);
+    Check(at(ST) == 4, "an order for a spot means the place that is there");
     order(person, OrderKind::Guard, ST, 12);
     Check(at(ST) == 6, "half of the bots at most");
     order(leader, OrderKind::WithMe, NO_PLACE, 9, true);

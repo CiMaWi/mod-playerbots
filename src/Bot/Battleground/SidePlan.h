@@ -53,6 +53,15 @@ public:
     // rule:number pairs with commas between them. False when it names no rule.
     bool Order(TeamId team, std::string const& order);
 
+    // World thread: what a person on this side asks of its bots, at a landmark by name, or, without one, where they are
+    enum class Asked : uint8
+    {
+        Taken,
+        NoPlace,
+        Nothing  // there was no order to take back
+    };
+    Asked Ask(Player* person, BgSide::OrderKind kind, std::string const& place, int number);
+
     // Any thread: the match is over
     void End() { _ended = true; }
     bool Ended() const { return _ended; }

@@ -52,6 +52,9 @@ public:
     // Before the tasks are handed out: drops what is over and puts the rest above everything else
     void Write(SideState const& state, std::vector<Task>& tasks)
     {
+        for (Standing& standing : _standing)
+            NamePlace(state, standing.What);
+
         std::erase_if(_standing, [&](Standing const& standing) { return IsOver(state, standing); });
         // Between two people the raid's leader wins, else who is nearer to where the bots are wanted
         std::stable_sort(
@@ -102,6 +105,22 @@ private:
     {
         Member const* const person = PersonOf(state, order.From);
         return person ? Straight(person->At, order.At) : std::numeric_limits<float>::max();
+    }
+
+    // Who gave it named a spot; when one of the map's places is there, that is meant
+    static void NamePlace(SideState const& state, Order& order)
+    {
+        if (order.Place != NO_PLACE || order.Kind == OrderKind::WithMe)
+            return;
+
+        for (std::vector<Place> const* const places : {&state.Places, &state.Named})
+        {
+            for (Place const& place : *places)
+            {
+                if (Straight(place.At, order.At) <= AT_PLACE)
+                    order.Place = place.Id;
+            }
+        }
     }
 
     static Place const* PlaceOf(SideState const& state, PlaceId id)
