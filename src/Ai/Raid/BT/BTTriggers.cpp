@@ -5,15 +5,17 @@
  */
 
 #include "BTTriggers.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 #include "BTHelpers.h"
 #include "EncounterHelpers.h"
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "Spell.h"
-#include <algorithm>
-#include <cmath>
-#include <vector>
 
 using namespace BtHelpers;
 using namespace EncounterHelpers;
@@ -231,7 +233,7 @@ bool TeronGorefiendCastsShadowOfDeathTrigger::IsActiveInEncounter()
     // Once the bolt is launched, nothing cancels it.
     Spell* shadow = gorefiend->FindCurrentSpellBySpellId(Id(BtSpells::SPELL_SHADOW_OF_DEATH));
     return shadow && shadow->getState() == SPELL_STATE_PREPARING &&
-        shadow->m_targets.GetUnitTargetGUID() == bot->GetGUID();
+           shadow->m_targets.GetUnitTargetGUID() == bot->GetGUID();
 }
 
 bool TeronGorefiendShouldPositionForVengefulSpiritTrigger::IsActiveInEncounter()
@@ -380,7 +382,7 @@ bool ReliquaryOfSoulsEssenceOfDesireCastingDeadenTrigger::IsActiveInEncounter()
 
     Spell* deaden = desire->FindCurrentSpellBySpellId(Id(BtSpells::SPELL_DEADEN));
     return deaden && deaden->getState() == SPELL_STATE_PREPARING &&
-        deaden->m_targets.GetUnitTargetGUID() == bot->GetGUID();
+           deaden->m_targets.GetUnitTargetGUID() == bot->GetGUID();
 }
 
 // Mother Shahraz
@@ -438,7 +440,7 @@ bool IllidariCouncilGathiosCastingJudgementOfCommandTrigger::IsActiveInEncounter
 
     Spell* judgement = gathios->FindCurrentSpellBySpellId(Id(BtSpells::SPELL_JUDGEMENT));
     return judgement && judgement->getState() == SPELL_STATE_PREPARING &&
-        judgement->m_targets.GetUnitTargetGUID() == bot->GetGUID() && PlayerbotAI::IsMainTank(bot);
+           judgement->m_targets.GetUnitTargetGUID() == bot->GetGUID() && PlayerbotAI::IsMainTank(bot);
 }
 
 bool IllidariCouncilMalandeCastingCircleOfHealingTrigger::IsActiveInEncounter()

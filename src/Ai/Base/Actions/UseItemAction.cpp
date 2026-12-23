@@ -21,6 +21,7 @@
 #include "LootObjectStack.h"
 #include "MountRules.h"
 #include "NewRpgHelpers.h"
+#include "NewRpgOutdoorPvP.h"
 #include "ObjectUse.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
@@ -492,7 +493,8 @@ bool UseHearthStone::Execute(Event event)
     return used;
 }
 
-bool UseHearthStone::isUseful() { return !bot->InBattleground(); }
+// A carried load of an objective is lost at a teleport (outdoor-pvp-objectives WOP17)
+bool UseHearthStone::isUseful() { return !bot->InBattleground() && !NewRpgOutdoorPvpAction::Carries(bot); }
 
 bool UseRandomRecipe::Execute(Event /*event*/)
 {

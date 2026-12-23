@@ -44,14 +44,15 @@ enum Kind : std::uint32_t
     Steer = 1u << 16,       // the steering layer's state changed, an entry of a high rank broke, or it handed back
     Work = 1u << 17,        // its work changed outside its check: its plan's job finished, its group's spot moved, a
                             // flight's end raised a danger for its order (logic cost LG17)
-    KindEnd = 1u << 18
+    AllyAura = 1u << 18,    // another unit's aura the bot can remove came onto a group member
+    KindEnd = 1u << 19
 };
 
 // What ends a wait an action asked for too (a meal, a pause), unless the bot casts: as upstream's combat edges did
 constexpr std::uint32_t URGENT = CombatBegin | CombatEnd | Died;
-// What comes unforeseen: the bot looks one reaction time after it. The rest (the end of its own action, what it
-// waits for, what it has watched coming) wakes it at once
-constexpr std::uint32_t SURPRISE = Damage | AuraOn | EnemyCast | AllyHurt;
+// What comes unforeseen: the bot looks a human's shortest reaction after it. The rest (the end of its own action, what
+// it waits for, what it has watched coming) wakes it at once
+constexpr std::uint32_t SURPRISE = Damage | AuraOn | EnemyCast | AllyHurt | AllyAura;
 // What ends a wait the quest order asked for (PlayerbotAIBase::SetOrderWait; logic cost LG17): the urgent edges and
 // what changes the order's work, a kill (its credit) and a change from outside. Any other wait an action asked for (a
 // meal, the hold after a kill) ends only at the urgent edges
@@ -63,10 +64,6 @@ inline bool EndsWait(std::uint32_t events, bool orderWait)
     return (events & (orderWait ? ORDER_WAIT_ENDS : URGENT)) != 0;
 }
 
-// The reaction time to a surprise where no reaction model times the bot (NaturalReaction.h does in its contexts,
-// per event; there the wake is at once): a simple visual reaction, times the bot's skill stretch
-constexpr std::uint32_t REACT_MIN_MS = 150;
-constexpr std::uint32_t REACT_MAX_MS = 350;
 // The regular check in combat outside the natural cadence's contexts (it was 500 ms as the only wake)
 constexpr std::uint32_t FALLBACK_COMBAT_MS = 1000;
 // A standing bot with work whose action neither took time nor named its wait looks again this soon
@@ -85,7 +82,7 @@ struct Wake
     std::uint32_t inMs = 0;  // the bot looks this long after its update saw the events
 };
 
-// The wake a set of events asks for. reactMs: the bot's reaction time to a surprise, 0 where a model times it.
+// The wake a set of events asks for. reactMs: how long after a surprise the bot looks (PlayerbotAI::EventReactMs).
 // One foreseen event among them and the bot looks at once
 inline Wake WakeFor(std::uint32_t events, std::uint32_t reactMs)
 {
@@ -174,6 +171,8 @@ inline char const* Name(std::uint32_t bit)
             return "enemy cast";
         case AllyHurt:
             return "ally hurt";
+        case AllyAura:
+            return "ally aura";
         case Kill:
             return "kill";
         case Hit:

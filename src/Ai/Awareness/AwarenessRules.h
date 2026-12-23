@@ -311,6 +311,7 @@ struct Seen
     // an enemy's (AW36b)
     bool guard = false;
     bool canAttackNow = false;   // a player of the other faction: the two may attack each other now
+    bool pvpFlagged = false;     // a player of the other faction with its PvP flag up (WorldPvp::ShowsEnemyFlag, WP66)
     std::int16_t levelDiff = 0;  // its level minus the bot's
     Rank rank = Rank::Normal;
     bool casts = false;
@@ -322,9 +323,11 @@ struct Seen
     float homeX = 0.0f;  // a creature's home
     float homeY = 0.0f;
     float homeZ = 0.0f;
-    float reachYards = 0.0f;  // a creature's aggro reach against this bot; 0 when it would not attack (a player)
+    // A creature's aggro reach against this bot, 0 when it would not attack. World PvP WP66: the reach of an enemy
+    // player the bot keeps away from (WorldPvp::MarkThreats), 0 for every other player; read it through HasReach
+    float reachYards = 0.0f;
     Busy busy = Busy::Idle;
-    std::uint64_t fightsGuid = 0;               // whom it fights, 0 for nobody
+    std::uint64_t fightsGuid = 0;               // whom it fights (FightLinkRules.h), 0 for nobody
     std::int16_t fightsIndex = NOT_IN_PICTURE;  // that unit's place in the array, or THE_BOT
     bool taggedByOther = false;
     bool inSight = true;  // line of sight; a unit behind a wall stays in the picture
@@ -346,7 +349,8 @@ struct Seen
     float wanderYards = 0.0f;
     // AT1a (AT.5), read by the join on the approach: the height band the engine allows it against this bot; whether
     // the end of the approach being judged (the target's place) sees it, the bot's own place being inSight; a
-    // wanderer's pace in yd/s, 0 when unknown. The defaults take every height and sight and the whole wander disc
+    // wanderer's pace in yd/s, 0 when unknown. The defaults take every height and sight and the whole wander disc.
+    // WP66: a player with a reach has a band too (InPlayersBand)
     float bandYards = NO_BAND_YARDS;
     bool endSees = true;
     float wanderSpeed = 0.0f;
@@ -418,10 +422,20 @@ inline float DistanceToDisc(Seen const& unit, float x, float y)
     return std::max(0.0f, PlanarDistance(unit.x, unit.y, x, y) - unit.estimateRadius);
 }
 
-// Its reach covers this point with this margin; a unit without reach (a player) covers nothing
+// A player has a reach only while the bot keeps away from it (WorldPvp::MarkThreats)
+constexpr bool HasReach(Seen const& unit) { return unit.reachYards > 0.0f; }
+
+// The points are planar, and a creature counts at any height. A player reaches only within its band of the height asked
+// about: one on a cliff or in the air far above is no danger
+inline bool InPlayersBand(Seen const& unit, float z)
+{
+    return unit.type != UnitType::Player || std::fabs(unit.z - z) <= unit.bandYards;
+}
+
+// Its reach covers this point with this margin; a unit without reach (HasReach) covers nothing
 inline bool Covers(Seen const& unit, float x, float y, float margin)
 {
-    return unit.reachYards > 0.0f && DistanceToDisc(unit, x, y) <= unit.reachYards + margin;
+    return HasReach(unit) && DistanceToDisc(unit, x, y) <= unit.reachYards + margin;
 }
 
 // The two discs come within this radius of each other
@@ -575,8 +589,7 @@ inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PIC
 enum class GridReason : std::uint8_t
 {
     None,
-    Cap,     // the full array left an enemy or a neutral out: the picture does not hold every unit near
-    Player,  // it holds a player of side Enemy or Neither: players stay the grid list's (AU.13, until AV10)
+    Cap,  // the full array left an enemy or a neutral out: the picture does not hold every unit near
     Count
 };
 
@@ -591,8 +604,8 @@ struct CandidateList
 };
 
 // The picture's possible targets before the value's own checks (attackable, the player rules, sight): every unit of
-// side Enemy or Neither that is neither the bot nor a critter, in the picture's order. A picture that left an enemy or
-// a neutral out, or holds such a player, lists nothing and asks the grid (Cap before Player)
+// side Enemy or Neither that is neither the bot nor a critter, in the picture's order, players among them (VW3). A
+// picture that left an enemy or a neutral out lists nothing and asks the grid
 inline CandidateList Candidates(Picture const& picture)
 {
     CandidateList list;
@@ -604,12 +617,6 @@ inline CandidateList Candidates(Picture const& picture)
         return list;
     }
     for (std::size_t i = 0; i < picture.count; ++i)
-        if (picture.units[i].type == UnitType::Player && picture.units[i].side != Side::Ally)
-        {
-            list.askGrid = GridReason::Player;
-            return list;
-        }
-    for (std::size_t i = 0; i < picture.count; ++i)
     {
         Seen const& unit = picture.units[i];
         if (unit.side == Side::Ally || unit.guid == picture.self.guid || unit.creatureType == CRITTER_TYPE)
@@ -617,6 +624,12 @@ inline CandidateList Candidates(Picture const& picture)
         list.slots[list.count++] = static_cast<std::uint8_t>(i);
     }
     return list;
+}
+
+// The full array left nobody out: every unit the bot sees within PICTURE_YARDS is in it
+inline bool HoldsEveryone(Picture const& picture)
+{
+    return std::all_of(picture.leftOut.begin(), picture.leftOut.end(), [](std::uint16_t count) { return count == 0; });
 }
 
 // Sets every link's slot from its guid, once after the last Admit: the bot is THE_BOT, a unit not kept NOT_IN_PICTURE
@@ -932,7 +945,7 @@ inline SceneCounts CountScene(Picture const& picture, std::uint64_t target)
         }
         // An evading creature would not attack now: its reach is the one it has at home (AW7)
         else if (unit.side == Side::Enemy && unit.guid != target && unit.busy != Busy::Dead &&
-                 unit.busy != Busy::Evading &&
+                 unit.busy != Busy::Evading && InPlayersBand(unit, picture.self.z) &&
                  (Covers(unit, picture.self.x, picture.self.y, 0.0f) ||
                   (slot >= 0 && Covers(unit, picture.units[slot].x, picture.units[slot].y, 0.0f))))
             ++counts.nearby;
@@ -1593,20 +1606,21 @@ struct PointAnswer
     bool inView = false;               // the picture can vouch for the point
     std::uint32_t weight = 0;          // AW12: the strength of the units that reach it
     std::uint32_t support = 0;         // AW12: the strength of the allies that stand by it (StandsBy)
+    std::uint8_t players = 0;          // WP66: of `reaching`, the players
 };
 
 inline bool operator==(PointAnswer const& a, PointAnswer const& b)
 {
     return a.clear == b.clear && a.reaching == b.reaching && a.nearest == b.nearest && a.clearance == b.clearance &&
            a.topLevelDiff == b.topLevelDiff && a.topRank == b.topRank && a.inView == b.inView && a.weight == b.weight &&
-           a.support == b.support;
+           a.support == b.support && a.players == b.players;
 }
 
-// It counts for a point: a living hostile creature that would attack this bot on sight, whatever it is busy with
+// It counts for a point: a living hostile creature that would attack this bot on sight, whatever it is busy with, and
+// (WP66, HasReach) a player the bot keeps away from, as dangerous while it fights a creature as before
 constexpr bool CountsForPoint(Seen const& unit)
 {
-    return unit.side == Side::Enemy && unit.type == UnitType::Creature && unit.reachYards > 0.0f &&
-           unit.busy != Busy::Dead;
+    return unit.side == Side::Enemy && unit.type != UnitType::Pet && HasReach(unit) && unit.busy != Busy::Dead;
 }
 
 // AW50 (§3.2): a creature's route ahead, from its place through the `nodes` points (`xs`, `ys`) in the order it walks
@@ -1699,7 +1713,7 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
             farthestEnemy = std::max(farthestEnemy, DistanceToDisc(unit, picture.self.x, picture.self.y));
         if (StandsBy(unit, x, y))
             answer.support += StrengthOf(unit);
-        if (!CountsForPoint(unit))
+        if (!CountsForPoint(unit) || !InPlayersBand(unit, picture.self.z))
             continue;
         unseenReach = std::max(unseenReach, unit.reachYards);
         if (skip && (*skip)[i])
@@ -1717,6 +1731,7 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
         answer.topRank = answer.reaching ? std::max(answer.topRank, unit.rank) : unit.rank;
         answer.weight += StrengthOf(unit);
         ++answer.reaching;
+        answer.players = static_cast<std::uint8_t>(answer.players + (unit.type == UnitType::Player ? 1 : 0));
     }
     answer.clear = answer.reaching == 0;
     // The enemies left out are no nearer than the farthest kept one (Admit keeps each side's nearest)
@@ -1947,10 +1962,11 @@ inline bool WanderArrives(Seen const& unit, Approach const& approach)
 //   (WanderArrives; the two discs are tested apart, which counts the wanderer wherever it can be and maybe more).
 // A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. Speed enters only the
 // wander's pace. AT1b: `endSees` stands for the unit's own, the end's sight being the judged target's. AT2a: the clause
-// that matched first, None when it does not join
+// that matched first, None when it does not join. WP66: a creature only; a player joins by its own choice, not by
+// proximity, and a target in its reach is another rule's question (WP67b)
 inline JoinClause ApproachClause(Seen const& unit, Approach const& approach, bool endSees)
 {
-    if (!CountsForPoint(unit) || (!unit.inSight && !endSees))
+    if (unit.type != UnitType::Creature || !CountsForPoint(unit) || (!unit.inSight && !endSees))
         return JoinClause::None;
     if (ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
         return JoinClause::Reach;
@@ -4006,10 +4022,11 @@ constexpr char const* Word(DeadReason reason)
 inline std::uint32_t RiseLine(double worth) { return StrengthKept(worth, 0, RISE_HEALTH_PCT, RESERVE); }
 
 // In view, at least one unit reaches the point and their weight is within the rise's line: what the ghost rises
-// beside after the wait (line 8), on an open or a closed way, a player's bot alike
+// beside after the wait (line 8), on an open or a closed way, a player's bot alike. WP66: never beside a player the bot
+// keeps away from, however weak
 inline bool TakeableAtRise(PointAnswer const& answer, double worth)
 {
-    return answer.inView && answer.reaching > 0 && answer.weight <= RiseLine(worth);
+    return answer.inView && answer.reaching > 0 && !answer.players && answer.weight <= RiseLine(worth);
 }
 
 // AS.64: at the danger wait's end the body is the less bad of two deadly places where the bot, rising at half health,
@@ -4207,9 +4224,11 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
         DeadReason healer = DeadReason::None;
         if (!facts.corpseHere)
             healer = DeadReason::CorpseAway;
-        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer)
+        // GC6 (GR.24): deaths in a row send no ghost to the healer while a living leader stands at its body
+        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer && !facts.leaderAtCorpse)
             healer = DeadReason::CorpseRunsExhausted;
-        else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer)
+        else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer &&
+                 !facts.leaderAtCorpse)
             healer = DeadReason::DeadlyGround;
         else if (facts.playerHold == PlayerHold::Healer)
             healer = DeadReason::CorpseCamped;

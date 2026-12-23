@@ -21,6 +21,8 @@
 #include "CheckMountStateAction.h"
 #include "EnchantPieces.h"
 #include "GemReader.h"
+#include "GlyphReader.h"
+#include "GlyphRules.h"
 #include "Group.h"
 #include "Item.h"
 #include "ItemBotFacts.h"
@@ -62,6 +64,7 @@ using ItemUse::CoatingStats;
 using ItemUse::InControl;
 using ItemUse::ItemsOf;
 using ItemUse::PoisonKindOf;
+using ItemUse::PoisonKindOfEnchant;
 using ItemUse::RoleOf;
 using ItemUse::ViewOfWeapon;
 using ItemUse::WeightsOf;
@@ -83,6 +86,14 @@ ItemUse::Ahead AheadOf(PlayerbotAI* botAI, Player* bot)
     return ItemUse::Ahead::None;
 }
 
+// The bot stands in a battleground or an arena: one it is only queued for is ahead too, so the way in is asked for
+// itself
+bool InMatch(Player* bot)
+{
+    Map const* map = bot->FindMap();
+    return map && map->IsBattlegroundOrArena();
+}
+
 // What the bot holds of the buff slots' items and the long auras on it, read in one pass each
 struct Holdings
 {
@@ -90,9 +101,11 @@ struct Holdings
     std::vector<ItemUse::Record> records;
     std::vector<std::uint32_t> auraGroups;
     std::vector<std::int32_t> auraAmounts;
-    std::array<std::uint32_t, 2> coat{};    // WI8b: the temporary enchantment on the main and the off hand, 0: none
-    std::vector<Item*> scrolls;             // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
-    std::vector<Item*> gems;                // WI22d: the gems in the bags
+    std::array<std::uint32_t, 2> coat{};  // WI8b: the temporary enchantment on the main and the off hand, 0: none
+    std::vector<Item*> scrolls;           // WPC36b: the enchant scrolls in the bags (EnchantPieces::ScrollSpellOf)
+    std::vector<Item*> gems;              // WI22d: the gems in the bags
+    std::vector<Item*> glyphs;            // economy EC62b: the glyphs in the bags, one stack per entry
+    std::vector<GlyphRules::HeldAnswer> glyphFor;  // per glyph, what it is for
     std::vector<std::uint32_t> worn;        // with a scroll or a gem held: the worn pieces, their enchants and gems
     std::vector<ItemUse::BuffReach> reach;  // WI21b: per list entry, a group buff's reach (ReadReach)
 };
@@ -110,6 +123,14 @@ void AddItem(Player* bot, Item* item, ItemUseIndex const& index, Holdings& held)
         held.scrolls.push_back(item);
     if (proto->Class == ITEM_CLASS_GEM)
         held.gems.push_back(item);
+    if (proto->Class == ITEM_CLASS_GLYPH && std::none_of(held.glyphs.begin(), held.glyphs.end(), [&](Item const* known)
+                                                         { return known->GetEntry() == item->GetEntry(); }))
+        // before the first answer (GlyphReader::Refresh, at the login) it is not held yet
+        if (std::optional<GlyphRules::HeldAnswer> const answer = GlyphReader::AnswerOf(bot, item->GetEntry()))
+        {
+            held.glyphs.push_back(item);
+            held.glyphFor.push_back(*answer);
+        }
     if (proto->Class != ITEM_CLASS_CONSUMABLE)
         return;
 
@@ -255,6 +276,11 @@ std::uint64_t SignatureOf(Holdings const& held)
         Mix(hash, gem->GetEntry());
         Mix(hash, gem->GetCount());
     }
+    for (std::size_t i = 0; i < held.glyphs.size(); ++i)
+    {
+        Mix(hash, held.glyphs[i]->GetEntry());
+        Mix(hash, static_cast<std::uint32_t>(held.glyphFor[i].use) << 8 | held.glyphFor[i].slot);
+    }
     for (std::uint32_t const value : held.worn)
         Mix(hash, value);
     for (ItemUse::BuffReach const& reach : held.reach)
@@ -289,6 +315,25 @@ GemPick PickGems(Player* bot, std::vector<Item*> const& gems)
     return pick;
 }
 
+// Economy EC62b: a row for each held glyph that stays in the bags, when its reason is new: a scribe's stock of glyphs
+// writes none again
+void WriteGlyphSkips(Player* bot, Holdings const& held, ItemUse::BuffState& state)
+{
+    std::vector<std::pair<std::uint32_t, GlyphRules::HeldFor>> skips;
+    for (std::size_t i = 0; i < held.glyphs.size(); ++i)
+    {
+        GlyphRules::HeldFor const use = held.glyphFor[i].use;
+        if (use == GlyphRules::HeldFor::Slot)
+            continue;
+        skips.emplace_back(held.glyphs[i]->GetEntry(), use);
+        if (std::find(state.glyphSkips.begin(), state.glyphSkips.end(), skips.back()) == state.glyphSkips.end())
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, "skip:glyph",
+                               use == GlyphRules::HeldFor::OtherGroup ? "other_group" : "stock", 0.0f, {},
+                               skips.back().first);
+    }
+    state.glyphSkips = std::move(skips);
+}
+
 // The bot the picker reads: its role and stat weights, level, what is ahead, its long auras, its spending traits.
 // BuffBot holds spans: its stat weights are read from the caller's weights, its auras from held; both outlive it
 ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held, ItemUse::Ahead ahead,
@@ -317,6 +362,11 @@ ItemUse::BuffBot BuffBotOf(PlayerbotAI* botAI, Player* bot, Holdings const& held
     buffBot.control = InControl(botAI, bot);
     buffBot.classMask = 1u << (bot->getClass() - 1);
     buffBot.reach = held.reach;
+    constexpr uint32 SPELL_MUTILATE_RANK_1 = 1329;
+    // class matchups VM10: in a battleground or an arena, or by the console's word; not while only queued, when the bot
+    // still fights creatures
+    buffBot.slows = ahead == ItemUse::Ahead::Battleground && (InMatch(bot) || !bot->InBattlegroundQueue());
+    buffBot.stacks = bot->HasSpell(SPELL_MUTILATE_RANK_1);  // the Assassination talent: Envenom spends the stacks
     return buffBot;
 }
 
@@ -351,8 +401,9 @@ std::vector<HandPick> PickCoats(Player* bot, ItemUse::BuffBot const& buffBot, Ho
             Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, COAT_SLOTS[hand]);
             if (!weapon)
                 continue;
-            ItemUse::CoatPick const pick = ItemUse::PickCoating(buffBot, coatList, held.records, coatStats,
-                                                                ViewOfWeapon(weapon), hand == 1, coatKinds);
+            ItemUse::CoatPick const pick =
+                ItemUse::PickCoating(buffBot, coatList, held.records, coatStats, ViewOfWeapon(weapon), hand == 1,
+                                     coatKinds, PoisonKindOfEnchant(held.coat[hand]));
             if (pick.index < 0)
                 continue;
             coats.push_back({pick, COAT_SLOTS[hand]});
@@ -368,6 +419,31 @@ bool Retries(ItemUse::Cause cause)
 {
     return cause == ItemUse::Cause::NotReady || cause == ItemUse::Cause::Busy || cause == ItemUse::Cause::InFight ||
            cause == ItemUse::Cause::Flight || cause == ItemUse::Cause::Seated || cause == ItemUse::Cause::Engine;
+}
+
+// A weapon's temporary enchantment, taken off for another
+struct WipedCoat
+{
+    std::uint32_t id;
+    std::uint32_t leftMs;
+    std::uint32_t charges;
+};
+
+WipedCoat WipeCoat(Player* bot, Item* weapon)
+{
+    // Taking the effect off writes the time left to the item
+    bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, false);
+    WipedCoat const coat{weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT),
+                         weapon->GetEnchantmentDuration(TEMP_ENCHANTMENT_SLOT),
+                         weapon->GetEnchantmentCharges(TEMP_ENCHANTMENT_SLOT)};
+    weapon->ClearEnchantment(TEMP_ENCHANTMENT_SLOT);
+    return coat;
+}
+
+void GiveCoatBack(Player* bot, Item* weapon, WipedCoat const& coat)
+{
+    weapon->SetEnchantment(TEMP_ENCHANTMENT_SLOT, coat.id, coat.leftMs, coat.charges);
+    bot->ApplyEnchantment(weapon, TEMP_ENCHANTMENT_SLOT, true);
 }
 
 // The queue's next pick: Check first (a refusal at Check writes no row), then Use (its one row)
@@ -405,14 +481,33 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
             item = bot->GetItemByEntry(next.entry);
         bool const onPiece = next.slot != ItemUse::BUFF_SELF;
         Item* weapon = onPiece ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, next.slot) : nullptr;
-        if (!item || (onPiece && !weapon) || getMSTimeDiff(state.queuedMs, nowMs) > ItemUse::BUFF_QUEUE_MS)
+        bool const late = getMSTimeDiff(state.queuedMs, nowMs) > ItemUse::BUFF_QUEUE_MS;
+        if (!item || (onPiece && !weapon) || late)
         {
+            // a glyph whose time ran out (a fight, a cast) is picked again at the next read
+            if (late && next.glyphSlot != ItemUse::NO_GLYPH)
+                state.signature = 0;
             state.queue.erase(state.queue.begin());
             continue;
         }
 
-        ItemUse::Request const request = weapon ? ItemUse::OnItem(item, weapon, ItemUse::Caller::Buff)
-                                                : ItemUse::OnSelf(item, ItemUse::Caller::Buff);
+        // a poison in another's place: the old one is wiped off when the bot can put the new one on, as a player
+        // cancels it; the engine's check asks a bare weapon, so a refusal gives it back below
+        std::optional<WipedCoat> wiped;
+        if (weapon && next.coat && weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT))
+        {
+            if (bot->IsInCombat() || bot->isMoving() || bot->IsNonMeleeSpellCast(false))
+            {
+                state.triedMs = nowMs;
+                return false;
+            }
+            wiped = WipeCoat(bot, weapon);
+        }
+
+        ItemUse::Request request = weapon ? ItemUse::OnItem(item, weapon, ItemUse::Caller::Buff)
+                                          : ItemUse::OnSelf(item, ItemUse::Caller::Buff);
+        if (next.glyphSlot != ItemUse::NO_GLYPH)
+            request.glyphSlot = next.glyphSlot;
         std::uint32_t engine = 0;
         ItemUse::Cause cause = ItemUse::Check(bot, request, &engine);
         // WPC36b: the core casts no item mounted; a player's client leaves a ground mount for the use (the hearth's
@@ -424,6 +519,8 @@ bool UseNext(Player* bot, ItemUse::BuffState& state, std::uint32_t nowMs)
             cause = ItemUse::Check(bot, request, &engine);
         }
         state.triedMs = nowMs;
+        if (wiped && cause != ItemUse::Cause::None)
+            GiveCoatBack(bot, weapon, *wiped);
         if (cause == ItemUse::Cause::None)
         {
             state.queue.erase(state.queue.begin());
@@ -468,7 +565,8 @@ bool BuffAheadTrigger::IsActive()
         return true;
 
     ItemUse::BuffState const& state = items->buffs;
-    if (static_cast<std::uint8_t>(AheadOf(botAI, bot)) != state.seenAhead || items->aheadSerial != state.seenSerial)
+    if (static_cast<std::uint8_t>(AheadOf(botAI, bot)) != state.seenAhead || InMatch(bot) != state.seenMatch ||
+        items->aheadSerial != state.seenSerial)
         return true;
 
     std::uint32_t const now = getMSTime();
@@ -483,10 +581,12 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     ItemUse::BuffState& state = items.buffs;
     std::uint32_t const now = getMSTime();
     ItemUse::Ahead const ahead = AheadOf(botAI, bot);
-    bool const changed =
-        !state.started || static_cast<std::uint8_t>(ahead) != state.seenAhead || items.aheadSerial != state.seenSerial;
+    bool const match = InMatch(bot);
+    bool const changed = !state.started || static_cast<std::uint8_t>(ahead) != state.seenAhead ||
+                         match != state.seenMatch || items.aheadSerial != state.seenSerial;
     state.started = true;
     state.seenAhead = static_cast<std::uint8_t>(ahead);
+    state.seenMatch = match;
     state.seenSerial = items.aheadSerial;
     // the next queued use; a buff meal holds the bot until its buff is there, a fight ends the wait
     auto const useNext = [&]
@@ -519,7 +619,10 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     std::vector<EnchantPieces::ScrollUse> const scrolls = EnchantPieces::ScrollUsesOf(botAI, held.scrolls);
     // WI22d: the held gems go into the one worn piece they gain most on, one socket request a read
     GemPick const gems = PickGems(bot, held.gems);
-    if (held.list.empty() && scrolls.empty() && held.gems.empty())
+    WriteGlyphSkips(bot, held, state);
+    bool const glyphs = std::any_of(held.glyphFor.begin(), held.glyphFor.end(), [](GlyphRules::HeldAnswer const& answer)
+                                    { return answer.use == GlyphRules::HeldFor::Slot; });
+    if (held.list.empty() && scrolls.empty() && held.gems.empty() && !glyphs)
         return false;
 
     ItemUse::BuffWeights weights{};
@@ -538,7 +641,7 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
         std::none_of(coats.begin(), coats.end(), [](HandPick const& hand) { return hand.pick.use; }) &&
         std::none_of(scrolls.begin(), scrolls.end(), [](EnchantPieces::ScrollUse const& use)
                      { return use.verdict == EnchantPieces::ScrollVerdict::Use; }) &&
-        !gems.socketing.piece)
+        !gems.socketing.piece && !glyphs)
         return false;
 
     ItemUse::BuffUse food;
@@ -562,8 +665,11 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
         ItemUse::UsableEntry const& entry = held.list[static_cast<std::size_t>(hand.pick.index)];
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, ItemUse::CoatChoice(hand.pick),
                            ItemUse::BuffReasonWord(hand.pick.reason), hand.pick.score, {}, entry.item.entry);
-        if (hand.pick.use)
-            state.queue.push_back(ItemUse::BuffUse{entry.item.guid, entry.item.entry, hand.slot});
+        if (!hand.pick.use)
+            continue;
+        ItemUse::BuffUse use{entry.item.guid, entry.item.entry, hand.slot};
+        use.coat = true;
+        state.queue.push_back(use);
     }
     for (EnchantPieces::ScrollUse const& use : scrolls)
     {
@@ -597,6 +703,20 @@ bool UseBuffItemsAction::Execute(Event /*event*/)
     }
     for (auto const& [entry, reason] : gems.skips)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, "skip:gem", reason, 0.0f, {}, entry);
+    // economy EC62b: the glyphs the active group lacks, each into its slot (over: the glyph it replaces, 0 none)
+    for (std::size_t i = 0; i < held.glyphs.size(); ++i)
+    {
+        GlyphRules::HeldAnswer const& answer = held.glyphFor[i];
+        if (answer.use != GlyphRules::HeldFor::Slot)
+            continue;
+        ItemUse::BuffUse use{held.glyphs[i]->GetGUID().GetRawValue(), held.glyphs[i]->GetEntry(), ItemUse::BUFF_SELF};
+        use.glyphSlot = answer.slot;
+        std::uint32_t const over = bot->GetGlyph(answer.slot);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::ItemBuff, "use:glyph", over ? "replaces" : "empty_slot",
+                           0.0f, {{"slot", static_cast<float>(answer.slot)}, {"over", static_cast<float>(over)}},
+                           use.entry);
+        state.queue.push_back(use);
+    }
     if (food.entry)
         state.queue.push_back(food);
     state.queuedMs = now;

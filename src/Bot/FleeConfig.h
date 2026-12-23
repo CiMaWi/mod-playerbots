@@ -9,13 +9,15 @@
 
 #include "Define.h"
 
-// The flight from attacking enemy players (Playerbots.Flee.*, FleeAttackersAction; PlayerbotAIConfig::Flee), read once
-// at config load. A bot that flees runs from the enemy players in PvP combat with it. Its flight ends as escaped when
-// it is out of PvP combat or EscapeYards from every one of them; as cornered when its nearest attacker got no farther
-// from it for CorneredSeconds (the best distance so far, in steps of 1 yd: a bot that cannot shake a pursuer turns and
-// fights; the time it cannot move, rooted or stunned, does not count, and the measure starts again when it can move);
-// or by its bound after BoundSeconds. After cornered or the bound it stands and fights and does not flee again in that
-// PvP combat. A persistent bot in the open world flees when it left its fight by its enthusiasm and an enemy player
+// The flight from attacking enemy players (Playerbots.Flee.*, FleeAttackersAction; PlayerbotAIConfig::Flee), read
+// once at config load. A bot that flees runs from the enemy players in PvP combat with it (a pet counts as its owner,
+// where the owner is). A flight begins within EscapeYards of the nearest one. It ends as escaped when the bot is out
+// of PvP combat or half as far again as EscapeYards from every one of them; as cornered when the nearest, within 10
+// yd, got no farther from it for CorneredSeconds (the best distance so far, in steps of 1 yd: a bot that cannot shake
+// a pursuer turns and fights; the time it cannot move, rooted or stunned, does not count, and the measure starts
+// again when it can move); or by its bound after BoundSeconds. After cornered or the bound it stands and fights and
+// does not flee again in that PvP combat. A persistent bot in the open world flees when it left its fight by its
+// enthusiasm and an enemy player
 // attacks it (WorldPvpConfig.h).
 struct FleeConfig
 {

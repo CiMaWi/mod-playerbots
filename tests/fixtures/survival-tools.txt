@@ -1,0 +1,44 @@
+# Survival tools of the class tables, first ranks, from the client's Spell table (3.3.5a, build 12340), one a line:
+# id | cooldown ms | channeled | casts | effect aura amount misc onEnemy (up to three, ;) | kind schools share size walk speed | name
+17 | 4000 | 0 | 0 | 6 69 44 127 0 | absorb 0 0 small free instant | Power Word: Shield
+498 | 180000 | 0 | 0 | 6 87 -50 127 0 | reduction 0 0.50 big free instant | Divine Protection
+633 | 1200000 | 0 | 0 | 67 0 0 0 0 | heal 0 0 small free instant | Lay on Hands
+642 | 300000 | 0 | 0 | 6 79 -50 127 0; 6 39 0 127 0; 6 39 1 126 0 | immunity 0 1.00 big free instant | Divine Shield
+689 | 0 | 1 | 0 | 6 53 10 0 1 | heal 0 0 small stops slow | Drain Life
+871 | 300000 | 0 | 0 | 6 87 -60 127 0 | reduction 0 0.60 big free instant | Shield Wall
+1022 | 300000 | 0 | 0 | 6 39 0 1 0; 6 25 0 0 0 | immunity 1 1.00 big stops instant | Hand of Protection
+1463 | 0 | 0 | 0 | 6 97 120 127 0 | absorb 0 0 small free instant | Mana Shield
+1966 | 10000 | 0 | 0 | 63 0 -150 0 1 | none 0 0 small free instant | Feint
+5246 | 120000 | 0 | 0 | 64 0 1 0 1; 6 7 1 0 1; 6 31 25 0 1 | control 0 0 small free instant | Intimidating Shout
+5277 | 180000 | 0 | 0 | 6 49 50 0 0 | avoidance 1 0.50 big free instant | Evasion
+5384 | 30000 | 0 | 0 | 6 66 0 0 0 | escape 0 0 small free instant | Feign Death
+5484 | 40000 | 0 | 1 | 6 7 0 0 1; 6 31 25 0 1 | control 0 0 small free slow | Howl of Terror
+5730 | 30000 | 0 | 0 | 28 0 50 3579 0 | none 0 0 small free instant | Stoneclaw Totem
+6789 | 120000 | 0 | 0 | 9 0 244 0 1; 6 7 0 0 1 | control 0 0 small free instant | Death Coil
+6940 | 120000 | 0 | 0 | 6 81 30 127 0 | reduction 0 0.30 big free instant | Hand of Sacrifice
+8122 | 30000 | 0 | 0 | 6 7 0 0 1; 6 31 25 0 1 | control 0 0 small free instant | Psychic Scream
+11426 | 30000 | 0 | 0 | 6 69 438 127 0 | absorb 0 0 small free instant | Ice Barrier
+12975 | 180000 | 0 | 0 | 3 0 30 0 0 | heal 0 0 big free instant | Last Stand
+19236 | 120000 | 0 | 0 | 10 0 263 0 0 | heal 0 0 small free instant | Desperate Prayer
+19263 | 90000 | 0 | 0 | 6 47 100 0 0; 6 287 100 0 0; 6 25 0 0 0 | avoidance 0 1.00 small stops instant | Deterrence
+20230 | 300000 | 0 | 0 | 6 4 0 0 0 | none 0 0 small free instant | Retaliation
+22812 | 60000 | 0 | 0 | 6 149 100 127 0; 6 87 -20 127 0; 6 42 1 0 0 | reduction 0 0.20 small free instant | Barkskin
+22842 | 180000 | 0 | 0 | 6 226 1 0 0; 3 0 3 0 0; 6 118 0 127 0 | heal 0 0 big free instant | Frenzied Regeneration
+30823 | 60000 | 0 | 0 | 6 42 15 0 0; 6 87 -30 127 0 | reduction 0 0.30 small free instant | Shamanistic Rage
+31224 | 90000 | 0 | 0 | 6 186 -90 126 0; 64 0 0 0 0; 6 87 0 1 0 | avoidance 126 0.90 small free instant | Cloak of Shadows
+33206 | 180000 | 0 | 0 | 6 87 -40 127 0; 6 235 65 0 0 | reduction 0 0.40 big free instant | Pain Suppression
+42650 | 600000 | 1 | 0 | 6 23 0 0 0; 6 87 -50 127 0; 77 0 1 0 0 | reduction 0 0.50 big stops slow | Army of the Dead
+45438 | 300000 | 0 | 0 | 6 12 0 0 0; 6 39 0 1 0; 6 39 1 126 0 | immunity 0 1.00 big stops instant | Ice Block
+46584 | 180000 | 0 | 0 | 77 0 46585 0 0; 3 0 52150 0 0 | none 0 0 small free instant | Raise Dead
+47585 | 120000 | 0 | 0 | 6 87 -90 127 0; 6 60 0 0 0 | reduction 0 0.90 big stops instant | Dispersion
+47788 | 180000 | 0 | 0 | 6 118 40 127 0; 6 69 50 127 0 | absorb 0 0 big free instant | Guardian Spirit
+48707 | 45000 | 0 | 0 | 6 69 75 126 0; 6 267 50 126 0 | absorb 126 0 small free instant | Anti-Magic Shell
+48743 | 120000 | 0 | 0 | 3 0 1 0 0; 1 0 0 0 0; 10 0 40 0 0 | heal 0 0 small free instant | Death Pact
+48792 | 120000 | 0 | 0 | 6 77 0 12 0; 6 4 1 0 0; 6 87 -30 127 0 | reduction 0 0.30 big free instant | Icebound Fortitude
+48982 | 60000 | 0 | 0 | 136 0 10 0 0 | heal 0 0 small free instant | Rune Tap
+49998 | 0 | 0 | 0 | 121 0 112 0 1; 31 0 75 0 1; 3 0 406 0 1 | heal 0 0 small free instant | Death Strike
+51052 | 120000 | 0 | 0 | 28 0 10000 28306 0 | none 0 0 small free instant | Anti-Magic Zone
+55233 | 60000 | 0 | 0 | 6 118 35 127 0; 6 34 15 0 0 | heal 0 0 small free instant | Vampiric Blood
+55694 | 180000 | 0 | 0 | 6 20 3 0 0; 6 77 0 31 0 | heal 0 0 big free instant | Enraged Regeneration
+61295 | 6000 | 0 | 0 | 10 0 639 0 0; 6 8 133 0 0 | heal 0 0 small free instant | Riptide
+61336 | 180000 | 0 | 0 | 6 4 30 14 0 | heal 0 0 big free instant | Survival Instincts

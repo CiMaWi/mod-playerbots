@@ -497,6 +497,19 @@ void Memory()
     n.Stamp(1, 5000, 0.35f);
     Check(!n.Recent(2, 6000), "a raw 0.35 is not remembered, whatever a skill-1 bot read");
 }
+
+// PvP targets VG9, VG11
+void AgainstPlayers()
+{
+    auto const is = [](Result result, bool use, Reason reason) { return result.use == use && result.reason == reason; };
+    Check(is(DecideForPlayer(1.0f, true), true, Reason::Player), "player: hurt and in reach: use");
+    Check(is(DecideForPlayer(0.51f, true), true, Reason::Player), "player: a little over half passes: use");
+    Check(is(DecideForPlayer(0.5f, true), false, Reason::Guarded), "player: half passes: guarded");
+    Check(is(DecideForPlayer(0.0f, false), false, Reason::Guarded), "player: the guard is named first");
+    Check(is(DecideForPlayer(1.0f, false), false, Reason::Reach), "player: out of reach");
+    Check(std::string(ReasonName(Reason::Reach)) == "reach" && std::string(ReasonName(Reason::Player)) == "player",
+          "player: the reasons' words");
+}
 }  // namespace
 
 int main()
@@ -508,6 +521,7 @@ int main()
     ErrorCurve();
     Laziness();
     Memory();
+    AgainstPlayers();
     std::cout << "cooldown-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

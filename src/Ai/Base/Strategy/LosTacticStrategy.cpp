@@ -46,7 +46,7 @@ LosParams BotLosParams(PlayerbotAI* botAI)
 {
     LosGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Speed = botAI->GetTactics().GetAttribute(BotAttribute::Speed);
     in.Wisdom = botAI->GetTactics().GetAttribute(BotAttribute::Wisdom);
@@ -185,20 +185,16 @@ void AbortRegain(PlayerbotAI* botAI, Player* bot, LosBotState& state, uint32 now
     LosAbortRegain(state);
 }
 
-// The sight refresh: what the bot cannot see now, at most once per LOS_REFRESH_MS and at most RaysPerSecond rays.
-// partnerLosLostMs counts for every healer while the harness counts (also where the tactic is off: A against B).
-void RefreshLos(PlayerbotAI* botAI, Player* bot, LosBotState& state, bool enabled, bool healer, uint32 nowMs)
+// The sight refresh: what the bot cannot see now, at most once per LOS_REFRESH_MS and at most RaysPerSecond rays. The
+// match record's partnerLosLostMs is sampled by Occasion, the same for a side with the tactic off
+void RefreshLos(PlayerbotAI* botAI, Player* bot, LosBotState& state, bool healer, uint32 nowMs)
 {
     if (state.RefreshMs && nowMs - state.RefreshMs < LOS_REFRESH_MS)
         return;
 
     PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Los::Sight") : nullptr);
     uint32 const lostMs = LosLostGapMs(state.PartnerLost, state.RefreshMs, nowMs);
-    if (lostMs)
-    {
-        state.PartnerLostMs += lostMs;
-        botAI->CountTactic(TacticCounter::PartnerLosLostMs, lostMs);
-    }
+    state.PartnerLostMs += lostMs;
 
     state.Params = BotLosParams(botAI);
     uint32 const budget = state.Params.RaysPerRefresh;
@@ -210,7 +206,7 @@ void RefreshLos(PlayerbotAI* botAI, Player* bot, LosBotState& state, bool enable
         seeGuid = LostPartner(bot, state.Want == LosWant::Partner ? state.SeeGuid : 0, budget, rays);
         want = seeGuid ? LosWant::Partner : LosWant::None;
     }
-    else if (enabled)
+    else
     {
         Unit* target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
         if (target && target->IsAlive() && target->IsInWorld() && target->GetMap() == bot->GetMap())
@@ -225,12 +221,6 @@ void RefreshLos(PlayerbotAI* botAI, Player* bot, LosBotState& state, bool enable
     }
 
     state.PartnerLost = want == LosWant::Partner;
-    if (!enabled)
-    {
-        state.RefreshMs = std::max(nowMs, 1u);
-        return;
-    }
-
     if (state.RegainStartMs && (want != state.Want || seeGuid != state.SeeGuid))
     {
         Unit* seen = ObjectAccessor::GetUnit(*bot, ObjectGuid(state.SeeGuid));
@@ -258,7 +248,7 @@ void RefreshLos(PlayerbotAI* botAI, Player* bot, LosBotState& state, bool enable
 }
 
 // Both triggers: refresh, then is the bot's regain for this want due now (and the tactic used in this window)?
-bool LosTriggerDue(PlayerbotAI* botAI, Player* bot, LosWant want, bool enabled)
+bool LosTriggerDue(PlayerbotAI* botAI, Player* bot, LosWant want)
 {
     uint32 const nowMs = getMSTime();
     LosBotState& state = LosState(botAI);
@@ -268,8 +258,8 @@ bool LosTriggerDue(PlayerbotAI* botAI, Player* bot, LosWant want, bool enabled)
         return false;
     }
 
-    RefreshLos(botAI, bot, state, enabled, want == LosWant::Partner, nowMs);
-    if (!enabled || state.Want != want)
+    RefreshLos(botAI, bot, state, want == LosWant::Partner, nowMs);
+    if (state.Want != want)
         return false;
 
     bool atPoint = false;
@@ -447,7 +437,7 @@ PillarParams const& BotPillarParams(PlayerbotAI* botAI, PillarBotState& state, u
 
     PillarGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Caution = botAI->GetTactics().GetAttribute(BotAttribute::Caution);
     state.Params = ComputePillarParams(sPlayerbotAIConfig.TacticPillar, in);
@@ -725,18 +715,15 @@ bool TargetOutOfLosTrigger::IsActive()
     if (!botAI->TacticEnabledHere(TacticId::Los) || PlayerbotAI::IsHeal(bot) || !PlayerbotAI::IsRanged(bot))
         return false;
 
-    return LosTriggerDue(botAI, bot, LosWant::Target, true);
+    return LosTriggerDue(botAI, bot, LosWant::Target);
 }
 
 bool PartnerOutOfLosTrigger::IsActive()
 {
-    // O(1) when the tactic is off and the harness does not count; with counting every healer with the strategy
-    // measures partnerLosLostMs (since CF.335 only a bot whose mask holds Los has it: a side without it reads 0)
-    bool const enabled = botAI->TacticEnabledHere(TacticId::Los);
-    if ((!enabled && !botAI->IsPvpTestCounting()) || !PlayerbotAI::IsHeal(bot))
+    if (!botAI->TacticEnabledHere(TacticId::Los) || !PlayerbotAI::IsHeal(bot))
         return false;
 
-    return LosTriggerDue(botAI, bot, LosWant::Partner, enabled);
+    return LosTriggerDue(botAI, bot, LosWant::Partner);
 }
 
 // "cast at me": a hard cast at the bot (an enemy's bar, PillarHardCast) that it hides from (known, or the random
@@ -746,6 +733,11 @@ bool PartnerOutOfLosTrigger::IsActive()
 bool CastAtMeTrigger::IsActive()
 {
     if (!botAI->TacticEnabledHere(TacticId::Pillar))
+        return false;
+
+    // Positioning VP17: with Hide the steering layer decides about each cast, so no cast has two owners. It hides no
+    // melee bot (FightStandRules::HidesHere): that one keeps this tactic
+    if (botAI->TacticEnabledHere(TacticId::Hide) && (PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsRanged(bot)))
         return false;
 
     uint32 const nowMs = getMSTime();
@@ -825,7 +817,8 @@ bool CastAtMeTrigger::IsActive()
 // paces the loop (a step at most every HoldMs: waited out silently); relocGuards counts the window's refusals.
 bool PillarStepTrigger::IsActive()
 {
-    if (!botAI->TacticEnabledHere(TacticId::Pillar) || !PlayerbotAI::IsRanged(bot))
+    if (!botAI->TacticEnabledHere(TacticId::Pillar) || botAI->TacticEnabledHere(TacticId::Hide) ||
+        !PlayerbotAI::IsRanged(bot))
         return false;
 
     uint32 const nowMs = getMSTime();

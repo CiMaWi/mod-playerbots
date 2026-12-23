@@ -5,7 +5,9 @@
  */
 
 #include "NewRpgStrategy.h"
+
 #include "NewRpgMultipliers.h"
+#include "NewRpgQuestGuard.h"
 
 NewRpgStrategy::NewRpgStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
@@ -116,6 +118,8 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
+    // Economy EC9b: below the loot looks (5.0) and the loot actions, above the grind pick (4.0) and every status action
+    triggers.push_back(new TriggerNode("kill on the way", {NextAction("kill on the way", 4.5f)}));
     // Above the status update (11), which would otherwise pick the next status first
     triggers.push_back(
         new TriggerNode(
@@ -135,9 +139,12 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
             }
         )
     );
+    // Below the loot (6 to 8), above the meals (4), which it leaves the bot while the giver is near
+    triggers.push_back(new TriggerNode("quest scene", {NextAction("guard quest scene", 5.5f)}));
 }
 
 void NewRpgStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
     multipliers.push_back(new NewRpgGrindMultiplier(botAI));
+    multipliers.push_back(new QuestSceneMultiplier(botAI));
 }

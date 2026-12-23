@@ -17,13 +17,22 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
+#include "SidePlan.h"
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target)
 {
     return !player || !target || !target->IsInWorld() || target->GetMap() != player->GetMap() || !target->IsAlive() ||
            target->HasSpiritOfRedemptionAura() ||
            (target->IsPlayer() && target->ToPlayer()->HasPlayerFlag(PLAYER_FLAGS_GHOST));
+}
+
+bool IsHiddenEnemyPlayer(Player const* player, Unit const* unit)
+{
+    if (!player || !unit || !unit->IsControlledByPlayer() || !unit->IsInWorld() || unit->GetMap() != player->GetMap())
+        return false;
+    return ReachRule::Hidden(true, player->IsFriendlyTo(unit), player->CanSeeOrDetect(unit));
 }
 
 bool IsValidWsgCarrier(Player const* player, Unit const* carrier, bool friendly)
@@ -69,6 +78,15 @@ bool IsWsgEscortTargetAllowed(PlayerbotAI* botAI, Unit const* target)
         return false;
     constexpr float carrierThreatRadius = 45.0f;
     constexpr float selfDefenseRadius = 15.0f;
+    // Its own fight holds an escort up while the carrier runs on into the next enemies
+    constexpr float besideCarrier = 25.0f;
+    std::optional<BgSide::Task> const task =
+        botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    // One that is held where it stands answers who is on it
+    bool const isHeld = bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || bot->HasAuraType(SPELL_AURA_MOD_ROOT);
+    if (task && task->Sticks && !bot->IsWithinDistInMap(carrier, besideCarrier) &&
+        !(isHeld && bot->IsWithinMeleeRange(target)))
+        return target->GetVictim() == carrier || target->IsWithinDistInMap(carrier, besideCarrier);
     return target->IsWithinDistInMap(carrier, carrierThreatRadius) || target->GetVictim() == carrier ||
            bot->IsWithinMeleeRange(target) ||
            (target->GetVictim() == bot && bot->IsWithinDistInMap(target, selfDefenseRadius));
@@ -118,6 +136,38 @@ bool IsWsgSupportTarget(PlayerbotAI* botAI, Unit const* target)
            bot->IsWithinLOSInMap(target);
 }
 
+// The side's task in the words of the old assignment, for its readers outside selectObjective (they go with VB11b)
+WsgTeamAssignment WsgTeamAssignmentValue::FromTask(BgSide::Task const& task) const
+{
+    using enum BgSide::TaskKind;
+    WsgTeamAssignment assignment;
+    assignment.Valid = true;
+    assignment.Escort = task.Key.Kind == Escort;
+    assignment.Defender = task.Key.Kind == Guard || task.Key.Kind == Relieve;
+    assignment.Attacker = task.Key.Kind == Take;
+    assignment.Returner = task.Key.Kind == Recover;
+    std::shared_ptr<SidePlan> const plan = SidePlans::Of(bot);
+    if (!plan)
+        return assignment;
+    for (auto const& [guid, player] : bot->GetBattleground()->GetPlayers())
+    {
+        if (player->GetBgTeamId() != bot->GetBgTeamId() || guid == bot->GetGUID())
+            continue;
+        assignment.Role += guid < bot->GetGUID();
+        if (!player->IsAlive())
+            continue;
+        std::optional<BgSide::Task> const other = plan->TaskOf(player);
+        if (!other)
+            continue;
+        assignment.Defenders += other->Key.Kind == Guard || other->Key.Kind == Relieve;
+        assignment.Escorts += other->Key.Kind == Escort;
+        assignment.EscortIndex += assignment.Escort && other->Key.Kind == Escort && guid < bot->GetGUID();
+    }
+    assignment.Defenders += assignment.Defender;
+    assignment.Escorts += assignment.Escort;
+    return assignment;
+}
+
 WsgTeamAssignment WsgTeamAssignmentValue::Calculate()
 {
     WsgTeamAssignment assignment;
@@ -140,6 +190,8 @@ WsgTeamAssignment WsgTeamAssignmentValue::Calculate()
     }
     if (bg->GetStatus() != STATUS_IN_PROGRESS)
         return assignment;
+    if (std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task"))
+        return FromTask(*task);
 
     BattlegroundWS* warsong = static_cast<BattlegroundWS*>(bg);
     ObjectGuid carrierGuid = warsong->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
@@ -180,8 +232,8 @@ WsgTeamAssignment WsgTeamAssignmentValue::Calculate()
                   return left < right;
               });
     uint32 teamSize = bots.size();
-    WSBotStrategy strategy = static_cast<WSBotStrategy>(BGTactics::GetBotStrategyForTeam(bg, bot->GetTeamId()));
-    uint32 targetDefenders = BGTactics::GetWsgDefenderCount(bg, bot->GetTeamId());
+    WSBotStrategy strategy = static_cast<WSBotStrategy>(BGTactics::OwnStrategy(bot));
+    uint32 targetDefenders = BGTactics::GetWsgDefenderCount(bot);
     uint32 targetAttackers = strategy == WS_STRATEGY_OFFENSIVE   ? WSG_ATTACKER_ROLES_OFFENSIVE
                              : strategy == WS_STRATEGY_DEFENSIVE ? WSG_ATTACKER_ROLES_DEFENSIVE
                                                                  : WSG_ATTACKER_ROLES_BALANCED;

@@ -1,0 +1,343 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Class matchups VM19: src/Ai/Awareness/EnemyForesightRules.h. The tables: every usual talent is a chosen tool of its
+// class, every sign stands once. By random fights against several enemies: a bot never watches more clocks than its
+// ability allows, what it dropped never decided more than what it kept, nothing is remembered beyond its time, a higher
+// ability keeps no less; full ability changes nothing and is never wrong. The answers from the surest no to the surest
+// yes, with the error of a clock on both sides. A wrong rule, the oldest clock gives way, must be caught. Exit code 1
+// on a failed check.
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <initializer_list>
+#include <iostream>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "EnemyForesightRules.h"
+
+using namespace EnemyPictureRules;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    ++(ok ? passed : failed);
+    if (!ok)
+        std::cout << "FAIL: " << what << "\n";
+}
+
+constexpr std::uint32_t DIVINE_SHIELD = 642;
+constexpr std::uint32_t LAY_ON_HANDS = 633;
+constexpr std::uint32_t KICK = 1766;
+constexpr std::uint32_t DEEP_FREEZE = 44572;
+constexpr std::uint8_t DWARF = 3;
+constexpr UnderMasks NONE_UNDER{};
+constexpr std::uint32_t PALADIN_JUDGED_MS = 5 * MS;
+
+std::vector<std::uint8_t> WeightsWatched(Memory const& memory, std::uint32_t nowMs)
+{
+    std::vector<std::uint8_t> weights;
+    for (Record const& record : memory.records)
+        for (Use const& use : record.uses)
+            if (Watched(use, nowMs))
+                weights.push_back(WeightOf(TOOLS[use.tool]));
+    std::sort(weights.rbegin(), weights.rend());
+    return weights;
+}
+
+// The wrong rule: of too many the one seen first goes
+void ForgetOldest(Memory& memory, Mind const& mind, std::uint32_t nowMs)
+{
+    while (WeightsWatched(memory, nowMs).size() > mind.clocks)
+    {
+        Use* oldest = nullptr;
+        for (Record& record : memory.records)
+            for (Use& use : record.uses)
+                if (Watched(use, nowMs) && (!oldest || Since(use.atMs, nowMs) > Since(oldest->atMs, nowMs)))
+                    oldest = &use;
+        oldest->state = UseState::Forgotten;
+    }
+}
+
+// Whether the clocks kept are the ones that decide most, after each of many uses
+template <class ForgetFn>
+bool KeepsTheWeighty(Mind const& mind, ForgetFn const& forget)
+{
+    std::mt19937 random(7);
+    for (int round = 0; round < 200; ++round)
+    {
+        std::uint32_t nowMs = 0xFFFFFFFFu - 60 * MS;  // the clock wraps in the fight
+        Memory memory;
+        for (int step = 0; step < 60; ++step)
+        {
+            nowMs += random() % (6 * MS);
+            Enemy const enemy{1 + random() % 5, static_cast<std::uint8_t>(1), Human, 80};
+            std::uint8_t const tool = static_cast<std::uint8_t>(random() % TOOLS.size());
+            if (TOOLS[tool].kinds & Reset)
+                continue;
+            NoteTool(Touch(memory, enemy, nowMs), tool, nowMs);
+            std::vector<std::uint8_t> const all = WeightsWatched(memory, nowMs);
+            forget(memory, mind, nowMs);
+            std::vector<std::uint8_t> const kept = WeightsWatched(memory, nowMs);
+            if (kept.size() != std::min(all.size(), mind.clocks) || !std::equal(kept.begin(), kept.end(), all.begin()))
+                return false;
+        }
+    }
+    return true;
+}
+
+void CheckTables()
+{
+    bool usual = true;
+    for (Usual const& row : USUALS)
+    {
+        std::uint8_t const tool = ToolOf(row.spell);
+        if (tool == NO_TOOL || TOOLS[tool].playerClass != row.playerClass || TOOLS[tool].has != Has::Chosen)
+        {
+            usual = false;
+            std::cout << "usual " << row.spell << " is no chosen tool of its class\n";
+        }
+    }
+    Check(usual, "every usual talent is a chosen tool of its class");
+
+    bool once = true;
+    for (Sign const& sign : SIGNS)
+        once = once && sign.tree >= 1 && sign.tree <= 3 &&
+               std::count_if(SIGNS.begin(), SIGNS.end(),
+                             [&sign](Sign const& other) { return other.spell == sign.spell; }) == 1;
+    Check(once, "every sign stands once, for a tree");
+    // a tool that is a sign and usual says the same tree in both
+    bool same = true;
+    for (Usual const& row : USUALS)
+        same = same && (!TreeOf(row.spell) || TreeOf(row.spell) == row.tree);
+    Check(same, "signs and usual talents agree on the tree");
+
+    auto const weight = [](std::uint32_t spell) { return WeightOf(TOOLS[ToolOf(spell)]); };
+    Check(weight(DIVINE_SHIELD) > weight(LAY_ON_HANDS) && weight(LAY_ON_HANDS) > weight(MEDALLION) &&
+              weight(MEDALLION) > weight(KICK) && weight(45438) == weight(DIVINE_SHIELD),
+          "the big ones weigh most");
+}
+
+void CheckMind()
+{
+    Mind last = MindOf(1);
+    Check(last.clocks == 1 && last.rememberMs < REMEMBER_WORST_MS + MS && last.errorPct >= 29,
+          "the weakest watches one");
+    bool rises = true;
+    for (std::uint8_t ability = 2; ability <= 99; ++ability)
+    {
+        Mind const mind = MindOf(ability);
+        rises =
+            rises && mind.clocks >= last.clocks && mind.rememberMs >= last.rememberMs && mind.errorPct <= last.errorPct;
+        last = mind;
+    }
+    Check(rises, "a higher ability keeps no less");
+    Check(last.clocks == CLOCKS_BEST && last.rememberMs <= REMEMBER_BEST_MS && last.errorPct == ERROR_BEST_PCT,
+          "the best watches many, not all");
+    Check(MindOf(0).errorPct == 0 && MindOf(0).rememberMs == KEEP_USE_MS && OffPct(MindOf(0), 12345) == 0,
+          "full ability is never wrong");
+
+    bool within = true;
+    int early = 0;
+    int late = 0;
+    Mind const weak = MindOf(1);
+    for (std::uint32_t draw = 0; draw < 1000; ++draw)
+    {
+        int const off = OffPct(weak, draw);
+        within = within && std::abs(off) <= weak.errorPct;
+        early += off > 0;
+        late += off < 0;
+    }
+    Check(within && std::abs(early - late) < 50, "the error is even on both sides");
+
+    // without the time limit, the number alone
+    for (std::size_t clocks : {1, 3, 7, 14})
+        Check(KeepsTheWeighty(Mind{clocks, KEEP_USE_MS, 0}, Forget), "keeps the weightiest " + std::to_string(clocks));
+    Check(!KeepsTheWeighty(Mind{3, KEEP_USE_MS, 0}, ForgetOldest), "the wrong rule is caught");
+}
+
+void CheckTime()
+{
+    Enemy const paladin{1, Paladin, Human, 80};
+    Memory memory;
+    std::uint32_t const start = 1000;
+    NoteTool(Touch(memory, paladin, start), ToolOf(DIVINE_SHIELD), start);
+    Memory full = memory;
+    Mind const weak = MindOf(1);
+    Forget(memory, weak, start + weak.rememberMs - 1);
+    Check(WeightsWatched(memory, start + weak.rememberMs - 1).size() == 1, "remembered until its time");
+    Forget(memory, weak, start + weak.rememberMs);
+    Check(WeightsWatched(memory, start + weak.rememberMs).empty() &&
+              memory.records.front().known.test(ToolOf(DIVINE_SHIELD)),
+          "then forgotten, but known");
+    Forget(full, MindOf(0), start + 250 * MS);
+    Check(WeightsWatched(full, start + 250 * MS).size() == 1, "full ability forgets nothing");
+}
+
+void CheckForesight()
+{
+    Enemy const paladin{1, Paladin, BloodElf, 80};
+    Expects const all;
+    std::uint32_t const now = 5000;
+    Look const look;
+    auto const chance =
+        [&](Record const* record, std::uint32_t kinds, std::uint32_t nowMs, Enemy const& enemy, Expects const& expects)
+    { return Foresee(enemy, look, record, Ask{kinds}, NONE_UNDER, expects, nowMs); };
+
+    Check(chance(nullptr, Immunity, now, paladin, all).chance == Chance::Ready, "a paladin may have its shield");
+    Check(chance(nullptr, Stealth, now, paladin, all).chance == Chance::None, "a paladin does not vanish");
+
+    Memory memory;
+    Record& record = Touch(memory, paladin, now);
+    std::uint8_t const shield = ToolOf(DIVINE_SHIELD);
+    ToolRow const& row = TOOLS[shield];
+    NoteTool(record, shield, now);
+    std::uint32_t const later = now + PALADIN_JUDGED_MS;
+    Foresight const spent = chance(&record, Immunity, later, paladin, all);
+    Check(spent.chance == Chance::Spent && spent.earliestMs == row.shortestS * MS - PALADIN_JUDGED_MS &&
+              spent.latestMs == row.longestS * MS - PALADIN_JUDGED_MS,
+          "its shield is spent, until its clocks");
+    if (row.shortestS < row.longestS)
+        Check(chance(&record, Immunity, now + row.shortestS * MS, paladin, all).chance == Chance::MayBe,
+              "between the clocks it may be back");
+    Check(chance(&record, Immunity, now + row.longestS * MS, paladin, all).chance == Chance::Ready, "then it is back");
+
+    // early and late by the error, and the picture's other answers agree with it
+    for (int off : {-30, 30})
+    {
+        NoteTool(record, shield, now, static_cast<std::int8_t>(off));
+        std::uint32_t const back = now + row.longestS * MS / 100 * static_cast<std::uint32_t>(100 - off);
+        Check(chance(&record, Immunity, back - 1, paladin, all).chance != Chance::Ready &&
+                  chance(&record, Immunity, back, paladin, all).chance == Chance::Ready,
+              "the error moves its return by " + std::to_string(off));
+        Check(!(KindsOf(paladin, &record, now + 1).ready & Immunity), "a wrong clock is still a clock");
+    }
+
+    // one of two ready is ready
+    Enemy const mage{2, Mage, Undead, 80};
+    Record& other = Touch(memory, mage, now);
+    NoteTool(other, ToolOf(45438), now);
+    Check(chance(&other, Immunity | Interrupt, later, mage, all).chance == Chance::Ready,
+          "the strongest answer counts");
+
+    // expectations
+    Check(chance(nullptr, Escape, now, Enemy{3, Priest, Human, 80}, Expects{true, false}).chance == Chance::Ready,
+          "a human has its birthright");
+    Check(chance(&other, Stun, later, mage, all).chance == Chance::None, "a mage of no known tree has no stun");
+    other.tree = 3;
+    Check(chance(&other, Stun, later, mage, all).chance == Chance::Expected, "a frost mage is expected to");
+    Check(chance(&other, Stun, later, mage, Expects{true, false}).chance == Chance::None, "not by one who knows less");
+    NoteTool(other, ToolOf(DEEP_FREEZE), later);
+    Check(chance(&other, Stun, later + 1, mage, all).chance == Chance::Spent, "seen used it is spent");
+
+    Enemy const priest{4, Priest, DWARF, 80};
+    Enemy const warlock{6, Warlock, Gnome, 80};
+    Check(chance(nullptr, BreakControl, now, warlock, all).chance == Chance::Expected, "a medallion is expected");
+    Check(chance(nullptr, BreakControl, now, warlock, Expects{false, true}).chance == Chance::None,
+          "not by a beginner");
+    Check(chance(nullptr, BreakControl, now, Enemy{6, Warlock, Gnome, 40}, all).chance == Chance::None,
+          "not on a low level");
+    Look const shadow{Form::Shadow, Weapon::Unknown};
+    Check(Foresee(priest, shadow, nullptr, Ask{Horror}, NONE_UNDER, all, now).chance == Chance::Expected,
+          "its form tells the tree");
+
+    // what works on a mate, and what can be pressed under a control
+    auto const asks = [&](Enemy const& enemy, Ask const& ask, UnderMasks const& under)
+    { return Foresee(enemy, look, nullptr, ask, under, all, now).chance; };
+    Enemy const warrior{5, Warrior, Orc, 80};
+    Check(asks(paladin, Ask{Defence, 0, Whom::Mate}, NONE_UNDER) == Chance::Ready, "a paladin protects a mate");
+    Check(asks(warrior, Ask{Defence, 0, Whom::Mate}, NONE_UNDER) == Chance::None, "a warrior's wall is its own");
+    Check(asks(warrior, Ask{Escape, 0, Whom::Mate}, NONE_UNDER) == Chance::Ready &&
+              asks(warrior, Ask{Escape, 0, Whom::Itself}, NONE_UNDER) == Chance::Expected,
+          "Intervene helps a mate, itself only the medallion");
+    UnderMasks under{};
+    under[ToolOf(DIVINE_SHIELD)] = Stun | Fear;
+    Check(asks(paladin, Ask{Immunity, Stun}, under) == Chance::Ready, "pressed in the stun");
+    Check(asks(paladin, Ask{Immunity, Stun | Silence}, under) == Chance::None, "not under both");
+    Check(asks(paladin, Ask{Defence, Stun}, under) == Chance::None, "the others are not");
+}
+
+// The spells as Spell.dbc has them (3.3.5a, build 12340)
+void CheckPress()
+{
+    auto const immune = [](std::initializer_list<std::int32_t> mechanics)
+    {
+        std::uint32_t kinds = 0;
+        for (std::int32_t const mechanic : mechanics)
+            kinds |= KindOfMechanic(mechanic);
+        return kinds;
+    };
+    std::uint32_t const every = LOSS_OF_CONTROL | Silence;
+    Press press{45438};
+    press.purges = true;
+    press.immuneSchools = 1 | 126;
+    Check(UnderOf(press) == every, "Ice Block under everything");
+    press.immuneSchools = 1;  // Hand of Protection
+    Check(UnderOf(press) == 0, "Hand of Protection under none, but what the physical school did");
+    press = Press{18499, true};
+    press.purges = true;
+    press.immuneKinds = immune({5, 14, 30});
+    Check(UnderOf(press) == (Silence | Fear), "Berserker Rage under a fear");
+    press = Press{1953};
+    press.purges = true;
+    press.immuneKinds = immune({12, 7});
+    Check(UnderOf(press) == Stun, "Blink under a stun, not under a silence");
+    press = Press{7744, true};
+    press.purges = true;
+    press.immuneKinds = immune({5, 10, 1});
+    Check(UnderOf(press) == (Silence | Fear | Charm), "Will of the Forsaken under fear, charm and sleep");
+    press = Press{48792, true};
+    press.immuneKinds = immune({12});
+    Check(UnderOf(press) == Silence, "Icebound Fortitude not in a stun: it purges nothing");
+    Check(UnderOf(Press{30823, true, true}) == (Silence | Stun), "a stun alone allows no horror");
+    Check(UnderOf(Press{33206, true, true}) == Silence, "Pain Suppression asks for a glyph");
+    Check(UnderOf(Press{19244}) == every, "a pet acts while its owner cannot");
+    Check(UnderOf(Press{MEDALLION, true}) == every, "the medallion under everything");
+}
+
+void CheckStates()
+{
+    Enemy const rogue{7, Rogue, Human, 80};
+    Memory memory;
+    std::uint32_t const now = 9000;
+    Record& record = Touch(memory, rogue, now);
+    NoteTool(record, ToolOf(5277), now);   // Evasion
+    NoteTool(record, ToolOf(59752), now);  // Every Man for Himself
+    NoteTool(record, ToolOf(2983), now);   // Sprint
+    NoteTool(record, ToolOf(14185), now);  // Preparation
+    Back const defence = BackOf(record, Defence, now + 1);
+    Check(defence.known && defence.latestMs == 0, "a reset tool is known to be back");
+    Check(BackOf(record, Escape, now + 1).latestMs == 0, "and is the first of its kind back");
+    Check(Foresee(rogue, Look{}, &record, Ask{Defence}, NONE_UNDER, Expects{}, now + 1).chance == Chance::Ready,
+          "and ready");
+
+    NoteTool(record, ToolOf(5277), now);
+    Forget(memory, Mind{0, KEEP_USE_MS, 0}, now + 1);
+    Use const* const use = UseOf(&record, ToolOf(5277));
+    Check(use && use->state == UseState::Forgotten && !BackOf(record, Defence, now + 1).known &&
+              !OnCooldown(TOOLS[ToolOf(5277)], use, now + 1),
+          "a forgotten use tells no clock, but stays seen");
+}
+}  // namespace
+
+int main()
+{
+    CheckTables();
+    CheckMind();
+    CheckTime();
+    CheckForesight();
+    CheckPress();
+    CheckStates();
+    std::cout << "enemy-foresight: " << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}

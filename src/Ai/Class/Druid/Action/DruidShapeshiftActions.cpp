@@ -32,13 +32,15 @@ SpellInfo const* ForbiddenInForm(PlayerbotAI* botAI, std::string const& spell)
 }
 
 // Whether the spell's cast at the target (null: the bot itself) would be refused now, out of the form. First what
-// PlayerbotAI::CastSpell lets wait: the bot walks or walks first and a move breaks the cast, or it turns to the target
-// first (only a standing bot under the natural facing turns, else it snaps round and casts). Then the core's own test
-// without the form: CanCastSpell cannot tell, since the core answers "wrong form" before it reads the range
+// PlayerbotAI::CastSpell lets wait: the bot walks, walks first or its stance waits and a move breaks the cast, or it
+// turns to the target first (only a standing bot under the natural facing turns, else it snaps round and casts). Then
+// the core's own test without the form: CanCastSpell cannot tell, since the core answers "wrong form" before it reads
+// the range
 bool CastRefused(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
 {
     Player* const bot = botAI->GetBot();
-    if ((bot->isMoving() || Steering::FightWalkFirst(botAI)) && Steering::MoveBreaks(info, info->CalcCastTime(bot)))
+    if ((bot->isMoving() || Steering::FightWalkFirst(botAI) || Steering::StandWaits(botAI, info)) &&
+        Steering::MoveBreaks(info, info->CalcCastTime(bot)))
         return true;
 
     if (target && target != bot && (info->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT) &&

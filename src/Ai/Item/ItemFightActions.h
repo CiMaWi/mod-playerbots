@@ -41,6 +41,7 @@ class UseCablesAction : public MovementAction
 public:
     UseCablesAction(PlayerbotAI* botAI) : MovementAction(botAI, "use cables") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
 
 private:
@@ -61,6 +62,7 @@ class UseGroupObjectAction : public MovementAction
 public:
     UseGroupObjectAction(PlayerbotAI* botAI) : MovementAction(botAI, "use group object") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     // The gain test over the objects near; writes the no-gain rows
     bool isUseful() override;
@@ -97,6 +99,7 @@ class RepairAtSummonedAction : public MovementAction
 public:
     RepairAtSummonedAction(PlayerbotAI* botAI) : MovementAction(botAI, "repair at summoned") {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool isUseful() override;
 

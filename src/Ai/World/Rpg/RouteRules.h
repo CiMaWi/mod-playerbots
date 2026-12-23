@@ -121,6 +121,19 @@ constexpr float UNREACHED = std::numeric_limits<float>::infinity();
 constexpr float NOT_SEARCHED = -1.0f;
 constexpr std::uint32_t FLY_MAP_OUTLAND = 530;  // the two maps 3.3.5 lets players fly on
 constexpr std::uint32_t FLY_MAP_NORTHREND = 571;
+// The maps of the open world a route may cross: the continents, the Deeprun Tram and the Ebon Hold. A map that is not
+// one of them is an instance: a way into it or on in it is fine, but no way through it (Stratholme's two entrances
+// would save a road and cost a dungeon)
+constexpr bool OpenWorld(std::uint32_t mapId)
+{
+    return mapId == 0 || mapId == 1 || mapId == 369 || mapId == FLY_MAP_OUTLAND || mapId == FLY_MAP_NORTHREND ||
+           mapId == 609;
+}
+// Whether a link leaves an instance for the open world on a route that began outside: the way through
+constexpr bool ThroughInstance(std::uint32_t startMap, std::uint32_t fromMap, std::uint32_t toMap)
+{
+    return OpenWorld(startMap) && !OpenWorld(fromMap) && OpenWorld(toMap);
+}
 constexpr float FLY_OVERHEAD_SECONDS = 10.0f;  // a fly leg's mount cast, steep climb and descent, and dismount
 // A walk between two road nodes counts this share of its walk seconds in the route's choice (PA117j, PA.26 item 4:
 // bots prefer roads on longer trips); the seconds a route reports stay the walk's
@@ -1285,6 +1298,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             std::uint32_t fare = 0;
             float seconds = LinkSeconds(graph, link, bot, params, runSpeed, swimSpeed, fare);
             if (seconds < 0.0f || graph.OffWaitStop(link))
+                continue;
+            if (ThroughInstance(start.mapId, graph.GetNode(vertex).mapId, graph.GetNode(link.to).mapId))
                 continue;
             float discount = RoadDiscount(graph, link, runSpeed, swimSpeed);
             if (TravelGraph::IsWaitPointLink(link) && (waitEntered || (!stop && !graph.GetNode(link.to).waitStop)))

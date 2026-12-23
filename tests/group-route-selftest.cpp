@@ -53,6 +53,7 @@
 #include "NodeZones.h"
 #include "PlannerIndexes.h"
 #include "PlannerRouteCost.h"
+#include "PortableRandom.h"
 #include "QuestFields.h"
 #include "QuestGroupRules.h"
 #include "QuestRoute.h"
@@ -1730,8 +1731,13 @@ void Generate(Gen& gen, World& world)
     std::uint32_t const nodes = static_cast<std::uint32_t>(side * side);
     for (std::uint32_t c = 0; c < CREATURES; ++c)
         for (int n = gen.Int(1, 2); n > 0; --n)
-            world.Spawn(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))), FIRST_CREATURE + c,
-                        gen.Int(3, 8));
+        {
+            // where a call takes several draws they are made last argument first, as MSVC evaluates them: the worlds,
+            // and UNCHANGED_HASH below, are then the same with every compiler
+            int const level = gen.Int(3, 8);
+            std::uint32_t const node = static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes)));
+            world.Spawn(node, FIRST_CREATURE + c, level);
+        }
     for (std::uint32_t n = 0; n < NPCS; ++n)
         world.Npc(static_cast<std::uint32_t>(gen.Int(1, static_cast<int>(nodes))), FIRST_NPC + n);
     int const quests = gen.Int(2, 7);
@@ -1745,10 +1751,11 @@ void Generate(Gen& gen, World& world)
                              [creature](auto const& kill) { return kill.first == creature; }))
                 kills.emplace_back(creature, static_cast<std::uint32_t>(gen.Int(2, 8)));
         }
-        world.Quest(FIRST_QUEST + static_cast<std::uint32_t>(q), static_cast<std::uint32_t>(gen.Int(1, 4)), kills,
-                    FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1)),
-                    FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1)),
-                    gen.Chance(0.5f) ? QuestFlag::SHAREABLE : 0);
+        auto const flags = gen.Chance(0.5f) ? QuestFlag::SHAREABLE : 0;
+        std::uint32_t const ender = FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1));
+        std::uint32_t const giver = FIRST_NPC + static_cast<std::uint32_t>(gen.Int(0, NPCS - 1));
+        std::uint32_t const level = static_cast<std::uint32_t>(gen.Int(1, 4));
+        world.Quest(FIRST_QUEST + static_cast<std::uint32_t>(q), level, kills, giver, ender, flags);
     }
 }
 
@@ -1766,8 +1773,9 @@ Bot GenerateBot(Gen& gen, World const& world, std::uint64_t guid, std::uint32_t 
                 slot.state = QuestPlan::SLOT_COMPLETE;
             log.push_back(slot);
         }
-    Bot bot = MakeBot(world, guid, static_cast<std::uint8_t>(gen.Int(8, 12)), node, std::move(log),
-                      gen.Chance(0.3f) ? RUN_SPEED * 2.0f : RUN_SPEED);
+    float const speed = gen.Chance(0.3f) ? RUN_SPEED * 2.0f : RUN_SPEED;
+    std::uint8_t const level = static_cast<std::uint8_t>(gen.Int(8, 12));
+    Bot bot = MakeBot(world, guid, level, node, std::move(log), speed);
     return bot;
 }
 
@@ -1925,7 +1933,7 @@ void AwayAcross(World const& world, std::vector<Bot> bots, Gen& gen, std::size_t
     std::vector<std::size_t> order(bots.size());
     for (std::size_t i = 0; i < order.size(); ++i)
         order[i] = i;
-    std::shuffle(order.begin(), order.end(), gen.random);
+    PortableRandom::Shuffle(order.begin(), order.end(), gen.random);
     std::vector<EliteQuest::Fighter> present;
     for (std::size_t i = 0; i < bots.size(); ++i)
     {
@@ -2173,7 +2181,8 @@ void MapsAcross(Gen& gen, std::size_t w, MapCounts& counts)
             world.Node(next, SPACING * static_cast<float>(k), 0.0f, static_cast<std::uint32_t>(m));
             if (k)
                 world.Link(next - 1, next);
-            world.Spawn(next, FIRST_CREATURE + static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1)), gen.Int(3, 8));
+            int const level = gen.Int(3, 8);
+            world.Spawn(next, FIRST_CREATURE + static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1)), level);
             mapNodes[m].push_back(next);
         }
     if (!world.Plant())

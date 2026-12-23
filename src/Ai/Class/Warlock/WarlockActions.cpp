@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "EnemyPicture.h"
 #include "Event.h"
 #include "Item.h"
 #include "ObjectGuid.h"
@@ -23,10 +24,10 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "Unit.h"
-#include "WarlockTriggers.h"
 #include "Upkeep.h"
 #include "WarlockShards.h"
 #include "WarlockTap.h"
+#include "WarlockTriggers.h"
 
 // Affliction drains as its execute while under 26 shards. The other specs drain only for a shard (upkeep WU7b): a
 // warlock not granted the handed-out shard gets its shards from Drain Soul alone, up to a few for its pet, stones
@@ -45,9 +46,12 @@ bool CastSoulFireAction::isUseful()
                                          botAI->HasAura("decimation", bot));
 }
 
-// Life Tap costs health: allowed while health stands above the medium line (KC.33)
+// Life Tap costs health: allowed while health stands above the medium line (KC.33), and with enemy players about only
+// once the mana runs out
 bool CastLifeTapAction::isUseful()
 {
+    if (EnemyPicture::Around(botAI).may && !WarlockTap::ManaAsksAmongPlayers(AI_VALUE2(uint8, "mana", "self target")))
+        return false;
     return WarlockTap::HealthAllows(AI_VALUE2(uint8, "health", "self target"), sPlayerbotAIConfig.MediumHealth);
 }
 
@@ -116,8 +120,11 @@ bool CastHowlOfTerrorAction::isUseful()
     if (!CastSpellAction::isUseful())
         return false;
 
-    Unit* target = GetTarget();
     uint32 const spellId = AI_VALUE2(uint32, "spell id", getSpell());
+    if (botAI->GetTacticContext() != TacticContext::Pve)
+        return EnemyPicture::FearReaches(botAI, spellId);
+
+    Unit* target = GetTarget();
     SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!target || !info || !info->Effects[EFFECT_0].HasRadius())
         return false;

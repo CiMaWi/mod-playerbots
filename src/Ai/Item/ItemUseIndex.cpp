@@ -172,7 +172,10 @@ ItemUse::ItemData ItemDataOf(ItemTemplate const& proto, std::uint8_t spellIndex,
     data.inventoryType = Clamped<std::uint8_t>(proto.InventoryType);
     data.itemLevel = Clamped<std::uint16_t>(proto.ItemLevel);
     data.conjured = proto.HasFlag(ITEM_FLAG_CONJURED);
-    data.notInArena = proto.HasFlag(ITEM_FLAG_NOT_USEABLE_IN_ARENA);
+    // the core's rule for an item used in an arena: consumables only with the flag that lets them in
+    data.notInArena =
+        proto.HasFlag(ITEM_FLAG_NOT_USEABLE_IN_ARENA) ||
+        (proto.Class == ITEM_CLASS_CONSUMABLE && !proto.HasFlag(ITEM_FLAG_IGNORE_DEFAULT_ARENA_RESTRICTIONS));
     data.requiredLevel = Clamped<std::uint8_t>(proto.RequiredLevel);
     data.skill = Clamped<std::uint16_t>(proto.RequiredSkill);
     data.skillRank = Clamped<std::uint16_t>(proto.RequiredSkillRank);

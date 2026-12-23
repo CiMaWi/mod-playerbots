@@ -36,10 +36,12 @@ public:
 
 private:
     bool HandleBattlegroundSpiritHealer();
-    bool ShouldAutoRelease() const;
+    bool ShouldAutoRelease();
+    std::uint32_t SecondsSinceGroupFight();
     bool ShouldDelayBattlegroundRelease() const;
 
     time_t m_bgGossipTime = 0;
+    time_t m_groupFightTime = 0;  // GC6: the last time a group member on the dead bot's map was seen in a fight
 };
 
 class RepopAction : public SpiritHealerAction
