@@ -17,6 +17,7 @@
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
+#include "Tune.h"
 #include "ReactionKeys.h"
 #include "SkillConfig.h"
 #include "Spell.h"
@@ -363,7 +364,7 @@ float SkillMultiplier::GetValue(Action* action)
 
     if (botAI->GetBotSkill().Full())
         return 1.0f;
-    if (category == SkillNoticeCategory::CrowdControl && ControlTrial::Of(botAI).nodelay > 0.0f)
+    if (category == SkillNoticeCategory::CrowdControl && Tune::Value(botAI, Tune::Key::CcNoDelay, false))
         return 1.0f;
 
     if (!bot->IsInCombat() && !AnswersFight(actionClass, action))

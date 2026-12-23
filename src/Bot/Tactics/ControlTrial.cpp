@@ -23,6 +23,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "ReachRule.h"
+#include "Tune.h"
 
 namespace
 {
@@ -251,7 +252,7 @@ bool ControlTrial::RowOff(PlayerbotAI* botAI, std::string const& action)
                                                 "strangulate on enemy healer"};
     if (action.starts_with("pummel swap"))
         return Of(botAI).arms <= 0.0f;
-    return Added.contains(action) && Of(botAI).irows <= 0.0f;
+    return Added.contains(action) && Tune::Value(botAI, Tune::Key::IcRows, Of(botAI).irows) <= 0.0f;
 }
 
 bool ControlTrial::HealerInRange(PlayerbotAI* botAI, float range)

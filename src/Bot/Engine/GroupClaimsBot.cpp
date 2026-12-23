@@ -24,6 +24,7 @@
 #include "Pet.h"
 #include "PetCast.h"
 #include "ControlTrial.h"
+#include "Tune.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -481,7 +482,10 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
     GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
     float const range = std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE);
 
-    ControlTrial::Variant const& trial = ControlTrial::Of(botAI);
+    ControlTrial::Variant trial = ControlTrial::Of(botAI);
+    trial.ihold = Tune::Value(botAI, Tune::Key::IcHold, trial.ihold);
+    trial.irank = Tune::Value(botAI, Tune::Key::IcRank, trial.irank);
+    trial.ihurt = Tune::Value(botAI, Tune::Key::IcHurt, trial.ihurt);
     // the group's claims are read at the first cast the tool stops, not on every check (CF.125, what it costs)
     std::array<Store const*, MAXRAIDSIZE> others{};
     std::span<Store const* const> seen;
