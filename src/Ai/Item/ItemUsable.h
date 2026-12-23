@@ -44,7 +44,6 @@ struct Shelter;
 namespace ItemUse
 {
 // CF.205: the big spells whose big_cooldown rows a fight marks (no table has more)
-constexpr std::size_t BIG_NOTED = 4;
 
 // The per-bot cache (PlayerbotAI::botUsable, lazily); not saved
 struct BotUsable
@@ -91,8 +90,7 @@ struct BotUsable
     bool groundRead{false};
     bool groundDeadly{false};
     std::uint32_t bigFight{0};
-    std::array<std::uint32_t, BIG_NOTED> bigSpells{};
-    std::array<std::uint8_t, BIG_NOTED> bigNoted{};  // as spendNoted: use bit 0x80 | reason + 1
+    CooldownRules::BigNotes bigNotes;  // as spendNoted: use bit 0x80 | reason + 1
     HealRules::DamageWindow damage;  // CF.267: the damage taken over the last seconds (BotEvents' OnDamageTaken)
     // PvP survival (VR1, VR2): the same with absorbs and schools, and the fight with players as the bot met it
     LiveRules::LossWindow loss;
