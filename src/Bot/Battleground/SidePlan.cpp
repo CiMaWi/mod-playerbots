@@ -196,6 +196,10 @@ bool SidePlan::TakeMembers(Battleground const& bg, uint32 nowMs)
             side.Sightings.Join(id, TellDelay(id));
         changed |= isNew || it->second.Alive != player->IsAlive();
         it->second.Alive = player->IsAlive();
+        if (IsPersonPlayer(player))
+            it->second.Person.See({player->GetPositionX(), player->GetPositionY()}, player->IsAlive(),
+                                  player->IsInCombat(), nowMs);
+
         if (isNew || nowMs - it->second.AbilitiesMs >= ABILITIES_MS)
         {
             it->second.Abilities = AbilitiesOf(player);
@@ -232,6 +236,16 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
     OneSide& side = _sides[team];
     SideState state = StateOf(bg, team, nowMs);
     Aim const aim = _map->Read(bg, team, state);
+    for (Member& member : state.Members)
+    {
+        if (!member.Human)
+            continue;
+
+        PersonWatch const& person = side.Holders[member.Id].Person;
+        member.Heading = person.Heading(state.Places.empty() ? state.Named : state.Places);
+        member.Passing = !person.WorksAt(member.At);
+    }
+
     // Nobody rides with the flag
     for (Flag const& flag : state.Flags)
         for (Member& member : state.Members)

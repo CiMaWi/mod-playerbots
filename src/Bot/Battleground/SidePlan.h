@@ -16,6 +16,7 @@
 
 #include "MapSide.h"
 #include "ObjectGuid.h"
+#include "PersonWatch.h"
 #include "SideAssign.h"
 #include "SideCalls.h"
 #include "SideMuster.h"
@@ -64,6 +65,7 @@ private:
         BgSide::PlaceId ClosesUpAt = BgSide::NO_PLACE;
         uint32 ClosesUpSinceMs = 0;
         std::optional<BgSide::Point> WaitsAt;
+        BgSide::PersonWatch Person;  // of a person only
     };
 
     struct OneSide

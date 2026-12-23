@@ -105,7 +105,7 @@ private:
                 continue;
             for (size_t t = 0; t < _tasks.size(); ++t)
             {
-                bool const there = Straight(member.At, _tasks[t].At) <= AT_PLACE;
+                bool const there = !member.Passing && Straight(member.At, _tasks[t].At) <= AT_PLACE;
                 bool const onTheWay = member.Heading != NO_PLACE && member.Heading == _tasks[t].Key.Place;
                 if (_filled[t] < _tasks[t].Wanted && (there || onTheWay))
                 {

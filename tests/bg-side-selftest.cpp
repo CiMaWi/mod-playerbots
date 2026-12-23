@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <string>
 
+#include "PersonWatch.h"
 #include "SideAim.h"
 #include "SideAssign.h"
 #include "SideCalls.h"
@@ -968,6 +969,36 @@ void TestCalls()
     }
 }
 
+// ---------------------------------------------------------------- a person's track
+
+void TestPersonWatch()
+{
+    Board board;
+    PersonWatch person;
+    auto const walk = [&](Point const& from, Point const& step, int seconds, uint32_t startMs, bool fights = false)
+    {
+        for (int i = 0; i <= seconds; ++i)
+            person.See({from.X + step.X * static_cast<float>(i), from.Y + step.Y * static_cast<float>(i)}, true, fights,
+                       startMs + static_cast<uint32_t>(i) * SECOND);
+    };
+    Point const start = {AT[ST].X + 100, AT[ST].Y};
+    walk(start, {0, 0}, 6, NOW);
+    Check(person.Heading(board.State.Places) == NO_PLACE && !person.WorksAt(AT[ST]),
+          "who stands idle does nothing yet");
+    walk(start, {-7, 0}, 3, NOW + 60 * SECOND);
+    Check(person.Heading(board.State.Places) == NO_PLACE, "three seconds say nothing");
+    walk(start, {-7, 0}, 5, NOW + 120 * SECOND);
+    Check(person.Heading(board.State.Places) == ST, "five seconds towards the stables do");
+    walk(AT[ST], {1, 0}, 2, NOW + 180 * SECOND);
+    Check(!person.WorksAt(AT[ST]), "passing by is no guard");
+    walk(AT[ST], {1, 0}, 5, NOW + 240 * SECOND);
+    Check(person.WorksAt(AT[ST]), "staying is");
+    walk(AT[BS], {0, 0}, 0, NOW + 300 * SECOND, true);
+    Check(person.WorksAt(AT[BS]), "so is fighting there");
+    person.See(AT[BS], false, false, NOW + 301 * SECOND);
+    Check(!person.WorksAt(AT[BS]), "the dead do nothing");
+}
+
 int main()
 {
     TestBoard();
@@ -984,6 +1015,7 @@ int main()
     TestAim();
     TestMuster();
     TestCalls();
+    TestPersonWatch();
     std::printf("bg-side selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

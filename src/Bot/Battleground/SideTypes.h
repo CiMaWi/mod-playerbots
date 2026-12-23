@@ -171,6 +171,7 @@ struct Member
     float Speed = RUN_SPEED;    // with its mount where it can ride
     uint16_t Abilities = 0;
     PlaceId Heading = NO_PLACE;  // where a human is riding to, as far as it shows
+    bool Passing = false;        // a human that has not stayed where it is
     std::optional<TaskKey> Holds;
 };
 
