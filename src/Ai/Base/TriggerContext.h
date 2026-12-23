@@ -35,6 +35,7 @@
 #include "RpgTriggers.h"
 #include "RtiTriggers.h"
 #include "SpecRowTrigger.h"
+#include "StrikeTotemAction.h"
 #include "StuckTriggers.h"
 #include "TravelTriggers.h"
 #include "TrinketStrategy.h"
@@ -184,6 +185,7 @@ public:
         creators["combat party member dead"] = &TriggerContext::CombatPartyMemberDead;
         creators["no pet"] = &TriggerContext::no_pet;
         creators["has pet"] = &TriggerContext::has_pet;
+        creators["totem to strike"] = &TriggerContext::totem_to_strike;
         creators["pet should attack"] = &TriggerContext::pet_attack;
         creators["pet autocast"] = &TriggerContext::pet_autocast;
 
@@ -484,6 +486,7 @@ private:
     static Trigger* protect_party_member(PlayerbotAI* botAI) { return new ProtectPartyMemberTrigger(botAI); }
     static Trigger* no_pet(PlayerbotAI* botAI) { return new NoPetTrigger(botAI); }
     static Trigger* has_pet(PlayerbotAI* botAI) { return new HasPetTrigger(botAI); }
+    static Trigger* totem_to_strike(PlayerbotAI* botAI) { return new TotemToStrikeTrigger(botAI); }
     static Trigger* pet_attack(PlayerbotAI* botAI) { return new PetAttackTrigger(botAI); }
     static Trigger* pet_autocast(PlayerbotAI* botAI) { return new PetAutocastTrigger(botAI); }
     static Trigger* has_attackers(PlayerbotAI* botAI) { return new HasAttackersTrigger(botAI); }
