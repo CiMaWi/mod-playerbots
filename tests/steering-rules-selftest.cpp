@@ -2313,6 +2313,33 @@ void CaseFleeStates()
     }
 }
 
+// World PvP WP63: a flight from a unit runs from where the near picture has it, not from where its source saw it last;
+// from a unit out of the picture, from there
+void CaseFleeUnit()
+{
+    currentCase = "flee-unit";
+    for (bool const seen : {true, false})
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        world.isStatic = true;
+        if (seen)
+            world.bodies.push_back(Enemy(1, {5.0f, 0.0f}));
+        Script script;
+        script.walk.push_back(UnitEntry(1, Kind::AwayFrom, 0.0f, Rank::FlightHome));
+        script.walk.back().x = -5.0f;
+        bool right = true;
+        Play(world, script, 5,
+             [&](int, Output const& out, Run const&)
+             {
+                 right = right && out.report.flees && out.decision.move == Move::Go &&
+                         (std::cos(out.decision.angle) < 0.0f) == seen;
+             });
+        Check(18, right,
+              seen ? "flee-unit: the bot runs from where the unit is now"
+                   : "flee-unit: a unit out of the picture is where its source saw it");
+    }
+}
+
 // AS27b: the report of a fleeing bot names the fresh creatures whose radius the decided step enters, with the nearest
 // the step comes to each centre, and none it keeps out of; the wobble row keeps the chasers' homes readable
 void CaseFleeReport()
@@ -5147,6 +5174,7 @@ void HandMade()
     CaseRankOrder();
     CaseWobbleRow();
     CaseFleeStates();
+    CaseFleeUnit();
     CaseFleeReport();
     CaseFleeBeside();
     CaseFleeCorridors(false);
@@ -6073,7 +6101,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 72> MUTANTS{{
+constexpr std::array<MutantRow, 73> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -6091,6 +6119,7 @@ constexpr std::array<MutantRow, 72> MUTANTS{{
     {Mutant::StandingWinsTie, "lets standing win a fleeing bot's tie", 13},
     {Mutant::KeepOutAheadWithMargin, "measures a fleeing bot's keep-outs 3 s ahead with the margin", 14},
     {Mutant::AwayAboveKeepOuts, "ranks the way away above the keep-outs", 14},
+    {Mutant::FleesFromOldPlace, "flees from where a unit was", 18},
     {Mutant::TrailBehind, "lets the trail draw a fleeing bot towards a point behind it", 18},
     {Mutant::WatchRefuses, "refuses raw orders while watching", 20},
     {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},

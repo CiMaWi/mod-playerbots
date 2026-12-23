@@ -30,6 +30,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFailRecord.h"
@@ -413,6 +414,8 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
     // The nearest giver of both caches that offers, on an order and off it
     std::optional<std::pair<ObjectGuid, float>> nearest;
     WorldObject* object = nullptr;  // the giver yardsTo measured, for offers
+    // World PvP WP67b: closed to a bot that can be attacked there (ClosedByThreat)
+    WorldPvp::Cover const cover = bot->IsPvP() ? WorldPvp::LookForCover(botAI) : WorldPvp::Cover();
     auto yardsTo = [&](ObjectGuid const& guid) -> std::optional<float>
     {
         if (Planner::QuestExec::GiverSkipped(skipped, guid, now))
@@ -423,6 +426,9 @@ ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
             return std::nullopt;
 
         if (distanceLimit && bot->GetDistance(object) > distanceLimit)
+            return std::nullopt;
+
+        if (cover.count && WorldPvp::ClosedByThreat(botAI, cover, object))
             return std::nullopt;
 
         return bot->GetExactDist(object);

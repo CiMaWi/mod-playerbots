@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "Enthusiasm.h"
-#include "GhostWait.h"
+#include "NoWayRules.h"
 #include "OpenedOnRules.h"
 #include "PvpKeepRules.h"
 
@@ -152,6 +152,7 @@ enum JoinTerm : uint32_t
     TERM_BALANCE = 32,
     TERM_WEAK_AGGRESSION = 64,
     TERM_OBJECTIVE = 128,
+    TERM_GRUDGE = 256,
 };
 
 // No saved pet react state (the ReactStates values are 0 to 2)
@@ -191,6 +192,8 @@ struct BotEnthusiasm
     float factor = 1.0f;
     float joinShift = 0.0f;
     bool nearGraveyard = false;
+    // Its allies near (StandsWith), counted with the balance
+    uint32_t allies = 0;
     // A living member of the bot's group within groupHoldYards is engaged (GroupMemberHolds), read at
     // BALANCE_REFRESH_MS also while the scan is skipped (a member's fight lowers the threshold the skip uses)
     bool groupKnown = false;
@@ -220,7 +223,7 @@ struct BotEnthusiasm
     // The bot left the fight it is engaged in (LeavesNow), at leftMs; it clears only on the disengaged edge
     bool left = false;
     uint32_t leftMs = 0;
-    // It wants to leave (Leaves) and has not yet got away, since wantsLeaveMs (LeavesNow)
+    // It wants to leave (Leaves) and has no chance to yet (HasChance), since wantsLeaveMs (LeavesNow)
     bool wantsLeave = false;
     uint32_t wantsLeaveMs = 0;
     // An enemy player in PvP combat with the bot has it or its pet as its victim or selected target; read with the
@@ -231,10 +234,16 @@ struct BotEnthusiasm
     uint8_t petReact = NO_PET_REACT;
     // The moment the bot is opened on (open-world fights VW12)
     OpenedOnRules::State opened;
+    // The enemy players the bot has no way to (NoWayRules.h)
+    NoWay::State noWay;
 };
 
-// Engaged (PLAN 3.2): on an open-world map, in PvP combat or holding an enemy player (or its pet) as its victim; a
-// chase of a runner out of reach has no combat references, yet it drains the value
+// Whether a player in PvP combat with the bot is one it fights: an enemy, or anybody where all fight all. Not its
+// opponent in a duel, nor one of its own side with whom it is still in combat right after one
+constexpr bool IsFoe(bool otherTeam, bool freeForAll, bool duels) { return !duels && (otherTeam || freeForAll); }
+
+// Engaged (PLAN 3.2): on an open-world map, in PvP combat with one it fights (IsFoe) or holding an enemy player (or
+// its pet) as its victim; a chase of a runner out of reach has no combat references, yet it drains the value
 inline bool EngagedBy(bool openWorld, bool pvpCombat, bool holdsEnemyPlayer)
 {
     return openWorld && (pvpCombat || holdsEnemyPlayer);
@@ -305,6 +314,13 @@ inline void NewGroup(BotEnthusiasm& bot, GroupHold const& hold, uint32_t nowMs, 
 inline bool GroupDue(BotEnthusiasm const& bot, uint32_t nowMs)
 {
     return !bot.groupKnown || nowMs - bot.groupMs >= BALANCE_REFRESH_MS;
+}
+
+// Whether the bot holds a killer at all, for the scan's lowest threshold. ReadContext drops the ended ones
+inline bool KnowsKiller(BotEnthusiasm const& bot)
+{
+    return std::any_of(bot.killers.begin(), bot.killers.end(),
+                       [](PvpKeep::Killer const& killer) { return killer.guid != 0; });
 }
 
 // The first use starts the value at a random level (StartValue of `random`, a uniform draw); later calls do nothing
@@ -408,7 +424,7 @@ inline void NewTraits(BotEnthusiasm& bot, float aggression, float caution, float
     bot.caution = caution;
     bot.helpfulness = helpfulness;
     bot.confidence = confidence;
-    bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values, bot.atObjective);
+    bot.lowestJoin = LowestJoinThreshold(aggression, helpfulness, values, bot.atObjective, KnowsKiller(bot));
     SetFlee(bot, values);
     bot.line = FightLine(aggression, bot.flee, values);
     bot.contextKnown = true;
@@ -422,7 +438,22 @@ inline void SetObjective(BotEnthusiasm& bot, bool atObjective, EnthusiasmValues 
         return;
     bot.atObjective = atObjective;
     if (bot.contextKnown)
-        bot.lowestJoin = LowestJoinThreshold(bot.aggression, bot.helpfulness, values, atObjective);
+        bot.lowestJoin = LowestJoinThreshold(bot.aggression, bot.helpfulness, values, atObjective, KnowsKiller(bot));
+}
+
+// A player killed the bot (WP60): it is remembered, and the lowest threshold follows at once
+inline void NoteKiller(BotEnthusiasm& bot, uint32_t guid, uint32_t nowSeconds, EnthusiasmValues const& values)
+{
+    PvpKeep::Remember(bot.killers, guid, nowSeconds);
+    if (bot.contextKnown)
+        bot.lowestJoin =
+            LowestJoinThreshold(bot.aggression, bot.helpfulness, values, bot.atObjective, KnowsKiller(bot));
+}
+
+// The points by which the grudge lowers a start on the player `guid` (a guid counter), 0 for one it does not remember
+inline float GrudgePoints(BotEnthusiasm const& bot, uint32_t guid, uint32_t nowSeconds, EnthusiasmValues const& values)
+{
+    return PvpKeep::Knows(bot.killers, guid, nowSeconds) ? values.joinGrudge : 0.0f;
 }
 
 inline bool ContextDue(BotEnthusiasm const& bot, uint32_t nowMs)
@@ -449,6 +480,14 @@ inline bool IsPick(BotEnthusiasm const& bot, uint64_t guid, uint32_t nowMs)
     return guid && bot.pickGuid == guid && nowMs - bot.pickMs < PICK_MS;
 }
 
+// The bot fights players and has not left that fight, or is on its way to the enemy it entered on: the fight's rules
+// move it, and nobody beside its foe holds it off (WP67a: a caster has no victim, so the bot that joins against its
+// companion would keep away from it)
+inline bool InOwnFight(BotEnthusiasm const& bot, uint32_t nowMs)
+{
+    return !bot.left && (bot.engaged || IsPick(bot, bot.pickGuid, nowMs));
+}
+
 inline void SetPick(BotEnthusiasm& bot, uint64_t guid, uint32_t nowMs)
 {
     bot.pickGuid = guid;
@@ -465,28 +504,47 @@ inline bool SkipsScan(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues
            !Enters(ValueAt(bot, nowMs, values), bot.lowestJoin, bot.fleeNow, values);
 }
 
-// Whether the bot wants to leave (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive,
-// with no real master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or
-// done), whose value fell below its flee threshold as it holds now. A threshold of 0 or below never fires (the value
-// stops at 0 and MustLeave is strict)
-inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules)
+// The flee threshold as it holds now, with the losing term. `losing`: LosingShare of the fight. The term counts for the
+// leave alone: no entering floor and no fight line reads it
+inline float LeaveThreshold(BotEnthusiasm const& bot, float losing, EnthusiasmValues const& values)
 {
-    return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && !bot.personEngaged &&
-           MustLeave(value, bot.fleeNow);
+    return bot.fleeNow + LosingShift(bot.caution, values) * losing;
 }
 
-// A bot that wants to leave fights on until it gets away from who attacks it (FleeRules::GetsAway), at most this long:
-// then it leaves whoever follows it, so that a fight in which nobody gets hurt ends too
+// Whether the bot wants to leave (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive,
+// with no real master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or
+// done), whose value fell below its flee threshold as it holds now (LeaveThreshold). A threshold of 0 or below never
+// fires (the value stops at 0 and MustLeave is strict)
+inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules, float leaveThreshold)
+{
+    return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && !bot.personEngaged &&
+           MustLeave(value, leaveThreshold);
+}
+
+inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules)
+{
+    return Leaves(bot, value, alive, byRules, bot.fleeNow);
+}
+
+// A bot that left a fight it was losing has had enough of it: its value is no more than its plain flee threshold then,
+// as after a leave by the drain, so it enters no fight again before it has recovered (EnterFloor)
+inline void SettleLeave(BotEnthusiasm& bot, double value, uint32_t nowMs)
+{
+    bot.state = {std::min(value, std::max(0.0, static_cast<double>(bot.fleeNow))), nowMs};
+}
+
+// A bot that wants to leave fights on until it has a chance to (HasChance), at most this long: then it leaves whoever
+// follows it, so that a fight in which nobody gets hurt ends too
 constexpr uint32_t LEAVE_WAIT_MS = 30000;
 
-// One leave check: `wants` is Leaves, `getsAway` is asked only of a bot that wants to. Whether it leaves now
-template <typename GetsAway>
-bool LeavesNow(BotEnthusiasm& bot, bool wants, GetsAway&& getsAway, uint32_t nowMs)
+// One leave check: `wants` is Leaves, `chance` HasChance. Whether it leaves now. While it waits nothing of the leave
+// happens: it keeps its target, its pet and its choice to be flagged, and holds its group's thresholds as before
+inline bool LeavesNow(BotEnthusiasm& bot, bool wants, bool chance, uint32_t nowMs)
 {
     if (wants && !bot.wantsLeave)
         bot.wantsLeaveMs = nowMs;
     bot.wantsLeave = wants;
-    return wants && (getsAway() || nowMs - bot.wantsLeaveMs >= LEAVE_WAIT_MS);
+    return wants && (chance || nowMs - bot.wantsLeaveMs >= LEAVE_WAIT_MS);
 }
 
 // Leaving also ends the pick: a scan while engaged opens a new one, and a pick still open when the leave clears on
@@ -508,11 +566,24 @@ inline void SavePetReact(BotEnthusiasm& bot, uint8_t react)
         bot.petReact = react;
 }
 
+// A stance about to be set on the bot's pet (`react`: a new pet's default) waits while the bot has left its fight: the
+// pet stays passive and the stance is the one given back on the disengaged edge, unless the leave saved one. The leave
+// itself sets the bot off to its everyday engine, whose new-pet trigger would undo the passive in the same tick
+// (wp-leave stalemate-b70: the pet fought on and held both sides in PvP combat)
+inline bool HoldsPetBack(BotEnthusiasm& bot, uint8_t react)
+{
+    if (!bot.left)
+        return false;
+    SavePetReact(bot, react);
+    return true;
+}
+
 // The units the leave dismisses (WP38a-5): the bot's guardians (unit-type mask) other than its pet, which goes passive
-// instead. Totems and companions are no guardians and stay. A guardian is not called off by the pet step and its
-// script may fight on without a victim (a fire elemental's nova), and its hits keep its owner in PvP combat with the
-// foe: wp-leave stalemate-b70, a shaman's elemental on a death knight until its two minutes ran out
-inline bool DismissedAtLeave(bool guardian, bool pet) { return guardian && !pet; }
+// instead, and its fire totem. The other totems and a companion stay. A guardian is not called off by the pet step and
+// its script may fight on without a victim (a fire elemental's nova), and its hits keep its owner in PvP combat with
+// the foe: wp-leave stalemate-b70, a shaman's elemental on a death knight until its two minutes ran out. So do the
+// hits of a fire totem: wp-leave chase-b35, one left behind took its owner back into the fight twice
+inline bool DismissedAtLeave(bool guardian, bool pet, bool fireTotem) { return (guardian && !pet) || fireTotem; }
 
 // The pet's react state to restore, once, after the disengaged edge (not engaged, not left); NO_PET_REACT while the
 // leave holds or when none was saved
@@ -529,12 +600,21 @@ inline uint8_t RestoredPetReact(BotEnthusiasm& bot)
 // (a cornered bot stands and fights). The caller checks that the bot starts by the rules
 inline bool LeftAloneBy(BotEnthusiasm const& bot, bool attacksBot) { return bot.left && !attacksBot; }
 
+// Whether the bot leaves the player `guid` alone for want of a way (NoWayRules.h). A bot with a real master takes the
+// targets its master gives it, as it never leaves a fight by itself either
+inline bool LeftForNoWay(BotEnthusiasm const& bot, uint64_t guid, uint32_t nowMs)
+{
+    return !bot.realMaster && NoWay::IsLeft(bot.noWay, guid, nowMs);
+}
+
 // The flight trigger's reason: the bot left and an enemy player attacks it (FleeAttackersAction::Due then runs the
 // flight to its outcome and lets a bot that stood fight on in that PvP combat)
 inline bool FleesNow(BotEnthusiasm const& bot) { return bot.left && bot.attacked; }
 
-// The join facts of a target from the cached state and what the caller sees of the target
-inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAttacksFaction, bool targetAttacksGroup)
+// The join facts of a target from the cached state and what the caller sees of the target. `targetGuid`: the target's
+// guid counter at `nowSeconds`, for the grudge (WP62); 0 for no player in particular
+inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAttacksFaction, bool targetAttacksGroup,
+                          uint32_t targetGuid = 0, uint32_t nowSeconds = 0)
 {
     JoinFacts facts;
     facts.aggression = bot.aggression;
@@ -545,6 +625,7 @@ inline JoinFacts FactsFor(BotEnthusiasm const& bot, Colour colour, bool targetAt
     facts.nearGraveyard = bot.nearGraveyard;
     facts.balance = bot.balance;
     facts.atObjective = bot.atObjective;
+    facts.killedBot = PvpKeep::Knows(bot.killers, targetGuid, nowSeconds);
     return facts;
 }
 
@@ -643,6 +724,8 @@ inline uint32_t JoinTerms(JoinFacts const& facts, EnthusiasmValues const& values
         terms |= TERM_GRAVEYARD;
     if (facts.atObjective && values.joinObjective != 0.0f)
         terms |= TERM_OBJECTIVE;
+    if (facts.killedBot && values.joinGrudge != 0.0f)
+        terms |= TERM_GRUDGE;
     if (BalanceJoinShift(facts.balance, values) != 0.0f)
         terms |= TERM_BALANCE;
     if (ongoing && facts.aggression != 0.0f && values.joinAggressionFactor != 1.0f)
@@ -654,9 +737,8 @@ inline uint32_t JoinTerms(JoinFacts const& facts, EnthusiasmValues const& values
 struct ConfigValues
 {
     EnthusiasmValues enthusiasm;
-    GhostValues ghost;
 
-    explicit ConfigValues(WorldPvpConfig const& config) : enthusiasm(FromConfig(config)), ghost(config) {}
+    explicit ConfigValues(WorldPvpConfig const& config) : enthusiasm(FromConfig(config)) {}
 };
 }  // namespace WorldPvp
 

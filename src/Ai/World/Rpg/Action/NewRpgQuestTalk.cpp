@@ -202,7 +202,7 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
         if (act != Planner::QuestExec::TalkAct::Walk && act != Planner::QuestExec::TalkAct::Hello)
             continue;
         float const yards = bot->GetDistance(creature);
-        if (yards < nearestYards)
+        if (yards < nearestYards && !LeavesCovered(creature, true))
         {
             nearest = creature;
             nearestYards = yards;
@@ -359,7 +359,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
             Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature)) == Planner::QuestExec::BeatAct::Skip)
             continue;
         float const yards = bot->GetDistance(creature);
-        if (yards < nearestYards)
+        if (yards < nearestYards && !LeavesCovered(creature))
         {
             nearest = creature;
             nearestYards = yards;

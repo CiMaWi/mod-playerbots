@@ -107,6 +107,7 @@ public:
     // that size with them, founded if missing); "leave" leaves the queue. The test player accepts every battleground
     // invite
     static bool HandleArenaQueueCommand(ChatHandler* handler, char const* args);
+    static bool HandleBattlegroundQueueCommand(ChatHandler* handler, char const* args);
     // Opens a ready check as the leader of the test player's group, or of the named character's group (an empty
     // MSG_RAID_READY_CHECK through the leader's opcode handler)
     static bool HandleReadyCheckCommand(ChatHandler* handler, char const* args);
@@ -149,6 +150,7 @@ private:
         bool Trade(ChatHandler* handler, std::string const& botName);
         bool TradeOffer(ChatHandler* handler, uint32 copper);
         bool ArenaQueue(ChatHandler* handler, std::string const& partnerNames, bool rated);
+        bool BattlegroundQueue(ChatHandler* handler, uint32 type);
         bool OpenReadyCheck(ChatHandler* handler, std::string const& target);
         void Update(uint32 diff);
         void Reset();

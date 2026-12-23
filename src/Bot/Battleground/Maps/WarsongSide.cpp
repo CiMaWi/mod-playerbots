@@ -28,6 +28,8 @@ constexpr std::array<std::array<Point, 2>, PVP_TEAMS_COUNT> HIDING = {
     std::array{Point{926.142f, 1460.641f}, Point{924.922f, 1423.672f}}};
 // On open ground before the own lanes
 constexpr std::array<Point, PVP_TEAMS_COUNT> MUSTER = {Point{1329.33f, 1411.13f}, Point{1129.30f, 1461.03f}};
+// Variant 1: the Alliance's, too, lies before the tunnel, as the Horde's does. Their carriers come out there
+constexpr Point MUSTER_BEFORE_TUNNEL = {1326.0f, 1455.0f};
 // As far from the own room as from the own graveyard, above the field
 constexpr std::array<Point, PVP_TEAMS_COUNT> TERRACE = {Point{1405.0f, 1435.0f}, Point{1041.7f, 1440.0f}};
 // Where the three ways across the field pass the middle, as BGTactics::UpdateWsgRouteLane numbers them
@@ -53,6 +55,8 @@ MapRules WarsongRules()
     rules.RestEscorts = true;
     rules.QuietLane = true;
     rules.EscortsBothOut = 4;
+    // Against four: 21 won, ten lost of 34 matches (2026-12-23); all nine lost
+    rules.Hunters = 7;
     return rules;
 }
 
@@ -112,6 +116,8 @@ public:
             _spots[team] = {};
         MapRules rules = _rules[team];
         rules.MusterAt = rules.MusterHome ? TERRACE[team] : MUSTER[team];
+        if (rules.Variant == 1 && team == TEAM_ALLIANCE && !rules.MusterHome)
+            rules.MusterAt = MUSTER_BEFORE_TUNNEL;
         if (rules.OneLane)
             rules.Lane = LaneFor(team, state);
         if (rules.QuietLane)

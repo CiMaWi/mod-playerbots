@@ -30,6 +30,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
+#include "PvpPlace.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
 #include "TacticHooks.h"
@@ -657,7 +658,7 @@ bool RecoveringTrigger::IsActive()
 
 bool WayDangerTrigger::IsActive() { return Awareness::WayJudgeDue(botAI); }
 
-bool LeavingTrigger::IsActive() { return Awareness::LeaveDue(botAI); }
+bool LeavingTrigger::IsActive() { return Awareness::LeaveDue(botAI) || WorldPvp::PlaceDue(botAI); }
 
 bool IsFallingTrigger::IsActive() { return bot->HasUnitMovementFlag(MOVEMENTFLAG_FALLING); }
 

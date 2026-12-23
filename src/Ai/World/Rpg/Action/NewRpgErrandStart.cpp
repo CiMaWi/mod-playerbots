@@ -811,7 +811,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             snapshot.Stops, offers,
             [&failures, now](WorldTravel::ErrandPlace const& place)
             {
-                return !FailedAttempts::IsPlaceRefused(
+                return !FailedAttempts::PickRefusedBy(
                             failures, WorldTravel::SightPoint{place.MapId, place.X, place.Y, place.Z}, now)
                             .empty();
             });

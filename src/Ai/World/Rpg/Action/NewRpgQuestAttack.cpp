@@ -33,6 +33,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "PvpCover.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFieldExec.h"
@@ -215,7 +216,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     {
         return ValidTarget(data, creature, nodes.get()) &&
                (!atSpot || std::hypot(creature->GetPositionX() - spotX, creature->GetPositionY() - spotY) <=
-                               AwarenessRules::STRENGTH.helpYards);
+                               AwarenessRules::STRENGTH.helpYards) &&
+               !LeavesCovered(creature);
     };
     std::vector<Creature*> asked;
     Creature* unasked = nullptr;
@@ -363,6 +365,8 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         if (data.order && TakeAssist(data))
             return true;
         ObjectGuid const held = data.targetGuid;
+        cover = WorldPvp::LookForCover(botAI);
+        leavesCovered = true;
         if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0, true) && data.targetGuid != held)
             return true;
     }

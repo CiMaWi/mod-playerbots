@@ -914,7 +914,8 @@ void RunAuras()
     }
 }
 
-// A friend's health: falling on before the answer is the same trouble, after it a new one; recovering is none
+// A friend's health: falling on is the same trouble, before the answer and after it, as long as the bot watches the
+// patient; recovering is none
 void RunFriendHealth()
 {
     auto const band = [](uint32 id, uint32 startMs) { return SR::Key{SR::Kind::FriendHealth, FRIEND, id, startMs}; };
@@ -945,9 +946,27 @@ void RunFriendHealth()
         wrong += !SR::Passes(ring, event, due);
         SR::Event& better = Look(ring, bot, band(seen + 2, due + 500), due + 500);
         wrong += &better != &event || !SR::Passes(ring, better, due + 500);
-        SR::Event& worse = Look(ring, bot, band(seen + 1, due + 900), due + 900);
-        wrong += worse.AtMs != due + 900 || worse.Answered || SR::Passes(ring, worse, due + 900);
-        wrong += worse.DueMs != due + 900 + TRANSIT + worse.DrawMs;
+        SR::Event& worse = Look(ring, bot, band(0, due + 900), due + 900);
+        wrong += &worse != &event || !SR::Passes(ring, worse, due + 900);
+        // Watched, it stays the same far past the quiet gap, through falls and recoveries
+        uint32 watched = due + 900;
+        for (uint32 look = 1; look <= 6; ++look)
+        {
+            watched += SR::QuietGapMs;
+            SR::Event& still = Look(ring, bot, band(look % 2 ? 7 : 1, watched), watched);
+            wrong += &still != &event || !SR::Passes(ring, still, watched);
+        }
+
+        // Another patient costs its own reaction meanwhile
+        SR::Event& second = Look(ring, bot, SR::Key{SR::Kind::FriendHealth, FRIEND + 1, 3, watched}, watched);
+        wrong += &second == &event || second.Answered || SR::Passes(ring, second, watched);
+        wrong += second.DueMs != watched + TRANSIT + second.DrawMs;
+
+        // Not looked at for longer than the quiet gap, it is a new trouble with its own reaction
+        uint32 const later = watched + SR::QuietGapMs + 1;
+        SR::Event& anew = Look(ring, bot, band(0, later), later);
+        wrong += anew.AtMs != later || anew.Answered || SR::Passes(ring, anew, later);
+        wrong += anew.DueMs != later + TRANSIT + anew.DrawMs;
     }
 
     Check(wrong == 0, "a friend's health: wrong " + std::to_string(wrong));

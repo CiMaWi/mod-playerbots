@@ -321,6 +321,32 @@ void CheckStates()
     Check(Foresee(rogue, Look{}, &record, Ask{Defence}, NONE_UNDER, Expects{}, now + 1).chance == Chance::Ready,
           "and ready");
 
+    // Kick, which Preparation clears with a glyph alone; what a shown aura forbids; what an arena refuses
+    auto const foresees = [&](Enemy const& enemy, Record const* of, Ask const& ask, std::uint32_t nowMs)
+    { return Foresee(enemy, Look{}, of, ask, NONE_UNDER, Expects{}, nowMs); };
+    NoteTool(record, ToolOf(1766), now);
+    NoteTool(record, ToolOf(14185), now);
+    Check(foresees(rogue, &record, Ask{Interrupt}, now + 1).chance == Chance::MayBe, "Kick may be back");
+    Enemy paladin{8, Paladin, Human, 80};
+    Record& holy = Touch(memory, paladin, now);
+    NoteShut(holy, FORBEARANCE, 120 * MS, now);
+    Foresight const shut = foresees(paladin, &holy, Ask{Immunity}, now + 20 * MS);
+    Check(shut.chance == Chance::Spent && shut.earliestMs == 100 * MS && shut.latestMs == 100 * MS,
+          "Forbearance rules the shield out for its time");
+    NoteTool(holy, ToolOf(642), now, 30);
+    Check(foresees(paladin, &holy, Ask{BigHeal | Immunity, 0, Whom::Itself}, now + 1).chance == Chance::Spent,
+          "and Lay on Hands on itself");
+    Check(foresees(paladin, &holy, Ask{BigHeal | Immunity}, now + 1).chance == Chance::Ready, "but not on a mate");
+    paladin.arena = true;
+    Check(foresees(paladin, &holy, Ask{BigHeal}, now + 1).chance == Chance::None, "nor in an arena at all");
+    // expected, never seen, but the Will of the Forsaken holds it back
+    Enemy const undead{9, Warlock, Undead, 80};
+    Record& willed = Touch(memory, undead, now);
+    NoteTool(willed, ToolOf(7744), now);
+    Check(foresees(undead, &willed, Ask{BreakControl}, now + 1).chance == Chance::Spent &&
+              foresees(undead, &willed, Ask{BreakControl}, now + 45 * MS).chance == Chance::Expected,
+          "the expected medallion after the Will");
+
     NoteTool(record, ToolOf(5277), now);
     Forget(memory, Mind{0, KEEP_USE_MS, 0}, now + 1);
     Use const* const use = UseOf(&record, ToolOf(5277));

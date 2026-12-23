@@ -827,7 +827,8 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 {
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (FocusBefore(nowMs, state.ExcludedUntilMs))
+    // 0: no moment stored; to FocusBefore it lies ahead once the server has run for 24.9 days
+    if (state.ExcludedUntilMs && FocusBefore(nowMs, state.ExcludedUntilMs))
         return state.Excluded;
 
     state.ExcludedUntilMs = nowMs + CC_EXCLUDE_REFRESH_MS;
@@ -940,7 +941,7 @@ bool CcReadyTrigger::IsActive()
 
     CcBotState& state = botAI->GetTactics().GetCcState();
     uint32 const nowMs = getMSTime();
-    if (FocusBefore(nowMs, state.PickUntilMs))
+    if (state.PickUntilMs && FocusBefore(nowMs, state.PickUntilMs))
         return state.PickRow != CC_NO_ROW;
 
     state.PickUntilMs = nowMs + CC_READY_REFRESH_MS;

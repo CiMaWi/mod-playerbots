@@ -1280,6 +1280,9 @@ public:
         }
 
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
+        // Rounds against the old play spread by these draws
+        LOG_INFO("playerbots", "Battleground {} instance {}: old play's strategy alliance {}, horde {}", uint32(bgType),
+                 bg->GetInstanceID(), data.allianceStrategy, data.hordeStrategy);
     }
 
     // World thread, after all maps
@@ -1337,7 +1340,6 @@ public:
 void AddPlayerbotsSecureLoginScripts();
 void AddPlayerbotsSelfBotAfkScripts();
 void AddPvpTestFightScripts();
-void AddGhostWaitScripts();
 void AddWorldPvpScripts();
 void AddCcTacticScripts(bool harness);
 void AddItemUsableScripts();
@@ -1386,7 +1388,6 @@ void AddPlayerbotsScripts()
     if (pvpTestHooks)
         AddPvpTestFightScripts();
     AddWorldPvpScripts();
-    AddGhostWaitScripts();
     AddCcTacticScripts(pvpTestHooks);
     AddBotEventScripts();
     AddItemUsableScripts();

@@ -37,10 +37,17 @@ constexpr std::array<std::array<BG_AV_Nodes, 7>, PVP_TEAMS_COUNT> BUILT = {
      {BG_AV_NODES_ICEBLOOD_GRAVE, BG_AV_NODES_ICEBLOOD_TOWER, BG_AV_NODES_TOWER_POINT, BG_AV_NODES_FROSTWOLF_GRAVE,
       BG_AV_NODES_FROSTWOLF_ETOWER, BG_AV_NODES_FROSTWOLF_WTOWER, BG_AV_NODES_FROSTWOLF_HUT}}};
 
+MapRules AlteracRules()
+{
+    MapRules rules;
+    rules.Company = 10;
+    return rules;
+}
+
 class AlteracSide : public BattlegroundSide
 {
 public:
-    AlteracSide() : BattlegroundSide(MapRules()) {}
+    AlteracSide() : BattlegroundSide(AlteracRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
@@ -159,28 +166,31 @@ private:
     static Alterac::Rules NumbersOf(uint8 variant)
     {
         Alterac::Rules rules;
-        // One place after the other, with all who are free
-        if (variant >= 1)
+        switch (variant)
         {
-            rules.Window = 1;
-            rules.MiddleHands = 2;
-            rules.CaptainHands = 20;
+            case 1:  // whoever has nothing better goes for their captain first
+                rules.CaptainHands = 40;
+                break;
+            case 2:  // whoever rides back goes in one strong group
+                rules.RecallHands = 20;
+                rules.RecallMost = 0.6f;
+                rules.RecallsAsOne = true;
+                break;
+            case 3:
+                rules.TowersFirst = true;
+                break;
+            case 4:  // the numbers before the tuning rounds, with company:0
+                rules.MiddleHands = 5;
+                rules.CaptainHands = 13;
+                rules.CaptainGuards = 0;
+                break;
+            case 5:  // one of their places after the other, and all who are free stay at the fresh one
+                rules.Window = 1;
+                rules.FirmYards = 1.0f;
+                break;
+            default:
+                break;
         }
-
-        // And no farther than the next place until the last one has turned
-        if (variant == 2)
-            rules.FirmYards = 240.0f;
-        // All stay at the last one until it has turned
-        else if (variant == 3 || variant == 5)
-            rules.FirmYards = 1.0f;
-
-        // And some ride back for our captain
-        if (variant >= 4)
-            rules.CaptainGuards = 10;
-
-        // And whoever has nothing better goes for theirs
-        if (variant == 6)
-            rules.CaptainHands = 40;
 
         return rules;
     }

@@ -48,6 +48,7 @@
 #include "ChannelMgr.h"
 #include "CharacterPackets.h"
 #include "ChatHelper.h"
+#include "CheckMountStateAction.h"
 #include "ChunkPass.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
@@ -71,7 +72,6 @@
 #include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
-#include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"
@@ -1671,6 +1671,8 @@ void PlayerbotAI::HandleTeleportAck()
         {
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
+            // The teleport drops the end of a dismount in the air, and the mount's check does not run everywhere
+            CheckMountStateAction::ClearStaleFlightFlags(bot);
         }
 
         // simulate far teleport latency (cmangos-style)
@@ -1714,6 +1716,7 @@ void PlayerbotAI::HandleTeleportAck()
             bot->GetMotionMaster()->Clear(true);
             bot->StopMoving();
         }
+        CheckMountStateAction::ClearStaleFlightFlags(bot);
 
         // simulate near teleport latency
         SetNextCheckDelay(urand(1000, 2000));
@@ -4405,9 +4408,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     }
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
-    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast
-    // (FocusSelectionAfterCast)
+    // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here), and
+    // an action on the focus target, which gives the selection back after the cast, a failed one too
     bool const notesFocus = target != bot && (pvpTestCounting || TacticHooks::NotesFocus(this));
     bool const onFocus = TacticHooks::OnFocus(*tactics, target);
     ObjectGuid ownBefore;

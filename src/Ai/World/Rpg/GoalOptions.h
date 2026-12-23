@@ -132,6 +132,7 @@ constexpr char const* DUNGEON_QUESTS_REASON = "quests";
 constexpr char const* DUNGEON_GEAR_REASON = "gear";
 // LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
 constexpr char const* FIRST_ZONE_REASON = "first_zone";
+constexpr char const* LEFT_AREA_REASON = "left_area";  // the bot gave its ground up because of a player (WP68)
 
 // <kind>:<target>, the target with its type where the kind does not say it (money:spot_7, move_zone:camp_21)
 inline std::string ChoiceWord(Goal const& option)
