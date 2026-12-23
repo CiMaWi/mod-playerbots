@@ -440,6 +440,12 @@ inline void NoteKiller(BotEnthusiasm& bot, uint32_t guid, uint32_t nowSeconds, E
             LowestJoinThreshold(bot.aggression, bot.helpfulness, values, bot.atObjective, KnowsKiller(bot));
 }
 
+// The points by which the grudge lowers a start on the player `guid` (a guid counter), 0 for one it does not remember
+inline float GrudgePoints(BotEnthusiasm const& bot, uint32_t guid, uint32_t nowSeconds, EnthusiasmValues const& values)
+{
+    return PvpKeep::Knows(bot.killers, guid, nowSeconds) ? values.joinGrudge : 0.0f;
+}
+
 inline bool ContextDue(BotEnthusiasm const& bot, uint32_t nowMs)
 {
     return !bot.contextKnown || nowMs - bot.contextMs >= ENTHUSIASM_CONTEXT_MS;
@@ -548,6 +554,13 @@ inline uint8_t RestoredPetReact(BotEnthusiasm& bot)
 // A bot that left leaves alone every enemy player (and its pets) that does not attack it; it answers whoever does
 // (a cornered bot stands and fights). The caller checks that the bot starts by the rules
 inline bool LeftAloneBy(BotEnthusiasm const& bot, bool attacksBot) { return bot.left && !attacksBot; }
+
+// Whether the bot leaves the player `guid` alone for want of a way (NoWayRules.h). A bot with a real master takes the
+// targets its master gives it, as it never leaves a fight by itself either
+inline bool LeftForNoWay(BotEnthusiasm const& bot, uint64_t guid, uint32_t nowMs)
+{
+    return !bot.realMaster && NoWay::IsLeft(bot.noWay, guid, nowMs);
+}
 
 // The flight trigger's reason: the bot left and an enemy player attacks it (FleeAttackersAction::Due then runs the
 // flight to its outcome and lets a bot that stood fight on in that PvP combat)

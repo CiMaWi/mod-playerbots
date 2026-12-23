@@ -915,7 +915,8 @@ void NoteNoWay(PlayerbotAI* botAI, Unit* target)
     uint32 const nowMs = getMSTime();
     BotEnthusiasm& state = Of(botAI, nowMs, Values());
     // Whoever attacks the bot is its business still: it answers or leaves by its enthusiasm
-    if (!NoWay::Refused(state.noWay, enemy->GetGUID().GetRawValue(), nowMs) || Attacks(enemy, enemy, bot))
+    if (state.realMaster || !NoWay::Refused(state.noWay, enemy->GetGUID().GetRawValue(), nowMs) ||
+        Attacks(enemy, enemy, bot))
         return;
     LeaveNoWay(bot, state, enemy, NoWay::GIVE_UP_MS, nowMs);
     botAI->PetFollow();
@@ -1050,7 +1051,7 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     Player* const side = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
     if (!side)
         return false;
-    bool const noWay = NoWay::IsLeft(state->noWay, side->GetGUID().GetRawValue(), getMSTime());
+    bool const noWay = LeftForNoWay(*state, side->GetGUID().GetRawValue(), getMSTime());
     if ((!state->left && !noWay) || !StartsByRules(botAI))
         return false;
     bool const attacks = Attacks(unit, side, botAI->GetBot());

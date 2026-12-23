@@ -463,6 +463,13 @@ void TestLeave()
     Check(bot.left && FleesNow(bot) && !Leaves(bot, 0.0, true, true), "leave: attacked it flees; once per episode");
     Check(LeftAloneBy(bot, false) && !LeftAloneBy(bot, true) && !LeftAloneBy(idle, false),
           "leave: left alone exactly who does not attack a bot that left");
+    BotEnthusiasm wayless;
+    NoWay::Leave(wayless.noWay, 7, 0);
+    Check(LeftForNoWay(wayless, 7, SECOND) && !LeftForNoWay(wayless, 8, SECOND) &&
+              !LeftForNoWay(wayless, 7, NoWay::ALONE_MS),
+          "no way: that player alone, for a while");
+    wayless.realMaster = true;
+    Check(!LeftForNoWay(wayless, 7, SECOND), "no way: a real master's bot takes its master's targets still");
     Check(!Observe(bot, true, 2 * SECOND, v) && bot.left, "leave: no edge, the leave holds");
     Check(Observe(bot, false, 3 * SECOND, v) && !bot.left && !bot.attacked && !FleesNow(bot),
           "leave: the disengaged edge clears it");

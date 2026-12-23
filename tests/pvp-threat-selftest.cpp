@@ -119,6 +119,15 @@ void TestRule()
         Check(Why(facts, 80.0) == ThreatWhy::None && Why(facts, 0.0) == ThreatWhy::Unwilling,
               "rule: any other colour is the value's question");
     }
+    // WP62: whom the bot would start on for its grudge is no threat, and a bot below its line still keeps away
+    BotEnthusiasm grudging = Bot(80.0);
+    NoteKiller(grudging, 7, 1000, VALUES);
+    auto const against = [&](uint32_t guid, uint32_t nowSeconds, double value)
+    { return Why(Even(), value, 30.0f - GrudgePoints(grudging, guid, nowSeconds, VALUES)); };
+    Check(against(8, 1001, 80.0) == ThreatWhy::Outnumbered && against(7, 1001, 80.0) == ThreatWhy::None,
+          "grudge: outnumbered, a stranger is a threat and the killer none");
+    Check(against(7, 1000 + PvpKeep::KILLER_SECONDS, 80.0) == ThreatWhy::Outnumbered, "grudge: ends with the memory");
+    Check(against(7, 1001, 59.0) == ThreatWhy::Unwilling, "grudge: below its line the bot keeps away from the killer");
     bool asked = false;
     WhyThreat(Even(), Wish(0.0),
               [&asked]()
