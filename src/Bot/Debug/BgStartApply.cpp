@@ -11,6 +11,7 @@
 
 #include "BattlegroundAB.h"
 #include "BattlegroundWS.h"
+#include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PvpTestRecord.h"
@@ -54,6 +55,9 @@ void SetWarsong(BgStart::State const& state, BgStart::Rosters const& rosters, Ba
 
         carrier->RemoveAurasByType(SPELL_AURA_MOUNTED);
         bg->EventPlayerClickedOnFlag(carrier, flag);
+        // It refuses a bot that is not of the side's own faction
+        if (bg->GetFlagPickerGUID(team) != carrier->GetGUID())
+            LOG_ERROR("playerbots", "PVPTEST state: {} did not get the flag it is to carry", carrier->GetName());
     }
 }
 
@@ -61,8 +65,13 @@ void SetArathi(BgStart::State const& state, BattlegroundAB* bg)
 {
     for (TeamId team : {TEAM_ALLIANCE, TEAM_HORDE})
     {
-        if (state.Score[team])
-            bg->AddPoints(team, *state.Score[team] - bg->GetTeamScore(team));
+        if (!state.Score[team])
+            continue;
+
+        bg->AddPoints(team, *state.Score[team] - bg->GetTeamScore(team));
+        bg->UpdateWorldState(team == TEAM_ALLIANCE ? WORLD_STATE_BATTLEGROUND_AB_RESOURCES_ALLIANCE
+                                                   : WORLD_STATE_BATTLEGROUND_AB_RESOURCES_HORDE,
+                             bg->GetTeamScore(team));
     }
 
     for (uint8 node = 0; node < BG_AB_DYNAMIC_NODES_COUNT; ++node)

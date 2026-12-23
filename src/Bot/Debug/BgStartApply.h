@@ -29,7 +29,7 @@ void SendBots(State const& state, Rosters const& rosters);
 bool HaveLanded(State const& state, Rosters const& rosters);
 // Clock, score, nodes and flags
 void SetMatch(State const& state, Rosters const& rosters, Battleground* bg);
-// What the match shows, as a JSON object: map, left (ms, null without a clock), score, nodes, carriers
+// What the match shows, as a JSON object: left (ms, null without a clock), score, nodes, carriers
 std::string Describe(Battleground* bg);
 }  // namespace BgStart
 

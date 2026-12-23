@@ -60,8 +60,10 @@ private:
         uint32 AbilitiesMs = 0;
         std::optional<BgSide::Task> Task;
         // Where and since when it waits for the rest of its group before a place
+        // Closing up before a place: which, since when within the distance, and where it stopped for the others
+        BgSide::PlaceId ClosesUpAt = BgSide::NO_PLACE;
+        uint32 ClosesUpSinceMs = 0;
         std::optional<BgSide::Point> WaitsAt;
-        uint32 WaitsSinceMs = 0;
     };
 
     struct OneSide

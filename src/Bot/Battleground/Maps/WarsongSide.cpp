@@ -40,8 +40,9 @@ MapRules WarsongRules()
 {
     MapRules rules;
     rules.Middle = MIDDLE;
-    // One strong group that stays together. Found in live matches against the old play (2026-12-23): nothing lost and
-    // eleven won of twelve, where the numbers of the model lost as often as they won.
+    // One strong group that stays together. Found in live matches against the old play (2026-12-23): fifteen won and
+    // two lost of nineteen, where the numbers of the model lost as often as they won. Hunters gather with their flag at
+    // home, too: alone they die one by one.
     rules.Runners = 7;
     rules.Muster = 5;
     rules.MusterHunt = 1;
@@ -61,15 +62,19 @@ public:
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
         BattlegroundWS const& match = *bg.ToBattlegroundWS();
-        if (!_startedMs && bg.GetStatus() == STATUS_IN_PROGRESS)
-            _startedMs = nowMs;
-        bool isNew = _captures.See({bg.GetTeamScore(TEAM_ALLIANCE), bg.GetTeamScore(TEAM_HORDE)}, nowMs);
+        bool isNew = _captures.See({bg.GetTeamScore(TEAM_ALLIANCE), bg.GetTeamScore(TEAM_HORDE)});
         for (TeamId const owner : {TEAM_ALLIANCE, TEAM_HORDE})
             isNew |= _flags[owner].See(match.GetFlagState(owner), nowMs);
-        // The flags are back at their stands
-        bool const away = _captures.Within(nowMs, BG_WS_FLAG_RESPAWN_TIME);
-        isNew |= away != _away;
-        _away = away;
+        // After a capture both stands are empty for a while
+        for (TeamId const owner : {TEAM_ALLIANCE, TEAM_HORDE})
+        {
+            uint32 const object = owner == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG;
+            GameObject const* const flag = bg.FindBgMap()->GetGameObject(bg.BgObjects[object]);
+            bool const away = !flag || flag->GetRespawnTime() != 0;
+            isNew |= away != _away[owner];
+            _away[owner] = away;
+        }
+
         bool const bothOut = match.GetFlagState(TEAM_ALLIANCE) == BG_WS_FLAG_STATE_ON_PLAYER &&
                              match.GetFlagState(TEAM_HORDE) == BG_WS_FLAG_STATE_ON_PLAYER;
         // One flag on the ground does not end it, one at home does
@@ -89,9 +94,10 @@ public:
         for (TeamId const owner : {TEAM_ALLIANCE, TEAM_HORDE})
             state.Flags.push_back(ReadFlag(match, owner, team));
 
-        uint32 const played = _startedMs ? std::min(state.NowMs - *_startedMs, LIMIT_MS) : 0;
+        uint32 const played = std::min<uint32>(match.GetStartTime(), BG_WS_TOTAL_GAME_TIME);
+        uint32 const left = std::min(BG_WS_TOTAL_GAME_TIME - played, LIMIT_MS);
         return AimForCaptures(bg.GetTeamScore(team), bg.GetTeamScore(Battleground::GetOtherTeamId(team)),
-                              SideOf(_captures.Last(), team), LIMIT_MS - played, LATE_MS);
+                              SideOf(_captures.Last(), team), left, LATE_MS);
     }
 
     MapRules Decide(TeamId team, Aim const& aim, SideState& state) override
@@ -166,7 +172,7 @@ private:
                     flag.At = {dropped->GetPositionX(), dropped->GetPositionY()};
                 break;
             default:
-                flag.State = _away ? FlagState::Away : FlagState::Home;
+                flag.State = _away[owner] ? FlagState::Away : FlagState::Home;
                 break;
         }
         return flag;
@@ -174,11 +180,10 @@ private:
 
     std::array<FlagWatch, PVP_TEAMS_COUNT> _flags;
     CaptureWatch _captures;
-    std::optional<uint32> _startedMs;
     std::array<CarrierSpot, PVP_TEAMS_COUNT> _spots;
     std::array<std::pair<uint8, uint32>, PVP_TEAMS_COUNT> _lanes{std::pair(ANY_LANE, 0u), std::pair(ANY_LANE, 0u)};
     std::optional<uint32> _bothOutSinceMs;
-    bool _away = false;
+    std::array<bool, PVP_TEAMS_COUNT> _away{};
 };
 }  // namespace
 

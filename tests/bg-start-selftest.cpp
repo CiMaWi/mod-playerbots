@@ -62,6 +62,12 @@ void TestFaults()
     Check(!Read("map ws\nbot A 1 1 1 1\n").Faults.empty(), "a place needs all four numbers");
     Check(!Read("map ws\nscore A 1 2\n").Faults.empty(), "more than a line takes is a fault");
     Check(!Read("map ws\nleft 0\n").Faults.empty(), "no match without time");
+    Check(!Read("map ws\nleft -5\n").Faults.empty() && !Read("map ws\nleft 2000\n").Faults.empty(),
+          "a time outside the match is a fault");
+    Check(!Read("map ws\nscore A -1\n").Faults.empty() && !Read("map ws\nscore A 3\n").Faults.empty() &&
+              !Read("map ab\nscore A 1600\n").Faults.empty(),
+          "a score that ends the match is a fault");
+    Check(!Read("map ws\nscore A 1\nscore B 1\n").Faults.empty(), "nobody captured last in a tie");
     Check(IsName("ws-late-1") && !IsName("../x") && !IsName(""), "a state's name stays in its folder");
 }
 }  // namespace

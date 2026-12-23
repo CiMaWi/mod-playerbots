@@ -30,7 +30,11 @@ namespace BgStart
 // In the order of the core's BG_AB_BattlegroundNodes
 constexpr std::array<char const*, 5> NODE_NAMES = {"stables", "blacksmith", "farm", "lumbermill", "goldmine"};
 constexpr std::size_t SIDE_COUNT = 2;
-constexpr std::uint32_t MAX_ROSTER = 40;
+constexpr int MAX_ROSTER = 40;
+constexpr int LONGEST_SECONDS = 1500;  // of Warsong, from the opening of the gates
+// The highest score that does not end the match
+constexpr std::uint32_t MOST_CAPTURES = 2;
+constexpr std::uint32_t MOST_RESOURCES = 1599;
 
 struct Place
 {
@@ -75,11 +79,11 @@ inline bool ReadLine(std::istringstream& line, std::string const& key, State& st
 
     if (key == "left")
     {
-        std::uint32_t seconds = 0;
-        if (!(line >> seconds) || !seconds)
+        int seconds = 0;
+        if (!(line >> seconds) || seconds < 1 || seconds > LONGEST_SECONDS)
             return false;
 
-        state.LeftSeconds = seconds;
+        state.LeftSeconds = static_cast<std::uint32_t>(seconds);
         return true;
     }
 
@@ -101,8 +105,8 @@ inline bool ReadLine(std::istringstream& line, std::string const& key, State& st
         return false;
     }
 
-    std::uint32_t number = 0;
-    if (!(line >> word >> number))
+    int number = 0;
+    if (!(line >> word >> number) || number < 0)
         return false;
 
     std::optional<std::size_t> const side = SideOf(word);
@@ -111,7 +115,7 @@ inline bool ReadLine(std::istringstream& line, std::string const& key, State& st
 
     if (key == "score")
     {
-        state.Score[*side] = number;
+        state.Score[*side] = static_cast<std::uint32_t>(number);
         return true;
     }
 
@@ -120,14 +124,14 @@ inline bool ReadLine(std::istringstream& line, std::string const& key, State& st
 
     if (key == "flag")
     {
-        state.Carrier[*side] = number - 1;
+        state.Carrier[*side] = static_cast<std::size_t>(number - 1);
         return true;
     }
 
     if (key != "bot")
         return false;
 
-    Place place{.Side = *side, .Index = number - 1};
+    Place place{.Side = *side, .Index = static_cast<std::size_t>(number - 1)};
     if (!(line >> place.X >> place.Y >> place.Z >> place.O))
         return false;
 
@@ -159,6 +163,16 @@ inline State Parse(std::istream& in)
         if (node && state.Map != "ab")
             state.Faults.push_back("a node on a map without nodes");
     }
+
+    for (std::optional<std::uint32_t> const& score : state.Score)
+    {
+        if (score && *score > (state.Map == "ws" ? MOST_CAPTURES : MOST_RESOURCES))
+            state.Faults.push_back("a score that ends the match");
+    }
+
+    // At the end the last to capture wins a tie, and nobody captured here
+    if (state.Map == "ws" && state.Score[0].value_or(0) && state.Score[0] == state.Score[1])
+        state.Faults.push_back("a tie above 0 needs a last capture");
 
     if (state.Map != "ws" && (state.Carrier[0] || state.Carrier[1] || state.LeftSeconds))
         state.Faults.push_back("a carrier or a clock on a map without flags");

@@ -82,7 +82,10 @@ bool IsWsgEscortTargetAllowed(PlayerbotAI* botAI, Unit const* target)
     constexpr float besideCarrier = 25.0f;
     std::optional<BgSide::Task> const task =
         botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
-    if (task && task->Sticks && !bot->IsWithinDistInMap(carrier, besideCarrier))
+    // One that is held where it stands answers who is on it
+    bool const isHeld = bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || bot->HasAuraType(SPELL_AURA_MOD_ROOT);
+    if (task && task->Sticks && !bot->IsWithinDistInMap(carrier, besideCarrier) &&
+        !(isHeld && bot->IsWithinMeleeRange(target)))
         return target->GetVictim() == carrier || target->IsWithinDistInMap(carrier, besideCarrier);
     return target->IsWithinDistInMap(carrier, carrierThreatRadius) || target->GetVictim() == carrier ||
            bot->IsWithinMeleeRange(target) ||

@@ -47,7 +47,8 @@ bool AttackEnemyPlayerAction::isUseful()
         return false;
 
     // A guard is not drawn away from its place
-    if (!PlaceHold::MayFollow(botAI, GetTarget()) || PlaceHold::RidesPast(botAI, GetTarget()))
+    if (!PlaceHold::MayFollow(botAI, GetTarget()) ||
+        (PlaceHold::RidesOn(botAI) && PlaceHold::IsOnTheWay(botAI, GetTarget())))
         return false;
 
     return !sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId());
@@ -259,12 +260,12 @@ bool DpsAssistAction::isUseful()
     if (PlayerHasFlag::IsCapturingFlag(bot))
         return false;
 
-    return !PlaceHold::RidesPast(botAI, GetTarget(), true);
+    return !PlaceHold::RidesOn(botAI, true) || !PlaceHold::IsOnTheWay(botAI, GetTarget());
 }
 
 bool TankAssistAction::isUseful()
 {
-    return AttackAction::isUseful() && !PlaceHold::RidesPast(botAI, GetTarget(), true);
+    return AttackAction::isUseful() && (!PlaceHold::RidesOn(botAI, true) || !PlaceHold::IsOnTheWay(botAI, GetTarget()));
 }
 
 bool AttackRtiTargetAction::Execute(Event /*event*/)

@@ -2220,10 +2220,10 @@ std::optional<Position> BGTactics::EyeTaskGoal()
             if (carrier->GetBgTeamId() == bot->GetBgTeamId() || bot->CanSeeOrDetect(carrier))
                 return carrier->GetPosition();
     }
-    // Under it is only the void
+    // Under it may be only the void: then as high as the bot, which goes on towards it
     constexpr float lowestGround = 1000.0f;
     float const z = bot->GetMap()->GetHeight(task->At.X, task->At.Y, MAX_HEIGHT);
-    return z > lowestGround ? std::optional(Position(task->At.X, task->At.Y, z)) : std::nullopt;
+    return Position(task->At.X, task->At.Y, z > lowestGround ? z : bot->GetPositionZ());
 }
 
 bool BGTactics::selectObjective(bool reset)

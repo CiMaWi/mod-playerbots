@@ -264,26 +264,31 @@ void SidePlan::CloseUp(OneSide& side, SideState const& state) const
         Holder& holder = side.Holders[member.Id];
         if (!holder.Task || !holder.Task->Together || holder.Task->Key.Place == NO_PLACE || !member.Alive)
         {
-            holder.WaitsAt.reset();
+            holder.ClosesUpAt = NO_PLACE;
             continue;
         }
         Task& task = *holder.Task;
         float const yards = Straight(member.At, task.At);
         if (yards < nearest || yards > farthest)
         {
-            holder.WaitsAt.reset();
+            holder.ClosesUpAt = NO_PLACE;
             continue;
         }
-        if (!holder.WaitsAt)
+        if (holder.ClosesUpAt != task.Key.Place)
         {
-            holder.WaitsAt = member.At;
-            holder.WaitsSinceMs = state.NowMs;
+            holder.ClosesUpAt = task.Key.Place;
+            holder.ClosesUpSinceMs = state.NowMs;
+            holder.WaitsAt.reset();
         }
         std::optional<float> const turnsIn =
             task.EndsAtMs > state.NowMs ? std::optional((task.EndsAtMs - state.NowMs) / SECOND_MS) : std::nullopt;
         if (WaitsForGroup(SecondsTo(state, member, task.At), arrivals[task.Key.Place],
-                          (state.NowMs - holder.WaitsSinceMs) / SECOND_MS, turnsIn))
+                          (state.NowMs - holder.ClosesUpSinceMs) / SECOND_MS, turnsIn))
+        {
+            if (!holder.WaitsAt)
+                holder.WaitsAt = member.At;
             task.WaitsAt = holder.WaitsAt;
+        }
     }
 }
 

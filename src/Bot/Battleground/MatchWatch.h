@@ -69,14 +69,13 @@ private:
 class CaptureWatch
 {
 public:
-    bool See(std::array<uint32_t, TEAMS> const& scores, uint32_t nowMs)
+    bool See(std::array<uint32_t, TEAMS> const& scores)
     {
         bool isNew = false;
         for (Team team = 0; team < TEAMS; ++team)
             if (scores[team] > _scores[team])
             {
                 _last = team;
-                _atMs = nowMs;
                 isNew = true;
             }
         _scores = scores;
@@ -84,14 +83,10 @@ public:
     }
 
     Team Last() const { return _last; }
-    // Whether the last capture is no older than this
-    bool Within(uint32_t nowMs, uint32_t ageMs) const { return _last != NO_TEAM && nowMs - _atMs < ageMs; }
-    uint32_t AtMs() const { return _atMs; }
 
 private:
     std::array<uint32_t, TEAMS> _scores = {};
     Team _last = NO_TEAM;
-    uint32_t _atMs = 0;
 };
 }  // namespace BgSide
 

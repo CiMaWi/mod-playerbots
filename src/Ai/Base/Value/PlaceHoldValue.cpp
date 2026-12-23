@@ -199,16 +199,28 @@ bool PlaceHold::MayFollow(PlayerbotAI* botAI, Unit const* enemy)
     return FlagRules::MayFollow(enemy->GetExactDist2d(hold.X, hold.Y));
 }
 
-bool PlaceHold::RidesPast(PlayerbotAI* botAI, Unit const* enemy, bool isJoining)
+namespace
 {
-    constexpr float atThePlace = 60.0f;
+constexpr float AT_THE_FIGHT = 60.0f;
+}
+
+bool PlaceHold::RidesOn(PlayerbotAI* botAI, bool isJoining)
+{
     Player* const bot = botAI->GetBot();
-    if (!enemy || !bot->InBattleground() || bot->IsInCombat())
+    if (!bot->InBattleground() || bot->IsInCombat())
         return false;
+
     std::optional<BgSide::Task> const task =
         botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
-    return task && task->RideOn > (isJoining ? 1 : 0) && bot->GetExactDist2d(task->At.X, task->At.Y) > atThePlace &&
-           enemy->GetExactDist2d(task->At.X, task->At.Y) > atThePlace;
+    return task && task->RideOn > (isJoining ? 1 : 0) && !task->WaitsAt &&
+           bot->GetExactDist2d(task->At.X, task->At.Y) > AT_THE_FIGHT;
+}
+
+bool PlaceHold::IsOnTheWay(PlayerbotAI* botAI, Unit const* enemy)
+{
+    std::optional<BgSide::Task> const task =
+        botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    return enemy && task && enemy->GetExactDist2d(task->At.X, task->At.Y) > AT_THE_FIGHT;
 }
 
 std::optional<Position> PlaceHold::WayBack(PlayerbotAI* botAI)

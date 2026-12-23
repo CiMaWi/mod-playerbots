@@ -56,13 +56,10 @@ void TestFlag()
 
 void TestCaptures()
 {
-    constexpr uint32_t respawn = 23000;
     CaptureWatch captures;
-    Check(!captures.See({0, 0}, 1000) && captures.Last() == NO_TEAM && !captures.Within(1000, respawn), "none yet");
-    Check(captures.See({0, 1}, 2000) && captures.Last() == RED, "red scored");
-    Check(captures.Within(24999, respawn) && !captures.Within(25000, respawn), "the flags are away for their time");
-    captures.See({1, 1}, 50000);
-    Check(captures.Last() == BLUE && captures.AtMs() == 50000, "blue scored last");
+    Check(!captures.See({0, 0}) && captures.Last() == NO_TEAM, "none yet");
+    Check(captures.See({0, 1}) && captures.Last() == RED, "red scored");
+    Check(captures.See({1, 1}) && captures.Last() == BLUE, "blue scored last");
 }
 }  // namespace
 
