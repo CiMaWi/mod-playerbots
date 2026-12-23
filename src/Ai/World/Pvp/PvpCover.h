@@ -58,6 +58,10 @@ struct CoveredWork
     std::optional<CoverPoint> place;
 };
 CoveredWork WorkUnderCover(PlayerbotAI* botAI);
+
+// Whether the bot is near the contested point its outdoor PvP visit goes to and wants to hold (NoteObjective): it came
+// for the enemies there too, so a threat holds its walk up only for a moment (THREAT_PATIENCE_CONTEST_MS)
+bool ContestsPlace(PlayerbotAI* botAI);
 }  // namespace WorldPvp
 
 #endif

@@ -984,8 +984,9 @@ bool InTheAir(Player* bot)
 // WP67a: the players the bot keeps away from now (WorldPvp::LookForThreats). None while it fights or flees, whose
 // rules move it then (a player's keep-out would take it from the creature it fights); for a follower, whose leader
 // keeps away for all; in the air, for the layer's steps need the ground (it would hang there); while it swims,
-// or stands at a ship's dock or deck; and once it goes past them. A way round or a wait that led it into the water goes
-// on there: it would walk back out into the reach, again and again
+// or stands at a ship's dock or deck; and once it goes past them, but for its walk, which passes on their far side
+// (THREAT_PASS_YARDS). A way round or a wait that led it into the water goes on there: it would walk back out into the
+// reach, again and again
 WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     bool const led = store.threatLed && SteeringRules::Holds(store.list, SourceValue(Source::Walk));
@@ -999,7 +1000,11 @@ WorldPvp::NearThreats ThreatsNow(PlayerbotAI* botAI, Player* bot, Store& store, 
         return {};
     WorldPvp::NearThreats near = WorldPvp::LookForThreats(botAI);
     if (SteeringRules::GoesPast(store.threatStop, bot->IsPvP(), near.count > 0, now))
-        return {};
+    {
+        bool const walks = bot->isMoving() || SteeringRules::Holds(store.list, SourceValue(Source::Walk));
+        bool const rests = SteeringRules::Holds(store.list, SourceValue(Source::Recover));
+        return walks && !rests ? near : WorldPvp::NearThreats{};
+    }
     WorldPvp::OpenService(botAI, near);
     return near;
 }
@@ -1028,9 +1033,10 @@ void FillNear(PlayerbotAI* botAI, Player* bot, Store& store, RowOf row)
         worker.OfferThreat(threats.each[i].player);
     store.threatMs = threats.count ? std::max<std::uint32_t>(getMSTime(), 1) : 0;
     // A rest is led farther off than a walk goes round (SteeringRules::AnyRestNear)
-    float const threatReach =
-        WorldPvp::ThreatReachYards(threats.threat) +
-        (SteeringRules::Holds(store.list, SourceValue(Source::Recover)) ? SteeringRules::THREAT_REST_YARDS : 0.0f);
+    bool const rests = SteeringRules::Holds(store.list, SourceValue(Source::Recover));
+    float const reachNow =
+        WorldPvp::ThreatReachYards(threats.threat) + (rests ? SteeringRules::THREAT_REST_YARDS : 0.0f);
+    float const threatReach = store.threatStop.passes ? SteeringRules::THREAT_PASS_YARDS : reachNow;
     // AT1b (AT.5): each unit's sight where it enters the rules (SightMatters): the awareness picture's while that is
     // fresh, the engine's for a unit whose sight decides the step (SightDecides) when no answer of the last
     // SIGHT_RECHECK_MS is held, else what the bot last knew
@@ -1736,7 +1742,8 @@ void WalkRow(Player* bot, Store const& store, char const* choice, char const* re
 void HeldUp(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     if (SteeringRules::HoldsUp(store.threatStop, bot->IsPvP(), now,
-                               TestConstraints::GiveUpShortened(botAI->testConstraints)))
+                               TestConstraints::GiveUpShortened(botAI->testConstraints),
+                               WorldPvp::ContestsPlace(botAI)))
         WalkRow(bot, store, "pass", SteeringRules::WordOf(SteeringRules::WalkWhy::Threat),
                 static_cast<float>(getMSTimeDiff(store.threatStop.sinceMs, now)) / 1000.0f, 0);
 }
