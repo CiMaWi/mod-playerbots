@@ -2407,6 +2407,28 @@ void KiteExamples()
         int const row = Find(s, Rank::FightBack, SR::Kind::FartherThan);
         Check(10, std::fabs((row >= 0 ? s.entries[row].range : 0.0f) - yards) < 0.01f, "a held enemy in a hard fight");
     }
+    // ... once: a bot that came nearer again by itself, as to its place near cover, does not start over while he is held
+    for (bool const moved : {false, true})
+    {
+        Fight held = Base(FP::Role::Ranged, 30.0f, 8.0f, 0.0f);
+        held.f.enemyId = 1;
+        held.f.enemyReach = 5.0f;
+        held.f.enemyMoves = false;
+        held.f.enemyHoldEnds = true;
+        held.f.hardFight = true;
+        UnitOf(held, 1).targetsBot = true;
+        UnitOf(held, 1).player = true;
+        FP::BackStep step;
+        step.heldYards = 20.0f;
+        if (moved)
+        {
+            held.f.enemyMoves = true;
+            FP::KeepBack(held.f, UnitOf(held, 1), UnitOf(held, 1), step);
+            held.f.enemyMoves = false;
+        }
+        float const yards = FP::KeepBack(held.f, UnitOf(held, 1), UnitOf(held, 1), step);
+        Check(10, (yards > 0.0f) == moved, "one long step for each hold");
+    }
     // AU.18: the layer goes round a creature that is not in the fight, or stops before it
     w.f.enemyHoldEnds = true;
     w.memory = FP::Memory{};
