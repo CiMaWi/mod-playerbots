@@ -1949,6 +1949,10 @@ bool BGTactics::moveToStart(bool force)
 bool BGTactics::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
+    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
+    if (bg && bg->GetBgTypeID(true) == BATTLEGROUND_AV && getName() == "check flag")
+        return PlaceHold::CapturedBy(bot) || PressesFlag();
+
     return !(bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && getName() == "move to objective");
 }
 
@@ -4896,12 +4900,6 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     BattlegroundTypeId bgType = bg->GetBgTypeID();
     if (bgType == BATTLEGROUND_RB)
         bgType = bg->GetBgTypeID(true);
-
-    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
-    constexpr uint32 captureTime = 11000;
-    bool const isPressing = _pressedMs && GetMSTimeDiffToNow(_pressedMs) < captureTime;
-    if (bgType == BATTLEGROUND_AV && getName() == "check flag" && !isPressing && !PressesFlag())
-        return false;
 
     // Initialize vectors for nearby objects and players
     GuidVector closeObjects;
