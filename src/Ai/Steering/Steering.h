@@ -17,6 +17,7 @@
 
 #include "FightCoverRules.h"
 #include "FightPlaceRules.h"
+#include "FlightWayRules.h"
 #include "NamedPlaceRules.h"
 #include "ObjectGuid.h"
 #include "Position.h"
@@ -70,6 +71,7 @@ struct Store
 
     SteeringRules::List list;
     SteeringRules::Memory memory;
+    FlightWay flightWay;  // WP63: the way round Source::PvpFlight runs now
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
     std::size_t unitCount = 0;
     // AT1b: what the near fill knows of the sight of each unit of `units`, in their order (SteeringRules::SightMemo)
@@ -460,8 +462,14 @@ bool Carried(Player* bot);
 void Recover(PlayerbotAI* botAI);
 // WP67a: a bot that rests to full asks this at each step of its rest, for an ordinary rest has no watch: when a player
 // it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
-// creature moves it. A bot held up too long with its flag down rests where it is (SteeringRules::HoldsUp)
+// creature moves it. A bot held up too long rests where it is (SteeringRules::HoldsUp)
 void GuardRest(PlayerbotAI* botAI);
+// WP67b: whether the bot goes past the players it keeps away from. `waits`: it has nothing to do but what they cover,
+// so this counts against its patience as a walk they hold up does (one count over all of them, SteeringRules::HoldsUp).
+// Ask it only while such a player is near
+bool HeldByThreat(PlayerbotAI* botAI, bool waits);
+// How far outside a unit's reach the bot's walk keeps: the margin and its pet's distance
+float KeepOutYards(Player const* bot);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t
@@ -527,9 +535,9 @@ bool LeapServes(Player* bot, Unit const* target, float x, float y);
 bool EnemyCasts(Unit const* unit);
 void NoteTooClose(PlayerbotAI* botAI);
 bool NeedsDistance(PlayerbotAI* botAI, std::uint32_t nowMs);
-// An enemy player that a root holds within FightPlaceRules::HELD_YARDS: a step from him is worth it out of his reach too
-// (open-world fights VW.22)
-bool HeldNear(Player* bot, Unit* enemy);
+// An enemy player that a root holds within FightPlaceRules::HELD_YARDS: a step from him is worth it out of his reach
+// too (open-world fights VW.22)
+bool HeldNear(Player* bot, Unit* enemy);  // or slowed and near (tune key back.early)
 // AU60d: a cast of any player's is over, or its channel begins (OnPlayerSpellCast, the caster's map thread): the
 // outcome of a bot's step from a held or slower enemy (`Steer` rows `kite`)
 void NoteCastDone(Player* caster, Spell* spell);
@@ -555,6 +563,15 @@ bool FightWalkFirst(PlayerbotAI* botAI);
 bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 // CF.103: the fight's own order moves the bot now, for its place or for a lead (AU12a). O(list)
 bool FightMoves(PlayerbotAI* botAI);
+// WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
+bool FleesPlayers(PlayerbotAI const* botAI);
+// WP63: that flight's way round, which the layer walks to its end or until the bot lost it (its AI is woken then);
+// beside the flight's entries, whose homes and trail it puts on the leg under way. A clear of the source ends it
+void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way);
+bool RunsFlightWay(PlayerbotAI const* botAI);
+// That flight's ground test from any place: how far a straight walk stays on the bot's floor (GroundPast: rays on the
+// mesh, no path search)
+SteeringRules::GroundAnswer FlightGroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

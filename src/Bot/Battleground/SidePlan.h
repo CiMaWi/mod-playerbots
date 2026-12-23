@@ -81,6 +81,7 @@ private:
         uint32 ClosesUpSinceMs = 0;
         std::optional<BgSide::Point> WaitsAt;
         uint32 GivesWaySinceMs = 0;  // 0: it does not
+        int GaveWay = 0;             // so often on the way to this task
         bool Gathers = false;        // was sent to the muster point by the last pass
         BgSide::PersonWatch Person;  // of a person only
     };
@@ -94,6 +95,7 @@ private:
         BgSide::Muster Muster;
         std::optional<BgSide::Point> TurnsBackTo;  // where who gives way goes; nothing when nobody does
         uint8 Shuns = 0;
+        bool ShunsOnTheWay = false;  // to a place, on a map without a muster point
         BgSide::Company Company;
         BgSide::CallBook Calls;
         BgSide::OrderBook Orders;

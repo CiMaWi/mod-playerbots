@@ -30,7 +30,7 @@ bool TakesPetOrders(Guardian const* pet, Unit const* unit);
 ReactStates DefaultPetReact(std::string* text = nullptr);
 // A bot's pet that has come out (summoned, at login, brought back) is told apart from the last one seen by its guid,
 // one compare; when it is passive it is set to the default stance. The pull's and the world-PvP leave's own passive
-// spells act on a pet that is already out and are not touched
+// spells act on a pet that is already out and are not touched; one that comes out while the leave lasts stays passive
 void NoteBotPet(Player* bot, ObjectGuid& petSeen);
 
 class PetsAction : public Action

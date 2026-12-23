@@ -45,14 +45,18 @@ enum Kind : std::uint32_t
     Work = 1u << 17,        // its work changed outside its check: its plan's job finished, its group's spot moved, a
                             // flight's end raised a danger for its order (logic cost LG17)
     AllyAura = 1u << 18,    // another unit's aura the bot can remove came onto a group member
-    KindEnd = 1u << 19
+    Reach = 1u << 19,       // the unit it attacks came into its melee reach, went out of its front there, or came or
+                            // went a step of range (PlaceChanged)
+    EnemyHeld = 1u << 20,   // an enemy player near is held (or rooted) by it or its group, or came free
+    EnemyBuff = 1u << 21,   // a buff that can be dispelled came onto a player it attacks
+    KindEnd = 1u << 22
 };
 
 // What ends a wait an action asked for too (a meal, a pause), unless the bot casts: as upstream's combat edges did
 constexpr std::uint32_t URGENT = CombatBegin | CombatEnd | Died;
 // What comes unforeseen: the bot looks a human's shortest reaction after it. The rest (the end of its own action, what
 // it waits for, what it has watched coming) wakes it at once
-constexpr std::uint32_t SURPRISE = Damage | AuraOn | EnemyCast | AllyHurt | AllyAura;
+constexpr std::uint32_t SURPRISE = Damage | AuraOn | EnemyCast | AllyHurt | AllyAura | EnemyHeld | EnemyBuff;
 // What ends a wait the quest order asked for (PlayerbotAIBase::SetOrderWait; logic cost LG17): the urgent edges and
 // what changes the order's work, a kill (its credit) and a change from outside. Any other wait an action asked for (a
 // meal, the hold after a kill) ends only at the urgent edges
@@ -64,13 +68,19 @@ inline bool EndsWait(std::uint32_t events, bool orderWait)
     return (events & (orderWait ? ORDER_WAIT_ENDS : URGENT)) != 0;
 }
 
-// The regular check in combat outside the natural cadence's contexts (it was 500 ms as the only wake)
+// The regular check in combat (it was 500 ms as the only wake)
 constexpr std::uint32_t FALLBACK_COMBAT_MS = 1000;
 // A standing bot with work whose action neither took time nor named its wait looks again this soon
 constexpr std::uint32_t STEP_CHECK_MS = 250;
+// A bot whose kick is due and cannot go yet looks again this soon, while the bar runs
+constexpr std::uint32_t KICK_LOOK_MS = 100;
+// So does one whose question goes on over several checks (PlayerbotAI::LookAgainIn: a hidden place)
+constexpr std::uint32_t ASKING_LOOK_MS = 100;
 // A timer's wake is never sooner than this (a wait estimated a little short does not spin)
 constexpr std::uint32_t TIMER_MIN_MS = 50;
-// A group hears of a member's damage when its health falls through one of these bands (percent of the maximum)
+// A group hears of a member's damage when its health falls through one of these bands (percent of the maximum), by
+// which a healer's reaction is dated too (SkillReaction::HealthBand), or under a line between their edges
+// (CrossesHealthLine)
 constexpr std::uint32_t HEALTH_BAND_PCT = 10;
 // A check goes on at most this many passes
 constexpr std::uint32_t CHAIN_PASSES = 6;
@@ -134,6 +144,46 @@ inline bool CrossesHealthBand(std::uint32_t health, std::uint32_t damage, std::u
     return before != after;
 }
 
+// The hit takes the health under 95, 85 .. 5 %, where the lines of the heals and the defensives lie
+// (Playerbots.AlmostFullHealth and its kin)
+inline bool CrossesHealthLine(std::uint32_t health, std::uint32_t damage, std::uint32_t maxHealth)
+{
+    if (!maxHealth || !damage || damage >= health)
+        return false;
+    auto const line = [maxHealth](std::uint64_t left)
+    { return (2 * left * 100 / maxHealth + HEALTH_BAND_PCT) / (2 * HEALTH_BAND_PCT); };
+    return line(health) != line(health - damage);
+}
+
+// Where the unit a bot attacks is, as seen from the bot
+struct VictimPlace
+{
+    bool melee = false;  // within its melee reach
+    bool front = false;  // in its front
+    float yards = 0.0f;
+};
+
+// The ranges of spells lie at steps of this; farther than the last one no spell reaches
+constexpr float RANGE_STEP_YARDS = 5.0f;
+constexpr float RANGE_LAST_YARDS = 45.0f;
+// Less than this is no step: the two stand at its edge
+constexpr float RANGE_MOVE_YARDS = 1.0f;
+
+inline int RangeStep(float yards)
+{
+    return static_cast<int>(std::clamp(yards, 0.0f, RANGE_LAST_YARDS) / RANGE_STEP_YARDS);
+}
+
+// Whether the bot may do now what it could not (or the other way round) since the last change; was.yards is the
+// distance at the last change, the rest as of the last update
+inline bool PlaceChanged(VictimPlace const& was, VictimPlace const& is)
+{
+    if (is.melee && (!was.melee || (was.front && !is.front)))
+        return true;
+    float const moved = is.yards > was.yards ? is.yards - was.yards : was.yards - is.yards;
+    return moved >= RANGE_MOVE_YARDS && RangeStep(was.yards) != RangeStep(is.yards);
+}
+
 // The wait for a power that comes with time (energy): 0 when it is there or does not come
 inline std::uint32_t PowerWaitMs(std::uint32_t have, std::uint32_t need, float perSecond)
 {
@@ -191,6 +241,12 @@ inline char const* Name(std::uint32_t bit)
             return "steer";
         case Work:
             return "work";
+        case Reach:
+            return "reach";
+        case EnemyHeld:
+            return "enemy held";
+        case EnemyBuff:
+            return "enemy buff";
         default:
             return "?";
     }

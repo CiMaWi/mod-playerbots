@@ -28,6 +28,8 @@
 #include "PerfMonitor.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "PvpPlace.h"
+#include "PvpThreat.h"
 #include "RandomPlayerbotMgr.h"
 #include "RpgMemos.h"
 #include "ServerFacade.h"
@@ -407,10 +409,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
             StopGhost(bot);
             LogGhostWay(botAI, bot, corpse, *dead, nullptr, {}, 0.0f, true);
             // AW33b: never past the bound (AwarenessRules::DeadDelayMs)
-            botAI->SetNextCheckDelay(AwarenessRules::DeadDelayMs(
-                dead->last.reason == AwarenessRules::DeadReason::Player && dead->holdRecheckMs ? dead->holdRecheckMs
-                                                                                               : DEAD_WAIT_RECHECK_MS,
-                dead->facts.ghostSeconds));
+            botAI->SetNextCheckDelay(AwarenessRules::DeadDelayMs(DEAD_WAIT_RECHECK_MS, dead->facts.ghostSeconds));
             return true;
         case DeadAct::Rise:
             // `revive from corpse` sends the reclaim: `corpse near` (the core's own 39 yd test, as reclaimHere) queues
@@ -816,11 +815,18 @@ bool WayDangerAction::Execute(Event /*event*/)
 bool LeaveDangerAction::Execute(Event /*event*/)
 {
     Awareness::Store const* const store = botAI->awareness.get();
-    if (!store || !store->leaveDue)
-        return Step();
-    Awareness::JudgeLeave(botAI);
-    // The tick goes on: `recover` and, for a sick bot, the sickness rule's end of its status follow at once
-    return false;
+    if (store && store->leaveDue)
+    {
+        Awareness::JudgeLeave(botAI);
+        // World PvP WP61: a rise near a player the bot keeps away from begins its way off, which follows from the next
+        // tick
+        if (!store->leaving.active)
+            WorldPvp::LeaveRise(botAI);
+        // The tick goes on: `recover` and, for a sick bot, the sickness rule's end of its status follow at once
+        return false;
+    }
+    // World PvP WP68: no leaving under way, so the bot judges the place it is at
+    return ((store && store->leaving.active) || WorldPvp::GiveUpPlace(botAI)) && Step();
 }
 
 namespace
@@ -862,12 +868,34 @@ void LogHearthTry(PlayerbotAI* botAI, Player* bot, Action const* self, char cons
 }
 }  // namespace
 
+void LeaveDangerAction::NextWalk()
+{
+    Awareness::Leaving& leaving = botAI->awareness->leaving;
+    bool const arrived = bot->GetMapId() == leaving.placeMap &&
+                         AwarenessRules::PlanarDistance(leaving.placeX, leaving.placeY, bot->GetPositionX(),
+                                                        bot->GetPositionY()) <= AwarenessRules::LEAVE_ARRIVED_YARDS;
+    leaving.walksFailed += arrived ? 0 : 1;
+    leaving.walkedBefore = true;
+    leaving.beforeX = leaving.placeX;
+    leaving.beforeY = leaving.placeY;
+    leaving.walkBegun = false;
+    leaving.placeFound = false;
+    leaving.searched = leaving.walksFailed >= AwarenessRules::LEAVE_PLAYER_WALKS_FAILED;
+    leaving.lastAct = AwarenessRules::LeaveAct::Yield;
+}
+
 bool LeaveDangerAction::Step()
 {
     Awareness::Store* const store = botAI->awareness.get();
     if (!store || !store->leaving.active || !bot->IsAlive())
         return false;
     Awareness::Leaving& leaving = store->leaving;
+    bool const fromPlayer = leaving.cause == AwarenessRules::LeaveCause::Player;
+    bool const walks = Awareness::LeaveWalks(botAI);
+    // Something else took the bot on its way (a call to join): it goes elsewhere as it is
+    bool const goesOn = fromPlayer && !walks && StatusEnd::SetsOut(botAI->rpgInfo.GetStatus());
+    if (fromPlayer && leaving.walkBegun && !walks && !goesOn)
+        NextWalk();
     uint8 const level = static_cast<uint8>(std::min<uint32>(bot->GetLevel(), 255));
     TeamId const side = bot->GetTeamId();
     Awareness::FindLeavePlace(botAI);
@@ -875,10 +903,13 @@ bool LeaveDangerAction::Step()
     AwarenessRules::LeaveStepFacts facts;
     facts.ground = Awareness::GroundAt(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
                                        level, side);
-    facts.sinceRiseSeconds = GetMSTimeDiffToNow(store->roseMs) / IN_MILLISECONDS;
-    facts.otherMap = bot->GetMapId() != store->roseMap;
+    facts.cause = leaving.cause;
+    facts.shortened = TestConstraints::GiveUpShortened(botAI->testConstraints);
+    facts.clear = fromPlayer && WorldPvp::LeavingClear(botAI);
+    facts.sinceRiseSeconds = GetMSTimeDiffToNow(leaving.startMs) / IN_MILLISECONDS;
+    facts.otherMap = bot->GetMapId() != leaving.originMap;
     facts.riseYards =
-        AwarenessRules::PlanarDistance(store->roseX, store->roseY, bot->GetPositionX(), bot->GetPositionY());
+        AwarenessRules::PlanarDistance(leaving.originX, leaving.originY, bot->GetPositionX(), bot->GetPositionY());
     facts.hearthReady = TestConstraints::HearthAllowed(botAI->testConstraints) &&
                         bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
                         !bot->GetSpellHistory()->HasCooldown(LEAVE_HEARTH_SPELL) && !bot->IsInCombat() &&
@@ -901,11 +932,13 @@ bool LeaveDangerAction::Step()
                         AwarenessRules::PlanarDistance(leaving.placeX, leaving.placeY, bot->GetPositionX(),
                                                        bot->GetPositionY()) <= AwarenessRules::LEAVE_ARRIVED_YARDS;
     facts.waitSeconds = leaving.waitStartMs ? GetMSTimeDiffToNow(leaving.waitStartMs) / IN_MILLISECONDS : 0;
-    facts.taken = BotKind::StandsWithPerson(botAI) || bot->InBattleground();
+    facts.taken = BotKind::StandsWithPerson(botAI) || bot->InBattleground() || goesOn ||
+                  (fromPlayer && !WorldPvp::PicksItsPlaces(botAI));
     AwarenessRules::LeaveAnswer const answer = AwarenessRules::LeaveStep(facts);
 
-    // One row per change of step and one at the end; the value is the rise's age, the alternatives the ground where
-    // the bot stands (0 quiet, 1 passable, 2 deadly), its yards from the rise and the hearthstone's begun casts
+    // One row per change of step and one at the end; the value is the leaving's age (the rise's), the alternatives the
+    // ground where the bot stands (0 quiet, 1 passable, 2 deadly), its yards from the origin and the stone's begun
+    // casts
     WorldLogFormat::Alternatives const where = {{"ground", static_cast<float>(facts.ground)},
                                                 {"rise_yd", facts.riseYards},
                                                 {"casts", static_cast<float>(leaving.hearthTries)}};
@@ -916,7 +949,7 @@ bool LeaveDangerAction::Step()
                            since, where);
         // AS33 (AS32 fault 4): the walk goes on to its place after the done (ASL1); a death on it still drops it
         store->leaveTrip = Awareness::LeaveWalks(botAI) ? botAI->GetTravel().Trip()->tripId : 0;
-        leaving = Awareness::Leaving{};
+        Awareness::EndLeaving(botAI);
         return false;
     }
     // A begun cast of the stone runs out (or is broken) before any other step
@@ -948,7 +981,7 @@ bool LeaveDangerAction::Step()
         {
             if (changed)
                 WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Leave, "wait",
-                                   leaving.walkBegun ? "walk_failed" : "no_place", since, where);
+                                   leaving.walkBegun || leaving.walksFailed ? "walk_failed" : "no_place", since, where);
             if (!leaving.waitStartMs)
                 leaving.waitStartMs = std::max<uint32>(getMSTime(), 1);
             // At a clear point (recover's move); where the search finds none the bot waits where it is

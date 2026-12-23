@@ -21,7 +21,6 @@ struct BotSkillProfile
     TacticGateState tacticGate = ComputeTacticGate(TacticGateParams(), {}, 0, 0);
     ReactionState reactionState;
     ReactionTypeState reactionTypes;
-    float reactFactor = 1.0f;
     uint32 noticeMissPercent = 0;
 };
 
@@ -41,14 +40,13 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
     // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
     profile.tacticGate =
         ComputeTacticGate(gateParams, tactics, AttributeGateInputs(attributeParams, profile.attributes, skill), guid);
-    // Speed carries the reaction draw and D3's stretch; Focus D4's miss share
+    // Speed carries the reaction draw; Focus D4's miss share
     uint8 const speed = profile.attributes.Get(BotAttribute::Speed);
     profile.reactionState = ComputeReactionState(reactionParams, speed, gateParams.CurveExponent);
     if (skill == 0)
         return profile;
 
     // 0 at 1, 1 at 99, bent by Playerbots.Skill.CurveExponent (1.0: the straight line, as before)
-    float const speedPosition = SkillPosition(speed);
     float const focusPosition = SkillPosition(profile.attributes.Get(BotAttribute::Focus));
     float const exponent = gateParams.CurveExponent;
     // G0h3's prices from Speed, Wisdom, Focus, Dexterity, Foresight and Patience, also with the parts off
@@ -60,10 +58,6 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
     typeInputs.Foresight = profile.attributes.Get(BotAttribute::Foresight);
     typeInputs.Patience = profile.attributes.Get(BotAttribute::Patience);
     profile.reactionTypes = ComputeReactionTypeState(reactionParams, typeInputs, exponent);
-    if (skillConfig.ReactActive)
-        profile.reactFactor =
-            SkillLerp(skillConfig.ReactFactorLow, skillConfig.ReactFactorHigh, speedPosition, exponent);
-
     if (skillConfig.NoticeActive)
         profile.noticeMissPercent = SkillLerpRounded(skillConfig.NoticeMissPercentLow,
                                                      skillConfig.NoticeMissPercentHigh, focusPosition, exponent);

@@ -29,8 +29,10 @@ using WorldTravel::SightPoint;
 
 constexpr std::size_t MAX_ENTRIES = 16;
 constexpr float PLACE_YARDS = 10.0f;  // a place, and each end of a walk off the graph, matches within this
+constexpr float AREA_YARDS = 150.0f;  // the ground a bot gave up because of a player (world PvP WP68) [E]
 constexpr std::string_view ABORT_PREFIX = "abort:";
 constexpr std::string_view NO_START_WORD = "no_start";  // a route's start refused at the bot's spot (pathing PA160)
+constexpr std::string_view AREA_CAUSE = "player_near";  // a place given up because of a player (world PvP WP68)
 
 enum class Kind : std::uint8_t
 {
@@ -38,7 +40,8 @@ enum class Kind : std::uint8_t
     Link,  // a link of the travel graph, either way
     Walk,  // a walk off the graph, from its first point to its second
     Way,
-    Start  // a spot where no route starts (no_start, pathing PA160): it refuses there a start that asks a route
+    Start,  // a spot where no route starts (no_start, pathing PA160): it refuses there a start that asks a route
+    Area    // ground the bot gave up (world PvP WP68): no pick takes a place in it; starts, walks and routes stay
 };
 
 enum class Way : std::uint8_t
@@ -122,7 +125,8 @@ enum class Target : std::uint8_t
     Spot,     // the place where the bot stood
     Start,    // the bot's spot as a route's start (no_start, pathing PA160): no place, no goal
     Takeoff,  // the air link of a fly leg along one, else the spot
-    Refusal   // as Leg; a walk off the graph refused at the bot's spot also refuses starts (PA56); goalFault: as Goal
+    Refusal,  // as Leg; a walk off the graph refused at the bot's spot also refuses starts (PA56); goalFault: as Goal
+    Area      // the ground around the goal, which here is the place the bot gave up
 };
 
 struct CauseRow
@@ -179,6 +183,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"stopped", Target::None, false},
     {"sick", Target::None, false},
     {"danger", Target::None, false},  // awareness AW37b, AW38b: they write the goal themselves (trip_deaths)
+    {AREA_CAUSE, Target::Area, false},
     {"order", Target::None, false},
     {"interrupted", Target::None, false},
     {"reset", Target::None, false},
@@ -263,6 +268,11 @@ struct Rules
 
     static bool Near(SightPoint const& a, SightPoint const& b) { return WorldTravel::WithinSight(a, b, PLACE_YARDS); }
 
+    static bool InArea(Key const& key, SightPoint const& place)
+    {
+        return key.kind == Kind::Area && WorldTravel::WithinSight(key.from, place, AREA_YARDS);
+    }
+
     static bool SameKey(Key const& stored, Key const& asked)
     {
         if (stored.kind != asked.kind)
@@ -279,6 +289,8 @@ struct Rules
                 return Near(stored.from, asked.from) && Near(stored.to, asked.to);
             case Kind::Way:
                 return stored.way == asked.way;
+            case Kind::Area:
+                return InArea(stored, asked.from);
         }
         return false;
     }
@@ -307,6 +319,10 @@ struct Rules
             case Target::None:
                 return std::nullopt;
             case Target::Goal:
+                key.from = failure.goal;
+                return key;
+            case Target::Area:
+                key.kind = Kind::Area;
                 key.from = failure.goal;
                 return key;
             case Target::Spot:
@@ -403,7 +419,7 @@ struct Rules
         return standsSolid ? Rescue::Snap : Rescue::None;
     }
 
-    // A pick (PA32) offers a place unless the record refuses it (a live place entry near it) or refuses every start
+    // A pick (PA32) offers a place unless the record refuses it (PickRefusedBy) or refuses every start
     // where the bot stands (a live spot entry: off_mesh, takeoff; a walk refused at its start, PA56), as GoTo's step 2
     // would refuse the walk at once
     static bool Offers(bool placeRefused, bool startRefused) { return !placeRefused && !startRefused; }
@@ -495,6 +511,34 @@ std::string_view IsPlaceRefused(Record const& record, SightPoint const& place, s
     return {};
 }
 
+// The cause of a live entry that keeps a pick from a place: one that refuses the place itself, or ground the bot gave
+// up around it (Kind::Area). A walk or a route the bot is on asks IsPlaceRefused: it may cross that ground
+template <typename R = Rules>
+std::string_view PickRefusedBy(Record const& record, SightPoint const& place, std::uint32_t nowMs)
+{
+    for (std::size_t i = 0; i < record.count; ++i)
+        if (R::InArea(record.entries[i].key, place) && R::PhaseOf(record.entries[i], nowMs) == Phase::Live)
+            return record.entries[i].cause;
+    return IsPlaceRefused<R>(record, place, nowMs);
+}
+
+// The middles of the grounds the bot gave up: a plain copy for the planner's snapshot
+template <typename R = Rules>
+std::vector<SightPoint> LiveAreas(Record const& record, std::uint32_t nowMs)
+{
+    std::vector<SightPoint> areas;
+    for (std::size_t i = 0; i < record.count; ++i)
+        if (record.entries[i].key.kind == Kind::Area && R::PhaseOf(record.entries[i], nowMs) == Phase::Live)
+            areas.push_back(record.entries[i].key.from);
+    return areas;
+}
+
+inline bool InAnyArea(std::vector<SightPoint> const& areas, SightPoint const& place)
+{
+    return std::any_of(areas.begin(), areas.end(),
+                       [&place](SightPoint const& area) { return WorldTravel::WithinSight(area, place, AREA_YARDS); });
+}
+
 // The cause of a live entry that refuses a start within PLACE_YARDS of spot: a spot the bot stood at (off_mesh,
 // takeoff) or a walk refused where it began at the bot's spot (no_walk, PA56), and for a start that asks a route a
 // spot where none starts (no_start, PA160; Rules::RefusesStart); empty when none does. No trip starts there, so the
@@ -546,7 +590,7 @@ std::string_view Refusal(Record const& record, SightPoint const& place, SightPoi
 template <typename R = Rules>
 bool Offered(Record const& record, SightPoint const& place, SightPoint const& here, std::uint32_t nowMs)
 {
-    return R::Offers(!IsPlaceRefused<R>(record, place, nowMs).empty(), RefusesStartAt<R>(record, here, nowMs));
+    return R::Offers(!PickRefusedBy<R>(record, place, nowMs).empty(), RefusesStartAt<R>(record, here, nowMs));
 }
 
 // A picker's candidates without those the record refuses, in their order; O(MAX_ENTRIES) per candidate and nothing to
@@ -563,7 +607,7 @@ void KeepOffered(Record const& record, std::vector<T>& candidates, SightPoint co
     auto const refused = [&](T const& candidate)
     {
         std::optional<SightPoint> const place = placeOf(candidate);
-        return !R::Offers(place && !IsPlaceRefused<R>(record, *place, nowMs).empty(), startRefused);
+        return !R::Offers(place && !PickRefusedBy<R>(record, *place, nowMs).empty(), startRefused);
     };
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), refused), candidates.end());
 }

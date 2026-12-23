@@ -1944,6 +1944,7 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::WaitsForever, CHASE, "the wait for a circler has no end"},
                                {FS::Mutant::DetourCircles, CHASE, "a way that gets shorter is a circle"},
                                {FS::Mutant::ForgetsLetGo, CHASE, "a circler left counts again at once"},
+                               {FS::Mutant::LimitsHeld, CHASE, "a bot in a fear lets go"},
                                {FS::Mutant::BlamesCover, WORDS, "a bot nobody shoots at finds no cover"},
                                {FS::Mutant::HidesTheWalk, WORDS, "a place too far for now is none"},
                                {FS::Mutant::OffForAll, OFF, "the healers' key makes ranged bots keep off"},
@@ -2733,6 +2734,30 @@ void Chases(bool prints)
         expect(!FS::LetGo(state, chase, 9, 6800), "... or until the bot is after it again");
     }
     expect(all({.player = false}, "a creature").begins == 0, "a creature is followed");
+
+    // A root, a fear or a knockback has the bot: no stance begins, and the first step after it one does
+    currentCase = "chase held";
+    for (bool const carried : {false, true})
+    {
+        FS::Facts f;
+        f.nowMs = 1000;
+        f.steers = f.enemyPlayer = f.circled = true;
+        f.role = Role::Melee;
+        f.speed = 7.0f;
+        f.watched = Watched::Healer;
+        f.anchorId = 7;
+        f.healerSaw.found = true;
+        f.healerSaw.at = {5.0f, 0.0f};
+        f.healerSaw.walk = 5.0f;
+        f.canMove = carried;
+        f.carried = carried;
+        FS::Result const held = FS::Step(f, {});
+        expect(!FS::Circling(held.state) && !held.stopsReach, "a bot that is held or carried off lets nobody go");
+        f.nowMs = 1200;
+        f.canMove = true;
+        f.carried = false;
+        expect(FS::Circling(FS::Step(f, held.state).state), "... but once it is free again it does");
+    }
     expect(all({.enemySpeed = 4.0f}, "a slower enemy").caughtMs > 0, "a slower enemy is caught");
     expect(all({.circles = false}, "an enemy that runs away").begins == 0, "one that runs in sight is no circler");
 }

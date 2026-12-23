@@ -11,17 +11,13 @@
 
 #include "Define.h"
 
-// Playerbots.Skill.*: the skill's reaction stretch, its notice model, the distribution a bot's percentile maps through
+// Playerbots.Skill.*: the skill's notice model, the distribution a bot's percentile maps through
 // and the real-master exemption (PlayerbotAIConfig::Skill). The gate, growth and attribute numbers have their own
 // structs (TacticGateParams, SkillGrowthParams, BotAttributeParams).
 struct SkillConfig
 {
-    // ReactFactorAtSkill1/99: the reaction stretch at skill 1 and 99 (1 = off)
-    float ReactFactorLow = 1.0f;
-    float ReactFactorHigh = 1.0f;
     // FullAbilityInPvE: bots play at full ability outside a PvP fight
     bool FullAbilityInPvE = false;
-    bool ReactActive = false;  // derived: a factor differs from 1
     // NoticeMissPercentAtSkill1/99, NoticeWindowMs: the notice model
     uint32 NoticeMissPercentLow = 0;
     uint32 NoticeMissPercentHigh = 0;

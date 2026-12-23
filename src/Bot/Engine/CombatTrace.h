@@ -135,7 +135,7 @@ void OffEngineUnits(PlayerbotAI* botAI, uint32 nowMs);
 // return (CFM13b): an update of a casttrace bot with an open fight that returns before the current engine runs, any
 // state; word: the return's site. Each word the first time in the fight, then once every REJECT_REPEAT_MS
 void OffEngineReturn(PlayerbotAI* botAI, std::string_view word);
-// cast_wait (CFM13b): the cast wait's return with the fight open; branch: queued, yield, sleep; target: the spell's
+// cast_wait (CFM13b): the cast wait's return with the fight open; branch: yield, watch, sleep; target: the spell's
 // unit target. Each spell the first time in the fight, then once every REJECT_REPEAT_MS
 void OffEngineCastWait(PlayerbotAI* botAI, std::string_view branch, uint32 spellId, Unit* target, uint32 ownLeftMs);
 // A tick of the current engine (Engine::DoNextAction, the flag read before its actions run): ran, an action that ran

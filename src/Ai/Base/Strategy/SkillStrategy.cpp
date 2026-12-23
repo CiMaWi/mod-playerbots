@@ -95,6 +95,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"pain suppression on party", C::Defensive},
         {"guardian spirit on party", C::Defensive},
         {"hand of freedom on party", C::Defensive},
+        {"master's call on party", C::Defensive},
         {"dispersion", C::Defensive},
         {"blink back", C::Defensive},
         {"stoneform", C::Defensive},
@@ -171,6 +172,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"heroic fury", C::CrowdControlBreak},
         {"lichborne", C::CrowdControlBreak},
         {"hand of freedom", C::CrowdControlBreak},
+        {"master's call", C::CrowdControlBreak},
         // Freeing a party member from crowd control (G5a's Dispel tactic)
         {"dispel cc on party", C::Dispel},
         // Target switches ("attack my target" is a command from the master and is not delayed)
@@ -228,7 +230,8 @@ ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory categor
 {
     // What only helps the feet
     static std::unordered_set<std::string> const movement = {"hand of freedom", "hand of freedom on party",
-                                                             "escape artist", "heroic fury"};
+                                                             "escape artist", "heroic fury",
+                                                             "master's call", "master's call on party"};
     if (movement.count(name))
         return ReactionAnswer::BreakMovement;
 
@@ -436,20 +439,12 @@ SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass,
     {
         case ReactionAnswer::Interrupt:
         {
-            std::optional<SkillReaction::Key> cast = ReactionKeys::OnCast(target, nowMs);
-            // The Interrupt tactic's press on a bar that is gone (TacticHooks::InterruptDue; both go with VS9) answers
-            // that cast: a new event would add a second reaction to it
-            if (!cast && target)
-                if (InterruptCastSlot const* const slot = TacticHooks::DecidedCast(botAI, target);
-                    slot && slot->SeeLagMs != 0 && slot->ActiveAtMs != 0 &&
-                    nowMs - slot->ActiveAtMs <= ArenaInterrupt::SEE_COMMITTED_PRESS_MS)
-                    cast = SkillReaction::Key{Kind::Cast, unit, slot->SpellId, slot->StartMs};
-
+            std::optional<SkillReaction::Key> const cast = ReactionKeys::OnCast(target, nowMs);
             if (!cast)
                 return open({Kind::Control, unit, 0, firstLookMs});
 
             SkillReaction::Event* const event = open(*cast);
-            SkillReaction::Pick(*event);
+            SkillReaction::Pick(*event, nowMs + ReactionKeys::BarLeftMs(target));
             return event;
         }
         case ReactionAnswer::Control:
@@ -624,15 +619,24 @@ bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action,
 
     // A press the bot could no longer hold back when the bar it picked went
     if (interrupt && target)
-        if (SkillReaction::Event* const late = reactions.LatePick(now);
-            late && late->What.Unit == target->GetGUID().GetRawValue())
-            return reactions.Passes(*late, now);
+        if (SkillReaction::Event* const late = reactions.LatePick(now, target->GetGUID().GetRawValue()))
+        {
+            reactions.NoteAnswer(true);
+            bool const wasAnswered = late->Answered;
+            bool const passes = reactions.Passes(*late, now);
+            if (passes && !wasAnswered)
+                TraceEvent("late", botAI, actionClass.Category, *late, ReactionBusyAnswer::None, 0, now);
+
+            return passes;
+        }
 
     SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
     // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for
     // something to remove; whatever else has no event goes at once
     if (!event)
         return actionClass.Answer != ReactionAnswer::Dispel;
+
+    reactions.NoteAnswer(true);
 
     ReactionBusyAnswer busyAnswer = ReactionBusyAnswer::None;
     uint32 ownMs = 0;
