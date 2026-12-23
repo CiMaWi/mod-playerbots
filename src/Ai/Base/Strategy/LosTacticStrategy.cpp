@@ -748,6 +748,11 @@ bool CastAtMeTrigger::IsActive()
     if (!botAI->TacticEnabledHere(TacticId::Pillar))
         return false;
 
+    // Positioning VP17: with Hide the steering layer decides about each cast, so no cast has two owners. It hides no
+    // melee bot (FightStandRules::HidesHere): that one keeps this tactic
+    if (botAI->TacticEnabledHere(TacticId::Hide) && (PlayerbotAI::IsHeal(bot) || PlayerbotAI::IsRanged(bot)))
+        return false;
+
     uint32 const nowMs = getMSTime();
     PillarBotState& state = PillarState(botAI);
     Battleground* bg = PillarArenaHere(botAI, bot, state);
@@ -825,7 +830,8 @@ bool CastAtMeTrigger::IsActive()
 // paces the loop (a step at most every HoldMs: waited out silently); relocGuards counts the window's refusals.
 bool PillarStepTrigger::IsActive()
 {
-    if (!botAI->TacticEnabledHere(TacticId::Pillar) || !PlayerbotAI::IsRanged(bot))
+    if (!botAI->TacticEnabledHere(TacticId::Pillar) || botAI->TacticEnabledHere(TacticId::Hide) ||
+        !PlayerbotAI::IsRanged(bot))
         return false;
 
     uint32 const nowMs = getMSTime();

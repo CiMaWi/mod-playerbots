@@ -52,7 +52,8 @@ using Steering::Rank;
 constexpr int INVARIANTS = 15;
 constexpr int JOINT = 16;   // the joint streams' own checks
 constexpr int FORCED = 17;  // the forced cases
-constexpr int GROUPS = 18;
+constexpr int LONG = 18;    // walks longer than STAND_WALK_YARDS
+constexpr int GROUPS = 19;
 constexpr std::uint32_t STREAMS = 10000;
 constexpr std::uint32_t MUTANT_STREAMS = 1500;
 constexpr std::uint32_t JOINT_STREAMS = 600;
@@ -1188,13 +1189,13 @@ struct ArenaAsks
     bool Straight(FC::Cell from, FC::Cell to) const { return arena.Straight(FC::Flat(from), FC::Flat(to)); }
 };
 
-void FloorOf(Arena const& arena, Point centre, FC::Floor& floor)
+void FloorOf(Arena const& arena, Point centre, FC::Floor& floor, float yards = FC::FLOOR_YARDS)
 {
     std::vector<FC::Cell> cells;
     for (int c = 0; c < SIDE * SIDE; ++c)
-        if (arena.open[c] && FS::Yards(Arena::At(c), centre) <= FC::FLOOR_YARDS)
+        if (arena.open[c] && FS::Yards(Arena::At(c), centre) <= yards)
             cells.push_back({Arena::At(c).x, Arena::At(c).y, 0.0f});
-    FC::Build(floor, cells, centre, 0.0f);
+    FC::Build(floor, cells, centre, 0.0f, FC::CellsFor(yards));
 }
 
 struct Actor
@@ -1233,7 +1234,15 @@ struct JointSum
     long rangedMost = 0;    // the most of one stream
     long tooNear = 0;       // a hunter held a place within its least range though its target stood still
     long beginsAgainst = 0;
+    long behind = 0;     // steps behind cover ...
+    long restsSeen = 0;  // ... at rest there in the caster's sight
+    long broken = 0;
+    long landed = 0;
     long begins = 0;
+    long covered = 0;                // a healer's steps with an exit in the budget where it stands, the world moving
+    long farWalks = 0;               // long walks begun ...
+    long farDone = 0;                // ... and ended at their place
+    long farUrgent = 0;              // steps on such a way while a member is under HEAL_FIRST_PCT
     std::array<long, 6> restless{};  // of `turning`: by the bot's role and what goes on
     std::vector<std::uint32_t> seeds;
 };
@@ -1241,15 +1250,27 @@ struct JointSum
 constexpr int LIVELY = 100;  // steps in which the world moves
 constexpr int STILL = 100;   // ... and then stands still
 constexpr int SETTLE = 45;   // of which the bot may still walk: a hold's 4 s and its walk
+// With a long walk: its rest of 8 s, the walk itself and a hold on top
+constexpr int FAR_STILL = 200;
+constexpr int FAR_SETTLE = 145;
 
 // `keyed`: a ranged bot regards its healer's sight (VP16). `castless`: nobody casts, so no search but Near's runs
-void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true, bool castless = false)
+void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true, bool castless = false,
+              float farWalk = FC::STAND_WALK_YARDS, bool sparse = false)
 {
+    bool const far = FC::Far(farWalk);
+    int const still = far ? FAR_STILL : STILL;
+    int const settle = far ? FAR_SETTLE : SETTLE;
     currentSeed = seed;
     Generator gen(seed ^ 0x5a5a5a5au);
     Arena arena;
     for (std::uint32_t i = 1 + gen.Below(4); i; --i)
         arena.pillars.push_back({{gen.In(-12.0f, 12.0f), gen.In(-12.0f, 12.0f)}, gen.In(1.0f, 3.5f)});
+    // Few and far apart
+    if (sparse)
+        for (std::size_t i = 0; i < arena.pillars.size(); ++i)
+            arena.pillars[i].at = {(i % 2 ? 11.0f : -13.0f) + 0.2f * arena.pillars[i].at.x,
+                                   (i / 2 ? 12.0f : -12.0f) + 0.2f * arena.pillars[i].at.y};
     arena.Ready();
     auto const stand = [&]
     {
@@ -1284,6 +1305,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
     SR::Memory layerMemory;
     FP::CastWait casts;
     FS::State s;
+    FS::Watches watches{};
     FS::Result last;
     std::uint64_t lastBack = 0;
     std::uint32_t now = 100000;
@@ -1296,6 +1318,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
     FC::Stand here, best;
     FC::Place exit;
     bool exitKnown = false;
+    Point exitAt;
     std::uint64_t sweptCast = 0;
     std::vector<std::pair<Point, std::uint32_t>> gone;
     FC::Floor floor;
@@ -1311,10 +1334,11 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
     float walkedStill = 0.0f;
     int changesStill = 0;
     float walkedAlone = 0.0f;
+    FC::Stand target;  // the stand the held place was chosen as
     std::uint32_t entryMs = 0;
     std::uint32_t sightMs = 0;
     bool sight = false;
-    for (int step = 0; step < LIVELY + STILL; ++step, now += 200)
+    for (int step = 0; step < LIVELY + still; ++step, now += 200)
     {
         currentStep = step;
         bool const lively = step < LIVELY;
@@ -1415,11 +1439,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
                 ff.enemySpeed = actor.speed;
                 ff.enemyMoves = actor.speed > 0.0f;
             }
-        if (last.stopsReach)  // VP17's standHolds: no path, no reach, no place
-        {
-            ff.allowReach = ff.allowPlace = false;
-            ff.targetInSight = true;
-        }
+        ff.standHolds = last.stopsReach;
         std::array<SR::Entry, SR::LIST_MAX> rows;
         FP::Result const fight = FP::Entries(ff, fightMemory, rows.data(), rows.size() - 1);
         fightMemory = fight.memory;
@@ -1430,6 +1450,8 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
         f.steers = f.enemyPlayer = f.mayHide = true;
         f.needed = healer && (now < needEndMs || now < urgentEndMs);
         f.healsFirst = healer && now < urgentEndMs;
+        f.lowestPct = f.healsFirst ? 40.0f : f.needed ? 65.0f : 100.0f;
+        f.walk = farWalk;
         f.role = ff.role;
         f.at = bot;
         f.speed = speed;
@@ -1454,6 +1476,20 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             if (actor.id == ff.enemyId)
                 if (auto const ground = FC::EnemyGround(ff, actor.at, actor.afterBot))
                     shut.push_back(*ground);
+        std::vector<FC::Circle> beside = shut;
+        bool const farWay = FS::OnFarWay(s, farWalk);
+        for (Actor const& actor : actors)
+            if (far && !actor.ally)
+            {
+                FP::Facts pace = ff;
+                pace.enemySpeed = actor.speed;
+                pace.enemyMoves = actor.speed > 0.0f;
+                if (auto const ground = FC::EnemyGround(pace, actor.at, actor.afterBot))
+                {
+                    beside.push_back(*ground);
+                    f.heldEnemy = f.heldEnemy || (farWay && FC::Shut(s.place.at, std::span(&*ground, 1)));
+                }
+            }
         auto const good = [&](Point at, float most)
         { return arena.Sees(at, anchor.at) && FS::Yards(at, anchor.at) <= most; };
         FC::Wish wish;
@@ -1465,16 +1501,17 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
         wish.healerCost = FS::HEALER_COST_YARDS;
         auto const healed = [&](Point at) { return !healerCounts || arena.Sees(at, actors[2].at); };
         wish.budget = f.budget;
+        wish.walk = FS::WalkNow(farWalk, f.lowestPct, s.farRestMs != 0);
         ArenaAsks const asks{arena, floor, caster.at, anchor.at, actors[2].at};
         bool const castNew = caster.castMs && sweptCast != caster.castEndMs;
-        if (solve || castNew || now - solvedMs >= 1600)
+        if (solve || castNew || (now - solvedMs >= 1600 && !(farWay && s.pulled)))
         {
             solve = false;
             solvedMs = now;
             sweptCast = caster.castMs ? caster.castEndMs : 0;
             if (floor.cells.empty() || FS::Yards(floor.centre, bot) >= FC::FLOOR_MOVED_YARDS)
-                FloorOf(arena, bot, floor);
-            FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, shut, walks);
+                FloorOf(arena, bot, floor, FC::FloorYards(farWalk));
+            FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, shut, walks, FC::SearchYards(farWalk));
             FC::Begin(sweep, floor, walks, caster.id, caster.at, 0.0f);
             asks.rays += FC::Advance(sweep, floor, walks, 1000, now, [&](std::uint16_t cell)
                                      { return arena.Sees(caster.at, FC::Flat(floor.cells[cell])); });
@@ -1485,17 +1522,28 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             FS::Left const left = FS::LastLeft(s, now);
             wish.hasLeft = left.atMs != 0;
             wish.left = left.at;
-            best = FC::Best(floor, walks, &sweep, shut, wish, asks);
+            if (far)
+                FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, beside, walks, FC::SearchYards(farWalk));
+            best = FC::Best(floor, walks, &sweep, beside, wish, asks);
             here = FC::Judge(floor, good(bot, reach) ? &sweep : nullptr, {bot.x, bot.y, 0.0f}, healed(bot), wish, shut);
             asks.rays += healerCounts;
             exitKnown = true;
+            exitAt = bot;
+        }
+        else if (caster.castMs && exitKnown && s.stance != Stance::Behind && FS::Yards(bot, exitAt) >= FC::CELL_YARDS)
+        {
+            // As FightCover: the caster stands, so its sweep holds, and only the way is drawn anew
+            FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, shut, walks);
+            std::array<FC::Sweep*, 1> const sweeps{&sweep};
+            exit = FC::Exit(floor, walks, sweeps, shut, asks);
+            exitAt = bot;
         }
         f.searched = true;
         f.here = here;
         f.best = best;
         if (s.stance != Stance::Open)
             f.heldShut = noWay || FC::Shut(s.place.at, shut);
-        noWay = false;
+        noWay = noWay && s.stance == Stance::Behind;
         if (s.stance == Stance::Near && now - lookedMs >= 500)
         {
             lookedMs = now;
@@ -1507,18 +1555,28 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             f.held = FC::Judge(floor, f.heldFails ? nullptr : &sweep, {s.place.at.x, s.place.at.y, 0.0f},
                                healed(s.place.at), wish, shut);
             f.held.cost += FC::WALK_WEIGHT * FS::Yards(bot, s.place.at);
+            if (farWay && target.exitKnown && !f.heldFails)
+            {
+                f.exitAsked = true;
+                f.exitBare = arena.Sees(FC::Flat(target.exit), caster.at);
+            }
         }
+        std::array<FS::Bar, 1> bars;
         if (caster.castMs)
         {
-            f.cast.caster = caster.id;
-            f.cast.spell = 1;
-            f.cast.totalMs = caster.castMs;
-            f.cast.leftMs = caster.castEndMs - now;
-            f.cast.dueMs = caster.castEndMs - caster.castMs + 250;
+            FS::Cast& cast = bars[0].cast;
+            cast.caster = caster.id;
+            cast.spell = 1;
+            cast.totalMs = caster.castMs;
+            cast.leftMs = caster.castEndMs - now;
+            bars[0].atBot = true;
         }
+        asks.rays += FS::Read(watches, s, std::span(bars).first(caster.castMs ? 1 : 0), 0, now,
+                              [&](std::uint64_t) { return arena.Sees(caster.at, bot); });
+        f.cast = FS::CastNow(watches, s, now);
         if (s.stance == Stance::Behind)
         {
-            f.castEnded = !caster.castMs;
+            f.castEnded = FS::HiddenOver(s);
             f.sawBot = arena.Sees(caster.at, bot);
             f.placeSeen = arena.Sees(caster.at, s.place.at);
             if ((f.placeSeen || f.heldShut) && solvedMs != now)
@@ -1536,8 +1594,12 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
         if (r.changed && s.stance == Stance::Near && r.ended != End::Hides && r.ended != End::Better &&
             (r.ended != End::Moved || !lively))
             gone.push_back({s.place.at, now});
+        sum.farDone += farWay && r.state.stance == Stance::Near && !r.changed && !FS::OnFarWay(r.state, farWalk);
+        sum.farUrgent += farWay && f.healsFirst && r.hasEntry && r.state.stance == Stance::Near;
         if (r.changed && r.state.stance == Stance::Near)
         {
+            target = r.state.why == Why::Here ? here : best;
+            sum.farWalks += FS::OnFarWay(r.state, farWalk);
             ++sum.nearTaken;
             for (auto const& it : gone)
                 if (Near(it.first, r.state.place.at, 1.5f))
@@ -1566,13 +1628,18 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             entryMs = now;
         bool const begins = r.stopsReach && !last.stopsReach;
         sum.hides += begins;
+        sum.broken += r.ended == End::Broken;
+        sum.landed += r.ended == End::Landed;
 
         // The layer
         std::size_t count = fight.count;
         for (std::size_t i = 0; i < count; ++i)
             rows[i].source = Steering::SourceValue(Steering::Source::Fight);
         if (r.changed)
+        {
             way = r.state.place;
+            noWay = false;
+        }
         Point aim = r.state.place.at;
         if (r.hasEntry)
         {
@@ -1582,7 +1649,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
                 // Something moved the bot: the way is drawn anew
                 drawnMs = now;
                 FC::Walks again;
-                FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, shut, again);
+                FC::WalkFrom(floor, {bot.x, bot.y, 0.0f}, shut, again, FC::SearchYards(farWalk));
                 std::uint16_t const cell = FC::CellNear(floor, {aim.x, aim.y, 0.0f});
                 std::size_t asked = 0;
                 FC::Place drawn;
@@ -1657,8 +1724,14 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
             // Fight's rows are a step old here: its reach row is there, and the hide goes before it
             ++sum.begins;
             float const was = FS::Yards(before, aim);
-            sum.beginsAgainst +=
-                out.report.state != SR::State::Blocked && was > FS::HIDE_RADIUS && FS::Yards(bot, aim) > was - 0.3f;
+            sum.beginsAgainst += out.report.state != SR::State::Blocked &&
+                                 was > rows[count - 1].range + SR::KEPT_YARDS && FS::Yards(bot, aim) > was - 0.3f;
+        }
+        if (r.stopsReach && r.hasEntry && !begins)
+        {
+            ++sum.behind;
+            sum.restsSeen += !went && !ff.casting && areas.empty() && out.report.state != SR::State::Blocked &&
+                             arena.Sees(caster.at, bot);
         }
         // The next own cast: standing, or the casts have waited long enough; none past a planned hide
         std::uint32_t const own = 1500;
@@ -1691,6 +1764,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
         sum.tooNear += step > LIVELY + 5 && r.state.stance == Stance::Near &&
                        FS::Yards(r.state.place.at, anchor.at) <= range.least;
         sum.healing += healer && lively;
+        sum.covered += healer && lively && here.exitYards <= f.budget;
         sum.atPlace += healer && lively && r.state.stance == Stance::Near && Near(bot, r.state.place.at, 1.0f);
         if (tracing)
             std::printf(
@@ -1704,7 +1778,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
                 r.state.place.at.y, r.hasEntry ? 1 : 0, static_cast<int>(fight.why), fight.count, f.backSteps ? 1 : 0,
                 static_cast<unsigned long long>(ff.enemyId), went ? 1 : 0, ownEndMs ? 1 : 0, caster.castMs,
                 best.place.at.x, best.place.at.y, best.cost, here.cost);
-        if (step >= LIVELY + SETTLE)
+        if (step >= LIVELY + settle)
         {
             (now - entryMs < 1000 ? walkedStill : walkedAlone) += FS::Yards(before, bot);
             changesStill += r.changed ? 1 : 0;
@@ -1725,6 +1799,35 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
     }
 }
 
+// Long walks in the joint streams: what holds for the short one holds for them, and a walk begun is mostly finished
+JointSum JointFar(std::uint32_t streams, float walk, bool sparse, bool prints)
+{
+    currentCase = "joint far";
+    JointSum sum;
+    for (std::uint32_t seed = 1; seed <= streams; ++seed)
+        RunJoint(seed, sum, false, true, false, walk, sparse);
+    currentStep = -1;
+    Check(LONG, sum.returns == 0, "far: a place another source drove the bot from is taken again within the hold");
+    Check(LONG, sum.turns == 0, "far: the fight's path and Near take turns");
+    Check(LONG, sum.turning == 0, "far: in a world that stands still the bot does not come to rest");
+    Check(LONG, sum.alone == 0, "far: in a world that stands still the fight alone walks the bot to and fro");
+    Check(LONG, sum.tooNear == 0, "far: a hunter keeps a place within its least range");
+    Check(LONG, sum.farUrgent == 0, "far: a healer walks on while a member has to be healed first");
+    Check(LONG, !FC::Far(walk) || sum.farWalks > 0, "far: no long walk is met");
+    auto const share = [](long part, long of)
+    { return 100.0 * static_cast<double>(part) / static_cast<double>(std::max(1L, of)); };
+    if (prints)
+        std::printf(
+            "walk %2.0f%s: a healer with an exit in reach %.1f %% of its steps, at its place %.1f %%, %.1f own casts a "
+            "minute; %ld long walks, %.0f %% ended at the place; %ld streams without rest\n",
+            walk, sparse ? ", few pillars" : "", share(sum.covered, sum.healing), share(sum.atPlace, sum.healing),
+            3.0 * share(sum.ownCasts, sum.healing), sum.farWalks, share(sum.farDone, sum.farWalks), sum.turning);
+    if (prints)
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, sum.seeds.size()); ++i)
+            std::printf("  no rest: seed %u\n", sum.seeds[i]);
+    return sum;
+}
+
 JointSum Joint(std::uint32_t streams, bool keyed = true)
 {
     currentCase = "joint";
@@ -1737,6 +1840,7 @@ JointSum Joint(std::uint32_t streams, bool keyed = true)
     Check(JOINT, sum.turning == 0, "in a world that stands still the bot does not come to rest");
     Check(JOINT, sum.alone == 0, "in a world that stands still the fight alone walks the bot to and fro");
     Check(JOINT, sum.beginsAgainst == 0, "in the step a hide begins Fight's old rows win");
+    Check(JOINT, sum.restsSeen * 500 <= sum.behind, "a bot behind cover comes to rest in the caster's sight");
     Check(JOINT, sum.tooNear == 0, "a hunter keeps a place within its least range");
     Check(JOINT, sum.begins > 0 && sum.kites > 0 && sum.failed > 0 && sum.nearTaken > 0, "the streams meet the cases");
     return sum;
@@ -1773,7 +1877,21 @@ constexpr WrongRule WRONG[] = {{FS::Mutant::StaysInDanger, 1, "a place in shut g
                                {FS::Mutant::FirstFoe, 15, "the first foe is the main one"},
                                {FS::Mutant::ForgetsLeast, FORCED, "a hunter's place knows no least range"},
                                {FS::Mutant::OneBudget, FORCED, "one key for healers and ranged bots"},
-                               {FS::Mutant::NearestHealer, FORCED, "the own healer is always the nearest"}};
+                               {FS::Mutant::NearestHealer, FORCED, "the own healer is always the nearest"},
+                               {FS::Mutant::RestsInSight, JOINT, "a hide rests short of the edge"},
+                               {FS::Mutant::HidesUnseen, FORCED, "a cast counts that the bot does not see"},
+                               {FS::Mutant::HidesAtOthers, FORCED, "a cast at somebody else counts"},
+                               {FS::Mutant::NoticesAtOnce, FORCED, "a cast is noticed at once"},
+                               {FS::Mutant::RecastIsSame, FORCED, "a cast begun anew is the old one"},
+                               {FS::Mutant::HidesMelee, FORCED, "the key makes a melee bot hide"},
+                               {FS::Mutant::LeavesPatient, LONG, "a long walk regards no patient"},
+                               {FS::Mutant::LeftStraight, LONG, "a way round a corner counts as a straight one"},
+                               {FS::Mutant::WalksToBare, LONG, "a long walk to a place without its exit goes on"},
+                               {FS::Mutant::WalksIntoEnemy, LONG, "a long walk ends beside an enemy"},
+                               {FS::Mutant::WalksAgain, LONG, "a long walk follows one that failed"},
+                               {FS::Mutant::WalksForever, LONG, "a long walk has no end in time"},
+                               {FS::Mutant::HoldsFromStart, LONG, "the hold runs while the bot walks"},
+                               {FS::Mutant::GainOverCover, LONG, "the only exit needs a gain"}};
 
 void Streams(std::uint32_t streams, Counts& counts)
 {
@@ -1787,6 +1905,7 @@ void Streams(std::uint32_t streams, Counts& counts)
 }
 
 void Reader();
+void LongWalks();
 
 void Mutants()
 {
@@ -1800,13 +1919,15 @@ void Mutants()
         FS::mutant = row.which;
         Counts counts;
         Streams(MUTANT_STREAMS, counts);
-        if (row.which == FS::Mutant::KitesReturn || row.which == FS::Mutant::ForgetsLeast)
+        if (row.which == FS::Mutant::KitesReturn || row.which == FS::Mutant::ForgetsLeast || row.invariant == JOINT)
             Joint(JOINT_STREAMS / 2);
         if (row.invariant == FORCED)
         {
             Forced();
             Reader();
         }
+        if (row.invariant == LONG)
+            LongWalks();
         found.push_back(failedBy);
     }
     FS::mutant = FS::Mutant::None;
@@ -1856,6 +1977,290 @@ void Timing()
     run("Near, a hide planned", f, near.state);
     f.cast.leftMs = 900;
     run("Behind held", f, FS::Step(f, near.state).state);
+}
+
+// VP17: what counts of the enemies' bars, and from when on
+void Bars()
+{
+    std::uint32_t now = 50000;
+    auto const barOf = [](std::uint64_t caster, std::uint32_t total, std::uint32_t left)
+    {
+        FS::Bar bar;
+        bar.cast.caster = caster;
+        bar.cast.spell = 118;
+        bar.cast.totalMs = total;
+        bar.cast.leftMs = left;
+        bar.atBot = true;
+        return bar;
+    };
+    FS::Watches watches{};
+    FS::State state;
+    std::vector<FS::Bar> bars{barOf(9, 2500, 2400)};
+    bool sees = false;
+    std::size_t rays = 0;
+    std::uint32_t notice = 0;
+    auto const read = [&]
+    {
+        rays = FS::Read(watches, state, bars, notice, now, [&sees](std::uint64_t) { return sees; });
+        return FS::CastNow(watches, state, now);
+    };
+    auto const on = [&](std::uint32_t ms)
+    {
+        now += ms;
+        for (FS::Bar& bar : bars)
+            bar.cast.leftMs -= std::min(ms, bar.cast.leftMs);
+    };
+    Expect(!read().caster && rays == 1, "a caster out of sight casts unseen");
+    on(200);
+    sees = true;
+    FS::Cast cast = read();
+    Expect(cast.caster == 9 && cast.dueMs == now + FS::NOTICE_MIN_MS && cast.leftMs == 2200,
+           "in sight it is seen, and noticed no sooner than a person does");
+    std::uint32_t const due = cast.dueMs;
+    sees = false;
+    on(200);
+    bars[0].atBot = false;
+    cast = read();
+    Expect(cast.caster == 9 && cast.dueMs == due && !rays, "once seen it counts to its end, and costs no more rays");
+    state.casts[0] = FS::Looked{cast, now, true, false};
+    Expect(!read().caster, "a decided one is not handed in again");
+    // Stopped and begun anew within a second: another cast, to be seen and noticed again
+    on(200);
+    bars.clear();
+    read();
+    now += 200;
+    sees = true;
+    bars = {barOf(9, 2500, 2500)};
+    cast = read();
+    Expect(cast.caster == 9 && cast.dueMs == now + FS::NOTICE_MIN_MS, "a bar begun anew is another cast");
+
+    // The bot's own delay; a caster that has somebody else selected; three new bars: two rays, the first to end first
+    watches = {};
+    state = {};
+    notice = 700;
+    Expect(read().dueMs == now + 700, "a slower bot notices later");
+    watches = {};
+    bars[0].atBot = false;
+    Expect(!read().caster && !rays, "a cast at somebody else is not the bot's");
+    on(200);
+    bars[0].atBot = true;
+    Expect(read().caster == 9, "... until its caster has the bot selected");
+    watches = {};
+    bars = {barOf(9, 2500, 2000), barOf(8, 2000, 900), barOf(7, 2000, 1200)};
+    Expect(read().caster == 8 && rays == FS::BAR_LOOKS && !watches[0].seenMs, "the bars that end first are looked at");
+    on(200);
+    read();
+    Expect(rays == 1 && watches[0].seenMs, "... the others in the next step");
+    watches = {};
+    bars = {barOf(9, 1000, 900)};
+    Expect(!read().caster && !rays, "a short cast costs no ray");
+    bars[0].cast.control = true;
+    Expect(read().caster == 9, "... but for one that takes control");
+
+    // Behind cover: its own cast, and whether that is over
+    state = {};
+    watches = {};
+    notice = 0;
+    bars = {barOf(9, 2500, 1500), barOf(8, 2000, 300)};
+    read();
+    state.stance = Stance::Behind;
+    state.cast = bars[0].cast;
+    state.casts[0] = FS::Looked{bars[0].cast, now, true, false};
+    on(200);
+    Expect(read().caster == 9 && !FS::HiddenOver(state), "behind cover the cast hidden from stays the bot's");
+    bars[0] = barOf(9, 2500, 2500);
+    now += 1200;
+    bars.pop_back();
+    cast = read();
+    Expect(FS::HiddenOver(state) && cast.caster == 9 && cast.dueMs > now,
+           "it is over when a new one of its caster runs");
+    bars.clear();
+    Expect(!read().caster && FS::HiddenOver(state), "... or none");
+}
+
+// VP18: what a fight's stances came to
+void Sums()
+{
+    FS::Tally tally;
+    FS::Facts f = Healer();
+    FS::Result r = Hiding(f);
+    FS::Count(tally, FS::State{}, f, r, true, 200);
+    Expect(tally.hides == 1 && tally.ms[0] == 200 && !tally.awayMs, "a hide begins");
+    FS::State was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    Expect(tally.ms[2] == 200 && !tally.awayMs, "nobody needs the bot: its patient out of sight costs nothing");
+    was = r.state;
+    f.needed = true;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    Expect(r.state.stance != Stance::Behind && tally.awayMs == 400, "the way back counts while the patient is unseen");
+    was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, true, 200);
+    was = r.state;
+    r = Go(f, r);
+    FS::Count(tally, was, f, r, false, 200);
+    Expect(tally.awayMs == 400, "seen again, a later loss is not the hide's");
+    f.nowMs += 5000;
+    CastAt(f, 2500, 900, 4.0f);
+    r = FS::Step(f, FS::State{});
+    FS::Count(tally, FS::State{}, f, r, true, 200);
+    Expect(r.stays == Stay::Needed && tally.stays[static_cast<std::size_t>(Stay::Needed)] == 1 && tally.hides == 1,
+           "a refusal counts by its reason");
+}
+
+// Walks longer than STAND_WALK_YARDS: when one begins, what ends it on the way, and that nothing of it runs without
+// the key
+void LongWalks()
+{
+    currentCase = "long walks";
+    auto const expect = [](bool pass, char const* what) { Check(LONG, pass, what); };
+    using FP::Role;
+    FS::Keys keys;
+    keys.far14 = keys.far20 = true;
+    expect(FS::WalkOf(Role::Healer, keys) == FC::STAND_WALK_YARDS, "the far keys do nothing without a stand's");
+    keys.nearHeal = true;
+    expect(FS::WalkOf(Role::Healer, keys) == 20.0f && FS::WalkOf(Role::Ranged, keys) == FC::STAND_WALK_YARDS,
+           "the larger wins, for the role that stands");
+    keys.far20 = false;
+    expect(FS::WalkOf(Role::Healer, keys) == 14.0f, "far14 alone is 14 yd");
+    expect(FS::WalkNow(20.0f, 100.0f, false) == 20.0f && FS::WalkNow(20.0f, 65.0f, false) == 14.0f &&
+               FS::WalkNow(14.0f, 79.0f, false) == 14.0f && FS::WalkNow(20.0f, 45.0f, false) == 8.0f &&
+               FS::WalkNow(20.0f, 100.0f, true) == 8.0f && FS::WalkNow(28.0f, 79.0f, false) < 20.0f &&
+               FS::WalkNow(28.0f, 80.0f, false) == 28.0f && FS::WalkNow(8.0f, 10.0f, false) == 8.0f,
+           "the walk that allows falls with the lowest member's health");
+
+    FS::State const fresh;
+    Point const cover{18.0f, 0.0f};
+    auto const farHealer = [&]
+    {
+        FS::Facts f = Healer();
+        f.walk = 20.0f;
+        f.best = StandAt(cover, 18.0f, 2.0f, 6.3f);
+        return f;
+    };
+    // Begun and carried on, one step of 1.4 yd after the other
+    auto const walkOn = [](FS::Facts& f, FS::Result& r, int steps)
+    {
+        for (int i = 0; i < steps && r.hasEntry; ++i)
+        {
+            f.at.x += 1.4f;
+            r = Go(f, r);
+        }
+    };
+
+    FS::Facts f = farHealer();
+    f.lowestPct = 70.0f;
+    f.needed = true;
+    FS::Result r = FS::Step(f, fresh);
+    expect(!r.hasEntry && r.state.why == Why::Rest, "a member at 70 % keeps the healer from a walk of 18 yd ...");
+    FS::Facts near = f;
+    near.best = StandAt(Point{5.0f, 0.0f}, 5.0f, 2.0f, 1.8f);
+    expect(FS::Step(near, fresh).hasEntry, "... not from one of 5");
+    f = farHealer();
+    r = FS::Step(f, fresh);
+    expect(NearAt(r, Why::Better, cover) && r.hasEntry, "with everybody well it goes");
+    walkOn(f, r, 4);
+    f.lowestPct = 70.0f;
+    f.needed = true;
+    r = Go(f, r);
+    expect(r.hasEntry, "with 12 yd left a member at 70 % no longer stops it");
+    f.lowestPct = 55.0f;
+    r = Go(f, r);
+    expect(!r.hasEntry && r.state.stance == Stance::Near && !r.changed, "one at 55 % does, and the place stays");
+    f.lowestPct = 90.0f;
+    f.needed = false;
+    r = Go(f, r, 2000);
+    expect(r.hasEntry && !r.changed, "healed, it walks on");
+    walkOn(f, r, 8);
+    expect(r.state.stance == Stance::Near && !FS::OnFarWay(r.state, 20.0f), "at its end the way is over");
+    // The hold counts from here on
+    f.heldAsked = true;
+    f.held = StandAt(cover, 0.0f, 8.0f, 3.0f);
+    f.best = StandAt(Point{f.at.x, 5.0f}, 5.0f, 1.0f, 0.0f);
+    r = Go(f, r);
+    expect(!r.changed, "a better place waits for the hold, which begins at the way's end");
+    r = Go(f, r, FS::PLACE_HOLD_MS);
+    expect(r.changed && r.ended == End::Better, "... and is taken after it");
+
+    // Round a corner the way counts, not the yards straight to its end: 9 there, 9 back
+    f = farHealer();
+    Point const behind{0.0f, 2.0f};
+    f.best = StandAt(behind, 18.0f, 2.0f, 6.3f);
+    f.best.place.corners = {Point{9.0f, 1.0f}, behind};
+    f.best.place.cornerCount = 2;
+    r = FS::Step(f, fresh);
+    expect(r.hasEntry, "with everybody well it goes round the corner");
+    f.at = {1.0f, 0.1f};
+    f.lowestPct = 60.0f;
+    f.needed = true;
+    r = Go(f, r);
+    expect(!r.hasEntry && !r.changed, "a place 2 yd beyond a wall is still 17 yd away for a member at 60 %");
+    f.at = {5.0f, 1.5f};
+    expect(Go(f, r).hasEntry, "... and round the corner it is 5");
+
+    // The exit is seen: once is a passing enemy, twice the end, and no other long walk for a while
+    f = farHealer();
+    r = FS::Step(f, fresh);
+    walkOn(f, r, 2);
+    f.exitAsked = f.exitBare = true;
+    r = Go(f, r);
+    expect(r.hasEntry && !r.changed, "an exit in sight for a moment ends nothing");
+    f.exitAsked = false;
+    r = Go(f, r);
+    f.exitAsked = true;
+    f.best = StandAt(Point{0.0f, 17.0f}, 17.5f, 2.0f, 6.1f);
+    r = Go(f, r);
+    expect(r.ended == End::Failed && !r.hasEntry, "in two looks it ends the walk, and no other long one follows");
+    f.exitAsked = f.exitBare = false;
+    r = Go(f, r, 5000);
+    expect(!r.hasEntry, "... for some seconds");
+    near = f;
+    near.best = StandAt(Point{f.at.x + 5.0f, 0.0f}, 5.0f, 2.0f, 1.8f);
+    expect(FS::Step(near, r.state).hasEntry, "... but a short one may");
+    expect(Go(f, r, 4000).hasEntry, "... and later a long one again");
+
+    f = farHealer();
+    r = FS::Step(f, fresh);
+    walkOn(f, r, 2);
+    f.heldEnemy = true;
+    r = Go(f, r);
+    expect(r.ended == End::Shut && !r.hasEntry, "an enemy at the place ends the walk");
+    f = farHealer();
+    r = FS::Step(f, fresh);
+    f.canMove = false;
+    for (int i = 0; i < 60 && r.ended == End::None; ++i)
+        r = Go(f, r);
+    expect(r.ended == End::Failed, "a walk that does not get there ends");
+
+    // Without any exit a place with one needs no gain
+    f = farHealer();
+    f.walk = 28.0f;
+    f.best = StandAt(Point{27.0f, 0.0f}, 27.0f, 2.0f, 9.5f);
+    expect(FS::Step(f, fresh).hasEntry, "27 yd are worth it for the only exit");
+    f.here.exitYards = 13.0f;
+    expect(!FS::Step(f, fresh).hasEntry, "... but not where there is one");
+    f.here.exitYards = FC::EXIT_FAR_YARDS;
+    f.best.exitYards = 9.0f;
+    expect(!FS::Step(f, fresh).hasEntry, "... nor for a poor one");
+
+    // A ranged bot has no patient; without the key none of the facts counts
+    f = farHealer();
+    f.role = Role::Ranged;
+    f.watched = Watched::Target;
+    expect(FS::Step(f, fresh).hasEntry, "a ranged bot walks far");
+    f = Healer();
+    f.best = StandAt(Point{7.5f, 0.0f}, 7.5f, 2.0f, 2.7f);
+    r = FS::Step(f, fresh);
+    f.lowestPct = 51.0f;
+    f.heldEnemy = f.exitAsked = f.exitBare = true;
+    for (int i = 0; i < 4; ++i)
+        r = Go(f, r);
+    expect(r.hasEntry && !r.state.farRestMs, "without the key nothing of a long walk runs");
 }
 
 // The reader's pure part (VP14a): when a step asks anything, whom a healer has to heal first, how long an order lasts
@@ -1926,6 +2331,17 @@ void Reader()
     healers[0].yards = 60.5f;
     Expect(FS::OwnHealer(healers, 4) == 0 && FS::OwnHealer({}, 4) == 0, "one too far away neither");
 
+    // VP17: the key is for healers and ranged bots, and opens a fight's steps by itself
+    FS::Keys hide;
+    hide.hide = true;
+    Expect(FS::HidesHere(Role::Healer, hide) && FS::HidesHere(Role::Ranged, hide) && !FS::HidesHere(Role::Healer, heal),
+           "healers and ranged bots hide with the key");
+    Expect(!FS::HidesHere(Role::Melee, hide) && !FS::HidesHere(Role::Tank, hide), "a melee bot does not");
+    Expect(FS::Runs(false, true, 0.0f, true) && !FS::Runs(false, false, 0.0f, true),
+           "the key asks in a fight with a player, not in one with creatures");
+    Bars();
+    Sums();
+
     FS::Orders orders;
     Expect(!orders.Take(true), "a foreign move alone is no order");
     orders.Note();
@@ -1946,6 +2362,8 @@ void Reader()
                !std::strcmp(FS::WordOf(End::Shut), "shut") && !std::strcmp(FS::WordOf(End::Fight), "fight") &&
                !std::strcmp(FS::WordOf(Stance::Behind), "behind"),
            "the log's words fit their values");
+    Expect(!std::strcmp(FS::WordOf(Stay::Channel), "channel") && !std::strcmp(FS::WordOf(Stay::Off), "off"),
+           "the refusals' words fit their values");
 }
 }  // namespace
 
@@ -1954,11 +2372,14 @@ int main(int argc, char** argv)
     if (argc > 2 && std::strcmp(argv[1], "trace") == 0)
     {
         JointSum sum;
-        RunJoint(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), sum, true);
+        float const walk = argc > 3 ? std::strtof(argv[3], nullptr) : FC::STAND_WALK_YARDS;
+        RunJoint(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 10)), sum, true, true, false, walk,
+                 argc > 4);
         return 0;
     }
     Forced();
     Reader();
+    LongWalks();
     std::printf("forced cases: %ld passed, %ld failed\n", passedBy[FORCED], failedBy[FORCED]);
     Counts counts;
     Streams(STREAMS, counts);
@@ -1978,6 +2399,8 @@ int main(int argc, char** argv)
         "begun against Fight's old rows, %ld streams without rest, %ld by Fight alone\n",
         JOINT_STREAMS, sum.steps, sum.nearTaken, sum.kites, sum.failed, sum.breaks, sum.hides, sum.returns, sum.turns,
         sum.beginsAgainst, sum.turning, sum.alone);
+    std::printf("behind cover: %ld steps, %ld of them at rest in sight; %ld casts broken, %ld landed\n", sum.behind,
+                sum.restsSeen, sum.broken, sum.landed);
     std::printf("a healer's steps at its place near cover: %.1f %%, %.1f own casts a minute\n",
                 100.0 * static_cast<double>(sum.atPlace) / static_cast<double>(std::max(1L, sum.healing)),
                 300.0 * static_cast<double>(sum.ownCasts) / static_cast<double>(std::max(1L, sum.healing)));
@@ -2005,6 +2428,9 @@ int main(int argc, char** argv)
         currentStep = -1;
         show(near, keyed ? "no casts, the key on" : "no casts, the key off");
     }
+    for (bool const sparse : {false, true})
+        for (float const walk : {FC::STAND_WALK_YARDS, 14.0f, 20.0f, 28.0f})
+            JointFar(JOINT_STREAMS, walk, sparse, true);
     Mutants();
     for (int i = 1; i <= INVARIANTS; ++i)
         if (i < 13 || i == 15)

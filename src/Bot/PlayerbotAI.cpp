@@ -4530,7 +4530,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
     // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
-    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
@@ -4834,7 +4834,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // Before prepare(): afterwards the event owns and deletes the spell (no double free).
     // A CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
