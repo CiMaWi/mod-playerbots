@@ -67,7 +67,8 @@ enum class RowKind : uint8
     Interrupt,
     Move,
     Truncated,
-    End
+    End,
+    Press
 };
 
 char const* KindName(RowKind kind)
@@ -94,24 +95,30 @@ char const* KindName(RowKind kind)
             return "truncated";
         case RowKind::End:
             return "end";
+        case RowKind::Press:
+            return "press";
     }
 
     return "unknown";
 }
 
 // One row: plain values only, formatted on the writer thread. The fields by kind:
-//   start: Source, Side, Spell = class id, Flag = a bot, Extra = the interval in ms
+//   start: Source, Side, Spell = class id, Flag = a bot, Extra = the interval in ms, Skill = the bot's hidden
+//          skill (0 = none or a real player)
 //   pos: X Y Z O, MoveFlags, Moving, Spline, Speed (run), Target, Victim, Health, Spell = the current cast (channel
 //        first, 0 = none), CastState, Extra = elapsed ms of a cast (-1 = none, a channel), Extra2 = remaining ms
 //   target: Target (0 = none); cast_start: Spell, Target, Extra = cast time ms; cast_finish: Spell, Target
 //   cancel: Spell, Flag = by the caster; interrupt: Spell; mv: Extra = opcode, MoveFlags, X Y Z O
 //   truncated: no fields; end: Extra = rows kept, Extra2 = rows dropped
+//   press: Spell, Extra = gc, the global cooldown left right after prepare in ms (0 = off it), Extra2 = bz, how long
+//          the own cast or channel keeps the caster busy in ms
 struct Row
 {
     uint32 Ms = 0;
     RowKind Kind = RowKind::Pos;
     uint8 Health = 0;
     uint8 CastState = 0;
+    uint8 Skill = 0;
     char Side = 0;
     bool Moving = false;
     bool Spline = false;
@@ -526,9 +533,10 @@ std::string RowJson(Row const& row, std::string const& matchJson)
     switch (row.Kind)
     {
         case RowKind::Start:
-            json += Acore::StringFormat(",\"src\":\"{}\",\"side\":{},\"cls\":{},\"bot\":{},\"iv\":{}", row.Source,
-                                        row.Side ? "\"" + std::string(1, row.Side) + "\"" : std::string("null"),
-                                        row.Spell, Bool(row.Flag), row.Extra);
+            json +=
+                Acore::StringFormat(",\"src\":\"{}\",\"side\":{},\"cls\":{},\"bot\":{},\"iv\":{},\"sk\":{}", row.Source,
+                                    row.Side ? "\"" + std::string(1, row.Side) + "\"" : std::string("null"), row.Spell,
+                                    Bool(row.Flag), row.Extra, static_cast<uint32>(row.Skill));
             break;
         case RowKind::Pos:
             json += Acore::StringFormat(
@@ -562,6 +570,9 @@ std::string RowJson(Row const& row, std::string const& matchJson)
         case RowKind::End:
             json += Acore::StringFormat(",\"rows\":{},\"dropped\":{}", row.Extra, row.Extra2);
             break;
+        case RowKind::Press:
+            json += Acore::StringFormat(",\"s\":{},\"gc\":{},\"bz\":{}", row.Spell, row.Extra, row.Extra2);
+            break;
     }
 
     json += '}';
@@ -590,7 +601,7 @@ constexpr uint8 BlockRows = 1;
 constexpr size_t BlockHeadBytes = 9;
 constexpr size_t BlockLengthAt = 5;
 constexpr size_t HeaderSizeAt = 8;
-constexpr uint8 KindCount = static_cast<uint8>(RowKind::End) + 1;
+constexpr uint8 KindCount = static_cast<uint8>(RowKind::Press) + 1;
 constexpr size_t SafeNameLength = 120;
 
 enum FieldType : uint8
@@ -624,7 +635,8 @@ std::vector<FieldDef> const& KindFields(RowKind kind)
          {"side", FieldChar, 1},
          {"cls", FieldU8, 1},
          {"bot", FieldBool, 1},
-         {"iv", FieldU32, 1}},
+         {"iv", FieldU32, 1},
+         {"sk", FieldU8, 1}},
         {{"x", FieldI32, 100},
          {"y", FieldI32, 100},
          {"z", FieldI32, 100},
@@ -653,6 +665,7 @@ std::vector<FieldDef> const& KindFields(RowKind kind)
          {"o", FieldI16, 1000}},
         {},
         {{"rows", FieldU32, 1}, {"dropped", FieldU32, 1}},
+        {{"s", FieldU32, 1}, {"gc", FieldU32, 1}, {"bz", FieldU32, 1}},
     }};
     return table[static_cast<size_t>(kind)];
 }
@@ -764,6 +777,7 @@ void PutRow(std::string& out, Row const& row)
             PutU8(out, std::min<uint32>(row.Spell, 0xFF));
             PutU8(out, row.Flag ? 1 : 0);
             PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra, 0)));
+            PutU8(out, row.Skill);
             break;
         case RowKind::Pos:
             PutCoordinate(out, row.X);
@@ -812,6 +826,11 @@ void PutRow(std::string& out, Row const& row)
         case RowKind::Truncated:
             break;
         case RowKind::End:
+            PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra, 0)));
+            PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra2, 0)));
+            break;
+        case RowKind::Press:
+            PutU32(out, row.Spell);
             PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra, 0)));
             PutU32(out, static_cast<uint32>(std::max<int32>(row.Extra2, 0)));
             break;
@@ -1113,9 +1132,32 @@ void NaturalTrace::OnInterrupted(Player* bot, uint32 spellId)
 
 void NaturalTrace::OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* spellInfo)
 {
-    // Bots write their cast start from PlayerbotAI::CastSpell; this one is for the other players
     uint64 const guid = TracedGuid(caster);
-    if (!guid || spell->IsTriggered() || spell->GetCastTime() <= 0 || GET_PLAYERBOT_AI(caster->ToPlayer()))
+    if (!guid || spell->IsTriggered())
+        return;
+
+    // Every press of every traced unit. The core keeps only the remaining global cooldown, so it is read here, right
+    // after prepare started it
+    if (spellInfo && !spell->IsAutoRepeat())
+    {
+        Row press;
+        press.Kind = RowKind::Press;
+        press.Spell = spellInfo->Id;
+        press.Extra = caster->ToPlayer()->GetSpellHistory()->GetRemainingGlobalCooldown(spellInfo);
+        press.Extra2 = spell->GetCastTime();
+        if (spellInfo->IsChanneled())
+        {
+            // A channel already running carries its hasted duration as the time left
+            press.Extra2 = spell->getState() == SPELL_STATE_CASTING
+                               ? spell->GetCastTimeRemaining()
+                               : spell->GetCastTime() + std::max(spellInfo->GetDuration(), 0);
+        }
+
+        PushEvent(guid, press);
+    }
+
+    // Bots write their cast start from PlayerbotAI::CastSpell; this one is for the other players
+    if (spell->GetCastTime() <= 0 || GET_PLAYERBOT_AI(caster->ToPlayer()))
         return;
 
     Row row;
@@ -1171,7 +1213,9 @@ Row StartRow(Player* player, char side, char const* source)
     start.Source = source;
     start.Side = side;
     start.Spell = player->getClass();
-    start.Flag = GET_PLAYERBOT_AI(player) != nullptr;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
+    start.Flag = botAI != nullptr;
+    start.Skill = botAI ? botAI->GetPvpSkill() : 0;
     return start;
 }
 
@@ -1602,27 +1646,28 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
     // G0i, the binary format: the spec's fixture (natural-format.md, the hub's FIXTURE_ROWS) byte for byte
     {
         std::string const hex =
-            "4e54524301000100a9010000d8ef5e7ca10100006400000016006c6162312d32"
-            "303236313032373036353931392d323604006c61623107006f7267616e69630a"
-            "000573746172740800050373726308010003076f7267616e6963076861726e65"
+            "4e54524301000100ca010000d8ef5e7ca10100006400000016006c6162312d32"
+            "303236313032373036353931392d323604006c61623107006f7267616e69630b"
+            "000573746172740900060373726308010003076f7267616e6963076861726e65"
             "737302676d047369646507010003636c7301010003626f740601000269760301"
-            "000103706f732c000f01780564000179056400017a056400016f04e803026d66"
-            "030100036d6f760601000373706c0601000372756e0264000274670301000276"
-            "6903010002687001010002637303010002737401010002636509010002637209"
-            "01000206746172676574040001027467030100030a636173745f73746172740c"
-            "00030173030100027467030100026374050100040b636173745f66696e697368"
-            "0800020173030100027467030100050663616e63656c05000201730301000473"
-            "656c660601000609696e74657272757074040001017303010007026d76160006"
-            "026f70030100026d6603010001780564000179056400017a056400016f04e803"
-            "08097472756e63617465640000000903656e6408000204726f77730301000764"
-            "726f70706564030100013f080000d60000000000000000004101016400000002"
-            "000000002e05000001000000002bf301009aa90200b20c000000000000000000"
-            "00bc022e05000000000000640000000000ffffffffffffffff0165000000282f"
-            "eaff129a0900a1ebffffbdf30102000801014103411700001f000000395aa700"
-            "000155070000e91e0000032c0700005aa700001f00000055070000046c070000"
-            "4a7c00000000000005d00700005ab900000006d10700005ab9000007d2070000"
-            "b500000001000000960000001fffffff00000000721808d307000009ba140000"
-            "3700000000000000";
+            "0002736b0101000103706f732c000f01780564000179056400017a056400016f"
+            "04e803026d66030100036d6f760601000373706c0601000372756e0264000274"
+            "6703010002766903010002687001010002637303010002737401010002636509"
+            "01000263720901000206746172676574040001027467030100030a636173745f"
+            "73746172740c00030173030100027467030100026374050100040b636173745f"
+            "66696e6973680800020173030100027467030100050663616e63656c05000201"
+            "730301000473656c660601000609696e74657272757074040001017303010007"
+            "026d76160006026f70030100026d6603010001780564000179056400017a0564"
+            "00016f04e80308097472756e63617465640000000903656e6408000204726f77"
+            "730301000764726f707065640301000a0570726573730c000301730301000267"
+            "6303010002627a030100013f080000e800000000000000000041010164000000"
+            "4602000000002e05000001000000002bf301009aa90200b20c00000000000000"
+            "000000bc022e05000000000000640000000000ffffffffffffffff0165000000"
+            "282feaff129a0900a1ebffffbdf30102000801014103411700001f000000395a"
+            "a700000155070000e91e0000032c0700005aa700001f00000055070000046c07"
+            "00004a7c00000000000005d00700005ab900000006d10700005ab9000007d207"
+            "0000b500000001000000960000001fffffff00000000721808d30700000ad407"
+            "00005aa70000dc0500005507000009ba1400003700000000000000";
         std::string expected;
         for (size_t index = 0; index + 1 < hex.size(); index += 2)
             expected.push_back(static_cast<char>(std::stoi(hex.substr(index, 2), nullptr, 16)));
@@ -1642,6 +1687,7 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
         row.Spell = 1;
         row.Flag = true;
         row.Extra = 100;
+        row.Skill = 70;
         rows.push_back(row);
         row = make(RowKind::Target, 0);
         row.Target = 1326;
@@ -1695,6 +1741,11 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
         row.O = 6.258f;
         rows.push_back(row);
         rows.push_back(make(RowKind::Truncated, 2003));
+        row = make(RowKind::Press, 2004);
+        row.Spell = 42842;
+        row.Extra = 1500;
+        row.Extra2 = 1877;
+        rows.push_back(row);
         row = make(RowKind::End, 5306);
         row.Extra = 55;
         rows.push_back(row);
@@ -1706,12 +1757,12 @@ bool NaturalTrace::HandleSelftestCommand(ChatHandler* handler, char const* /*arg
         while (differ < bytes.size() && differ < expected.size() && bytes[differ] == expected[differ])
             ++differ;
 
-        check(expected.size() == 648 && bytes == expected,
-              Acore::StringFormat("the binary encoder writes the spec's 648-byte fixture ({} bytes, first difference "
+        check(expected.size() == 699 && bytes == expected,
+              Acore::StringFormat("the binary encoder writes the spec's 699-byte fixture ({} bytes, first difference "
                                   "at {})",
                                   bytes.size(), differ));
-        check(header.size() == 425 && TraceFormatVersion == 1 && header[4] == 1 && header[5] == 0 && header[6] == 1 &&
-                  header[7] == 0 && header[8] == static_cast<char>(0xA9) && header[9] == 1,
+        check(header.size() == 458 && TraceFormatVersion == 1 && header[4] == 1 && header[5] == 0 && header[6] == 1 &&
+                  header[7] == 0 && header[8] == static_cast<char>(0xCA) && header[9] == 1,
               "the header says version 1 (never another), little endian, its own size");
 
         // One file per match: the units of a binary match share the first start's place; a GM trace has its own

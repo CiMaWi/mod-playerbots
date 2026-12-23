@@ -32,7 +32,10 @@ bool RestAllowed(Player* bot)
     return DispelRules::RestAllowed(bot->GetMaxPower(POWER_MANA) > 0, bot->GetPowerPct(POWER_MANA));
 }
 
-DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees)
+namespace
+{
+// WorstTier's and WorstAura's one walk. With oldest it goes on after a control and names the aura
+DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64 readyFrees, Aura const** oldest)
 {
     Player* const bot = botAI->GetBot();
     if (!bot || !unit || !unit->IsAlive())
@@ -51,7 +54,8 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
             DispelRules::BelowFloor(aura->GetDuration(), sPlayerbotAIConfig.DispelAuraDuration))
             continue;
         SpellInfo const* const info = aura->GetSpellInfo();
-        if (!info || !botAI->canDispel(info, dispelType))
+        if (!info || info->Dispel >= 32 || !(dispelMask & (1u << info->Dispel)) ||
+            !botAI->canDispel(info, info->Dispel))
             continue;
 
         DispelRules::AuraFacts facts;
@@ -69,10 +73,28 @@ DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, u
                                                         ticksLeft > 0 ? static_cast<uint32>(ticksLeft) : 0};
             facts.mechanics |= info->GetEffectMechanicMask(i);
         }
-        worst = DispelRules::Worse(worst, DispelRules::AuraTier(facts, unitFacts, dispelType, readyFrees, restAllowed));
-        if (worst == DispelRules::Tier::Control)
+        DispelRules::Tier const tier = DispelRules::AuraTier(facts, unitFacts, info->Dispel, readyFrees, restAllowed);
+        if (oldest && tier != DispelRules::Tier::None &&
+            (!*oldest || (tier != worst ? DispelRules::Worse(worst, tier) == tier
+                                        : aura->GetApplyTime() < (*oldest)->GetApplyTime())))
+            *oldest = aura;
+        worst = DispelRules::Worse(worst, tier);
+        if (worst == DispelRules::Tier::Control && !oldest)
             break;
     }
     return worst;
+}
+}  // namespace
+
+DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees)
+{
+    return dispelType < 32 ? Walk(botAI, unit, 1u << dispelType, readyFrees, nullptr) : DispelRules::Tier::None;
+}
+
+Aura const* WorstAura(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask)
+{
+    Aura const* oldest = nullptr;
+    Walk(botAI, unit, dispelMask, 0, &oldest);
+    return oldest;
 }
 }  // namespace DispelFacts
