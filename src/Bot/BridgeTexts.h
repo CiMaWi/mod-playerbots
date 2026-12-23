@@ -830,6 +830,12 @@ inline constexpr char const* NEEDS_NONE_SET_ASIDE = "none of it is set aside";
 // Follows the gold set aside for a need with a price; what going without costs follows.
 inline constexpr char const* NEEDS_GOING_WITHOUT = "; going without means ";
 
+// A need the auction house is to fill: NEEDS_MARKET_LEAD, the item, NEEDS_MARKET_PAY, the most it pays,
+// NEEDS_MARKET_EACH when it looks for more than one; how much of it is set aside follows.
+inline constexpr char const* NEEDS_MARKET_LEAD = "I am looking for ";
+inline constexpr char const* NEEDS_MARKET_PAY = " at the auction house and would pay at most ";
+inline constexpr char const* NEEDS_MARKET_EACH = " for each";
+
 // What the bot saves for when no need and no riding rank names it.
 inline constexpr char const* NEEDS_WHAT_IS_COMING = "what is coming";
 

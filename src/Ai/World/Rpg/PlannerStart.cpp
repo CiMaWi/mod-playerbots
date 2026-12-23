@@ -29,6 +29,7 @@
 #include "EliteQuestRules.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
+#include "GatherLive.h"
 #include "GatherRules.h"
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
@@ -43,6 +44,7 @@
 #include "ObjectiveCatalog.h"
 #include "ObjectiveMemory.h"
 #include "ObjectiveWishRules.h"
+#include "PlaceFeed.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
@@ -470,6 +472,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 gather.span.zone = bot->GetZoneId();
                 gather.span.way =
                     GatherRate::WayOf(static_cast<uint32>(plan->gatherStops.size()), plan->gatherHerbStops, creatures);
+                gather.visit = PlaceFeed::Begin(bot, PlaceOfLap(plan->gatherStops, plan->gatherHerbStops));  // EC36b
             }
             RpgStatus::Start(botAI, std::move(gather), word);
             if (circuit)

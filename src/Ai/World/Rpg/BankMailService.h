@@ -53,6 +53,7 @@ inline BotBankMail AfterReset(BotBankMail const& before)
     after.bank = before.bank;
     after.failedCrafts = before.failedCrafts;
     after.unspent = before.unspent;
+    after.triedRun = before.triedRun;
     return after;
 }
 

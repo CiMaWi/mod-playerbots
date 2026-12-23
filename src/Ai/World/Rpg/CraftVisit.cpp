@@ -13,14 +13,18 @@
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "CellImpl.h"
 #include "CheckMountStateAction.h"
 #include "CraftRecord.h"
 #include "CraftRules.h"
 #include "EnchantPieces.h"
 #include "EnchantRules.h"
+#include "ErrandRules.h"
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GoalInterface.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
@@ -32,6 +36,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
+#include "PlaceFeed.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
@@ -44,6 +49,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SkillPathLive.h"
 #include "SkillPathTypes.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
@@ -290,8 +296,8 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     // WPC34: an enchant recipe's permanent enchant; a done end of one with nothing cast found no worn piece it was
     // worth going on
     uint32 const enchant = visit.source ? 0 : PermanentEnchantOf(visit.spell);
-    // a craft for sale (WA7b) is told by its spell in the queue
-    Reason const reason = visit.made ? (path && SkillPath::ForSale(*path, visit.spell) ? Reason::Sale : Reason::UseSoon)
+    // a craft for sale (WA7b, EC40b) was marked as the visit began
+    Reason const reason = visit.made                     ? (visit.forSale ? Reason::Sale : Reason::UseSoon)
                           : end == VisitEnd::NoMaterials ? Reason::NoSource
                           : end == VisitEnd::NoStation || end == VisitEnd::NoSpot || end == VisitEnd::Unreached
                               ? Reason::NoStation
@@ -319,7 +325,10 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
             uint64(visit.made) * ConsumedBy(bot, *index, process->kind, sObjectMgr->GetItemTemplate(visit.source));
         reagents = units * Planner::MaterialCopperEach(path, visit.source);
         if (units)
+        {
             EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", visit.source, static_cast<int64>(units));
+            PlaceFeed::NoteSale(bot, visit.source, static_cast<uint32>(units), 0);  // economy EC36b: used, not sold
+        }
         missing.item = visit.source;
     }
     else if (Recipes::Recipe const* recipe = index ? RecipeOf(*index, visit.spell) : nullptr)
@@ -332,7 +341,10 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
             uint64 const units = uint64(visit.made) * reagent.count;
             reagents += units * Planner::MaterialCopperEach(path, reagent.item);
             if (units)
+            {
                 EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", reagent.item, static_cast<int64>(units));
+                PlaceFeed::NoteSale(bot, reagent.item, static_cast<uint32>(units), 0);
+            }
             auto const held =
                 std::find_if(run.held.begin(), run.held.end(), [&reagent](std::pair<uint32, uint32> const& entry)
                              { return entry.first == reagent.item; });
@@ -615,7 +627,7 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     if (WorldLog::Active())
         WriteCraftRow(botAI, bot, visit, end);
     if (visit.made > 0 && !ProcessOfSpell(visit.spell))
-        Planner::RememberMade(botAI, bot, visit.spell);
+        Planner::RememberMade(botAI, bot, visit.spell, visit.forSale ? visit.copperEach : 0);
     // Planner PN9: nothing made for the station's or the core's own answer: the queue skips the craft until the bot's
     // state differs from this one (an interruption leaves no record: its craft is offered again)
     if (visit.spell && CraftRules::LeavesRecord(end, visit.made))
@@ -625,6 +637,15 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
         CraftRules::FailedCraft attempt = CraftStateOf(bot, visit.spell, visit.source, recipe);
         attempt.bagsFull = end == VisitEnd::BagsFull;
         CraftRules::Remember(botAI->bankMail.failedCrafts, std::move(attempt));
+    }
+    // Economy EC61: the town run's own visit ends it
+    TownRun& run = botAI->bankMail.townRun;
+    if (run.open && !visit.source && run.recipe == visit.spell)
+    {
+        run.open = false;
+        if (visit.made > 0 || CraftRules::LeavesRecord(end, visit.made))
+            WorldTravel::NoteRunEnd(botAI->bankMail.triedRun, run.planned, visit.made > 0, end == VisitEnd::BagsFull,
+                                    run.cut);
     }
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
@@ -655,27 +676,37 @@ constexpr VisitKindRow CRAFT_VISIT{.startWord = "craft",
                                    .end = &WriteCraftEnd};
 }  // namespace
 
-bool CanLightOwnStation(Player* bot, uint32 spell)
+CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus)
 {
-    if (!spell || !bot->HasSpell(spell))
-        return false;
-    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    using CraftRules::OwnFire;
+    uint32 const spell = CraftRules::OwnStationSpell(focus);
+    SpellInfo const* info = spell && bot->HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
     if (!info)
-        return false;
+        return OwnFire::None;
     // The cast's own item tests (Spell::CheckItems): the reagents unless the bot casts without them, then the tools
     // (Basic Campfire: Simple Wood and Flint and Tinder, WR15 run 4: no tool, LastPrepareResult -1)
     if (!bot->CanNoReagentCast(info))
         for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
             if (info->Reagent[i] > 0 &&
                 !bot->HasItemCount(static_cast<uint32>(info->Reagent[i]), info->ReagentCount[i]))
-                return false;
+                return OwnFire::None;
     for (uint32 const tool : info->Totem)
         if (tool && !bot->HasItemCount(tool))
-            return false;
+            return OwnFire::None;
     for (uint32 const category : info->TotemCategory)
         if (category && !bot->HasItemTotemCategory(category))
-            return false;
-    return true;
+            return OwnFire::None;
+    return bot->GetSpellHistory()->HasCooldown(info) ? OwnFire::Cooling : OwnFire::Ready;
+}
+
+bool FireBurnsNear(Player* bot, uint32 focus)
+{
+    // The core's own check (Spell::CheckCast), so a fire found here serves the cast
+    GameObject* fire = nullptr;
+    Acore::GameObjectFocusCheck check(bot, focus);
+    Acore::GameObjectSearcher<Acore::GameObjectFocusCheck> searcher(bot, fire, check);
+    Cell::VisitObjects(bot, searcher, STATION_SEARCH_YARDS);
+    return fire != nullptr;
 }
 
 std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal)
@@ -703,7 +734,8 @@ VisitKindRow const& CraftVisitRow() { return CRAFT_VISIT; }
 
 bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot)
 {
-    if (!order.spell || (order.focus && !spot && !order.fire) || !BeginVisit(botAI, VisitKind::Craft, spot))
+    if (!order.spell || (order.focus && !spot && !order.fire && !order.burning) ||
+        !BeginVisit(botAI, VisitKind::Craft, spot))
         return false;
 
     CraftVisitData& visit = botAI->bankMail.craftData;
@@ -712,6 +744,11 @@ bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot co
     visit.source = order.source;
     visit.wanted = std::max<uint32>(order.casts, 1);
     visit.fire = spot ? 0 : order.fire;
+    // The mark for sale and its cost are set here, not read from the path at the visit's end (EC40b): a plan in between
+    // or an input bought since may have changed the path
+    visit.copperEach =
+        order.saleCopperEach || order.source ? order.saleCopperEach : Planner::PathSaleCopperEach(botAI, order.spell);
+    visit.forSale = visit.copperEach > 0;
     return true;
 }
 

@@ -50,6 +50,39 @@ constexpr std::uint32_t OwnStationSpell(std::uint32_t focus)
     return focus == Focus::COOKING_FIRE ? BASIC_CAMPFIRE : 0;
 }
 
+// Economy EC60: what the bot's own fire can do now: Basic Campfire cools for about 5 minutes after a cast
+enum class OwnFire : std::uint8_t
+{
+    None,     // the focus has no such spell, or the bot does not know it or lacks what it asks for
+    Cooling,  // the bot lights one, but not now
+    Ready
+};
+
+// Where a craft with a focus is done from a stop
+enum class StationChoice : std::uint8_t
+{
+    None,
+    Spawned,  // walk to the spawned station
+    Burning,  // cast beside the fire that burns within its own range, whoever lit it
+    Own       // light one where the bot stands
+};
+
+// The one station rule: a spawned station within the visit's search, else a burning fire, else the own fire when its
+// spell is ready, else a spawned station within the stop's reach. spawnedYards < 0: none known. burning() -> bool is
+// a world search, called only when the answer needs it
+template <typename Burning>
+StationChoice ChooseStation(float spawnedYards, Burning&& burning, OwnFire own, float searchYards, float reachYards)
+{
+    bool const inReach = spawnedYards >= 0.0f && spawnedYards <= reachYards;
+    if (inReach && spawnedYards <= searchYards)
+        return StationChoice::Spawned;
+    if (burning())
+        return StationChoice::Burning;
+    if (own == OwnFire::Ready)
+        return StationChoice::Own;
+    return inReach ? StationChoice::Spawned : StationChoice::None;
+}
+
 inline bool IsStationFocus(std::uint32_t focus)
 {
     return std::find(Focus::STATIONS.begin(), Focus::STATIONS.end(), focus) != Focus::STATIONS.end();
