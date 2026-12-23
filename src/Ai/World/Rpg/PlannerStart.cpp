@@ -694,6 +694,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         goals, goal.kind, executor,
         {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr || startRefused},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
     NoteStalled(bot, goals);

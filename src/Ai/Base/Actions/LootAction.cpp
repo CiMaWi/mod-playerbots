@@ -456,6 +456,14 @@ struct OpenLootAction::InteractionAdapter
             return true;
         }
 
+        // A moment between two loots (PY6): the held transaction consumes the ticks, no window opens yet
+        if (uint32 const left = Stack.StandLeft(getMSTime()))
+        {
+            Action.botAI->SetNextCheckDelay(left);
+            Stack.Trace("prepare", "stand");
+            return true;
+        }
+
         return false;
     }
 
@@ -694,6 +702,8 @@ bool StoreLootAction::Execute(Event event)
     bool const traced = honestSpace && freeAtResponse < items;
     uint32 const generation = availableLoot->InteractionGeneration();
     bool keyLeft = false;  // a dungeon key stays for a human (IsKeyForHuman)
+    uint32 offered = 0;    // the slots the bot could take
+    uint32 refused = 0;    // of those, the ones it never will: unwanted, or a unique item it already has
     for (uint8 i = 0; i < items; ++i)
     {
         uint32 itemid;
@@ -712,6 +722,7 @@ bool StoreLootAction::Execute(Event event)
         if (lootslot_type != LOOT_SLOT_TYPE_ALLOW_LOOT && lootslot_type != LOOT_SLOT_TYPE_OWNER)
             continue;
 
+        ++offered;
         if (ownItem && loot_type != LOOT_SKINNING && !IsLootAllowed(itemid, botAI))
             LOG_DEBUG("playerbots",
                       "[Loot] {} takes item {} x{} from its own item (loot type {}): the loot strategy "
@@ -720,6 +731,7 @@ bool StoreLootAction::Execute(Event event)
         else if (loot_type != LOOT_SKINNING && !emptyFirst && !IsLootAllowed(itemid, botAI))
         {
             keyLeft = keyLeft || IsKeyForHuman(itemid, botAI);
+            ++refused;
             continue;
         }
 
@@ -758,6 +770,8 @@ bool StoreLootAction::Execute(Event event)
                 }
                 if (leftWorth && *leftWorth != WorldTravel::WORTH_PRICELESS)
                     leftCopper += *leftWorth;
+                if (!leftWorth)
+                    ++refused;  // the store failed for another reason than room
                 continue;
             }
         }
@@ -835,12 +849,14 @@ bool StoreLootAction::Execute(Event event)
     if (leftItem && !alreadyLeft)
         EventLog::Emit(bot, EventLog::EventType::Inventory, "loot_left", leftItem, leftCopper);
 
-    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft);
+    bool const nothing = guid.IsGameObject() && offered && refused == offered;
+    availableLoot->CompleteResponse(guid, gold, autostored, leftItem != 0, keyLeft, nothing);
     // The trace's end row: the disposition by CompleteResponse's own predicate (LootInteraction.h), value the stores
     // queued; free_end the free slots after the destroys, before the queued stores run
     if (traced)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "loot_response",
                            leftItem                                              ? "leave"
+                           : nothing && !gold                                    ? "empty"
                            : autostored == 0 && (guid.IsGameObject() || keyLeft) ? "defer"
                                                                                  : "remove",
                            static_cast<float>(autostored),
