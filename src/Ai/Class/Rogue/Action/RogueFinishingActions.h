@@ -27,6 +27,12 @@ class CastExposeArmorAction : public CastDebuffSpellAction
 {
 public:
     CastExposeArmorAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "expose armor", false, 25.0f) {}
+    // Only for a durable target (KC.204), and no player is one: the base's life time skips players (KC.268)
+    bool isUseful() override
+    {
+        Unit* target = GetTarget();
+        return target && !target->IsPlayer() && CastDebuffSpellAction::isUseful();
+    }
 };
 
 class CastRuptureAction : public CastDebuffSpellAction

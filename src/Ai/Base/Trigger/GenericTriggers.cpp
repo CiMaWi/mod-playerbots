@@ -241,8 +241,9 @@ bool DebuffTrigger::IsActive()
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
 
+    // The life time holds against creatures only (KC.85, KC.268), as in CastDebuffSpellAction::isUseful
     return BuffTrigger::IsActive() &&
-           (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
+           (target->IsPlayer() || (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime);
 }
 
 bool DebuffOnBossTrigger::IsActive()
