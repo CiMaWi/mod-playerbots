@@ -1768,6 +1768,16 @@
             "success": "counterexamples: 0[\\s\\S]*fight-stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "fight-circle-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "mutants missed: 0[\\s\\S]*fight-circle: \\d+ passed, 0 failed"
+        },
+        {
             "file": "fight-shift-selftest.cpp",
             "includes": [
                 "src/Ai/Steering",

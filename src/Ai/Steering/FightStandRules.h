@@ -14,6 +14,7 @@
 #include <limits>
 #include <span>
 
+#include "FightCircleRules.h"
 #include "FightCoverRules.h"
 #include "FightPlaceRules.h"
 #include "SteeringRanks.h"
@@ -21,7 +22,8 @@
 
 // Where a bot stands against enemy players, and why (positioning INTERFACE.md §1, VP13): the facts of one step and a
 // small state in, the stance and at most one entry out. Open: no entry. Near: within reach of a place with its anchor
-// in sight and an exit close by. Behind: out of one caster's sight until its cast is over. A pure function of the
+// in sight and an exit close by. Behind: out of one caster's sight until its cast is over. Circle: round an obstacle,
+// away from a melee player that is after the bot (§1.18; its geometry is FightCircleRules'). A pure function of the
 // facts, the state and the time, called at the layer's step after Fight's. Game-free, std only, no allocation. Proven
 // by tests/fight-stand-selftest.cpp against the interface's invariants 1 to 12 and 15.
 //
@@ -96,6 +98,17 @@ constexpr std::uint32_t FAR_REST_MS = 8000;  // no other long walk for so long a
 constexpr std::uint8_t BARE_LOOKS = 2;       // so many looks in a row at a seen exit end the walk to its place
 constexpr std::size_t CASTS_KEPT = 8;
 constexpr std::size_t LEFT_KEPT = 4;
+// Circle (§1.18)
+constexpr float ENTER_YARDS = 8.0f;       // [E] the ring may lie this far from the bot
+constexpr float LEAD_SHARE = 0.25f;       // the chaser is at least this share of the way round from the bot ...
+constexpr float OPEN_LEAD_YARDS = 12.0f;  // ... or, in sight, so much farther from it than the ring is
+constexpr float LEFT_RING_YARDS = 6.0f;   // [E] a bot this far beside its ring was carried off
+constexpr std::uint32_t KNOWN_MS = 2000;  // [E] a chaser unseen for longer begins nothing
+constexpr std::uint32_t OTHER_MS = 600;   // [E] it has selected another for so long: it is after that one
+constexpr std::uint32_t SWING_MS = 1500;  // [E] a chaser that stays in its reach counts as a strike this often
+constexpr std::uint32_t STRIKES_MAX = 2;
+constexpr std::uint32_t CIRCLE_MAX_MS = 20000;
+constexpr std::uint32_t AGAIN_MS = 8000;  // [E] no other circle for so long after one
 
 // The selftest's wrong rules; outside its build Wrong is false at compile time
 enum class Mutant : std::uint8_t
@@ -147,7 +160,14 @@ enum class Mutant : std::uint8_t
     DetourCircles,     // VP19: a way round a wall counts as a circle though it gets shorter
     ForgetsLetGo,      // VP19: a circler left for another target counts again at once
     BlamesCover,       // WORDS: a bot without a caster to leave says that there is no cover
-    HidesTheWalk       // WORDS: ... and one that waits for a long walk
+    HidesTheWalk,      // WORDS: ... and one that waits for a long walk
+    CirclesSlowed,     // CIRCLE: a slowed chaser is circled too
+    CirclesNeeded,     // CIRCLE: ... and one while a heal goes first
+    CirclesNear,       // CIRCLE: `circle` begins with any lead, as `circleall`
+    CirclesStruck,     // CIRCLE: strikes end nothing
+    CirclesForever,    // CIRCLE: nor does CIRCLE_MAX_MS
+    CirclesAgain,      // CIRCLE: a circle begins at once after another
+    CirclesOn          // CIRCLE: ... and goes on though its chaser went after another
 };
 
 #ifdef FIGHT_STAND_RULES_MUTANTS
@@ -162,6 +182,7 @@ enum class Stance : std::uint8_t
     Open,
     Near,
     Behind,
+    Circle,
     Count
 };
 
@@ -196,6 +217,9 @@ enum class Why : std::uint8_t
     // Behind
     Cast,     // from a long cast
     Control,  // from a cast that takes control
+    // Circle
+    Chaser,  // before the chaser is in its strike reach
+    Reach,   // the chaser was in it already (Keys::circleAll)
     Count
 };
 
@@ -220,6 +244,13 @@ enum class End : std::uint8_t
     // Both
     Order,
     Fight,  // the fight, the bot, or the last enemy player's part in it is over
+    // Circle: its chaser ...
+    Slowed,  // is slower than the bot: the back step's case
+    Held,    // cannot move
+    Gone,    // is dead or no longer perceived
+    Other,   // is after another
+    Struck,  // had the bot in its reach STRIKES_MAX times
+    Crowd,   // has another melee player beside it
     Count
 };
 
@@ -309,6 +340,15 @@ struct Facts
     bool circled = false;
     bool waited = false;  // it has waited long enough for the circler: after it
     Place healerSaw;      // the last place where the own healer had the bot in sight; not found without a healer
+    // Circle (§1.18)
+    bool mayCircle = false;
+    bool circlesAll = false;                       // also with the chaser in its strike reach, and with any lead
+    float ownPct = 100.0f;                         // the bot's own health
+    FightCircleRules::Ring const* ring = nullptr;  // the nearest one, or the one the bot goes round; none
+    bool ringClear = false;                        // the bot walks straight to it; asked only while none is held
+    FightCircleRules::Chaser chaser;               // while the bot circles the same one
+    bool ringShut = false;                         // where the last step's walk led lies in shut ground
+    std::uint32_t castWantedMs = 0;  // the length of a cast refused a moment ago because the bot moves; 0: none
 };
 
 // A cast looked at, and whether it is decided: hidden from, or not
@@ -345,6 +385,14 @@ struct State
     std::uint8_t bareLooks = 0;
     std::array<Looked, CASTS_KEPT> casts{};
     std::array<Left, LEFT_KEPT> left{};
+    // Circle
+    Point ringAt;  // the middle of the ring `chased` is measured on
+    FightCircleRules::Guess chased;
+    float turn = 0.0f;
+    std::uint32_t strikes = 0;
+    std::uint32_t struckMs = 0;      // the last one; 0: none
+    std::uint32_t otherMs = 0;       // the chaser has another selected since; 0: it has the bot
+    std::uint32_t circleRestMs = 0;  // none begins until then; 0: none is kept from it
 };
 
 struct Result
@@ -355,6 +403,8 @@ struct Result
     bool stopsReach = false;  // Fight gives no reach, no place, no path; the reach actions do not run (§1.7)
     bool stopOwnCast = false;
     std::uint32_t castsUntilMs = 0;  // a hide is planned for this moment: no own cast may run past it; 0: none
+    std::uint32_t castMs = 0;        // Circle: no own cast that a move breaks may last longer
+    float lead = 0.0f;               // Circle: the chaser's way to the bot, as the bot knows it
     End ended = End::None;           // of the stance or place before
     Stay stays = Stay::None;         // this step decided not to hide
     bool changed = false;            // stance or place: one world-log row and, for Behind, a wake
@@ -595,7 +645,19 @@ struct Keys
     bool noChase = false;
     bool far28 = false;
     bool wide = false;  // with one of the first two: a place that sees where its anchor may go is worth more
+    bool circle = false;
+    bool circleAll = false;  // the same, and also under the chaser's strikes
 };
+
+// Whether a role goes round an obstacle
+inline bool CirclesHere(FightPlaceRules::Role role, Keys keys)
+{
+    return (keys.circle || keys.circleAll) &&
+           (role == FightPlaceRules::Role::Healer || role == FightPlaceRules::Role::Ranged);
+}
+
+// The stances that have the whole bot: no walk of the AI's own, no reach (§1.8)
+inline bool HoldsBot(Stance stance) { return stance == Stance::Behind || stance == Stance::Circle; }
 
 // Whether a role hides from casts: a melee bot answers one with its interrupt or goes on
 inline bool HidesHere(FightPlaceRules::Role role, Keys keys)
@@ -810,16 +872,16 @@ inline bool Circles(Circler& watch, std::uint64_t target, bool inSight, float ya
 inline char const* WordOf(Why why)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(Why::Count)> WORDS{
-        "none", "noenemy", "off",    "noanchor", "noshooter", "nocover", "rest",
-        "here", "better",  "failed", "named",    "circler",   "cast",    "control"};
+        "none",   "noenemy", "off",   "noanchor", "noshooter", "nocover", "rest",   "here",
+        "better", "failed",  "named", "circler",  "cast",      "control", "chaser", "reach"};
     return WORDS[static_cast<std::size_t>(why)];
 }
 
 inline char const* WordOf(End end)
 {
     static constexpr std::array<char const*, static_cast<std::size_t>(End::Count)> WORDS{
-        "none", "broken", "landed", "needed", "long",  "seen",  "shut", "moved",
-        "lost", "better", "failed", "hides",  "kites", "order", "fight"};
+        "none",  "broken", "landed", "needed", "long",   "seen", "shut", "moved", "lost",   "better", "failed",
+        "hides", "kites",  "order",  "fight",  "slowed", "held", "gone", "other", "struck", "crowd"};
     return WORDS[static_cast<std::size_t>(end)];
 }
 
@@ -832,7 +894,8 @@ inline char const* WordOf(Stay stay)
 
 inline char const* WordOf(Stance stance)
 {
-    static constexpr std::array<char const*, static_cast<std::size_t>(Stance::Count)> WORDS{"open", "near", "behind"};
+    static constexpr std::array<char const*, static_cast<std::size_t>(Stance::Count)> WORDS{"open", "near", "behind",
+                                                                                            "circle"};
     return WORDS[static_cast<std::size_t>(stance)];
 }
 
@@ -1081,6 +1144,8 @@ struct Stepper
             s.restUntilMs = 0;
         if (s.farRestMs && SteeringRules::Ended(s.farRestMs, f.nowMs))
             s.farRestMs = 0;
+        if (s.circleRestMs && SteeringRules::Ended(s.circleRestMs, f.nowMs))
+            s.circleRestMs = 0;
         for (Left& left : s.left)
             if (left.atMs && f.nowMs - left.atMs >= PLACE_HOLD_MS)
                 left = Left{};
@@ -1350,6 +1415,122 @@ struct Stepper
             Give(NEAR_RADIUS);
     }
 
+    // A cast heal goes first: a member's, or the healer's own
+    bool HealsFirst() const
+    {
+        return f.role == FightPlaceRules::Role::Healer && (f.healsFirst || f.ownPct < HEAL_FIRST_PCT) &&
+               !Wrong(Mutant::CirclesNeeded);
+    }
+
+    // The bot's place along the ring, and what it knows of the chaser there
+    float KeepChaser()
+    {
+        FightCircleRules::Ring const& ring = *f.ring;
+        if (Yards(s.ringAt, ring.middle) > SAME_PLACE_YARDS)
+            s.chased = {};
+        s.ringAt = ring.middle;
+        float const bot = ring.along[ring.Nearest(f.at)];
+        FightCircleRules::Follow(ring, s.chased, f.chaser, bot, f.nowMs);
+        return bot;
+    }
+
+    void GiveCircle(float bot)
+    {
+        FightCircleRules::Walk const walk = FightCircleRules::Away(*f.ring, s.chased, f.chaser, bot, s.turn);
+        s.turn = walk.turn;
+        s.place.at = walk.to;
+        r.lead = walk.lead;
+        r.castMs = walk.castMs;
+        r.stopsReach = true;
+        // With time for the cast that waits the bot stands where it is
+        if (f.castWantedMs && walk.castMs >= f.castWantedMs)
+            s.place.at = f.at;
+        Give(FightCircleRules::ENTRY_RADIUS);
+    }
+
+    End CircleEnds()
+    {
+        FightCircleRules::Chaser const& chaser = f.chaser;
+        if (!chaser.id)
+            return End::Gone;
+        if (!f.ring || Yards(f.at, FightCoverRules::Flat(f.ring->at[f.ring->Nearest(f.at)])) > LEFT_RING_YARDS)
+            return End::Moved;
+        if (HealsFirst())
+            return End::Needed;
+        if (chaser.speed <= 0.0f)
+            return End::Held;
+        if (chaser.slowed && !Wrong(Mutant::CirclesSlowed))
+            return End::Slowed;
+        s.otherMs = chaser.after ? 0 : s.otherMs ? s.otherMs : Stamp(f.nowMs);
+        if (s.otherMs && f.nowMs - s.otherMs >= OTHER_MS && !Wrong(Mutant::CirclesOn))
+            return End::Other;
+        if (!chaser.alone)
+            return End::Crowd;
+        if (chaser.inSight && chaser.yards <= chaser.reach && (!s.struckMs || f.nowMs - s.struckMs >= SWING_MS))
+        {
+            ++s.strikes;
+            s.struckMs = Stamp(f.nowMs);
+        }
+        if (s.strikes >= STRIKES_MAX && !Wrong(Mutant::CirclesStruck))
+            return End::Struck;
+        if (f.nowMs - s.sinceMs >= CIRCLE_MAX_MS && !Wrong(Mutant::CirclesForever))
+            return End::Long;
+        return f.ringShut ? End::Shut : End::None;
+    }
+
+    // Circle goes on. False: it ended, and what follows is asked in the same step
+    bool Circles()
+    {
+        End const end = CircleEnds();
+        if (end == End::None)
+        {
+            GiveCircle(KeepChaser());
+            return true;
+        }
+        Ends(end);
+        s.circleRestMs = Stamp(f.nowMs + AGAIN_MS);
+        return false;
+    }
+
+    // Whether the chaser leaves the time to get to the ring and away on it (§1.18)
+    bool Leads(float bot) const
+    {
+        FightCircleRules::Chaser const& chaser = f.chaser;
+        if (f.circlesAll || Wrong(Mutant::CirclesNear))
+            return true;
+        float const walk = Yards(f.at, FightCoverRules::Flat(f.ring->On(bot)));
+        if (chaser.inSight && chaser.yards - walk >= OPEN_LEAD_YARDS)
+            return true;
+        // Of a nearer one only what it has to go round counts: from the open it cuts the bot's way short
+        FightCircleRules::Ways const ways = FightCircleRules::WaysOf(*f.ring, s.chased, bot);
+        return ways.Least() - s.chased.off - walk >= LEAD_SHARE * f.ring->round &&
+               !(chaser.inSight && chaser.yards <= chaser.reach);
+    }
+
+    // True: Circle begins. The chaser is followed in every step, so that one just out of sight is known
+    bool CircleBegins()
+    {
+        if (!f.mayCircle || !f.ring || !f.chaser.id)
+        {
+            s.chased = {};
+            return false;
+        }
+        float const bot = KeepChaser();
+        FightCircleRules::Chaser const& chaser = f.chaser;
+        bool const slowed = chaser.slowed && !Wrong(Mutant::CirclesSlowed);
+        bool const rests = s.circleRestMs && !Wrong(Mutant::CirclesAgain);
+        if (rests || r.castsUntilMs || !chaser.after || !chaser.alone || chaser.speed <= 0.0f || slowed ||
+            chaser.faster || !s.chased.seenMs || f.nowMs - s.chased.seenMs > KNOWN_MS || HealsFirst() || !f.canMove ||
+            f.carried || f.casting || (f.backSteps && !f.circlesAll) || !f.ringClear || f.ringShut || !Leads(bot))
+            return false;
+        Ends(End::Hides);
+        Take(Stance::Circle, chaser.inSight && chaser.yards <= chaser.reach ? Why::Reach : Why::Chaser, Place{});
+        s.turn = 0.0f;
+        s.strikes = s.struckMs = s.otherMs = 0;
+        GiveCircle(bot);
+        return true;
+    }
+
     // The melee limit. True: it has the bot
     bool Limits()
     {
@@ -1456,12 +1637,12 @@ struct Stepper
             Ends(End::Order);
             return Open(Why::Rest);
         }
-        if (s.stance == Stance::Behind && Hides())
+        if ((s.stance == Stance::Behind && Hides()) || (s.stance == Stance::Circle && Circles()))
             return;
         if (s.restUntilMs)
             return Open(Why::Rest);
         bool const hides = f.role == FightPlaceRules::Role::Healer || f.role == FightPlaceRules::Role::Ranged;
-        if ((f.enemyPlayer && hides && Decides()) || Limits())
+        if ((f.enemyPlayer && hides && (Decides() || CircleBegins())) || Limits())
             return;
         Near();
         r.stopsReach = Wrong(Mutant::NearStopsReach) && s.stance == Stance::Near;
@@ -1488,6 +1669,10 @@ struct Tally
     std::array<std::uint32_t, static_cast<std::size_t>(Stay::Count)> stays{};
     std::uint32_t awayMs = 0;  // a member under the line out of the bot's sight because of a hide
     std::uint32_t hidMs = 0;   // the last step behind cover; 0: none
+    std::uint32_t circles = 0;
+    std::uint32_t strikes = 0;      // on them
+    std::uint32_t circleCasts = 0;  // casts with a cast time begun on them
+    bool casting = false;           // in the last step
 };
 
 // One step, `ms` after the one before. `anchorSeen`: the bot sees whom it watches
@@ -1503,6 +1688,13 @@ inline void Count(Tally& tally, State const& was, Facts const& f, Result const& 
     else if (was.stance != Stance::Behind)
         tally.hidMs = 0;  // seen again, or nobody needs the bot: the hide has cost what it did
     tally.hides += was.stance != Stance::Behind && r.state.stance == Stance::Behind;
+    tally.circles += was.stance != Stance::Circle && r.state.stance == Stance::Circle;
+    if (was.stance == Stance::Circle)
+    {
+        tally.strikes += r.state.strikes - was.strikes;
+        tally.circleCasts += f.casting && !tally.casting;
+    }
+    tally.casting = f.casting;
     tally.broken += r.ended == End::Broken;
     tally.landed += r.ended == End::Landed;
     if (r.stays != Stay::None)
