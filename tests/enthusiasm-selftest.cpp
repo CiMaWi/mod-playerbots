@@ -192,6 +192,9 @@ RowCase CaseFor(Modifier row)
         case Modifier::FleeGroupEngaged:
             c.with.flee.groupMemberEngaged = true;
             break;
+        case Modifier::FleeLosing:
+            c.with.flee.losing = 1.0f;
+            break;
         case Modifier::Death:
             c.with.cause = EditCause::Death;
             break;
@@ -477,6 +480,46 @@ float ExpectedThreshold(float base, JoinFacts const& facts)
     if (facts.nearGraveyard)
         threshold += 40.0f;
     return threshold;
+}
+
+// How a fight goes (LosingShare): who is ahead, the numbers, a way out ready, the last of its health
+void TestLosing()
+{
+    EnthusiasmValues const v = Defaults();
+    auto const share = [&](float own, float foe, uint32_t attackers, bool wayOut, uint32_t allies = 0)
+    { return LosingShare({own, foe, attackers, allies, wayOut}, v); };
+    Check(
+        share(1.0f, 1.0f, 1, true) == 0.0f && share(0.4f, 0.3f, 1, true) == 0.0f && share(0.3f, 0.35f, 1, true) == 0.0f,
+        "losing: an open fight and a won one count nothing");
+    Check(Near(share(0.5f, 0.85f, 1, true), 1.0) && Near(share(0.5f, 0.8f, 1, true), 0.5),
+          "losing: whole at losingFull behind, half way at the half");
+    Check(share(0.2f, 1.0f, 1, false) == 0.0f, "losing: one on one without a way out the bot fights on");
+    Check(Near(share(1.0f, 1.0f, 2, false), 1.0) && Near(share(1.0f, 1.0f, 2, true), 1.0),
+          "losing: against two it is lost from the start, way out or not");
+    Check(share(0.5f, 0.9f, 2, true, 1) == 0.0f && share(0.3f, 0.9f, 1, true, 1) == 0.0f,
+          "losing: beside an ally that matches the attackers the bot fights on");
+    Check(Near(share(1.0f, 1.0f, 3, false, 1), 1.0) && share(1.0f, 1.0f, 3, false, 2) == 0.0f &&
+              share(1.0f, 1.0f, 1, false, 4) == 0.0f,
+          "losing: every ally makes up for one attacker, and no more");
+    Check(StandsWith(Colour::Yellow, 10.0f, true, false, v) && StandsWith(Colour::Yellow, 10.0f, false, true, v) &&
+              !StandsWith(Colour::Yellow, 10.0f, false, false, v) && !StandsWith(Colour::Grey, 10.0f, true, true, v) &&
+              !StandsWith(Colour::Yellow, v.groupHoldYards + 1.0f, true, true, v),
+          "losing: an ally is near, no grey one, and flagged or of the bot's group");
+    Check(share(0.1f, 1.0f, 1, true) == 0.0f, "losing: nearly dead it fights on");
+    Check(share(0.5f, 1.0f, 0, true) == 0.0f, "losing: nobody attacks, nothing is lost");
+    bool rises = true;
+    for (int own = 20; own < 100; ++own)
+        rises = rises && share(0.01f * own, 0.9f, 1, true) >= share(0.01f * (own + 1), 0.9f, 1, true) &&
+                share(0.01f * own, 0.9f, 1, true) >= share(0.01f * own, 0.9f, 1, false);
+    Check(rises, "losing: never less with less health of its own, never less with a way out");
+
+    FleeFacts daring;
+    daring.caution = -1.0f;
+    daring.losing = 1.0f;
+    Check(!MustLeave(0.0, FleeThreshold(daring, v)), "losing: the most daring bot fights on");
+    FleeFacts neutral;
+    neutral.losing = 1.0f;
+    Check(MustLeave(v.max, FleeThreshold(neutral, v)), "losing: a lost fight ends for a neutral bot of any enthusiasm");
 }
 
 // Exit 4: a bot at Aggression -1 never starts a fight but joins one (the user, 2026-11-14); one at Caution -1 never
@@ -1064,6 +1107,7 @@ int main()
     report("TestScaleBounded");
     TestLazyEqualsStepped();
     report("TestLazyEqualsStepped");
+    TestLosing();
     TestTraitExtremes();
     report("TestTraitExtremes");
     TestAggressionWhenJoining();

@@ -55,6 +55,8 @@ public:
 private:
     // The enemy players in PvP combat with the bot, nearest first (a pet stands for its owner, where he is; no totems)
     std::vector<Unit*> Pursuers() const;
+    // The bot's own spells for its flight (FlightTools.h), pressed on the run; the fight_answer row
+    void PressFlightTool(FleeRules::Flight const& flight, std::vector<Unit*> const& pursuers, uint32 nowMs);
     // The flight's tools against its pursuers (HinderRules.h), in its first moment and when one is on the bot again:
     // true while it holds the turn (the press, or the turn towards the pursuer); the fight_answer rows
     bool HinderPursuer(FleeRules::Flight& flight, std::vector<Unit*> const& pursuers, float nearestYards, uint32 nowMs);

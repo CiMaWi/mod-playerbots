@@ -644,6 +644,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "flight-tool-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "flight-tool-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "hinder-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"

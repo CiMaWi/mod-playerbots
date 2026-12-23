@@ -192,6 +192,8 @@ struct BotEnthusiasm
     float factor = 1.0f;
     float joinShift = 0.0f;
     bool nearGraveyard = false;
+    // Its allies near (StandsWith), counted with the balance
+    uint32_t allies = 0;
     // A living member of the bot's group within groupHoldYards is engaged (GroupMemberHolds), read at
     // BALANCE_REFRESH_MS also while the scan is skipped (a member's fight lowers the threshold the skip uses)
     bool groupKnown = false;
@@ -494,14 +496,33 @@ inline bool SkipsScan(BotEnthusiasm const& bot, uint32_t nowMs, EnthusiasmValues
            !Enters(ValueAt(bot, nowMs, values), bot.lowestJoin, bot.fleeNow, values);
 }
 
+// The flee threshold as it holds now, with the losing term. `losing`: LosingShare of the fight. The term counts for the
+// leave alone: no entering floor and no fight line reads it
+inline float LeaveThreshold(BotEnthusiasm const& bot, float losing, EnthusiasmValues const& values)
+{
+    return bot.fleeNow + LosingShift(bot.caution, values) * losing;
+}
+
 // The leave check (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive, with no real
 // master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or done), whose
-// value fell below its flee threshold as it holds now. A threshold of 0 or below never fires (the value stops at 0 and
-// MustLeave is strict)
-inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules)
+// value fell below its flee threshold as it holds now (LeaveThreshold). A threshold of 0 or below never fires (the
+// value stops at 0 and MustLeave is strict)
+inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules, float leaveThreshold)
 {
     return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && !bot.personEngaged &&
-           MustLeave(value, bot.fleeNow);
+           MustLeave(value, leaveThreshold);
+}
+
+inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules)
+{
+    return Leaves(bot, value, alive, byRules, bot.fleeNow);
+}
+
+// A bot that left a fight it was losing has had enough of it: its value is no more than its plain flee threshold then,
+// as after a leave by the drain, so it enters no fight again before it has recovered (EnterFloor)
+inline void SettleLeave(BotEnthusiasm& bot, double value, uint32_t nowMs)
+{
+    bot.state = {std::min(value, std::max(0.0, static_cast<double>(bot.fleeNow))), nowMs};
 }
 
 // Leaving also ends the pick: a scan while engaged opens a new one, and a pick still open when the leave clears on
