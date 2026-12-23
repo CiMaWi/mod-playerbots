@@ -31,16 +31,18 @@ constexpr std::uint32_t THREAT_PATIENCE_MS = 60000;  // held up this long, a bot
 // ... and this long one with its flag up: the net under WP68, which gives the place up long before. While a player
 // holds a walk its trip's clocks stand (TravelProgress::Owner::Steer), so nothing else ends the wait
 constexpr std::uint32_t THREAT_PATIENCE_FLAGGED_MS = 180000;
-constexpr std::uint32_t THREAT_PATIENCE_SHORT = 12;  // both by this much shorter under the test constraint shortgiveup
-constexpr std::uint32_t THREAT_FREE_MS = 10000;      // this long with none in the way, and the next one counts anew
-constexpr std::uint32_t THREAT_RETRY_MS = 30000;     // after a way round that failed the walk waits this long
-constexpr std::uint32_t THREAT_NET_MS = 60000;       // the longest way round
-constexpr std::uint32_t THREAT_STILL_MS = 5000;      // one that gains nothing this long has failed ...
-constexpr float THREAT_GAIN_YARDS = 2.0f;            // ... a gain being this much
-constexpr std::uint8_t THREAT_REPLANS_MAX = 5;       // one planned anew more often has failed
-constexpr float THREAT_REST_YARDS = 10.0f;           // a rest is led this much out of the reach ...
-constexpr float THREAT_REST_SIT_YARDS = 5.0f;        // ... and goes on from this much, not to stand at its edge
-constexpr int THREAT_SAMPLES = 12;                   // of ATTENTION_SECONDS, for one that moves
+// Both by this much shorter under the test constraint shortgiveup: long enough that the place is judged first
+// (PvpPlace)
+constexpr std::uint32_t THREAT_PATIENCE_SHORT = 6;
+constexpr std::uint32_t THREAT_FREE_MS = 10000;   // this long with none in the way, and the next one counts anew
+constexpr std::uint32_t THREAT_RETRY_MS = 30000;  // after a way round that failed the walk waits this long
+constexpr std::uint32_t THREAT_NET_MS = 60000;    // the longest way round
+constexpr std::uint32_t THREAT_STILL_MS = 5000;   // one that gains nothing this long has failed ...
+constexpr float THREAT_GAIN_YARDS = 2.0f;         // ... a gain being this much
+constexpr std::uint8_t THREAT_REPLANS_MAX = 5;    // one planned anew more often has failed
+constexpr float THREAT_REST_YARDS = 10.0f;        // a rest is led this much out of the reach ...
+constexpr float THREAT_REST_SIT_YARDS = 5.0f;     // ... and goes on from this much, not to stand at its edge
+constexpr int THREAT_SAMPLES = 12;                // of ATTENTION_SECONDS, for one that moves
 // How far outside the reach the pieces of a way round run, tried in turn: near it, or wider round several players or
 // an obstacle. The first leaves room for the corner a walk cuts
 constexpr std::array<float, 4> THREAT_SLACK_YARDS{5.0f, 15.0f, 30.0f, 45.0f};
