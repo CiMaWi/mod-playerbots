@@ -84,7 +84,8 @@ std::string DescribeSide(PvpTestSide const& side)
 }
 }  // namespace
 
-bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, std::string& error)
+bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestLevels const& levels, PvpTestSide& side,
+                 std::string& error)
 {
     side = PvpTestSide();
     side.Label = spec;
@@ -134,7 +135,7 @@ bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, st
 
     for (ObjectGuid const& guid : side.Members)
     {
-        if (!CheckBot(guid, error))
+        if (!CheckBot(guid, levels, error))
             return false;
 
         side.Names.push_back(sCharacterCache->GetCharacterCacheByGuid(guid)->Name);
@@ -289,8 +290,8 @@ char const* PvpTestArenaJob::StageName(Stage stage)
 bool PvpTestArenaJob::Resolve(PvpTestArenaParams const& params, PvpTestSide& sideA, PvpTestSide& sideB,
                               std::string& error)
 {
-    if (!ResolveSide(params.SideA, params.ArenaType, sideA, error) ||
-        !ResolveSide(params.SideB, params.ArenaType, sideB, error))
+    if (!ResolveSide(params.SideA, params.ArenaType, params.Levels, sideA, error) ||
+        !ResolveSide(params.SideB, params.ArenaType, params.Levels, sideB, error))
         return false;
 
     std::set<ObjectGuid> distinct(sideA.Members.begin(), sideA.Members.end());

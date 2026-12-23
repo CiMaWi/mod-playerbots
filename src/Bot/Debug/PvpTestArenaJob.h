@@ -37,6 +37,7 @@ struct PvpTestArenaParams
     std::string SideA;
     std::string SideB;
     uint8 ArenaType = 2;
+    PvpTestLevels Levels;  // level=; not given: the level cap
     // BATTLEGROUND_AA: the map is drawn from the seed
     BattlegroundTypeId Map = BATTLEGROUND_AA;
     bool Rated = false;
@@ -161,7 +162,8 @@ private:
 };
 
 // A side from a team name or a name roster of arenaType bots; false with the reason in error
-bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestSide& side, std::string& error);
+bool ResolveSide(std::string const& spec, uint8 arenaType, PvpTestLevels const& levels, PvpTestSide& side,
+                 std::string& error);
 // Fills in the map: a named arena, or one drawn from the seed among the arenas this server has
 bool ChooseMap(std::string const& key, PvpTestArenaParams& params, std::string& error);
 

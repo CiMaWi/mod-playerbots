@@ -27,6 +27,7 @@ struct PvpTestFightParams
     std::string SideA;  // bot names, comma separated
     std::string SideB;
     std::string MatchId;
+    PvpTestLevels Levels;  // level=; not given: the level cap
 };
 
 // Damage, healing, killing blows and deaths of the bots of the running fight (the battleground scores do not exist in
