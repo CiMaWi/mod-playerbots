@@ -26,8 +26,8 @@
 // peel, else a step away; each step bent away from the melee so that a kite path is no straight line. Effort and style
 // (caution, patience) set how long an episode lasts before the bot gives up; below the knowledge threshold the old
 // flee runs. The opponent memory's LOS breaks (where an enemy caster hid lately) make the pillar pick avoid that side
-// (Foresight). The game side (KiteTacticStrategy.cpp) reads the situation, this header judges it; .playerbots tactics
-// selftest kite and the offline harness run the same checks.
+// (Foresight). The game side (KiteTacticStrategy.cpp) reads the situation, this header judges it;
+// tests/tactics-selftest (suite kite) runs its checks.
 
 constexpr uint32 KITE_SENSE_MS = 1000;           // the melee, the samples and the memory rays at most this often
 constexpr uint32 KITE_PARAMS_MS = 5000;          // the gate numbers are read again at most this often

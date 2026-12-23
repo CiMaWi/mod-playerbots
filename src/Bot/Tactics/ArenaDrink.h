@@ -16,8 +16,8 @@
 // The Drink tactic's pure parts (G3b, PLAN 3.15; numbers DrinkConfig, DT.9 scope arena and battleground, DT.10 skill
 // and effort). A bot tops up its mana before the gates open (preparation) and drinks in a safe window of a match; below
 // the knowledge threshold the old food rule runs unchanged, below the effort threshold the bot does not drink (it wands
-// or stands). The game side (DrinkTacticStrategy.cpp) reads the situation, this header judges it; .playerbots tactics
-// selftest drink and the offline harness run the same checks.
+// or stands). The game side (DrinkTacticStrategy.cpp) reads the situation, this header judges it;
+// tests/tactics-selftest (suite drink) runs its checks.
 
 constexpr float DRINK_NO_ENEMY_YARDS = 100000.0f;  // "no enemy seen"
 constexpr uint32 DRINK_NEVER = 0xFFFFFFFFu;        // "no enemy seen yet" for the quiet time
