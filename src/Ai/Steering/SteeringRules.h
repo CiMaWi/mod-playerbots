@@ -40,6 +40,12 @@ constexpr float INTERVAL_SECONDS = HORIZON_SECONDS / INTERVALS;
 constexpr float STEP_SECONDS = 0.2f;
 constexpr float ORDER_SECONDS = 0.5f;  // the order's stretch: 3.5 yd on foot
 constexpr float AGGRO_MARGIN_YARDS = 3.0f;
+// A way under the walk (Entry::way). A step strays from its way by half of 15 degrees over an order's stretch; a point
+// of the way counts as passed as near as WayRoundRules' SAME_PLACE_YARDS
+constexpr float WAY_MARGIN_YARDS = 1.0f;  // the least margin where a way passes a circle nearer than the default
+constexpr float WAY_STRAY_YARDS = 0.5f;
+constexpr float WAY_PASSED_YARDS = 0.5f;
+constexpr float WAY_AIM_YARDS = 0.25f;  // the entry's: with the same number the bot stands a hair before the point
 // AT.5: a creature that cannot fly starts no fight past a height difference of 3 yd plus its combat distance, measured
 // between the two bodies' edges (WorldObject::GetDistanceZ), so a unit's band holds both sizes too; a flyer's band
 // and the default take every height
@@ -133,7 +139,14 @@ enum class Mutant : std::uint8_t
     WalkPastReplansAgain,
     WalkGoalOpens,
     WalkGoalNoLapse,
-    FightRefuses
+    FightRefuses,
+    WayKeepOutsWhole,
+    WayMoveWhole,
+    WayMarginDefault,
+    WayMarginAny,
+    WayMarginExact,
+    WayForgetsHidden,
+    WayAimPassed
 };
 
 inline Mutant mutant = Mutant::None;
@@ -296,7 +309,9 @@ enum class Anchor : std::uint8_t
     Offset  // a point offset from a unit by its facing; it moves with the unit
 };
 
-// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4). AwayFrom
+// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4), and so is
+// DefaultMargin: its range replaces AGGRO_MARGIN_YARDS there (the walk's, where its way passes nearer), and the default
+// stands also while the unit is out of the bot's sight (AV.24: the walk knows it). AwayFrom
 // states that the bot flees (AS.39 to AS.41, §19.9): its point is the home of a creature that fights the bot; it has no
 // range and measures nothing
 enum class Kind : std::uint8_t
@@ -305,7 +320,8 @@ enum class Kind : std::uint8_t
     Within,
     DefaultRank,
     DefaultDrop,
-    AwayFrom
+    AwayFrom,
+    DefaultMargin
 };
 
 // One ranked range requirement (§4)
@@ -321,6 +337,9 @@ struct Entry
     std::uint8_t source = 0;
     std::uint8_t intervals = INTERVALS;  // a farther than is measured over the move's first intervals (AS.41)
     bool whole = false;                  // a farther than entered at all counts as its whole range (a caster, AS.41)
+    // A within of a way's next point: the pieces of the way are proven, not what lies beside them or behind the point.
+    // So a move ends at the point at the latest, and every keep-out is judged only as far as the move goes
+    bool way = false;
     std::uint32_t endsAtMs = 0;
 };
 
@@ -442,8 +461,9 @@ inline float AllowedSpeed(SpeedOf const& in)
 // place. Only a free creature has one (AT60, §3.13 rule 1): one that fights someone else or runs home starts no fight
 // (CreatureAI::MoveInLineOfSight returns while it is engaged), and keeps no disc at its home. A source overrides it for
 // a unit it names: DefaultRank gives it that rank (the highest of several), DefaultDrop drops it unless another source
-// re-ranks it. For a fleeing bot (AS.41): the reach without the margin, the pet's distance kept, measured over the
-// move's first second; a creature marked as casting counts as entered to its centre.
+// re-ranks it, DefaultMargin gives it another margin (the least of several). For a fleeing bot (AS.41): the reach
+// without the margin, the pet's distance kept, measured over the move's first second; a creature marked as casting
+// counts as entered to its centre.
 inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
                                std::uint8_t defaultRank, float petYards, bool flees, Entry* out, std::size_t outMax)
 {
@@ -454,7 +474,10 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
     for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
     {
         Unit const& unit = units[u];
-        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || Fights(unit) || !InBandAndSight(unit))
+        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || Fights(unit))
+            continue;
+        bool const threat = InBandAndSight(unit);
+        if (!threat && unit.heightToBot > unit.bandYards)
             continue;
 #ifdef STEERING_RULES_MUTANTS
         bool const busyKept = mutant == Mutant::BusyKeepsHome;
@@ -465,7 +488,9 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
             continue;
         bool dropped = false;
         bool reranked = false;
+        bool known = threat;
         std::uint8_t rank = defaultRank;
+        float margin = AGGRO_MARGIN_YARDS;
         for (std::size_t i = 0; i < listCount; ++i)
         {
             Entry const& entry = list[i];
@@ -478,13 +503,27 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
             }
             else if (entry.kind == Kind::DefaultDrop)
                 dropped = true;
+            else if (entry.kind == Kind::DefaultMargin)
+            {
+#ifdef STEERING_RULES_MUTANTS
+                if (mutant == Mutant::WayMarginDefault)
+                    continue;
+                if (mutant == Mutant::WayMarginAny)
+                    margin = entry.range;
+#endif
+                margin = std::min(margin, std::max(entry.range, WAY_MARGIN_YARDS));
+                known = true;
+#ifdef STEERING_RULES_MUTANTS
+                known = threat || mutant != Mutant::WayForgetsHidden;
+#endif
+            }
         }
-        if (dropped && !reranked)
+        if (!known || (dropped && !reranked))
             continue;
         Entry& made = out[added++];
         made = Entry{};
         made.kind = Kind::FartherThan;
-        made.range = unit.aggroReach + (flees ? 0.0f : AGGRO_MARGIN_YARDS) + std::max(0.0f, petYards);
+        made.range = unit.aggroReach + (flees ? 0.0f : margin) + std::max(0.0f, petYards);
         made.rank = rank;
         made.source = DEFAULT_SOURCE;
         if (flees)
@@ -584,9 +623,11 @@ struct Prepared
     std::size_t rankCount = 0;
     std::array<bool, RANKS_MAX> keepOutRank{};
     bool canMove = false;
-    float yards = 0.0f;  // the order's stretch
-    bool flees = false;  // a source states that the bot flees: an AwayFrom entry (AS.39)
-    Point away;          // the filter (AS.40): the sum of the unit vectors from the chasers' homes to the bot
+    float yards = 0.0f;                   // the order's stretch
+    bool way = false;                     // a way lies under the move (Entry::way)
+    float moveSeconds = HORIZON_SECONDS;  // the longest move: to the way's point
+    bool flees = false;                   // a source states that the bot flees: an AwayFrom entry (AS.39)
+    Point away;  // the filter (AS.40): the sum of the unit vectors from the chasers' homes to the bot
     std::array<bool, DIRECTIONS> gains{};  // the directions along which the sum of the distances from the homes grows
     std::array<bool, ENTRIES_MAX> neutral{};  // a fleeing bot's within whose point lies on no gaining heading (AS.47)
 };
@@ -613,6 +654,27 @@ inline void PrepareFilter(Prepared& p)
         p.gains[c] = p.flees && Dot(Direction(c), p.away) > GAIN_TOLERANCE;
 }
 
+// The move of a bot on a way ends at the way's point at the latest
+inline void PrepareWay(Prepared& p)
+{
+    for (std::size_t e = 0; e < p.listCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        if (!entry.way || entry.kind != Kind::Within || entry.anchor != Anchor::Point || p.flees)
+            continue;
+        p.way = true;
+        float const yards = Length(Sub(Point{entry.x, entry.y}, Point{p.bot.x, p.bot.y}));
+        if (p.canMove)
+            p.moveSeconds = std::min(p.moveSeconds, yards / p.bot.speed);
+    }
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WayKeepOutsWhole)
+        p.way = false;
+    if (mutant == Mutant::WayMoveWhole)
+        p.moveSeconds = HORIZON_SECONDS;
+#endif
+}
+
 inline void Prepare(Input const& in, Prepared& p)
 {
     p.bot = in.bot;
@@ -625,7 +687,8 @@ inline void Prepare(Input const& in, Prepared& p)
         p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
                                   p.flees, p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
     p.canMove = in.bot.canMove && !in.bot.carried && in.bot.speed > 0.0f;
-    p.yards = in.bot.speed * ORDER_SECONDS;
+    PrepareWay(p);
+    p.yards = in.bot.speed * std::min(ORDER_SECONDS, p.moveSeconds);
     std::array<std::uint8_t, RANKS_MAX> counts{};
     for (std::size_t e = 0; e < p.entryCount; ++e)
     {
@@ -699,12 +762,15 @@ static_assert(OPTIONS <= 256, "an option is held in a byte");
 
 inline std::size_t CandidateOf(std::size_t option) { return option == STANDING_OPTION ? STANDING : option / STOPS; }
 
-// The bot's places at the ends of the horizon's intervals: along a candidate for `stop` intervals, then standing
-inline void BotTrack(Bot const& bot, std::size_t candidate, Point* track, std::size_t stop = INTERVALS)
+// The bot's places at the ends of the horizon's intervals: along a candidate for `stop` intervals and `most` seconds,
+// then standing
+inline void BotTrack(Bot const& bot, std::size_t candidate, Point* track, std::size_t stop = INTERVALS,
+                     float most = HORIZON_SECONDS)
 {
     Point const velocity = Scale(Direction(candidate), bot.speed);
     for (std::size_t k = 0; k <= INTERVALS; ++k)
-        track[k] = Add(Point{bot.x, bot.y}, Scale(velocity, static_cast<float>(std::min(k, stop)) * INTERVAL_SECONDS));
+        track[k] = Add(Point{bot.x, bot.y},
+                       Scale(velocity, std::min(static_cast<float>(std::min(k, stop)) * INTERVAL_SECONDS, most)));
 }
 
 inline bool Chases(Unit const& unit)
@@ -808,8 +874,8 @@ inline float Break(Entry const& entry, Point const* anchor, Point const* bot)
 
 // One rank's break for a candidate that stops after `stop` intervals: the sum of its entries' breaks. A keep-out is
 // measured on the whole move, whatever the stop, so the bot does not walk into a corner it could only stop in; a
-// within on the move that stops. Computed on its own, track by track; the rule computes the same numbers for every
-// stop at once (StopBreaks).
+// within on the move that stops, and with a way under the move (Entry::way) a keep-out too. Computed on its own, track
+// by track; the rule computes the same numbers for every stop at once (StopBreaks).
 inline float RankBreak(Prepared const& p, std::size_t candidate, std::size_t rank, std::size_t stop = INTERVALS)
 {
     std::array<Point, INTERVALS + 1> bot;
@@ -820,22 +886,22 @@ inline float RankBreak(Prepared const& p, std::size_t candidate, std::size_t ran
         if (p.neutral[p.byRank[i]])
             continue;  // equal for every option (AS.47)
         Entry const& entry = p.entries[p.byRank[i]];
-        BotTrack(p.bot, candidate, bot.data(), entry.kind == Kind::Within ? stop : INTERVALS);
+        BotTrack(p.bot, candidate, bot.data(), entry.kind == Kind::Within || p.way ? stop : INTERVALS, p.moveSeconds);
         AnchorTrack(p, p.byRank[i], bot.data(), anchor.data());
         sum += Break(entry, anchor.data(), bot.data());
     }
     return sum;
 }
 
-// One rank's breaks for every stop of a candidate (out[s - 1] for stop s). A keep-out, and standing, has one value
-// for every stop. For a within, an anchor that does not chase moves the same for every stop, so the moving
-// intervals are shared and only the standing tail is added per stop; a chaser follows the bot's stop, so its track is
-// played per stop.
+// One rank's breaks for every stop of a candidate (out[s - 1] for stop s). A keep-out without a way under the move, and
+// standing, has one value for every stop. For the others, an anchor that does not chase moves the same for every stop,
+// so the moving intervals are shared and only the standing tail is added per stop; a chaser follows the bot's stop, so
+// its track is played per stop.
 inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t rank, float* out)
 {
     std::array<Point, INTERVALS + 1> bot;
     std::array<Point, INTERVALS + 1> anchor;
-    BotTrack(p.bot, candidate, bot.data());
+    BotTrack(p.bot, candidate, bot.data(), INTERVALS, p.moveSeconds);
     std::fill_n(out, STOPS, 0.0f);
     for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
     {
@@ -843,7 +909,7 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
         if (p.neutral[e])
             continue;  // equal for every option (AS.47)
         Entry const& entry = p.entries[e];
-        if (candidate == STANDING || entry.kind != Kind::Within)
+        if (candidate == STANDING || (entry.kind != Kind::Within && !p.way))
         {
             AnchorTrack(p, e, bot.data(), anchor.data());
             float const value = Break(entry, anchor.data(), bot.data());
@@ -851,12 +917,12 @@ inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t ran
                 out[s] += value;
             continue;
         }
-        if (entry.anchor != Anchor::Point && Chases(p.units[p.unitOf[e]]))
+        if ((entry.anchor != Anchor::Point && Chases(p.units[p.unitOf[e]])) || entry.intervals < INTERVALS)
         {
             std::array<Point, INTERVALS + 1> stopped;
             for (std::size_t s = 1; s <= STOPS; ++s)
             {
-                BotTrack(p.bot, candidate, stopped.data(), s);
+                BotTrack(p.bot, candidate, stopped.data(), s, p.moveSeconds);
                 AnchorTrack(p, e, stopped.data(), anchor.data());
                 out[s - 1] += Break(entry, anchor.data(), stopped.data());
             }
@@ -1254,7 +1320,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     // The report (§9), from the world handed in and the decided movement
     std::array<Point, INTERVALS + 1> bot;
     std::array<Point, INTERVALS + 1> anchor;
-    BotTrack(p.bot, pick, bot.data());
+    BotTrack(p.bot, pick, bot.data(), INTERVALS, p.moveSeconds);
     std::array<float, ENTRIES_MAX> depthNow{};
     bool held = true;
     bool anyBroken = false;
@@ -1263,7 +1329,7 @@ Output Decide(Input const& in, GroundTest&& ground)
     {
         Entry const& entry = p.entries[e];
         EntryReport& r = out.report.entries[e];
-        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop || entry.kind == Kind::AwayFrom)
+        if (entry.kind != Kind::FartherThan && entry.kind != Kind::Within)
         {
             r.state = EntryState::Override;
             continue;
@@ -2179,6 +2245,55 @@ inline std::size_t WalkEntries(Point point, Met const* met, std::size_t metCount
         drop.unitId = met[i].unit.id;
         drop.kind = Kind::DefaultDrop;
         drop.rank = walkRank;
+    }
+    return count;
+}
+
+// How near a way round passes the circle of a creature the bot knows (WayRoundRules::Answer::leastEdge; AV.24)
+struct WayEdge
+{
+    std::uint64_t id = 0;
+    float yards = 0.0f;
+};
+
+// The entries of a walk with a way round under it: the way's next point, handed over once the last is passed, and the
+// margin of every creature the way passes nearer than the layer keeps by itself, else the bot stands before a gap its
+// way goes through. The first entry is the walk's
+inline std::size_t WayEntries(Point next, WayEdge const* edges, std::size_t edgeCount, std::uint8_t walkRank,
+                              Entry* out, std::size_t outMax)
+{
+    if (!outMax)
+        return 0;
+    std::size_t count = 0;
+    Entry& walk = out[count++];
+    walk = Entry{};
+    walk.anchor = Anchor::Point;
+    walk.x = next.x;
+    walk.y = next.y;
+    walk.kind = Kind::Within;
+    walk.range = WAY_AIM_YARDS;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WayAimPassed)
+        walk.range = WAY_PASSED_YARDS;
+#endif
+    walk.rank = walkRank;
+    walk.way = true;
+    for (std::size_t i = 0; i < edgeCount && count < outMax; ++i)
+    {
+        float stray = WAY_STRAY_YARDS;
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::WayMarginExact)
+            stray = 0.0f;
+#endif
+        if (edges[i].yards - stray >= AGGRO_MARGIN_YARDS)
+            continue;
+        Entry& margin = out[count++];
+        margin = Entry{};
+        margin.anchor = Anchor::Unit;
+        margin.unitId = edges[i].id;
+        margin.kind = Kind::DefaultMargin;
+        margin.range = edges[i].yards - stray;
+        margin.rank = walkRank;
     }
     return count;
 }

@@ -29,9 +29,10 @@ constexpr float FLOOR_MOVE_YARDS = 15.0f;    // the bot is this far from the dis
 constexpr float EDGE_YARDS = 10.0f;          // a yard this far outside every circle costs 1
 constexpr float EDGE_WEIGHT = 3.0f;          // added at the rim of a circle
 constexpr float CELL_MARGIN_YARDS = 1.0f;    // a shut circle has no cells inside its radius and this
-constexpr float INSIDE_PRICE = 1000.0f;      // a yard inside a shut circle, only for a bot that starts there
-constexpr float CLIMB = 1.2f;                // the height difference of two joined cells for each yard between them
-constexpr float DRAW_YARDS = 25.0f;          // the longest straight piece that replaces cells
+constexpr float BAND_MARGIN_YARDS = 1.0f;  // the way's heights come from the lattice: a height band is this much wider
+constexpr float INSIDE_PRICE = 1000.0f;    // a yard inside a shut circle, only for a bot that starts there
+constexpr float CLIMB = 1.2f;              // the height difference of two joined cells for each yard between them
+constexpr float DRAW_YARDS = 25.0f;        // the longest straight piece that replaces cells
 constexpr float GROUND_AHEAD_YARDS = 40.0f;  // the pieces up to here ask the ground
 constexpr float REACH_SLACK_YARDS = 0.01f;   // a ground answer this much short still passes, as in the layer
 constexpr float SAME_WALL_YARDS = 1.0f;      // a step this near to where the ground ended meets the same wall ...
@@ -67,10 +68,17 @@ enum class Mutant : std::uint8_t
     NoGround,
     ClearRouteSearched,
     KeptFromItsStart,
+    KeptToItsJoin,
     NothingKept,
+    GuessReplacesGuess,
+    ExitByTheStep,
+    ExitFightFree,
+    ExitFightTwice,
     OneSearch,
     NoBounds,
-    EndKeepsMargin
+    EndKeepsMargin,
+    TwoFightsAtOnce,
+    BandExact
 };
 inline Mutant mutant = Mutant::None;
 inline bool Is(Mutant one) { return mutant == one; }
@@ -140,11 +148,16 @@ inline Spot PlaceAt(Circle const& circle, float seconds)
     return from;
 }
 
-// The distance outside the circle after `seconds`; NO_WAY outside its height band
+// The distance outside the circle after `seconds`; NO_WAY outside its height band and the margin
 inline float EdgeAt(Circle const& circle, Spot const& spot, float seconds)
 {
     Spot const at = PlaceAt(circle, seconds);
-    if (std::abs(at.z - spot.z) > circle.bandYards)
+    float margin = BAND_MARGIN_YARDS;
+#ifdef WAY_ROUND_RULES_MUTANTS
+    if (Is(Mutant::BandExact))
+        margin = 0.0f;
+#endif
+    if (std::abs(at.z - spot.z) > circle.bandYards + margin)
         return NO_WAY;
     return Yards(at, spot) - circle.radius;
 }
@@ -498,7 +511,7 @@ public:
             if (_s.found.ok && (route ? Draw(_s.found, false, false) : DrawTight(_s.found, false)) == Drawn::Passed)
                 cost = _drawnCost;
             // A way whose end is known is not given up for one that ends at the rim, whose rest is a guess
-            bool const guess = _s.found.joins == _s.found.count && _s.kept.joins < _s.kept.count;
+            bool const guess = _s.found.joins == _s.found.count && GuessWaits();
             if (keptCost < NO_WAY && (guess || !(cost < _in.numbers.keptShare * keptCost)))
             {
                 if (TakeKept(answer, walk))
@@ -554,6 +567,7 @@ private:
     {
         float cost = NO_WAY;
         bool ok = false;
+        std::uint32_t fights = 0;  // whose circles it enters, in its cost
     };
 
     static bool SearchesClear()
@@ -579,6 +593,36 @@ private:
     {
 #ifdef WAY_ROUND_RULES_MUTANTS
         return !Is(Mutant::NothingKept);
+#else
+        return true;
+#endif
+    }
+
+    // A kept way is priced with its part on the route, not only up to the place where it came back to it
+    static bool KeepsWhole()
+    {
+#ifdef WAY_ROUND_RULES_MUTANTS
+        return !Is(Mutant::KeptToItsJoin);
+#else
+        return true;
+#endif
+    }
+
+    // A way that ends at the rim replaces no kept way, not even one that ends there too
+    bool GuessWaits() const
+    {
+#ifdef WAY_ROUND_RULES_MUTANTS
+        return !Is(Mutant::GuessReplacesGuess) || _s.kept.joins < _s.kept.count;
+#else
+        return true;
+#endif
+    }
+
+    // A step that starts in a shut circle is priced yard by yard
+    static bool ExitByTheYard()
+    {
+#ifdef WAY_ROUND_RULES_MUTANTS
+        return !Is(Mutant::ExitByTheStep);
 #else
         return true;
 #endif
@@ -819,6 +863,7 @@ private:
         float before = 0.0f;
         std::uint32_t shutBefore = 0;
         std::uint32_t fightBefore = 0;
+        std::uint32_t fights = 0;
         float z = a.z;
         std::uint16_t cellBefore = NO_CELL;
         for (int k = 0; k <= steps; ++k)
@@ -857,15 +902,26 @@ private:
             float const price = shut ? INSIDE_PRICE : PriceOf(edge);
             if (k)
             {
-                if (shut & ~shutBefore)
+                if ((shut & ~shutBefore) || TwoAtOnce(fight, fightBefore))
                     return {};
                 cost += (before + price) * 0.5f * length / static_cast<float>(steps) + Fights(fight & ~fightBefore);
+                fights |= fight & ~fightBefore;
             }
             before = price;
             shutBefore = shut;
             fightBefore = fight;
         }
-        return {cost, true};
+        return {cost, true, fights};
+    }
+
+    // Never two fights at once: no step enters a circle to fight while the bot is in another (AV.25)
+    static bool TwoAtOnce(std::uint32_t fight, std::uint32_t before)
+    {
+#ifdef WAY_ROUND_RULES_MUTANTS
+        if (Is(Mutant::TwoFightsAtOnce))
+            return false;
+#endif
+        return (fight & (fight - 1)) && (fight & ~before);
     }
 
     float Fights(std::uint32_t entered) const
@@ -874,6 +930,21 @@ private:
         for (; entered; entered &= entered - 1)
             yards += _in.circles[Lowest(entered)].fightSeconds * _in.speed;
         return yards;
+    }
+
+    // A cell within 1 yd of a circle to fight counts as in it, a yard of a step only inside it: what the cells add to
+    // the step's own fights, so that each is paid once
+    float FightsLeft(std::uint32_t in, std::uint32_t before, std::uint32_t paid, [[maybe_unused]] bool leaves) const
+    {
+        std::uint32_t missing = in & ~before & ~paid;
+        std::uint32_t twice = paid & before;
+#ifdef WAY_ROUND_RULES_MUTANTS
+        if (Is(Mutant::ExitFightFree) && leaves)
+            missing = 0;
+        if (Is(Mutant::ExitFightTwice))
+            twice = 0;
+#endif
+        return Fights(missing) - Fights(twice);
     }
 
     bool Barred(std::uint16_t a, std::uint16_t b) const
@@ -905,7 +976,8 @@ private:
         Spot const& a = v == START ? start : _floor.cells[v].at;
         Spot const& b = _floor.cells[w].at;
         float const length = Yards(a, b);
-        if (_s.cost[v] + length * (_s.price[v] + 1.0f) * 0.5f >= _s.cost[w] ||
+        bool const leaves = _s.shut[v] && ExitByTheYard();
+        if ((leaves ? _s.cost[v] : _s.cost[v] + length * (_s.price[v] + 1.0f) * 0.5f) >= _s.cost[w] ||
             Yards(b, _in.bot) > _in.numbers.sightYards)
             return;
         if (Walled(a, b))
@@ -926,14 +998,17 @@ private:
             if (e < CELL_MARGIN_YARDS && circle.entry == Entry::Fight)
                 fight |= 1u << c;
         }
-        if (shut & ~_s.shut[v])
+        if ((shut & ~_s.shut[v]) || TwoAtOnce(fight, _s.fight[v]))
             return;
         // The bot may stand nearer to a circle than any cell does, and a moving one may cross the step
         std::uint32_t const check = v == START ? _active : moving;
         if (check && !Line(a, b, _s.yards[v], 0.0f, false, check).ok)
             return;
         float const price = shut ? INSIDE_PRICE : PriceOf(edge);
-        float const cost = _s.cost[v] + length * (_s.price[v] + price) * 0.5f + Fights(fight & ~_s.fight[v]);
+        // The mean of its ends would price a step out of a circle as if half of it lay inside
+        Priced const step = leaves ? Line(a, b, _s.yards[v], 0.0f, false, _active)
+                                   : Priced{length * (_s.price[v] + price) * 0.5f, true};
+        float const cost = _s.cost[v] + step.cost + FightsLeft(fight, _s.fight[v], step.fights, leaves);
         if (cost >= _s.cost[w])
             return;
         _s.price[w] = price;
@@ -1084,6 +1159,60 @@ private:
         std::size_t const own = std::min(way.joins + 1, way.count);
         if (!own)
             return;
+        // Past the place where the way came back to the route: its rest is the route, not a walk back to that place
+        if (way.joins < way.count && _sampleCount > 1 && KeepsWhole())
+        {
+            std::size_t on = 0;
+            float off = NO_WAY;
+            for (std::size_t i = 0; i + 1 < way.count; ++i)
+                if (float const to = Yards(Between(way.points[i], way.points[i + 1],
+                                                   ShareNearest(way.points[i], way.points[i + 1], _in.bot)),
+                                           _in.bot);
+                    to < off)
+                {
+                    off = to;
+                    on = i;
+                }
+#ifdef WAY_ROUND_RULES_MUTANTS
+            if (Is(Mutant::KeptFromItsStart))
+                on = 0;
+#endif
+            bool same = Yards(way.points[way.count - 1], _s.samples[_sampleCount - 1].at) <= SAME_PLACE_YARDS;
+            for (std::size_t k = std::max(on + 1, way.joins); k < way.count && same; ++k)
+            {
+                float to = NO_WAY;
+                for (std::size_t i = 0; i + 1 < _sampleCount; ++i)
+                    to =
+                        std::min(to, Yards(Between(_s.samples[i].at, _s.samples[i + 1].at,
+                                                   ShareNearest(_s.samples[i].at, _s.samples[i + 1].at, way.points[k])),
+                                           way.points[k]));
+                same = to <= KEPT_ROUTE_YARDS;
+            }
+            if (same)
+            {
+                Spot at = Between(way.points[on], way.points[on + 1],
+                                  ShareNearest(way.points[on], way.points[on + 1], _in.bot));
+#ifdef WAY_ROUND_RULES_MUTANTS
+                if (Is(Mutant::KeptFromItsStart))
+                    at = way.points[0];
+#endif
+                if (Yards(_in.bot, at) > SAME_PLACE_YARDS)
+                    chain.Add(at, NO_CELL);
+                chain.joins = on >= way.joins ? 0 : chain.count + way.joins - on - 1;
+                for (std::size_t i = on + 1; i < way.count; ++i)
+                    chain.Add(way.points[i], NO_CELL);
+                chain.beyond = _beyondRoute;
+                chain.ok = true;
+                return;
+            }
+            if (on >= way.joins)
+            {
+                chain.joins = 0;
+                chain.beyond = _beyondRoute;
+                chain.ok = AddRoute(chain, 1);
+                return;
+            }
+        }
         std::size_t from = 0;
         float least = Yards(_in.bot, way.points[0]);
         Spot nearest = way.points[0];

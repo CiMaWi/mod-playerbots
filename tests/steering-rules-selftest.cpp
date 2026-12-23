@@ -63,7 +63,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 57;
+constexpr int INVARIANTS = 60;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -95,6 +95,7 @@ constexpr float CLOSE_EPS = 1e-3f;            // float noise in "closes on the p
 constexpr std::uint32_t WALK_LOOK_MS = 2500;  // invariant 26: the looks while the facts hold
 // Invariant 39 (AT7, AT.8): each search and flee world played again with a carry of a few steps in its first half
 constexpr int CARRIED_WORLDS = 400;
+constexpr int WAY_WORLDS = 120;  // the search's worlds with a way under the walk
 // AT60 (§3.13): the walk past a creature the bot can take, played step by step
 constexpr std::uint32_t PAST_SEED = 20261217;
 constexpr int PAST_WORLDS = 800;
@@ -185,7 +186,10 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "past-wide",
                                                            "order-end",
                                                            "past-closed",
-                                                           "walk-goal"};
+                                                           "walk-goal",
+                                                           "way-far",
+                                                           "way-gap",
+                                                           "way-corner"};
 
 struct Tally
 {
@@ -964,7 +968,7 @@ void CheckPrediction(Output const& out)
         {
             std::array<Point, INTERVALS + 1> bot;
             std::array<Point, INTERVALS + 1> track;
-            BotTrack(p.bot, c, bot.data());
+            BotTrack(p.bot, c, bot.data(), INTERVALS, p.moveSeconds);
             UnitTrack(unit, bot.data(), track.data());
             for (std::size_t k = 1; k <= INTERVALS; ++k)
             {
@@ -994,7 +998,7 @@ void CheckReport(Output const& out)
     {
         Entry const& entry = p.entries[e];
         EntryReport const& report = out.report.entries[e];
-        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop || entry.kind == Kind::AwayFrom)
+        if (entry.kind != Kind::FartherThan && entry.kind != Kind::Within)
         {
             ok = ok && report.state == EntryState::Override;
             continue;
@@ -1167,7 +1171,8 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     {
         bool const tested = log.calls > 0 && log.angle == d.angle && log.yards == d.yards &&
                             Passes(log.answer, d.yards) && log.answer.endX == d.endX && log.answer.endY == d.endY &&
-                            log.answer.endZ == d.endZ && d.yards == world.bot.speed * ORDER_SECONDS;
+                            log.answer.endZ == d.endZ &&
+                            d.yards == world.bot.speed * std::min(ORDER_SECONDS, p.moveSeconds);
         Check(1, tested, "an order for a stretch the ground did not pass in full");
     }
     // 2, 3
@@ -1252,7 +1257,7 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     run.memory = out.memory;
     if (d.move == Move::Go)
     {
-        Point const to = Add(from, Scale(Direction(d.candidate), world.bot.speed * STEP_SECONDS));
+        Point const to = Add(from, Scale(Direction(d.candidate), std::min(world.bot.speed * STEP_SECONDS, d.yards)));
         bool crosses = false;
         for (Wall const& wall : world.walls)
             crosses = crosses || Crosses(from, to, wall);
@@ -3293,9 +3298,10 @@ void CheckSource(WalkWorld const& w, Way const& kept, Point at)
     Way const rest = Rest(kept, at);
     Point const keptEnd = kept.points[kept.count - 1];
     Point const end = rest.points[rest.count - 1];
+    constexpr float ROUNDING_YARDS = 0.01f;
     Check(32,
-          std::hypot(rest.points[0].x - at.x, rest.points[0].y - at.y) < 1e-4f &&
-              std::hypot(end.x - keptEnd.x, end.y - keptEnd.y) < 1e-4f,
+          std::hypot(rest.points[0].x - at.x, rest.points[0].y - at.y) < ROUNDING_YARDS &&
+              std::hypot(end.x - keptEnd.x, end.y - keptEnd.y) < ROUNDING_YARDS,
           "the rest does not run from the bot to the kept way's end");
     bool allOff = true;
     bool anyOn = false;
@@ -4865,6 +4871,115 @@ void CaseCarried()
     }
 }
 
+// A walk along a way (awareness-supervised INTERFACE.md §3): the way's next point is handed over once the last is
+// within WAY_PASSED_YARDS, as the choice counts it
+struct WayRun
+{
+    int steps = 0;  // until the way's end; the most when it was not reached
+    bool arrived = false;
+    float farthest = 0.0f;  // along the x axis
+    std::vector<float> margins;
+};
+
+WayRun WalkWay(World& world, std::vector<Point> const& way, std::vector<WayEdge> const& edges, int most)
+{
+    WayRun out;
+    Run run;
+    std::size_t next = 0;
+    std::array<Entry, LIST_MAX> entries{};
+    for (; out.steps < most; ++out.steps)
+    {
+        while (next < way.size() && DistanceTo(world, way[next]) < WAY_PASSED_YARDS)
+            ++next;
+        out.arrived = next == way.size();
+        if (out.arrived)
+            break;
+        std::size_t const count =
+            WayEntries(way[next], edges.data(), edges.size(), RankOf(Rank::Walk), entries.data(), entries.size());
+        Replace(run.list, SOURCE_WALK, entries.data(), count, run.now, RENEW_LAPSE_MS);
+        currentStep = out.steps;
+        Output const step = PlayStep(world, run, world.isStatic);
+        out.margins.clear();
+        for (std::size_t e = step.prepared.listCount; e < step.prepared.entryCount; ++e)
+            out.margins.push_back(step.prepared.entries[e].range -
+                                  world.bodies[e - step.prepared.listCount].unit.aggroReach);
+        out.farthest = std::max(out.farthest, world.bot.x);
+    }
+    currentStep = -1;
+    return out;
+}
+
+// Invariant 58: with a way under it a keep-out is judged only as far as the move goes; invariant 59: the margin of a
+// gap the way goes through; invariant 60: the bot turns the corner of a way
+void CaseWay()
+{
+    currentCase = "way-far";
+    {
+        // A corridor with a creature's circle across it from 12 yd on: the bot walks up to it and stands there
+        World world = OpenWorld({0.0f, 0.0f});
+        world.isStatic = true;
+        world.walls.push_back({{-1.0f, 2.0f}, {40.0f, 2.0f}});
+        world.walls.push_back({{-1.0f, -2.0f}, {40.0f, -2.0f}});
+        world.walls.push_back({{-1.0f, -2.0f}, {-1.0f, 2.0f}});
+        world.bodies.push_back(Enemy(1, {22.0f, 0.0f}, 7.0f));
+        World hidden = world;
+        WayRun const run = WalkWay(world, {{35.0f, 0.0f}}, {}, 40);
+        Check(58, !run.arrived && run.farthest >= 8.0f && run.farthest <= 12.0f + EPS,
+              "way-far: the bot walks up to a circle across its way, not into it");
+        hidden.bodies[0].unit.inSight = false;
+        hidden.bodies[0].unit.unseenSeconds = 10.0f;
+        World stranger = hidden;
+        WayRun const known = WalkWay(hidden, {{35.0f, 0.0f}}, {{1, 2.0f}}, 40);
+        Check(58, !known.arrived && known.farthest >= 8.0f && known.farthest <= 12.0f + EPS,
+              "way-far: nor into one it knows and does not see now");
+        Check(58, WalkWay(stranger, {{35.0f, 0.0f}}, {}, 40).arrived,
+              "way-far: one out of sight that the walk does not name keeps nothing out (AT.5)");
+    }
+    currentCase = "way-gap";
+    {
+        // Two circles, the way between them `edge` from each: the layer's own 3 yd leave no way through. `turn`: the
+        // way's angle, between two of the layer's directions
+        auto const gap = [](float edge, float turn)
+        {
+            float const c = std::cos(turn);
+            float const s = std::sin(turn);
+            auto const at = [c, s](float x, float y) { return Point{c * x - s * y, s * x + c * y}; };
+            World world = OpenWorld({0.0f, 0.0f});
+            world.isStatic = true;
+            world.walls.push_back({at(-2.0f, 6.0f), at(50.0f, 6.0f)});
+            world.walls.push_back({at(-2.0f, -6.0f), at(50.0f, -6.0f)});
+            world.walls.push_back({at(-2.0f, -6.0f), at(-2.0f, 6.0f)});
+            world.bodies.push_back(Enemy(1, at(20.0f, 10.0f + edge), 10.0f));
+            world.bodies.push_back(Enemy(2, at(20.0f, -10.0f - edge), 10.0f));
+            return WalkWay(world, {at(40.0f, 0.0f)}, {{1, edge}, {2, edge}}, 60);
+        };
+        Check(59, gap(2.0f, 0.0f).arrived && gap(2.0f, TWO_PI / 48.0f).arrived,
+              "way-gap: the bot goes through a gap its way goes through");
+        WayRun const narrow = gap(0.4f, 0.0f);
+        Check(59, !narrow.arrived && narrow.margins == std::vector<float>(2, WAY_MARGIN_YARDS),
+              "way-gap: no margin under 1 yd");
+        Check(59, gap(5.0f, 0.0f).margins == std::vector<float>(2, AGGRO_MARGIN_YARDS),
+              "way-gap: a way that passes farther off leaves the layer's margin");
+    }
+    currentCase = "way-corner";
+    {
+        // A passage of 3 yd with a right angle: beyond the corner's point the floor ends after 1 yd
+        World world = OpenWorld({0.0f, 0.0f});
+        world.isStatic = true;
+        world.walls.push_back({{-2.0f, -1.5f}, {9.5f, -1.5f}});
+        world.walls.push_back({{9.5f, -1.5f}, {9.5f, 14.0f}});
+        world.walls.push_back({{-2.0f, 1.5f}, {6.5f, 1.5f}});
+        world.walls.push_back({{6.5f, 1.5f}, {6.5f, 14.0f}});
+        WayRun const run = WalkWay(world, {{8.0f, 0.0f}, {8.0f, 12.0f}}, {}, 60);
+        Check(60, run.arrived && run.steps <= 25, "way-corner: the bot turns the corner without a stand");
+        // A hair farther from the point than it is passed at
+        World hair = OpenWorld({0.0f, 0.0f});
+        hair.isStatic = true;
+        WayRun const on = WalkWay(hair, {{WAY_PASSED_YARDS + 0.0009f, 0.0f}, {0.5f, 12.0f}}, {}, 40);
+        Check(60, on.arrived, "way-corner: the bot stands a hair before a point of its way");
+    }
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -5094,6 +5209,26 @@ void Search(int worlds, bool record)
                     run.noProgress, worldExempted[0] ? ", a return the ground forced" : "",
                     worldExempted[1] ? ", a sidestep a kept rank forced" : "",
                     worldExempted[2] ? ", a wobble getting out of what every option breaks" : "");
+    }
+    currentSeed = 0;
+}
+
+// The search's worlds again with a way under the walk and the margins of some gaps: every invariant holds
+void SearchWay(int worlds)
+{
+    for (int i = 0; i < worlds; ++i)
+    {
+        currentSeed = SEED + static_cast<std::uint32_t>(i) * 7919u;
+        currentCase = "way-search";
+        World world(currentSeed);
+        Script script;
+        MakeWorld(world, script);
+        for (Entry& entry : script.walk)
+            entry.way = entry.anchor == Anchor::Point;
+        for (std::size_t u = 0; u < world.bodies.size() && script.walk.size() < LIST_MAX; u += 3)
+            script.walk.push_back(
+                UnitEntry(world.bodies[u].unit.id, Kind::DefaultMargin, world.rng.Range(-1.0f, 4.0f), Rank::Walk));
+        Play(world, script, WORLD_STEPS, NoStep);
     }
     currentSeed = 0;
 }
@@ -5815,7 +5950,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 64> MUTANTS{{
+constexpr std::array<MutantRow, 71> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5882,6 +6017,13 @@ constexpr std::array<MutantRow, 64> MUTANTS{{
     {Mutant::WalkGoalOpens, "opens the fight on the walk's named goal", 57},
     {Mutant::WalkGoalNoLapse, "keeps the walk's named goal past its bound", 57},
     {Mutant::FightRefuses, "refuses raw orders while only the fight holds entries", 20},
+    {Mutant::WayKeepOutsWhole, "judges a keep-out over the whole look-ahead with a way under the move", 58},
+    {Mutant::WayMarginDefault, "keeps its own margin where the way passes nearer", 59},
+    {Mutant::WayMarginAny, "takes any margin a way leaves", 59},
+    {Mutant::WayMarginExact, "leaves no room for a step beside the way", 59},
+    {Mutant::WayForgetsHidden, "walks into one it saw on this walk and does not see now", 58},
+    {Mutant::WayMoveWhole, "steps past the way's point", 60},
+    {Mutant::WayAimPassed, "asks for no more than the distance a point is passed at", 60},
 }};
 
 void Mutants()
@@ -5893,6 +6035,7 @@ void Mutants()
         tally.quiet = true;
         mutant = row.mutant;
         HandMade();
+        CaseWay();
         Search(MUTANT_WORLDS, false);
         SearchFlee(FLEE_MUTANT_WORLDS, false);
         SearchWatch(WATCH_MUTANT_WORLDS, false);
@@ -5920,13 +6063,15 @@ void Mutants()
 void Timing()
 {
     currentCase = "timing";
-    constexpr std::array<char const*, 3> passes{"open floor", "every direction refused", "fleeing, open floor"};
-    for (int pass = 0; pass < 3; ++pass)
+    constexpr std::array<char const*, 4> passes{"open floor", "every direction refused", "fleeing, open floor",
+                                                "a way under it"};
+    for (int pass = 0; pass < 4; ++pass)
     {
         World world(SEED);
         world.bot.speed = 7.0f;
         Script script;
         SetPlace(world, script, {40.0f, 5.0f});
+        script.walk[0].way = pass == 3;
         for (std::size_t i = 0; i < UNITS_MAX; ++i)
         {
             float const angle = static_cast<float>(i) * 0.7f;
@@ -6149,6 +6294,8 @@ int main(int argc, char** argv)
     std::printf("hand-made cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
     Search(SEARCH_WORLDS, true);
     fingerprinting = false;
+    CaseWay();
+    SearchWay(WAY_WORLDS);
     std::printf("non-fleeing decisions: fingerprint %016llx, before AS27a %016llx\n",
                 static_cast<unsigned long long>(fingerprint), static_cast<unsigned long long>(NON_FLEEING_FINGERPRINT));
     currentCase = "fingerprint";

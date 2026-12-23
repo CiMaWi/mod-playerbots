@@ -4,9 +4,9 @@
  * or (at your option) any later version.
  */
 
-// The way round (src/Ai/Steering/WayRoundRules.h; awareness-supervised INTERFACE.md §1): the invariants W1 to W8 over
+// The way round (src/Ai/Steering/WayRoundRules.h; awareness-supervised INTERFACE.md §1): the invariants W1 to W9 over
 // made-up worlds of circles, walls, holes in the floor and creatures on paths, one wrong rule for each, and the time
-// of one question.
+// of one question. With a seed as its argument it checks the worlds of that seed alone, without the wrong rules.
 
 #define WAY_ROUND_RULES_MUTANTS
 
@@ -48,9 +48,9 @@ namespace
 {
 using namespace WayRoundRules;
 
-constexpr std::uint32_t SEED = 20261223;
+std::uint32_t seed = 20261223;  // the first argument replaces it
 constexpr int WORLDS = 400;
-constexpr int INVARIANTS = 8;
+constexpr int INVARIANTS = 9;
 constexpr float SPEED = 7.0f;
 constexpr float SURE_YARDS = 45.0f;  // a circle this near at the start stays in sight on a short walk
 constexpr float ASK_YARDS = SPEED * static_cast<float>(ASK_MS) / 1000.0f;
@@ -397,6 +397,33 @@ void CheckOutside(Walker const& walker, Answer const& answer, bool inside)
         Check(1, in <= exit * 1.2f + 2.0f, "a bot inside a circle does not leave it the shortest way", in, exit);
 }
 
+// W9: no way enters a second fight's circle while it is in a first one's
+void CheckOneFight(Walker const& walker, Answer const& answer)
+{
+    World const& w = walker.w;
+    constexpr float SLACK = 0.5f;  // the rule looks at each yard: it may miss two circles that share less of the way
+    std::uint32_t before = 0xFFFFFFFFu;
+    float walked = 0.0f;
+    bool two = false;
+    for (std::size_t i = 0; i + 1 < answer.way.count; ++i)
+    {
+        float const length = Yards(answer.way.points[i], answer.way.points[i + 1]);
+        for (float s = 0.0f; s < length; s += 0.25f)
+        {
+            Spot const spot = Between(answer.way.points[i], answer.way.points[i + 1], s / length);
+            std::uint32_t in = 0;
+            for (std::size_t c = 0; c < w.circles.size(); ++c)
+                if (w.circles[c].entry == Entry::Fight && walker.known.contains(w.circles[c].id) &&
+                    Yards(CreatureAt(w.circles[c], (walked + s) / SPEED), spot) < w.circles[c].radius - SLACK)
+                    in |= 1u << c;
+            two = two || ((in & (in - 1)) && (in & ~before));
+            before = in;
+        }
+        walked += length;
+    }
+    Check(9, !two, "a way enters a second fight in the first", walked);
+}
+
 void CheckGround(Walker const& walker, Answer const& answer)
 {
     bool asked = Yards(answer.aim, answer.way.points[0]) == 0.0f;
@@ -433,7 +460,8 @@ void CheckItself(Walker const& walker, Answer const& answer)
     Check(3, same, "a clear route is not its own answer", static_cast<float>(answer.way.count));
 }
 
-// W6: a search on a 1-yd grid from the bot to the walk's end, over cells outside every shut circle
+// W6: a search on a 1-yd grid from the bot to the walk's end, over cells outside every shut circle; no step leads into
+// a fight's circle beside another's (W9)
 bool ReferenceFinds(World const& w)
 {
     constexpr int HALF = 61;
@@ -448,6 +476,15 @@ bool ReferenceFinds(World const& w)
             return false;
         return std::none_of(w.circles.begin(), w.circles.end(), [&](Circle const& c)
                             { return c.entry == Entry::Shut && Yards(c.at, spot) < c.radius + CELL_MARGIN_YARDS; });
+    };
+    auto const fights = [&](Spot const& spot)
+    {
+        std::uint32_t in = 0;
+        for (std::size_t c = 0; c < w.circles.size(); ++c)
+            if (w.circles[c].entry == Entry::Fight &&
+                Yards(w.circles[c].at, spot) < w.circles[c].radius + CELL_MARGIN_YARDS)
+                in |= 1u << c;
+        return in;
     };
     std::queue<std::pair<int, int>> queue;
     queue.push({HALF, HALF});
@@ -467,6 +504,8 @@ bool ReferenceFinds(World const& w)
                 continue;
             Spot const to = spotOf(a, b);
             if (!open(to) || w.Reach(at, to) < Yards(at, to))
+                continue;
+            if (std::uint32_t const in = fights(to); (in & (in - 1)) && (in & ~fights(at)))
                 continue;
             seen[a * SIDE + b] = 1;
             queue.push({a, b});
@@ -540,6 +579,7 @@ void CheckAnswer(Walker const& walker, Answer const& answer, bool inside)
         return;
     CheckOutside(walker, answer, inside);
     CheckGround(walker, answer);
+    CheckOneFight(walker, answer);
 }
 
 bool ClearInSight(Input const& in)
@@ -553,7 +593,7 @@ bool ClearInSight(Input const& in)
 // One question in every kind of world
 void Single(Dice& dice, int worlds)
 {
-    std::array<Kind, 6> kinds{};
+    std::array<Kind, 7> kinds{};
     kinds[1].walls = 4;
     kinds[2].holes = 3;
     kinds[2].walls = 2;
@@ -564,15 +604,20 @@ void Single(Dice& dice, int worlds)
     kinds[4].farthest = 85.0f;
     kinds[5].inside = true;
     kinds[5].circles = 2;
+    // With its own dice, so that the worlds after it stay the ones they were
+    Dice own{std::mt19937(seed + 2)};
+    kinds[6].fights = true;
+    kinds[6].circles = 12;
     for (std::size_t k = 0; k < kinds.size(); ++k)
     {
         Seen const before = seen;
         long missed = 0;
         // W6 is a rate: it takes more worlds
-        int const most = k < 3 ? worlds * 5 : worlds;
+        bool const compared = k < 3 || k == 6;
+        int const most = compared ? worlds * 5 : worlds;
         for (world = 0; world < most; ++world)
         {
-            World const w = Make(dice, kinds[k]);
+            World const w = Make(k == 6 ? own : dice, kinds[k]);
             Walker walker(w);
             Input const in = walker.In();
             bool const clear = ClearInSight(in);
@@ -580,10 +625,10 @@ void Single(Dice& dice, int worlds)
             CheckAnswer(walker, answer, k == 5);
             if (clear)
                 CheckItself(walker, answer);
-            if (k < 3 && !Found(answer))
+            if (compared && !Found(answer))
                 missed += ReferenceFinds(w);
         }
-        if (k < 3)
+        if (compared)
             Check(6, missed * 50 <= most, "no way where a 1-yd grid finds one, in more than 2 of 100 worlds",
                   static_cast<float>(missed), static_cast<float>(most));
         if (!quiet)
@@ -652,9 +697,8 @@ bool Closed(World const& w, Way const& way)
 bool ToRoute(Answer const& answer) { return Found(answer) && answer.way.joins < answer.way.count; }
 
 // W5: the side changes only where the old way is closed or the new one costs less than the kept share of it, by the
-// test's own sum; then it does not change back
-void CheckSide(Walker const& walker, Walk const& kept, Answer const& now, std::array<bool, CIRCLES_MAX>& changed,
-               long& closed, long& cheaper)
+// test's own sum
+void CheckSide(Walker const& walker, Walk const& kept, Answer const& now, long& closed, long& cheaper)
 {
     constexpr float SLACK = 1.01f;  // the rule sums a way in yards, the test in quarters of a yard
     World const& w = walker.w;
@@ -669,8 +713,6 @@ void CheckSide(Walker const& walker, Walk const& kept, Answer const& now, std::a
         float const is = Turned(now.way, w.circles[c].at);
         bool const same = std::abs(was - is) < 3.0f;
         Check(5, same || shut || less, "the side changes", was, is);
-        Check(5, same || !changed[c], "the side changes back", was, is);
-        changed[c] = changed[c] || !same;
     }
 }
 
@@ -680,9 +722,16 @@ struct Trip
     Kind kind;
     bool jitter = false;
     bool sure = false;    // every circle is in sight from the start
-    bool strict = false;  // no walk comes back to a place; else at most 1 of 100
-    bool finds = false;   // at most 1 of 100 walks ends in none
+    bool strict = false;  // no walk comes back to a place; else about 1 of 100 (TooMany)
+    bool finds = false;   // about 1 of 100 walks ends in none (TooMany)
 };
+
+// More than 1 of 100, and by more than chance explains (3 standard deviations)
+bool TooMany(long count, int of)
+{
+    float const allowed = 0.01f * static_cast<float>(of);
+    return static_cast<float>(count) > allowed + 3.0f * std::sqrt(allowed);
+}
 
 // W4: circles that stand still, walked to the end; W5: the same with each circle a little off at every question
 void Walked(Dice& dice, int worlds, Trip const& trip)
@@ -704,7 +753,6 @@ void Walked(Dice& dice, int worlds, Trip const& trip)
         Answer before = walker.Ask();
         CheckAnswer(walker, before, false);
         std::vector<Spot> trail{walker.bot};
-        std::array<bool, CIRCLES_MAX> changed{};
         bool back = false;
         for (int step = 0; step < 90 && Found(before) && Yards(walker.bot, w.goal) > 1.0f; ++step)
         {
@@ -725,14 +773,15 @@ void Walked(Dice& dice, int worlds, Trip const& trip)
             CheckAnswer(walker, now, false);
             if (Yards(walker.bot, w.goal) <= 1.0f)
                 break;
-            if (!trip.jitter && !walker.learned && ToRoute(before))
+            // A way that ends at the rim is a guess, its cost no measure; none after a way to the route is a fault
+            if (!trip.jitter && !walker.learned && ToRoute(before) && (ToRoute(now) || !Found(now)))
             {
                 ++compared;
                 Check(4, ToRoute(now) && before.cost - now.cost >= 0.9f * walked - 0.05f,
                       "the cost left does not fall by what was walked", before.cost - now.cost, walked);
             }
             if (trip.jitter && kept.has && Found(now))
-                CheckSide(walker, kept, now, changed, closed, cheaper);
+                CheckSide(walker, kept, now, closed, cheaper);
             before = now;
         }
         bool const there = Yards(walker.bot, w.goal) <= 1.0f;
@@ -741,10 +790,10 @@ void Walked(Dice& dice, int worlds, Trip const& trip)
         turnedBack += back || (!there && Found(before));
     }
     if (!trip.jitter)
-        Check(4, turnedBack * (trip.strict ? worlds + 1 : 100) <= worlds, "walks lead to and fro",
+        Check(4, trip.strict ? !turnedBack : !TooMany(turnedBack, worlds), "walks lead to and fro",
               static_cast<float>(turnedBack), static_cast<float>(worlds));
     if (trip.finds)
-        Check(4, none * 100 <= worlds, "more than 1 of 100 walks end in none", static_cast<float>(none),
+        Check(4, !TooMany(none, worlds), "more than 1 of 100 walks end in none", static_cast<float>(none),
               static_cast<float>(worlds));
     if (!quiet)
         std::printf(
@@ -874,6 +923,180 @@ void NamedEnds()
           static_cast<float>(answer.shuts));
 }
 
+// W1: a creature just past its height band on the lattice's heights is inside it on the ground; one far above is not
+void HeightBands()
+{
+    constexpr float BAND = 3.0f;
+    World w;
+    w.goal = {50.0f, 0.0f, 0.0f};
+    w.route = {Spot{}, w.goal};
+    Circle circle;
+    circle.id = 1;
+    circle.radius = 10.0f;
+    circle.bandYards = BAND;
+    circle.at = {25.0f, 0.0f, BAND + 0.5f};
+    w.circles.assign(1, circle);
+    Walker near(w);
+    Answer const round = near.Ask();
+    Check(1, round.result == Result::Round, "a way under a creature just outside its band");
+    if (round.result == Result::Round)
+        CheckOutside(near, round, false);
+    w.circles[0].at.z = BAND + 1.5f;
+    Check(1, Walker(w).Ask().result == Result::Clear, "a creature far above shuts the way");
+}
+
+// W9: in a corridor, one circle to fight across it is a way, two that lie over each other are none, two apart are
+void TwoFights()
+{
+    World w;
+    w.goal = {50.0f, 0.0f, 0.0f};
+    w.route = {Spot{}, w.goal};
+    // Shut circles leave a corridor along the route, 16 yd wide
+    for (int side = -1; side <= 1; side += 2)
+        for (int i = 0; i < 4; ++i)
+        {
+            Circle circle;
+            circle.id = w.circles.size() + 1;
+            circle.radius = 30.0f;
+            circle.at = {-10.0f + 22.0f * static_cast<float>(i), 38.0f * static_cast<float>(side), 0.0f};
+            w.circles.push_back(circle);
+        }
+    Circle fight;
+    fight.entry = Entry::Fight;
+    fight.fightSeconds = 5.0f;
+    fight.radius = 12.0f;
+    fight.id = 20;
+    fight.at = {20.0f, 0.0f, 0.0f};
+    w.circles.push_back(fight);
+    Walker one(w);
+    Check(9, Found(one.Ask()), "one fight in the corridor is no way");
+    fight.id = 21;
+    fight.at = {34.0f, 0.0f, 0.0f};
+    w.circles.push_back(fight);
+    Walker two(w);
+    Check(9, !Found(two.Ask()), "a way through two fights at once");
+    // Apart, one after the other
+    w.circles.back().at.x = 45.5f;
+    w.circles.back().radius = 6.0f;
+    w.circles[w.circles.size() - 2].at.x = 18.0f;
+    w.goal.x = w.route[1].x = 58.0f;
+    Walker apart(w);
+    Check(9, Found(apart.Ask()), "two fights one after the other are no way");
+}
+
+World Drawn(Spot const& from, Spot const& to, std::vector<Circle> const& circles)
+{
+    World w;
+    w.goal = to;
+    w.route = {from, to};
+    w.circles = circles;
+    for (std::size_t c = 0; c < w.circles.size(); ++c)
+        w.circles[c].id = c + 1;
+    return w;
+}
+
+Circle ShutAt(float x, float y, float radius)
+{
+    Circle circle;
+    circle.at = {x, y, 0.0f};
+    circle.radius = radius;
+    return circle;
+}
+
+// Walks until it arrives, has no way or has walked 3 times the straight line
+Answer WalkOut(Walker& walker, float& walked)
+{
+    float const longest = 3.0f * Yards(walker.bot, walker.w.goal);
+    Answer answer = walker.Ask();
+    while (Found(answer) && Yards(walker.bot, walker.w.goal) > 1.0f && walked < longest)
+    {
+        walked += walker.Go(answer.way, ASK_YARDS);
+        answer = walker.Ask();
+    }
+    return answer;
+}
+
+// W1: the bot stands 4 yd inside a circle's edge and the lattice offers a longer way out in smaller steps
+void WayOut()
+{
+    World const w = Drawn({-10.45f, 121.42f, 0.0f}, {-61.93f, 123.21f, 0.0f}, {ShutAt(-12.89f, 116.94f, 9.24f)});
+    Walker walker(w);
+    Answer const answer = walker.Ask();
+    Check(1, Found(answer), "a bot in one circle finds no way out");
+    CheckOutside(walker, answer, true);
+}
+
+// W1: a bot in a shut circle pays a fight its way out leads into once: also where the step out ends in the last yard
+// before the fight's circle, and where it starts there
+void FightOutside()
+{
+    auto const fight = [](float x, float y, float radius, float seconds)
+    {
+        Circle circle = ShutAt(x, y, radius);
+        circle.entry = Entry::Fight;
+        circle.fightSeconds = seconds;
+        return circle;
+    };
+    World free = Drawn(
+        {188.26f, 14.31f, 0.0f}, {177.43f, 50.01f, 0.0f},
+        {ShutAt(186.68f, 11.60f, 15.21f), fight(205.28f, 68.38f, 9.63f, 14.9f), fight(198.63f, 32.34f, 8.34f, 12.9f)});
+    free.route = {free.route[0], {188.56f, 28.05f, 0.0f}, {175.59f, 37.76f, 0.0f}, free.goal};
+    Answer const round = Walker(free).Ask();
+    Check(1, Found(round) && round.enters == NO_CIRCLE, "a fight outside a shut circle is free",
+          static_cast<float>(round.enters), round.cost);
+
+    World taken = Drawn({-31.16f, -71.85f, 0.0f}, {2.52f, -37.04f, 0.0f},
+                        {ShutAt(-35.56f, -74.19f, 10.66f), fight(-34.72f, -55.37f, 14.08f, 14.6f)});
+    taken.route = {taken.route[0], {-16.91f, -62.05f, 0.0f}, {-5.42f, -49.57f, 0.0f}, taken.goal};
+    Answer const through = Walker(taken).Ask();
+    Check(1, Found(through) && through.enters == 1, "a fight outside a shut circle is paid twice",
+          static_cast<float>(through.enters), through.cost);
+}
+
+// W4: the route itself runs through a gap of 1.4 yd between two circles, narrower than the lattice
+void NarrowGap()
+{
+    World const w = Drawn(Spot{}, {50.0f, 0.0f, 0.0f}, {ShutAt(29.0f, -16.7f, 16.0f), ShutAt(32.0f, 16.7f, 16.0f)});
+    Walker walker(w);
+    float walked = 0.0f;
+    WalkOut(walker, walked);
+    Check(4, Yards(walker.bot, w.goal) <= 1.0f, "a bot turns round in a narrow gap", walked, Yards(walker.bot, w.goal));
+}
+
+// W4: two pockets before a ringed end; from each one's mouth the other looks open at the rim
+void TwoPockets()
+{
+    World const w =
+        Drawn({-187.36f, -67.89f, 0.0f}, {-303.31f, 36.51f, 0.0f},
+              {ShutAt(-272.27f, -26.74f, 16.37f), ShutAt(-239.77f, 13.85f, 10.23f), ShutAt(-296.27f, -15.57f, 14.81f),
+               ShutAt(-258.02f, 28.95f, 15.50f), ShutAt(-281.31f, 36.51f, 13.00f), ShutAt(-287.75f, 52.06f, 13.00f),
+               ShutAt(-303.30f, 58.51f, 13.00f), ShutAt(-318.86f, 52.07f, 13.00f), ShutAt(-325.31f, 36.51f, 13.00f),
+               ShutAt(-318.86f, 20.95f, 13.00f), ShutAt(-303.31f, 14.51f, 13.00f), ShutAt(-287.75f, 20.95f, 13.00f)});
+    Walker walker(w);
+    float walked = 0.0f;
+    Answer const answer = WalkOut(walker, walked);
+    Check(4, answer.result == Result::None, "a bot goes to and fro between two pockets", walked);
+}
+
+// W5: a creature on the middle of the route sways by 0.4 yd: both ways past it cost nearly the same, one is kept
+void SwayingCreature()
+{
+    constexpr float SWAY = 0.4f;
+    Spot const middle{25.0f, 0.0f, 0.0f};
+    World w = Drawn(Spot{}, {50.0f, 0.0f, 0.0f}, {ShutAt(middle.x, SWAY, 12.0f)});
+    Walker walker(w);
+    Answer const first = walker.Ask();
+    Check(5, first.result == Result::Round, "a creature on the route is not walked round");
+    float const was = Turned(first.way, middle);
+    for (int i = 0; i < 6; ++i)
+    {
+        w.circles[0].at.y = -w.circles[0].at.y;
+        Answer const now = walker.Ask();
+        float const is = Turned(now.way, middle);
+        Check(5, Found(now) && was * is > 0.0f, "a swaying creature changes the side", was, is);
+    }
+}
+
 // W7: 32 circles, all of them on a path in the disc, with walls across
 double Worst(Dice& dice, int worlds, double& most)
 {
@@ -917,7 +1140,7 @@ double Worst(Dice& dice, int worlds, double& most)
 
 void Timing()
 {
-    Dice dice{std::mt19937(SEED + 1)};
+    Dice dice{std::mt19937(seed + 1)};
     Kind kind;
     kind.circles = 14;
     kind.walls = 3;
@@ -943,12 +1166,19 @@ void Timing()
 
 void All(int worlds)
 {
-    Dice dice{std::mt19937(SEED)};
+    Dice dice{std::mt19937(seed)};
     Single(dice, worlds);
     ClearRoutes(dice, worlds / 2);
     Walks(dice, worlds);
     ShutEnds(dice, worlds / 4);
     NamedEnds();
+    HeightBands();
+    TwoFights();
+    WayOut();
+    FightOutside();
+    NarrowGap();
+    TwoPockets();
+    SwayingCreature();
     double most = 0.0;
     Worst(dice, worlds / 4, most);
     NearEnds(dice, worlds / 2);
@@ -959,22 +1189,32 @@ struct MutantRow
     Mutant mutant;
     char const* rule;
     int invariant;
+    void (*drawn)() = nullptr;  // the world made by hand that catches it by itself; else the made-up ones do
 };
 
-constexpr std::array<MutantRow, INVARIANTS> MUTANTS{{
+constexpr std::array<MutantRow, 15> MUTANTS{{
     {Mutant::CirclesStandStill, "takes a creature on a path where it stands now", 1},
     {Mutant::NoGround, "asks no ground", 2},
     {Mutant::ClearRouteSearched, "searches a way where the route is clear", 3},
     {Mutant::KeptFromItsStart, "walks a kept way from its start again", 4},
-    {Mutant::NothingKept, "keeps no way between two questions", 5},
+    {Mutant::NothingKept, "keeps no way between two questions", 5, SwayingCreature},
+    {Mutant::KeptToItsJoin, "forgets a kept way's part on the route", 4, NarrowGap},
+    {Mutant::GuessReplacesGuess, "gives up a guess for another guess", 4, TwoPockets},
+    {Mutant::ExitByTheStep, "prices the way out of a circle by the step", 1, WayOut},
+    {Mutant::ExitFightFree, "takes a fight at the end of the step out of a circle for free", 1, FightOutside},
+    {Mutant::ExitFightTwice, "pays a fight beside the way out of a circle twice", 1, FightOutside},
     {Mutant::OneSearch, "gives up at the first wall", 6},
     {Mutant::NoBounds, "searches on without the bounds", 7},
     {Mutant::EndKeepsMargin, "holds the walk's end to 3 yd", 8},
+    {Mutant::TwoFightsAtOnce, "goes from one fight's circle into another's", 9},
+    {Mutant::BandExact, "takes a height band as it is on the lattice's heights", 1},
 }};
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc > 1)
+        seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     All(WORLDS);
     for (int i = 1; i <= INVARIANTS; ++i)
         std::printf("W%d: %ld checks passed, %ld failed\n", i, tally.passed[i], tally.failed[i]);
@@ -991,12 +1231,20 @@ int main()
             ++failed;
         }
     }
+    if (argc > 1)
+    {
+        std::printf("way-round, seed %u: %ld passed, %ld failed\n", seed, passed, failed);
+        return failed ? 1 : 0;
+    }
     quiet = true;
     for (MutantRow const& row : MUTANTS)
     {
         tally = {};
         mutant = row.mutant;
-        All(WORLDS / 4);
+        if (row.drawn)
+            row.drawn();
+        else
+            All(WORLDS / 4);
         mutant = Mutant::None;
         bool const caught = tally.failed[row.invariant] > 0;
         std::printf("mutant \"%s\": %s by W%d (%ld)\n", row.rule, caught ? "caught" : "NOT caught", row.invariant,

@@ -178,6 +178,7 @@ struct Told
     int fightsSeen = 0;   // the circles marked as a fight at the last search
     bool through = true;  // the way leads straight on, into the circle ahead when that may be fought
     bool shutWhenStruck = true;
+    float dodgeYards = 50.0f;  // how far to the side a way round goes
 
     WayRoundRules::Answer Way(WayRoundRules::Input const& in, WayRoundRules::Walk&)
     {
@@ -197,7 +198,7 @@ struct Told
             return answer;
         answer.cost = cost;
         answer.way.points[0] = in.bot;
-        answer.way.points[1] = through ? in.goal : Spot{in.bot.x, in.bot.y + 50.0f, 0.0f};
+        answer.way.points[1] = through ? in.goal : Spot{in.bot.x, in.bot.y + dodgeYards, 0.0f};
         answer.way.points[2] = in.goal;
         answer.way.count = through ? 2 : 3;
         return answer;
@@ -349,6 +350,63 @@ void ByHand()
     }
     ++world;
     {
+        // Driven off between two questions: the new place's 10 s begin at once
+        Hand hand(Entry::Shut, false);
+        hand.told.result = Result::None;
+        hand.told.shuts = 1;
+        hand.in.moves = 1;
+        for (int i = 0; i < 3; ++i)
+            hand.Step();
+        hand.route[0].x -= WAIT_PLACE_YARDS + 1.0f;
+        hand.Step();
+        std::uint32_t const stood = TICK_MS + hand.While(Answer::Wait);
+        Check(3, stood == WAIT_PLACE_MS, "the 10 s of a new place begin at the next question",
+              static_cast<float>(stood));
+    }
+    ++world;
+    {
+        // A way round that gets nowhere leads to the fight on the route, when there is a single one
+        Hand hand(Entry::Fight, false);
+        hand.Step();
+        hand.While(Answer::Round);
+        Check(4, hand.out.answer == Answer::Fight && hand.out.creature == 7 && hand.out.struck == Bit(Answer::Round),
+              "given up while the route leads to a fight");
+        Check(4,
+              Yards(hand.out.aim, hand.route[1]) == 0.0f && hand.state.found.leastEdge[0] < 0.1f - hand.circle.radius,
+              "the route is not the way to its fight", hand.state.found.leastEdge[0]);
+        hand.While(Answer::Fight);
+        Check(2, hand.out.answer == Answer::GiveUp && !hand.told.fightsSeen, "a struck fight on the route goes on");
+
+        // A second circle on the route: shut anywhere, or to fight within 1 yd of the first (15 yd each, at 30)
+        struct Second
+        {
+            Entry entry;
+            float x;
+            Answer answer;
+            char const* what;
+        };
+        for (Second const& second :
+             {Second{Entry::Shut, 70.0f, Answer::GiveUp, "a fight on a route that is shut"},
+              Second{Entry::Fight, 50.0f, Answer::GiveUp, "a fight on the route into two at once"},
+              Second{Entry::Fight, 62.0f, Answer::Fight, "no fight on the route with another behind it"}})
+        {
+            Hand both(Entry::Fight, false);
+            std::array<Circle, 2> circles{both.circle, both.circle};
+            circles[1].id = 8;
+            circles[1].entry = second.entry;
+            circles[1].at.x = second.x;
+            both.in.way.circles = circles.data();
+            both.in.way.circleCount = circles.size();
+            both.told.dodgeYards = 120.0f;
+            both.Step();
+            both.While(Answer::Round);
+            Check(second.answer == Answer::Fight ? 4 : 1,
+                  both.out.answer == second.answer && (both.out.answer != Answer::Fight || both.out.creature == 7),
+                  second.what, second.x);
+        }
+    }
+    ++world;
+    {
         // A fight that gets nowhere: struck after 20 s, then every creature is shut
         Hand hand(Entry::Fight, true);
         hand.Step();
@@ -439,6 +497,16 @@ void ByHand()
         for (int i = 0; i < 5; ++i)
             hand.Step();
         Check(7, hand.told.searches == searches + 1, "a closed way is walked on");
+        // The same with one that a hill hides since it was seen
+        Hand gone(Entry::Shut, false);
+        gone.Step();
+        searches = gone.told.searches;
+        gone.in.hidden = 1;
+        gone.circle.at = {0.0f, 20.0f, 0.0f};
+        gone.circle.radius = 12.0f;
+        for (int i = 0; i < 5; ++i)
+            gone.Step();
+        Check(7, gone.told.searches == searches + 1, "a way closed by one it saw a moment ago is walked on");
         Hand taken(Entry::Fight, true);
         taken.Step();
         searches = taken.told.searches;
@@ -997,7 +1065,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 12> MUTANTS{{
+constexpr std::array<MutantRow, 15> MUTANTS{{
     {Mutant::SearchesTwice, "searches twice in one look", 1},
     {Mutant::NothingStruck, "strikes no answer", 2},
     {Mutant::StruckLeastRises, "forgets the least cost with a strike", 2},
@@ -1010,6 +1078,9 @@ constexpr std::array<MutantRow, 12> MUTANTS{{
     {Mutant::CountsOutsideTheWalk, "counts outside the walk's state", 6},
     {Mutant::AskedByTheClockOnly, "walks a closed way until the next question", 7},
     {Mutant::ForgetsTheHidden, "walks into one it saw a moment ago", 7},
+    {Mutant::StruckRoundEnds, "gives up when the way round is struck", 4},
+    {Mutant::RouteIntoTwo, "fights on the route right beside another", 1},
+    {Mutant::PlaceAtTheQuestion, "begins a new place at the next question", 3},
 }};
 }  // namespace
 
