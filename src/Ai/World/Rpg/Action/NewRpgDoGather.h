@@ -36,8 +36,8 @@ public:
     // stop rows' causes (WR13d)
     static void NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node);
 
-    // Who last cast a gather spell at the node spawn within the last withinMs (the record above): the bot's guid
-    // counter, 0 for none noted (economy EC57)
+    // Who last cast at the spawn (a corpse: its spawn with CREATURE_STOP) within the last withinMs (the record above):
+    // the bot's guid counter, 0 for none noted (economy EC57)
     static ObjectGuid::LowType LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs);
 
 protected:

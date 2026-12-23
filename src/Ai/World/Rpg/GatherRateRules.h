@@ -73,10 +73,15 @@ inline Way WayOfSkill(std::uint16_t skill)
 
 inline bool CutAtOnce(Span const& span) { return span.milliseconds <= CUT_MS && !span.resolved; }
 
+// The planned take's weight in stops against the share of stops the bots took (TakeScale)
+constexpr double PRIOR_STOPS = 10.0;
+constexpr double SHARE_OFF = 2.0;  // the plan's take stays unless it is off by more than this factor
+
 struct Tally
 {
     double minutes{0.0};
     double takes{0.0};
+    double resolved{0.0};  // the stops that ended, taken or not
 };
 
 struct Estimate
@@ -99,6 +104,16 @@ inline Estimate EstimateOf(Tally const& tally, double prior, Fault fault = Fault
     double const weight = fault == Fault::HeavyPrior ? HEAVY_PRIOR_TAKES : PRIOR_TAKES;
     double const takes = fault == Fault::TakesLeftOut ? 0.0 : tally.takes;
     return {(prior * weight + tally.minutes) / (weight + takes), tally.takes >= weight};
+}
+
+// What a plan's take per stop is multiplied by (economy EC57): the measured share of the stops taken over it, the
+// plan's own weighed in as PRIOR_STOPS stops; 1 within SHARE_OFF of it
+inline double TakeScale(Tally const& tally, double planned)
+{
+    if (!(planned > 0.0) || !(tally.resolved > 0.0))
+        return 1.0;
+    double const scale = (planned * PRIOR_STOPS + tally.takes) / ((PRIOR_STOPS + tally.resolved) * planned);
+    return scale * SHARE_OFF < 1.0 || scale > SHARE_OFF ? scale : 1.0;
 }
 
 using Tallies = std::unordered_map<std::uint64_t, Tally>;
@@ -131,6 +146,12 @@ struct View
         return {prior, false};
     }
 
+    [[nodiscard]] double TakeScaleOf(std::uint32_t zone, Way way, double planned) const
+    {
+        Tally const* const tally = snapshot && way != Way::None && zone ? snapshot->Find(zone, way) : nullptr;
+        return tally ? TakeScale(*tally, planned) : 1.0;
+    }
+
     // The estimate over the prior: what a reader's static minutes are multiplied by
     [[nodiscard]] double Factor(std::uint32_t zone, Way way, double prior) const
     {
@@ -153,6 +174,7 @@ struct Book
         Tally& tally = tallies[KeyOf(span.zone, span.way, fault)];
         tally.minutes += span.milliseconds / MS_PER_MINUTE;
         tally.takes += span.takes;
+        tally.resolved += span.resolved;
         return true;
     }
 
@@ -166,6 +188,7 @@ struct Book
         {
             at->second.minutes *= keep;
             at->second.takes *= keep;
+            at->second.resolved *= keep;
             if (at->second.minutes < FORGOTTEN && at->second.takes < FORGOTTEN)
                 at = tallies.erase(at);
             else

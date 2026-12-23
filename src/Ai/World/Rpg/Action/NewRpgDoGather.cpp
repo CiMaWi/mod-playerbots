@@ -107,6 +107,12 @@ struct StopEnd
     bool taken{false};
     std::string_view cause;
 };
+void NoteHarvester(Player* bot, ObjectGuid::LowType stop)
+{
+    std::lock_guard<std::mutex> lock(harvestNotesMutex);
+    harvestNotes[stop] = {bot->GetGUID().GetCounter(), std::max<uint32>(getMSTime(), 1)};
+}
+
 // Whether the bot's own gather cast went at the spawn since it reached the stop (the record NoteHarvestCast keeps)
 bool OwnCastSince(Player* bot, ObjectGuid::LowType spawnId, uint32 reachMs)
 {
@@ -575,8 +581,11 @@ void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
     if (node.IsCreatureOrVehicle())
     {
         auto* data = std::get_if<NewRpgInfo::DoGather>(&botAI->rpgInfo.data);
-        Creature* creature = data && data->creatureEntry ? botAI->GetCreature(node) : nullptr;
-        if (!creature || creature->GetEntry() != data->creatureEntry)
+        Creature* creature = botAI->GetCreature(node);
+        // Every skin is noted by its creature stop's key, so a bot that let the hide through knows its taker (EC57)
+        if (creature && creature->GetSpawnId())
+            NoteHarvester(botAI->GetBot(), creature->GetSpawnId() | Gather::CREATURE_STOP);
+        if (!creature || !data || !data->creatureEntry || creature->GetEntry() != data->creatureEntry)
             return;
         if (data->targetGuid.IsEmpty() && creature->isTappedBy(botAI->GetBot()))
         {
@@ -591,10 +600,8 @@ void NewRpgDoGatherAction::NoteHarvestCast(PlayerbotAI* botAI, ObjectGuid node)
     if (!go)
         return;
     // A node: the record, which the stop that resolves reads (DownStop), whether the status targets it yet or not
-    if (!go->GetSpawnId())
-        return;
-    std::lock_guard<std::mutex> lock(harvestNotesMutex);
-    harvestNotes[go->GetSpawnId()] = {botAI->GetBot()->GetGUID().GetCounter(), std::max<uint32>(getMSTime(), 1)};
+    if (go->GetSpawnId())
+        NoteHarvester(botAI->GetBot(), go->GetSpawnId());
 }
 
 ObjectGuid::LowType NewRpgDoGatherAction::LastHarvester(ObjectGuid::LowType spawnId, uint32 withinMs)

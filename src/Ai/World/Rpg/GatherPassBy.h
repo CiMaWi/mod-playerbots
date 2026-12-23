@@ -39,6 +39,10 @@ bool Settle(PlayerbotAI* botAI, ObjectGuid guid, LootObject const* known = nullp
 // OpenLootAction::RequestLoot, at a harvest or a skin cast: the take row of a target the gate let through
 void NoteTake(PlayerbotAI* botAI, ObjectGuid guid, bool skin);
 
+// LootObjectStack, as a loot window closed: an emptied corpse whose hide was let through is a loot target again at
+// once, before the bot turns to its next fight (economy EC57)
+void OfferHide(PlayerbotAI* botAI, ObjectGuid corpse);
+
 // StoreLootAction: true when the bot takes every item of the corpse, so that it can be skinned (the hide pays); a
 // hide that does not pay is a pass
 bool LootsEmpty(PlayerbotAI* botAI, ObjectGuid corpse);

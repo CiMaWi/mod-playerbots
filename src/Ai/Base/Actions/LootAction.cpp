@@ -15,6 +15,7 @@
 #include "CheckMountStateAction.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "FoodActions.h"
 #include "GatherPassBy.h"
 #include "GatherRules.h"
 #include "Group.h"
@@ -377,6 +378,13 @@ enum ProfessionSpells
 
 bool OpenLootAction::Execute(Event /*event*/) { return TryOpen(false) != LootInteraction::Attempt::Failed; }
 
+// The loot of an emptied corpse is a cast (its skin), which a seated bot does not start (economy EC57)
+static bool LootsByCast(PlayerbotAI* botAI, ObjectGuid target)
+{
+    Creature const* const corpse = botAI->GetCreature(target);
+    return corpse && !corpse->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);
+}
+
 struct OpenLootAction::InteractionAdapter
 {
     OpenLootAction& Action;
@@ -419,6 +427,15 @@ struct OpenLootAction::InteractionAdapter
             return true;
         }
 
+        // PlayerbotAI::CastSpell stands a seated bot and fails that call, which would count as a failed attempt
+        if (Bot.IsSitState() && LootsByCast(Action.botAI, Target.guid))
+        {
+            Bot.SetStandState(UNIT_STAND_STATE_STAND);
+            Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
+            Stack.Trace("prepare", "stand");
+            return true;
+        }
+
         return false;
     }
 
@@ -450,7 +467,13 @@ LootInteraction::Attempt OpenLootAction::TryOpen(bool encounter)
         bot->GetVehicle() || LootInTheAir(bot))
         return LootInteraction::Attempt::Failed;
 
-    InteractionAdapter adapter{*this, *bot, *availableLoot, AI_VALUE(LootObject, "loot target"), encounter};
+    // A meal-seated bot starts no cast that can wait (PT8): the skin waits for the meal's end and is no failed attempt,
+    // which would put the hide off (economy EC57)
+    LootObject const target = AI_VALUE(LootObject, "loot target");
+    if (RestToFullAction::CastKeepsMeal(bot) && LootsByCast(botAI, target.guid))
+        return LootInteraction::Attempt::Failed;
+
+    InteractionAdapter adapter{*this, *bot, *availableLoot, target, encounter};
     return LootInteraction::Execute(adapter);
 }
 
@@ -485,7 +508,13 @@ bool OpenLootAction::RequestLoot(LootObject& lootObject)
             default:
                 if (!botAI->HasSkill(SKILL_SKINNING) || !GatherPassBy::Skins(botAI, lootObject.guid) ||
                     !botAI->CastSpell(SKINNING, creature))
+                {
+                    // EC57: why the loot of an emptied corpse was dropped as dry (the core's cast result, -1: no cast)
+                    LOG_DEBUG("playerbots", "{} skins no {}: cast result {}, stand state {}, corpse emptied {}",
+                              bot->GetName(), creature->GetEntry(), botAI->LastPrepareResult(), bot->getStandState(),
+                              creature->loot.isLooted());
                     return false;
+                }
                 NewRpgDoGatherAction::NoteHarvestCast(botAI, lootObject.guid);  // a creature stop's skin (WR20c)
                 GatherPassBy::NoteTake(botAI, lootObject.guid, true);           // a hide that paid (WR13c)
                 return true;

@@ -1013,9 +1013,9 @@ bool HandleRatesCommand(ChatHandler* handler, std::vector<std::string> const& ar
             continue;
         AreaTableEntry const* area = sAreaTableStore.LookupEntry(zone);
         handler->PSendSysMessage(
-            "  zone {} {}: {}, {:.1f} min, {:.2f} takes, {} min per take, {}", zone,
+            "  zone {} {}: {}, {:.1f} min, {:.2f} takes of {:.1f} stops, {} min per take, {}", zone,
             area ? area->area_name[handler->GetSessionDbcLocale()] : "unknown",
-            WayWord(static_cast<GatherRate::Way>(key & 0xFF)), tally.minutes, tally.takes,
+            WayWord(static_cast<GatherRate::Way>(key & 0xFF)), tally.minutes, tally.takes, tally.resolved,
             tally.takes > 0.0 ? Acore::StringFormat("{:.2f}", tally.minutes / tally.takes) : std::string("-"),
             tally.takes >= GatherRate::PRIOR_TAKES ? "observed" : "prior");
     }

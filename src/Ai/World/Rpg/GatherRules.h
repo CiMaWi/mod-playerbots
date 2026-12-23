@@ -216,6 +216,7 @@ struct Circuit
     // The observed rate (WPC13b): the expected takes per lap by way, the lap's factor over the static rule and
     // whether every way's estimate was observed
     std::array<double, GatherRate::WAYS> wayTakes{};
+    std::array<std::uint32_t, GatherRate::WAYS> wayStops{};
     float rateFactor{1.0f};
     bool observed{false};
 };
@@ -549,6 +550,8 @@ enum class PassCause : std::uint8_t
     Fight,
     NoRoom,
     AboveSkill,
+    // let through, and it went before the bot came: another took it, or the node is gone (economy EC57)
+    Gone,
     Count
 };
 constexpr std::size_t PASS_CAUSES = static_cast<std::size_t>(PassCause::Count);
@@ -890,6 +893,27 @@ struct PassLook
     std::uint32_t spawnId{0};
 };
 
+// What became of a target let through and not taken, read as it is counted (EC57)
+enum class PassFate : std::uint8_t
+{
+    Stands,
+    TakenOther,  // another bot's harvest cast since the let-through, or running at it
+    OwnTake,     // the bot's own cast: the circuit's stop, which has its own row
+    Gone         // not there, its taker not noted
+};
+// A harvest noted this long before the let-through still ran then: its cast, the loot and the node's end
+constexpr std::uint32_t HARVEST_RUNS_MS = 10000;
+// A status that ends this soon after the bot's last look at a target cut its approach: the next status counts it
+constexpr std::uint32_t CARRY_MS = 5000;
+
+// taker: the bot whose harvest of the target was noted since HARVEST_RUNS_MS before the let-through (0: none)
+constexpr PassFate FateOf(std::uint32_t taker, std::uint32_t self, bool stands)
+{
+    if (taker)
+        return taker == self ? PassFate::OwnTake : PassFate::TakenOther;
+    return stands ? PassFate::Stands : PassFate::Gone;
+}
+
 struct PassEntry
 {
     std::uint64_t target{0};  // the object's guid
@@ -922,6 +946,23 @@ struct PassEntry
 
     // Counted as let through and never taken (PassCounts, causes[None])
     [[nodiscard]] bool Untaken() const { return target && !taken && admitted && cause == PassCause::None; }
+
+    // A target never the bot's to take is not untaken: one that went counts as gone, the bot's own stop nothing
+    void Settle(PassFate fate)
+    {
+        if (!Untaken() || fate == PassFate::Stands)
+            return;
+        if (fate == PassFate::OwnTake)
+            admitted = false;
+        else
+            cause = PassCause::Gone;
+    }
+
+    // Untaken so far, its approach cut by the status's end: the next status goes on with it (Passes::Flush)
+    [[nodiscard]] bool Carries(std::uint32_t nowMs) const
+    {
+        return Untaken() && nowMs && last.ms && nowMs - last.ms <= CARRY_MS;
+    }
 };
 
 // Targets within reach (WPC29d): the taken ones, the rest by their last cause; causes[None] the ones let through and
@@ -1020,9 +1061,9 @@ struct Passes
     }
 
     // The entry a judgement of this target pushes out of the ring; null when the ring holds the target already
-    [[nodiscard]] PassEntry const* PushedOut(std::uint64_t target) const
+    [[nodiscard]] PassEntry* PushedOut(std::uint64_t target)
     {
-        for (PassEntry const& entry : ring)
+        for (PassEntry& entry : ring)
             if (entry.target == target)
                 return nullptr;
         return &ring[next];
@@ -1051,6 +1092,14 @@ struct Passes
         slot = {target, PassCause::None, false, 0.0, 0.0f, false, skill, 0, true};
     }
 
+    // The target was let through in the status and is not taken: it may be fetched from farther off than a first look
+    // judges it (EC57, a hide)
+    [[nodiscard]] bool LetIn(std::uint64_t target) const
+    {
+        return std::any_of(ring.begin(), ring.end(), [target](PassEntry const& entry)
+                           { return entry.target == target && !entry.taken && entry.firstLet.ms; });
+    }
+
     // The cast on a target the gate let through: its entry, now taken; null when it was not let through here or was
     // taken already
     PassEntry const* Take(std::uint64_t target)
@@ -1064,13 +1113,19 @@ struct Passes
         return nullptr;
     }
 
-    // The status's targets by cause; the ring and the counts start anew
-    PassTally Flush()
+    // The status's targets by cause; the ring and the counts start anew. A target the end cut off in its approach
+    // (Carries) is not counted here: it stays in the ring, so it counts once, in the status that ends with it (EC57)
+    PassTally Flush(std::uint32_t nowMs = 0)
     {
+        Passes later;
         for (PassEntry const& entry : ring)
-            Count(entry);
+            if (entry.Carries(nowMs))
+                later.ring[later.next++ % PASS_RING] = entry;
+            else
+                Count(entry);
+        later.next %= PASS_RING;
         PassTally const tally = counted;
-        *this = Passes{};
+        *this = later;
         return tally;
     }
 
@@ -1094,11 +1149,20 @@ struct Passes
 // (WPC13b): the circuit built at the static rule gives the prior (its lap's minutes per expected take); each way's
 // factor is its zone's estimate over that prior; the circuit is built once more with every stop's walk and minutes in
 // the pruning times its way's factor and the lap's minutes times the factors' mean over the expected takes, so a
-// one-way circuit that keeps its stops takes the estimate's minutes per take
+// one-way circuit that keeps its stops takes the estimate's minutes per take. Its takes per stop are the plan's, or the
+// share of stops the bots took there where the plan is off by more than SHARE_OFF (EC57)
 namespace Detail
 {
 using Factors = std::array<double, GatherRate::WAYS>;
 constexpr Factors UNSCALED{1.0, 1.0, 1.0};
+
+// Per way what the bots' own laps say about the static rule: the minutes per take and the takes per stop (EC57)
+struct Observed
+{
+    Factors minutes{UNSCALED};
+    Factors takes{UNSCALED};
+    bool operator==(Observed const&) const = default;
+};
 
 inline GatherRate::Way WayOfStop(Node const& node)
 {
@@ -1171,7 +1235,7 @@ inline void ShareOutPools(std::vector<Candidate>& candidates, std::vector<Node> 
 }
 
 inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes, Gatherer const& bot,
-                    float radius, float sessionMinutes, bool creatures, bool& wanted, Factors const& factors)
+                    float radius, float sessionMinutes, bool creatures, bool& wanted, Observed const& rates = {})
 {
     std::vector<Candidate> candidates;
     for (std::size_t at = 0; at < nodes.size(); ++at)
@@ -1185,7 +1249,7 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         double const expected = NodeWorth(node, bot) * share;
         if (yards <= radius && minuteCost >= 0.0 && expected > 0.0)
             candidates.push_back({at, yards, expected, minuteCost, StopMinutes(node, bot) * share, share,
-                                  FactorOf(factors, WayOfStop(node))});
+                                  FactorOf(rates.minutes, WayOfStop(node))});
     }
     auto const nearer = [&nodes](Candidate const& a, Candidate const& b)
     { return a.yards != b.yards ? a.yards < b.yards : Key(nodes[a.at]) < Key(nodes[b.at]); };
@@ -1249,15 +1313,21 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
         order.push_back(static_cast<std::uint32_t>(points.size()));
         points.push_back(node.at);
         circuit.stops.push_back(Key(node));
-        circuit.takes.push_back(static_cast<float>(candidate.take));
+        // The take the bots' laps show (EC57); the minutes per take stay, so the lap's minutes shrink with it
+        double const scale = FactorOf(rates.takes, WayOfStop(node));
+        double const take = std::min(candidate.take * scale, 1.0);
+        circuit.takes.push_back(static_cast<float>(take));
         circuit.longestRespawnSecs = std::max(circuit.longestRespawnSecs, node.respawnSecs);
-        circuit.worthPerLap += candidate.expected;
+        circuit.worthPerLap += candidate.expected * scale;
         stopping += candidate.stopMinutes;
         wanted = wanted || (node.kind == StopKind::Creature && GivesWanted(node, bot));
         takes += candidate.take;
-        scaledTakes += candidate.take * candidate.factor;
+        scaledTakes += take * candidate.factor;
         if (GatherRate::Way const way = WayOfStop(node); way != GatherRate::Way::None)
-            circuit.wayTakes[static_cast<std::size_t>(way)] += candidate.take;
+        {
+            circuit.wayTakes[static_cast<std::size_t>(way)] += take;
+            ++circuit.wayStops[static_cast<std::size_t>(way)];
+        }
     }
     circuit.rateFactor = static_cast<float>(takes > 0.0 ? scaledTakes / takes : 1.0);
     circuit.lapYards = Planner::QuestPlan::PathYards(anchor, points, order, anchor);
@@ -1269,11 +1339,11 @@ inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> c
     return circuit;
 }
 
-// Each way's estimate over the static circuit's prior (its lap's minutes per expected take); observed: every way of
-// its stops read an observed estimate
-inline Factors FactorsOf(Circuit const& circuit, Gatherer const& bot, bool& observed)
+// Each way's estimate over the static circuit's prior (its lap's minutes per expected take) and its measured take over
+// the planned one; observed: every way of its stops read an observed estimate
+inline Observed ObservedOf(Circuit const& circuit, Gatherer const& bot, bool& observed)
 {
-    Factors factors = UNSCALED;
+    Observed factors;
     observed = false;
     double takes = 0.0;
     for (double const wayTakes : circuit.wayTakes)
@@ -1287,7 +1357,9 @@ inline Factors FactorsOf(Circuit const& circuit, Gatherer const& bot, bool& obse
         {
             GatherRate::Estimate const estimate =
                 bot.gatherRates.Of(bot.zone, static_cast<GatherRate::Way>(way), prior);
-            factors[way] = estimate.minutes / prior;
+            factors.minutes[way] = estimate.minutes / prior;
+            factors.takes[way] = bot.gatherRates.TakeScaleOf(bot.zone, static_cast<GatherRate::Way>(way),
+                                                             circuit.wayTakes[way] / circuit.wayStops[way]);
             observed = observed && estimate.observed;
         }
     return factors;
@@ -1299,15 +1371,15 @@ inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector
 {
     bool wanted = false;
     bool creatures = true;
-    Circuit circuit = Detail::Loop(anchor, nodes, bot, radius, sessionMinutes, true, wanted, Detail::UNSCALED);
+    Circuit circuit = Detail::Loop(anchor, nodes, bot, radius, sessionMinutes, true, wanted);
     if (!wanted && !bot.shortOfGold && std::any_of(circuit.stops.begin(), circuit.stops.end(), IsCreatureStop))
     {
         creatures = false;
-        circuit = Detail::Loop(anchor, nodes, bot, radius, sessionMinutes, false, wanted, Detail::UNSCALED);
+        circuit = Detail::Loop(anchor, nodes, bot, radius, sessionMinutes, false, wanted);
     }
     bool observed = false;
-    Detail::Factors const factors = Detail::FactorsOf(circuit, bot, observed);
-    if (factors != Detail::UNSCALED)
+    Detail::Observed const factors = Detail::ObservedOf(circuit, bot, observed);
+    if (factors != Detail::Observed{})
     {
         bool unused = false;
         circuit = Detail::Loop(anchor, nodes, bot, radius, sessionMinutes, creatures, unused, factors);

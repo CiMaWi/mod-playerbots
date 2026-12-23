@@ -429,6 +429,47 @@ void PassCases()
     for (Gather::PassEntry const& entry : traced.ring)
         rows += entry.Untaken() ? 1 : 0;
     Check(rows > 0 && rows == traced.Flush().Of(PassCause::None), "ring: one trace per untaken target (EC57)");
+    // Economy EC57: a node another took since it was let through, or that is gone, counts in its own cause; the bot's
+    // own stop counts nothing; one that stands is untaken
+    using Gather::PassFate;
+    Check(Gather::FateOf(7, 5, true) == PassFate::TakenOther && Gather::FateOf(5, 5, false) == PassFate::OwnTake &&
+              Gather::FateOf(0, 5, false) == PassFate::Gone && Gather::FateOf(0, 5, true) == PassFate::Stands,
+          "fate: another's cast, the bot's own, gone without a taker, still there (EC57)");
+    Gather::Passes fates;
+    for (std::uint64_t target = 1; target <= 5; ++target)
+        fates.Judge(target, pays, 10.0f, Gather::HERBALISM);
+    fates.Take(5);
+    PassFate const fateOf[] = {PassFate::TakenOther, PassFate::Gone, PassFate::OwnTake, PassFate::Stands,
+                               PassFate::TakenOther};
+    for (std::size_t i = 0; i < std::size(fateOf); ++i)
+        fates.ring[i].Settle(fateOf[i]);
+    Gather::PassTally const settled = fates.Flush();
+    Check(settled.Of(PassCause::Gone) == 2 && settled.Of(PassCause::None) == 1 && settled.taken == 1 &&
+              settled.WithinReach() == 4 && settled.Passed() == 0,
+          "fate: taken by another and gone are no untaken targets; a take stays a take (EC57)");
+    // Economy EC57: a target in its approach at the status's end is counted once, by the status that ends with it
+    auto const lookAt = [&pays](Gather::Passes& ring, std::uint64_t target, std::uint32_t ms)
+    { ring.Judge(target, pays, 10.0f, Gather::MINING, 0, 0, {ms, 10.0f, Gather::PassStep::Fetched, 1}); };
+    Gather::Passes cut;
+    lookAt(cut, 1, 100000);
+    lookAt(cut, 2, 90000);
+    lookAt(cut, 3, 99000);
+    Gather::PassTally const ended = cut.Flush(102000);
+    Check(ended.Of(PassCause::None) == 1 && ended.WithinReach() == 1,
+          "carry: only the target left before the end counts in the ended status (EC57)");
+    Check(cut.Take(1) && !cut.Take(2), "carry: the target in its approach is taken in the next status (EC57)");
+    Gather::PassTally const after = cut.Flush(120000);
+    Check(after.taken == 1 && after.Of(PassCause::None) == 1 && after.WithinReach() == 2 &&
+              cut.Flush(120000).WithinReach() == 0,
+          "carry: each carried target counts once, taken or untaken (EC57)");
+    // Economy EC57: a hide let through stays known after a fight's refusing look, so it is fetched from farther off
+    Gather::Passes hides;
+    hides.Judge(1, pays, 0.0f, Gather::SKINNING, 0, 0, {1000, 3.0f, Gather::PassStep::New, 1});
+    hides.Judge(1, {false, PassCause::Fight, 0.0}, 0.0f, Gather::SKINNING, 0, 0, {2000, 3.0f});
+    hides.Judge(2, {false, PassCause::NotWorthIt, 0.0}, 0.0f, Gather::SKINNING, 0, 0, {2000, 3.0f});
+    Check(hides.LetIn(1) && !hides.LetIn(2) && !hides.LetIn(3), "hide: one let through is known until taken (EC57)");
+    hides.Judge(1, pays, 0.0f, Gather::SKINNING, 0, 0, {9000, 30.0f});
+    Check(hides.Take(1) && !hides.LetIn(1), "hide: after the fight it is taken, once (EC57)");
     Gather::Passes causes;
     causes.Judge(9, {false, PassCause::Fight, 0.0}, 0.0f);
     causes.Judge(9, pass, 0.0f);
@@ -2142,6 +2183,24 @@ void GatherRateReaders()
     Check(mixedScaled.stops == mixedPlain.stops &&
               Near(mixedScaled.lapMinutes, mixedPlain.lapMinutes * (5.0 * factor + 3.0) / 8.0) && !mixedScaled.observed,
           "circuit: a mixed lap scales each way's share by its factor and is not observed");
+
+    // Economy EC57: the takes per stop bots show (4 of 40 stops against 1 planned) replace the plan's where it is off
+    // by more than twice; the minutes per take stay the estimate, so the lap's minutes shrink with its takes
+    Book few;
+    few.Observe({ZONE, Way::Herbalism, 40 * 60000, 4, 40});
+    bot.gatherRates = {few.Publish()};
+    Circuit const seldom = Gather::BuildCircuit(anchor, nodes, bot);
+    GatherRate::Tally const fewHerbs = few.tallies.at(GatherRate::KeyOf(ZONE, Way::Herbalism));
+    double const share = (GatherRate::PRIOR_STOPS + 4.0) / (GatherRate::PRIOR_STOPS + 40.0);
+    Check(seldom.stops == plain.stops && Near(seldom.takes[0], share) &&
+              Near(Gather::CircuitOption(seldom, nodes, bot, 0).takes / seldom.laps, takes * share) &&
+              Near(seldom.lapMinutes / (takes * share), GatherRate::EstimateOf(fewHerbs, prior).minutes) &&
+              seldom.worthPerLap < plain.worthPerLap,
+          "circuit: 4 takes of 40 stops lower a plan of one a stop, at the estimate's minutes per take (EC57)");
+    Check(
+        GatherRate::TakeScale({40.0, 15.0, 40.0}, 0.6) == 1.0 && GatherRate::TakeScale({40.0, 4.0, 0.0}, 1.0) == 1.0 &&
+            Near(GatherRate::TakeScale({40.0, 40.0, 40.0}, 0.1), 8.2),
+        "the take's scale: within twice of the plan, or without a resolved stop, the plan's; else the measured (EC57)");
 
     // The pruning by the same factor: at a slow enough observed rate no stop pays
     Book slow;
