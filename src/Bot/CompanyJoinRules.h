@@ -142,8 +142,6 @@ inline Priced Price(Invitation const& invitation, QGR::Tuning const& tuning, Kno
     return priced;
 }
 
-// A bot of the group a person asks to join (the bridge's join_group): `member` holds its figures with the person in
-// (shared) and its own plan's (alone), its level, friendship and sociability as the join rule reads them
 // Groups-3 GC21 (GC.15): whether the group knows what a mate would get with the person in: its figures from a plan of
 // the group (Priced), not worked out yet (NotYet), or never (NoPlan: the group makes no plan, a meet or one formed by
 // hand)
@@ -154,6 +152,8 @@ enum class Weighed : uint8_t
     NoPlan
 };
 
+// A bot of the group a person asks to join (the bridge's join_group): `member` holds its figures with the person in
+// (shared) and its own plan's (alone), its level, friendship and sociability as the join rule reads them
 struct Mate
 {
     QGR::Member member;

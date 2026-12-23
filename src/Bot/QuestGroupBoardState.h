@@ -282,7 +282,6 @@ struct QuestGroupBoard::State
         uint32 asker = 0;
         bool ending = false;
 
-        // Groups-2 GR26b: the map of the group's stop; none before its first plan
         // Every member has written or is away (one that went away before its first write is left out of the plan):
         // the job may go out
         bool Complete() const
@@ -295,6 +294,7 @@ struct QuestGroupBoard::State
                                });
         }
 
+        // Groups-2 GR26b: the map of the group's stop; none before its first plan
         std::optional<uint32> StopMap() const
         {
             return stop.hold.StopMap(published ? published->stopMap : std::nullopt);
