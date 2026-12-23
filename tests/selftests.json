@@ -920,6 +920,13 @@
             "success": "free-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "totem-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "totem-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "dispel-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
