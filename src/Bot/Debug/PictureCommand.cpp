@@ -44,8 +44,8 @@ std::string NamesOf(uint32 kinds)
     return names.empty() ? "-" : names;
 }
 
-// Every bot's counts together, by the enemy's class: what players do in general (EnemyHabitRules::USUAL_PCT), and how
-// many of the enemies met are told apart from it
+// Every bot's counts together, by the enemy's class: what players do in general (EnemyHabitRules::USUAL_PCT_OF), and
+// how many of the enemies met are told apart from it
 bool ShowHabits(ChatHandler* handler)
 {
     struct Sum
@@ -73,9 +73,9 @@ bool ShowHabits(ChatHandler* handler)
                     Sum& sum = sums[of][i];
                     sum.did += page.habits[i].did;
                     sum.seen += page.habits[i].seen;
-                    sum.pages += page.habits[i].seen >= EnemyHabitRules::MOMENTS_MIN;
-                    sum.told += EnemyHabitRules::TendencyOf(&page, static_cast<EnemyHabitRules::Habit>(i)) !=
-                                EnemyHabitRules::Tendency::AsAnybody;
+                    sum.pages += page.habits[i].seen >= EnemyHabitRules::MOMENTS_MIN * EnemyHabitRules::PARTS;
+                    sum.told += EnemyHabitRules::TendencyOf(&page, static_cast<EnemyHabitRules::Habit>(i),
+                                                            enemy->getClass()) != EnemyHabitRules::Tendency::AsAnybody;
                 }
         }
     }
@@ -83,8 +83,8 @@ bool ShowHabits(ChatHandler* handler)
     {
         std::string line;
         for (std::size_t i = 0; i < EnemyHabitRules::HABITS; ++i)
-            line += Acore::StringFormat(" {}={}/{} told {}/{}", HABIT_NAMES[i], habits[i].did, habits[i].seen,
-                                        habits[i].told, habits[i].pages);
+            line += Acore::StringFormat(" {}={}/{} told {}/{}", HABIT_NAMES[i], habits[i].did / EnemyHabitRules::PARTS,
+                                        habits[i].seen / EnemyHabitRules::PARTS, habits[i].told, habits[i].pages);
         handler->PSendSysMessage("HABITS class {}:{}", of, line);
     }
     return true;
@@ -151,7 +151,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         EnemyHabitRules::Habit const habit = static_cast<EnemyHabitRules::Habit>(i);
         EnemyHabitRules::Moments const seen = EnemyPicture::MomentsOf(botAI, enemy, habit);
         habits += Acore::StringFormat(
-            " {}={}/{}:{}", HABIT_NAMES[i], seen.did, seen.seen,
+            " {}={}/{}:{}", HABIT_NAMES[i], seen.did / EnemyHabitRules::PARTS, seen.seen / EnemyHabitRules::PARTS,
             TENDENCY_NAMES[static_cast<std::size_t>(EnemyPicture::TendencyOf(botAI, enemy, habit))]);
     }
     handler->PSendSysMessage(

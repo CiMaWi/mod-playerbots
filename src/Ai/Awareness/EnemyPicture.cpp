@@ -609,7 +609,7 @@ void WatchChase(PlayerbotAI* botAI, Player* enemy, uint32 nowMs)
     if (enemy->GetTarget() != bot->GetGUID() || bot->GetExactDist(enemy) <= STRIKE_YARDS || Helpless(enemy) ||
         enemy->HasRootAura() || StyleOf(botAI, enemy) != Rules::Style::Melee)
         return;
-    Habits::Note(HabitsOf(botAI, enemy, nowMs), Habit::Chases, enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot));
+    Habits::NoteChase(HabitsOf(botAI, enemy, nowMs), enemy->isMoving() && enemy->HasInArc(CHASE_ARC, bot), nowMs);
 }
 
 void WatchChasers(PlayerbotAI* botAI, uint32 nowMs)
@@ -814,7 +814,9 @@ Habits::Moments MomentsOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
 
 Habits::Tendency TendencyOf(PlayerbotAI* botAI, Unit* enemy, Habit habit)
 {
-    return Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::USUAL_PCT[static_cast<std::size_t>(habit)]);
+    Player const* const player = PlayerOf(enemy);
+    return player ? Habits::TendencyOf(MomentsOf(botAI, enemy, habit), Habits::UsualPct(player->getClass(), habit))
+                  : Habits::Tendency::AsAnybody;
 }
 
 Rules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy)

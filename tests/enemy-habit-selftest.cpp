@@ -33,7 +33,7 @@ Habit HabitAt(std::size_t index) { return static_cast<Habit>(index); }
 
 void Evidence()
 {
-    Check(TendencyOf(nullptr, Habit::Chases) == Tendency::AsAnybody, "evidence: a stranger is as anybody");
+    Check(TendencyOf(nullptr, Habit::Chases, 0) == Tendency::AsAnybody, "evidence: a stranger is as anybody");
     for (std::size_t i = 0; i < HABITS; ++i)
     {
         std::string const name = "habit " + std::to_string(i);
@@ -41,16 +41,16 @@ void Evidence()
         Player player;
         for (std::uint32_t n = 0; n < MOMENTS_MIN - 1; ++n)
             Note(player, HabitAt(i), rare);
-        Check(TendencyOf(&player, HabitAt(i)) == Tendency::AsAnybody, name + ": four moments say nothing");
+        Check(TendencyOf(&player, HabitAt(i), 0) == Tendency::AsAnybody, name + ": four moments say nothing");
         Note(player, HabitAt(i), rare);
-        Check(TendencyOf(&player, HabitAt(i)) == (rare ? Tendency::Often : Tendency::Seldom), name + ": five do");
+        Check(TendencyOf(&player, HabitAt(i), 0) == (rare ? Tendency::Often : Tendency::Seldom), name + ": five do");
 
         // It gives the habit up, and is believed within the moments of two halvings
         Tendency const told = rare ? Tendency::Often : Tendency::Seldom;
         for (std::uint32_t n = 0; n < 2 * MOMENTS_HALVE; ++n)
             Note(player, HabitAt(i), rare);
         std::uint32_t needed = 0;
-        for (; needed < 100 && TendencyOf(&player, HabitAt(i)) == told; ++needed)
+        for (; needed < 100 && TendencyOf(&player, HabitAt(i), 0) == told; ++needed)
             Note(player, HabitAt(i), !rare);
         Check(needed <= MOMENTS_HALVE,
               name + ": a change of ways is followed, after " + std::to_string(needed) + " moments");
@@ -71,7 +71,7 @@ void Usual()
             {
                 Note(player, HabitAt(i), random() % 100 < USUAL_PCT[i]);
                 ++asked;
-                wrong += TendencyOf(&player, HabitAt(i)) != Tendency::AsAnybody;
+                wrong += TendencyOf(&player, HabitAt(i), 0) != Tendency::AsAnybody;
             }
         }
         Check(wrong * 100 < asked * 5, "usual: habit " + std::to_string(i) + " is misread in " +
@@ -79,11 +79,34 @@ void Usual()
     }
 }
 
+// A player that plays as its class does is rarely called otherwise, whatever the class
+void UsualByClass()
+{
+    std::mt19937 random(23);
+    for (std::uint8_t classId = 1; classId < USUAL_PCT_OF.size(); ++classId)
+        for (std::size_t i = 0; i < HABITS; ++i)
+        {
+            std::uint32_t wrong = 0;
+            for (std::uint32_t enemy = 0; enemy < 4000; ++enemy)
+            {
+                Player player;
+                for (std::uint32_t n = 0; n < 20; ++n)
+                    Note(player, HabitAt(i), random() % 100 < UsualPct(classId, HabitAt(i)));
+                wrong += TendencyOf(&player, HabitAt(i), classId) != Tendency::AsAnybody;
+            }
+            Check(wrong * 100 < 4000 * 9, "class " + std::to_string(classId) + ", habit " + std::to_string(i) +
+                                              ": misread in " + std::to_string(wrong / 40.0) + " %");
+        }
+}
+
 void Stuns(std::uint32_t startMs)
 {
     std::string const at = "stun at " + std::to_string(startMs) + ": ";
     auto const moments = [](Player const& player)
-    { return player.habits[static_cast<std::size_t>(Habit::BreaksStun)]; };
+    {
+        Moments const parts = player.habits[static_cast<std::size_t>(Habit::BreaksStun)];
+        return Moments{static_cast<std::uint8_t>(parts.did / PARTS), static_cast<std::uint8_t>(parts.seen / PARTS)};
+    };
     Player player;
     NoteBreak(player, startMs);
     Check(moments(player).seen == 0, at + "a break without one is no moment");
@@ -110,6 +133,40 @@ void Stuns(std::uint32_t startMs)
     Check(moments(player).seen == 3, at + "without an answer it is no moment");
 }
 
+void Chase(std::uint32_t startMs)
+{
+    std::string const at = "chase at " + std::to_string(startMs) + ": ";
+    auto const seen = [](Player const& player)
+    { return player.habits[static_cast<std::size_t>(Habit::Chases)].seen / PARTS; };
+    Player player;
+    NoteChase(player, true, startMs);
+    NoteChase(player, true, startMs + 1000);
+    Check(seen(player) == 0, at + "a short one says nothing");
+    for (std::uint32_t second = 2; second < 30; ++second)
+        NoteChase(player, true, startMs + second * 1000);
+    Check(seen(player) == 1, at + "one moment, however long");
+    for (std::uint32_t second = 0; second < 5; ++second)
+        NoteChase(player, false, startMs + 40000 + second * 1000);
+    Check(seen(player) == 2 && player.habits[static_cast<std::size_t>(Habit::Chases)].did == PARTS,
+          at + "the next one is another");
+}
+
+// A true share stays itself over many halvings
+void Halving()
+{
+    std::mt19937 random(5);
+    double sum = 0;
+    for (std::uint32_t enemy = 0; enemy < 4000; ++enemy)
+    {
+        Player player;
+        for (std::uint32_t n = 0; n < 200; ++n)
+            Note(player, Habit::Chases, random() % 100 < 95);
+        Moments const& moments = player.habits[static_cast<std::size_t>(Habit::Chases)];
+        sum += 100.0 * moments.did / moments.seen;
+    }
+    Check(sum / 4000 > 94.5 && sum / 4000 < 95.5, "halving: a share of 95 reads " + std::to_string(sum / 4000));
+}
+
 void Pages()
 {
     Book book;
@@ -127,8 +184,12 @@ int main()
 {
     Evidence();
     Usual();
+    UsualByClass();
     Stuns(1000);
     Stuns(0xFFFFFFFFu - 11000);
+    Chase(1000);
+    Chase(0xFFFFFFFFu - 11000);
+    Halving();
     Pages();
     std::cout << "enemy-habit: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
