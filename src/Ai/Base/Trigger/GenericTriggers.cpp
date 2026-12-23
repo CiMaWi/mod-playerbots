@@ -150,15 +150,6 @@ bool ComboPointsAvailableTrigger::IsActive() { return AI_VALUE2(uint8, "combo", 
 
 bool ComboPointsNotFullTrigger::IsActive() { return AI_VALUE2(uint8, "combo", "current target") < amount; }
 
-bool TargetWithComboPointsLowerHealTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    return ComboPointsAvailableTrigger::IsActive() && EstimatedLifeSeconds(botAI, target) <= lifeTime;
-}
-
 bool LoseAggroTrigger::IsActive()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -249,7 +240,9 @@ bool DebuffTrigger::IsActive()
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
 
-    return BuffTrigger::IsActive() && EstimatedLifeSeconds(botAI, target) >= needLifeTime;
+    // The life time holds against creatures only (KC.85, KC.268), as in CastDebuffSpellAction::isUseful
+    return BuffTrigger::IsActive() &&
+           (target->IsPlayer() || EstimatedLifeSeconds(botAI, target) >= needLifeTime);
 }
 
 bool DebuffOnBossTrigger::IsActive()

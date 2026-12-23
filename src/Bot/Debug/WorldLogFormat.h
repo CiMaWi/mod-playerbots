@@ -109,6 +109,8 @@ constexpr char const* META_STOP = "stop";
 constexpr char const* META_RELOAD = "reload";
 constexpr char const* META_DROPS = "drops";
 constexpr char const* META_MARK = "mark";
+// The holiday calendar's place, which holds all session: a the phase, b its age in minutes, text the running events
+constexpr char const* META_CALENDAR = "calendar";
 
 // WL14: focus and marks. Real players, and the bots within FOCUS_YARDS of one, get a state row every FOCUS_SECONDS
 // besides the StateSeconds pass; ".wlog mark" asks every bot within MARK_YARDS of the marking player for a case.
