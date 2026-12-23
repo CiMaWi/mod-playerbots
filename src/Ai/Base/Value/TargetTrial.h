@@ -54,6 +54,7 @@ struct Variant
     float totemHeal = 0.0f;  // 1: healers strike too
     float pet = -1000.0f;    // what an enemy's pet weighs beside a player; -1000 = no pet is weighed
     float petLock = 0.0f;    // added for a warlock's pet
+    float pressed = 0.0f;    // 1: under a melee enemy no dispel of an enemy but an immunity
     float quiet = 0.0f;      // 1: no dispel of the lowest worth, no new mark on the same enemy for 20 s
 };
 

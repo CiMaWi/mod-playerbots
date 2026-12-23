@@ -86,6 +86,7 @@ Table Load()
                                                     {"totemHeal", &v.totemHeal},
                                                     {"pet", &v.pet},
                                                     {"petLock", &v.petLock},
+                                                    {"pressed", &v.pressed},
                                                     {"quiet", &v.quiet}};
         std::string word;
         while (words >> word)
@@ -263,6 +264,25 @@ bool Counts(SpellInfo const* info)
 
 bool TargetTrial::MayDispel(PlayerbotAI* botAI, SpellInfo const* info, Unit* target)
 {
+    if (Of(botAI).pressed > 0.0f && Counts(info) && target && target->IsHostileTo(botAI->GetBot()))
+    {
+        Player* const bot = botAI->GetBot();
+        bool const pressed = std::any_of(bot->getAttackers().begin(), bot->getAttackers().end(),
+                                         [bot](Unit const* attacker)
+                                         {
+                                             Player const* const enemy = attacker->ToPlayer();
+                                             return enemy && PlayerbotAI::IsMelee(const_cast<Player*>(enemy)) &&
+                                                    bot->IsWithinDist(enemy, 8.0f);
+                                         });
+        if (pressed)
+        {
+            for (SpellEffectInfo const& effect : info->Effects)
+                if (effect.IsEffect(SPELL_EFFECT_DISPEL) &&
+                    DispelFacts::WorstTier(botAI, target, effect.MiscValue) == DispelRules::Tier::Control)
+                    return true;
+            return false;
+        }
+    }
     float const gap = Of(botAI).gap;
     if (gap <= 0.0f || !Counts(info))
         return true;
