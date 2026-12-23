@@ -102,7 +102,7 @@ struct CcOption
 // The CC rows (G4d, DT.4: every class has one now, so a warrior, shaman or death knight team gets the moon mark too).
 // The talent CC (shadowfury, psychic horror, scatter shot, wyvern sting, concussion blow, hungering cold) is a row of
 // a bot only when it knows the spell (BuildCcBotTable); bash and maim only in their form (CcReadyRows).
-constexpr std::array<CcOption, 33> CC_OPTIONS = {{
+constexpr std::array<CcOption, 30> CC_OPTIONS = {{
     {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, true, false, false, 0},
     {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, true, false, false, 0},
     {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, false, CC_BEAST_DRAGONKIN},
@@ -134,10 +134,6 @@ constexpr std::array<CcOption, 33> CC_OPTIONS = {{
      0},
     {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, true, false, false, 0},
     {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, true, false, false, 0},
-    // trial (ControlTrial.h, silKill)
-    {"silence", CLASS_PRIEST, 15487, CcKind::Silence, 0, false, true, false, false, 0},
-    {"strangulate", CLASS_DEATH_KNIGHT, 47476, CcKind::Silence, 0, false, true, false, false, 0},
-    {"silencing shot", CLASS_HUNTER, 34490, CcKind::Silence, 0, false, true, false, false, 0},
 }};
 
 // The rows as bits (the known, ready and failed masks): room for 64 rows (G4d widened it; G5c/G4e add rows freely)
@@ -568,15 +564,10 @@ struct CcPickInput
     // and their pets, the target too) within CC_SELF_AOE_COUNT_YARDS of the bot; filled only when such a row is ready
     CcRowMask InstantMask = 0;
     uint8 AoeEnemies = 0;
-<<<<<<< HEAD
-    float SolidWeight = 1.0f;  // trial: times the length of a control that damage does not break
-    uint32 MaxCastMs = 0;      // trial: no control with a longer cast, 0 for any
-=======
     uint32 DispelMask = 0;    // the types (1 << DispelType) that a free enemy beside the target takes off a friend
     uint32 DispelledMs = 0;   // what a control of such a type lasts at most, 0: not asked
     bool LessCast = false;    // the cast time is taken off what a control lasts
     uint32* NetMs = nullptr;  // out: what the picked control lasts by all of this
->>>>>>> 6ef1929b06ba2ea8cfa27c2e887f009d0f7e6ba1
 };
 
 // A player takes the rows usable on players; a creature (a pet too) the rows whose creature types include its own
@@ -633,8 +624,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
 
         bool const control = CcKindLosesControl(option.Kind);
         if ((input.Rooted && option.Kind == CcKind::Root) || (input.ControlOnly && !control) ||
-            (input.TeamDotOn && (option.BreaksOnDamage || spell.DamageInterrupts)) ||
-            (input.MaxCastMs && spell.CastMs > input.MaxCastMs))
+            (input.TeamDotOn && (option.BreaksOnDamage || spell.DamageInterrupts)))
             continue;
 
         uint8 level = 0;
@@ -659,13 +649,7 @@ inline int8 PickCc(CcPickInput const& input, CcSpellTable const& spells, CcParam
             continue;
 
         usable |= bit;
-<<<<<<< HEAD
-        expected[index] = option.BreaksOnDamage || spell.DamageInterrupts
-                              ? expectedMs
-                              : static_cast<uint32>(static_cast<float>(expectedMs) * input.SolidWeight);
-=======
         expected[index] = netMs;
->>>>>>> 6ef1929b06ba2ea8cfa27c2e887f009d0f7e6ba1
         if ((CC_SELF_AOE_ROWS & bit) && ((input.InstantMask & bit) || input.AoeEnemies >= 2))
         {
             preferred |= bit;
