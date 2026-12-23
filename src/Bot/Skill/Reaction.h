@@ -256,17 +256,13 @@ inline Match MatchOf(Event const& event, Key const& key, uint32 nowMs)
     if (!Lasts(event, nowMs) || event.BarGone || event.What.Type != key.Type || event.What.Unit != key.Unit)
         return Match::Other;
 
-    // A friend that falls further before the bot has answered is the same trouble, or a fast fall would put the answer
-    // off with every band; after the answer it is a new one. A friend that recovers is none.
-    if (key.Type == Kind::FriendHealth && key.Id != event.SeenId)
-    {
-        if (key.Id > event.SeenId)
-            return Match::Same;
+    // A friend that falls further is the same trouble. Before the answer the bot has to take the fall in; after it the
+    // bot watches this patient, and its next heal is no reaction (VR20: with a new one for each band a healer stood
+    // idle beside a dying patient). A friend that recovers is no news either.
+    if (key.Type == Kind::FriendHealth)
+        return key.Id < event.SeenId && !event.Answered ? Match::Changed : Match::Same;
 
-        return event.Answered ? Match::Other : Match::Changed;
-    }
-
-    if (key.Type != Kind::FriendHealth && key.Id != event.What.Id)
+    if (key.Id != event.What.Id)
         return Match::Other;
 
     if (!HasVisibleStart(key.Type))
