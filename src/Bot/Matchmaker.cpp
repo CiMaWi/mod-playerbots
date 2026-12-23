@@ -44,6 +44,7 @@
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldLog.h"
 
 namespace
 {
@@ -283,6 +284,7 @@ bool Matchmaker::Step(Request& request, uint32 now)
         if (request.Picks >= sPlayerbotAIConfig.Ladder.Matchmaker.MaxPicks)
         {
             LOG_INFO("playerbots", "Matchmaker: {} gets no answer after {} picks", request.LeaderName, request.Picks);
+            WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "no_answer", {}, request.Source.ArenaType);
             return false;
         }
 
@@ -349,6 +351,8 @@ bool Matchmaker::Step(Request& request, uint32 now)
                 SetOutcome(request.PickSerial, Acore::StringFormat("match {} s after the player's queue", waited));
                 LOG_INFO("playerbots", "Matchmaker: {} meets team #{} {} s after queuing", request.LeaderName,
                          request.TeamId, waited);
+                WorldLog::Decision(request.Captain.GetCounter(), WorldLogFormat::DecisionKind::Arena, "meet", {},
+                                   waited, {{"size", static_cast<float>(request.Source.ArenaType)}}, request.TeamId);
                 return true;
             }
 
@@ -402,8 +406,12 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
     {
         std::string const reason = pick.Index < 0 ? "no free team" : "only a distant team is free";
         if (request.Note.empty())
+        {
             LOG_INFO("playerbots", "Matchmaker: {} for {} ({} bot teams of {}v{}); retrying", reason,
                      request.LeaderName, candidates.size(), request.Source.ArenaType, request.Source.ArenaType);
+            WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "no_team",
+                                     pick.Index < 0 ? "none" : "distant", request.Source.ArenaType);
+        }
 
         request.Note = reason;
         if (request.BroughtTeamId)
@@ -457,6 +465,11 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
              "Matchmaker: picked team #{} <{}> for {} ({}, mmr distance {}, window {}, {} eligible, waited {} s)",
              request.TeamId, team->GetName(), request.LeaderName, request.Source.Rated ? "rated" : "skirmish",
              request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0, pick.Window, pick.Eligible, waitSeconds);
+    WorldLog::Decision(request.Captain.GetCounter(), WorldLogFormat::DecisionKind::Arena, "answer",
+                       candidates[pick.Index].World ? "world" : "ladder", waitSeconds,
+                       {{"size", static_cast<float>(request.Source.ArenaType)},
+                        {"distance", request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0.0f}},
+                       request.TeamId);
 }
 
 bool Matchmaker::WaitsForLogin(Request& request, Player* leader, std::vector<MatchmakerCandidate> const& candidates,

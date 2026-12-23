@@ -6,72 +6,85 @@
 
 #include "ArenaJoins.h"
 
+#include <string_view>
+
 #include "ArenaQueueJoin.h"
 #include "ArenaTeam.h"
 #include "Log.h"
 #include "Player.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
+#include "WorldLog.h"
 
 namespace
 {
-std::string RefusalText(GroupJoinBattlegroundResult error)
+// Why a join was refused: the world log's word and the text for people
+struct Refusal
+{
+    std::string_view Word;
+    std::string Text;
+};
+
+Refusal RefusalOf(GroupJoinBattlegroundResult error)
 {
     switch (error)
     {
         case ERR_ARENA_TEAM_PARTY_SIZE:
-            return "the group has not the arena's size";
+            return {"party_size", "the group has not the arena's size"};
         case ERR_BATTLEGROUND_TOO_MANY_QUEUES:
-            return "a member has no free queue slot";
+            return {"no_slot", "a member has no free queue slot"};
         case ERR_BATTLEGROUND_JOIN_RANGE_INDEX:
-            return "the members' levels are in different brackets";
+            return {"brackets", "the members' levels are in different brackets"};
         case ERR_BATTLEGROUND_JOIN_TIMED_OUT:
-            return "the members are of both factions";
+            return {"factions", "the members are of both factions"};
         case ERR_BATTLEGROUND_JOIN_FAILED:
-            return "a member is offline, in a match, in the queue or not of the team";
+            return {"member", "a member is offline, in a match, in the queue or not of the team"};
         case ERR_LFG_CANT_USE_BATTLEGROUND:
-            return "a member uses the dungeon finder";
+            return {"dungeon_finder", "a member uses the dungeon finder"};
         case ERR_IN_RANDOM_BG:
         case ERR_IN_NON_RANDOM_BG:
-            return "a member waits for a battleground";
+            return {"battleground_queue", "a member waits for a battleground"};
         default:
-            return Acore::StringFormat("result {}", static_cast<int32>(error));
+            return {"other", Acore::StringFormat("result {}", static_cast<int32>(error))};
     }
 }
 
-std::string ReasonText(ArenaJoinResult const& result)
+Refusal RefusalOf(ArenaJoinResult const& result)
 {
     switch (result.Status)
     {
         case ArenaJoinStatus::Joined:
             return {};
         case ArenaJoinStatus::Unavailable:
-            return "arenas are not available";
+            return {"unavailable", "arenas are not available"};
         case ArenaJoinStatus::NoBracket:
-            return "no arena bracket for the level";
+            return {"no_bracket", "no arena bracket for the level"};
         case ArenaJoinStatus::AlreadyQueued:
-            return "the leader is in a queue";
+            return {"queued", "the leader is in a queue"};
         case ArenaJoinStatus::NotLeader:
-            return "not a group leader";
+            return {"not_leader", "not a group leader"};
         case ArenaJoinStatus::NoSeason:
-            return "no arena season in progress";
+            return {"no_season", "no arena season in progress"};
         case ArenaJoinStatus::NoTeam:
-            return "the leader has no arena team of this size";
+            return {"no_team", "the leader has no arena team of this size"};
         case ArenaJoinStatus::InBattleground:
-            return "the leader is in a battleground or arena";
+            return {"in_match", "the leader is in a battleground or arena"};
         case ArenaJoinStatus::Refused:
             break;
     }
 
-    return RefusalText(result.Error);
+    return RefusalOf(result.Error);
 }
 }  // namespace
 
 std::string ArenaJoins::Join(Player* player, uint8 arenaType, bool rated, bool asGroup, ObjectGuid battlemaster)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("ArenaJoins::Join");
-    std::string const reason =
-        ReasonText(JoinArenaQueue(player, battlemaster, ArenaTeam::GetSlotByType(arenaType), asGroup, rated));
+    Refusal const refusal =
+        RefusalOf(JoinArenaQueue(player, battlemaster, ArenaTeam::GetSlotByType(arenaType), asGroup, rated));
+    std::string const& reason = refusal.Text;
+    WorldLog::Decision(player, WorldLogFormat::DecisionKind::Arena, reason.empty() ? "join" : "refused", refusal.Word,
+                       arenaType, {{"rated", rated ? 1.0f : 0.0f}});
     if (reason.empty())
     {
         ++_joined;

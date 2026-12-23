@@ -28,10 +28,13 @@
 #include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "World.h"
+#include "WorldLog.h"
 
 namespace
 {
 constexpr uint32 CheckIntervalMs = 10 * IN_MILLISECONDS;
+// One world log row a size and ten minutes
+constexpr uint32 ChecksPerRow = 60;
 // How long a team stays; random, so that not all go at once
 constexpr uint32 KeepMinSeconds = 1 * HOUR;
 constexpr uint32 KeepMaxSeconds = 3 * HOUR;
@@ -174,6 +177,14 @@ void KeptTeams::Check(uint8 type, uint32 now)
     count.Kept = kept.size();
     ++count.Checks;
     count.Short += count.Whole < wanted;
+    if (count.Checks % ChecksPerRow == 0)
+        WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "kept",
+                                 type == ARENA_TYPE_2v2   ? "2v2"
+                                 : type == ARENA_TYPE_3v3 ? "3v3"
+                                                          : "5v5",
+                                 count.Whole,
+                                 {{"kept", static_cast<float>(count.Kept)}, {"wanted", static_cast<float>(wanted)}});
+
     for (KeptTeamRules::Team const& team : teams)
         _kept.erase(team.Id);
 
