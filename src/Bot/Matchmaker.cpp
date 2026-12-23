@@ -304,8 +304,8 @@ bool Matchmaker::StepChallenge(Challenge& challenge, uint32 now)
     }
 
     ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(challenge.TeamId);
-    if (captain && team && LeadsCompleteArenaTeamGroup(captain, team, challenge.ArenaType) &&
-        ArenaJoins::Instance().Join(captain, challenge.ArenaType, true).empty())
+    bool const ready = captain && team && LeadsCompleteArenaTeamGroup(captain, team, challenge.ArenaType);
+    if (ready && ArenaJoins::Instance().Join(captain, challenge.ArenaType, true).empty())
     {
         Incoming incoming;
         incoming.Leader = captainGuid;
@@ -321,7 +321,7 @@ bool Matchmaker::StepChallenge(Challenge& challenge, uint32 now)
         return true;
     }
 
-    if (captain && team &&
+    if (!ready && captain && team &&
         getMSTimeDiff(challenge.SinceMs, now) < sPlayerbotAIConfig.Ladder.Matchmaker.TimeoutSeconds * IN_MILLISECONDS)
         return true;
 
@@ -644,9 +644,15 @@ void Matchmaker::ReleaseTeam(uint32 teamId, std::vector<ObjectGuid> const& membe
             if (Player* member = ObjectAccessor::FindConnectedPlayer(guid))
                 TeamActivity::LeaveBattlegroundQueues(member, "the matchmaker withdrew its team");
 
-    // Dissolve the group the matchmaker formed, if it still stands as formed
+    // Dissolve the group the matchmaker formed, if it still stands as formed; the captain may be offline by now
     Player* captain = ObjectAccessor::FindConnectedPlayer(members.front());
-    Group* group = captain && !captain->InBattleground() ? captain->GetGroup() : nullptr;
+    Group* group = nullptr;
+    if (!captain || !captain->InBattleground())
+        for (ObjectGuid const& guid : members)
+            if (Player* member = ObjectAccessor::FindConnectedPlayer(guid);
+                member && !group && !member->InBattleground())
+                group = member->GetGroup();
+
     if (group && group->GetLeaderGUID() == members.front() &&
         std::all_of(group->GetMemberSlots().begin(), group->GetMemberSlots().end(),
                     [&members](Group::MemberSlot const& slot)
