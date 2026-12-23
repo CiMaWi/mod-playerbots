@@ -94,6 +94,8 @@ struct NewRpgInfo
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
+        // Groups GR26a: the end of the last walk to the group's spot; its trips use no stone (RequestRoute)
+        WorldPosition spotWalk{};
         float walkNearest{-1.0f};
         float walkBest{-1.0f};
         bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point

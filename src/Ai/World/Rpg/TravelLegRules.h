@@ -2761,6 +2761,19 @@ inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
            Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
 }
 
+// A portal's use: the leg waits for its teleport and the walk's last order is forgotten, so the landing is no
+// displacement (pathing-2 PB13f). Position is the order's point; a default one is no order
+template <class Position>
+inline void UsePortalNote(Trip& trip, Position& walkOrderAt)
+{
+    trip.triggered = true;
+    walkOrderAt = Position();
+}
+
+// A near teleport moves a trip's bot off its walk when it lands beyond a direct walk from the walk's last order; -1
+// yards: the walk has no order, nothing is moved
+inline bool TeleportMoves(float orderYards) { return orderYards > TravelRoute::DIRECT_YARDS; }
+
 // The current leg's next step. Done, Fail and the others; never Arrived
 inline Decision StepLeg(Trip& trip, Observation const& seen)
 {
@@ -3214,6 +3227,18 @@ inline bool StuckAgain(Trip& trip)
     return again;
 }
 
+// The refused piece is the route's last walk and ends at its last waypoint (the trip's goal), and the probe found that
+// no walk reaches that end: it lies on a navmesh fragment or has no polygon (NoEnd). The fault is the goal's
+inline bool GoalUnreachable(Trip const& trip)
+{
+    if (trip.legIdx + 1 != trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk || trip.waypoints.empty() ||
+        trip.next + 1 != trip.waypoints.size())
+        return false;
+    TravelWalk::PieceWalk const& piece = trip.piece;
+    return piece.For(trip.legIdx, trip.next) && (piece.probe == TravelWalk::Probe::Fragment ||
+                                                 (piece.Refused() && piece.why == TravelWalk::ProbeWhy::NoEnd));
+}
+
 // A refused walk to the trip's own end ends the trip (G213): the failed leg is the route's last walk, the piece it
 // failed on ends at the route's last waypoint, and it failed NoWalk (the probe refused that walk, or it did not carry
 // the bot) or NoPath (the last graph link refused at the end). It ends the trip when the same end was refused before on
@@ -3233,11 +3258,7 @@ inline bool EndRefused(Trip& trip, FailReason reason)
         trip.endRefused && end.mapId == trip.endRefusedAt.mapId && Distance(end, trip.endRefusedAt) <= GOAL_YARDS;
     trip.endRefused = true;
     trip.endRefusedAt = end;
-    TravelWalk::PieceWalk const& piece = trip.piece;
-    bool const unreachable =
-        reason == FailReason::NoWalk && piece.For(trip.legIdx, trip.next) &&
-        (piece.probe == TravelWalk::Probe::Fragment || (piece.Refused() && piece.why == TravelWalk::ProbeWhy::NoEnd));
-    return again || unreachable;
+    return again || (reason == FailReason::NoWalk && GoalUnreachable(trip));
 }
 
 // The graph edge the bot is on: a walk's two waypoints around it, or a (static) portal's two nodes; {NO_NODE, NO_NODE}
@@ -3576,6 +3597,7 @@ inline FailedAttempts::Failure FailureOf(Trip const& trip, Point const& goal, Po
     if (trip.legIdx >= trip.legs.size())
         return failure;
     Leg const& leg = trip.legs[trip.legIdx];
+    failure.goalFault = GoalUnreachable(trip);
     auto const link = [&failure](std::pair<std::uint32_t, std::uint32_t> const& ends, FailedAttempts::Leg kind)
     {
         if (ends.first == NO_NODE || ends.second == NO_NODE)

@@ -122,6 +122,10 @@ enum class DecisionKind : uint8_t
     Company,          // groups-2 (GR16, GR.9): a company member's wish: wish (said: reason its kind, value the urgency;
                       // its class and the option's reason) and wish_state (reason the new state, value the urgency;
                       // its kind); ref the group
+    Shift,            // awareness (AU12a): the bot leads its melee enemies away from a creature that is not in the
+                      // fight (lead, reason clear or back, value the yards; reach or call: the creature's yards,
+                      // enemies, shift, guid), and the lead's end (end, reason why, value its seconds; left, guid);
+                      // ref the creature's entry
     Guild,            // guilds: a bot's or a guild's choice in guild life. WGU1c, ref 0: found (a place granted to a
                       // founder, value its wish) and lapse (its charter given up, reason the cause, value the
                       // signatures). WGU1d: invite (the inviter's, reason where the invited was found, value its worth
@@ -131,7 +135,7 @@ enum class DecisionKind : uint8_t
                       // bot): ref that guild. attend (no writer yet): ref the guild id
 };
 
-constexpr size_t DECISION_KIND_COUNT = 61;
+constexpr size_t DECISION_KIND_COUNT = 62;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -146,7 +150,7 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "share",           "follow",          "dungeon",         "walk",            "recover",
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
-    "guild"};
+    "shift",           "guild"};
 // clang-format on
 static_assert(static_cast<size_t>(DecisionKind::Guild) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 

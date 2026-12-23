@@ -135,7 +135,6 @@ constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
     {TestConstraints::TACTICS, ApplyTactics, UndoTactics},
 };
 static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
-// A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
 static_assert(std::is_same_v<decltype(PlayerbotAI::testConstraints), TestConstraints::Set> &&
                   std::is_same_v<decltype(TravelOrder::on), TestConstraints::Set> &&
                   std::is_same_v<decltype(TravelOrder::off), TestConstraints::Set>,

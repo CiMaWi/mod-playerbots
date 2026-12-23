@@ -13,6 +13,7 @@
 #include "GuildRules.h"
 #include "NewRpgErrandInternal.h"
 #include "ObjectAccessor.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

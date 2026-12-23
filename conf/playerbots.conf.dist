@@ -1549,7 +1549,7 @@ Playerbots.Questing.DrawControlPercent = 10
 # [Stall] line in Playerbots.log with the bot's status and the longest operation of each kind. Not before the end of
 # startup and the random-bot manager's first logins. Re-read on .reload config.
 # Console: "playerbots worldlog status" (rows written, dropped and waiting per stream; the recorder's rings and cases),
-# "playerbots worldlog selftest", "playerbots worldlog case <bot>" (a case of that bot now). In game (any player):
+# "playerbots worldlog case <bot>" (a case of that bot now). In game (any player):
 # ".wlog mark <text>" (a mark row at your place and a case of each bot within 60 yd).
 #
 Playerbots.WorldLog.Dir = ""

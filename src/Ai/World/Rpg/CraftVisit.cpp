@@ -33,9 +33,9 @@
 #include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
-#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -560,8 +560,10 @@ WorldObject const* ResolveStation(Player* bot, ObjectGuid station)
 
 bool StationInReach(Player* bot, WorldObject const& station, float& range)
 {
-    range = static_cast<float>(static_cast<GameObject const&>(station).GetGOInfo()->spellFocus.dist);
-    return station.IsWithinDistInMap(bot, range);
+    float const focus = static_cast<float>(static_cast<GameObject const&>(station).GetGOInfo()->spellFocus.dist);
+    // The distance the core's test allows, both sizes added: what the approach may stop short of
+    range = focus + bot->GetObjectSize() + station.GetObjectSize();
+    return station.IsWithinDistInMap(bot, focus);
 }
 
 // The last yards into the station's range (WT68): a little inside it, at least MIN_APPROACH_YARDS (a station of range

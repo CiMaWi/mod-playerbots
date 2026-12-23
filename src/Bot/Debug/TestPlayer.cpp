@@ -25,6 +25,7 @@
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "EventLog.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
@@ -1007,8 +1008,43 @@ bool TestPlayerMgr::Character::OpenReadyCheck(ChatHandler* handler, std::string 
     return true;
 }
 
+void TestPlayerMgr::OnChatSent(ObjectGuid receiver, WorldPacket const& packet)
+{
+    // ChatHandler::BuildChatPacket: the type, the language, the sender
+    constexpr std::size_t HeadSize = sizeof(uint8) + sizeof(int32) + sizeof(uint64);
+    if (packet.size() < HeadSize || packet.read<int32>(sizeof(uint8)) == LANG_ADDON)
+        return;
+
+    uint8 const type = packet.read<uint8>(0);
+    char const* channel = type == CHAT_MSG_SAY                                      ? "say"
+                          : type == CHAT_MSG_PARTY || type == CHAT_MSG_PARTY_LEADER ? "party"
+                          : type == CHAT_MSG_WHISPER                                ? "whisper"
+                          : type == CHAT_MSG_YELL                                   ? "yell"
+                                                                                    : nullptr;
+    if (!channel)
+        return;
+
+    {
+        std::lock_guard<std::mutex> lock(_hearLock);
+        if (!_hearers.count(receiver))
+            return;
+    }
+
+    // A bot's lines only: the test player's own party line comes back to it too
+    ObjectGuid const sender(packet.read<uint64>(sizeof(uint8) + sizeof(int32)));
+    Player* speaker = ObjectAccessor::FindConnectedPlayer(sender);
+    if (speaker && GET_PLAYERBOT_AI(speaker))
+        EventLog::Emit(speaker, EventLog::EventType::Heard, channel, receiver.GetCounter(), type);
+}
+
 void TestPlayerMgr::OnPacketSent(ObjectGuid receiver, WorldPacket const& packet)
 {
+    if (packet.GetOpcode() == SMSG_MESSAGECHAT)
+    {
+        OnChatSent(receiver, packet);
+        return;
+    }
+
     // A member's answer to a leader that opened a check here: its guid and its state (1 ready)
     constexpr std::size_t ConfirmSize = sizeof(uint64) + sizeof(uint8);
     if (packet.GetOpcode() != MSG_RAID_READY_CHECK_CONFIRM || packet.size() < ConfirmSize)
@@ -1367,6 +1403,11 @@ void TestPlayerMgr::Character::OnLoaded(LoginQueryHolder const& holder)
     }
 
     _state = State::Online;
+    {
+        TestPlayerMgr& mgr = TestPlayerMgr::Instance();
+        std::lock_guard<std::mutex> lock(mgr._hearLock);
+        mgr._hearers.insert(_guid);
+    }
     // PlayerbotsPlayerScript::OnPlayerLogin skips headless sessions; this puts the test player into the real-player
     // list that AllowActive and HasPlayerNearby read. No AddPlayerbotData: the player must stay without a PlayerbotAI.
     sRandomPlayerbotMgr.OnPlayerLogin(player);
@@ -1610,6 +1651,12 @@ void TestPlayerMgr::Character::Reset()
         }
 
         delete _session;
+    }
+
+    {
+        TestPlayerMgr& mgr = TestPlayerMgr::Instance();
+        std::lock_guard<std::mutex> lock(mgr._hearLock);
+        mgr._hearers.erase(_guid);
     }
 
     _state = State::Idle;

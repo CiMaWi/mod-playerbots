@@ -21,7 +21,6 @@
 #include "Corpse.h"
 #include "Event.h"
 #include "EventLog.h"
-#include "FleeManager.h"
 #include "G3D/Vector3.h"
 #include "GameObject.h"
 #include "GoToRules.h"
@@ -537,7 +536,7 @@ void FollowNaturalPath(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
                     PathEdgeClear(end, PATH_STRAFE_EDGE_YARDS, PATH_EDGE_DIRECTIONS, 1, PATH_EDGE_DROP,
                                   [bot](float hx, float hy, float hz, float& out)
                                   { return NaturalGround(bot, hx, hy, hz, out); }) &&
-                    target->IsWithinLOS(end.X, end.Y, end.Z + bot->GetCollisionHeight());
+                    Steering::SeesFromPoint(bot, end.X, end.Y, end.Z, target, false);
     // A refused strafe is tried again after half an interval
     state.NextStrafeMs = PathNextDueMs(nowMs, ok ? state.Params.StrafeEveryMs : state.Params.StrafeEveryMs / 2,
                                        PathHash(guid, nowMs, 5));
@@ -690,6 +689,8 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
         float distance = bot->GetExactDist(x, y, modifiedZ);
         if (distance > 0.01f)
         {
+            if (keptPath)
+                *keptPath = way->GetPath();
             if (!meshSkip)
             {
                 uint32 const pathType = way->GetPathType();
@@ -723,6 +724,14 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
 
     refusal = Refusal::Here;
     return false;
+}
+
+bool MovementAction::MoveKeepingPath(uint32 mapId, float x, float y, float z, Movement::PointsArray& path)
+{
+    keptPath = &path;
+    bool const moved = MoveTo(mapId, x, y, z);
+    keptPath = nullptr;
+    return moved;
 }
 
 bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType,
@@ -1412,172 +1421,6 @@ void MovementAction::SetNextMovementDelay(float delayMillis)
     AI_VALUE(LastMovement&, "last movement")
         .Set(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetOrientation(),
              delayMillis, MovementPriority::MOVEMENT_FORCED);
-}
-
-bool MovementAction::Flee(Unit* target)
-{
-    // A master beyond the reach is no place to flee to and is unread (map chunks MC24)
-    Player* master = ReachRule::InReach(bot, GetMaster()) ? GetMaster() : nullptr;
-    if (!target)
-        target = master;
-
-    if (!target)
-        return false;
-
-    if (!IsMovingAllowed())
-    {
-        botAI->TellError("I am stuck while fleeing");
-        return false;
-    }
-
-    bool foundFlee = false;
-    time_t lastFlee = AI_VALUE(LastMovement&, "last movement").lastFlee;
-    time_t now = time(0);
-    uint32 fleeDelay = urand(2, sPlayerbotAIConfig.ReturnDelay / 1000);
-
-    if (lastFlee)
-    {
-        if ((now - lastFlee) <= fleeDelay)
-        {
-            return false;
-        }
-    }
-
-    Unit* currentVictim = target->CanHaveThreatList() ? target->GetThreatMgr().GetCurrentVictim() : target->GetVictim();
-    if (currentVictim && currentVictim == bot)  // bot is target - try to flee to tank or master
-    {
-        if (Group* group = bot->GetGroup())
-        {
-            Unit* fleeTarget = nullptr;
-            float fleeDistance = sPlayerbotAIConfig.SightDistance;
-
-            for (Player* player : ReachRule::MembersInReach(bot))
-            {
-                if (!player || player == bot || !player->IsAlive())
-                    continue;
-
-                if (PlayerbotAI::IsTank(player))
-                {
-                    float distanceToTank = ServerFacade::instance().GetDistance2d(bot, player);
-                    if (distanceToTank < fleeDistance)
-                    {
-                        fleeTarget = player;
-                        fleeDistance = distanceToTank;
-                    }
-                }
-            }
-
-            if (fleeTarget)
-                foundFlee = MoveNear(fleeTarget);
-
-            if ((!fleeTarget || !foundFlee) && master)
-            {
-                foundFlee = MoveNear(master);
-            }
-        }
-    }
-    else  // bot is not targeted, try to flee dps/healers
-    {
-        bool isHealer = PlayerbotAI::IsHeal(bot);
-        bool needHealer = !isHealer && AI_VALUE2(uint8, "health", "self target") < 50;
-        bool isRanged = PlayerbotAI::IsRanged(bot);
-
-        Group* group = bot->GetGroup();
-        if (group)
-        {
-            Unit* fleeTarget = nullptr;
-            float fleeDistance = botAI->GetRange("shoot") * 1.5f;
-            Unit* spareTarget = nullptr;
-            float spareDistance = botAI->GetRange("shoot") * 2.0f;
-            std::vector<Unit*> possibleTargets;
-
-            for (Player* player : ReachRule::MembersInReach(bot))
-            {
-                if (!player || player == bot || !player->IsAlive())
-                    continue;
-
-                if ((isHealer && PlayerbotAI::IsHeal(player)) || needHealer)
-                {
-                    float distanceToHealer = ServerFacade::instance().GetDistance2d(bot, player);
-                    float distanceToTarget = ServerFacade::instance().GetDistance2d(player, target);
-                    if (distanceToHealer < fleeDistance &&
-                        distanceToTarget > (botAI->GetRange("shoot") / 2 + sPlayerbotAIConfig.FollowDistance) &&
-                        (needHealer || player->IsWithinLOSInMap(target)))
-                    {
-                        fleeTarget = player;
-                        fleeDistance = distanceToHealer;
-                        possibleTargets.push_back(fleeTarget);
-                    }
-                }
-                else if (isRanged && PlayerbotAI::IsRanged(player))
-                {
-                    float distanceToRanged = ServerFacade::instance().GetDistance2d(bot, player);
-                    float distanceToTarget = ServerFacade::instance().GetDistance2d(player, target);
-                    if (distanceToRanged < fleeDistance &&
-                        distanceToTarget > (botAI->GetRange("shoot") / 2 + sPlayerbotAIConfig.FollowDistance) &&
-                        player->IsWithinLOSInMap(target))
-                    {
-                        fleeTarget = player;
-                        fleeDistance = distanceToRanged;
-                        possibleTargets.push_back(fleeTarget);
-                    }
-                }
-                // remember any group member in case no one else found
-                float distanceToFlee = ServerFacade::instance().GetDistance2d(bot, player);
-                float distanceToTarget = ServerFacade::instance().GetDistance2d(player, target);
-                if (distanceToFlee < spareDistance &&
-                    distanceToTarget > (botAI->GetRange("shoot") / 2 + sPlayerbotAIConfig.FollowDistance) &&
-                    player->IsWithinLOSInMap(target))
-                {
-                    spareTarget = player;
-                    spareDistance = distanceToFlee;
-                    possibleTargets.push_back(fleeTarget);
-                }
-            }
-
-            if (!possibleTargets.empty())
-                fleeTarget = possibleTargets[urand(0, possibleTargets.size() - 1)];
-
-            if (!fleeTarget)
-                fleeTarget = spareTarget;
-
-            if (fleeTarget)
-                foundFlee = MoveNear(fleeTarget);
-
-            if ((!fleeTarget || !foundFlee) && master && master->IsAlive() && master->IsWithinLOSInMap(target))
-            {
-                float distanceToTarget = ServerFacade::instance().GetDistance2d(master, target);
-                if (distanceToTarget > (botAI->GetRange("shoot") / 2 + sPlayerbotAIConfig.FollowDistance))
-                    foundFlee = MoveNear(master);
-            }
-        }
-    }
-
-    if ((foundFlee || lastFlee) && bot->GetGroup())
-    {
-        if (!lastFlee)
-            AI_VALUE(LastMovement&, "last movement").lastFlee = now;
-        else
-            AI_VALUE(LastMovement&, "last movement").lastFlee = 0;
-    }
-
-    FleeManager manager(bot, botAI->GetRange("flee"), bot->GetAngle(target) + M_PI);
-    if (!manager.isUseful())
-        return false;
-
-    float rx, ry, rz;
-    if (!manager.CalculateDestination(&rx, &ry, &rz))
-    {
-        botAI->TellError("Nowhere to flee");
-        return false;
-    }
-
-    bool result = MoveTo(target->GetMapId(), rx, ry, rz);
-
-    if (result)
-        AI_VALUE(LastMovement&, "last movement").lastFlee = time(nullptr);
-
-    return result;
 }
 
 void MovementAction::ClearIdleState()
@@ -2499,8 +2342,6 @@ bool DisperseSetAction::Execute(Event event)
     botAI->TellMasterNoFacing(out.str());
     return true;
 }
-
-bool RunAwayAction::Execute(Event /*event*/) { return Flee(AI_VALUE(Unit*, "group leader")); }
 
 bool MoveToLootAction::Execute(Event /*event*/)
 {

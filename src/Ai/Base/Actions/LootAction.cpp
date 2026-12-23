@@ -34,6 +34,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
 #include "Steering.h"

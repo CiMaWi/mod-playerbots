@@ -33,6 +33,7 @@
 #include "PerfMonitor.h"
 #include "PlannerBotState.h"
 #include "PlannerFishing.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"

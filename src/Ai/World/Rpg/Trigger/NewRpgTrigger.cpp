@@ -19,6 +19,7 @@
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
 #include "NewRpgTriggers.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
