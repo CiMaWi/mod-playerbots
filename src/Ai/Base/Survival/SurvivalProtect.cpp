@@ -15,6 +15,7 @@
 #include "BattlegroundWS.h"
 #include "GroupIntentsBot.h"
 #include "Live.h"
+#include "PartyMemberToHeal.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -53,23 +54,11 @@ void ReadControls(PlayerbotAI* botAI, std::span<ProtectRules::Mate> mates, std::
     }
 }
 
-// The bot can cast a heal now: no stun, fear, confusion or silence holds it, and its school is not locked. The first
-// heal of the class stands for all of them, they have the same school and the same holds
+// The bot can cast a heal now: no stun, fear, confusion or silence holds it, and its school is not locked
 bool CanHealNow(Player const* bot)
 {
-    switch (bot->getClass())
-    {
-        case CLASS_PALADIN:
-            return !HeldBack(bot, 635);  // Holy Light
-        case CLASS_PRIEST:
-            return !HeldBack(bot, 2050);  // Lesser Heal
-        case CLASS_SHAMAN:
-            return !HeldBack(bot, 331);  // Healing Wave
-        case CLASS_DRUID:
-            return !HeldBack(bot, 5185);  // Healing Touch
-        default:
-            return false;
-    }
+    SpellInfo const* const heal = PartyMemberToHeal::ProbeHeal(bot->getClass());
+    return heal && !HeldBack(bot, heal->Id);
 }
 
 bool CarriesFlag(Player const* player)

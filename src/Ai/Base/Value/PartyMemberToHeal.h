@@ -48,7 +48,12 @@ public:
     // the engine switch's, CF.286)
     static bool Heals(SpellInfo const* info);
 
-    // The direct heals the bot sees under way at the unit (CF.266's, with its notice draw), without `except`'s own (VR2)
+    // The class's probe heal (CF.268), its first one: a member the core calls immune to it is skipped, and what holds
+    // it back holds all direct heals of the class. Null for a class without one
+    static SpellInfo const* ProbeHeal(uint8 playerClass);
+
+    // The direct heals the bot sees under way at the unit (CF.266's, with its notice draw), without `except`'s own
+    // (VR2)
     static LiveRules::Landings LandingAt(PlayerbotAI* botAI, Unit* target, ObjectGuid except = ObjectGuid::Empty);
 
     // CF.294: the one unit a heal in preparation is cast at, when every effect reaches only it (Healing Wave's ranks
