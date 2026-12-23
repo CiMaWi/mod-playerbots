@@ -8,9 +8,12 @@
 #define PLAYERBOTS_PLAYERBOTOPERATIONS_H
 
 #include "AcceptInvitationAction.h"
+#include "ArenaJoins.h"
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
+#include "BotArenaTeams.h"
+#include "BotKind.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
@@ -22,9 +25,9 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotOperation.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "UseMeetingStoneAction.h"
 #include "WorldPacket.h"
@@ -506,7 +509,7 @@ public:
             return false;
         }
 
-        // Step 5: Teleport members to leader and reset AI
+        // Step 5: Reset the members' AI; on a test server they come to the leader
         for (ObjectGuid const& memberGuid : m_memberGuids)
         {
             Player* member = ObjectAccessor::FindPlayer(memberGuid);
@@ -516,6 +519,10 @@ public:
             PlayerbotAI* memberBotAI = PlayerbotsMgr::instance().GetPlayerbotAI(member);
             if (memberBotAI)
                 memberBotAI->Reset();
+
+            // A group queues for an arena from wherever its members are; in a living world nobody is moved for it
+            if (BotKind::LivingWorld())
+                continue;
 
             member->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
             member->TeleportTo(leader->GetMapId(), leader->GetPositionX(), leader->GetPositionY(),
@@ -568,6 +575,58 @@ private:
     uint32 m_arenaTeamId;
     std::string m_arenaTeamName;
     bool m_forceRepick;
+};
+
+// A bot joins an arena queue, alone or with the group it leads (world thread): queued by BGJoinAction::JoinQueue
+class ArenaJoinOperation : public PlayerbotOperation
+{
+public:
+    ArenaJoinOperation(ObjectGuid botGuid, uint8 arenaType, bool rated, bool asGroup)
+        : m_botGuid(botGuid), m_arenaType(arenaType), m_rated(rated), m_asGroup(asGroup)
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
+        if (!bot)
+            return false;
+
+        // A move or a match took the team since the bot asked
+        if (TeamActivity::Instance().IsQueueBlocked(bot))
+            return false;
+
+        // Nobody is taken for an arena out of an instance, a member of a standing group neither
+        auto const inOpenWorld = [](Player const* player)
+        { return player && player->FindMap() && !player->FindMap()->Instanceable(); };
+        if (!inOpenWorld(bot))
+            return false;
+
+        if (Group* group = m_asGroup ? bot->GetGroup() : nullptr)
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (!inOpenWorld(ref->GetSource()))
+                    return false;
+
+        bool const joined = ArenaJoins::Instance().Join(bot, m_arenaType, m_rated, m_asGroup).empty();
+        if (m_rated)
+            RandomPlayerbotMgr::NoteArenaOnlyJoin(joined);
+
+        return joined;
+    }
+
+    ObjectGuid GetBotGuid() const override { return m_botGuid; }
+
+    uint32 GetPriority() const override { return 60; }
+
+    std::string GetName() const override { return "ArenaJoin"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(m_botGuid) != nullptr; }
+
+private:
+    ObjectGuid m_botGuid;
+    uint8 m_arenaType;
+    bool m_rated;
+    bool m_asGroup;
 };
 
 // Add player bot operation (for logging in bots from map threads)
@@ -719,6 +778,28 @@ private:
     ObjectGuid m_botGuid;
 };
 
+// A rated arena match's end (BotArenaTeams::QueueMatchEnd): the bots' losses in their teams
+class ArenaMatchEndOperation : public PlayerbotOperation
+{
+public:
+    explicit ArenaMatchEndOperation(std::vector<BotArenaTeams::MatchPlayer> players) : m_players(std::move(players)) {}
+
+    bool Execute() override
+    {
+        BotArenaTeams::Instance().OnMatchEnd(m_players);
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return m_players.front().Guid; }
+
+    std::string GetName() const override { return "ArenaMatchEnd"; }
+
+    bool IsValid() const override { return true; }
+
+private:
+    std::vector<BotArenaTeams::MatchPlayer> m_players;
+};
+
 // A real player's arena team invite to a bot (ArenaTeamAcceptAction): the hidden acceptance rule reads the acquaintance
 // map and joins the team, so it runs on the world thread
 class ArenaTeamRecruitOperation : public PlayerbotOperation
@@ -744,43 +825,6 @@ public:
 private:
     ObjectGuid m_botGuid;
     ObjectGuid m_inviterGuid;
-};
-
-// Drop a bot that has left its captain's arena bracket: the team can't queue with it
-class ArenaTeamDropMemberOperation : public PlayerbotOperation
-{
-public:
-    ArenaTeamDropMemberOperation(uint32 arenaTeamId, ObjectGuid botGuid)
-        : m_arenaTeamId(arenaTeamId), m_botGuid(botGuid)
-    {
-    }
-
-    bool Execute() override
-    {
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(m_arenaTeamId);
-        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
-        Player* captain = team ? ObjectAccessor::FindPlayer(team->GetCaptain()) : nullptr;
-        if (!bot || !captain || captain == bot || !team->IsMember(m_botGuid))
-            return false;
-
-        // levels can change before this runs
-        if (RandomPlayerbotFactory::SameArenaBracket(bot->GetLevel(), captain->GetLevel()))
-            return false;
-
-        team->DelMember(m_botGuid, true);
-        RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
-        return true;
-    }
-
-    ObjectGuid GetBotGuid() const override { return m_botGuid; }
-
-    std::string GetName() const override { return "ArenaTeamDropMember"; }
-
-    bool IsValid() const override { return ObjectAccessor::FindPlayer(m_botGuid) != nullptr; }
-
-private:
-    uint32 m_arenaTeamId;
-    ObjectGuid m_botGuid;
 };
 
 #endif

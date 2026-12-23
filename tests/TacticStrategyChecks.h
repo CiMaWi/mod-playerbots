@@ -54,7 +54,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
             bool const arena = built == TacticContext::Arena;
             uint32 const expected = arena ? rowBits(TACTICS_CC, TacticEngine::Combat, cleanser) : 0;
             if ((rowsOf(0, built, cleanser, TacticEngine::Combat) != expected ||
-                 rowsOf(0, built, cleanser, TacticEngine::BattlegroundNonCombat) != 0) &&
+                 rowsOf(0, built, cleanser, TacticEngine::NonCombat) != 0) &&
                 firstEmptyWrong.empty())
                 firstEmptyWrong = std::format("context {} cleanser {}", TACTIC_CONTEXT_NAMES[context], cleanser);
         }
@@ -78,7 +78,7 @@ void RunStrategyChecks(Check const& check, Say const& say)
             for (bool const cleanser : {false, true})
             {
                 uint32 const base = arena ? TACTICS_CC : 0;
-                for (TacticEngine const engine : {TacticEngine::Combat, TacticEngine::BattlegroundNonCombat})
+                for (TacticEngine const engine : {TacticEngine::Combat, TacticEngine::NonCombat})
                 {
                     if (rowsOf(bit, built, cleanser, engine) != rowBits(bit | base, engine, cleanser) &&
                         firstOneWrong.empty())
@@ -90,9 +90,8 @@ void RunStrategyChecks(Check const& check, Say const& say)
     }
 
     check(firstOneWrong.empty(), "a mask of one tactic adds that tactic's rows " + firstOneWrong);
-    check(withRows == 10, std::format("10 ids have strategies (cc, owncc, trinket, dispel, interrupt, "
-                                      "defensive, los, pillar, kite, drink), {} found",
-                                      withRows));
+    check(withRows == 5,
+          std::format("5 ids have strategies (cc, owncc, dispel, interrupt, search), {} found", withRows));
 
     // The row's undo (CF.342): back to the empty mask, the control rows stay in an arena's engine
     uint32 const arenaAll = rowsOf(TACTIC_ALL_MASK, TacticContext::Arena, true, TacticEngine::Combat);

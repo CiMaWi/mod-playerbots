@@ -17,24 +17,16 @@
 // and format functions and the GM commands are in Tactics.h.
 
 // Bot tactics (Playerbots.Tactics.*): one id per tactic, shared by the config keys, the PvP harness arguments
-// (tacticsA=+trinket,-los), the GM commands and the activation counters. Adding a tactic: one entry before Count and
+// (tacticsA=+dispel,-fake), the GM commands and the activation counters. Adding a tactic: one entry before Count and
 // one definition in the same place of TACTIC_DEFINITIONS.
 enum class TacticId : uint8
 {
     Cc,
     OwnCc,
-    Trinket,
     Dispel,
     Interrupt,
-    Defensive,
-    Protect,
     Fake,
-    Los,
-    Pillar,
-    Kite,
-    Drink,
     Natural,
-    Jump,
     FocusTarget,
     // TEMPORARY (positioning VP14a): healers stand near cover against players (Steering.cpp, NearBudget) only with this
     // bit, so tacticsA=+stand makes the two sides of a match differ. It goes, with its definition and its
@@ -46,7 +38,7 @@ enum class TacticId : uint8
     // sight; goes with the key healer_cost
     HealReach,
     // TEMPORARY (positioning VP17): healers and ranged damage dealers step out of the sight of a cast at them; goes
-    // with the keys hide_heal and hide_ranged. While such a bot has it, the Pillar tactic's triggers answer no
+    // with the keys hide_heal and hide_ranged
     Hide,
     // TEMPORARY (positioning VP14a): with Stand or StandRanged a place near cover may lie up to 14 or 20 yd of walk
     // away instead of 8; the larger wins. They go when a value is chosen
@@ -70,6 +62,16 @@ enum class TacticId : uint8
     // judged them
     KeepOff,
     KeepOffRanged,
+    // TEMPORARY (positioning VP18b): a healer steps out of its place to a point in reach and in sight of whom it would
+    // control, casts and goes back. It goes when a comparison has judged it
+    StepOut,
+    // TEMPORARY (positioning VP22a): a bot that lost an enemy to its hiding casts a few areas where it may be
+    // (HiddenSearchRules.h). It goes when a comparison has judged it
+    Search,
+    // TEMPORARY (positioning VP15): KeepOffRanged, but only while the bot can do no damage anyway: its school is
+    // locked, it is silenced, no enemy can be hit, or it is low with a cast on its way to it. It goes when a comparison
+    // has judged it
+    KeepOffIdle,
     Count
 };
 
@@ -121,18 +123,10 @@ struct TacticDefinition
 constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"cc", "Cc", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, TACTIC_SCOPE_ARENA},
     {"owncc", "OwnCc", TACTIC_SCOPE_ALL, TACTIC_SCOPE_ARENA},
-    {"trinket", "Trinket", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"dispel", "Dispel", TACTIC_SCOPE_ALL, 0},
     {"interrupt", "Interrupt", TACTIC_SCOPE_ALL, 0},
-    {"defensive", "Defensive", TACTIC_SCOPE_ALL, 0},
-    {"protect", "Protect", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"fake", "Fake", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"los", "Los", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"pillar", "Pillar", TACTIC_SCOPE_ARENA, 0},
-    {"kite", "Kite", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
-    {"drink", "Drink", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND, 0},
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
-    {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"stand", "Stand", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"standranged", "StandRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
@@ -147,6 +141,10 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"circleall", "CircleAll", TACTIC_SCOPE_ARENA, 0},
     {"keepoff", "KeepOff", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
     {"keepoffranged", "KeepOffRanged", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"stepout", "StepOut", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    // PvE too: once the enemy has hidden, an open-world bot is in no PvP fight any more
+    {"search", "Search", TACTIC_SCOPE_ALL, 0},
+    {"keepoffidle", "KeepOffIdle", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

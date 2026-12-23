@@ -117,8 +117,9 @@ void Read(PlayerbotAI* botAI, Shelter& shelter)
     facts.mateSeconds = facts.healer ? MateSeconds(botAI) : LiveRules::NO_LOSS_SECONDS;
     facts.held = bot->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT);
     Unit* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
-    facts.killInReach = target && target->IsPlayer() && target->IsAlive() && target->GetHealthPct() < KILL_PCT &&
-                        (PlayerbotAI::IsRanged(bot) ? bot->IsWithinLOSInMap(target) : bot->IsWithinMeleeRange(target));
+    facts.killInReach =
+        target && target->IsPlayer() && target->IsAlive() && target->GetHealthPct() < KILL_PCT &&
+        (PlayerbotAI::IsRanged(bot) ? PartyMemberValue::CastSees(bot, target) : bot->IsWithinMeleeRange(target));
     facts.leaves = Flees(botAI) || (usable->drinking && usable->drinking->state.Now() != DrinkRules::Phase::None);
     ReadEnemies(botAI, facts);
 }

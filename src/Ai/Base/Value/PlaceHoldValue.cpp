@@ -212,6 +212,8 @@ bool PlaceHold::RidesOn(PlayerbotAI* botAI, bool isJoining)
 
     std::optional<BgSide::Task> const task =
         botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
+    if (task && task->GivesWay)
+        return true;
     return task && task->RideOn > (isJoining ? 1 : 0) && !task->WaitsAt &&
            bot->GetExactDist2d(task->At.X, task->At.Y) > AT_THE_FIGHT;
 }
@@ -220,7 +222,7 @@ bool PlaceHold::IsOnTheWay(PlayerbotAI* botAI, Unit const* enemy)
 {
     std::optional<BgSide::Task> const task =
         botAI->GetAiObjectContext()->GetValue<std::optional<BgSide::Task>>("side task")->Get();
-    return enemy && task && enemy->GetExactDist2d(task->At.X, task->At.Y) > AT_THE_FIGHT;
+    return enemy && task && (task->GivesWay || enemy->GetExactDist2d(task->At.X, task->At.Y) > AT_THE_FIGHT);
 }
 
 std::optional<Position> PlaceHold::WayBack(PlayerbotAI* botAI)

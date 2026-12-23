@@ -29,8 +29,9 @@ namespace Planner
 // A client's quest log. Only the route's room rules count with it, for a snapshot without noLogLimit (WQ40)
 constexpr std::size_t QUEST_LOG_SLOTS = 25;
 constexpr std::size_t QUEST_COUNTERS = 4;
-constexpr std::size_t QUEST_ITEMS = 6;  // the core's item objectives per quest
-constexpr std::size_t TAXI_WORDS = 14;  // PlayerTaxi's mask
+constexpr std::size_t QUEST_ITEMS = 6;    // the core's item objectives per quest
+constexpr std::size_t QUEST_FETCHES = 4;  // and the ItemDrop items a use waits for (QuestFetchRules.h)
+constexpr std::size_t TAXI_WORDS = 14;    // PlayerTaxi's mask
 
 struct Place
 {
@@ -45,8 +46,9 @@ struct QuestSlot
     std::uint32_t quest{0};
     std::uint32_t state{0};  // the quest log slot's state flags
     std::array<std::uint16_t, QUEST_COUNTERS> counters{};
-    std::array<std::uint16_t, QUEST_ITEMS> items{};  // held for the quest's item objectives (the quest status's counts)
-    bool explored{false};                            // the quest status's explore credit is done
+    // held for the quest's item objectives (the quest status's counts), then for its fetches (1: nothing to fetch)
+    std::array<std::uint16_t, QUEST_ITEMS + QUEST_FETCHES> items{};
+    bool explored{false};  // the quest status's explore credit is done
 };
 
 struct Skill

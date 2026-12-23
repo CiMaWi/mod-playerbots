@@ -155,8 +155,8 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     else
         return;
 
-    // G5a: tactics.breakMs of every break (CF.340), breakWasted of a break the Trinket tactic answered
-    CcNoteBreakCast(this, spellId);
+    // tactics.breakMs of every break (CF.340)
+    CcNoteBreakCast(this);
 }
 
 void PlayerbotAI::CountPvpTestReceivedCc(uint32 drGroup)
@@ -198,10 +198,8 @@ uint8 PlayerbotAI::BeginExecutedCount(Action* action, ObjectGuid& previousTarget
     else
         category = SkillNoticeCategoryOf(action->getName());
 
-    // A movement (avoid aoe) or a positioning (regain los, break los, pillar step) is a reaction only, with no
-    // executed count
-    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement ||
-        category == SkillNoticeCategory::Positioning)
+    // A movement (avoid aoe) is a reaction only, with no executed count
+    if (category == SkillNoticeCategory::None || category == SkillNoticeCategory::Movement)
         return 0;
 
     if (category == SkillNoticeCategory::TargetSwitch)

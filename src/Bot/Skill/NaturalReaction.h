@@ -432,25 +432,9 @@ struct OpponentMemorySlot
     uint32 LastSeenMs = 0;
     uint16 CastsSeen = 0;
     uint16 CancelsSeen = 0;
-    // G5d: the health (per cent, 1-100; 0: none) at which the enemy was first seen with a defensive cooldown up, and
-    // when. Overwritten by a later sighting only after it expired (a new burst window, not each tick).
-    uint8 DefHpPct = 0;
-    uint32 DefSeenMs = 0;
-    // 13e-decide: when a defensive that stops physical / magic damage was last seen up (0: never), and when this bot
-    // first held its burst for this enemy's defensive believed ready since its last use (0: no hold)
-    uint32 StopPhysicalMs = 0;
-    uint32 StopMagicMs = 0;
     // G5e: the last kick the enemy was seen to use (its spell and when; 0: none)
     uint32 KickSpellId = 0;
     uint32 KickSeenMs = 0;
-    // 13g-0 (G3a): where and when the enemy broke line of sight this match: the last break (0: none), how many, the
-    // cover table's pillar index (-1: none), the side of the line bot-enemy (-1 left, 0 unknown, 1 right) and the ms
-    // after the last crowd control seen on the enemy or its team (0xFFFF: unknown)
-    uint32 LosBreakMs = 0;
-    uint16 LosBreaks = 0;
-    int8 LosBreakPillar = -1;
-    int8 LosBreakSide = 0;
-    uint16 LosBreakAfterCcMs = 0xFFFF;
 };
 
 struct OpponentMemory
@@ -566,40 +550,6 @@ struct OpponentMemory
         return static_cast<float>(slot->CancelsSeen) / slot->CastsSeen;
     }
 
-    // G5d: the enemy was seen with a defensive cooldown up at hpPct health. The first sighting is kept until it
-    // expires (expireMs); a clock of 0 is stored as 1 so that 0 stays "none".
-    void NoteDefensive(uint32 guid, uint32 hpPct, uint32 nowMs, uint32 expireMs)
-    {
-        OpponentMemorySlot& slot = Touch(guid, nowMs);
-        if (slot.DefHpPct != 0 && nowMs - slot.DefSeenMs <= expireMs)
-            return;
-
-        slot.DefHpPct = static_cast<uint8>(std::clamp(hpPct, 1u, 100u));
-        slot.DefSeenMs = std::max(nowMs, 1u);
-    }
-
-    // 13e-decide: the enemy is seen with a defensive up that stops physical and/or magic damage (the latest sighting)
-    void NoteStop(uint32 guid, bool physical, bool magic, uint32 nowMs)
-    {
-        OpponentMemorySlot& slot = Touch(guid, nowMs);
-        uint32 const stamp = std::max(nowMs, 1u);
-        if (physical)
-            slot.StopPhysicalMs = stamp;
-
-        if (magic)
-            slot.StopMagicMs = stamp;
-    }
-
-    // The health the enemy used its defensive at (0: unknown or expired)
-    uint32 DefensiveHpPct(uint32 guid, uint32 nowMs, uint32 expireMs) const
-    {
-        OpponentMemorySlot const* slot = Find(guid);
-        if (!slot || slot->DefHpPct == 0 || nowMs - slot->DefSeenMs > expireMs)
-            return 0;
-
-        return slot->DefHpPct;
-    }
-
     // G5e: the enemy was seen to use a kick
     void NoteKick(uint32 guid, uint32 spellId, uint32 nowMs)
     {
@@ -625,37 +575,11 @@ struct OpponentMemory
         return false;
     }
 
-    // 13g-0 (G3a): the enemy was seen to break line of sight behind a pillar (index into the cover table, -1: none)
-    void NoteLosBreak(uint32 guid, int32 pillar, int32 side, uint32 afterCcMs, uint32 nowMs)
-    {
-        OpponentMemorySlot& slot = Touch(guid, nowMs);
-        slot.LosBreakMs = std::max(nowMs, 1u);
-        if (slot.LosBreaks < 0xFFFF)
-            ++slot.LosBreaks;
-
-        slot.LosBreakPillar = static_cast<int8>(std::clamp(pillar, -1, 127));
-        slot.LosBreakSide = static_cast<int8>(std::clamp(side, -1, 1));
-        slot.LosBreakAfterCcMs = static_cast<uint16>(std::min(afterCcMs, 0xFFFEu));
-    }
-
-    // The enemy broke line of sight within windowMs
-    bool LosBreakRecent(uint32 guid, uint32 nowMs, uint32 windowMs) const
-    {
-        OpponentMemorySlot const* slot = Find(guid);
-        return slot && slot->LosBreakMs != 0 && nowMs - slot->LosBreakMs <= windowMs;
-    }
-
-    // Forget what is older than its memory: defensives after defExpireMs, kicks after kickExpireMs
-    void Expire(uint32 nowMs, uint32 defExpireMs, uint32 kickExpireMs)
+    // Forget what is older than its memory: kicks after kickExpireMs
+    void Expire(uint32 nowMs, uint32 kickExpireMs)
     {
         for (OpponentMemorySlot& slot : Slots)
         {
-            if (slot.DefHpPct != 0 && nowMs - slot.DefSeenMs > defExpireMs)
-            {
-                slot.DefHpPct = 0;
-                slot.DefSeenMs = 0;
-            }
-
             if (slot.KickSeenMs != 0 && nowMs - slot.KickSeenMs > kickExpireMs)
             {
                 slot.KickSpellId = 0;

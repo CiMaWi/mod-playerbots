@@ -19,6 +19,7 @@
 
 #include "AiObjectContext.h"
 #include "BotEvents.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CastPayNow.h"
@@ -70,6 +71,7 @@
 #include "ReachRule.h"
 #include "RouteService.h"
 #include "RpgMemos.h"
+#include "SidePlan.h"
 #include "SkillPathBridge.h"
 #include "SmartScriptMgr.h"
 #include "SpecTableStrategy.h"
@@ -3782,7 +3784,7 @@ constexpr std::uint32_t RECOVER_SHORT_NET_MS = 20 * 1000;
 
 // AS.30: grouped bots, instances and bots with a player keep what they had; a battleground's and a real player's bot
 // has no recovery (as RecoverFactsOf reads it)
-bool RecoversHere(PlayerbotAI* botAI, Player* bot) { return !bot->InBattleground() && !botAI->HasGameClientMaster(); }
+bool RecoversHere(PlayerbotAI* botAI, Player* bot) { return !SidePlans::InMatch(bot) && !botAI->HasGameClientMaster(); }
 
 // The `decision recover` row (AS15): choice begin or the end's word, reason what began it, value the seconds since
 // its begin; the alternatives health and a mana user's mana in %
@@ -4242,7 +4244,7 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     AwarenessRules::DeadFacts& facts = memo.facts;
     facts = AwarenessRules::DeadFacts{};
     memo.gate = AwarenessRules::WalkGate::None;
-    facts.inBattleground = bot->InBattleground();
+    facts.inBattleground = SidePlans::InMatch(bot);
     facts.released = bot->HasPlayerFlag(PLAYER_FLAGS_GHOST);
     facts.ownedByPlayer = botAI->HasGameClientMaster();
     facts.corpseHere = corpse != nullptr;
@@ -4536,7 +4538,7 @@ AwarenessRules::SelfRiseAct SelfRise(PlayerbotAI* botAI, std::uint32_t* bodySeco
             store.selfRiseStartMs = nowMs;
         std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
         AwarenessRules::SelfRiseFacts& facts = store.selfRiseFacts;
-        facts.inBattleground = bot->InBattleground() || bot->InArena();
+        facts.inBattleground = SidePlans::InMatch(bot) || bot->InArena();
         facts.ownedByPlayer = botAI->HasGameClientMaster();
         facts.bodySeconds =
             store.died ? wall - std::min(wall, store.died) : getMSTimeDiff(store.selfRiseStartMs, nowMs) / 1000;
@@ -4558,11 +4560,20 @@ std::uint32_t DeathsInRow(PlayerbotAI* botAI)
     return std::max<std::uint32_t>(1, botAI->awareness ? botAI->awareness->row : 0);
 }
 
+std::uint32_t SecondsSinceDeath(PlayerbotAI* botAI)
+{
+    if (!botAI->awareness || !botAI->awareness->died)
+        return 0;
+
+    std::uint32_t const wall = static_cast<std::uint32_t>(GetEpochTime().count());
+    return wall - std::min(wall, botAI->awareness->died);
+}
+
 bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
 {
     Store const* store = botAI->awareness.get();
     Player* bot = botAI->GetBot();
-    if (!store || !bot || !bot->IsAlive() || bot->InBattleground() || botAI->HasGameClientMaster())
+    if (!store || !bot || !bot->IsAlive() || SidePlans::InMatch(bot) || botAI->HasGameClientMaster())
         return false;
     // AS15: the recovery runs after a flight's end as after a rise; the sickness counts for a bot that rose (AW41)
     facts.resting = store->recovery.on;
@@ -4632,7 +4643,7 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
     // AW9: the row of deaths (INTERFACE.md §3.5) against the last rise and (AW55) the last death's place, and the
     // death's stamp (the return's key), whether or not the DeathScene row is wanted. A battleground's death is not of
     // the row and leaves the place as it was
-    if (!bot->InBattleground())
+    if (!SidePlans::InMatch(bot))
     {
         AwarenessRules::RowDeath death;
         death.rose = store.rose;
@@ -5362,8 +5373,8 @@ void JudgeLeave(PlayerbotAI* botAI)
     facts.ground = GroundAt(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), level,
                             bot->GetTeamId(), facts.sick ? DangerRules::SICK : DangerRules::HEALTHY);
     facts.deathsInRow = DeathsInRow(botAI);
-    facts.ownedByPlayer = botAI->HasGameClientMaster();
-    facts.inBattleground = bot->InBattleground();
+    facts.ownedByPlayer = BotKind::StandsWithPerson(botAI);  // GC5: a company member stays where it was raised
+    facts.inBattleground = SidePlans::InMatch(bot);
     AwarenessRules::LeaveCause const cause = AwarenessRules::LeaveAtRise(facts);
     if (cause == AwarenessRules::LeaveCause::Stay)
         return;

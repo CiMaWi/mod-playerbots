@@ -39,18 +39,12 @@ bool ServerFacade::IsDistanceGreaterOrEqualThan(float dist1, float dist2) { retu
 
 bool ServerFacade::IsDistanceLessOrEqualThan(float dist1, float dist2) { return !IsDistanceGreaterThan(dist1, dist2); }
 
-void ServerFacade::SetFacingTo(Player* bot, WorldObject* wo, bool /*force*/)
+void ServerFacade::SetFacingTo(Player* bot, float orientation)
 {
     if (!bot)
         return;
 
-    float angle = bot->GetAngle(wo);
-
-    // if (!force && bot->isMoving())
-    //     bot->SetFacingTo(bot->GetAngle(wo));
-    // else
-    // {
-    bot->SetOrientation(angle);
+    bot->SetOrientation(orientation);
 
     if (!bot->IsRooted())
         // enforce (bool self) true otherwhise when using real-client with SelfBot wont

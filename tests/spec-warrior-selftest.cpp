@@ -370,8 +370,8 @@ void TestArmsRage()
                      });
     Check(PlaysName(old.view, Fight(10, 50)) == "melee" && PlaysName(old.view, Fight(30, 50)) == "melee",
           "arms: the mutant with the old 60 rage gates waits at 50 rage");
-    Check(RowsOf(arms, "mortal strike") == 1 && RowsOf(arms, "overpower") == 1,
-          "arms: one Mortal Strike and one Overpower row");
+    Check(RowsOf(arms, "mortal strike") == 2 && RowsOf(arms, "overpower") == 1,
+          "arms: one Mortal Strike row, one more against a side with a healer, one Overpower row");
 }
 
 void TestFuryRage()

@@ -42,6 +42,7 @@ struct Crowd
     uint32 may = 0;           // the kinds of tool any of them has, spent or not; 0: no enemy player near
     uint32 ready = 0;         // the kinds any of them may have ready
     bool casters = false;     // one of them lives by its casts
+    bool healers = false;     // one of them heals
     uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
 };
 
@@ -96,6 +97,8 @@ EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
 // The schools locked by an interrupt the bot saw, a mask
 uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy);
+// How long an interrupt yet locks all of the schools of the bot itself; 0: one of them is free
+uint32 OwnLockMs(Player const* bot, uint8 schools);
 
 // How the enemy tends to play, by what the bot itself was shown in this and earlier fights (EnemyHabitRules.h); as
 // anybody for a creature, for one hardly met and for one who plays like most
@@ -134,13 +137,14 @@ bool ToSnare(PlayerbotAI* botAI, Unit* target);
 bool ToCatch(PlayerbotAI* botAI, Unit* target);
 bool ToDrain(PlayerbotAI* botAI, Unit* target);
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
+bool ToWeaken(PlayerbotAI* botAI, Unit* target);
 
 // Whether a fear around the bot of this spell's radius would send an enemy player, or a creature on the bot that is no
 // player's pet, away. True where no players fight: there the rows alone decide
 bool FearReaches(PlayerbotAI* botAI, uint32 spellId);
 
-// Whether an enemy's cast runs that a grounding totem would take: hostile, at one unit of the bot's party near it, and
-// far enough from its end for the totem to stand
+// Whether an enemy's cast runs that is worth a grounding totem, which costs the standing air totem and two global
+// cooldowns: a control at one unit of the bot's party near it, far enough from its end for the totem to stand
 bool CastToGround(PlayerbotAI* botAI);
 }  // namespace EnemyPicture
 

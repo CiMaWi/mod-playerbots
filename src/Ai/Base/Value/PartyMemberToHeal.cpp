@@ -16,7 +16,6 @@
 #include "BattlegroundWS.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
-#include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "Live.h"
@@ -173,14 +172,19 @@ float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
                                  HealRules::ExpectedLossPerSecond(strength, unit->GetMaxHealth()));
 }
 
-// The Warsong flag carrier a healer of the bot's team favours (the bump below Medium); empty elsewhere
+// The flag carrier a healer of the bot's team favours (the bump below Medium); empty elsewhere
 ObjectGuid CarrierOf(Player* bot)
 {
     Battleground* const bg = bot->GetBattleground();
-    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS ||
-        !PlayerbotAI::IsHeal(bot))
+    if (!bg || bg->GetStatus() != STATUS_IN_PROGRESS || !PlayerbotAI::IsHeal(bot))
         return ObjectGuid::Empty;
-    return static_cast<BattlegroundWS*>(bg)->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
+
+    if (BattlegroundWS* const warsong = bg->ToBattlegroundWS())
+        return warsong->GetFlagPickerGUID(bg->GetOtherTeamId(bot->GetTeamId()));
+
+    // Its one flag may be with the enemy, who is no member of the group and so never asked about
+    BattlegroundEY* const eye = bg->ToBattlegroundEY();
+    return eye ? eye->GetFlagPickerGUID() : ObjectGuid::Empty;
 }
 
 // The class's probe heal (CF.268): a member the core calls immune to it is skipped; another class has none
@@ -502,13 +506,10 @@ Unit* HealerLowMana::Calculate()
     return (Unit*)calc.param;
 }
 
-// In PvP the Protect tactic owns the pick (DefensivePartnerToProtect, G5d, DT.3). Elsewhere upstream's picker
-// answers (#3042): a group member under attack below the health line, never a tank or a flag carrier
+// Against players the pick is Survival's (MateToProtect, by the spell). Elsewhere upstream's picker answers (#3042): a
+// group member under attack below the health line, never a tank or a flag carrier
 Unit* PartyMemberToProtect::Calculate()
 {
-    if (TacticHooks::ProtectOwnsPick(botAI))
-        return DefensivePartnerToProtect(botAI);
-
     if (!qualifier.empty() && bot->GetGroup())
     {
         if (!spellId)

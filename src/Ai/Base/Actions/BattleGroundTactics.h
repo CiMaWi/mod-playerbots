@@ -15,6 +15,7 @@
 
 namespace BgSide
 {
+struct Point;
 struct Task;
 }
 
@@ -153,6 +154,7 @@ protected:
     bool protectFC();
     bool ClearObsoleteWsgFollow();
     void SuspendWsgRouteProgress();
+    bool IsNearWsgMuster();  // of the point its side gathers at, when it is to wait there
     void ClearWsgRoute();
 
 private:
@@ -169,6 +171,9 @@ private:
     std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
     // Where the side's task leads in Arathi Basin
     std::optional<Position> ArathiTaskGoal();
+    // Sets the objective from the side's task in Alterac Valley; false without one
+    bool TakeIsleTask(BattlegroundIC* isle, WorldObject*& objective);
+    bool TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective);
     // Where it leads in Eye of the Storm; the carrier has its own way
     std::optional<Position> EyeTaskGoal();
     // Whether a better carrier stands beside it
@@ -196,6 +201,9 @@ private:
     bool resetObjective();
     WsgJumpResult WsJumpDown();
     bool eyJumpDown();
+    bool PressesFlag();
+    void WaitForCompany(BgSide::Point const& at);
+    void GoForCreature(Creature const* goal);
     bool atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<uint32> const& vFlagIds);
     bool StopCapture();
     bool ReturnToPlace();
@@ -204,11 +212,14 @@ private:
     bool teamFlagTaken();
     bool useBuff();
     uint32 getPlayersInArea(TeamId teamId, Position point, float range, bool combat = true);
+    bool DefendsOwnKeep();
     bool IsLockedInsideKeep();
 
 protected:
     WsgRouteState& _wsgState;
     BattleBotPath*& _wsgPath;
+    uint32 _pressedMs = 0;
+    bool _waited = false;  // for others, before it set out
     BattleBotPath*& _wsgApproachPath;
     BattleBotPath*& _wsgMidfieldPath;
     Position& _wsgMidfieldGoal;

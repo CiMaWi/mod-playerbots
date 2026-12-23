@@ -23,6 +23,13 @@ MapRules ArathiRules()
 {
     MapRules rules;
     rules.AssaultSeconds = std::chrono::duration<float>(BG_AB_FLAG_CAPTURING_TIME).count();
+    // Tuned against the old play: many groups that go on attacking win, help for places under assault comes too late
+    rules.GoesOn = true;
+    rules.Groups = 3;
+    rules.QuietGuards = 1;
+    rules.Reliefs = 0;
+    rules.RideOn = 1;
+    rules.Yields = 1;
     return rules;
 }
 
@@ -40,10 +47,10 @@ BgSide::Team AssaultOf(uint8 state)
                                                        : TEAM_NEUTRAL;
 }
 
-class ArathiSide : public MapSide
+class ArathiSide : public BattlegroundSide
 {
 public:
-    ArathiSide() : MapSide(ArathiRules()) {}
+    ArathiSide() : BattlegroundSide(ArathiRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
@@ -76,6 +83,19 @@ public:
         return AimForPlaces(static_cast<float>(bg.GetTeamScore(team)),
                             static_cast<float>(bg.GetTeamScore(Battleground::GetOtherTeamId(team))),
                             static_cast<float>(BG_AB_MAX_TEAM_SCORE), INCOME, held);
+    }
+
+    std::vector<Landmark> Landmarks(TeamId /*team*/) const override
+    {
+        std::vector<Landmark> marks = {{"bg_place_stables", "stables", {}},
+                                       {"bg_place_blacksmith", "blacksmith", {}},
+                                       {"bg_place_farm", "farm", {}},
+                                       {"bg_place_lumber_mill", "lumber mill", {}},
+                                       {"bg_place_gold_mine", "mine", {}}};
+        for (size_t node = 0; node < marks.size(); ++node)
+            marks[node].At = {BG_AB_NodePositions[node][0], BG_AB_NodePositions[node][1]};
+
+        return marks;
     }
 
 private:

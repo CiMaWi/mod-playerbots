@@ -394,7 +394,7 @@ Facts ActFactsOf(PlayerbotAI* botAI, State& state, Unit* unit, bool seen, uint32
 
     Sight& sight = SightOf(state, unit->GetGUID(), nowMs);
     sight.readMs = nowMs;
-    if (seen || (bot->CanSeeOrDetect(unit) && bot->IsWithinLOSInMap(unit)))
+    if (seen || (bot->CanSeeOrDetect(unit) && Steering::SeesToAct(bot, unit)))
         sight.seenMs = nowMs;
     facts.unseenMs = sight.seenMs ? getMSTimeDiff(sight.seenMs, nowMs) : TargetRules::SIGHT_GRACE_MS + 1;
 
