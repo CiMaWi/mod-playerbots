@@ -25,7 +25,6 @@
 #include "CompStrength.h"
 #include "Config.h"
 #include "Containers.h"
-#include "LadderMgr.h"
 #include "LadderTeams.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -36,6 +35,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 
@@ -168,7 +168,7 @@ void ArenaTeamFormation::RunPass()
     for (auto it = _lost.begin(); it != _lost.end();)
     {
         ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(*it);
-        if (team && LadderMgr::IsTeamBusy(team))
+        if (team && !TeamActivity::Instance().MayTake(team, TeamActivity::Use::Members))
         {
             ++it;
             continue;

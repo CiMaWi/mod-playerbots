@@ -23,7 +23,6 @@
 #include "LadderTeams.h"
 #include "LoadoutGrantRules.h"
 #include "Log.h"
-#include "Matchmaker.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -33,6 +32,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 
@@ -40,7 +40,6 @@ namespace
 {
 constexpr uint32 CheckIntervalMs = 1000;
 constexpr uint32 RelogoutIntervalMs = 10 * IN_MILLISECONDS;  // a member still online after the logouts
-constexpr size_t MaxContacts = 10000;
 constexpr uint32 DefaultGmPinMinutes = 60;
 constexpr uint32 MaxGmPinMinutes = 7 * 24 * 60;
 
@@ -64,58 +63,6 @@ bool Refuse(ChatHandler* handler, std::string const& message)
 }
 
 }  // namespace
-
-// Invited from a queue: the slot's instance id (STATUS_WAIT_JOIN). Player::IsInvitedForBattlegroundInstance() without
-// an id is set only at the port accept, when the player is already in the battleground
-bool LadderMgr::HasBattlegroundInvite(Player* player)
-{
-    for (uint32 i = 0; i < PLAYER_MAX_BATTLEGROUND_QUEUES; ++i)
-    {
-        BattlegroundQueueTypeId const queueTypeId = player->GetBattlegroundQueueTypeId(i);
-        if (queueTypeId != BATTLEGROUND_QUEUE_NONE && player->IsInvitedForBattlegroundQueueType(queueTypeId))
-            return true;
-    }
-
-    return false;
-}
-
-// The core's leave-queue path (WorldSession::HandleBattleFieldPortOpcode, action 0) for every queue the player is in
-// but not invited from. World thread (the queue update runs there too). A rated group not invited yet leaves as a
-// whole (BattlegroundQueue::RemovePlayer); without an invite the leave counts no loss and writes no deserter row
-void LadderMgr::LeaveBattlegroundQueues(Player* player, char const* reason)
-{
-    for (uint32 i = 0; i < PLAYER_MAX_BATTLEGROUND_QUEUES; ++i)
-    {
-        BattlegroundQueueTypeId const queueTypeId = player->GetBattlegroundQueueTypeId(i);
-        if (queueTypeId == BATTLEGROUND_QUEUE_NONE || player->IsInvitedForBattlegroundQueueType(queueTypeId))
-            continue;
-
-        BattlegroundQueue& queue = sBattlegroundMgr->GetBattlegroundQueue(queueTypeId);
-        GroupQueueInfo ginfo;
-        bool const queued = queue.GetPlayerGroupInfoData(player->GetGUID(), &ginfo);
-        if (queued)
-            queue.RemovePlayer(player->GetGUID(), true);
-
-        player->RemoveBattlegroundQueueId(queueTypeId);
-        if (!queued)
-            continue;
-
-        if (Battleground* bg = sBattlegroundMgr->GetBattlegroundTemplate(ginfo.BgTypeId))
-        {
-            WorldPacket data;
-            sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, bg, i, STATUS_NONE, 0, 0, 0, TEAM_NEUTRAL);
-            player->SendDirectMessage(&data);
-        }
-
-        // As the port handler: a battleground queue is updated, an arena queue is not
-        if (!ginfo.ArenaType)
-            sBattlegroundMgr->ScheduleQueueUpdate(ginfo.ArenaMatchmakerRating, ginfo.ArenaType, queueTypeId,
-                                                  ginfo.BgTypeId, BattlegroundBracketId(ginfo.BracketId));
-
-        LOG_INFO("playerbots", "Ladder: {} left the {} queue ({})", player->GetName(),
-                 ginfo.ArenaType ? "arena" : "battleground", reason);
-    }
-}
 
 namespace
 {
@@ -250,45 +197,6 @@ char const* LadderMgr::StateName(State state)
     return "unknown";
 }
 
-bool LadderMgr::GroupedWithRealPlayer(Player* player)
-{
-    // In a battleground the original group is the player's own one
-    for (Group* group : {player->GetGroup(), player->GetOriginalGroup()})
-    {
-        if (!group)
-            continue;
-
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->GetSource();
-            if (member && !GET_PLAYERBOT_AI(member))
-                return true;
-        }
-    }
-
-    return false;
-}
-
-// The live part of the pin: what the member does with a real player now, or nullptr
-char const* LadderMgr::WithRealPlayer(Player* player)
-{
-    if (GroupedWithRealPlayer(player))
-        return "is grouped with";
-
-    if (player->duel && player->duel->Opponent && IsRealPlayer(player->duel->Opponent))
-        return "duels";
-
-    if (Player* trader = player->GetTrader(); trader && IsRealPlayer(trader))
-        return "trades with";
-
-    if (Battleground* bg = player->GetBattleground())
-        for (auto const& [guid, other] : bg->GetPlayers())
-            if (other && IsRealPlayer(other))
-                return "is in a battleground or arena with";
-
-    return nullptr;
-}
-
 void LadderMgr::SetState(Move& move, State state)
 {
     bool const wasBusy = IsBusy(move.Current);
@@ -298,43 +206,6 @@ void LadderMgr::SetState(Move& move, State state)
         ++_busy;
     else if (wasBusy && !isBusy && _busy)
         --_busy;
-}
-
-void LadderMgr::SetBlocked(uint32 teamId, bool blocked)
-{
-    std::lock_guard<std::mutex> guard(_blockedLock);
-    if (blocked)
-        _blockedTeams.insert(teamId);
-    else
-        _blockedTeams.erase(teamId);
-
-    _anyBlocked.store(!_blockedTeams.empty(), std::memory_order_relaxed);
-}
-
-bool LadderMgr::IsQueueBlocked(Player* bot)
-{
-    // Drained: every arena team member is blocked, the set is not needed
-    if (_draining.load(std::memory_order_relaxed))
-    {
-        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
-            if (bot->GetArenaTeamId(slot))
-                return true;
-
-        return false;
-    }
-
-    if (!_anyBlocked.load(std::memory_order_relaxed))
-        return false;
-
-    std::lock_guard<std::mutex> guard(_blockedLock);
-    for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
-    {
-        uint32 const teamId = bot->GetArenaTeamId(slot);
-        if (teamId && _blockedTeams.contains(teamId))
-            return true;
-    }
-
-    return false;
 }
 
 // Lets the members of a move log in again through the random bot manager (arena role: hosts them)
@@ -366,7 +237,7 @@ void LadderMgr::CancelDepart(uint32 teamId, Move& move, State state, std::string
         WriteRoster(teamId, move.Members, false);
 
     ReleaseMembers(teamId, move);
-    SetBlocked(teamId, false);
+    TeamActivity::Instance().EndMove(teamId);
     SetState(move, state);
     move.Note = note;
 }
@@ -402,6 +273,7 @@ void LadderMgr::Fail(uint32 teamId, std::string const& reason)
 {
     Move& move = _moves[teamId];
     SetState(move, State::Failed);
+    TeamActivity::Instance().EndMove(teamId);
     move.Note = reason;
     LOG_WARN("playerbots", "Ladder: arena team {} failed: {}", teamId, reason);
 }
@@ -453,7 +325,7 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
 
     // Also once the logouts have started: a contact noted for an offline member, a GM pin
     std::string reason;
-    if (IsTeamPinned(team, &reason))
+    if (TeamActivity::Instance().IsPinned(team, &reason))
     {
         CancelDepart(teamId, move, State::Failed, Acore::StringFormat("depart cancelled: pinned ({})", reason));
         LOG_INFO("playerbots", "Ladder: arena team {} failed: {}", teamId, move.Note);
@@ -480,7 +352,7 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
         for (ArenaTeamMember const& member : team->GetMembers())
         {
             Player* player = ObjectAccessor::FindConnectedPlayer(member.Guid);
-            if (player && (player->InBattleground() || HasBattlegroundInvite(player)))
+            if (player && (player->InBattleground() || TeamActivity::HasBattlegroundInvite(player)))
             {
                 move.Note = Acore::StringFormat("waits: {} is invited to or in a battleground", member.Name);
                 return;
@@ -489,11 +361,11 @@ void LadderMgr::UpdateDeparting(uint32 teamId, Move& move)
 
         // A member merely queued leaves its queues now, so no invite reaches it before its logout lands, and a team
         // without an opponent on this server does not wait forever. It does not queue again while the team departs
-        // (IsQueueBlocked)
+        // (TeamActivity::IsQueueBlocked)
         for (ArenaTeamMember const& member : team->GetMembers())
         {
             if (Player* player = ObjectAccessor::FindConnectedPlayer(member.Guid))
-                LeaveBattlegroundQueues(player, "its team departs");
+                TeamActivity::LeaveBattlegroundQueues(player, "its team departs");
         }
 
         for (ArenaTeamMember const& member : team->GetMembers())
@@ -673,7 +545,7 @@ void LadderMgr::FinishArrive(uint32 teamId, ArenaTeam* team)
     Move& move = _moves[teamId];
     WriteRoster(teamId, move.Members, false);
     ReleaseMembers(teamId, move);
-    SetBlocked(teamId, false);
+    TeamActivity::Instance().EndMove(teamId);
     if (BotArenaTeams& store = BotArenaTeams::Instance(); store.PurposeOf(teamId) == ArenaTeamPurpose::None)
         store.SetPurpose(team, ArenaTeamPurpose::Ladder);
 
@@ -719,8 +591,9 @@ bool LadderMgr::HandleDepartCommand(ChatHandler* handler, char const* args)
     }
 
     std::string reason;
-    if (mgr.IsTeamPinned(team, &reason))
-        return Refuse(handler, Acore::StringFormat("Team {}: pinned ({})", *teamId, reason));
+    if (!TeamActivity::Instance().MayTake(team, TeamActivity::Use::Depart, &reason) ||
+        !TeamActivity::Instance().StartMove(*teamId))
+        return Refuse(handler, Acore::StringFormat("Team {}: {}", *teamId, reason));
 
     Move& move = mgr._moves[*teamId];
     mgr.ReleaseMembers(*teamId, move);
@@ -728,7 +601,6 @@ bool LadderMgr::HandleDepartCommand(ChatHandler* handler, char const* args)
     move.LogoutIssuedMs = 0;
     move.Note = "waits until no member is invited to or in a battleground";
     mgr.SetState(move, State::Departing);
-    mgr.SetBlocked(*teamId, true);
     handler->PSendSysMessage("Team {} <{}> rating {} departing: {}", *teamId, team->GetName(), team->GetRating(),
                              move.Note);
     LOG_INFO("playerbots", "Ladder: arena team {} <{}> departing", *teamId, team->GetName());
@@ -764,6 +636,9 @@ bool LadderMgr::HandleArriveCommand(ChatHandler* handler, char const* args)
         for (ArenaTeamMember const& member : loaded->GetMembers())
             if (ObjectAccessor::FindConnectedPlayer(member.Guid))
                 return Refuse(handler, Acore::StringFormat("Team {} is loaded and {} is online", *teamId, member.Name));
+
+    if (!TeamActivity::Instance().StartMove(*teamId))
+        return Refuse(handler, Acore::StringFormat("Team {} is held by the matchmaker", *teamId));
 
     Move& move = mgr._moves[*teamId];
     move.WaitedMs = 0;
@@ -801,7 +676,7 @@ bool LadderMgr::HandleStatusCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage("Ladder role {} (server {}); moves {}; {} pending; queues {}; random bots online {} of {}",
                              RoleName(sPlayerbotAIConfig.Ladder.Role), serverId.empty() ? "unnamed" : serverId,
                              MovesOn() ? "on" : "off", mgr._busy,
-                             mgr._draining.load(std::memory_order_relaxed) ? "drained" : "open",
+                             TeamActivity::Instance().IsDraining() ? "drained" : "open",
                              sRandomPlayerbotMgr.GetPlayerbotsCount(), sRandomPlayerbotMgr.GetMaxAllowedBotCount());
 
     uint32 arenas = 0;
@@ -850,93 +725,11 @@ bool LadderMgr::HandleStatusCommand(ChatHandler* handler, char const* args)
     if (team)
     {
         std::string reason;
-        bool const pinned = mgr.IsTeamPinned(team, &reason);
-        handler->PSendSysMessage("#{} {}, {}", *teamId, IsTeamBusy(team) ? "busy" : "not busy",
-                                 pinned ? "pinned (" + reason + ")" : "not pinned");
+        TeamActivity::Instance().StateOf(team, &reason);
+        handler->PSendSysMessage("#{} {}", *teamId, reason);
     }
 
     return true;
-}
-
-void LadderMgr::NoteContact(uint32 botLowGuid, uint32 now)
-{
-    if (!sPlayerbotAIConfig.Ladder.ContactMinutes || !MovesOn())
-        return;
-
-    PLAYERBOT_CHECK_WORLD_THREAD("LadderMgr::NoteContact");
-    if (_contacts.size() >= MaxContacts && !_contacts.contains(botLowGuid))
-    {
-        PruneContacts(now);
-        if (_contacts.size() >= MaxContacts)
-            return;
-    }
-
-    _contacts[botLowGuid] = now;
-}
-
-void LadderMgr::PruneContacts(uint32 now)
-{
-    uint32 const window = sPlayerbotAIConfig.Ladder.ContactMinutes * MINUTE;
-    std::erase_if(_contacts, [now, window](auto const& contact) { return now - contact.second >= window; });
-    std::erase_if(_gmPins, [now](auto const& pin) { return now >= pin.second; });
-}
-
-bool LadderMgr::IsTeamPinned(ArenaTeam* team, std::string* reason) const
-{
-    uint32 const now = UnixNow();
-    if (auto const it = _gmPins.find(team->GetId()); it != _gmPins.end() && now < it->second)
-    {
-        if (reason)
-            *reason = Acore::StringFormat("GM pin, {} s left", it->second - now);
-
-        return true;
-    }
-
-    uint32 const window = sPlayerbotAIConfig.Ladder.ContactMinutes * MINUTE;
-    for (ArenaTeamMember const& member : team->GetMembers())
-    {
-        if (Player* player = ObjectAccessor::FindConnectedPlayer(member.Guid))
-        {
-            if (char const* what = WithRealPlayer(player))
-            {
-                if (reason)
-                    *reason = Acore::StringFormat("{} {} a real player", member.Name, what);
-
-                return true;
-            }
-        }
-
-        auto const it = _contacts.find(member.Guid.GetCounter());
-        if (it != _contacts.end() && now - it->second < window)
-        {
-            if (reason)
-                *reason = Acore::StringFormat("{} had a direct contact with a real player {} s ago", member.Name,
-                                              now - it->second);
-
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool LadderMgr::IsTeamBusy(ArenaTeam* team)
-{
-    if (Matchmaker::Instance().IsReserved(team->GetId()))
-        return true;
-
-    for (ArenaTeamMember const& member : team->GetMembers())
-        if (Player* player = ObjectAccessor::FindConnectedPlayer(member.Guid))
-            if (player->InBattleground() || player->InBattlegroundQueue())
-                return true;
-
-    return false;
-}
-
-bool LadderMgr::IsMoving(uint32 teamId) const
-{
-    auto const it = _moves.find(teamId);
-    return it != _moves.end() && IsBusy(it->second.Current);
 }
 
 bool LadderMgr::HandleTeamsCommand(ChatHandler* handler, char const* args)
@@ -948,17 +741,18 @@ bool LadderMgr::HandleTeamsCommand(ChatHandler* handler, char const* args)
     if (!filter.empty() && !onlyPinned && !onlyBusy)
         return Refuse(handler, "Usage: .playerbots ladder teams [pinned|busy]");
 
-    LadderMgr& mgr = Instance();
+    LadderMgr const& mgr = Instance();
+    TeamActivity& activity = TeamActivity::Instance();
     uint32 const now = UnixNow();
     uint32 const start = static_cast<uint32>(GameTime::GetStartTime().count());
-    mgr.PruneContacts(now);
     uint32 busyTeams = 0;
     uint32 pinnedTeams = 0;
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
     {
         std::string reason;
-        bool const pinned = mgr.IsTeamPinned(team, &reason);
-        bool const busy = IsTeamBusy(team);
+        bool const pinned = activity.IsPinned(team, &reason);
+        TeamActivity::State const does = activity.StateOf(team);
+        bool const busy = does != TeamActivity::State::Free && does != TeamActivity::State::Pinned;
         if (pinned)
             ++pinnedTeams;
 
@@ -990,8 +784,8 @@ bool LadderMgr::HandleTeamsCommand(ChatHandler* handler, char const* args)
     }
 
     handler->PSendSysMessage("{} teams in memory: {} busy, {} pinned; {} recent contacts; queues {}",
-                             sArenaTeamMgr->GetArenaTeams().size(), busyTeams, pinnedTeams, mgr._contacts.size(),
-                             mgr._draining.load(std::memory_order_relaxed) ? "drained" : "open");
+                             sArenaTeamMgr->GetArenaTeams().size(), busyTeams, pinnedTeams, activity.ContactCount(),
+                             TeamActivity::Instance().IsDraining() ? "drained" : "open");
     return true;
 }
 
@@ -1009,15 +803,13 @@ bool LadderMgr::HandlePinCommand(ChatHandler* handler, char const* args)
     if (!teamId || !minutes || *minutes > MaxGmPinMinutes)
         return Refuse(handler, "Usage: .playerbots ladder pin <arenaTeamId> [minutes, default 60; 0 unpins]");
 
-    LadderMgr& mgr = Instance();
+    TeamActivity::Instance().Pin(*teamId, *minutes ? UnixNow() + *minutes * MINUTE : 0);
     if (!*minutes)
     {
-        mgr._gmPins.erase(*teamId);
         handler->PSendSysMessage("Team {}: GM pin removed", *teamId);
         return true;
     }
 
-    mgr._gmPins[*teamId] = UnixNow() + *minutes * MINUTE;
     handler->PSendSysMessage(
         "Team {} pinned for {} min; a depart still waiting for its members is cancelled (one that is saving completes)",
         *teamId, *minutes);
@@ -1031,7 +823,7 @@ bool LadderMgr::HandleDrainCommand(ChatHandler* handler, char const* /*args*/)
     if (!MovesOn())
         return Refuse(handler, MovesOffText);
 
-    Instance()._draining.store(true, std::memory_order_relaxed);
+    TeamActivity::Instance().SetDraining(true);
     handler->SendSysMessage("Ladder drained: no arena team member queues; queued members and matches carry on");
     LOG_INFO("playerbots", "Ladder: drained");
     return true;
@@ -1043,7 +835,7 @@ bool LadderMgr::HandleUndrainCommand(ChatHandler* handler, char const* /*args*/)
     if (!MovesOn())
         return Refuse(handler, MovesOffText);
 
-    Instance()._draining.store(false, std::memory_order_relaxed);
+    TeamActivity::Instance().SetDraining(false);
     handler->SendSysMessage("Ladder undrained: arena team members queue again");
     LOG_INFO("playerbots", "Ladder: undrained");
     return true;

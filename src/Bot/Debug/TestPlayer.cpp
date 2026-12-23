@@ -31,7 +31,6 @@
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GroupPurposeMgr.h"
-#include "LadderMgr.h"
 #include "Log.h"
 #include "Matchmaker.h"
 #include "MotionMaster.h"
@@ -44,6 +43,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "TestPlayerConfig.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -1124,7 +1124,7 @@ bool TestPlayerMgr::Character::ArenaQueue(ChatHandler* handler, std::string cons
                     members.push_back(member);
 
         for (Player* member : members)
-            LadderMgr::LeaveBattlegroundQueues(member, "the test player left the queue");
+            TeamActivity::LeaveBattlegroundQueues(member, "the test player left the queue");
 
         handler->PSendSysMessage("Test player {} left its queues", _name);
         LOG_INFO("playerbots", "TestPlayer: {} left its queues", _name);

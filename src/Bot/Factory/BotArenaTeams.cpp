@@ -33,6 +33,7 @@
 #include "PvpTestRecord.h"
 #include "Random.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "World.h"
@@ -193,9 +194,10 @@ void BotArenaTeams::Sweep()
     if (ladder.IsHostedOnly())
         return;
 
+    TeamActivity const& activity = TeamActivity::Instance();
     std::vector<uint32> gone;
     for (auto const& [teamId, row] : _teams)
-        if (!sArenaTeamMgr->GetArenaTeamById(teamId) && !ladder.IsAwayTeam(teamId) && !ladder.IsMoving(teamId))
+        if (!sArenaTeamMgr->GetArenaTeamById(teamId) && !ladder.IsAwayTeam(teamId) && !activity.IsMoving(teamId))
             gone.push_back(teamId);
 
     for (uint32 const teamId : gone)
@@ -205,7 +207,7 @@ void BotArenaTeams::Sweep()
     std::vector<ArenaTeam*> headless;
     for (auto const& [teamId, row] : _teams)
         if (ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
-            team && !ladder.IsMoving(teamId) && !team->IsMember(team->GetCaptain()))
+            team && !activity.IsMoving(teamId) && !team->IsMember(team->GetCaptain()))
             headless.push_back(team);
 
     for (ArenaTeam* team : headless)

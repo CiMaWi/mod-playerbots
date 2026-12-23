@@ -663,6 +663,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "team-activity-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "team-activity: \\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",

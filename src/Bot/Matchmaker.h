@@ -12,7 +12,6 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "Define.h"
@@ -74,8 +73,6 @@ public:
     void OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool rated, uint32 matchmakerRating);
     // World thread; returns at once while no request is pending
     void Update(uint32 diff);
-    // World thread: a team the matchmaker picked, until its match ends or it left the queue
-    bool IsReserved(uint32 teamId) const { return !_reserved.empty() && _reserved.contains(teamId); }
 
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleCandidatesCommand(ChatHandler* handler, char const* args);
@@ -160,7 +157,6 @@ private:
     std::atomic<bool> _hasIncoming{false};
     // World thread only
     std::vector<Request> _requests;
-    std::unordered_set<uint32> _reserved;
     std::unordered_map<ObjectGuid, std::vector<uint32>> _recent;  // per real player, oldest first
     std::deque<PickRecord> _picks;
     uint32 _pickSerial = 0;

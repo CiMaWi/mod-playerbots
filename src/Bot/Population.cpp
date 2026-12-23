@@ -51,6 +51,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "World.h"
@@ -2093,7 +2094,7 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS && !facts.ladderMoving; ++slot)
     {
         uint32 const teamId = bot->GetArenaTeamId(slot);
-        facts.ladderMoving = teamId && LadderMgr::Instance().IsMoving(teamId);
+        facts.ladderMoving = teamId && TeamActivity::Instance().IsMoving(teamId);
     }
 
     Map* map = bot->FindMap();

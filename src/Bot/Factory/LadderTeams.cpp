@@ -30,6 +30,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "World.h"
 #include "WorldSession.h"
@@ -62,7 +63,7 @@ std::vector<ArenaTeam*> LadderTeams::ShortTeams()
     std::vector<ArenaTeam*> teams;
     for (uint8 const type : Types)
         for (ArenaTeam* team : BotArenaTeams::Instance().InMemory(type, ArenaTeamPurpose::Ladder))
-            if (team->GetMembersSize() < type && !LadderMgr::Instance().IsMoving(team->GetId()))
+            if (team->GetMembersSize() < type && !TeamActivity::Instance().IsMoving(team->GetId()))
                 teams.push_back(team);
 
     return teams;
@@ -293,7 +294,8 @@ uint32 LadderTeams::Refill(std::array<Pool, 2>& pools)
     {
         CharacterCacheEntry const* captain = sCharacterCache->GetCharacterCacheByGuid(team->GetCaptain());
         TeamId const faction = captain ? Player::TeamIdForRace(captain->Race) : TEAM_NEUTRAL;
-        if ((faction != TEAM_ALLIANCE && faction != TEAM_HORDE) || LadderMgr::IsTeamBusy(team))
+        if ((faction != TEAM_ALLIANCE && faction != TEAM_HORDE) ||
+            !TeamActivity::Instance().MayTake(team, TeamActivity::Use::Members))
             continue;
 
         PartnerRules::Field const field = store.FieldOf(static_cast<uint8>(team->GetType()));

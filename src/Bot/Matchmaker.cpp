@@ -29,7 +29,6 @@
 #include "Group.h"
 #include "LFGMgr.h"
 #include "LadderConfig.h"
-#include "LadderMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -42,6 +41,7 @@
 #include "ScriptMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
 #include "WorldPacket.h"
@@ -109,8 +109,8 @@ char const* BusyReason(Player* member)
     if (member->IsBeingTeleported())
         return "is teleporting";
 
-    if (LadderMgr::Instance().IsQueueBlocked(member))
-        return "may not queue (its team departs or the ladder is drained)";
+    if (TeamActivity::Instance().IsDraining())
+        return "may not queue (the ladder is drained)";
 
     return nullptr;
 }
@@ -517,7 +517,7 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
     request.Captain = request.Members.front();
     std::vector<ObjectGuid> const others(request.Members.begin() + 1, request.Members.end());
 
-    _reserved.insert(request.TeamId);
+    TeamActivity::Instance().Reserve(request.TeamId);
     uint32 const keep = sPlayerbotAIConfig.Ladder.Matchmaker.RecentOpponents;
     for (ObjectGuid const& guid : request.Source.RealMembers)
     {
@@ -562,7 +562,7 @@ void Matchmaker::Release(Request& request, bool dequeue)
     if (dequeue)
         for (ObjectGuid const& guid : request.Members)
             if (Player* member = ObjectAccessor::FindConnectedPlayer(guid))
-                LadderMgr::LeaveBattlegroundQueues(member, "the matchmaker withdrew its team");
+                TeamActivity::LeaveBattlegroundQueues(member, "the matchmaker withdrew its team");
 
     // Dissolve the group the matchmaker formed, if it still stands as formed
     Player* captain = ObjectAccessor::FindConnectedPlayer(request.Captain);
@@ -573,7 +573,7 @@ void Matchmaker::Release(Request& request, bool dequeue)
             { return std::find(request.Members.begin(), request.Members.end(), slot.guid) != request.Members.end(); }))
         group->Disband();
 
-    _reserved.erase(request.TeamId);
+    TeamActivity::Instance().Unreserve(request.TeamId);
     request.TeamId = 0;
     request.Captain.Clear();
     request.Members.clear();
@@ -638,7 +638,7 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
     Battleground* bgt = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_AA);
     PvPDifficultyEntry const* leaderBracket =
         leader && bgt ? GetBattlegroundBracketByLevel(bgt->GetMapId(), leader->GetLevel()) : nullptr;
-    LadderMgr& ladder = LadderMgr::Instance();
+    TeamActivity const& activity = TeamActivity::Instance();
     bool const poolOnly = sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly;
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
     {
@@ -652,14 +652,12 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
         CandidateTeam entry;
         entry.Team = team;
         std::string reason;
-        if (Instance().IsReserved(id))
-            reason = "picked by the matchmaker";
-        else if (ladder.IsMoving(id))
-            reason = "moving between servers";
-        else if (LadderMgr::IsTeamBusy(team))
-            reason = "a member is in a battleground or its queue";
-        else
+        TeamActivity::State const does = activity.StateOf(team, &reason);
+        candidate.Pinned = does == TeamActivity::State::Pinned;
+        std::string const pinReason = candidate.Pinned ? reason : "";
+        if (does == TeamActivity::State::Free || candidate.Pinned)
         {
+            reason.clear();
             std::vector<ArenaTeamMember const*> order;
             for (ArenaTeamMember const& member : team->GetMembers())
             {
@@ -710,10 +708,8 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
             candidate.Mmr = AverageMmr(team);
 
         candidate.Busy = !reason.empty();
-        std::string pinReason;
-        candidate.Pinned = ladder.IsTeamPinned(team, reasons ? &pinReason : nullptr);
         if (reasons)
-            reasons->push_back(candidate.Busy ? "busy: " + reason : candidate.Pinned ? "pinned: " + pinReason : "free");
+            reasons->push_back(candidate.Busy ? "busy: " + reason : candidate.Pinned ? pinReason : "free");
 
         candidates.push_back(candidate);
         teams.push_back(std::move(entry));
@@ -726,7 +722,7 @@ bool Matchmaker::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     Matchmaker& matchmaker = Instance();
     handler->PSendSysMessage(
         "Matchmaker {}: skirmish {}, delay {}-{} s, window {} + {}/s, width {}, {} recent opponents skipped, timeout "
-        "{} s, {} picks per queue, {}; {} requests, {} teams picked",
+        "{} s, {} picks per queue, {}; {} requests",
         sPlayerbotAIConfig.Ladder.Matchmaker.Enable ? "on" : "off",
         sPlayerbotAIConfig.Ladder.Matchmaker.Skirmish ? "on" : "off",
         sPlayerbotAIConfig.Ladder.Matchmaker.DelayMinSeconds, sPlayerbotAIConfig.Ladder.Matchmaker.DelayMaxSeconds,
@@ -734,7 +730,7 @@ bool Matchmaker::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
         sPlayerbotAIConfig.Ladder.Matchmaker.MmrWidth, sPlayerbotAIConfig.Ladder.Matchmaker.RecentOpponents,
         sPlayerbotAIConfig.Ladder.Matchmaker.TimeoutSeconds, sPlayerbotAIConfig.Ladder.Matchmaker.MaxPicks,
         sPlayerbotAIConfig.Ladder.Matchmaker.PoolOnly ? "ladder teams" : "every random bot team",
-        matchmaker._requests.size(), matchmaker._reserved.size());
+        matchmaker._requests.size());
 
     uint32 const now = getMSTime();
     for (Request const& request : matchmaker._requests)

@@ -14,7 +14,6 @@
 #include "Event.h"
 #include "GameTime.h"
 #include "LadderConfig.h"
-#include "LadderMgr.h"
 #include "LoneKeys.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotOperations.h"
@@ -22,6 +21,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "RandomPlayerbotFactory.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 
 namespace
@@ -355,7 +355,7 @@ bool BGJoinAction::isUseful()
         return false;
 
     // Ladder moves (Playerbots.Ladder.Role): a member of a departing arena team does not queue
-    if (LadderMgr::Instance().IsQueueBlocked(bot))
+    if (TeamActivity::Instance().IsQueueBlocked(bot))
         return false;
 
     // do not try right after login

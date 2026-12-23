@@ -21,7 +21,6 @@
 #include "BotProfileMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
-#include "LadderMgr.h"
 #include "LoadoutGrantRules.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -31,6 +30,7 @@
 #include "PlayerbotTextMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "StringConvert.h"
+#include "TeamActivity.h"
 #include "ThreadCheck.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -212,9 +212,8 @@ void ArenaRecruit::ProcessInvite(ObjectGuid botGuid, ObjectGuid inviterGuid)
                 if (ArenaTeam* ownTeam = sArenaTeamMgr->GetArenaTeamById(id))
                     own.push_back(ownTeam);
 
-        LadderMgr const& ladder = LadderMgr::Instance();
-        if (std::any_of(own.begin(), own.end(), [&ladder](ArenaTeam* ownTeam)
-                        { return LadderMgr::IsTeamBusy(ownTeam) || ladder.IsMoving(ownTeam->GetId()); }))
+        if (std::any_of(own.begin(), own.end(), [](ArenaTeam* ownTeam)
+                        { return !TeamActivity::Instance().MayTake(ownTeam, TeamActivity::Use::Members); }))
         {
             SayText(bot, "arena_team_recruit_busy", "My team is in the middle of a match. Ask me again afterwards.");
             WorldPacket data(CMSG_ARENA_TEAM_DECLINE);
