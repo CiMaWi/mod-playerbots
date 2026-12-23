@@ -126,6 +126,8 @@ float GraveyardYards(WorldObject const* object)
 void DropFightTarget(PlayerbotAI* botAI, Player* bot)
 {
     bot->AttackStop();
+    // Its shots repeat by themselves: a mage that left untouched stood there and kept both in combat with its wand
+    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
     // A player's selection outlives AttackStop; another bot reads it as an attack (LeftAlone)
     bot->SetSelection(ObjectGuid::Empty);
     botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
