@@ -29,13 +29,14 @@
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "DBCStores.h"
-#include "DefensiveTacticStrategy.h"
 #include "Engine.h"
 #include "FleeRules.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
+#include "GroupIntentsBot.h"
+#include "HiddenMemory.h"
 #include "Item.h"
 #include "ItemOfferRules.h"
 #include "ItemSpendRules.h"
@@ -48,9 +49,11 @@
 #include "ObjectMgr.h"
 #include "PlannerService.h"
 #include "Player.h"
+#include "PlayerTargetPick.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -71,6 +74,9 @@ constexpr std::uint32_t OFFER_MS = 1000;       // the fight's offer is made agai
 constexpr std::uint32_t BLOCK_MS = 10000;      // an entry Check refused is not offered again for this long
 constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a unit of the situation
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
+constexpr std::uint32_t TEAM_MS = 500;         // [E] the team's part in a fight against players is read this often
+constexpr std::uint32_t EXHAUSTION = 57723;    // the lock-out after Heroism, Bloodlust's is SATED
+constexpr std::uint32_t SATED = 57724;
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
 constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
@@ -300,6 +306,23 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
                                 (group && victim->IsPlayer() && victim->IsAlive() &&
                                  group->IsMember(victim->GetGUID()) && bot->IsWithinDistInMap(victim, FRIEND_YARDS)));
     return true;
+}
+
+// A hidden enemy of the fight as the bot remembers it. Whom it attacks now is not known, so it waits
+void AddRecalled(Situation& situation, HiddenRules::Recalled const& recalled)
+{
+    if (situation.unitCount >= MAX_NEAR)
+        return;
+    NearUnit& listed = situation.units[situation.unitCount++];
+    listed.guid = recalled.guid;
+    listed.x = recalled.disc.x;
+    listed.y = recalled.disc.y;
+    listed.z = recalled.disc.z;
+    listed.level = recalled.level;
+    listed.rank = Rank::Player;
+    listed.healthPct = recalled.healthPct;
+    listed.inFight = true;
+    listed.recalled = true;
 }
 
 // WI18: a member's body lies where it died (not released: a ghost stands at the graveyard)
@@ -616,13 +639,9 @@ bool Guarded(Unit* target)
             target->GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN) <= CooldownRules::GUARD_TAKEN);
 }
 
-// The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
-// reason changes; none before the sample holds an enemy of the fight, nothing formatted while the world log is off
-void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Facts const& facts,
-                     CooldownRules::Result const& result)
+// Whether this verdict on the spell is the fight's first or another than the last
+bool NewVerdict(BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result)
 {
-    if (facts.fightS <= 0.0f)
-        return;
     if (usable.bigFight != usable.fightSerial)
     {
         usable.bigFight = usable.fightSerial;
@@ -633,14 +652,22 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
     while (slot < BIG_NOTED && usable.bigSpells[slot] && usable.bigSpells[slot] != spellId)
         ++slot;
     if (slot == BIG_NOTED)
-        return;
+        return false;
     std::uint8_t const mark =
         static_cast<std::uint8_t>((result.use ? 0x80 : 0) | (static_cast<std::uint8_t>(result.reason) + 1));
     if (usable.bigSpells[slot] == spellId && usable.bigNoted[slot] == mark)
-        return;
+        return false;
     usable.bigSpells[slot] = spellId;
     usable.bigNoted[slot] = mark;
-    if (!WorldLog::Active())
+    return true;
+}
+
+// The big_cooldown row (CF.205, world-log.md): per fight and spell at the first verdict, again when the choice or its
+// reason changes; none before the sample holds an enemy of the fight, nothing formatted while the world log is off
+void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Facts const& facts,
+                     CooldownRules::Result const& result)
+{
+    if (facts.fightS <= 0.0f || !NewVerdict(usable, spellId, result) || !WorldLog::Active())
         return;
     float const place =
         static_cast<float>((facts.instance ? 1 : 0) | (DeadlyGround(bot, usable) ? 2 : 0) | (facts.recentHard ? 4 : 0));
@@ -654,6 +681,68 @@ void NoteBigCooldown(Player* bot, BotUsable& usable, std::uint32_t spellId, Cool
                        spellId);
 }
 
+// The same row in a fight against players (PvP targets VG9): `place` has bit 8, by which the readers keep the two apart
+void NoteBigAgainstPlayers(Player* bot, BotUsable& usable, std::uint32_t spellId, CooldownRules::Result const& result,
+                           float value, float passes, float reachS)
+{
+    if (!NewVerdict(usable, spellId, result) || !WorldLog::Active())
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::BigCooldown, result.use ? "use" : "hold",
+                       CooldownRules::ReasonName(result.reason), value,
+                       {{"passes", passes * 100.0f},
+                        {"reach", reachS},
+                        {"health", bot->GetHealthPct()},
+                        {"place", 8.0f + (bot->GetMap()->Instanceable() ? 1.0f : 0.0f)},
+                        {"ready", bot->GetSpellHistory()->HasCooldown(spellId) ? 0.0f : 1.0f}},
+                       spellId);
+}
+
+// A haste for the whole raid around the caster (Bloodlust, Heroism), by its effect; radius: how far it goes, 0 when the
+// spell names none
+bool TeamHaste(SpellInfo const* info, Player* bot, float& radius)
+{
+    for (SpellEffectInfo const& effect : info->Effects)
+    {
+        bool const haste = effect.ApplyAuraName == SPELL_AURA_HASTE_SPELLS ||
+                           effect.ApplyAuraName == SPELL_AURA_MOD_MELEE_RANGED_HASTE ||
+                           effect.ApplyAuraName == SPELL_AURA_MELEE_SLOW ||
+                           effect.ApplyAuraName == SPELL_AURA_MOD_ATTACKSPEED;
+        if (!haste || effect.TargetA.GetTarget() != TARGET_UNIT_CASTER_AREA_RAID)
+            continue;
+        radius = effect.HasRadius() ? effect.CalcRadius(bot) : 0.0f;
+        return true;
+    }
+    return false;
+}
+
+// PvP targets VG11 (3.7): who of the team near gains from the haste, read again after TEAM_MS. False when nobody of it
+// fights a player
+bool TeamAgainstPlayers(Player* bot, BotUsable& usable, float radius)
+{
+    std::uint32_t const nowMs = getMSTime();
+    if (usable.teamMs && getMSTimeDiff(usable.teamMs, nowMs) < TEAM_MS)
+        return usable.teamFights;
+    usable.teamMs = nowMs;
+    CooldownRules::TeamFacts& team = usable.team;
+    team = {};
+    bool& fights = usable.teamFights;
+    fights = false;
+    for (Player* member : ReachRule::MembersInReach(bot))
+    {
+        if (!member->IsAlive() || (radius > 0.0f && !bot->IsWithinDist(member, radius)))
+            continue;
+        Unit* const enemy = GroupIntents::EnemyPlayerOf(bot, member);
+        fights = fights || enemy;
+        if (!PlayerbotAI::IsDps(member))
+            continue;
+        ++team.dealers;
+        team.others = team.others || member != bot;
+        if (enemy && !member->HasAura(SATED) && !member->HasAura(EXHAUSTION) && TargetPick::MateActsOn(member, enemy))
+            ++team.able;
+    }
+    return fights;
+}
+
 // The big cooldown rule's facts for a spell (info nullptr: an item's or a racial's burst) in this fight, as the press
 // and the leave (AU22b) both ask them; reads only
 CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellInfo const* info,
@@ -664,7 +753,7 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
     facts.danger = std::max(fight.danger, fight.groupDanger);
     facts.fightS = fight.fightS;
     facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
-    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
+    facts.skill = botAI->GetBotSkill().Full() ? 0 : botAI->GetPvpSkill();
     facts.guid = bot->GetGUID().GetRawValue();
     facts.serial = usable.fightSerial;
     facts.caution = -usable.daring;
@@ -679,14 +768,6 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
 bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32_t spellId, FightDanger const& fight,
                 bool* holds)
 {
-    if (target && target->ToPlayer())
-    {
-        // against a player the Defensive tactic's hold decides, unchanged until DE §4 (CF.97)
-        bool const hold = DefensiveHoldsBurst(botAI, target);
-        if (holds)
-            *holds = hold;
-        return !hold;
-    }
     if (holds)
         *holds = false;
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
@@ -694,6 +775,31 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
         return true;  // a short spell is used when ready
 
     Player* bot = botAI->GetBot();
+    // PvP targets VG11: the team's haste is the team's question, whatever the caster's own target
+    bool const onPlayer = target && target->ToPlayer();
+    bool const cooling = info && bot->GetSpellHistory()->HasCooldown(spellId);
+    if (onPlayer && cooling)
+        return false;  // nothing to press: no reading, no row
+    float radius = 0.0f;
+    if (info && !cooling && TeamHaste(info, bot, radius) && (TeamAgainstPlayers(bot, usable, radius) || onPlayer))
+    {
+        CooldownRules::TeamFacts const& team = usable.team;
+        CooldownRules::Result const result = CooldownRules::DecideForTeam(team);
+        float const share = team.dealers ? static_cast<float>(team.able) / static_cast<float>(team.dealers) : 0.0f;
+        NoteBigAgainstPlayers(bot, usable, spellId, result, share * 100.0f, 0.0f, 0.0f);
+        return result.use;
+    }
+    if (onPlayer)
+    {
+        TargetPick::Press const press = TargetPick::PressOn(botAI, target);
+        CooldownRules::Result const result = CooldownRules::DecideForPlayer(press.passes, press.reaches);
+        if (spellId)
+            NoteBigAgainstPlayers(bot, usable, spellId, result, target->GetHealthPct(), press.passes, press.reachS);
+        if (holds)
+            *holds = !result.use;
+        return result.use;
+    }
+
     CooldownRules::Facts const facts = FactsOf(botAI, usable, info, fight);
     CooldownRules::Result const result = CooldownRules::Decide(
         facts, [bot, &usable]() { return DeadlyGround(bot, usable); }, [target]() { return Guarded(target); });
@@ -727,16 +833,25 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // the units: the current target first, the attackers, then the group's members near
     AiObjectContext* context = botAI->GetAiObjectContext();
     Unit* target = context->GetValue<Unit*>("current target")->Get();
+    if (!HiddenMemory::Shown(botAI, target))
+        target = nullptr;
     if (AddUnit(situation, bot, target))
         situation.target = 0;
     for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->Get())
-        AddUnit(situation, bot, botAI->GetUnit(guid));
-    // the players in PvP combat with the bot, FleeAttackersAction::Foes's source: a caster, or the pack behind a
-    // fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy, so "won")
+        if (Unit* const attacker = botAI->GetUnit(guid); HiddenMemory::Shown(botAI, attacker))
+            AddUnit(situation, bot, attacker);
+    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster, or
+    // the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy,
+    // so "won")
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;
-        if (other && other->IsAlive() && !other->IsTotem())
+        if (!other)
+            continue;
+        HiddenRules::Judged const judged = HiddenMemory::Judge(botAI, other);
+        if (judged.by == HiddenRules::Answer::Recalled)
+            AddRecalled(situation, judged.recalled);
+        else if (judged.by == HiddenRules::Answer::Live && other->IsAlive() && !other->IsTotem())
             AddUnit(situation, bot, other);
     }
     std::uint8_t const coverBits = CoverBitsOf(usable.fight);
@@ -890,6 +1005,18 @@ void MarkUsableDirty(PlayerbotAI* botAI)
         botAI->botUsable->dirty = true;
         botAI->botUsable->offerMs = 0;
     }
+}
+
+bool BurstOnPlayer(PlayerbotAI* botAI, std::uint32_t spellId)
+{
+    BotUsable const* const usable = botAI->botUsable.get();
+    if (!usable || usable->bigFight != usable->fightSerial)
+        return false;
+    std::uint8_t const mark = static_cast<std::uint8_t>(0x80 | (static_cast<int>(CooldownRules::Reason::Player) + 1));
+    for (std::size_t i = 0; i < BIG_NOTED; ++i)
+        if (usable->bigSpells[i] == spellId)
+            return usable->bigNoted[i] == mark;
+    return false;
 }
 
 bool BurstsNow(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId, bool* holds)
@@ -1174,7 +1301,7 @@ FightDanger FightDangerKnown(PlayerbotAI* botAI)
 bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
 {
     if (target && target->ToPlayer())
-        return false;  // the leave's Player scope answers such a fight; the press asks the Defensive tactic
+        return false;  // the leave's Player scope answers such a fight
     SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (spellId && !CombatRecord::BigCooldown(info))
         return true;
@@ -1182,6 +1309,10 @@ bool PressesForLeave(PlayerbotAI* botAI, Unit* target, std::uint32_t spellId)
     if (!usable)
         return false;
     Player* bot = botAI->GetBot();
+    // The press asks the team when a mate fights a player (BurstsWith)
+    float radius = 0.0f;
+    if (info && TeamHaste(info, bot, radius) && TeamAgainstPlayers(bot, *usable, radius))
+        return CooldownRules::DecideForTeam(usable->team).use;
     return CooldownRules::DecideForLeave(
                FactsOf(botAI, *usable, info, FightDangerKnown(botAI)),
                [bot, usable]() { return DeadlyGround(bot, *usable); }, [target]() { return Guarded(target); })
@@ -1318,11 +1449,11 @@ void TakeUsablePrints(PlayerbotAI* botAI, Player* bot)
         NearUnit const& unit = situation.units[i];
         LOG_INFO("playerbots",
                  "ITEM usable: {} unit #{} guid {} level {} rank {} health {:.0f} fight {} onBot {} controlled {} "
-                 "flees {} casts {} friendly {} yards {:.1f} rezPending {}",
+                 "flees {} casts {} friendly {} yards {:.1f} rezPending {} recalled {}",
                  name, i, ObjectGuid(unit.guid).GetCounter(), unit.level, static_cast<int>(unit.rank), unit.healthPct,
                  unit.inFight ? 1 : 0, unit.onBot ? 1 : 0, unit.controlled ? 1 : 0, unit.flees ? 1 : 0,
                  unit.casts ? 1 : 0, unit.friendly ? 1 : 0, bot->GetExactDist(unit.x, unit.y, unit.z),
-                 unit.rezPending ? 1 : 0);
+                 unit.rezPending ? 1 : 0, unit.recalled ? 1 : 0);
     }
 
     std::vector<UsableEntry> const& fight = usable->fight;

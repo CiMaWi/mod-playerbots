@@ -34,6 +34,7 @@
 #include "EngageTargetValue.h"
 #include "EstimatedLifetimeValue.h"
 #include "FightEnemiesValue.h"
+#include "FightListValue.h"
 #include "FishValues.h"
 #include "FleeAttackersAction.h"
 #include "Formations.h"
@@ -242,6 +243,7 @@ public:
         creators["balance"] = &ValueContext::balance;
         creators["attackers"] = &ValueContext::attackers;
         creators["fight enemies"] = &ValueContext::fight_enemies;
+        creators["fight list"] = &ValueContext::fight_list;
         creators["invalid target"] = &ValueContext::invalid_target;
         creators["combat"] = &ValueContext::combat;
         creators["lfg proposal"] = &ValueContext::lfg_proposal;
@@ -405,6 +407,7 @@ private:
     static UntypedValue* balance(PlayerbotAI* botAI) { return new BalancePercentValue(botAI); }
     static UntypedValue* attackers(PlayerbotAI* botAI) { return new AttackersValue(botAI); }
     static UntypedValue* fight_enemies(PlayerbotAI* botAI) { return new FightEnemiesValue(botAI); }
+    static UntypedValue* fight_list(PlayerbotAI* botAI) { return new FightListValue(botAI); }
 
     static UntypedValue* position(PlayerbotAI* botAI) { return new PositionValue(botAI); }
     static UntypedValue* pos(PlayerbotAI* botAI) { return new SinglePositionValue(botAI); }

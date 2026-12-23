@@ -314,7 +314,9 @@ void Write(Player* player, Summary const& fight, char const* outcome)
     uint32 const more =
         MoreId(player->GetLevel(), player->getClass(), AiFactory::GetPlayerSpecTab(player), power,
                fight.lowestHealthPct, Percent(player->GetPower(power), player->GetMaxPower(power)), !fight.ticked);
-    EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(MoreAmount(fight)));
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
+    std::uint64_t const moreAmount = MoreAmount(fight) | SkillBand(botAI ? botAI->GetPvpSkill() : 0);
+    EventLog::Emit(player, EventLog::EventType::FightMore, outcome, more, static_cast<int64>(moreAmount));
     EventLog::Emit(player, EventLog::EventType::FightActs, outcome, ActsId(fight),
                    static_cast<int64>(ActsAmount(fight)));
 }
@@ -418,7 +420,7 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     {
         LastSpellCast const& last = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
         if (last.id == spellId && !last.target.IsEmpty() && last.target != bot->GetGUID() &&
-            last.timer + 1 >= time(nullptr))
+            last.timer + 1 >= GetEpochTime().count())
         {
             target = ObjectAccessor::GetUnit(*bot, last.target);
             pressed = true;

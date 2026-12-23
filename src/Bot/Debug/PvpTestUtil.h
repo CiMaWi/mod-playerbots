@@ -12,6 +12,7 @@
 
 #include "Common.h"
 #include "ObjectGuid.h"
+#include "PvpTestText.h"
 
 class ChatHandler;
 class Player;
@@ -57,12 +58,8 @@ constexpr uint32 SecondsPerMinute = 60;
 
 bool CommandFail(ChatHandler* handler, std::string const& text);
 bool CheckEnabled(ChatHandler* handler);
-std::string ToLower(std::string text);
-std::string Trim(std::string const& text);
 // Splits at blanks outside double quotes, so a team name with spaces can be quoted
 std::vector<std::string> Tokenize(std::string const& text);
-// Splits at a separator; the parts are trimmed and empty ones dropped
-std::vector<std::string> Split(std::string const& text, char separator);
 std::string FormatDuration(uint32 ms);
 // One status line per bot: where it is and whether it is still in a group, a battleground or a queue
 std::string DescribeMember(ObjectGuid const& guid);

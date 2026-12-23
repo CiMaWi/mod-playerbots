@@ -12,6 +12,7 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "UseItemAction.h"
 #include <cmath>
 
@@ -213,7 +214,7 @@ bool CastConjureConsumableAction::Execute(Event /*event*/)
     if (!spellId || !botAI->CastSpell(spellId, bot))
         return false;
 
-    context->GetValue<time_t>("last spell cast time", spell)->Set(time(nullptr));
+    context->GetValue<time_t>("last spell cast time", spell)->Set(GetEpochTime().count());
     return true;
 }
 

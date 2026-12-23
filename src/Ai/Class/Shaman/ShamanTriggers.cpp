@@ -20,6 +20,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "Timer.h"
 #include "TotemRecallRules.h"
 #include "TotemsShamanStrategy.h"
 #include "Unit.h"
@@ -118,7 +119,7 @@ bool SpiritWalkTrigger::IsActive()
     constexpr uint32 SPIRIT_WALK_SPELL_ID = 58875u;
     constexpr int COOLDOWN_IN_SECONDS = 32;
 
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if ((now - lastSpiritWalkTime) < COOLDOWN_IN_SECONDS)
         return false;

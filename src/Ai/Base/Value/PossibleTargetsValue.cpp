@@ -135,7 +135,7 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
         if (attackChance < 100)
         {
             // Decisions remain stable for ATTACK_DECISION_TIME_WINDOW.
-            time_t timeWindow = time(nullptr) / ATTACK_DECISION_TIME_WINDOW;
+            time_t timeWindow = GetEpochTime().count() / ATTACK_DECISION_TIME_WINDOW;
 
             // FNV-1a hash used to deterministically convert botGUID, targetGUID, and timeWindow
             // into a consistent percentage chance without needing to cache previous decisions.
@@ -160,29 +160,22 @@ bool PossibleTargetsValue::AcceptUnit(Unit* unit)
 }
 
 // Awareness AU62b (§3.10): open-world maps read the stored picture while it is fresh by its own age, never building
-// it (Steering's FreshPicture does the same); stale, unbuilt, a picture that left enemies out or holds a player
-// (AU.13), or an instance -> the grid as before
+// it (Steering's FreshPicture does the same); stale, unbuilt, a picture that left enemies out, or an instance -> the
+// grid as before
 GuidVector PictureTargetsValue::Calculate()
 {
-    if (!bot->GetMap()->Instanceable())
+    if (AwarenessRules::Picture const* const picture = Awareness::OpenWorldPicture(botAI))
     {
-        Awareness::Store const* store = botAI->awareness.get();
-        if (store && store->built &&
-            AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
-                                    bot->IsInCombat() || !bot->IsAlive()))
+        GuidVector picked;
+        if (FromPicture(*picture, picked) == AwarenessRules::GridReason::None)
         {
-            GuidVector picked;
-            if (FromPicture(store->picture, picked) == AwarenessRules::GridReason::None)
+            // Count row (PerfMonitor on): the computes the picture answered
+            if (PerfMonitor::IsEnabled())
             {
-                // Count row (PerfMonitor on): the computes the picture answered
-                if (PerfMonitor::IsEnabled())
-                {
-                    static PerformanceData* const row =
-                        sPerfMonitor.acquire(PERF_MON_TOTAL, "possible targets: picture");
-                    PerfMonitor::CountCall(row);
-                }
-                return picked;
+                static PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_TOTAL, "possible targets: picture");
+                PerfMonitor::CountCall(row);
             }
+            return picked;
         }
     }
     return PossibleTargetsValue::Calculate();

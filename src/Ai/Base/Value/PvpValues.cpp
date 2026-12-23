@@ -17,6 +17,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "ServerFacade.h"
 
 bool IsUnavailableCombatTarget(Player const* player, Unit const* target)
@@ -24,6 +25,13 @@ bool IsUnavailableCombatTarget(Player const* player, Unit const* target)
     return !player || !target || !target->IsInWorld() || target->GetMap() != player->GetMap() || !target->IsAlive() ||
            target->HasSpiritOfRedemptionAura() ||
            (target->IsPlayer() && target->ToPlayer()->HasPlayerFlag(PLAYER_FLAGS_GHOST));
+}
+
+bool IsHiddenEnemyPlayer(Player const* player, Unit const* unit)
+{
+    if (!player || !unit || !unit->IsControlledByPlayer() || !unit->IsInWorld() || unit->GetMap() != player->GetMap())
+        return false;
+    return ReachRule::Hidden(true, player->IsFriendlyTo(unit), player->CanSeeOrDetect(unit));
 }
 
 bool IsValidWsgCarrier(Player const* player, Unit const* carrier, bool friendly)

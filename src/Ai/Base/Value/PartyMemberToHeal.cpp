@@ -25,6 +25,7 @@
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellMgr.h"
+#include "TacticHooks.h"
 #include "TacticIds.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -475,7 +476,7 @@ Unit* HealerLowMana::Calculate()
 // answers (#3042): a group member under attack below the health line, never a tank or a flag carrier
 Unit* PartyMemberToProtect::Calculate()
 {
-    if (botAI->GetTactics().TacticActive(TacticId::Protect))
+    if (TacticHooks::ProtectOwnsPick(botAI))
         return DefensivePartnerToProtect(botAI);
 
     Group* group = bot->GetGroup();

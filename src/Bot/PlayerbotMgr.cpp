@@ -7,6 +7,7 @@
 #include "PlayerbotMgr.h"
 #include "LoneKeys.h"
 #include "PlayerbotsDatabase.h"
+#include "PvpKeep.h"
 #include "AccountMgr.h"
 #include "BankMailState.h"
 #include "BotKind.h"
@@ -50,6 +51,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
+#include "Timer.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
@@ -481,6 +483,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         // G0j-b: a lab copy gets its own talents back before the save (O(1), nothing to do without copies)
         LabCopyMgr::Instance().OnLogout(bot);
         EarnFeed::OnLogout(bot, botAI);  // economy EC4: the income record with its open hour
+        WorldPvp::OnKeptLogout(botAI);   // WP60: the enthusiasm and the players who killed the bot
         bot->SaveToDB(false, false);
 
         WorldSession* botWorldSessionPtr = bot->GetSession();
@@ -497,9 +500,9 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         // Unused block. Useful only for timed logout.
 /*
         // check for instant logout
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
-        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(time(nullptr)))
+        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
             logout = true;
 
         if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
@@ -610,6 +613,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     // World thread: the bank and the mail as the character load brought them, so the AI never queries them
     BankMail::BuildBankKnowledge(botAI);
     EarnFeed::OnLogin(bot, botAI);  // economy EC4: the stored income record, or the band's e
+    WorldPvp::OnKeptLogin(botAI);   // WP60: the saved enthusiasm, so it recovers from now on
 
     Player* master = botAI->GetMaster();
 
@@ -1893,7 +1897,7 @@ void PlayerbotMgr::TellError(std::string const botName, std::string const text)
 
 void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     if ((now - lastErrorTell) < sPlayerbotAIConfig.ErrorDelay / 1000)
         return;
 

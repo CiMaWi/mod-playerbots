@@ -8,27 +8,24 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_set>
 
+#include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
-#include "FocusState.h"
 #include "GenericSpellActions.h"
-#include "NaturalReaction.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
+#include "ReactionKeys.h"
 #include "SkillConfig.h"
 #include "Spell.h"
-#include "SpellAuraEffects.h"
-#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "SplitMix64.h"
+#include "TacticHooks.h"
 #include "Timer.h"
 
 namespace
 {
-constexpr uint64 PhaseSalt = 0x3C6EF372FE94F82BULL;
-constexpr uint64 NoticeSalt = 0xA54FF53A5F1D36F1ULL;
 // The busy path's stop for a kick (G0h3-b) belongs to a kick query within this long
 constexpr uint32 KickStopWindowMs = 500;
 
@@ -228,7 +225,66 @@ ReactionEase LookupEase(std::string const& name, SkillNoticeCategory category)
     }
 }
 
-// What matters most when events pile up (the load's top event): interrupt, defensive, out of a ground effect,
+ReactionAnswer LookupAnswer(std::string const& name, SkillNoticeCategory category)
+{
+    // What only helps the feet
+    static std::unordered_set<std::string> const movement = {"hand of freedom", "hand of freedom on party",
+                                                             "escape artist", "heroic fury"};
+    if (movement.count(name))
+        return ReactionAnswer::BreakMovement;
+
+    switch (category)
+    {
+        case SkillNoticeCategory::Interrupt:
+            return ReactionAnswer::Interrupt;
+        case SkillNoticeCategory::Defensive:
+            return ReactionAnswer::Defend;
+        case SkillNoticeCategory::Dispel:
+            return ReactionAnswer::Dispel;
+        case SkillNoticeCategory::CrowdControl:
+            return ReactionAnswer::Control;
+        case SkillNoticeCategory::CrowdControlBreak:
+            return ReactionAnswer::Break;
+        case SkillNoticeCategory::TargetSwitch:
+            return ReactionAnswer::SwitchTarget;
+        case SkillNoticeCategory::Movement:
+            return ReactionAnswer::LeaveGround;
+        case SkillNoticeCategory::Positioning:
+            return ReactionAnswer::TakePosition;
+        default:
+            return ReactionAnswer::None;
+    }
+}
+
+// The types of aura a spell removes, 0 for one that does not say (a totem, a tactic's own action)
+uint32 RemovedTypes(uint32 spellId)
+{
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    uint32 mask = 0;
+    if (info)
+        for (SpellEffectInfo const& effect : info->GetEffects())
+            if (effect.Effect == SPELL_EFFECT_DISPEL)
+                mask |= SpellInfo::GetDispelMask(DispelType(effect.MiscValue));
+
+    return mask;
+}
+
+// One friend's or enemy's auras are what it is for
+bool RemovesFromOne(uint32 spellId)
+{
+    return RemovedTypes(spellId) && !sSpellMgr->GetSpellInfo(spellId)->IsTargetingArea();
+}
+
+// The types; every type the bot can remove for one that does not say
+uint32 DispelMaskOf(uint32 spellId)
+{
+    constexpr uint32 AnyType = (1u << DISPEL_MAGIC) | (1u << DISPEL_CURSE) | (1u << DISPEL_DISEASE) |
+                               (1u << DISPEL_POISON) | (1u << DISPEL_ENRAGE);
+    uint32 const mask = RemovedTypes(spellId);
+    return mask ? mask : AnyType;
+}
+
+// What matters most when events pile up (the load's top event): interrupt, defensive, out of a ground effect or heal,
 // crowd-control break, dispel, crowd control, target switch
 uint8 ReactionImportance(SkillNoticeCategory category)
 {
@@ -240,6 +296,7 @@ uint8 ReactionImportance(SkillNoticeCategory category)
             return 6;
         case SkillNoticeCategory::Movement:
         case SkillNoticeCategory::Positioning:
+        case SkillNoticeCategory::Heal:
             return 5;
         case SkillNoticeCategory::CrowdControlBreak:
             return 4;
@@ -275,6 +332,8 @@ char const* SkillNoticeCategoryName(SkillNoticeCategory category)
             return "movement";
         case SkillNoticeCategory::Positioning:
             return "positioning";
+        case SkillNoticeCategory::Heal:
+            return "heal";
         default:
             return "none";
     }
@@ -293,17 +352,18 @@ float SkillMultiplier::GetValue(Action* action)
     if (category == SkillNoticeCategory::None)
         return 1.0f;
 
-    // avoid aoe is a reaction only (G0h3-b): through the natural model, else at once (regain los, break los and
-    // pillar step the same with their Positioning part: G2e, G2f)
+    // Reactions only, without a counter: the heals, avoid aoe (G0h3-b), and with their Positioning part regain los,
+    // break los and pillar step (G2e, G2f), else at once
     bool const positioning = category == SkillNoticeCategory::Positioning;
-    bool const movement = category == SkillNoticeCategory::Movement || positioning;
-    if (movement && positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
+    bool const uncounted =
+        positioning || category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Heal;
+    if (positioning && !sPlayerbotAIConfig.NaturalReaction.PositioningEnable)
         return 1.0f;
 
-    if (botAI->IsSkillExempt())
+    if (botAI->GetBotSkill().Full())
         return 1.0f;
 
-    if (sPlayerbotAIConfig.Skill.FullAbilityInPvE && !botAI->IsPvpFight())
+    if (!bot->IsInCombat() && !AnswersFight(actionClass, action))
         return 1.0f;
 
     // Delay switching, never engaging: without a live target the assist actions are how a bot starts to fight
@@ -311,12 +371,12 @@ float SkillMultiplier::GetValue(Action* action)
     if (category == SkillNoticeCategory::TargetSwitch && !IsTargetSwitch(action, switchTarget))
         return 1.0f;
 
-    if (movement)
-        return HasReacted(category, actionClass.Ease, action, nullptr) ? 1.0f : 0.0f;
+    if (uncounted)
+        return HasReacted(actionClass, action, nullptr) ? 1.0f : 0.0f;
 
     SkillNoticeCounters& counters = botAI->GetSkillNoticeCounters();
     size_t const index = static_cast<size_t>(category) - 1;
-    bool const noticed = HasReacted(category, actionClass.Ease, action, switchTarget);
+    bool const noticed = HasReacted(actionClass, action, switchTarget);
     if (noticed)
     {
         ++counters.allowed[index];
@@ -337,8 +397,32 @@ SkillMultiplier::ActionClass const& SkillMultiplier::GetClass(Action* action)
     std::string const name = action->getName();
     ActionClass actionClass;
     actionClass.Category = LookupCategory(name);
+    actionClass.Answer = LookupAnswer(name, actionClass.Category);
+    if (actionClass.Category == SkillNoticeCategory::None && dynamic_cast<CastHealingSpellAction*>(action))
+    {
+        actionClass.Category = SkillNoticeCategory::Heal;
+        actionClass.Answer = ReactionAnswer::Heal;
+    }
+
     actionClass.Ease = LookupEase(name, actionClass.Category);
+    if (actionClass.Category != SkillNoticeCategory::None)
+        if (CastSpellAction* const spellAction = dynamic_cast<CastSpellAction*>(action))
+            actionClass.SpellId = context->GetValue<uint32>("spell id", spellAction->getSpell());
+
     return categories.emplace(action, actionClass).first->second;
+}
+
+bool SkillMultiplier::AnswersFight(ActionClass const& actionClass, Action* action)
+{
+    if (botAI->GetState() == BOT_STATE_COMBAT)
+        return true;
+
+    if (actionClass.Answer != ReactionAnswer::Heal && actionClass.Answer != ReactionAnswer::Dispel &&
+        actionClass.Answer != ReactionAnswer::Defend)
+        return false;
+
+    Unit const* const target = action->GetTarget();
+    return target && target->IsInCombat();
 }
 
 bool SkillMultiplier::IsTargetSwitch(Action* action, Unit*& target)
@@ -351,183 +435,142 @@ bool SkillMultiplier::IsTargetSwitch(Action* action, Unit*& target)
     return target && target != current;
 }
 
-bool SkillMultiplier::HasNoticed(SkillNoticeCategory category) const
+SkillReaction::Event* SkillMultiplier::OpenEvent(ActionClass const& actionClass, Unit* target, uint32 nowMs)
 {
-    uint32 const missPercent = botAI->GetTactics().GetSkillNoticeMissPercent();
-    uint32 const delayMs = botAI->GetTactics().GetSkillNoticeDelayMs();
-    if (missPercent == 0 && delayMs == 0)
-        return true;
+    using SkillReaction::Kind;
 
-    // A window is NoticeWindowMs plus the bot's longest delay, so even the slowest bot has NoticeWindowMs of noticing
-    // per window. Each bot's windows start at its own phase so that bots do not notice in step.
-    uint64 const guid = bot->GetGUID().GetCounter();
-    uint32 const length = sPlayerbotAIConfig.Skill.NoticeWindowMs + delayMs;
-    uint64 const shifted = static_cast<uint64>(getMSTime()) + SplitMix64(guid ^ PhaseSalt) % length;
-    uint64 const window = shifted / length;
-    uint32 const elapsed = static_cast<uint32>(shifted % length);
-
-    uint64 const hash = SplitMix64((guid << 32) ^ (static_cast<uint64>(category) << 56) ^ window ^ NoticeSalt);
-    if (hash % 100 < missPercent)
-        return false;
-
-    return delayMs == 0 || elapsed >= (hash >> 16) % delayMs;
-}
-
-namespace
-{
-// The elapsed part of the caster's cast bar (a channel's of its base duration: a hasted channel looks a little
-// older), 0 without a cast
-uint32 CastBarAgeMs(Unit* caster, ReactionStampSource& source)
-{
-    if (!caster)
-        return 0;
-
-    Spell* const spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-    if (spell && spell->getState() == SPELL_STATE_PREPARING && spell->GetCastTime() > 0)
+    BotReactions& reactions = botAI->GetBotSkill().Reactions();
+    uint64 const unit = target ? target->GetGUID().GetRawValue() : 0;
+    uint32 const dangerId = static_cast<uint32>(actionClass.Answer);
+    uint32 const firstLookMs = reactions.FirstLook(nowMs);
+    auto const open = [&](SkillReaction::Key const& key) { return &reactions.Open(key, nowMs); };
+    switch (actionClass.Answer)
     {
-        source = ReactionStampSource::CastBar;
-        return static_cast<uint32>(std::max(0, spell->GetCastTime() - spell->GetCastTimeRemaining()));
-    }
+        case ReactionAnswer::Interrupt:
+        {
+            std::optional<SkillReaction::Key> cast = ReactionKeys::OnCast(target, nowMs);
+            // The Interrupt tactic's press on a bar that is gone (TacticHooks::InterruptDue; both go with VS9) answers
+            // that cast: a new event would add a second reaction to it
+            if (!cast && target)
+                if (InterruptCastSlot const* const slot = TacticHooks::DecidedCast(botAI, target);
+                    slot && slot->SeeLagMs != 0 && slot->ActiveAtMs != 0 &&
+                    nowMs - slot->ActiveAtMs <= ArenaInterrupt::SEE_COMMITTED_PRESS_MS)
+                    cast = SkillReaction::Key{Kind::Cast, unit, slot->SpellId, slot->StartMs};
 
-    Spell* const channel = caster->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-    int32 const duration = channel ? channel->GetSpellInfo()->GetDuration() : 0;
-    if (channel && channel->getState() == SPELL_STATE_CASTING && duration > 0)
-    {
-        source = ReactionStampSource::CastBar;
-        return static_cast<uint32>(std::max(0, duration - channel->GetCastTimeRemaining()));
-    }
+            if (!cast)
+                return open({Kind::Control, unit, 0, firstLookMs});
 
-    return 0;
-}
+            SkillReaction::Event* const event = open(*cast);
+            SkillReaction::Pick(*event);
+            return event;
+        }
+        case ReactionAnswer::Control:
+            return open({Kind::Control, unit, 0, firstLookMs});
+        case ReactionAnswer::Dispel:
+        {
+            uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+            if (std::optional<SkillReaction::Key> const aura =
+                    ReactionKeys::OnDispel(botAI, target, DispelMaskOf(spellId), nowMs))
+                return open(*aura);
 
-// The elapsed part of the newest timed aura on the unit of the other side's kind: a debuff on a friend (on the bot
-// for a crowd-control break), a buff on an enemy; for a dispel only dispellable ones. The newest is the latest stamp,
-// so a wrong pick makes the bot later, never earlier. 0 without one.
-uint32 AuraAgeMs(Player* bot, Unit* unit, bool dispellable, ReactionStampSource& source)
-{
-    if (!unit)
-        return 0;
+            // Nothing (more) that counts: the bot's own dispel, or another's, has just taken it and the action is asked
+            // once more
+            if (target && RemovesFromOne(spellId))
+                return nullptr;
 
-    bool const friendly = unit == bot || bot->IsFriendlyTo(unit);
-    bool found = false;
-    int32 newest = 0;
-    for (auto const& entry : unit->GetAppliedAuras())
-    {
-        AuraApplication const* application = entry.second;
-        Aura const* aura = application->GetBase();
-        int32 const maxDuration = aura->GetMaxDuration();
-        if (maxDuration <= 0 || application->IsPositive() == friendly)
-            continue;
+            return open({Kind::Danger, unit, dangerId, firstLookMs});
+        }
+        case ReactionAnswer::Break:
+        case ReactionAnswer::BreakMovement:
+        {
+            bool const movementOnly = actionClass.Answer == ReactionAnswer::BreakMovement;
+            Unit* const held = target && bot->IsFriendlyTo(target) ? target : bot;
+            if (std::optional<SkillReaction::Key> const hold = ReactionKeys::OnHold(held, movementOnly, nowMs))
+                return open(*hold);
 
-        if (dispellable && aura->GetSpellInfo()->Dispel == DISPEL_NONE)
-            continue;
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
+        }
+        case ReactionAnswer::LeaveGround:
+        {
+            // One trouble, seen lying there or felt: the first damage, or the last step out of it, is no news
+            if (SkillReaction::Event* const seen = reactions.Underway(Kind::Danger, dangerId, nowMs))
+            {
+                SkillReaction::Look(*seen, nowMs);
+                return seen;
+            }
 
-        int32 const elapsed = std::max(0, maxDuration - aura->GetDuration());
-        if (!found || elapsed < newest)
-            newest = elapsed;
+            if (std::optional<SkillReaction::Key> const ground = ReactionKeys::OnGround(bot, nowMs))
+                return open(*ground);
 
-        found = true;
-    }
+            if (SkillReaction::Event* const felt = reactions.Underway(Kind::Ground, 0, nowMs))
+            {
+                SkillReaction::Look(*felt, nowMs);
+                return felt;
+            }
 
-    if (!found)
-        return 0;
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
+        }
+        case ReactionAnswer::Defend:
+            if (!target || target == bot || bot->IsHostileTo(target))
+                return open({Kind::Danger, target == bot ? 0 : unit, dangerId, firstLookMs});
 
-    source = ReactionStampSource::Aura;
-    return static_cast<uint32>(newest);
-}
+            [[fallthrough]];
+        case ReactionAnswer::Heal:
+            // A spell put on a healthy friend in advance answers nothing
+            if (!target || target->IsFullHealth())
+                return nullptr;
 
-// The age of the newest ground effect hurting the bot (a periodic damage aura of a dynamic object, whose duration is
-// the effect's), 0 without one: a trap or a trigger NPC has no visible start
-uint32 GroundEffectAgeMs(Player* bot, ReactionStampSource& source)
-{
-    bool found = false;
-    int32 newest = 0;
-    for (AuraEffect const* effect : bot->GetAuraEffectsByType(SPELL_AURA_PERIODIC_DAMAGE))
-    {
-        Aura const* aura = effect->GetBase();
-        if (aura->GetType() != DYNOBJ_AURA_TYPE || aura->GetMaxDuration() <= 0)
-            continue;
-
-        int32 const elapsed = std::max(0, aura->GetMaxDuration() - aura->GetDuration());
-        if (!found || elapsed < newest)
-            newest = elapsed;
-
-        found = true;
-    }
-
-    if (!found)
-        return 0;
-
-    source = ReactionStampSource::Aura;
-    return static_cast<uint32>(newest);
-}
-
-// How long before now the event the action answers began, from what a player in the bot's seat sees (DT.12)
-uint32 VisibleEventAgeMs(Player* bot, SkillNoticeCategory category, Unit* target, ReactionStampSource& source)
-{
-    switch (category)
-    {
-        case SkillNoticeCategory::Interrupt:
-            return CastBarAgeMs(target, source);
-        case SkillNoticeCategory::Dispel:
-            return AuraAgeMs(bot, target, true, source);
-        case SkillNoticeCategory::CrowdControlBreak:
-            return AuraAgeMs(bot, bot, false, source);
-        case SkillNoticeCategory::Movement:
-            return GroundEffectAgeMs(bot, source);
+            return open(ReactionKeys::OnHealth(target, firstLookMs));
+        case ReactionAnswer::TakePosition:
+            return open({Kind::Danger, 0, dangerId, firstLookMs});
+        case ReactionAnswer::SwitchTarget:
+            return open({Kind::BetterTarget, unit, 0, firstLookMs});
         default:
-            // Defensive cooldowns, crowd control and target switches have no visible start: the first query
-            return 0;
+            return nullptr;
     }
 }
-}  // namespace
 
-ReactionEventInputs SkillMultiplier::EventInputs(SkillNoticeCategory category, ReactionEase ease, Unit* target,
-                                                 uint32 nowMs)
+SkillReaction::Additions SkillMultiplier::PriceOf(ActionClass const& actionClass, SkillReaction::Event const& event,
+                                                  Unit* target, uint32 nowMs)
 {
     ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
-    ReactionEventInputs inputs;
+    SkillNoticeCategory const category = actionClass.Category;
+    SkillReaction::Additions price;
+    // A healer watches its friends' health all the time: healing turns its focus from nothing, nor other things from it
+    price.Category = category == SkillNoticeCategory::Heal ? 0 : static_cast<uint8>(category);
     // Choice: a switch and crowd control weigh the attackers the bot has already listed (no new scan); casts worth a
     // kick and party members to dispel have no count without one, so they are one option
     if (category == SkillNoticeCategory::TargetSwitch || category == SkillNoticeCategory::CrowdControl)
-        inputs.Options = std::max<uint32>(1, static_cast<uint32>(AI_VALUE_LAZY(GuidVector, "attackers").size()));
+        price.Options = std::max<uint32>(1, static_cast<uint32>(AI_VALUE_LAZY(GuidVector, "attackers").size()));
 
-    size_t const index = static_cast<size_t>(category) - 1;
     uint8 const rank = ReactionImportance(category);
-    inputs.LoadTop = true;
-    for (size_t other = 0; other < ReactionCategories; ++other)
-    {
-        if (other == index || !reactionNatural[other] || !ReactionEventPending(reactionEvents[other], nowMs))
-            continue;
+    price.LoadTop = true;
+    for (SkillReaction::Event const& other : botAI->GetBotSkill().Reactions().GetRing().Events)
+        if (&other != &event && SkillReaction::IsOpen(other, nowMs) &&
+            ReactionImportance(static_cast<SkillNoticeCategory>(other.Category)) >= rank)
+            price.LoadTop = false;
 
-        ++inputs.Load;
-        if (ReactionImportance(static_cast<SkillNoticeCategory>(other + 1)) >= rank)
-            inputs.LoadTop = false;
-    }
-
-    inputs.Ease = ease;
+    price.Behind = target && target != bot && bot->IsHostileTo(target) &&
+                   !bot->HasInArc(params.ConeDegrees * static_cast<float>(M_PI) / 180.0f, target);
+    price.Ease = actionClass.Ease;
     // An action on an enemy that is not the bot's target acts on a new target, on its focus target (G4e) at the focus
     // ease; on a friend the button's ease stays
-    if (ease != ReactionEase::NewTarget && target && target != bot && bot->IsHostileTo(target) &&
+    if (price.Ease != ReactionEase::NewTarget && target && target != bot && bot->IsHostileTo(target) &&
         AI_VALUE(Unit*, "current target") != target)
-        inputs.Ease = FocusActionEase(ease, true, botAI->GetTactics().GetFocusState().Target.Is(target->GetGUID()));
+        price.Ease = FocusActionEase(price.Ease, true, TacticHooks::OnFocus(botAI->GetTactics(), target));
 
     if (category != SkillNoticeCategory::Interrupt)
-        return inputs;
+        return price;
 
     // Without the Interrupt tactic a kick goes at the first cast the bot sees, without judging the spell: the shortcut.
     // With it (G5b) a bot that judged the cast pays the deep check and, with several enemies casting, the choice.
-    inputs.Thinks = true;
-    inputs.Depth = ReactionThinkDepth::Shortcut;
-    if (target && botAI->TacticEnabledHere(TacticId::Interrupt))
+    price.Thinks = true;
+    price.Depth = ReactionThinkDepth::Shortcut;
+    InterruptCastSlot const* const decided = target ? TacticHooks::DecidedCast(botAI, target) : nullptr;
+    if (decided && decided->Deep)
     {
-        InterruptCastSlot const* const decided =
-            botAI->GetTactics().GetInterruptState().Latest(target->GetGUID().GetCounter());
-        if (decided && decided->Deep)
-        {
-            inputs.Depth = ReactionThinkDepth::Deep;
-            inputs.Options = std::max<uint32>(1, decided->Casting);
-        }
+        price.Depth = ReactionThinkDepth::Deep;
+        price.Options = std::max<uint32>(1, decided->Casting);
     }
 
     if (target)
@@ -546,176 +589,176 @@ ReactionEventInputs SkillMultiplier::EventInputs(SkillNoticeCategory category, R
             uint32 const endMs = slot && slot->ViewEndMs != 0 && slot->SpellId == spellId
                                      ? slot->ViewEndMs
                                      : nowMs + static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
-            inputs.Predicted = memory.Predicts(guid, spellId, endMs, params.Memory.EndToleranceMs);
+            price.Predicted = memory.Predicts(guid, spellId, endMs, params.Memory.EndToleranceMs);
         }
     }
 
-    return inputs;
+    return price;
 }
 
-bool SkillMultiplier::HasReacted(SkillNoticeCategory category, ReactionEase ease, Action* action, Unit* target)
+namespace
+{
+// cast and gcd: when the bot's last own cast and, in a match, its last global cooldown ended or will: a pass later than
+// its due time waited for them
+void TraceEvent(char const* stage, PlayerbotAI* botAI, SkillNoticeCategory category, SkillReaction::Event const& event,
+                ReactionBusyAnswer busy, uint32 ownMs, uint32 nowMs)
+{
+    ReactionBusyState const& own = botAI->GetTactics().GetReactionBusy();
+    LOG_TRACE("playerbots.reaction",
+              "reaction {} bot {} cat {} skill {} kind {} unit {} id {} at {} due {} draw {} missed {} type {} "
+              "options {} load {} ease {} think {} cost {} behind {} switch {} busy {} own {} cast {} gcd {} now {}",
+              stage, botAI->GetBot()->GetGUID().GetCounter(), static_cast<uint32>(category), botAI->GetPvpSkill(),
+              static_cast<uint32>(event.What.Type), event.What.Unit, event.What.Id, event.AtMs, event.DueMs,
+              event.DrawMs, event.Missed ? 1 : 0, static_cast<uint32>(event.Type), static_cast<uint32>(event.Options),
+              static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs,
+              event.Behind ? 1 : 0, event.Switched ? 1 : 0, static_cast<uint32>(busy), ownMs, own.CastEndMs,
+              own.GcdEndMs, nowMs);
+}
+
+// The enemy's bar a kick must come in time for, its time left; 0 without one (a channel is worth cutting late)
+uint32 BarLeftMs(Unit* target)
+{
+    Spell* const cast = target ? target->GetCurrentSpell(CURRENT_GENERIC_SPELL) : nullptr;
+    if (!cast || cast->getState() != SPELL_STATE_PREPARING || cast->GetCastTime() <= 0)
+        return 0;
+
+    return static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
+}
+}  // namespace
+
+bool SkillMultiplier::HasReacted(ActionClass const& actionClass, Action* action, Unit* target)
 {
     PerfMonitorScope scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::HasReacted"));
-    size_t const index = static_cast<size_t>(category) - 1;
-    ReactionEvent& event = reactionEvents[index];
+    BotReactions& reactions = botAI->GetBotSkill().Reactions();
+    ReactionBusyState const& busy = botAI->GetTactics().GetReactionBusy();
     uint32 const now = getMSTime();
-    ReactionParams const& params = sPlayerbotAIConfig.NaturalReaction;
-    // A kick skipped as out of reach (user note 2) waits for the next enemy cast, not for the miss window
-    ReactionBusyState& busy = botAI->GetTactics().GetReactionBusy();
-    if (event.Active && event.Busy == static_cast<uint8>(ReactionBusyAnswer::Skipped) &&
-        static_cast<int32>(now - busy.SkipEndMs) >= 0)
-        event.Active = false;
+    bool const interrupt = actionClass.Answer == ReactionAnswer::Interrupt;
+    if (!target && actionClass.Answer != ReactionAnswer::LeaveGround &&
+        actionClass.Answer != ReactionAnswer::TakePosition)
+        target = action->GetTarget();
 
-    if (ReactionEventStarts(event, now, sPlayerbotAIConfig.Skill.NoticeWindowMs))
+    // A press the bot could no longer hold back when the bar it picked went
+    if (interrupt && target)
+        if (SkillReaction::Event* const late = reactions.LatePick(now);
+            late && late->What.Unit == target->GetGUID().GetRawValue())
+            return reactions.Passes(*late, now);
+
+    SkillReaction::Event* const event = OpenEvent(actionClass, target, now);
+    // Nothing seen, so no event: one would occupy the bot (its load) and wake it for nothing. A dispel waits for
+    // something to remove; whatever else has no event goes at once
+    if (!event)
+        return actionClass.Answer != ReactionAnswer::Dispel;
+
+    ReactionBusyAnswer busyAnswer = ReactionBusyAnswer::None;
+    uint32 ownMs = 0;
+    bool const starting = !event->Added;
+    if (starting)
     {
         PerfMonitorScope startScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::EventStart"));
-        // Once per event: the context, the target (a target switch brings its own) and the view cone
-        reactionNatural[index] =
-            ScopeAllows(sPlayerbotAIConfig.NaturalReaction.Contexts, PlayerbotAI::ProbeTacticContext(bot));
-        if (!target && category != SkillNoticeCategory::TargetSwitch)
-            target = action->GetTarget();
+        reactions.Add(*event, PriceOf(actionClass, *event, target, now), now);
+        // The bot's own cast between the event and this look: the time it did not look
+        uint32 const from = SkillReaction::Later(busy.CastStartMs, event->AtMs);
+        uint32 const to = SkillReaction::Before(busy.CastEndMs, now) ? busy.CastEndMs : now;
+        if (busy.CastEndMs != 0 && SkillReaction::Before(from, to))
+            ownMs = to - from;
+    }
 
-        bool const behind = reactionNatural[index] && target && target != bot && bot->IsHostileTo(target) &&
-                            !bot->HasInArc(params.ConeDegrees * static_cast<float>(M_PI) / 180.0f, target);
-        ReactionEventInputs const inputs =
-            reactionNatural[index] ? EventInputs(category, ease, target, now) : ReactionEventInputs();
-        StartReactionEvent(event, reactionFocus, botAI->GetTactics().GetReactionState(), params,
-                           bot->GetGUID().GetCounter(), static_cast<uint8>(category),
-                           botAI->GetTactics().GetSkillNoticeMissPercent(), behind, now,
-                           botAI->GetTactics().GetReactionTypes(), inputs);
-        // End to end only where the faster check runs: at upstream's combat interval (250 ms in battlegrounds and
-        // arenas, 500 ms elsewhere, x the skill's stretch, plus up to 200 ms of stagger) the learnt latency would eat
-        // most of the draw
-        if (reactionNatural[index] && botAI->GetTactics().IsNaturalCadenceActive())
+    bool tooLate = false;
+    if (interrupt && !event->Answered)
+    {
+        if (MeetKickStop(*event, target, now))
+            busyAnswer = ReactionBusyAnswer::StoppedOwnCast;
+        else if (starting && MeetOwnCast(*event, target, ownMs, now))
+            busyAnswer = ReactionBusyAnswer::Skipped;
+        else if (ButtonTooLate(actionClass, *event, target, now))
         {
-            ReactionStampSource source = ReactionStampSource::FirstQuery;
-            uint32 const age = VisibleEventAgeMs(bot, category, target, source);
-            uint32 const tick =
-                params.ServerTickMs >= 0 ? static_cast<uint32>(params.ServerTickMs) : botAI->GetLastUpdateDiff() / 2;
-            StampReactionEvent(event, reactionFocus, params, age, source, tick);
+            tooLate = true;
+            busyAnswer = ReactionBusyAnswer::Skipped;
         }
 
-        if (reactionNatural[index])
-            MeetBusy(event, category, action, target, now, true);
-
-        if (reactionNatural[index] && event.Missed)
-            LOG_TRACE("playerbots.reaction",
-                      "reaction cat {} skill {} ready {} pass -1 behind {} switch {} stamp {} src {} target {} e2e -1 "
-                      "lat {} at {} type {} options {} load {} ease {} think {} cost {} busy {} own {}",
-                      static_cast<uint32>(category), botAI->GetPvpSkill(), event.ReadyAfterMs, event.Behind ? 1 : 0,
-                      event.Switched ? 1 : 0, event.StampAgeMs, static_cast<uint32>(event.StampSource), event.TargetMs,
-                      static_cast<uint32>(reactionFocus.LatencyMs + 0.5f), now, static_cast<uint32>(event.Type),
-                      static_cast<uint32>(event.Options), static_cast<uint32>(event.Load),
-                      static_cast<uint32>(event.Ease), event.ThinkMs, event.CostMs, static_cast<uint32>(event.Busy),
-                      event.OwnMs);
-    }
-    else if (category == SkillNoticeCategory::Interrupt && reactionNatural[index] && busy.KickStopMs != 0)
-        MeetBusy(event, category, action, target ? target : action->GetTarget(), now, false);
-
-    // Outside the configured contexts (PvE by default) D4's uniform delay applies (a movement goes at once)
-    if (!reactionNatural[index])
-    {
-        event.LastQueryMs = now;
-        return category == SkillNoticeCategory::Movement || category == SkillNoticeCategory::Positioning ||
-               HasNoticed(category);
+        if (starting && busyAnswer == ReactionBusyAnswer::Skipped)
+            ++botAI->GetTactics().GetReactionBusy().SkippedBusy;
     }
 
-    // An overshoot beyond two check delays is a pause of the bot's own (a cast), not its check latency
-    bool const wasNoticed = event.Noticed;
-    if (!ReactionEventPasses(event, reactionFocus, static_cast<uint8>(category), now, 2 * botAI->GetLastCheckDelay()))
+    if (starting)
+        TraceEvent("open", botAI, actionClass.Category, *event, busyAnswer, ownMs, now);
+
+    // No heal leaves during the global cooldown. The event stays unanswered until it ends, so a patient that falls
+    // further meanwhile is the same trouble and not a new one with a reaction of its own
+    if (actionClass.Answer == ReactionAnswer::Heal && !event->Answered && SkillReaction::Ready(*event, now) &&
+        OnGlobalCooldown(actionClass))
+        return true;
+
+    bool const wasAnswered = event->Answered;
+    if (tooLate || !reactions.Passes(*event, now))
         return false;
 
-    // pass counts from the first query, e2e from the event's server time to the engine's pass (the action follows in
-    // the same update)
-    if (!wasNoticed)
-    {
-        // The latency never exceeds the faster check's interval, so a pass loses at most that much of its draw
-        reactionFocus.LatencyMs =
-            std::min(reactionFocus.LatencyMs, static_cast<float>(sPlayerbotAIConfig.NaturalCadence.CheckMs));
-        LOG_TRACE("playerbots.reaction",
-                  "reaction cat {} skill {} ready {} pass {} behind {} switch {} stamp {} src {} target {} e2e {} lat "
-                  "{} at {} type {} options {} load {} ease {} think {} cost {} busy {} own {}",
-                  static_cast<uint32>(category), botAI->GetPvpSkill(), event.ReadyAfterMs, now - event.StartMs,
-                  event.Behind ? 1 : 0, event.Switched ? 1 : 0, event.StampAgeMs,
-                  static_cast<uint32>(event.StampSource), event.TargetMs, now - event.StartMs + event.StampAgeMs,
-                  static_cast<uint32>(reactionFocus.LatencyMs + 0.5f), now, static_cast<uint32>(event.Type),
-                  static_cast<uint32>(event.Options), static_cast<uint32>(event.Load), static_cast<uint32>(event.Ease),
-                  event.ThinkMs, event.CostMs, static_cast<uint32>(event.Busy), event.OwnMs);
-    }
+    if (!wasAnswered)
+        TraceEvent("pass", botAI, actionClass.Category, *event, busyAnswer, ownMs, now);
 
     return true;
 }
 
-void SkillMultiplier::MeetBusy(ReactionEvent& event, SkillNoticeCategory category, Action* action, Unit* target,
-                               uint32 nowMs, bool starting)
+bool SkillMultiplier::MeetKickStop(SkillReaction::Event& event, Unit* target, uint32 nowMs)
 {
-    ReactionBusyState& busy = botAI->GetTactics().GetReactionBusy();
-    if (starting)
-    {
-        // The bot's own cast between the event's server time and its first query: the time it did not look
-        uint32 const eventMs = nowMs - event.StampAgeMs;
-        uint32 const from = static_cast<int32>(busy.CastStartMs - eventMs) > 0 ? busy.CastStartMs : eventMs;
-        uint32 const to = static_cast<int32>(busy.CastEndMs - nowMs) < 0 ? busy.CastEndMs : nowMs;
-        event.OwnMs = static_cast<int32>(to - from) > 0 ? to - from : 0;
-    }
-
-    if (category != SkillNoticeCategory::Interrupt)
-        return;
-
     // User note 1: the busy path stopped the own cast for this kick; that was the reaction, so the pass is due now
-    if (busy.KickStopMs != 0)
-    {
-        bool const recent = nowMs - busy.KickStopMs <= KickStopWindowMs;
-        bool const forThis =
-            recent && !event.Noticed && target && target->GetGUID().GetCounter() == busy.KickTargetGuid;
-        if (forThis || !recent)
-            busy.KickStopMs = 0;
+    ReactionBusyState& busy = botAI->GetTactics().GetReactionBusy();
+    if (busy.KickStopMs == 0)
+        return false;
 
-        if (forThis)
-        {
-            event.Missed = false;
-            event.Corrected = false;
-            event.DueAfterMs = nowMs - event.StartMs;
-            event.Busy = static_cast<uint8>(ReactionBusyAnswer::StoppedOwnCast);
-            return;
-        }
-    }
+    bool const recent = nowMs - busy.KickStopMs <= KickStopWindowMs;
+    bool const forThis = recent && target && target->GetGUID().GetCounter() == busy.KickTargetGuid;
+    if (forThis || !recent)
+        busy.KickStopMs = 0;
 
-    ReactionReevalParams const& rules = sPlayerbotAIConfig.NaturalReaction.Reeval;
-    if (!starting || event.Missed || !target)
-        return;
+    if (forThis)
+        SkillReaction::MakeDue(event, nowMs);
 
-    // User note 2 (a channel is worth cutting late): no kick a busy bot reaches only at the cast's end
-    Spell* const cast = target->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-    if (!cast || cast->getState() != SPELL_STATE_PREPARING || cast->GetCastTime() <= 0)
-        return;
+    return forThis;
+}
 
-    // Busy: its own cast kept it from looking, or the kick waits for its cooldown or the GCD; skipped only when that
-    // is what makes the kick late (user note 2: busy with a long cast or a cooldown), not its reaction alone
-    uint32 waitMs = 0;
-    if (CastSpellAction* const kick = dynamic_cast<CastSpellAction*>(action))
-    {
-        uint32 const spellId = AI_VALUE2(uint32, "spell id", kick->getSpell());
-        SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-        if (info)
-        {
-            waitMs = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
-            if (info->StartRecoveryCategory != 0 && static_cast<int32>(busy.GcdEndMs - nowMs) > 0 &&
-                bot->GetSpellHistory()->HasGlobalCooldown(info))
-                waitMs = std::max(waitMs, busy.GcdEndMs - nowMs);
-        }
-    }
+// User note 2: no kick that a busy bot reaches only at the cast's end or after it, when being busy is what makes it
+// late; one late from its reaction alone is tried. The own cast is over for every button, so the event is
+bool SkillMultiplier::MeetOwnCast(SkillReaction::Event& event, Unit* target, uint32 ownMs, uint32 nowMs)
+{
+    uint32 const enemyLeft = BarLeftMs(target);
+    int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
+    if (enemyLeft == 0 ||
+        !InterruptOutOfReach(sPlayerbotAIConfig.NaturalReaction.Reeval, static_cast<uint32>(std::max(0, dueInMs)),
+                             BusyFreeDueMs(dueInMs, ownMs), enemyLeft))
+        return false;
 
-    uint32 const enemyLeft = static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
-    bool const stamped = botAI->GetTactics().IsNaturalCadenceActive();
-    int32 const freeMs = BusyFreeDueMs(event, static_cast<uint32>(reactionFocus.LatencyMs + 0.5f), stamped);
-    if (!InterruptOutOfReach(rules, std::max(event.DueAfterMs, waitMs), freeMs, enemyLeft))
-        return;
+    SkillReaction::Skip(event);
+    return true;
+}
 
-    event.Missed = true;
-    event.Busy = static_cast<uint8>(ReactionBusyAnswer::Skipped);
-    busy.SkipEndMs = nowMs + enemyLeft;
-    ++busy.SkippedBusy;
+bool SkillMultiplier::OnGlobalCooldown(ActionClass const& actionClass) const
+{
+    uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return info && info->StartRecoveryCategory != 0 && bot->GetSpellHistory()->HasGlobalCooldown(info);
+}
+
+// The same for the cooldown of this button and the GCD: another button may still come in time, so the event stays open
+bool SkillMultiplier::ButtonTooLate(ActionClass const& actionClass, SkillReaction::Event const& event, Unit* target,
+                                    uint32 nowMs)
+{
+    uint32 const spellId = actionClass.SpellId ? actionClass.SpellId->Get() : 0;
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    uint32 const enemyLeft = BarLeftMs(target);
+    if (!info || enemyLeft == 0)
+        return false;
+
+    ReactionBusyState const& busy = botAI->GetTactics().GetReactionBusy();
+    uint32 waitMs = bot->GetSpellHistory()->GetRemainingCooldown(spellId);
+    if (info->StartRecoveryCategory != 0 && static_cast<int32>(busy.GcdEndMs - nowMs) > 0 &&
+        bot->GetSpellHistory()->HasGlobalCooldown(info))
+        waitMs = std::max(waitMs, busy.GcdEndMs - nowMs);
+
+    int32 const dueInMs = static_cast<int32>(event.DueMs - nowMs);
+    return waitMs != 0 &&
+           InterruptOutOfReach(sPlayerbotAIConfig.NaturalReaction.Reeval,
+                               std::max(static_cast<uint32>(std::max(0, dueInMs)), waitMs), dueInMs, enemyLeft);
 }
 
 void SkillStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)

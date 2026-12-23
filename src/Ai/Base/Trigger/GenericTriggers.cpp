@@ -9,9 +9,7 @@
 #include <algorithm>
 #include <string>
 
-#include "ArenaInterrupt.h"
 #include "Awareness.h"
-#include "BotTactics.h"
 #include "CharmInfo.h"
 #include "CombatTallyState.h"
 #include "CombatTarget.h"
@@ -19,7 +17,6 @@
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
 #include "GenericBuffUtils.h"
-#include "GroupClaimsBot.h"
 #include "ItemUsable.h"
 #include "ItemVisitors.h"
 #include "LastSpellCastValue.h"
@@ -35,6 +32,7 @@
 #include "PositionValue.h"
 #include "QuestGroupBoard.h"
 #include "SharedDefines.h"
+#include "TacticHooks.h"
 #include "TargetValue.h"
 #include "TemporarySummon.h"
 #include "TestConstraints.h"
@@ -347,8 +345,8 @@ bool BoostTrigger::IsActive()
         return false;
 
     // Rapid Fire's and Killing Machine's trigger (the other boost triggers went with CF17e, CF.219); the same rule as
-    // the big Damage rows and the item offer (ItemUse::BurstsNow, CF.203): against a player the Defensive tactic's
-    // hold, else a big spell asks the big cooldown rule and a short one is used freely
+    // the big Damage rows and the item offer (ItemUse::BurstsNow, CF.203): a big spell asks the big cooldown rule, a
+    // short one is used freely
     if (!spellId)
         spellId = AI_VALUE2(uint32, "spell id", spell);
     return ItemUse::BurstsNow(botAI, AI_VALUE(Unit*, "current target"), spellId);
@@ -365,7 +363,7 @@ bool HealerShouldAttackTrigger::IsActive()
     if (bot->GetAura(33891)) // Tree of Life
     {
         LastSpellCast& lastSpell = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
-        if (lastSpell.timer + 5 > time(nullptr))
+        if (lastSpell.timer + 5 > GetEpochTime().count())
             return false;
     }
 
@@ -386,95 +384,15 @@ bool HealerShouldAttackTrigger::IsActive()
 
 bool ItemCountTrigger::IsActive() { return AI_VALUE2(uint32, "item count", item) < uint32(count); }
 
-namespace
-{
-// 13e-decide (Playerbots.Tactics.Interrupt.SeeCancelLag): the kicker still sees the bar of a cast that just ended (its
-// reaction to the end has not passed, ArenaInterrupt::SeesEndedBar), so a kick it committed goes on the ended bar (a
-// fake's cancel baits it, the kick is spent)
-
-// The bar ended by an interrupt the bot saw land: its own press at the cast, or the enemy's mark of one (the cast's
-// school locked out, silenced, stunned, feared or polymorphed; anyone's kick, stun or silence)
-bool InterruptEndedBarInterrupted(Unit* target, InterruptCastSlot const& slot)
-{
-    if (slot.PressedMs != 0 || target->HasUnitFlag(UNIT_FLAG_SILENCED) || target->HasUnitState(UNIT_STATE_CONTROLLED))
-        return true;
-
-    Player const* const player = target->ToPlayer();
-    return player && player->GetSpellHistory()->HasCooldown(slot.SpellId);
-}
-
-// IsInterruptableSpellCasting's check of the bot's own spell (known, the target not immune to its interrupt) without
-// the live bar
-bool InterruptSpellUsable(PlayerbotAI* botAI, Unit* target, std::string const& spell)
-{
-    uint32 const spellId = botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get();
-    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
-    if (!info)
-        return false;
-
-    if ((info->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT) &&
-        info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
-        return true;
-
-    for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
-    {
-        if (info->Effects[i].Effect == SPELL_EFFECT_INTERRUPT_CAST && !target->IsImmunedToSpellEffect(info, i))
-            return true;
-
-        if (info->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA &&
-            info->Effects[i].ApplyAuraName == SPELL_AURA_MOD_SILENCE)
-            return true;
-    }
-
-    return false;
-}
-
-bool InterruptSeesEndedBar(PlayerbotAI* botAI, Unit* target, std::string const& spell)
-{
-    if (!sPlayerbotAIConfig.TacticInterrupt.SeeCancelLag || !target || !target->IsInWorld() || !target->IsAlive() ||
-        target->IsNonMeleeSpellCast(true))
-        return false;
-
-    InterruptBotState& state = botAI->GetTactics().GetInterruptState();
-    InterruptCastSlot* const slot = state.Latest(target->GetGUID().GetCounter());
-    uint32 const nowMs = getMSTime();
-    if (!slot ||
-        !ArenaInterrupt::SeesEndedBar(nowMs, slot->SeenMs, slot->StartMs, slot->CastMs, slot->Decision.CommitMs,
-                                      slot->SeeLagMs, slot->Decision.Kick, InterruptEndedBarInterrupted(target, *slot),
-                                      slot->ActiveAtMs) ||
-        !InterruptSpellUsable(botAI, target, spell))
-        return false;
-
-    if (slot->ActiveAtMs == 0)
-    {
-        slot->ActiveAtMs = nowMs;
-        ++state.Kicks;
-    }
-
-    LOG_TRACE("playerbots.reaction",
-              "interrupt ended bar skill {} enemy {} spell {} elapsed {} cast {} commit {} lag {} gone {} at {}",
-              botAI->GetPvpSkill(), slot->Guid, slot->SpellId, nowMs - slot->StartMs, slot->CastMs,
-              slot->Decision.CommitMs, slot->SeeLagMs, nowMs - slot->SeenMs, nowMs);
-    return true;
-}
-}  // namespace
-
 bool InterruptSpellTrigger::IsActive()
 {
     if (!SpellTrigger::IsActive())
         return false;
 
     Unit* const target = GetTarget();
-    // CF.129: with the Interrupt tactic on here, its own path (G5b): due at the target's cast the tool stops and no
-    // other bot of the group has claimed (CF.125 (1), I-FP9), once the bot's decision on the cast says so
-    // (ArenaInterrupt.h)
-    if (botAI->TacticEnabledHere(TacticId::Interrupt))
-    {
-        uint32 const toolId = context->GetValue<uint32>("spell id", getName())->Get();
-        if (!target || !GroupClaims::StopsUnclaimed(botAI, toolId, target))
-            return InterruptSeesEndedBar(botAI, target, getName());
-        return botAI->GetTactics().DecideInterrupt(target);
-    }
+    // CF.129: with the Interrupt tactic on here, its own path (TacticHooks)
+    if (TacticHooks::OwnsInterrupt(botAI))
+        return TacticHooks::InterruptDue(botAI, target, getName());
 
     // CF.125 (4): due when the tool's one pick is the bot's target (the EnemyHealer row takes another unit)
     return target && context->GetValue<Unit*>("interrupt pick", getName())->Get() == target;
@@ -543,7 +461,7 @@ bool HasAuraStackTrigger::IsActive()
 
 bool TimerTrigger::IsActive()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if (now != lastCheck)
     {
@@ -556,7 +474,7 @@ bool TimerTrigger::IsActive()
 
 bool TimerBGTrigger::IsActive()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if (now - lastCheck >= 60)
     {
@@ -582,6 +500,10 @@ bool TankAssistTrigger::IsActive()
     Unit* tankTarget = AI_VALUE(Unit*, "tank target");
     if (!tankTarget || currentTarget == tankTarget)
         return false;
+
+    // Among enemy players the pick has weighed the change already (PvP targets VG3): the aggro below is for creatures
+    if (tankTarget->IsPlayer())
+        return true;
 
     return AI_VALUE2(bool, "has aggro", "current target");
 }
@@ -637,14 +559,8 @@ bool NotDpsTargetActiveTrigger::IsActive()
     // Groups and guilds WS18e: a mate's fight is the quest look's here (QuestGroupAssist::LookOwns)
     if (QuestGroupAssist::LookOwns(botAI))
         return false;
+    // The player the bot fights, a flag's carrier too, is a candidate of "dps target" itself (PvP targets VG3)
     Unit* target = AI_VALUE(Unit*, "current target");
-    if (target && target->IsAlive())
-    {
-        Unit* enemy = AI_VALUE(Unit*, "enemy player target");
-        if (target == enemy)
-            return false;
-    }
-
     Unit* dps = AI_VALUE(Unit*, "dps target");
     return dps && target != dps;
 }
@@ -656,6 +572,10 @@ bool NotDpsAoeTargetActiveTrigger::IsActive()
     Unit* enemy = AI_VALUE(Unit*, "enemy player target");
 
     if (target && target == enemy && target->IsAlive())
+        return false;
+    // In the open world the creatures around a fight with a player do not draw the bot off it (open-world fights VW7);
+    // "dps target" weighs that change
+    if (target && target->IsPlayer() && target->IsAlive() && !bot->GetMap()->Instanceable())
         return false;
 
     return dps && target != dps;
@@ -724,7 +644,7 @@ bool RelieveTargetTrigger::IsActive() { return GetTargetValue()->Get() != nullpt
 bool StayTimeTrigger::IsActive()
 {
     time_t stayTime = AI_VALUE(time_t, "stay time");
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     return delay && stayTime && now > stayTime + 2 * delay / 1000;
 }
 

@@ -25,7 +25,8 @@ public:
     // Another bot's live Dispel claim covers the trigger's target and type (CF.290): read by the Dispel row in every
     // check, never through this trigger's answer cached for its interval
     bool Claimed();
-    // A dispel is a timed reaction (G0h2): at the natural cadence's interval while it runs, else once a second
+    // A dispel is a timed reaction (G0h2): at the natural cadence's interval while it runs, else once a second, and
+    // at once while the answer to an aura is due or a friend has a new one (ReactionKeys::LookAtAuras)
     bool IsReactionTrigger() override { return true; }
 
 protected:

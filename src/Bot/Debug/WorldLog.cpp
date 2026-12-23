@@ -18,6 +18,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "StallLog.h"
+#include "Timer.h"
 #include "WorldLogRecorder.h"
 #include "WorldLogWriter.h"
 
@@ -129,9 +130,9 @@ uint32 WorldLog::RealmId() { return s_realmId.load(std::memory_order_relaxed); }
 uint64 WorldLog::NowMs()
 {
     // the wall clock read once, at the first row; any thread
-    static auto const wallAnchor = std::chrono::system_clock::now();
-    static auto const steadyAnchor = std::chrono::steady_clock::now();
-    return WorldLogFormat::RowClockMs(wallAnchor, steadyAnchor, std::chrono::steady_clock::now());
+    static auto const wallAnchor = Acore::Time::SystemNow();
+    static auto const steadyAnchor = Acore::Time::SteadyNow();
+    return WorldLogFormat::RowClockMs(wallAnchor, steadyAnchor, Acore::Time::SteadyNow());
 }
 
 WorldLogFormat::FocusPoint WorldLog::FocusPointOf(Player* player)

@@ -17,12 +17,13 @@
 // awareness-4 INTERFACE.md §8 says: its next cast ends before the enemy is back (AU60c), I-FP9 a cast refused for a
 // step between two casts (the default keep-out, the shift, the Back row) leaves no hold, for at most STEP_FIRST_MS from
 // the first refused after the bot's last cast, and every other refusal holds as FP5 says (AU12b, awareness-4
-// INTERFACE.md §1, its invariant 13). Invariant 0 is a case's own expectation. Then generated fights (part b): seeded
-// fights of every role, played forward in 0.2 s steps with the target moving and turning, casts, harmful areas, free
-// creatures, creatures fighting the group, foreign moves and stops, target changes, flight, stay and walls, every
-// invariant checked at each step it applies to, and a calm tail that shows whether the bot reaches its target. Then one
-// wrong rule per invariant (the design's table), each caught by its invariant, and the time per call at the largest
-// picture.
+// INTERFACE.md §1, its invariant 13). I-FP11 a path does not switch the harmful areas off: a bot in one leaves it, a
+// path that comes into one waits at its edge, and after EDGE_WAIT_MS the bot crosses once (VP2). Invariant 0 is a
+// case's own expectation. Then generated fights (part b): seeded fights of every role, played forward in 0.2 s steps
+// with the target moving and turning, casts, harmful areas, free creatures, creatures fighting the group, foreign moves
+// and stops, target changes, flight, stay and walls, every invariant checked at each step it applies to, and a calm
+// tail that shows whether the bot reaches its target. Then one wrong rule per invariant (the design's table), each
+// caught by its invariant, and the time per call at the largest picture.
 
 #define FIGHT_PLACE_RULES_MUTANTS
 
@@ -47,7 +48,7 @@ namespace SR = SteeringRules;
 using Steering::Rank;
 using Steering::RankValue;
 
-constexpr int INVARIANTS = 10;
+constexpr int INVARIANTS = 13;
 
 struct Tally
 {
@@ -161,6 +162,16 @@ struct StepOut
     std::array<SR::Entry, SR::LIST_MAX> entries{};
     SR::Output out;
 };
+
+// VP2: whether the bot stands in the keep-out of an area the rule reads, by more than the slack a path may cut
+bool InArea(Fight const& w)
+{
+    bool in = false;
+    for (std::size_t a = 0; w.f.allowDanger && a < w.areaCount; ++a)
+        in = in || std::hypot(w.f.x - w.areas[a].x, w.f.y - w.areas[a].y) <
+                       w.areas[a].radius + FP::DANGER_MARGIN_YARDS - FP::WAY_SLACK_YARDS;
+    return in;
+}
 
 constexpr float WALL_GAP_YARDS = 0.3f;
 
@@ -323,16 +334,16 @@ bool ReachOpen(Fight const& w, StepOut const& s)
 void Ranks()
 {
     currentCase = "ranks";
-    constexpr std::array<Rank, 17> order{
-        Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger, Rank::FightHold, Rank::DefaultKeepOut,
-        Rank::FlightHome,  Rank::FlightReach,   Rank::FlightTrail, Rank::Recover,   Rank::FightShift,
-        Rank::FightReach,  Rank::FightKeepLow,  Rank::FightPlace,  Rank::FightBack, Rank::TestBand,
-        Rank::TestPlace,   Rank::Walk};
+    constexpr std::array<Rank, 19> order{
+        Rank::TestKeepOut, Rank::TestHoldStill, Rank::FightDanger,  Rank::FightHold,  Rank::DefaultKeepOut,
+        Rank::FlightHome,  Rank::FlightReach,   Rank::FlightTrail,  Rank::Recover,    Rank::FightShift,
+        Rank::StandHide,   Rank::FightReach,    Rank::FightKeepLow, Rank::FightPlace, Rank::FightBack,
+        Rank::StandNear,   Rank::TestBand,      Rank::TestPlace,    Rank::Walk};
     bool inOrder = true;
     for (std::size_t i = 0; i < order.size(); ++i)
         inOrder = inOrder && RankValue(order[i]) == i;
     Check(0, inOrder && RankValue(Rank::Count) == order.size(),
-          "the ranks are FP5's with FightShift (AU11), in its order");
+          "the ranks are FP5's with FightShift (AU11) and the stand's two (VP14a), in its order");
     Check(0, RankValue(Rank::Count) <= SR::RANKS_MAX && SR::RANKS_MAX == 24, "RANKS_MAX is 24 and holds them");
     Check(0,
           Steering::WAKE_RANK == Rank::DefaultKeepOut && RankValue(Rank::FightHold) < RankValue(Steering::WAKE_RANK) &&
@@ -739,6 +750,60 @@ void PlaceTries()
     Check(0, w.f.x < -0.5f && ToUnit(w, 1) <= w.f.reach, "a tank goes to the side away from its group");
 }
 
+// VP16: a melee bot leaves the place behind its target alone while its healer sees it and would lose it there; the
+// reach stays. The healer's sight here: a wall along x = `wall`, or none
+void PlaceHealer()
+{
+    currentCase = "place-healer";
+    struct Asks
+    {
+        Fight& w;
+        bool place;
+        bool bot;
+        int& rays;
+        bool SeesPlace(SR::Point at) const
+        {
+            ++rays;
+            Check(0, at.x < UnitOf(w, 1).x - 1.0f, "the place asked for lies behind the target");
+            return place;
+        }
+        bool SeesBot() const
+        {
+            ++rays;
+            return bot;
+        }
+    };
+    Fight w = Base(FP::Role::Melee, 5.0f, 3.0f, 0.0f);
+    StepOut s;
+    int rays = 0;
+    auto const loses = [&](FP::HealerLook& look, bool place, bool bot)
+    { return FP::PlaceLosesHealer(w.f, UnitOf(w, 1), look, Asks{w, place, bot, rays}); };
+    FP::HealerLook look;
+    Check(0, loses(look, false, true), "the healer would lose the bot there: the place is left alone");
+    w.f.placeWanted = false;  // the caller's part (KeepFight)
+    Step(w, s, false);
+    Check(0, Find(s, Rank::FightPlace, SR::Kind::Within) < 0 && Find(s, Rank::FightReach, SR::Kind::Within) >= 0,
+          "without the place the reach stays");
+    look = FP::HealerLook{};
+    Check(0, !loses(look, true, true), "it would see it there: the bot goes");
+    look = FP::HealerLook{};
+    Check(0, !loses(look, false, false), "it does not see the bot now either: the bot goes");
+    // Ten steps of 200 ms: a look every 500 ms at most, two rays a look
+    look = FP::HealerLook{};
+    rays = 0;
+    for (int step = 0; step < 10; ++step, w.f.nowMs += 200)
+        Check(0, loses(look, false, true), "the answer holds between two looks");
+    Check(0, rays <= 8, "the healer's sight is asked every half second");
+    // In the place nothing is asked and nothing drives the bot out
+    rays = 0;
+    w.f.x = -3.75f;
+    w.f.y = 0.0f;
+    look = FP::HealerLook{};
+    Check(0, !loses(look, false, true) && !rays, "a bot in its place stays without a look");
+    w = Base(FP::Role::Tank, 5.0f, 3.0f, 0.0f);
+    Check(0, !loses(look, false, true) && !rays, "a tank's place knows no healer");
+}
+
 // CF.114: a point move of other code that has the bot ends the place row and its tries; the row comes back only when
 // the caller's grant sets allowPlace again
 void PlaceYields()
@@ -861,6 +926,153 @@ void BackCounts()
     }
 }
 
+// VP14a: the only place that sees the target lies in the reach of an enemy that is not after the bot. The bot at (20,
+// 0) sees it, no longer 1 yd lower; the enemy stands 3 yd above. One step back leaves the sight and the path leads in
+// again; then the bot stays for BACK_BLIND_MS
+void BackBlind()
+{
+    currentCase = "back-blind";
+    // The sight is asked at every step, or as seldom as the layer asks it: then the row is kept before the loss shows
+    for (int const every : {1, 3})
+        for (FP::Role const role : {FP::Role::Healer, FP::Role::Ranged})
+        {
+            Fight w = Base(role, 30.0f, 20.0f, 0.0f);
+            Put(w, Creature(2, 20.0f, 3.0f, 0.0f), true);
+            w.f.enemyId = 2;
+            w.f.enemyReach = 5.0f;
+            int left = 0;  // how often it left the sight
+            StepOut s;
+            for (int step = 0; step < 58; ++step, w.f.nowMs += 200)
+            {
+                if (step % every == 0)
+                    w.f.targetInSight = w.f.y > -1.0f;
+                Step(w, s, false);
+                int const row = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+                if (s.r.why == FP::Why::Path)
+                    w.f.y = 0.0f;
+                else if (row >= 0 && 3.0f - w.f.y < s.entries[row].range)
+                {
+                    left += w.f.y > -1.0f;
+                    w.f.y = -3.5f;  // out of the reach within one order
+                }
+            }
+            Check(8, left == 2, "a step back out of sight is taken again once the row has rested, and not before");
+            w.f.y = 0.0f;
+            w.f.targetInSight = true;
+            w.f.enemyId = 1;
+            Step(w, s, false);
+            Check(8, Find(s, Rank::FightBack, SR::Kind::FartherThan) >= 0, "another enemy is stepped back from");
+        }
+}
+
+template <std::size_t N>
+std::uint64_t EnemyOf(FP::Role role, std::array<FP::Attacker, N> const& near, std::uint64_t last = 0,
+                      std::uint64_t stepFrom = 0)
+{
+    FP::BackPick pick;
+    pick.role = role;
+    pick.selected = 1;
+    pick.last = last;
+    pick.stepFrom = stepFrom;
+    for (FP::Attacker const& unit : near)
+        pick.Offer(unit);
+    return pick.Enemy();
+}
+
+// I-FP12 (VP4): the enemy a ranged bot steps back from: the nearest melee attacker that is after it, else its target
+void BackPicks()
+{
+    currentCase = "back-picks";
+    using FP::Role;
+    using FP::Style;
+    using Pair = std::array<FP::Attacker, 2>;
+    // The target (1) far off and after another unit, the other one (2) at the bot
+    FP::Attacker const target{1, 25.0f, 5.0f, false, Style::Melee};
+    auto const second = [&](float yards, bool afterBot, Style style, std::uint64_t last = 0, std::uint64_t step = 0)
+    { return EnemyOf(Role::Ranged, Pair{{target, {2, yards, 5.0f, afterBot, style}}}, last, step); };
+    Check(12, second(4.0f, true, Style::Melee) == 2, "a ranged bot backs from the melee attacker, not from its target");
+    Check(12, second(4.0f, false, Style::Melee) == 1, "not from an enemy that a tank or a pet holds");
+    Check(12, second(4.0f, true, Style::Range) == 1, "not from a caster that is after it");
+    Check(12, second(4.0f, true, Style::Close) == 2 && second(12.0f, true, Style::Close) == 1,
+          "from one that fights either way only where it fights in melee");
+    Check(12, second(12.0f, true, Style::Close, 2) == 2, "... and it stays named while it comes back from a step");
+    Check(12, second(FP::CHASER_YARDS + 1.0f, true, Style::Melee, 2) == 1, "an attacker far off is not named");
+
+    // Several: the nearest; the step under way keeps its enemy while that is after the bot
+    using Three = std::array<FP::Attacker, 3>;
+    Three three{{target, {2, 5.0f, 5.0f, true, Style::Melee}, {3, 3.0f, 5.0f, true, Style::Melee}}};
+    Check(12, EnemyOf(Role::Ranged, three) == 3, "from the nearest of two");
+    Check(12, EnemyOf(Role::Ranged, three, 2, 2) == 2 && EnemyOf(Role::Healer, three, 2, 2) == 2,
+          "a step under way goes on from its own enemy");
+    three[1].afterBot = false;
+    Check(12, EnemyOf(Role::Ranged, three, 2, 2) == 3, "... until that one is after somebody else");
+
+    // The target in reach, an attacker that is not: the target's reach comes first
+    Three const reach{{{1, 4.0f, 5.0f, false, Style::Range}, {2, 15.0f, 5.0f, true, Style::Melee}, {}}};
+    Check(12, EnemyOf(Role::Ranged, reach) == 1, "the target in reach goes before an attacker that is not");
+    std::array<FP::Attacker, 1> const alone{{target}};
+    Check(12, EnemyOf(Role::Ranged, alone) == 1, "with no attacker, from the target");
+    for (int order = 0; order < 6; ++order)
+    {
+        Three mixed{{target, {2, 5.0f, 5.0f, true, Style::Melee}, {3, 3.0f, 5.0f, true, Style::Melee}}};
+        std::swap(mixed[0], mixed[static_cast<std::size_t>(order % 3)]);
+        std::swap(mixed[1], mixed[static_cast<std::size_t>(1 + order / 3)]);
+        Check(12, EnemyOf(Role::Ranged, mixed) == 3, "the order the units come in does not count");
+    }
+}
+
+// I-FP12 (VP4): a leap away from the target against a chaser that is another enemy
+void Leaps()
+{
+    currentCase = "leaps";
+    // The bot at 5 yd from its target, both enemies at it: 20 yd away leaves both and keeps the target
+    Check(12, FP::LeapServes(20.0f, 5.0f, 5.0f, 25.0f, 28.0f), "a leap that leaves the chaser and keeps the target");
+    Check(12, !FP::LeapServes(20.0f, 5.0f, 25.0f, 45.0f, 28.0f), "none that takes the bot out of its own reach");
+    Check(12, !FP::LeapServes(4.0f, 5.0f, 5.0f, 9.0f, 28.0f), "none that ends in the chaser's reach");
+    Check(12, FP::LeapServes(20.0f, 5.0f, 35.0f, 33.0f, 28.0f) && !FP::LeapServes(20.0f, 5.0f, 35.0f, 40.0f, 28.0f),
+          "from beyond its own reach none that leads farther off");
+}
+
+// I-FP13 (VP4): a fight with an enemy player that can hurt the bot is hard, whatever is judged; and both rules at once:
+// the slowed player that chases the bot while it fights another one
+void HardFights()
+{
+    currentCase = "hard-fights";
+    Check(13, FP::HardFight(false, 1.0f, true), "a fight with a player is hard with no judgement");
+    Check(13, !FP::HardFight(false, 0.1f, false), "a forecast of a fight that is not judged counts for nothing");
+    Check(13, FP::HardFight(true, 0.4f, false) && !FP::HardFight(true, 0.6f, false),
+          "a judged fight is hard by its forecast, as before");
+    Check(13, FP::PlayerCanHurt(true, true, 80, 71), "a player the bot perceives can hurt it");
+    Check(13, !FP::PlayerCanHurt(false, true, 80, 71), "one it does not perceive makes no fight hard");
+    Check(13, !FP::PlayerCanHurt(true, false, 80, 71) && !FP::PlayerCanHurt(true, true, 71, 71),
+          "nor one that may not attack it, nor one of a grey level");
+
+    // The case: a player slowed by half at the bot, between it and its target; the step stays in the bot's own reach
+    StepOut s;
+    for (int kind = 0; kind < 3; ++kind)
+    {
+        bool const player = kind > 0;
+        bool const room = kind < 2;
+        float const x = room ? 15.0f : 24.0f;
+        Fight w = Base(FP::Role::Ranged, 40.0f, x, 0.0f);
+        Put(w, Creature(2, x - 3.5f, 0.0f, 0.0f), true);
+        SR::Unit& chaser = UnitOf(w, 2);
+        chaser.targetsBot = true;
+        chaser.allowedSpeed = 4.0f;
+        w.f.enemyId = EnemyOf(FP::Role::Ranged, std::array<FP::Attacker, 2>{{{1, x, 5.0f, true, FP::Style::Range},
+                                                                             {2, 3.5f, 5.0f, true, FP::Style::Melee}}});
+        w.f.enemyReach = 5.0f;
+        w.f.enemySpeed = 4.0f;
+        w.f.enemyFreeSpeed = 8.0f;
+        w.f.hardFight = FP::HardFight(false, 1.0f, player);
+        Step(w, s, false);
+        int const at = Find(s, Rank::FightBack, SR::Kind::FartherThan);
+        Check(13, player && room ? at >= 0 && std::fabs(s.entries[at].range - 12.0f) < 0.01f : at < 0,
+              "a long step from a slowed player; none from a creature slowed as much, nor out of its own reach");
+        Check(12, !player || !room || (at >= 0 && s.entries[at].unitId == 2), "the step leads away from the chaser");
+    }
+}
+
 // CF13g: the place and back facts from today's conditions (FP5), a veto switching a row off (FP2), and the rows an
 // action latched ending with the selected target, their anchor and reach with them (I-FP4)
 void PlaceBackFacts()
@@ -884,23 +1096,17 @@ void PlaceBackFacts()
               !FP::PlaceWanted(Role::Healer, true, true, false, true),
           "no place for ranged bots and healers");
 
-    Fight w = Base(Role::Ranged, 30.0f, 4.0f, 0.0f);
-    Put(w, Creature(2, 12.0f, 0.0f, 10.0f), true);
-    Put(w, Creature(3, 8.0f, 0.0f, 10.0f), true);
-    Put(w, Creature(4, 6.0f, 0.0f, 10.0f), true);
-    UnitOf(w, 2).targetsBot = true;
-    UnitOf(w, 3).targetsBot = true;
-    w.f.units = w.units.data();
-    w.f.unitCount = w.unitCount;
-    w.f.fightsUs = w.fightsUs.data();
-    Check(0, FP::BackEnemy(w.f, 1) == 1, "a ranged bot keeps out of its target's reach");
-    w.f.role = Role::Healer;
-    Check(0, FP::BackEnemy(w.f, 1) == 3, "a healer out of its nearest attacker's");
-    UnitOf(w, 2).targetsBot = false;
-    UnitOf(w, 3).targetsBot = false;
-    Check(0, FP::BackEnemy(w.f, 1) == 1, "a healer no unit attacks keeps out of its target's");
-    w.f.role = Role::Melee;
-    Check(0, FP::BackEnemy(w.f, 1) == 0, "the place roles have no back");
+    // The bot at 4 yd from its target (1), attackers at 8 (2) and 4 (3), a unit nearer that is after nobody (4)
+    std::array<FP::Attacker, 4> near{{{1, 4.0f, 5.0f, false, FP::Style::Melee},
+                                      {2, 8.0f, 5.0f, true, FP::Style::Range},
+                                      {3, 4.0f, 5.0f, true, FP::Style::Range},
+                                      {4, 2.0f, 5.0f, false, FP::Style::Melee}}};
+    Check(0, EnemyOf(Role::Ranged, near) == 1, "a ranged bot keeps out of its target's reach");
+    Check(0, EnemyOf(Role::Healer, near) == 3, "a healer out of its nearest attacker's");
+    near[1].afterBot = false;
+    near[2].afterBot = false;
+    Check(0, EnemyOf(Role::Healer, near) == 1, "a healer no unit attacks keeps out of its target's");
+    Check(0, EnemyOf(Role::Melee, near) == 0 && EnemyOf(Role::Tank, near) == 0, "the place roles have no back");
 
     StepOut s;
     Fight place = Base(Role::Melee, 5.0f, 0.0f, 3.0f);
@@ -1347,7 +1553,20 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
                                      f.straightHasNoFloor);
     bool const foreign = !f.otherSource && ((f.foreignMoves && (f.foreignEnds || f.foreignMs < FP::ENDLESS_MOVE_MS)) ||
                                             f.sinceForeignStopMs < FP::FOREIGN_STOP_MS);
-    if (f.cannotOrder || path || foreign)
+    // I-FP11 (VP2): a path leaves the bot to its action, except that it leaves a harmful area first
+    bool const yields = path && s.r.pathYields;
+    if (path && !foreign && !f.cannotOrder)
+    {
+        Check(11, s.r.pathYields || !InArea(before) || s.r.crosses,
+              "on a path, a bot in a harmful area leaves it, unless it crosses");
+        bool only = true;
+        for (std::size_t i = 0; yields && i < s.r.count; ++i)
+            only = only && s.entries[i].rank != RankValue(Rank::FightPlace) &&
+                   s.entries[i].rank != RankValue(Rank::FightBack) && s.entries[i].kind != SR::Kind::DefaultRank &&
+                   (s.entries[i].kind == SR::Kind::DefaultDrop || s.entries[i].rank != RankValue(Rank::FightReach));
+        Check(11, only && (!yields || s.r.dangerRows > 0), "... by the danger rows, with no reach, place or back");
+    }
+    if (f.cannotOrder || (path && !yields) || foreign)
         Check(1, s.r.count == 0 && s.r.why != FP::Why::Entries,
               "a movement not the layer's, the far approach or no order: Fight gives none");
     else
@@ -1355,7 +1574,7 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
     if (foreign)
         Check(1, s.r.why == FP::Why::ForeignMove || s.r.why == FP::Why::ForeignStop,
               "a movement not the layer's has the bot, before the far approach's path (CF13f)");
-    if (s.r.why != FP::Why::Entries)
+    if (s.r.why != FP::Why::Entries || s.r.crosses)
     {
         inside.fill(0);
         return;
@@ -1363,13 +1582,17 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
 
     // I-FP8 (AU60a): FightBack is on exactly while it gains, for a ranged bot or a healer whose row is allowed; a row
     // the list had no room for may be missing
+    if (!yields)
     {
         SR::Unit const* const enemy = f.enemyId ? UnitIn(before, f.enemyId) : nullptr;
         bool const placeRole = f.role == FP::Role::Melee || f.role == FP::Role::Tank;
         // I-FP10 (CheckKite) says whether that step is right
         bool const gains =
             enemy && (!enemy->targetsBot || f.enemyCasts || f.needsDistance || after.memory.back.yards > 0.0f);
-        bool const due = target && enemy && !placeRole && f.allowBack && gains;
+        // VP14a: it rests after a step from this enemy that led out of the target's sight
+        FP::Memory const& m = after.memory;
+        bool const blind = m.blindFrom == f.enemyId && f.nowMs - m.blindMs < FP::BACK_BLIND_MS;
+        bool const due = target && enemy && !placeRole && f.allowBack && !blind && gains;
         bool on = false;
         for (std::size_t i = 0; i < s.r.count; ++i)
             on = on || (s.entries[i].rank == RankValue(Rank::FightBack) && s.entries[i].kind == SR::Kind::FartherThan &&
@@ -1379,7 +1602,7 @@ void CheckStep(Fight const& before, Fight const& after, StepOut const& s, std::a
         CheckKite(before, after.memory, s);
     }
 
-    bool const reachOn = target && f.allowReach;
+    bool const reachOn = target && f.allowReach && !yields;
     if (reachOn && s.r.lost == 0 && !(s.r.covered && !s.r.stays))
         Check(2, ReachOpen(before, s), "the entries above FightReach leave a part of the reach region");
 
@@ -1780,7 +2003,8 @@ void StepFirst()
     auto const between = [](std::uint8_t rank)
     {
         return rank == RankValue(Rank::DefaultKeepOut) || rank == RankValue(Rank::FightShift) ||
-               rank == RankValue(Rank::FightBack);
+               rank == RankValue(Rank::FightBack) || rank == RankValue(Rank::StandHide) ||
+               rank == RankValue(Rank::StandNear);
     };
     for (std::uint8_t rank = 0; rank < RankValue(Rank::Count); ++rank)
         for (Move const move : {Move::Go, Move::Stand})
@@ -1789,7 +2013,7 @@ void StepFirst()
                 FP::CastWait wait;
                 bool const first = FP::StepGoesFirst(wait, move, broken, rank, 1000);
                 Check(9, first == (move == Move::Go && broken && between(rank)),
-                      "only a step for the default keep-out, the shift or the Back row goes before a cast");
+                      "only a step for the default keep-out, the shift, the Back row or a stance goes before a cast");
                 Check(9, wait.waits == first, "... and only its refusal starts the casts' clock");
             }
     std::uint8_t const shift = RankValue(Rank::FightShift);
@@ -1945,7 +2169,8 @@ void CheckKite(Fight const& before, FP::Memory const& after, StepOut const& s)
     SR::Unit const* const target = UnitIn(before, f.targetId);
     SR::Unit const* const enemy = UnitIn(before, f.enemyId);
     bool const placeRole = f.role == FP::Role::Melee || f.role == FP::Role::Tank;
-    bool const allowed = target && enemy && !placeRole && f.allowBack;
+    bool const blind = after.blindFrom == f.enemyId && f.nowMs - after.blindMs < FP::BACK_BLIND_MS;
+    bool const allowed = target && enemy && !placeRole && f.allowBack && !blind;
     FP::BackStep const& was = before.memory.back;
     FP::BackStep const& is = after.back;
     if (was.yards > 0.0f)
@@ -2234,6 +2459,298 @@ void KitePlayed()
     currentStep = -1;
 }
 
+// VP2: a way round a wall to the target's place, played with the action's part: where the rule answers Path the action
+// orders the rest of the way, as Steering::FightPathOrdering takes it (PathWaits before the first yard)
+struct Trip
+{
+    int enters = 0;  // times the bot came from outside into a keep-out
+    int leaves = 0;  // ... and went out of one
+    int orders = 0;  // paths that began to walk
+    int waited = 0;  // steps it stood at an edge, or left an area, for the path's sake
+    int caught = 0;  // ... or an area came where it was
+    int turns = 0;   // times it turned back towards the start by 1 yd in all, after it had first come out
+    bool arrived = false;
+};
+
+struct Ground
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 0.0f;
+    int from = 0;  // the steps it lies there
+    int until = 0;
+};
+
+constexpr int LASTS = 100000;
+constexpr int TRIP_STEPS = 250;
+
+// The bot starts at `points`' first and goes to its last, where it sees the target; `sees`: from this x on already
+Trip Play(Fight w, std::array<SR::Point, 3> const& points, Ground const* grounds, std::size_t count, float sees)
+{
+    Trip trip;
+    StepOut s;
+    bool runs = false;
+    std::size_t next = 1;
+    bool wasIn = false;
+    float farthest = -1.0e9f;
+    bool const placed = UnitIn(w, 1) != nullptr;
+    auto const ahead = [&](std::array<SR::Point, FP::WAY_MAX>& way)
+    {
+        std::size_t n = 0;
+        way[n++] = {w.f.x, w.f.y};
+        float left = w.f.speed * FP::WAY_SECONDS;
+        for (std::size_t p = next; p < points.size() && n < way.size() && left > 0.0f; ++p)
+        {
+            SR::Point const to = SR::Sub(points[p], way[n - 1]);
+            float const yards = SR::Length(to);
+            if (yards < 1.0e-3f)
+                continue;
+            float const go = std::min(yards, left);
+            way[n] = SR::Add(way[n - 1], SR::Scale(to, go / yards));
+            ++n;
+            left -= go;
+        }
+        return n;
+    };
+    for (int step = 0; step < TRIP_STEPS && !trip.arrived; ++step)
+    {
+        currentStep = step;
+        w.areaCount = 0;
+        for (std::size_t g = 0; g < count; ++g)
+            if (step >= grounds[g].from && step < grounds[g].until)
+                PutArea(w, grounds[g].x, grounds[g].y, grounds[g].radius, 50.0f);
+        bool const seen = w.f.x >= sees;
+        w.f.targetInSight = seen;
+        w.f.wayCount = runs ? ahead(w.f.way) : 0;
+        Fight const before = w;
+        Step(w, s);
+        if (s.r.why != FP::Why::Path)
+        {
+            runs = false;
+            trip.waited += s.r.pathYields ? 1 : 0;
+        }
+        else if (runs)
+        {
+            float left = w.f.speed * SR::STEP_SECONDS;
+            for (; next < points.size() && left > 0.0f;)
+            {
+                SR::Point const to = SR::Sub(points[next], SR::Point{w.f.x, w.f.y});
+                float const yards = SR::Length(to);
+                float const go = std::min(yards, left);
+                if (yards > 0.0f)
+                {
+                    w.f.x += to.x / yards * go;
+                    w.f.y += to.y / yards * go;
+                }
+                left -= go;
+                if (go < yards)
+                    break;
+                ++next;
+            }
+        }
+        else
+        {
+            // A new path goes to the next corner it has not passed
+            while (next + 1 < points.size() && w.f.x >= points[next].x - 0.5f)
+                ++next;
+            std::array<SR::Point, FP::WAY_MAX> way{};
+            std::size_t const n = ahead(way);
+            runs = !FP::PathWaits(w.memory, w.areas.data(), w.areaCount, way.data(), n, UnitIn(w, 1), w.f.nowMs);
+            trip.orders += runs ? 1 : 0;
+        }
+        bool const in = InArea(w);
+        if (in && !wasIn && step > 0)
+        {
+            bool const fresh = !InArea(before) && w.areaCount;
+            trip.enters += fresh ? 1 : 0;
+            trip.caught += fresh ? 0 : 1;
+        }
+        trip.leaves += !in && wasIn ? 1 : 0;
+        if (trip.leaves)
+        {
+            farthest = std::max(farthest, w.f.x);
+            if (w.f.x < farthest - 1.0f)
+            {
+                ++trip.turns;
+                farthest = w.f.x;
+            }
+        }
+        wasIn = in;
+        trip.arrived = seen && placed && s.r.inReach && !in;
+    }
+    currentStep = -1;
+    return trip;
+}
+
+// I-FP11: the areas go before a path, for each reason a path has
+void PathAreas()
+{
+    currentCase = "path-areas";
+    using Change = void (*)(Fight&);
+    constexpr std::array<Change, 5> reasons{[](Fight& w) { UnitOf(w, 1).x = 45.0f; },
+                                            [](Fight& w) { w.f.targetInSight = false; },
+                                            [](Fight& w) { w.f.heightOutOfReach = true; }, [](Fight& w)
+                                            { w.f.straightHasNoFloor = true; }, [](Fight& w) { w.f.targetId = 9; }};
+    StepOut s;
+    for (Change const reason : reasons)
+        for (FP::Role role : {FP::Role::Melee, FP::Role::Tank, FP::Role::Ranged, FP::Role::Healer})
+        {
+            Fight base = Base(role, role == FP::Role::Melee || role == FP::Role::Tank ? 5.0f : 30.0f, 3.0f, 0.0f);
+            base.f.enemyId = 1;
+            base.f.placeWanted = true;
+            base.f.enemyCasts = true;
+            reason(base);
+            Put(base, Creature(5, 6.0f, 1.0f, 10.0f), true);
+            Fight w = base;
+            Step(w, s, false);
+            Check(11, s.r.why == FP::Why::Path && s.r.count == 0, "with no area the approach is a path");
+            w = base;
+            PutArea(w, 3.0f, 9.0f, 4.0f, 50.0f);
+            Step(w, s, false);
+            Check(11, s.r.why == FP::Why::Path && s.r.count == 0, "with an area beside the bot too");
+            w = base;
+            PutArea(w, 4.0f, 0.0f, 4.0f, 50.0f);
+            Step(w, s, false);
+            Check(11,
+                  s.r.why == FP::Why::Entries && s.r.pathYields && s.r.dangerRows == 1 &&
+                      Find(s, Rank::FightDanger, SR::Kind::FartherThan) == 0 &&
+                      Find(s, Rank::FightReach, SR::Kind::Within) < 0 &&
+                      Find(s, Rank::FightPlace, SR::Kind::Within) < 0 &&
+                      Find(s, Rank::FightBack, SR::Kind::FartherThan) < 0 && s.out.decision.move == SR::Move::Go,
+                  "in an area, the danger row alone moves the bot");
+            Check(11, FindUnit(s, 5, SR::Kind::DefaultDrop) >= 0, "... and the enemies in the fight stay dropped");
+            w.f.casting = true;
+            Step(w, s, false);
+            Check(3, Find(s, Rank::FightHold, SR::Kind::Within) == 1 && s.out.decision.move == SR::Move::Go,
+                  "a cast is held below the danger");
+            w.f.allowDanger = false;
+            Step(w, s, false);
+            Check(11, s.r.why == FP::Why::Path && !w.memory.edge.on, "a vetoed danger row leaves the path");
+            // It gets out, and the path is the answer again
+            w = base;
+            PutArea(w, 4.0f, 0.0f, 4.0f, 50.0f);
+            int steps = 0;
+            for (; steps < 20 && (steps == 0 || s.r.why == FP::Why::Entries); ++steps)
+                Step(w, s);
+            Check(11, s.r.why == FP::Why::Path && !InArea(w) && steps <= 8, "out of the area the path goes on");
+        }
+}
+
+constexpr float NOWHERE = 1.0e6f;
+
+// I-FP11 played: an area under the bot, on the way, both; short and lasting ones; the target seen at the way's end,
+// or from the middle of the area on
+void PathTrips()
+{
+    currentCase = "path-trips";
+    int const bound = static_cast<int>(FP::EDGE_WAIT_MS / 200);
+    long trips = 0, waits = 0, crossings = 0;
+    for (FP::Role role : {FP::Role::Melee, FP::Role::Healer})
+        for (float radius : {3.0f, 5.0f, 8.0f, 12.0f})
+            for (float off : {-4.0f, -1.5f, 0.0f, 1.0f, 3.5f, 6.0f})
+                for (float bend : {0.0f, 6.0f, -6.0f})
+                    for (float speed : {7.0f, 4.5f})
+                    {
+                        float const reach = role == FP::Role::Melee ? 5.0f : 15.0f;
+                        Fight base = Base(role, reach, 0.0f, 0.0f);
+                        base.f.speed = speed;
+                        UnitOf(base, 1).x = 60.0f;
+                        UnitOf(base, 1).y = 0.0f;
+                        std::array<SR::Point, 3> const way{SR::Point{0.0f, 0.0f}, SR::Point{30.0f, bend},
+                                                           SR::Point{58.0f, 0.0f}};
+                        float const mid = 25.0f;
+                        SR::Point const at{mid, bend * mid / 30.0f + off};
+                        float const keep = radius + FP::DANGER_MARGIN_YARDS;
+                        auto const check = [&](Trip const& t, bool ends, bool under, float sees)
+                        {
+                            ++trips;
+                            waits += t.waited > 0;
+                            crossings += t.enters;
+                            Check(11, t.arrived, "the bot gets to its target");
+                            Check(11, t.enters <= (ends ? 0 : 1), "one crossing at most, none of an area that ends");
+                            Check(11, t.leaves <= t.enters + t.caught + (under ? 1 : 0),
+                                  "one exit for each time inside");
+                            Check(11, t.orders <= 3, "the path is not begun again and again");
+                            Check(11, t.turns <= 1 || sees < NOWHERE, "it does not go to and fro");
+                            Check(11, t.waited <= bound + 1, "it waits no longer than the bound");
+                            Check(11, t.enters == 0 || t.waited >= bound - 1, "it goes in only after the bound");
+                        };
+                        // Between the bot and the target, from the start or as the bot comes
+                        for (int from : {0, 10})
+                            for (float sees : {55.0f, mid})
+                            {
+                                Ground g{at.x, at.y, radius, from, LASTS};
+                                check(Play(base, way, &g, 1, sees), false, false, sees);
+                                g.until = 40;
+                                check(Play(base, way, &g, 1, sees), true, false, sees);
+                            }
+                        // Under the bot, alone and with one on the way behind it
+                        std::array<Ground, 2> two{Ground{off * 0.5f, 0.5f, radius, 0, LASTS},
+                                                  Ground{at.x + keep * 1.5f, at.y, radius, 0, LASTS}};
+                        Trip const alone = Play(base, way, two.data(), 1, 55.0f);
+                        check(alone, false, true, 55.0f);
+                        two[0].until = 30;
+                        check(Play(base, way, two.data(), 1, 55.0f), true, true, 55.0f);
+                        two[1].until = 45;
+                        check(Play(base, way, two.data(), 2, 55.0f), true, true, 55.0f);
+                    }
+    Check(11, waits > trips / 4 && crossings > trips / 10, "the trips wait and cross");
+    if (!tally.quiet)
+        std::printf("path trips: %ld, %ld with a wait, %ld crossings\n", trips, waits, crossings);
+
+    // A wait ends when its target went elsewhere, and when its area grows no more; a new path is asked anew
+    currentCase = "path-wait";
+    Fight w = Base(FP::Role::Melee, 5.0f, 0.0f, 0.0f);
+    UnitOf(w, 1).x = 30.0f;
+    w.f.targetInSight = false;
+    PutArea(w, 8.0f, 0.0f, 5.0f, 50.0f);
+    w.f.way = {SR::Point{0.0f, 0.0f}, SR::Point{3.5f, 0.0f}};
+    w.f.wayCount = 2;
+    StepOut s;
+    Step(w, s, false);
+    Check(11, s.r.pathYields && w.memory.edge.waits && s.out.decision.move == SR::Move::Stand,
+          "a path into an area stands at its edge");
+    w.f.wayCount = 0;
+    Fight moved = w;
+    UnitOf(moved, 1).y = FP::WAY_MOVED_YARDS + 1.0f;
+    Step(moved, s, false);
+    Check(11, s.r.why == FP::Why::Path, "a target that went elsewhere: the path is asked anew");
+    Fight gone = w;
+    gone.areas[0].x = 0.0f;
+    gone.areas[0].y = 9.0f;
+    Step(gone, s, false);
+    Check(11, s.r.why == FP::Why::Path, "the way is free: the path goes on");
+    // Another target each second (a healer's patients) starts no new wait: the bound is the bot's
+    Fight other = w;
+    int held = 0;
+    for (; held < 60; ++held)
+    {
+        other.f.targetId = held / 5 % 2 ? 8 : 9;
+        other.f.wayCount = 0;
+        Step(other, s, false);
+        std::array<SR::Point, 2> const way{SR::Point{0.0f, 0.0f}, SR::Point{3.5f, 0.0f}};
+        if (s.r.why == FP::Why::Path && !FP::PathWaits(other.memory, other.areas.data(), other.areaCount, way.data(),
+                                                       way.size(), nullptr, other.f.nowMs))
+            break;
+        other.f.nowMs += 200;
+    }
+    Check(11, held >= 35 && held <= 41, "targets that change by turns do not make the wait longer");
+    // The bot that crosses and cannot get on leaves the area after the time a crossing takes
+    Fight stuck = w;
+    stuck.f.x = 6.0f;
+    stuck.memory.edge = FP::Edge{};
+    stuck.memory.edge.crosses = true;
+    int steps = 0;
+    for (; steps < 60; ++steps)
+    {
+        stuck.f.nowMs += 200;
+        Step(stuck, s, false);
+        if (s.r.why == FP::Why::Entries)
+            break;
+    }
+    Check(11, steps > 5 && steps < 20, "a crossing that gets nowhere ends, and the bot leaves the area");
+}
+
 void HandMade()
 {
     ForeignMoves();
@@ -2244,10 +2761,15 @@ void HandMade()
     Areas();
     AreaRules();
     PlaceTries();
+    PlaceHealer();
     PlaceYields();
     BackGains();
     BackCounts();
+    BackBlind();
     PlaceBackFacts();
+    BackPicks();
+    Leaps();
+    HardFights();
     ReachKinds();
     WalkFirst();
     StepFirst();
@@ -2255,6 +2777,8 @@ void HandMade()
     KiteExamples();
     KiteStates();
     KitePlayed();
+    PathAreas();
+    PathTrips();
     Full();
 }
 
@@ -2266,7 +2790,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 40> MUTANTS{{
+constexpr std::array<MutantRow, 54> MUTANTS{{
     {FP::Mutant::RefusesForeign, "refuses a movement that is not the layer's", 1},
     {FP::Mutant::KeepOutsAlone, "tests each keep-out alone", 2},
     {FP::Mutant::HoldBelowReach, "holds the cast below the reach", 3},
@@ -2307,6 +2831,20 @@ constexpr std::array<MutantRow, 40> MUTANTS{{
     {FP::Mutant::BackOutlivesArrival, "leaves the row on once the step arrived", 10},
     {FP::Mutant::BackJudgesAgain, "judges a step under way anew", 10},
     {FP::Mutant::BackNoPause, "leaves no cast between two steps", 10},
+    {FP::Mutant::BackTurnsWithPath, "takes turns with the path to its target's sight", 8},
+    {FP::Mutant::PathBeforeDanger, "answers a path before it asks for harmful areas", 11},
+    {FP::Mutant::PathNeverWaits, "lets a path go into an area without a wait", 11},
+    {FP::Mutant::PathWaitsForever, "waits at an area's edge without end", 11},
+    {FP::Mutant::CrossingTurnsBack, "turns back halfway through an area", 11},
+    {FP::Mutant::BackTargetOnly, "keeps out of the target's reach only", 12},
+    {FP::Mutant::BackFromAnybodys, "backs from an enemy that another unit holds", 12},
+    {FP::Mutant::BackFromCasters, "backs from a caster as from a melee attacker", 12},
+    {FP::Mutant::LeapsAnywhere, "leaps from the target out of the bot's own reach", 12},
+    {FP::Mutant::HardOnlyJudged, "knows a hard fight only by its forecast", 13},
+    {FP::Mutant::HardByUnseen, "counts a player the bot does not perceive", 13},
+    {FP::Mutant::PlaceForgetsHealer, "goes behind the target out of its healer's sight", 0},
+    {FP::Mutant::PlaceNeedsHealer, "leaves the place though the healer does not see it anyway", 0},
+    {FP::Mutant::PlaceAsksEachStep, "asks for the healer's sight in each step", 0},
 }};
 
 void Mutants()
@@ -2365,6 +2903,24 @@ void Timing()
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / calls;
     std::printf("time per call at the largest picture (%zu units, %zu areas, %zu entries, %u lifted): %.2f us%s\n",
                 w.unitCount, w.areaCount, last.count, static_cast<unsigned>(last.lifted), us, sink ? "" : ".");
+    // VP2: the same picture with the target out of sight: a path with no area near, and an area that goes before it
+    w.f.casting = false;
+    w.f.targetInSight = false;
+    for (std::size_t areas : {std::size_t{0}, w.areaCount})
+    {
+        w.f.areaCount = areas;
+        auto const begin = std::chrono::steady_clock::now();
+        for (int i = 0; i < calls; ++i)
+        {
+            w.f.nowMs = 1000 + static_cast<std::uint32_t>(i % 1000);
+            last = FP::Entries(w.f, w.memory, entries.data(), entries.size());
+            sink += last.count + static_cast<std::size_t>(last.why);
+        }
+        double const each =
+            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / calls;
+        std::printf("time per call, target out of sight, %zu areas (%zu entries): %.2f us%s\n", areas, last.count, each,
+                    sink ? "" : ".");
+    }
 }
 }  // namespace
 
