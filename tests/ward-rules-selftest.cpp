@@ -63,6 +63,16 @@ int main()
     Check(PickOf({Ward(1, PLATE, 0), Of(1 + MANY_MORE, CLOTH)}) == 1, "many more: it goes");
     Check(PickOf({Of(3, PLATE), Ward(1, CLOTH, 0), Of(1, CLOTH)}) == 0, "the order of the members does not matter");
 
+    Member hidden = Of(3, CLOTH);
+    hidden.seen = false;
+    Check(PickOf({hidden, Of(0, PLATE)}) == 1, "a member out of sight is not picked");
+    Check(PickOf({hidden}) == 1, "all out of sight: nobody");
+    Member lost = Ward(0, PLATE, LEFT_ALONE_MS - 1);
+    lost.seen = false;
+    Check(PickOf({lost, Of(3, CLOTH)}) == 0, "a ward behind a corner for a moment stays the ward");
+    lost.aloneMs = LEFT_ALONE_MS;
+    Check(PickOf({lost, Of(1, CLOTH)}) == 1, "out of sight for longer: the next one");
+
     std::cout << "ward-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

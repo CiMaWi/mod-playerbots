@@ -23,6 +23,7 @@ struct Member
 {
     std::uint32_t enemies = 0;        // players who aim at it
     float toughness = 0.0f;           // the damage it takes to kill it from full health
+    bool seen = true;                 // in reach and sight of the caster: only such a member becomes the ward
     bool ward = false;                // it is the ward now
     std::uint32_t aloneMs = 3600000;  // since an enemy aimed at it
 };
@@ -37,17 +38,22 @@ constexpr std::size_t Pick(std::span<Member const> members)
         Member const& member = members[at];
         if (member.ward)
             ward = at;
+        if (!member.seen)
+            continue;
         if (best == members.size() || member.enemies > members[best].enemies ||
             (member.enemies == members[best].enemies && member.toughness < members[best].toughness))
             best = at;
     }
+    if (best == members.size())
+        return ward;
     if (ward == members.size() || best == ward)
         return best;
 
     Member const& now = members[ward];
     Member const& other = members[best];
     bool const alone = now.aloneMs >= LEFT_ALONE_MS && other.enemies > 0;
-    return alone || other.enemies >= now.enemies + MANY_MORE ? best : ward;
+    bool const manyMore = now.seen && other.enemies >= now.enemies + MANY_MORE;
+    return alone || manyMore ? best : ward;
 }
 }  // namespace WardRules
 

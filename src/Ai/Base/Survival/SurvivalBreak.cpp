@@ -282,7 +282,7 @@ bool UnderFire(Player* bot)
 {
     if (PlayersOn(bot))
         return true;
-    if (!bot->GetGroup())
+    if (!bot->GetGroup() || !Live::FightsPlayers(bot))
         return false;
     for (Player* const member : ReachRule::MembersInReach(bot))
         if (member && member != bot && member->IsAlive() && PlayersOn(member))

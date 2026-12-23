@@ -235,7 +235,7 @@ public:
 // KC13e-1: the channel at a hostile target (the heal on a friend stays CastPenanceOnPartyAction)
 SPELL_ACTION(CastPenanceAction, "penance");
 
-// KC13e-1: the shield on the main tank; Weakened Soul stops it, the core refuses it
+// KC13e-1: the shield on the main tank, against players on the ward (VR15); Weakened Soul stops it, the core refuses it
 class CastPowerWordShieldOnMainTankAction : public BuffOnWardAction
 {
 public:

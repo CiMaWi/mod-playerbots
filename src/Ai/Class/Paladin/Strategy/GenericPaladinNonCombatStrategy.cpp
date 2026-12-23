@@ -25,8 +25,8 @@ void GenericPaladinNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& tr
     triggers.push_back(new TriggerNode("not sensing undead", { NextAction("sense undead", ACTION_IDLE + 1.0f) }));
 
     // PvP survival VR15: before a fight against players, on the member they will go for
-    triggers.push_back(
-        new TriggerNode("ward without beacon of light", {NextAction("beacon of light on main tank", ACTION_NORMAL + 2)}));
+    triggers.push_back(new TriggerNode("ward without beacon of light",
+                                       {NextAction("beacon of light on main tank", ACTION_NORMAL + 2)}));
     triggers.push_back(
         new TriggerNode("ward without sacred shield", {NextAction("sacred shield on main tank", ACTION_NORMAL + 1)}));
 
