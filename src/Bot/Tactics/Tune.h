@@ -41,7 +41,8 @@
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \
     X(TargetHealer, "target.healer", "points", -100.0f, 100.0f) \
-    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)
+    X(TargetKeep, "target.keep", "points", 0.0f, 300.0f)        \
+    X(TargetTotem, "target.totem", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
 {

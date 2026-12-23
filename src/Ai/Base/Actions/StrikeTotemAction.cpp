@@ -16,6 +16,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TotemRules.h"
+#include "Tune.h"
 
 namespace
 {
@@ -139,6 +140,8 @@ bool ReachesTarget(PlayerbotAI* botAI, Unit* target)
 
 ObjectGuid TotemToStrikeValue::Calculate()
 {
+    if (!Tune::Value(botAI, Tune::Key::TargetTotem, true))
+        return ObjectGuid::Empty;
     Unit* const target = AI_VALUE(Unit*, "current target");
     bool const fights = target && target->IsAlive();
     if (!bot->IsInCombat() || PlayerbotAI::IsHeal(bot) || (fights ? !target->IsPlayer() : !bot->InBattleground()))
@@ -186,5 +189,9 @@ bool StrikeTotemAction::Execute(Event /*event*/)
         return false;
     Unit* const totem = botAI->GetUnit(AI_VALUE(ObjectGuid, "totem to strike"));
     uint32 const id = totem && totem->IsAlive() ? StrikeFor(botAI, totem) : 0;
-    return id && botAI->CastSpell(id, totem);
+    bool const cast = id && botAI->CastSpell(id, totem);
+    if (id)
+        LOG_INFO("playerbots", "TRIAL totem {} class {} spell {} at {} {}", bot->GetName(), bot->getClass(), id,
+                 totem->GetName(), cast ? "cast" : "refused");
+    return cast;
 }
