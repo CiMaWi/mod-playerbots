@@ -293,10 +293,16 @@ Value<Unit*>* GroupBuffOnPartyAction::GetTargetValue()
 CastShootAction::CastShootAction(
     PlayerbotAI* botAI) : CastSpellAction(botAI, "shoot"), shootSpellId(0)
 {
+}
+
+// The action lives until the logout, the weapon may not
+void CastShootAction::ReadWeapon()
+{
+    spell = "shoot";
+    shootSpellId = 0;
+
     if (Item* const pItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        spell = "shoot";
-
         switch (pItem->GetTemplate()->SubClass)
         {
             case ITEM_SUBCLASS_WEAPON_GUN:
@@ -321,6 +327,8 @@ CastShootAction::CastShootAction(
 
 bool CastShootAction::isUseful()
 {
+    ReadWeapon();
+
     // The filler is useless while the weapon already shoots at the target (CF.80)
     if (AutoRepeatsAt(bot, GetTarget()))
         return false;
@@ -330,6 +338,8 @@ bool CastShootAction::isUseful()
 
 bool CastShootAction::isPossible()
 {
+    ReadWeapon();
+
     if (shootSpellId)
         return botAI->CanCastSpell(shootSpellId, GetTarget(), false);
 
@@ -338,6 +348,8 @@ bool CastShootAction::isPossible()
 
 bool CastShootAction::Execute(Event /*event*/)
 {
+    ReadWeapon();
+
     if (shootSpellId)
         return botAI->CastSpell(shootSpellId, GetTarget());
 

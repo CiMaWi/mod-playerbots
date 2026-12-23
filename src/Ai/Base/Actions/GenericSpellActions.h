@@ -298,6 +298,8 @@ public:
     ActionThreatType getThreatType() override { return ActionThreatType::None; }
 
 private:
+    void ReadWeapon();
+
     uint32 shootSpellId;
 };
 
