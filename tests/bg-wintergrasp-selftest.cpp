@@ -165,6 +165,29 @@ void TestEnginesWait()
     Check(!waits(), "nobody waits for an engine that cannot be built");
 }
 
+// A lone engine at a southern tower is hunted
+void TestTowers()
+{
+    Wintergrasp::Field field = War(true);
+    SideState state = Army(40, {4949, 2432});
+    constexpr int middle = Wintergrasp::TOWER + 1;
+    auto const find = [&](TaskKind kind)
+    {
+        static std::vector<Task> tasks;
+        tasks = Wintergrasp::Tasks(state, field);
+        return Find(tasks, kind, middle);
+    };
+    Check(!find(TaskKind::Guard) && !find(TaskKind::HuntEngine), "a whole tower needs nobody");
+    field.Towers[1].Damaged = true;
+    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 4, "some ride to a tower that is shot at");
+    state.Members[5].At = {4400, 2800};
+    Check(find(TaskKind::Guard)->Wanted == 1, "one stays while no engine is there");
+    field.TheirEngines = {{4420, 2780}};
+    Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 4, "the engine there is hunted");
+    field.Towers[1].Broken = true;
+    Check(!find(TaskKind::HuntEngine), "a broken one is lost");
+}
+
 void TestRank()
 {
     SideState state = Army(40, {4949, 2440});
@@ -280,6 +303,7 @@ int main()
     TestAttackStart();
     TestCrews();
     TestEnginesWait();
+    TestTowers();
     TestRank();
     TestDefence();
     TestRelic();

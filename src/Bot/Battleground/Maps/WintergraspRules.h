@@ -46,6 +46,7 @@ struct Tower
 {
     Point At;
     bool Broken = false;
+    bool Damaged = false;  // everyone's map shows it
 };
 
 struct Field
@@ -68,10 +69,11 @@ struct Rules
     int QuietGuards = 2;      // at a workshop of ours
     int FarHands = 8;         // for a workshop that is not the nearest to take
     int Gunners = 4;
-    int KeepWatch = 4;    // behind the front gate while no enemy shows there
-    int RelicGuards = 3;  // once only the last door holds
-    int TowerCrews = 2;   // engines the defenders send against the southern towers
-    int Healers = 3;      // with the engines
+    int KeepWatch = 4;     // behind the front gate while no enemy shows there
+    int RelicGuards = 3;   // once only the last door holds
+    int TowerCrews = 2;    // engines the defenders send against the southern towers
+    int Healers = 3;       // with the engines
+    int TowerHunters = 4;  // for a southern tower that an engine shoots at
 };
 
 namespace Detail
@@ -86,6 +88,7 @@ constexpr float WORTH_FAR = 50.0f;
 constexpr float WORTH_LINE = 40.0f;
 constexpr float NEAR_LINE = 150.0f;
 constexpr float NEAR_BUILDER = 100.0f;
+constexpr float NEAR_TOWER = 200.0f;
 
 class Planner
 {
@@ -235,8 +238,32 @@ private:
         return all;
     }
 
+    // Without the southern towers the attackers lose a third of their time, and one lone engine breaks them all
+    void KeepTowers()
+    {
+        for (int number = 0; number < TOWERS; ++number)
+        {
+            Tower const& tower = _field.Towers[number];
+            if (tower.Broken)
+                continue;
+
+            auto const isNear = [&](Point const& at) { return Straight(at, tower.At) < NEAR_TOWER; };
+            if (auto const engine = std::ranges::find_if(_field.TheirEngines, isNear);
+                engine != _field.TheirEngines.end())
+                Add(TaskKind::HuntEngine, TOWER + number, *engine, Share(_rules.TowerHunters), WORTH_HUNT);
+            else if (tower.Damaged)
+            {
+                // Who is there and sees no engine stays as the watch
+                bool const isWatched = std::ranges::any_of(
+                    _state.Members, [&](Member const& member) { return member.Alive && isNear(member.At); });
+                Add(TaskKind::Guard, TOWER + number, tower.At, isWatched ? 1 : Share(_rules.TowerHunters), WORTH_HUNT);
+            }
+        }
+    }
+
     void RunAttack()
     {
+        KeepTowers();
         Line const& line = _field.Lines[_line];
         std::vector<int> const ours = WorkshopsOf(true, _field.Relic);
         int const engines = AddCrews(ours.empty() ? NOWHERE : ours.front(), _hands, line.Before);

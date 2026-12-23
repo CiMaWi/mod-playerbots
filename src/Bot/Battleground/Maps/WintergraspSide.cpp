@@ -38,6 +38,8 @@ Point PointOf(WintergraspBuildingSpawnData const& building) { return {building.x
 // destroyed
 bool IsDestroyed(int32 value) { return value && value % 3 == 0; }
 
+bool IsDamaged(int32 value) { return value % 3 == 2; }
+
 TeamId OwnerOf(int32 value)
 {
     if (value >= BATTLEFIELD_WG_OBJECTSTATE_ALLIANCE_INTACT)
@@ -87,7 +89,8 @@ public:
         for (int number = 0; number < Wintergrasp::TOWERS; ++number)
         {
             WintergraspBuildingSpawnData const& tower = Building(Wintergrasp::TOWER_OBJECTS[number]);
-            field.Towers[number] = {PointOf(tower), IsDestroyed(Sign(tower.WorldState))};
+            int32 const sign = Sign(tower.WorldState);
+            field.Towers[number] = {PointOf(tower), IsDestroyed(sign), IsDamaged(sign)};
         }
 
         field.EnginesLeft = Sign(MaxVehNumWorldState[team]) - Sign(VehNumWorldState[team]);
