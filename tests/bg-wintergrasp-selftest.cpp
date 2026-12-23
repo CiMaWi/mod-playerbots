@@ -170,7 +170,7 @@ void TestMuster()
         Check(gathers == holds, "engines and company gather at the same time");
         return holds;
     };
-    for (int i = 10; i < 20; ++i)
+    for (int i = 10; i < 16; ++i)
         state.Members[i].At = muster;
 
     drive(0);
@@ -204,6 +204,119 @@ void TestMuster()
     Check(!waits(), "nobody waits for an engine that cannot be built");
 }
 
+// Plays the attack without a fight, second by second; the second in which the first engine stands before the gate
+int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int enginesLeft)
+{
+    constexpr int longest = 900;
+    constexpr float rides = 14.0f;
+    constexpr float stands = 12.0f;
+    Wintergrasp::Field field = War(true);
+    field.EnginesLeft = enginesLeft;
+    SideState state = Army(bots + persons, {5101, 2186});
+    for (int i = 0; i < bots + persons; ++i)
+    {
+        Member& member = state.Members[i];
+        member.Human = member.Passing = i >= bots;
+        member.Speed = rides;
+        if (i < rankedBots || (i >= bots && i < bots + rankedPersons))
+            member.Abilities |= ABILITY_BUILDS;
+    }
+
+    Wintergrasp::Memory memory;
+    for (int second = 0; second < longest; ++second)
+    {
+        state.NowMs += 1000;
+        field.Lead.reset();
+        for (Member const& member : state.Members)
+            if (member.Drives && (!field.Lead || Straight(member.At, field.Relic) < Straight(*field.Lead, field.Relic)))
+                field.Lead = member.At;
+
+        std::vector<Task> const tasks = Wintergrasp::Tasks(state, field, memory);
+        std::vector<int> const given = AssignTasks(state, tasks);
+        for (size_t i = 0; i < state.Members.size(); ++i)
+        {
+            Member& member = state.Members[i];
+            if (member.Human)
+                continue;
+
+            if (given[i] == NO_TASK)
+            {
+                member.Holds.reset();
+                continue;
+            }
+
+            Task const& task = tasks[given[i]];
+            member.Holds = task.Key;
+            bool const holds = task.WaitsAt && !Wintergrasp::Detail::IsPast(member.At, *task.WaitsAt, *task.DriveTo);
+            Point const to = !member.Drives ? task.At : holds ? *task.WaitsAt : *task.DriveTo;
+            float const yards = Straight(member.At, to);
+            if (yards > stands)
+            {
+                float const part = std::min(1.0f, rides / yards);
+                member.At = {member.At.X + (to.X - member.At.X) * part, member.At.Y + (to.Y - member.At.Y) * part};
+            }
+            else if (member.Drives && !holds)
+                return second;
+            else if (!member.Drives && task.Key.Kind == TaskKind::Crew && field.EnginesLeft > 0)
+            {
+                member.Drives = true;
+                --field.EnginesLeft;
+            }
+        }
+    }
+
+    return longest;
+}
+
+// The way to the other northern workshop leads past the enemy's gate
+void TestBuildsWhereTheWayIsShort()
+{
+    Wintergrasp::Field field = War(true);
+    field.EnginesLeft = 8;
+    field.Workshops[1].Owner = Side::Us;
+    SideState state = Army(40, {5101, 2186});
+    for (Member& member : state.Members)
+        member.Abilities |= ABILITY_BUILDS;
+
+    std::vector<Task> const tasks = Wintergrasp::Tasks(state, field);
+    Check(std::ranges::any_of(tasks,
+                              [](Task const& task) { return task.Key.Kind == TaskKind::Crew && task.Key.Place == 2; }),
+          "engines are built where no crew passes the gate");
+}
+
+void TestThreeWorkshopsAreEnough()
+{
+    Wintergrasp::Field field = War(true);
+    field.EnginesLeft = 8;
+    SideState state = Army(40, {5101, 2186});
+    for (Member& member : state.Members)
+        member.Abilities |= ABILITY_BUILDS;
+
+    auto const takes = [&]
+    {
+        return std::ranges::any_of(Wintergrasp::Tasks(state, field),
+                                   [](Task const& task) { return task.Key.Kind == TaskKind::Take; });
+    };
+    Check(takes(), "a siege from two workshops wins a third");
+    field.Workshops[0].Owner = Side::Us;
+    Check(!takes(), "with three all go to the gate");
+}
+
+void TestNobodyWaitsForEver()
+{
+    constexpr int soon = 420;
+    bool allCome = true;
+    for (int const bots : {1, 2, 3, 5, 8, 12, 20, 40})
+        for (int const ranked : {1, 2, 4, 40})
+            for (int const engines : {1, 3, 8})
+                allCome &= SecondsToGate(bots, std::min(bots, ranked), 0, 0, engines) < soon;
+
+    Check(allCome, "a side of any size comes to the gate");
+    Check(SecondsToGate(10, 1, 1, 1, 8) < soon && SecondsToGate(20, 4, 20, 0, 8) < soon &&
+              SecondsToGate(10, 10, 30, 0, 4) < soon,
+          "nobody waits for persons who do something else");
+}
+
 // A lone engine at a southern tower is hunted
 void TestTowers()
 {
@@ -218,13 +331,26 @@ void TestTowers()
     };
     Check(!find(TaskKind::Guard) && !find(TaskKind::HuntEngine), "a whole tower needs nobody");
     field.Towers[1].Damaged = true;
-    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 4, "some ride to a tower that is shot at");
+    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 6, "some ride to a tower that is shot at");
     state.Members[5].At = {4400, 2800};
     Check(find(TaskKind::Guard)->Wanted == 1, "one stays while no engine is there");
     field.TheirEngines = {{4420, 2780}};
-    Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 4, "the engine there is hunted");
+    Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 6, "the engine there is hunted");
+    field.Towers[1].Damaged = false;
+    field.TheirEngines = {{4850, 2850}};
+    Check(find(TaskKind::HuntEngine) && Straight(find(TaskKind::HuntEngine)->At, field.Towers[1].At) < 1.0f,
+          "one on its way is met at the tower");
+
+    Wintergrasp::Memory memory;
+    Wintergrasp::Tasks(state, field, memory);
+    field.TheirEngines.clear();
+    state.NowMs += 30000;
+    std::vector<Task> tasks = Wintergrasp::Tasks(state, field, memory);
+    Check(Find(tasks, TaskKind::HuntEngine, middle), "one out of sight is not forgotten at once");
     field.Towers[1].Broken = true;
-    Check(!find(TaskKind::HuntEngine), "a broken one is lost");
+    tasks = Wintergrasp::Tasks(state, field, memory);
+    Check(!Find(tasks, TaskKind::HuntEngine, middle) && Find(tasks, TaskKind::HuntEngine, middle - 1),
+          "after a broken one the next is kept");
 }
 
 void TestRank()
@@ -347,6 +473,9 @@ int main()
     TestAttackStart();
     TestCrews();
     TestMuster();
+    TestThreeWorkshopsAreEnough();
+    TestNobodyWaitsForEver();
+    TestBuildsWhereTheWayIsShort();
     TestTowers();
     TestRank();
     TestDefence();

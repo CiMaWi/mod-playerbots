@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <utility>
 
 #include "SideTypes.h"
 
@@ -191,6 +193,13 @@ inline WayTable const& WayYards(bool dry)
     return dry ? dryOnes : all;
 }
 
+inline StopId NearestStop(Point const& at)
+{
+    return static_cast<StopId>(
+        std::ranges::min_element(WAY_STOPS, {}, [&](Stop const& stop) { return Straight(stop.At, at); }) -
+        WAY_STOPS.begin());
+}
+
 // One bot's walk to a far place. It keeps to the stop it heads for: chosen anew at every step, two ways of about the
 // same length would turn it back and forth
 class FarWalk
@@ -217,11 +226,14 @@ public:
 
         while (!_isPastLast && Straight(from, WAY_STOPS[*_heading].At) <= reached)
         {
+            // Elsewhere the ways that failed may do
+            if (std::exchange(_reached, _heading) != _heading)
+                _lost.reset();
+
             if (*_heading == _last)
                 _isPastLast = true;
             else
                 _heading = After(*_heading);
-            _lost.reset();
         }
 
         // From the last stop straight to the place
@@ -231,7 +243,9 @@ public:
     // No way to the stop was found: another one is chosen
     void Lose()
     {
-        _lost = _heading;
+        if (_heading)
+            _lost.set(*_heading);
+
         _heading.reset();
     }
 
@@ -251,7 +265,7 @@ private:
         for (std::size_t first = 0; first < STOPS; ++first)
         {
             float const toFirst = Straight(from, WAY_STOPS[first].At);
-            float const onWay = bends * toFirst + (toFirst > NEXT_STOP || _lost == first ? farOff : 0.0f);
+            float const onWay = bends * toFirst + (toFirst > NEXT_STOP || _lost[first] ? farOff : 0.0f);
             for (std::size_t last = 0; last < STOPS; ++last)
             {
                 float const toPlace = Straight(WAY_STOPS[last].At, to);
@@ -278,7 +292,7 @@ private:
                 continue;
 
             StopId const other = way.From == stop ? way.To : way.From;
-            if (other == _lost)
+            if (_lost[other])
                 continue;
 
             if (float const whole = way.Yards + yards[other][_last]; whole < shortest)
@@ -293,7 +307,8 @@ private:
 
     Point _to;
     std::optional<StopId> _heading;
-    std::optional<StopId> _lost;
+    std::optional<StopId> _reached;
+    std::bitset<STOPS> _lost;
     StopId _last = GATE;
     bool _isPastLast = false;
     bool _dry = false;

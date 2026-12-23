@@ -39,8 +39,8 @@ struct Shot
     uint32 Spell;
     float Yards;
 };
-constexpr std::array<Shot, 4> SHOTS = {{{NPC_WINTERGRASP_CATAPULT, 57606, 45.0f},
-                                        {NPC_WINTERGRASP_DEMOLISHER, 50896, 45.0f},
+constexpr std::array<Shot, 4> SHOTS = {{{NPC_WINTERGRASP_CATAPULT, 57606, 62.0f},
+                                        {NPC_WINTERGRASP_DEMOLISHER, 50896, 62.0f},
                                         {NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE, 54109, 12.0f},
                                         {NPC_WINTERGRASP_SIEGE_ENGINE_HORDE, 54109, 12.0f}}};
 
@@ -244,7 +244,8 @@ bool WarTaskAction::LeavesPlatform(Unit& engine)
     constexpr float wayOut = 25.0f;
     Map const& map = *bot->GetMap();
     float const height = engine.GetPositionZ() - Wintergrasp::FloorAt(map, At(engine));
-    if (height < raised || height > highest)
+    // In the river it is the bottom that is far below
+    if (height < raised || height > highest || engine.IsInWater())
         return false;
 
     if (engine.isMoving())
@@ -339,7 +340,11 @@ bool WarTaskAction::SwimTo(Wintergrasp::Stop const& stop)
 {
     PathGenerator path(bot);
     path.CalculatePath(stop.At.X, stop.At.Y, stop.Z);
-    if (!(path.GetPathType() & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)))
+    // Part of the way will do, as long as it leads nearer
+    constexpr float gain = 20.0f;
+    G3D::Vector3 const& end = path.GetActualEndPosition();
+    if (!(path.GetPathType() & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)) ||
+        Straight({end.x, end.y}, stop.At) > std::max(Straight(At(*bot), stop.At) - gain, 0.0f))
         return false;
 
     return MoveCounted(bot->GetMapId(), stop.At.X, stop.At.Y, stop.Z, MeshMove::Kind::Other, path);
