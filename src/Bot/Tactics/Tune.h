@@ -43,6 +43,12 @@
 //  pace: 0 and the bot's presses have no mash gap and no hesitation (Pace.h): the arm without them of a comparison;
 //    counter: the trace's `press` rows
 #define TUNE_KEYS(X)                                            \
+    X(Try1, "x1", "any", -100000.0f, 100000.0f) \
+    X(Try2, "x2", "any", -100000.0f, 100000.0f) \
+    X(Try3, "x3", "any", -100000.0f, 100000.0f) \
+    X(Try4, "x4", "any", -100000.0f, 100000.0f) \
+    X(Try5, "x5", "any", -100000.0f, 100000.0f) \
+    X(Try6, "x6", "any", -100000.0f, 100000.0f) \
     X(Flee, "flee", Tune::ON_OFF, 0.0f, 1.0f)                   \
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)                   \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                       \

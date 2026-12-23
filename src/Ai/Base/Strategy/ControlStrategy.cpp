@@ -171,6 +171,13 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             bot->GetSpellHistory()->HasCooldown(state.KnownSpell[index]))
             continue;
 
+        // Trial x1: the long silences as a control on a healer; x3: the hunter's short one too
+        if (CC_OPTIONS[index].Kind == CcKind::Silence &&
+            Tune::Value(GET_PLAYERBOT_AI(bot), CC_OPTIONS[index].PlayerClass == CLASS_HUNTER ? Tune::Key::Try3
+                                                                                             : Tune::Key::Try1,
+                        0.0f) <= 0.0f)
+            continue;
+
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         if (!info || !CcFormTakes(bot, info) || !CanPayNow(bot, info))
             continue;
@@ -250,7 +257,8 @@ CcRowMask CcRowsFor(CcRowMask rows, ControlChoice::Use use)
         return rows;
 
     for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
-        if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror)
+        if (CC_OPTIONS[index].Kind != CcKind::Stun && CC_OPTIONS[index].Kind != CcKind::Horror &&
+            CC_OPTIONS[index].Kind != CcKind::Silence)
             rows &= ~CcOptionBit(index);
     return rows;
 }
@@ -266,7 +274,10 @@ CcRowMask CcRowsThatTake(CcRowMask rows, Player* bot, CcBotState const& state, U
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
         SpellInfo const* const aura = sSpellMgr->GetSpellInfo(state.Spells[index].AuraSpellId);
-        if (!info || unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
+        if (!info || (CC_OPTIONS[index].Kind == CcKind::Silence &&
+                      (unit->HasUnitFlag(UNIT_FLAG_SILENCED) || unit->HasUnitState(UNIT_STATE_CONTROLLED) ||
+                       EnemyPicture::StyleOf(GET_PLAYERBOT_AI(bot), unit) != EnemyPictureRules::Style::Healer)) ||
+            unit->IsImmunedToSpell(info) || (aura && unit->IsImmunedToSpell(aura)) ||
             (info->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) &&
              !unit->HasInArc(static_cast<float>(M_PI), bot)))
             rows &= ~CcOptionBit(index);
