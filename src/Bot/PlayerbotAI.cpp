@@ -5309,7 +5309,7 @@ std::vector<Player*> ReachRule::MembersInReach(Player* bot)
 
 uint32 PlayerbotAI::GetFixedBotNumber(uint32 maxNum)
 {
-    // Length of one grouper/guilder type time slot; the retired DurationSeconds key default
+    // Length of one grouper type time slot; the retired DurationSeconds key default
     constexpr uint32 GroupTypeSlotSeconds = 30;
 
     if (maxNum == 0)
@@ -5365,28 +5365,6 @@ GrouperType PlayerbotAI::GetGrouperType()
         return GrouperType::LEADER_4;
 
     return GrouperType::LEADER_5;
-}
-
-GuilderType PlayerbotAI::GetGuilderType()
-{
-    uint32 grouperNumber = GetFixedBotNumber(100);
-
-    if (grouperNumber < 20 && !HasGameClientMaster())
-        return GuilderType::SOLO;
-
-    if (grouperNumber < 30)
-        return GuilderType::TINY;
-
-    if (grouperNumber < 40)
-        return GuilderType::SMALL;
-
-    if (grouperNumber < 60)
-        return GuilderType::MEDIUM;
-
-    if (grouperNumber < 80)
-        return GuilderType::LARGE;
-
-    return GuilderType::VERY_LARGE;
 }
 
 bool PlayerbotAI::HasPlayerNearby(WorldPosition* pos, float range)
@@ -6004,9 +5982,6 @@ std::string const PlayerbotAI::HandleRemoteCommand(std::string const command)
                     break;
                 case NeedMoneyFor::gear:
                     out << "gear";
-                    break;
-                case NeedMoneyFor::guild:
-                    out << "guild";
                     break;
                 default:
                     break;

@@ -1974,6 +1974,18 @@ void WithoutProtection(uint32_t bots, uint32_t fillPerHour, uint32_t streamPerHo
         std::cout << " " << row.replaced / 10.0;
     std::cout << "\n";
 }
+
+void Leftovers()
+{
+    std::vector<bool> const bots = {true, true, true};
+    Check(DisbandsAtLoad(false, true, bots), "a seeded guild of random bots goes");
+    Check(DisbandsAtLoad(false, true, {true}), "a random bot's guild of one goes");
+    Check(!DisbandsAtLoad(true, true, bots), "a guild in the book stays");
+    Check(!DisbandsAtLoad(false, false, bots), "a guild led by a person stays");
+    Check(!DisbandsAtLoad(false, true, {true, false, true}), "a bot-led guild with a person in it stays");
+    Check(!DisbandsAtLoad(false, true, {false}), "a guild whose only member is no random bot stays");
+    Check(!DisbandsAtLoad(false, false, {false, false}), "a guild of persons stays");
+}
 }  // namespace
 
 int main()
@@ -1985,6 +1997,7 @@ int main()
     for (std::string const& what : fails)
         Check(false, what);
 
+    Leftovers();
     AimScales();
     RandomWorlds();
     Controls();

@@ -76,7 +76,6 @@
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
-#include "PlayerbotGuildMgr.h"
 #include "PlayerbotSpellRepository.h"
 #include "PlannerFishing.h"
 #include "PlannerRecipes.h"
@@ -1261,7 +1260,6 @@ void AddPlayerbotsScripts()
     AddBotEventScripts();
     AddItemUsableScripts();
     AddPlayerbotsCommandscripts();
-    PlayerBotsGuildValidationScript();
     AddSC_Aq40BotScripts();
     AddSC_BlackTempleBotScripts();
     AddSC_HyjalBotScripts();

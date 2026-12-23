@@ -699,6 +699,16 @@ inline bool GuildEnds(uint32_t members, uint32_t aloneFor)
 
 // A bot at the cap the level 1 stream may not replace for its bot guild's sake
 inline bool KeptFromReplacement(Aim aim, Rank rank) { return aim == Aim::Raiding || rank == Rank::Leader; }
+
+// ---- Leftover guilds
+
+// The load disbands the guilds the old code seeded: not in the book, led by a random bot, and nobody but random bots
+// in it, online or not. A person, or a bot of a person's account, keeps the guild
+inline bool DisbandsAtLoad(bool inBook, bool leaderIsRandomBot, std::vector<bool> const& memberIsRandomBot)
+{
+    return !inBook && leaderIsRandomBot &&
+           std::all_of(memberIsRandomBot.begin(), memberIsRandomBot.end(), [](bool bot) { return bot; });
+}
 }  // namespace GuildRules
 
 #endif

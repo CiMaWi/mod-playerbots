@@ -185,23 +185,6 @@ Playerbots.AllowGuildBots = 1
 # Allow linking accounts for shared altbot control
 Playerbots.AllowTrustedAccountBots = 1
 
-# Randombots will create guilds with nearby randombots
-# Note: currently, randombots will not invite more bots after a guild is created,
-# meaning randombot guilds will have only the 10 initial randombots needed to sign the charter
-# Default: 0 (disabled)
-Playerbots.RandomBotGuildNearby = 0
-
-# Number of guilds created by randombots
-Playerbots.RandomBotGuildCount = 20
-
-# Maximum number of members in randombot guilds (minimum is hardcoded to 10)
-Playerbots.RandomBotGuildSizeMax = 15
-
-# Delete all randombot (and any addclass bot) guilds on startup. While enabled,
-# no new randombot guilds are created or joined. Set back to 0 and restart the
-# server to resume normal random bot guild assignment.
-Playerbots.DeleteRandomBotGuilds = 0
-
 # Randombots will invite players to groups/raids/guilds
 Playerbots.RandomBotInvitePlayer = 0
 
@@ -1052,9 +1035,8 @@ Playerbots.LevelBrackets.CheckFlaggedFrequency = 15
 Playerbots.LevelBrackets.FlaggedProcessLimit = 5
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from bot bracket
-# calculations and will not be level changed or flagged. Backed by the shared PlayerbotGuildMgr
-# guild cache (validated at startup and refreshed hourly), which also covers offline players; a
-# guild counts as real when its leader is not a random-bot account.
+# calculations and will not be level changed or flagged. Answered from the guild's leader, offline
+# or not: a guild counts as real when its leader is not a random-bot account.
 # Default: 1 (enabled)
 Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers = 1
 
@@ -1304,10 +1286,8 @@ Playerbots.ResetBotLevel.MinTimePlayed = 86400
 Playerbots.ResetBotLevel.PlayedTimeCheckFrequency = 864
 
 # When enabled, bots in a guild led by a real (non-bot) player are excluded from level reset
-# processing. Backed by the same shared PlayerbotGuildMgr guild cache used by
-# Playerbots.LevelBrackets.IgnoreGuildBotsWithRealPlayers (validated at startup and refreshed
-# hourly), which also covers offline players; a guild counts as real when its leader is not a
-# random-bot account.
+# processing. Answered from the guild's leader, offline or not: a guild counts as real when its
+# leader is not a random-bot account.
 # Default: 0 (disabled)
 Playerbots.ResetBotLevel.IgnoreGuildBotsWithRealPlayers = 0
 

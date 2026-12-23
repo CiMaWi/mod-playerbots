@@ -40,7 +40,6 @@
 #include "GrindTargetValue.h"
 #include "GroupLeaderValue.h"
 #include "GroupValues.h"
-#include "GuildValues.h"
 #include "HasAvailableLootValue.h"
 #include "HasTotemValue.h"
 #include "InvalidTargetValue.h"
@@ -337,8 +336,6 @@ public:
         creators["group or"] = &ValueContext::group_or;
         creators["group ready"] = &ValueContext::group_ready;
 
-        creators["petition signs"] = &ValueContext::petition_signs;
-
         creators["experience"] = &ValueContext::experience;
 
         creators["entry loot usage"] = &ValueContext::entry_loot_usage;
@@ -621,8 +618,6 @@ private:
     static UntypedValue* group_and(PlayerbotAI* botAI) { return new GroupBoolANDValue(botAI); }
     static UntypedValue* group_or(PlayerbotAI* botAI) { return new GroupBoolORValue(botAI); }
     static UntypedValue* group_ready(PlayerbotAI* botAI) { return new GroupReadyValue(botAI); }
-
-    static UntypedValue* petition_signs(PlayerbotAI* botAI) { return new PetitionSignsValue(botAI); }
 
     static UntypedValue* experience(PlayerbotAI* botAI) { return new ExperienceValue(botAI); }
 

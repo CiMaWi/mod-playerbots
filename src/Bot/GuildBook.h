@@ -207,6 +207,8 @@ private:
     // Drops the entry of a guild that is gone or that a person leads, else renews its name, target and members
     void Judge(uint32 id);
     void KnowMembers(uint32 id, Entry& entry, Guild const& guild, uint32 now);
+    // The one-time disband of GuildRules::DisbandsAtLoad
+    void DisbandLeftovers();
     // After Judge, never at the load: the end of a guild left alone, the heir of a leader that is gone, the ranks
     void Govern(uint32 id, uint32 now);
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
@@ -253,6 +255,7 @@ private:
     void Lapse(uint32 owner, char const* why, uint32 signatures, uint32 now);
     void RemoveCharter(uint32 owner);
 
+    std::vector<std::string> _names;   // playerbots_guild_names, read at the load
     std::map<uint32, Entry> _entries;  // by guild id; ordered, so the pass can go on after the last one judged
     std::unordered_set<uint32> _dirty;
     std::unordered_set<uint32> _deletes;

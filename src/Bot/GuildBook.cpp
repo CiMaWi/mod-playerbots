@@ -39,9 +39,9 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
-#include "PlayerbotGuildMgr.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "SocialMgr.h"
 #include "StringFormat.h"
@@ -530,6 +530,21 @@ void GuildBook::Load()
         loaded.push_back(id);
     for (uint32 const id : loaded)
         Judge(id);
+    DisbandLeftovers();
+
+    // The curated guild names; a start in the list is picked at random (PickName)
+    if (QueryResult result = CharacterDatabase.Query("SELECT {} FROM playerbots_guild_names",
+                                                     RandomPlayerbotFactory::GetGuildNameSelector("name")))
+    {
+        do
+        {
+            std::string name = result->Fetch()[0].Get<std::string>();
+            if (!name.empty())
+                _names.push_back(std::move(name));
+        } while (result->NextRow());
+    }
+    if (_names.empty())
+        LOG_ERROR("playerbots", "No entries in playerbots_guild_names: no bot guild can be named");
 
     stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GUILD_CHARTER_ALL);
     if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
@@ -556,6 +571,39 @@ void GuildBook::Load()
     PublishView();
     LOG_INFO("server.loading", ">> Loaded {} bot guilds ({} entries dropped) and {} guild charters in {} ms",
              _entries.size(), _deletes.size(), _charters.size(), GetMSTimeDiffToNow(start));
+}
+
+void GuildBook::DisbandLeftovers()
+{
+    std::vector<uint32> ids;
+    if (QueryResult result = CharacterDatabase.Query("SELECT guildid FROM guild"))
+    {
+        do
+        {
+            ids.push_back(result->Fetch()[0].Get<uint32>());
+        } while (result->NextRow());
+    }
+
+    uint32 disbanded = 0;
+    for (uint32 const id : ids)
+    {
+        Guild* guild = sGuildMgr->GetGuildById(id);
+        if (!guild)
+            continue;
+
+        std::vector<bool> memberIsBot;
+        memberIsBot.reserve(guild->GetMemberCount());
+        for (auto const& [guid, member] : guild->GetUnorderedMembers())
+            memberIsBot.push_back(OnBotAccount(PlayerGuid(guid)));
+        if (!GuildRules::DisbandsAtLoad(_entries.count(id) != 0, OnBotAccount(guild->GetLeaderGUID()), memberIsBot))
+            continue;
+
+        guild->Disband();
+        delete guild;  // as the core's own disband does
+        ++disbanded;
+    }
+    if (disbanded)
+        LOG_INFO("server.loading", ">> Disbanded {} bot guilds that the guild book does not know", disbanded);
 }
 
 void GuildBook::Update()
@@ -816,11 +864,10 @@ bool GuildBook::IsFreeName(std::string const& name) const
 
 std::string GuildBook::PickName() const
 {
-    std::vector<std::string> const& names = PlayerbotGuildMgr::instance().Names();
-    size_t const first = names.empty() ? 0 : urand(0, static_cast<uint32>(names.size() - 1));
-    for (size_t i = 0; i < names.size(); ++i)
+    size_t const first = _names.empty() ? 0 : urand(0, static_cast<uint32>(_names.size() - 1));
+    for (size_t i = 0; i < _names.size(); ++i)
     {
-        std::string const& name = names[(first + i) % names.size()];
+        std::string const& name = _names[(first + i) % _names.size()];
         if (IsFreeName(name))
             return name;
     }

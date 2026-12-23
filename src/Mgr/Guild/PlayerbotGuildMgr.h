@@ -7,9 +7,7 @@
 #ifndef PLAYERBOTS_PLAYERBOTGUILDMGR_H
 #define PLAYERBOTS_PLAYERBOTGUILDMGR_H
 
-#include "Guild.h"
-#include "Player.h"
-#include "PlayerbotAI.h"
+#include "Define.h"
 
 class PlayerbotGuildMgr
 {
@@ -21,19 +19,8 @@ public:
         return instance;
     }
 
-    void Init();
-    std::string AssignToGuild(Player* player);
-    void LoadGuildNames();
-    // The curated list in the start's random order, taken names included
-    std::vector<std::string> const& Names() const { return _shuffled_guild_keys; }
-    void ValidateGuildCache();
-    void ResetGuildCache();
-    bool CreateGuild(Player* player, std::string guildName);
-    void OnGuildUpdate  (Guild* guild);
-    bool SetGuildEmblem(uint32 guildId);
-    void DeleteRandomBotGuilds();
-    bool IsRealGuild(uint32 guildId);
-    bool IsRealGuild(Player* bot);
+    // A real guild is one whose leader is not on a random-bot account, online or not. Reads only: map threads ask
+    bool IsRealGuild(uint32 guildId) const;
 
 private:
     PlayerbotGuildMgr() = default;
@@ -44,22 +31,6 @@ private:
 
     PlayerbotGuildMgr(PlayerbotGuildMgr&&) = delete;
     PlayerbotGuildMgr& operator=(PlayerbotGuildMgr&&) = delete;
-
-    std::unordered_map<std::string, bool> _guildNames;
-
-    struct GuildCache
-    {
-        std::string name;
-        uint8 status;
-        uint32 maxMembers = 0;
-        uint32 memberCount = 0;
-        uint8 faction = 0;
-        bool hasRealPlayer = false;
-    };
-    std::unordered_map<uint32 , GuildCache> _guildCache;
-    std::vector<std::string> _shuffled_guild_keys;
 };
-
-void PlayerBotsGuildValidationScript();
 
 #endif

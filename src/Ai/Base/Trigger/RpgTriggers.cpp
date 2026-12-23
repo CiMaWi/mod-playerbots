@@ -6,7 +6,6 @@
 
 #include "RpgTriggers.h"
 #include "BudgetValues.h"
-#include "GuildCreateActions.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SocialMgr.h"
@@ -228,19 +227,6 @@ bool RpgQueueBGTrigger::IsActive()
         return false;
 
     if (AI_VALUE(BattlegroundTypeId, "rpg bg type") == BATTLEGROUND_TYPE_NONE)
-        return false;
-
-    return true;
-}
-
-bool RpgBuyPetitionTrigger::IsActive()
-{
-    GuidPosition guidP(getGuidP());
-
-    if (!guidP.HasNpcFlag(UNIT_NPC_FLAG_PETITIONER))
-        return false;
-
-    if (!BuyPetitionAction::canBuyPetition(bot))
         return false;
 
     return true;

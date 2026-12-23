@@ -9,7 +9,6 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Formations.h"
-#include "GuildCreateActions.h"
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "ReachRule.h"
