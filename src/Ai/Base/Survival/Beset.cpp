@@ -11,7 +11,6 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
-#include "ReachRule.h"
 #include "SurvivalPick.h"
 
 bool BesetValue::Calculate()
@@ -35,15 +34,3 @@ bool BesetValue::Calculate()
 }
 
 bool BesetTrigger::IsActive() { return AI_VALUE(bool, "beset") == wanted; }
-
-bool HealsAtRiskTrigger::IsActive()
-{
-    if (!Live::FightsPlayers(bot))
-        return false;
-
-    for (Player* const member : ReachRule::MembersInReach(bot))
-        if (member && member->IsAlive() && member->GetHealthPct() < HEALTH && Survival::PlayersOn(member) &&
-            bot->IsWithinDistInMap(member, YARDS) && Live::Of(botAI, member).liveS < LIVE_S)
-            return true;
-    return false;
-}

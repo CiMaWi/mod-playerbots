@@ -201,7 +201,6 @@ public:
         creators["gates open soon"] = &TriggerContext::gates_open_soon;
         creators["beset"] = &TriggerContext::beset;
         creators["not beset"] = &TriggerContext::not_beset;
-        creators["heals at risk"] = &TriggerContext::heals_at_risk;
 
         creators["behind target"] = &TriggerContext::behind_target;
         creators["not behind target"] = &TriggerContext::not_behind_target;
@@ -376,7 +375,6 @@ private:
     static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* beset(PlayerbotAI* botAI) { return new BesetTrigger(botAI, true); }
     static Trigger* not_beset(PlayerbotAI* botAI) { return new BesetTrigger(botAI, false); }
-    static Trigger* heals_at_risk(PlayerbotAI* botAI) { return new HealsAtRiskTrigger(botAI); }
     static Trigger* no_food(PlayerbotAI* botAI) { return new NoFoodTrigger(botAI); }
     static Trigger* LightAoe(PlayerbotAI* botAI) { return new LightAoeTrigger(botAI); }
     static Trigger* MediumAoe(PlayerbotAI* botAI) { return new MediumAoeTrigger(botAI); }

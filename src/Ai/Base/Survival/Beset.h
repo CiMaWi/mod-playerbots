@@ -38,17 +38,4 @@ private:
     bool const wanted;
 };
 
-// A member or the bot is in danger in a fight with players and the bot heals: for a moment nothing may stop a cast
-class HealsAtRiskTrigger : public Trigger
-{
-public:
-    static constexpr float LIVE_S = 8.0f;
-    static constexpr float HEALTH = 50.0f;
-    static constexpr float YARDS = 40.0f;
-
-    HealsAtRiskTrigger(PlayerbotAI* botAI) : Trigger(botAI, "heals at risk") {}
-
-    bool IsActive() override;
-};
-
 #endif

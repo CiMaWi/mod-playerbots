@@ -19,7 +19,6 @@ BUFF_ACTION(CastSealOfWisdomAction, "seal of wisdom");
 BUFF_ACTION(CastSealOfCommandAction, "seal of command");
 BUFF_ACTION(CastSealOfVengeanceAction, "seal of vengeance");
 BUFF_ACTION(CastSealOfCorruptionAction, "seal of corruption");
-BUFF_ACTION(CastAuraMasteryAction, "aura mastery");
 
 // judgements
 SPELL_ACTION(CastJudgementAction, "judgement");
