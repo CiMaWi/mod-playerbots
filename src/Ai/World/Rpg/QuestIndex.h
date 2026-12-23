@@ -110,6 +110,14 @@ struct QuestPlace
     std::uint8_t hostileTo{0};  // WT35h: 1 << team for each side the creature is hostile to (no hand-in for it)
     bool otherPhase{false};     // WT35h: spawned outside the default phase (no ender for a bot in it)
     std::uint32_t spawn{0};     // questing-2 QS25a: the spawn's guid, its key among the node targets
+    // A place that a quest's state opens (QuestPlaceGate.h), so it counts as usable here and the bot's own quests
+    // decide: the phases it stands in, and the faction hostile to `gateSides` until an aura of the area
+    std::uint32_t gatePhase{0};
+    std::uint32_t gateFaction{0};
+    std::uint8_t gateSides{0};
+
+    // Whether the bot's quests decide for a side (0 Alliance, 1 Horde) if the place serves it
+    bool Gated(std::uint8_t team) const { return gatePhase || (gateSides & (1u << team)); }
 };
 
 // Where an objective is done: a group of spawns or a POI polygon's floored points, as the member nearest the group's
@@ -882,10 +890,34 @@ private:
             for (std::uint32_t const place : spawns->second)
                 (relation.ender ? _endedAt : _givenAt)[place].push_back(relation.questId);
         }
+        // A gated place serves only a side that has no other one for the quest: where a bot can always go, it goes there
+        auto const leaveGated = [this](std::vector<std::uint32_t>& list)
+        {
+            std::array<bool, SIDES> always{};
+            for (std::uint32_t const at : list)
+                for (std::uint8_t team = 0; team < SIDES; ++team)
+                    always[team] = always[team] || (EnderUsable(places[at], team) && !places[at].Gated(team));
+            std::erase_if(list,
+                          [this, &always](std::uint32_t at)
+                          {
+                              QuestPlace const& place = places[at];
+                              bool gated = false;
+                              for (std::uint8_t team = 0; team < SIDES; ++team)
+                                  if (EnderUsable(place, team))
+                                  {
+                                      if (!place.Gated(team) || !always[team])
+                                          return false;
+                                      gated = true;
+                                  }
+                              return gated;
+                          });
+        };
         for (QuestRecord& quest : quests)
         {
             Detail::SortUnique(quest.givers);
             Detail::SortUnique(quest.enders);
+            leaveGated(quest.givers);
+            leaveGated(quest.enders);
         }
         for (std::size_t i = 0; i < places.size(); ++i)
         {

@@ -78,6 +78,7 @@
 #include "QuestGroupConfig.h"
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
+#include "QuestPlaceGate.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
@@ -1268,7 +1269,7 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
             continue;
         if (record.level > 0 && record.level <= grey)
             continue;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false))
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(record.id); quest && bot->CanTakeQuest(quest, false) && PlaceGate::GiverOpen(bot, *quests, record))
             snapshot.takeable.push_back(record.id);
     }
 }

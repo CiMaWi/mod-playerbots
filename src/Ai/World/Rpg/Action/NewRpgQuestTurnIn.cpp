@@ -35,6 +35,7 @@
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestItemUse.h"
+#include "QuestPlaceGate.h"
 #include "RoomCandidates.h"
 #include "RpgMemos.h"
 #include "StatsWeightCalculator.h"
@@ -77,6 +78,38 @@ std::pair<uint32, bool> EnderAt(uint32 questId, Planner::QuestExec::PlaceKey key
     Planner::AreaPoint const& at = record->objectives[objective].areas[area];
     return {at.ender, at.enderObject};
 }
+
+// The places the run tried, and those the bot's quests keep closed (QuestPlaceGate.h): no walk to an ender in a phase
+// the bot is not in, while another of the quest's places is open. All of them closed: only those tried
+std::vector<Planner::QuestExec::PlaceKey> TriedOrClosed(Player* bot, NewRpgInfo::DoQuest const& data,
+                                                        Planner::QuestIndex const& index)
+{
+    std::vector<Planner::QuestExec::PlaceKey> left = data.tried;
+    Planner::QuestRecord const* const record = index.Find(data.questId);
+    if (!record)
+        return left;
+    bool open = false;
+    for (uint32 i = 0; i < record->objectives.size(); ++i)
+        for (uint32 a = 0; record->objectives[i].kind == Planner::ObjectiveKind::Turnin &&
+                           a < record->objectives[i].areas.size();
+             ++a)
+        {
+            Planner::AreaPoint const& area = record->objectives[i].areas[a];
+            bool const closed = std::any_of(record->enders.begin(), record->enders.end(),
+                                            [bot, &area, &index](uint32 at)
+                                            {
+                                                Planner::QuestPlace const& place = index.places[at];
+                                                return place.entry == area.ender && place.mapId == area.mapId &&
+                                                       place.x == area.x && place.y == area.y &&
+                                                       !Planner::PlaceGate::OpenFor(bot, place);
+                                            });
+            if (closed)
+                left.push_back(Planner::QuestExec::Key(i, a));
+            else
+                open = true;
+        }
+    return open ? left : data.tried;
+}
 }  // namespace
 
 bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
@@ -103,7 +136,7 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
         Planner::QuestRecord const* record = index->Find(questId);
         Planner::QuestExec::Step const next =
             record ? Planner::QuestExec::NextEnder(*record, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                                                   static_cast<uint8>(bot->GetTeamId()), data.tried)
+                                                   static_cast<uint8>(bot->GetTeamId()), TriedOrClosed(bot, data, *index))
                    : Planner::QuestExec::Step{Act::NoPlace};
         if (next.act != Act::TurnIn)
         {

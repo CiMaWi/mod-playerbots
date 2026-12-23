@@ -67,6 +67,7 @@
 #include "QuestGiveUp.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
+#include "QuestPlaceGate.h"
 #include "QuestPlaceRules.h"
 #include "QuestingConfig.h"
 #include "Random.h"
@@ -260,7 +261,8 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
             if (at >= index.places.size())
                 continue;
             Planner::QuestPlace const& place = index.places[at];
-            if (place.mapId == order.mapId && Planner::EnderUsable(place, team))
+            if (place.mapId == order.mapId && Planner::EnderUsable(place, team) &&
+                Planner::PlaceGate::OpenFor(bot, place))
                 spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
