@@ -1150,6 +1150,8 @@ void PlayerbotAIConfig::ApplyLadderRole()
         RandomBotArenaTeam3v3Count = 0;
         RandomBotArenaTeam5v5Count = 0;
         DeleteRandomBotArenaTeams = false;
+        // An arena server is an arena-only server
+        ArenaOnly.Enable = true;
     }
     else if (Ladder.Role == LADDER_ROLE_MAIN)
     {

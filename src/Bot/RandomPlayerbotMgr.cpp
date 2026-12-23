@@ -1701,8 +1701,7 @@ namespace
 // The lifecycle kind of a random bot (LifecycleRules.h): on a living world every random bot is persistent
 LifecycleRules::Kind RandomBotKind()
 {
-    return LifecycleRules::KindOf(BotKind::LivingWorld(), sPlayerbotAIConfig.ArenaOnly.Enable,
-                                  LadderMgr::Instance().IsHostedOnly());
+    return LifecycleRules::KindOf(BotKind::LivingWorld(), sPlayerbotAIConfig.ArenaOnly.Enable);
 }
 }  // namespace
 

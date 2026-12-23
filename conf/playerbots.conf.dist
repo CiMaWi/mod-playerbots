@@ -1778,7 +1778,8 @@ Playerbots.Company.KnowScore = 60
 # 2 (arena instance): only the bots the roster hosts log in (the online cap is their count at most) and every other
 # arena team is dropped from memory at startup (no DB writes; an empty roster hosts nothing). Bot arena teams are
 # never created, deleted, formed or recruited for (RandomBotArenaTeam*Count count as 0; DeleteRandomBotArenaTeams,
-# ArenaTeam.Formation.Enable and ArenaRecruit.Enable as 0), and the bots buy PvP gear (PvpGear.Buy.Enable as 1).
+# ArenaTeam.Formation.Enable and ArenaRecruit.Enable as 0), the bots buy PvP gear (PvpGear.Buy.Enable as 1), and
+# outside a match they only wait for the next one (ArenaOnly.Enable as 1).
 Playerbots.Ladder.Role = 0
 
 # Name of this server in .playerbots ladder status (e.g. main, arena1). Default: empty
@@ -3019,7 +3020,7 @@ Playerbots.RandomBotAutoJoinRatedArenaQueueSlots = 1
 # Default: 0 (the slots and the count above apply)
 Playerbots.RandomBotAutoJoinRatedArenaUncapped = 0
 
-# Arena only, for lab and arena servers (forced off with Playerbots.Ladder.Role = 1). When 1, a random bot outside a
+# Arena only, for lab and arena servers (off with Playerbots.Ladder.Role = 1, on with Role = 2). When 1, a random bot outside a
 # battleground or arena only waits for its next match: its non-combat strategies are reduced to the packet handlers,
 # chat commands and the battleground join ("default", "chat", "bg"), so no RPG, questing, grinding, looting, trading,
 # vendoring, mail, auction, buffs, food, gear or talent changes; the random bot manager does no randomize, refresh or
