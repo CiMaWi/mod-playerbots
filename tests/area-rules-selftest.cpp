@@ -613,8 +613,15 @@ void Ground()
 }
 }  // namespace
 
+void OutsidePresses()
+{
+    Check(AreaRules::MayWake(&AreaRules::ESCAPE_PRESS_ROW),
+          "an escape pressed outside the tables may wake an idle one");
+}
+
 int main()
 {
+    OutsidePresses();
     Shapes();
     CentreChecks();
     SpellCentres();

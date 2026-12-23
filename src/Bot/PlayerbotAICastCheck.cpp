@@ -18,6 +18,7 @@
 #include "CastBreakRules.h"
 #include "CastPayNow.h"
 #include "CastPayRules.h"
+#include "CastSource.h"
 #include "CcState.h"
 #include "CharmInfo.h"
 #include "CombatRecord.h"
@@ -289,12 +290,14 @@ static PerfMonitorOperation* StartCastTest()
     return PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast test", nullptr) : nullptr;
 }
 
-// The combat table's row whose action the engine tests now; null for a cast from anywhere else
+// The combat table's row whose action the engine tests now, or an escape pressed outside them; null for any other cast
 static spec::Row const* CastRow(PlayerbotAI* botAI)
 {
     std::string_view name;
     size_t index = 0;
     std::string const* const source = botAI->rpgState->castSource;
+    if (source == &ESCAPE_PRESS_SOURCE)
+        return &AreaRules::ESCAPE_PRESS_ROW;
     if (!source || !spec::ParseRowSource(*source, name, index))
         return nullptr;
     SpecTableStrategy* const strategy =

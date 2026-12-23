@@ -372,6 +372,9 @@ inline bool MayWake(spec::Row const* row)
     }
 }
 
+// What an escape pressed outside the tables counts as (ESCAPE_PRESS_SOURCE)
+inline constexpr spec::Row ESCAPE_PRESS_ROW = spec::MoveTool("escape press", spec::Purpose::Escape);
+
 // A chain hits at most its targets; a row whose count is above them never fires (CF.126 3)
 inline bool CanReach(Shape const& shape, std::uint32_t count)
 {

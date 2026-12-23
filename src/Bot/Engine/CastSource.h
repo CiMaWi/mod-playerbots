@@ -19,6 +19,10 @@ struct EventSourceAccess : Event
     static std::string const& Of(Event const& event) { return event.*(&EventSourceAccess::source); }
 };
 
+// The source of an escape pressed outside the tables (a hinder, a kite's snare, a flag carrier's tool): the cast gate
+// reads it as AreaRules::ESCAPE_PRESS_ROW (KD.7)
+inline std::string const ESCAPE_PRESS_SOURCE = "escape press";
+
 // BotRpgState::castSource while a table row's rule is asked or an event's action is tested and run; an empty source
 // keeps the outer one (an action another action runs). The source must outlive the scope
 class CastSourceScope
