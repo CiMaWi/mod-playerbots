@@ -20,6 +20,7 @@
 
 #include "DBCStores.h"
 #include "GameObjectData.h"
+#include "MapMgr.h"
 #include "ObjectMgr.h"
 #include "PlannerQuestInternal.h"
 #include "QuestBringRules.h"
@@ -36,7 +37,7 @@ namespace Planner
 namespace
 {
 constexpr uint32 LINK_DEPTH = 8;              // links followed from a SmartAI row
-constexpr uint32 SPELL_DEPTH = 2;             // a spell, and the spell that it triggers
+constexpr uint32 SPELL_DEPTH = 2;             // a spell, and the spell that it or its aura triggers
 constexpr uint32 AREATRIGGER_LIMIT = 0xFFFF;  // the area trigger ids looked up for a script
 
 // What comes out: an entry and whether it is a gameobject
@@ -120,6 +121,10 @@ void OfSpell(uint32 spellId, Sources& sources, uint32 depth = SPELL_DEPTH)
                 break;
             case SPELL_EFFECT_TRIGGER_SPELL:
                 OfSpell(effect.TriggerSpell, sources, depth - 1);
+                break;
+            case SPELL_EFFECT_APPLY_AURA:
+                if (effect.ApplyAuraName == SPELL_AURA_PERIODIC_TRIGGER_SPELL)
+                    OfSpell(effect.TriggerSpell, sources, depth - 1);
                 break;
             default:
                 break;
@@ -243,6 +248,29 @@ void Add(QuestGather& input, std::unordered_set<uint64> const& wanted, BringFact
         }
 }
 
+// The points of the quest's objectives where the game refuses the item's spell are no places, unless it refuses all
+void KeepUsablePoints(QuestGather& input, uint32 questId, SpellInfo const& spell)
+{
+    for (PoiInput& poi : input.pois)
+    {
+        if (poi.questId != questId || poi.objectiveIndex < 0)
+            continue;
+        std::vector<float> floors = poi.floors;
+        for (std::size_t i = 0; i < floors.size() && i < poi.points.size(); ++i)
+            if (std::isfinite(floors[i]))
+            {
+                uint32 zone = 0;
+                uint32 area = 0;
+                sMapMgr->GetZoneAndAreaId(PHASEMASK_NORMAL, zone, area, poi.mapId, poi.points[i].first,
+                                          poi.points[i].second, floors[i]);
+                if (spell.CheckLocation(poi.mapId, zone, area) != SPELL_CAST_OK)
+                    floors[i] = NO_FLOOR;
+            }
+        if (std::any_of(floors.begin(), floors.end(), [](float floor) { return std::isfinite(floor); }))
+            poi.floors = std::move(floors);
+    }
+}
+
 // A click: the object's own event and spell, its trap's spell, its SmartAI's rows of the use
 Sources OfClick(GameObjectTemplate const& info)
 {
@@ -342,8 +370,12 @@ void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const&
             continue;
         Sources sources;
         OfSpell(item.spellId, sources);
+        std::size_t const before = input.brings.size();
         if (!sources.empty())
             Add(input, wanted, {.how = BringHow::Item, .via = item.itemId, .quest = item.questId}, std::move(sources));
+        if (input.brings.size() > before)
+            if (SpellInfo const* const spell = sSpellMgr->GetSpellInfo(item.spellId))
+                KeepUsablePoints(input, item.questId, *spell);
     }
     std::sort(input.brings.begin(), input.brings.end(), [](BringFact const& a, BringFact const& b)
               { return std::tie(a.how, a.via, a.source, a.quest) < std::tie(b.how, b.via, b.source, b.quest); });

@@ -213,14 +213,21 @@ UseChain ChainOf(NewRpgInfo::DoQuest const& data)
     return chain;
 }
 
-// Whether the act of the step's objective is a kill (QuestBringRules.h)
-bool BringsByKill(NewRpgInfo::DoQuest const& data)
+// The act that brings the source of the step's objective out (QuestBringRules.h); None without the index
+Planner::BringHow BringOf(NewRpgInfo::DoQuest const& data)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
     uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
-    return record && objective < Planner::QuestExec::ObjectiveCount(*record) &&
-           Planner::QuestExec::ObjectiveAt(*record, objective).bring.how == Planner::BringHow::Kill;
+    return record && objective < Planner::QuestExec::ObjectiveCount(*record)
+               ? Planner::QuestExec::ObjectiveAt(*record, objective).bring.how
+               : Planner::BringHow::None;
+}
+
+// Whether the bot waits here for the source that its last act brings out
+bool StaysForBrought(NewRpgInfo::DoQuest const& data)
+{
+    return data.broughtAt && GetMSTimeDiffToNow(data.broughtAt) < Planner::QuestBrings::StayMs(BringOf(data));
 }
 
 // WT35h: a stalled walk to the turn-in's ender tries it only while another usable ender is left (QuestExecRules.h
@@ -323,6 +330,10 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         }
     }
 
+    // An act done on the way to the place: what it brings out comes here, not at the place
+    if (!data.lastReachPOI && brings && StaysForBrought(data))
+        return false;
+
     if (!data.lastReachPOI)
     {
         float const yards = bot->GetDistance(data.pos);
@@ -378,7 +389,7 @@ NewRpgDoQuestAction::HeldWork NewRpgDoQuestAction::HeldWorkOf(NewRpgInfo::DoQues
         // What came is a source as any other; the act at a creature it is not killed for has its own engagement
         if (data.targetGuid.IsGameObject())
             return HeldWork::Object;
-        return data.bringing && !BringsByKill(data) ? HeldWork::Bring : HeldWork::Target;
+        return data.bringing && BringOf(data) != Planner::BringHow::Kill ? HeldWork::Bring : HeldWork::Target;
     }
     bool const objects = data.work == static_cast<uint8>(Work::Object) || data.work == static_cast<uint8>(Work::Chest);
     bool const talk = data.work == static_cast<uint8>(Work::Talk);

@@ -229,6 +229,8 @@ void Turns()
         Check(TurnOf(how, false, 0) == Turn::Act, name + ": the first act at once");
         Check(TurnOf(how, true, SETTLE_MS - 1) == Turn::Wait, name + ": what comes has its time");
         Check(TurnOf(how, true, SETTLE_MS) == (one ? Turn::Wait : Turn::Act), name + ": then the next target, if any");
+        Check(StayMs(how) >= SETTLE_MS && StayMs(how) <= AGAIN_MS,
+              name + ": the stay ends before the act is due again");
         Check(TurnOf(how, true, AGAIN_MS) == Turn::Again, name + ": nothing came: once more");
     }
 }

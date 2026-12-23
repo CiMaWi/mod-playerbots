@@ -132,6 +132,13 @@ inline Turn TurnOf(BringHow how, bool brought, std::uint32_t sinceMs)
     bool const many = how == BringHow::Object || how == BringHow::Kill || how == BringHow::Near;
     return sinceMs < SETTLE_MS || !many ? Turn::Wait : Turn::Act;
 }
+
+// How long the bot stays where it did the act before it walks on to a place. A creature that a walk up to another one
+// or an accept brings out may wait there until the bot is ready for it, and a walk would lead past it
+inline std::uint32_t StayMs(BringHow how)
+{
+    return how == BringHow::Near || how == BringHow::Accept ? AGAIN_MS : SETTLE_MS;
+}
 }  // namespace QuestBrings
 }  // namespace Planner
 

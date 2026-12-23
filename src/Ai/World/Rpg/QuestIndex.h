@@ -419,7 +419,8 @@ struct QuestGather
     QuestUseGather uses;          // source items with an on-use spell and their targets (WU20b)
     SourceGather sources;         // loot rows, their owners and the owners' spawns (WT32a)
     std::uint32_t unresolved{0};  // places without a zone
-    std::vector<BringFact> brings;  // the acts that bring a hidden source of a quest item out
+    // the acts that bring a hidden source of a quest item out
+    std::vector<BringFact> brings;
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
