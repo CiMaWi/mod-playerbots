@@ -36,6 +36,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
+#include "PlaceFeed.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
@@ -324,7 +325,10 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
             uint64(visit.made) * ConsumedBy(bot, *index, process->kind, sObjectMgr->GetItemTemplate(visit.source));
         reagents = units * Planner::MaterialCopperEach(path, visit.source);
         if (units)
+        {
             EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", visit.source, static_cast<int64>(units));
+            PlaceFeed::NoteSale(bot, visit.source, static_cast<uint32>(units), 0);  // economy EC36b: used, not sold
+        }
         missing.item = visit.source;
     }
     else if (Recipes::Recipe const* recipe = index ? RecipeOf(*index, visit.spell) : nullptr)
@@ -337,7 +341,10 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
             uint64 const units = uint64(visit.made) * reagent.count;
             reagents += units * Planner::MaterialCopperEach(path, reagent.item);
             if (units)
+            {
                 EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", reagent.item, static_cast<int64>(units));
+                PlaceFeed::NoteSale(bot, reagent.item, static_cast<uint32>(units), 0);
+            }
             auto const held =
                 std::find_if(run.held.begin(), run.held.end(), [&reagent](std::pair<uint32, uint32> const& entry)
                              { return entry.first == reagent.item; });

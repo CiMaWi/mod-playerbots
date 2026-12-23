@@ -27,6 +27,7 @@
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
+#include "PlaceFeed.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -285,7 +286,10 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
 
     bool runPeriodicChecks = !data.lastPassiveCheck || GetMSTimeDiffToNow(data.lastPassiveCheck) > passiveCheckInterval;
     if (runPeriodicChecks)
+    {
         data.lastPassiveCheck = getMSTime();
+        PlaceFeed::NoteArrival(botAI);
+    }
 
     // A creature stop has its own steps (professions WR20c)
     if (Gather::IsCreatureStop(data.nodeSpawnId))

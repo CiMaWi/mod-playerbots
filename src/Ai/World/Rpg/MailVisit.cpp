@@ -24,6 +24,7 @@
 #include "MailRulesInput.h"
 #include "Map.h"
 #include "Opcodes.h"
+#include "PlaceFeed.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -262,7 +263,9 @@ bool QueueMarkRead(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
 bool QueueTakeMoney(Player* bot, ObjectGuid const& mailbox, uint32 mailId)
 {
     // An auction sale's money is income when the take pays it (economy EC4); the hook does not see the mail
-    EarnFeed::NoteTake(bot, bot ? bot->GetMail(mailId) : nullptr);
+    Mail const* const mail = bot ? bot->GetMail(mailId) : nullptr;
+    EarnFeed::NoteTake(bot, mail);
+    PlaceFeed::NoteAuctionSale(bot, mail);  // economy EC36b
     return Queue(bot, CMSG_MAIL_TAKE_MONEY, mailbox, mailId, std::nullopt);
 }
 

@@ -73,6 +73,7 @@
 #include "CornerSearchTally.h"
 #include "TestOrders.h"
 #include "PerfMonitor.h"
+#include "PlaceFeed.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotCommandScript.h"
@@ -927,6 +928,7 @@ public:
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
+        PlaceFeed::Load();                    // The greedy bots' memory of places (economy EC36b): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)

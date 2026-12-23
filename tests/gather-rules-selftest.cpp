@@ -46,6 +46,7 @@
 #include "GatherRules.h"
 #include "WayKillRules.h"
 #include "economy-cases.h"
+#include "place-live-cases.h"
 #include "place-memory-cases.h"
 
 using Gather::Circuit;
@@ -3920,6 +3921,7 @@ int main(int argc, char** argv)
     TripCases();
     TripSearch();
     PlaceCases::Run(Check);
+    PlaceCases::RunLive(Check);
     NightTable(repo, everyPair);
     std::cout << "GATHER rules selftest: " << (passed + failed) << " checks, " << failed << " failed ("
               << (failed ? "FAIL" : "PASS") << ")\n";

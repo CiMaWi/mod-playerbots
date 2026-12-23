@@ -186,6 +186,14 @@ public:
         return (_current.Is() && _current.kind == kind) || (_previous && _previous->kind == kind);
     }
 
+    // That goal; null: none of the kind
+    Active const* Holding(Goals::GoalKind kind) const
+    {
+        if (_current.Is() && _current.kind == kind)
+            return &_current;
+        return _previous && _previous->kind == kind ? &*_previous : nullptr;
+    }
+
     // Minutes since the goal started, 0 without one
     float MinutesSince(std::uint32_t nowMs) const
     {

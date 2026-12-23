@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ClassReagentTypes.h"
+#include "PlaceMemoryState.h"
 #include "ProfessionRules.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
@@ -245,6 +246,8 @@ struct Snapshot
     std::vector<WorldTravel::SightPoint> gatherRefused;
     // A gather status here ended for danger within the planner's block time: no circuit (Gather::DangerStall, WPC27c)
     bool gatherStalled{false};
+    // A greedy bot's memory of the places that paid (economy EC36b, GatherLive.cpp OfferPlaces)
+    GatherPlaces::View places;
 
     // The route search's own view of the bot as a trip asks it (planning WN1a, PlannerRouteCost.h): filled on the map
     // thread with the rest, transports on and the test constraints applied; its points and taxi mask are its own copy
@@ -271,6 +274,8 @@ struct Snapshot
                    sizeof(std::uint32_t) +
                boughtReagents.capacity() * sizeof(ClassReagents::Purchase) +
                gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
+               places.memory.places.capacity() * sizeof(GatherPlaces::Place) +
+               places.memory.waiting.capacity() * sizeof(GatherPlaces::Waiting) +
                ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *

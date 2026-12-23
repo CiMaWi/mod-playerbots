@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <tuple>
@@ -27,7 +28,8 @@
 // A greedy bot remembers which places paid (economy EC36a, DECISIONS EC.24, AH.28). Pure rules, std only.
 // NoteSession puts a session's units under its place, Settle credits each sale to the oldest units that wait, Offer
 // chooses: the remembered place that pays best, or at times a place the bot does not know. Only Offer reads the
-// memory, and only for a bot with greed. tests/place-memory-cases.h states and searches the invariants.
+// memory, and only for a bot with greed. PlaceFeed.cpp feeds and keeps it, GatherLive.cpp asks Offer.
+// tests/place-memory-cases.h states and searches the invariants.
 namespace GatherPlaces
 {
 constexpr std::size_t PLACES = 8;                         // [E] the places a bot remembers
@@ -39,12 +41,6 @@ constexpr double SETTLED_SHARE = 0.5;                     // a place counts from
 constexpr double TRY_SHARE = 0.5;                         // [E] the chance per draw that a bot of full greed tries
 constexpr std::uint32_t DRAW_MINUTES = 60;                // [E] online; one draw holds so long
 constexpr std::size_t SEARCHES = CatchUp::TRIP_SEARCHES;  // the routes and circuits one choice prices per kind
-
-struct Haul
-{
-    std::uint32_t item{0};
-    std::uint32_t units{0};
-};
 
 struct Session
 {
@@ -175,7 +171,15 @@ inline void NoteSession(Memory& memory, Session const& session, std::uint32_t no
 
 // A sale of `units` of the item for `copper` in all: a vendor's money, or the auction's after the cut. Copper 0 for
 // units the bot used or banked. Returns the units credited; the rest came from elsewhere
-inline std::uint32_t Settle(Memory& memory, std::uint32_t item, std::uint32_t units, double copper, std::uint32_t now)
+// `credits`: the units credited per place
+struct Credit
+{
+    Key key;
+    std::uint32_t units{0};
+};
+
+inline std::uint32_t Settle(Memory& memory, std::uint32_t item, std::uint32_t units, double copper, std::uint32_t now,
+                            std::vector<Credit>* credits = nullptr)
 {
     Expire(memory, now);
     if (!item || !units || !std::isfinite(copper) || copper < 0.0)
@@ -193,6 +197,15 @@ inline std::uint32_t Settle(Memory& memory, std::uint32_t item, std::uint32_t un
             place->settled += taken * entry.weight;
         }
         left -= taken;
+        if (credits)
+        {
+            auto const at = std::find_if(credits->begin(), credits->end(),
+                                         [&entry](Credit const& credit) { return credit.key == entry.key; });
+            if (at == credits->end())
+                credits->push_back({entry.key, taken});
+            else
+                at->units += taken;
+        }
         if (memory.fault != Fault::CreditTwice)
             entry.units -= taken;
     }
@@ -213,7 +226,14 @@ inline Key KeyOf(PlaceSpot const& at)
     return {at.spot.zone, at.entry ? GatherRate::Way::Creatures : GatherRate::WayOfSkill(at.spot.skill), at.entry};
 }
 
-// An option today's rules offer, and its place (an invalid key: a lap of mixed ways, which no memory holds)
+// Whether a sale of the item can credit a place
+inline bool Waits(Memory const& memory, std::uint32_t item)
+{
+    return std::any_of(memory.waiting.begin(), memory.waiting.end(),
+                       [item](Waiting const& entry) { return entry.item == item; });
+}
+
+// An option today's rules offer, and its place (way None: a lap of mixed ways, which no memory holds)
 struct Today
 {
     Key key;
@@ -232,6 +252,7 @@ struct Input
     std::uint32_t map{0};
     Planner::QuestPlan::Point here;
     float runSpeed{Gather::MIN_RUN_SPEED};
+    std::optional<Key> underWay;  // the place of the gathering that runs or waits behind an interlude
     std::vector<PlaceSpot> spots;
     std::function<double(CatchUp::Spot const&)> travel;  // as CatchUp::Input::travel
     // Today's option of a spot (its circuit at today's estimate), id 0: none
@@ -360,15 +381,40 @@ inline Planner::Goals::GatherNode OptionAt(Candidate const& candidate, Input con
     option.zone = candidate.key.zone;
     return option;
 }
+
+inline bool MoneyOnly(Planner::Goals::GatherNode const& option)
+{
+    return option.skillPoints <= 0.0f && option.itemWorth <= 0.0f;
+}
+
+// A gathering under way is kept (economy EC36b): no try and no other place, and the laps elsewhere that give only money
+// wait, so no estimate of a place on the way calls the bot off. The caller adds the goal's own option to `today`
+inline Verdict Hold(Memory const& memory, Input const& in, std::vector<Today> const& today)
+{
+    Verdict verdict;
+    verdict.key = *in.underWay;
+    for (Today const& entry : today)
+    {
+        Planner::Goals::GatherNode option = entry.option;
+        if (std::optional<double> const measured = RateOf(memory, entry.key))
+            Reprice(option, *measured);
+        if (MoneyOnly(option) && !(entry.key == *in.underWay))
+            continue;
+        verdict.nodes.push_back(std::move(option));
+    }
+    return verdict;
+}
 }  // namespace Detail
 
 // The gather options of a plan. A bot without greed and a sick bot get today's list as it is. For the others:
+// - a gathering under way is kept (Detail::Hold), but for one in a zone whose gathering ended for danger;
 // - a remembered place has its measured money; today's lap at one that pays no more than the bot earns anyway is left,
 //   unless it gives skill points or a material the bot wants;
 // - in a span whose draw says so, a place the bot does not know is tried, at today's estimate, and the laps known
 //   only for their money wait;
-// - else the best remembered place is offered too, wherever it is on the map, when it beats the bot's own rate.
-// The caller keeps a session that is under way: this chooses anew each time
+// - else the best remembered place is offered too, wherever it is on the map, when it beats the bot's own rate;
+// - beside a place chosen so, a lap of mixed ways that gives only money waits: nothing measures it, so its estimate
+//   would win for good over every place the bot knows.
 inline Verdict Offer(Memory const& memory, Input const& in, std::vector<Today> const& today)
 {
     Verdict verdict;
@@ -380,6 +426,9 @@ inline Verdict Offer(Memory const& memory, Input const& in, std::vector<Today> c
             verdict.nodes.push_back(entry.option);
         return verdict;
     }
+    if (in.underWay && memory.fault != Fault::HoldIgnored &&
+        std::find(in.stalled.begin(), in.stalled.end(), in.underWay->zone) == in.stalled.end())
+        return Detail::Hold(memory, in, today);
     auto const beats = [&](double rate)
     { return memory.fault == Fault::RateIgnored || rate > std::max(in.ownRate, 0.0); };
     std::vector<Detail::Candidate> const candidates = Detail::CandidatesOf(in, today, memory.fault);
@@ -435,15 +484,20 @@ inline Verdict Offer(Memory const& memory, Input const& in, std::vector<Today> c
         verdict.rate = rate;
         return true;
     };
+    std::vector<Planner::Goals::GatherNode> mixed;
     for (Today const& entry : today)
     {
         Planner::Goals::GatherNode option = entry.option;
+        if (entry.key.way == GatherRate::Way::None && Detail::MoneyOnly(option) && memory.fault != Fault::MixedStays)
+        {
+            mixed.push_back(std::move(option));
+            continue;
+        }
         if (std::optional<double> const measured = RateOf(memory, entry.key))
         {
             Detail::Reprice(option, *measured);
             double const rate = Detail::WithTravel(*measured, option.gatherMinutes, option.walkMinutes);
-            bool const moneyOnly = option.skillPoints <= 0.0f && option.itemWorth <= 0.0f;
-            if (moneyOnly && (tried || !beats(rate)))
+            if (Detail::MoneyOnly(option) && (tried || !beats(rate)))
                 continue;
             consider(entry.key, rate);
         }
@@ -478,6 +532,9 @@ inline Verdict Offer(Memory const& memory, Input const& in, std::vector<Today> c
     }
     if (best.id)
         verdict.nodes.push_back(std::move(best));
+    if (verdict.kind == Kind::None)
+        verdict.nodes.insert(verdict.nodes.end(), std::make_move_iterator(mixed.begin()),
+                             std::make_move_iterator(mixed.end()));
     return verdict;
 }
 }  // namespace GatherPlaces

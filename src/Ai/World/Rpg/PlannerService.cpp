@@ -80,6 +80,7 @@
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PersonInvites.h"
+#include "PlaceFeed.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
@@ -1292,6 +1293,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 gather.span.zone = bot->GetZoneId();
                 gather.span.way =
                     GatherRate::WayOf(static_cast<uint32>(plan->gatherStops.size()), plan->gatherHerbStops, creatures);
+                gather.visit = PlaceFeed::Begin(bot, PlaceOfLap(plan->gatherStops, plan->gatherHerbStops));  // EC36b
             }
             RpgStatus::Start(botAI, std::move(gather), word);
             if (circuit)
