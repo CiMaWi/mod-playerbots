@@ -827,6 +827,13 @@
             "success": "person-invites: \\d+ passed, 0 failed"
         },
         {
+            "file": "comp-strength-selftest.cpp",
+            "includes": [
+                "src/Bot/Factory"
+            ],
+            "success": "comp-strength: \\d+ passed, 0 failed"
+        },
+        {
             "file": "company-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

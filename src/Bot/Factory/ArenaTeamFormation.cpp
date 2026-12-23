@@ -23,6 +23,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Common.h"
+#include "CompStrength.h"
 #include "Config.h"
 #include "Group.h"
 #include "Log.h"
@@ -47,15 +48,13 @@ constexpr uint32 PercentMax = 100;
 constexpr float UnknownCloseness = 0.5f;
 // Every candidate keeps a small chance in a weighted pick
 constexpr float MinPickWeight = 0.05f;
-// Comp learning: the most playing groups scored per candidate, the default table file, lines shown
-constexpr size_t MaxCompGroups = 32;
+constexpr float MinTemperature = 0.01f;
 constexpr char const* DefaultCompsFile = "comp-strength.json";
-// A larger comp table is refused (today's is about 20 KB)
+// A larger file is refused (today's is about 60 KB)
 constexpr std::uintmax_t MaxCompsFileBytes = 16 * 1024 * 1024;
 constexpr uint32 CompsCheckSeconds = 300;
-constexpr size_t MaxCompLookups = 4096;
-constexpr size_t CompRowsShown = 6;
-constexpr size_t DiversityTopShown = 3;
+constexpr size_t LineUpsShown = 3;
+constexpr size_t SpecsShown = 6;
 
 // Class synergy, from the classes alone (members may be offline)
 constexpr float SynergyBase = 0.5f;
@@ -145,6 +144,30 @@ size_t PickWeighted(std::vector<float> const& weights)
     return weights.size() - 1;
 }
 
+// Softmax pick over scores: every option keeps a weight above 0, so no pick is ever certain
+size_t PickSoftmax(std::vector<float> const& scores, float temperature)
+{
+    float const best = *std::max_element(scores.begin(), scores.end());
+    std::vector<float> weights;
+    weights.reserve(scores.size());
+    float total = 0.0f;
+    for (float score : scores)
+    {
+        weights.push_back(std::exp((score - best) / std::max(temperature, MinTemperature)));
+        total += weights.back();
+    }
+
+    float rest = frand(0.0f, total);
+    for (size_t i = 0; i < weights.size(); ++i)
+    {
+        rest -= weights[i];
+        if (rest < 0.0f)
+            return i;
+    }
+
+    return weights.size() - 1;
+}
+
 size_t PickBest(std::vector<float> const& weights)
 {
     return static_cast<size_t>(std::distance(weights.begin(), std::max_element(weights.begin(), weights.end())));
@@ -221,8 +244,7 @@ void ArenaTeamFormation::Update(uint32 diff)
         return;
     }
 
-    // The comp table is read once the option is on (startup, or the first tick after a config reload turned it on),
-    // then again when the file changes (checked every CompsCheckSeconds; the farm refreshes it daily)
+    // The line-up strengths are read once the option is on, then again when the file changes (a new fit)
     if (sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable)
     {
         if (!_compsTried)
@@ -355,11 +377,8 @@ void ArenaTeamFormation::RunPass()
                      type, type, teams.size(), sizes, counts, _leaves, _joins);
         }
 
-        if (CompLearningOn())
-        {
-            for (std::string const& line : DiversityLines())
-                LOG_INFO("playerbots", "Arena formation comps: {}", line);
-        }
+        for (std::string const& line : LineUpLines())
+            LOG_INFO("playerbots", "Arena formation line-ups: {}", line);
     }
 
     // Members no team listed this pass (deleted teams, members removed elsewhere)
@@ -578,7 +597,7 @@ void ArenaTeamFormation::Recruit(ArenaTeam* team, std::vector<Candidate>& pool, 
     {
         std::vector<size_t> indices;
         std::vector<float> fits;
-        bool learned = false;
+        bool strength = false;
         for (size_t i = 0; i < pool.size(); ++i)
         {
             if (pool[i].Taken || pool[i].LeftTeamId == team->GetId())
@@ -589,25 +608,25 @@ void ArenaTeamFormation::Recruit(ArenaTeam* team, std::vector<Candidate>& pool, 
                 !RandomPlayerbotFactory::SameArenaBracket(captain->Level, bot->GetLevel()))
                 continue;
 
-            bool usedLearned = false;
-            float const fit = TeamFit(team, bot, &usedLearned);
+            bool usedStrength = false;
+            float const fit = TeamFit(team, bot, &usedStrength);
             if (fit < 0.0f)
                 continue;
 
             indices.push_back(i);
             fits.push_back(fit);
-            learned = learned || usedLearned;
+            strength = strength || usedStrength;
         }
 
         if (indices.empty())
             return;
 
-        // Strict at the top (the best score), forgiving at the bottom (weighted random). When the scores carry a
-        // learned comp term a softmax whose temperature falls with the percentile: the top mostly takes the best, never
-        // surely. A team without one (no band with games, roster too small) keeps the coin.
+        // Strict at the top (the best score), forgiving at the bottom (weighted random). With line-up strengths a
+        // softmax whose temperature falls with the percentile: the top mostly takes the best, never surely
         size_t pick = 0;
-        if (learned)
-            pick = CompLearning::PickSoftmax(fits, CompParams(percentile).Temperature, frand(0.0f, 1.0f));
+        if (strength)
+            pick = PickSoftmax(fits, Lerp(sPlayerbotAIConfig.ArenaTeamOptions.CompLearningTemperatureBottom,
+                                          sPlayerbotAIConfig.ArenaTeamOptions.CompLearningTemperatureTop, percentile));
         else
             pick = frand(0.0f, 1.0f) < percentile ? PickBest(fits) : PickWeighted(fits);
 
@@ -671,21 +690,14 @@ void ArenaTeamFormation::OnJoined(Player* bot, ArenaTeam* team, time_t now)
     _tracks.erase(bot->GetGUID().GetCounter());
     _teamChangedAt[team->GetId()] = now;
     ++_joins;
-    std::string learned;
-    std::vector<CompLearning::GroupValue> groups;
+    std::string strength;
     float value = 0.0f;
-    if (CompLearningOn() && LearnedTerm(team, bot, value, &groups))
-    {
-        learned = Acore::StringFormat(", learned {:.3f} at percentile {:.2f}:", value, LadderPercentile(team->GetId()));
-        for (CompLearning::GroupValue const& group : groups)
-        {
-            learned += Acore::StringFormat(" {} {:.3f} ({}/{}{})", group.Key, group.Value, group.Counts.Wins,
-                                           group.Counts.Games, group.Counts.Exact ? "" : " pooled");
-        }
-    }
+    if (AddedStrength(team, bot, value))
+        strength =
+            Acore::StringFormat(", adds strength {:+.3f} at percentile {:.2f}", value, LadderPercentile(team->GetId()));
 
     LOG_INFO("playerbots", "Arena formation: {} joined {} ({}v{}, rating {}, roster {}{})", bot->GetName(),
-             team->GetName(), team->GetType(), team->GetType(), team->GetRating(), team->GetMembersSize(), learned);
+             team->GetName(), team->GetType(), team->GetType(), team->GetRating(), team->GetMembersSize(), strength);
 }
 
 void ArenaTeamFormation::OnFounded(Player* bot, ArenaTeam const* team)
@@ -696,7 +708,7 @@ void ArenaTeamFormation::OnFounded(Player* bot, ArenaTeam const* team)
              team->GetType());
 }
 
-float ArenaTeamFormation::TeamFit(ArenaTeam* team, Player* candidate, bool* usedLearned) const
+float ArenaTeamFormation::TeamFit(ArenaTeam* team, Player* candidate, bool* usedStrength) const
 {
     std::vector<uint8> classes;
     float skillSum = 0.0f;
@@ -721,19 +733,23 @@ float ArenaTeamFormation::TeamFit(ArenaTeam* team, Player* candidate, bool* used
 
     float const fit = FitScore(known, diff, tolerance, classes, candidate->getClass(),
                                sPlayerbotAIConfig.ArenaTeamOptions.SynergyWeight);
-    float learned = 0.0f;
-    if (!CompLearningOn() || !LearnedTerm(team, candidate, learned, nullptr))
+    float added = 0.0f;
+    if (!AddedStrength(team, candidate, added))
         return fit;
 
-    if (usedLearned)
-        *usedLearned = true;
+    if (usedStrength)
+        *usedStrength = true;
 
-    return CompLearning::Blend(fit, learned, CompParams(LadderPercentile(team->GetId())).Weight);
+    float const weight =
+        Lerp(sPlayerbotAIConfig.ArenaTeamOptions.CompLearningWeightBottom,
+             sPlayerbotAIConfig.ArenaTeamOptions.CompLearningWeightTop, LadderPercentile(team->GetId()));
+    return Lerp(fit, CompStrength::Chance(added), weight);
 }
 
-bool ArenaTeamFormation::CompLearningOn() const
+bool ArenaTeamFormation::CompStrengthOn() const
 {
-    return sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable && _comps.Loaded && IsActive();
+    return sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable && _comps &&
+           _comps->LevelCap == sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
 }
 
 std::string ArenaTeamFormation::CompsPath()
@@ -741,16 +757,6 @@ std::string ArenaTeamFormation::CompsPath()
     std::string const& file = sPlayerbotAIConfig.ArenaTeamOptions.CompLearningFile;
     std::string const name = file.empty() ? std::string(DefaultCompsFile) : file;
     return std::filesystem::path(name).is_absolute() ? name : sConfigMgr->GetConfigPath() + name;
-}
-
-CompLearning::Params ArenaTeamFormation::CompParams(float percentile)
-{
-    return CompLearning::ParamsAt(percentile, sPlayerbotAIConfig.ArenaTeamOptions.CompLearningWeightBottom,
-                                  sPlayerbotAIConfig.ArenaTeamOptions.CompLearningWeightTop,
-                                  sPlayerbotAIConfig.ArenaTeamOptions.CompLearningExploreBottom,
-                                  sPlayerbotAIConfig.ArenaTeamOptions.CompLearningExploreTop,
-                                  sPlayerbotAIConfig.ArenaTeamOptions.CompLearningTemperatureBottom,
-                                  sPlayerbotAIConfig.ArenaTeamOptions.CompLearningTemperatureTop);
 }
 
 void ArenaTeamFormation::ReloadChangedComps()
@@ -778,7 +784,7 @@ bool ArenaTeamFormation::LoadComps(std::string& message)
     if (!fileError && size > MaxCompsFileBytes)
     {
         message = Acore::StringFormat("{} has {} bytes, more than {} ({})", path, size, MaxCompsFileBytes,
-                                      _comps.Loaded ? "the previous table stays" : "comp learning stays off");
+                                      _comps ? "the previous strengths stay" : "class synergy alone speaks");
         LOG_WARN("playerbots", "Arena formation: {}", message);
         return false;
     }
@@ -787,37 +793,35 @@ bool ArenaTeamFormation::LoadComps(std::string& message)
     if (!in)
     {
         message = Acore::StringFormat("cannot read {} ({})", path,
-                                      _comps.Loaded ? "the previous table stays" : "comp learning stays off");
+                                      _comps ? "the previous strengths stay" : "class synergy alone speaks");
         LOG_WARN("playerbots", "Arena formation: {}", message);
         return false;
     }
 
     std::stringstream buffer;
     buffer << in.rdbuf();
-    CompLearning::Table table;
+    auto table = std::make_shared<CompStrength::Table>();
     std::string error;
-    if (!CompLearning::ParseTable(buffer.str(), table, error))
+    if (!CompStrength::Parse(buffer.str(), *table, error))
     {
         message = Acore::StringFormat("{}: {} ({})", path, error,
-                                      _comps.Loaded ? "the previous table stays" : "comp learning stays off");
+                                      _comps ? "the previous strengths stay" : "class synergy alone speaks");
         LOG_WARN("playerbots", "Arena formation: {}", message);
         return false;
     }
 
+    std::string sizes;
+    for (auto const& [size, own] : table->Sizes)
+        sizes += Acore::StringFormat(", {}v{}: {} specs and {} pairs of {} matches", size, size, own.Specs.size(),
+                                     own.Pairs.size(), own.Matches);
+
     _comps = std::move(table);
     _compsSource = path;
-    _compLookups.clear();
-    message = Acore::StringFormat("comp table loaded from {}: {} rows in {} bands, prior {}, generated {}", path,
-                                  _comps.Rows, _comps.Bands.size(), _comps.Prior, _comps.GeneratedAt);
-    if (_comps.Skipped)
-    {
-        message +=
-            Acore::StringFormat(", {} bad row(s) skipped (band, games or wins out of range, bad comp)", _comps.Skipped);
-        LOG_WARN("playerbots", "Arena formation: {}", message);
-    }
-    else
-        LOG_INFO("playerbots", "Arena formation: {}", message);
-
+    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    message = Acore::StringFormat("line-up strengths of {} (build {}, {}) for level {}{}{}", path, _comps->Build,
+                                  _comps->GeneratedAt, _comps->LevelCap, sizes,
+                                  _comps->LevelCap == cap ? "" : ": not used, the cap is another");
+    LOG_INFO("playerbots", "Arena formation: {}", message);
     return true;
 }
 
@@ -843,30 +847,32 @@ std::string ArenaTeamFormation::MemberEntry(ObjectGuid guid, uint8 cls) const
     return it != _entries.end() ? it->second.second : PvpTestRecordWriter::ClassName(cls);
 }
 
-bool ArenaTeamFormation::LearnedTerm(ArenaTeam* team, Player* candidate, float& value,
-                                     std::vector<CompLearning::GroupValue>* groups) const
+std::vector<std::string> ArenaTeamFormation::RosterEntries(ArenaTeam* team, ObjectGuid without) const
 {
-    int32 const band = CompLearning::DataBand(_comps, team->GetRating());
-    if (band < 0)
-        return false;
-
-    std::vector<std::string> members;
+    std::vector<std::string> entries;
     for (ArenaTeamMember const& member : team->GetMembers())
-    {
-        if (member.Guid != candidate->GetGUID())
-            members.push_back(MemberEntry(member.Guid, member.Class));
-    }
+        if (member.Guid != without)
+            entries.push_back(MemberEntry(member.Guid, member.Class));
 
-    std::string const entry = MemberEntry(candidate->GetGUID(), candidate->getClass());
-    float const explore = CompParams(LadderPercentile(team->GetId())).Explore;
-    if (_compLookups.size() > MaxCompLookups)
-        _compLookups.clear();
-
-    return CompLearning::CandidateValue(_comps, band, members, entry, team->GetType(), explore, MaxCompGroups, value,
-                                        groups, &_compLookups);
+    std::sort(entries.begin(), entries.end());
+    return entries;
 }
 
-std::vector<std::string> ArenaTeamFormation::DiversityLines() const
+bool ArenaTeamFormation::AddedStrength(ArenaTeam* team, Player* candidate, float& value) const
+{
+    if (!CompStrengthOn())
+        return false;
+
+    auto const it = _comps->Sizes.find(team->GetType());
+    if (it == _comps->Sizes.end())
+        return false;
+
+    value = CompStrength::AddedStrength(it->second, team->GetType(), RosterEntries(team, candidate->GetGUID()),
+                                        MemberEntry(candidate->GetGUID(), candidate->getClass()));
+    return true;
+}
+
+std::vector<std::string> ArenaTeamFormation::LineUpLines() const
 {
     std::vector<std::string> lines;
     for (ArenaType type : ArenaTypes)
@@ -875,45 +881,37 @@ std::vector<std::string> ArenaTeamFormation::DiversityLines() const
         if (it == RandomPlayerbotFactory::_botArenaTeamRegistry.end())
             continue;
 
-        // band index (-1: no table, or outside every band) -> weighted playing-group comps; a team's groups share 1
-        std::map<int32, std::vector<std::pair<std::string, float>>> byBand;
+        uint32 teams = 0;
+        std::map<std::string, uint32> counts;
         for (uint32 teamId : it->second)
         {
             ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(teamId);
             if (!team)
                 continue;
 
-            std::vector<std::string> roster;
-            for (ArenaTeamMember const& member : team->GetMembers())
-                roster.push_back(MemberEntry(member.Guid, member.Class));
+            std::string key;
+            for (std::string const& entry : RosterEntries(team))
+                key += (key.empty() ? "" : "+") + entry;
 
-            std::vector<std::vector<size_t>> const sets =
-                CompLearning::Combinations(roster.size(), type, MaxCompGroups);
-            std::vector<std::pair<std::string, float>>& comps = byBand[CompLearning::BandOf(_comps, team->GetRating())];
-            for (std::vector<size_t> const& set : sets)
-            {
-                std::vector<std::string> entries;
-                for (size_t index : set)
-                    entries.push_back(roster[index]);
-
-                comps.emplace_back(CompLearning::CompKey(entries), 1.0f / static_cast<float>(sets.size()));
-            }
+            ++teams;
+            ++counts[key];
         }
 
-        for (auto const& [band, comps] : byBand)
-        {
-            CompLearning::Diversity const diversity = CompLearning::Summarize(comps, DiversityTopShown);
-            std::string const range = band < 0
-                                          ? std::string("all ratings")
-                                          : Acore::StringFormat("{}-{}", _comps.Bands[band].Lo, _comps.Bands[band].Hi);
-            std::string top;
-            for (auto const& [key, weight] : diversity.Top)
-                top += Acore::StringFormat("{}{} {:.1f}", top.empty() ? "" : ", ", key, weight);
+        if (!teams)
+            continue;
 
-            lines.push_back(Acore::StringFormat("{}v{} band {}: {:.0f} teams, {} comps (effective {:.1f}); most: {}",
-                                                type, type, range, diversity.Teams, diversity.Distinct,
-                                                diversity.Effective, top));
-        }
+        std::vector<std::pair<uint32, std::string>> ranked;
+        for (auto const& [key, count] : counts)
+            ranked.emplace_back(count, key);
+
+        std::sort(ranked.begin(), ranked.end(), [](auto const& a, auto const& b)
+                  { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+        std::string top;
+        for (size_t i = 0; i < std::min(ranked.size(), LineUpsShown); ++i)
+            top += Acore::StringFormat("{}{} {}", top.empty() ? "" : ", ", ranked[i].second, ranked[i].first);
+
+        lines.push_back(
+            Acore::StringFormat("{}v{}: {} teams, {} line-ups; most: {}", type, type, teams, counts.size(), top));
     }
 
     return lines;
@@ -1017,30 +1015,31 @@ bool ArenaTeamFormation::HandleCompsCommand(ChatHandler* handler, char const* ar
         return true;
     }
 
+    if (mode == "on" || mode == "off")
+    {
+        PLAYERBOT_CHECK_WORLD_THREAD("ArenaTeamFormation::HandleCompsCommand");
+        sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable = mode == "on";
+        handler->PSendSysMessage("Line-up strengths {} until the next start or config load", mode);
+        return true;
+    }
+
     if (mode == "selftest")
     {
-        std::vector<std::string> lines;
-        uint32 failures = CompLearning::RunSelftest(lines);
         // GP17: the rated queues open in the cap's arena bracket (the arena maps' PvpDifficulty rows)
+        uint32 failures = 0;
         constexpr std::array<std::pair<uint32, int32>, 3> CapBrackets = {{{60, 10}, {70, 12}, {80, 14}}};
         for (auto const& [cap, want] : CapBrackets)
         {
             int32 const bracket = RandomPlayerbotMgr::RatedArenaBracket(cap);
-            lines.push_back(Acore::StringFormat("rated arena bracket at cap {}: {} ({})", cap, bracket,
-                                                bracket == want ? "ok" : "FAIL, want " + std::to_string(want)));
+            handler->PSendSysMessage("rated arena bracket at cap {}: {} ({})", cap, bracket,
+                                     bracket == want ? "ok" : "FAIL, want " + std::to_string(want));
             failures += bracket != want;
         }
 
-        for (std::string const& line : lines)
-            handler->PSendSysMessage("{}", line);
-
         handler->PSendSysMessage("comps selftest: {} ({} failure(s))", failures ? "FAIL" : "PASS", failures);
-        LOG_INFO("playerbots", "Arena formation: comps selftest {} ({} failure(s))", failures ? "FAIL" : "PASS",
-                 failures);
         return true;
     }
 
-    CompLearning::Table const& table = formation._comps;
     if (mode == "teams")
     {
         uint32 shown = 0;
@@ -1056,71 +1055,55 @@ bool ArenaTeamFormation::HandleCompsCommand(ChatHandler* handler, char const* ar
                 if (!team)
                     continue;
 
-                std::vector<std::string> roster;
-                for (ArenaTeamMember const& member : team->GetMembers())
-                    roster.push_back(formation.MemberEntry(member.Guid, member.Class));
+                std::vector<std::string> const entries = formation.RosterEntries(team);
+                std::string roster;
+                for (std::string const& entry : entries)
+                    roster += (roster.empty() ? "" : "+") + entry;
 
-                float const percentile = formation.LadderPercentile(teamId);
-                int32 const band = CompLearning::DataBand(table, team->GetRating());
-                std::string groups;
-                for (std::vector<size_t> const& set : CompLearning::Combinations(roster.size(), type, CompRowsShown))
-                {
-                    std::vector<std::string> entries;
-                    for (size_t index : set)
-                        entries.push_back(roster[index]);
+                std::string strength = "unknown";
+                if (formation.CompStrengthOn() && formation._comps->Sizes.contains(type))
+                    strength = Acore::StringFormat("{:+.3f}",
+                                                   CompStrength::Strength(formation._comps->Sizes.at(type), entries));
 
-                    CompLearning::Lookup const lookup = CompLearning::Find(table, band, entries);
-                    float const value = band < 0
-                                            ? 0.5f
-                                            : CompLearning::LearnedValue(lookup, table.Prior, table.Bands[band].Games,
-                                                                         CompParams(percentile).Explore);
-                    groups += Acore::StringFormat("{}{} {:.3f} ({}/{})", groups.empty() ? "" : ", ",
-                                                  CompLearning::CompKey(entries), value, lookup.Wins, lookup.Games);
-                }
-
-                handler->PSendSysMessage("#{} <{}> {}v{} rating {}, percentile {:.2f}, data band {}: {}", teamId,
-                                         team->GetName(), type, type, team->GetRating(), percentile, band, groups);
+                handler->PSendSysMessage("#{} <{}> {}v{} rating {}, percentile {:.2f}, strength {}: {}", teamId,
+                                         team->GetName(), type, type, team->GetRating(),
+                                         formation.LadderPercentile(teamId), strength, roster);
                 ++shown;
             }
         }
 
-        handler->PSendSysMessage("{} teams (groups: learned value with this percentile's exploration, wins/games)",
-                                 shown);
+        handler->PSendSysMessage("{} teams (strength: log odds against an average line-up)", shown);
         return true;
     }
 
     handler->PSendSysMessage(
-        "Comp learning {} (option {}, formation {}); table {}", formation.CompLearningOn() ? "on" : "off",
-        sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable ? "on" : "off", IsActive() ? "on" : "off",
-        table.Loaded ? Acore::StringFormat("{}: {} rows, prior {}, generated {}", formation._compsSource, table.Rows,
-                                           table.Prior, table.GeneratedAt)
-                     : "not loaded (" + CompsPath() + "; .playerbots arena comps reload)");
-    for (size_t band = 0; band < table.Bands.size(); ++band)
+        "Line-up strengths {} (option {}); file {}", formation.CompStrengthOn() ? "on" : "off",
+        sPlayerbotAIConfig.ArenaTeamOptions.CompLearningEnable ? "on" : "off",
+        formation._comps
+            ? Acore::StringFormat("{}, build {}, level {}, {}", formation._compsSource, formation._comps->Build,
+                                  formation._comps->LevelCap, formation._comps->GeneratedAt)
+            : "not loaded (" + CompsPath() + "; .playerbots arena comps reload)");
+    if (formation._comps)
     {
-        CompLearning::Band const& rows = table.Bands[band];
-        std::vector<std::pair<float, std::string>> ranked;
-        for (auto const& [key, row] : rows.Comps)
+        for (auto const& [size, own] : formation._comps->Sizes)
         {
-            float const shrunk = CompLearning::LearnedValue(CompLearning::Lookup{row.Games, row.Wins, true},
-                                                            table.Prior, rows.Games, 0.0f);
-            ranked.emplace_back(shrunk, Acore::StringFormat("{} {:.3f} ({}/{})", key, shrunk, row.Wins, row.Games));
+            std::vector<std::pair<float, std::string>> ranked;
+            for (auto const& [name, value] : own.Specs)
+                ranked.emplace_back(value, name);
+
+            std::sort(ranked.rbegin(), ranked.rend());
+            std::string best;
+            for (size_t i = 0; i < std::min(ranked.size(), SpecsShown); ++i)
+                best +=
+                    Acore::StringFormat("{}{} {:+.2f}", best.empty() ? "" : ", ", ranked[i].second, ranked[i].first);
+
+            handler->PSendSysMessage("{}v{}: {} matches, {} pairs; strongest: {}", size, size, own.Matches,
+                                     own.Pairs.size(), best);
         }
-
-        std::sort(ranked.begin(), ranked.end(), [](auto const& a, auto const& b)
-                  { return a.first != b.first ? a.first > b.first : a.second < b.second; });
-        std::string best;
-        for (size_t i = 0; i < ranked.size() && i < CompRowsShown; ++i)
-            best += (best.empty() ? "" : ", ") + ranked[i].second;
-
-        handler->PSendSysMessage("band {} [{}, {}): {} comps, {} games; best: {}", band, rows.Lo, rows.Hi,
-                                 rows.Comps.size(), rows.Games, best.empty() ? "-" : best);
     }
 
-    std::vector<std::string> const lines = formation.DiversityLines();
-    handler->PSendSysMessage("Bot teams by rating band ({} lines; playing-group comps, a team's groups share 1):",
-                             lines.size());
-    for (std::string const& line : lines)
-        handler->PSendSysMessage("{}", line);
+    for (std::string const& line : formation.LineUpLines())
+        handler->PSendSysMessage("Bot teams {}", line);
 
     return true;
 }

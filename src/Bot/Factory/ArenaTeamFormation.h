@@ -8,12 +8,12 @@
 #define _PLAYERBOT_ARENATEAMFORMATION_H
 
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-#include "CompLearning.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 
@@ -21,13 +21,18 @@ class ArenaTeam;
 class ChatHandler;
 class Player;
 
+namespace CompStrength
+{
+struct Table;
+}
+
 // Bot arena teams formed by partner score (Playerbots.ArenaTeam.*): a roster may hold more
 // members than the team size, each queue takes a random pair of it, after a loss the member with the longest loss
 // streak may leave, and teams short of members recruit bots without a team (close skill, complementary class). Teams
 // low on the ladder are forgiving (rare leaves, wide skill tolerance, weighted-random picks), teams at the top strict.
 // Every membership change runs on the world thread (the periodic pass, or the login assignment operation).
-// With Playerbots.ArenaTeam.CompLearning.Enable the score also learns comp strength from comp-strength.json
-// (CompLearning.h): a weight and a softmax pick temperature by ladder percentile, an exploration bonus for rare comps.
+// The score also holds how strong the line-up is, learned from fast test matches (comp-strength.json, CompStrength.h),
+// with a weight and a softmax pick temperature by ladder percentile. Without the file class synergy alone speaks.
 class ArenaTeamFormation
 {
 public:
@@ -69,11 +74,11 @@ public:
 
     // .playerbots arena teams: every bot team with its roster (never a skill value)
     static bool HandleTeamsCommand(ChatHandler* handler, char const* args);
-    // .playerbots arena comps [reload | selftest | teams]: the comp table and the bot teams' comps per rating band
+    // .playerbots arena comps [reload | on | off | selftest | teams]: the line-up strengths and the bot teams' line-ups
     static bool HandleCompsCommand(ChatHandler* handler, char const* args);
 
-    // Formation active, CompLearning.Enable on and a comp table loaded
-    bool CompLearningOn() const;
+    // CompLearning.Enable on, and strengths loaded that hold for this server's level cap
+    bool CompStrengthOn() const;
 
 private:
     ArenaTeamFormation() = default;
@@ -105,29 +110,27 @@ private:
     bool WantsRecruitAboveMin(ArenaTeam const* team, time_t now) const;
     void BuildPool(std::vector<Candidate>& pool) const;
     void OnJoined(Player* bot, ArenaTeam* team, time_t now);
-    // Fit of a candidate for a team, or a negative value when its skill is outside the team's tolerance; usedLearned
-    // (when given) is set when the fit carries a learned comp term
-    float TeamFit(ArenaTeam* team, Player* candidate, bool* usedLearned = nullptr) const;
+    // Fit of a candidate for a team, or a negative value when its skill is outside the team's tolerance; usedStrength
+    // (when given) is set when the fit holds the line-up's strength
+    float TeamFit(ArenaTeam* team, Player* candidate, bool* usedStrength = nullptr) const;
     float LadderPercentile(uint32 teamId) const;
     uint32 LossStreakOf(ObjectGuid guid, uint32 teamId) const;
     // The team the bot left last, or 0
     uint32 LeftTeamOf(ObjectGuid guid) const;
 
-    // World thread: reads the comp table (CompLearning.File); a failed read keeps the previous table
+    // World thread: reads the line-up strengths (CompLearning.File); a failed read keeps the previous ones
     bool LoadComps(std::string& message);
-    // World thread: reads the table again when the file's modification time differs from the last read's
+    // World thread: reads the file again when its modification time differs from the last read's
     void ReloadChangedComps();
     static std::string CompsPath();
-    static CompLearning::Params CompParams(float percentile);
     // "class/spec" of a member as the match records name it: from the online player (cached per pass), else the last
-    // one seen, else the class alone (matches every spec of it)
+    // one seen, else the class alone (the mean of its specs)
     std::string MemberEntry(ObjectGuid guid, uint8 cls) const;
-    // Mean learned value of the playing groups the candidate may form with the team's other members; false when the
-    // roster is too small or the table has no games
-    bool LearnedTerm(ArenaTeam* team, Player* candidate, float& value,
-                     std::vector<CompLearning::GroupValue>* groups) const;
-    // One line per arena type and rating band: teams, distinct playing-group comps, effective number, the most common
-    std::vector<std::string> DiversityLines() const;
+    std::vector<std::string> RosterEntries(ArenaTeam* team, ObjectGuid without = ObjectGuid::Empty) const;
+    // What the candidate adds to the team's strength (log odds); false without strengths for the team's size
+    bool AddedStrength(ArenaTeam* team, Player* candidate, float& value) const;
+    // One line per arena type: teams, different line-ups, the most common ones
+    std::vector<std::string> LineUpLines() const;
 
     uint32 _timer = 0;
     uint32 _pass = 0;
@@ -144,15 +147,13 @@ private:
     std::unordered_map<uint32, uint32> _pairFormedAtGames;
     mutable std::mutex _pairLock;
 
-    CompLearning::Table _comps;
+    std::shared_ptr<CompStrength::Table const> _comps;
     std::string _compsSource;
     bool _compsTried = false;
     uint32 _compsCheckTimer = 0;
     // The path and modification time (file clock ticks) of the last read; an empty path when the file was missing
     std::string _compsStampPath;
     int64 _compsStamp = 0;
-    // Pooled comp lookups (world thread); cleared when a table loads or it grows past its cap
-    mutable CompLearning::LookupCache _compLookups;
     // guid -> (pass it was read in, "class/spec"); world thread
     mutable std::unordered_map<ObjectGuid::LowType, std::pair<uint32, std::string>> _entries;
 };
