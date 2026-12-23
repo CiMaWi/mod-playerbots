@@ -53,6 +53,8 @@ struct CcWindow
 struct CcBotState
 {
     CcWindow Window;
+    std::array<uint32, 8> Scratch{};  // free memory for a try
+    uint8 PickPurpose = 0;  // ControlChoice::Purpose, for the trace
     CcParams Params;  // cached by PlayerbotAI::SetPvpSkill (ComputeCcParams)
     DrMemory Memory;
     // The bot's table (ArenaCcSpells.h BuildCcBotTable): per row the highest rank it knows (0 = none) and its numbers;

@@ -39,6 +39,9 @@
 //  cc.chain: 1 and in the window the healer to shut out is held by one control after the other
 //  cc.reserve: which controls wait for the window: 0 none .. 1 all with a cooldown
 //  ic.reserve: outside the window an interrupt goes only to a cast of this rank (GroupClaims::Rank)
+//  cc.purpose: 1 and the control goes where it serves the best purpose (ControlChoice::ReasonFor); pp.*: how much
+//    each purpose is worth, 0 leaves it out
+//  x1..x6: free numbers for a try, so that a new idea does not rebuild the whole module
 //  cc.low: the victim's health at or below which it is a chance
 //  cc.kill: in the window the healer to shut out is worth so much less as a target
 //  def.hp: the health line at or below which a bot under burst or focus presses its self-defensive (the default is
@@ -69,6 +72,18 @@
     X(CcChain, "cc.chain", Tune::ON_OFF, 0.0f, 1.0f)        \
     X(CcReserve, "cc.reserve", "share", 0.0f, 1.0f)         \
     X(IcReserve, "ic.reserve", "rank", 0.0f, 2.0f)          \
+    X(CcPurpose, "cc.purpose", Tune::ON_OFF, 0.0f, 1.0f)    \
+    X(PpHeal, "pp.heal", "times", 0.0f, 4.0f)               \
+    X(PpDefence, "pp.defence", "times", 0.0f, 4.0f)         \
+    X(PpPressure, "pp.pressure", "times", 0.0f, 4.0f)       \
+    X(PpCast, "pp.cast", "times", 0.0f, 4.0f)               \
+    X(PpDamage, "pp.damage", "times", 0.0f, 4.0f)           \
+    X(Try1, "x1", "any", -100000.0f, 100000.0f)             \
+    X(Try2, "x2", "any", -100000.0f, 100000.0f)             \
+    X(Try3, "x3", "any", -100000.0f, 100000.0f)             \
+    X(Try4, "x4", "any", -100000.0f, 100000.0f)             \
+    X(Try5, "x5", "any", -100000.0f, 100000.0f)             \
+    X(Try6, "x6", "any", -100000.0f, 100000.0f)             \
     X(CcTools, "cc.tools", "ms", 0.0f, 40000.0f)            \
     X(CcLow, "cc.low", "%", 0.0f, 100.0f)                   \
     X(CcKill, "cc.kill", "points", 0.0f, 150.0f)            \

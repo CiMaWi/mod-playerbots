@@ -31,6 +31,14 @@ struct Enemy
     bool onHealer = false;   // it is no healer and attacks one of the bot's team
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
+
+    // For the choice by purpose (Chris's order, VC.10)
+    bool victim = false;        // the team wants to kill it now
+    bool saves = false;         // it may have a defence, an immunity or an escape ready
+    bool ending = false;        // a cast that matters runs and is about to end
+    bool heavy = false;         // that cast is a heal on a hurt unit or a control on one of ours
+    bool bursts = false;        // it shows a big damage buff
+    float urgency = 0.0f;       // 0..1: how much the one it attacks needs relief
 };
 
 // The controls an enemy may get
@@ -63,6 +71,27 @@ struct Weights
 };
 inline constexpr Weights WEIGHTS{};
 
+// What a control is for, in the order of what usually matters most
+enum class Purpose : std::uint8_t
+{
+    None,
+    Healing,   // it keeps a healer from healing
+    Defence,   // it keeps the one who should die from a defence or an escape
+    Pressure,  // it relieves one of ours
+    Cast,      // it stops a cast just before its end
+    Damage     // it only lowers the damage of the enemy
+};
+inline constexpr char const* PURPOSE_NAMES[] = {"none", "healing", "defence", "pressure", "cast", "damage"};
+
+struct PurposeWeights
+{
+    float healing = 1.0f;
+    float defence = 1.0f;
+    float pressure = 1.0f;
+    float cast = 1.0f;
+    float damage = 1.0f;
+};
+
 // Another enemy at or below this health % is about to die: its healers matter most now
 constexpr std::uint8_t KILL_PCT = 60;
 
@@ -90,6 +119,7 @@ struct Choice
 {
     std::size_t index = NONE;
     Job job = Job::None;
+    Purpose purpose = Purpose::None;
 
     static constexpr std::size_t NONE = static_cast<std::size_t>(-1);
 };
@@ -148,6 +178,61 @@ Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, W
         }
     }
     return best.index == Choice::NONE && !weights.ownFirst ? own() : best;
+}
+
+struct Reason
+{
+    Purpose purpose = Purpose::None;
+    float worth = 0.0f;
+};
+
+// The purpose that a control of the enemy serves best, and its worth. window: the team bursts somebody now; killOpen:
+// another enemy is about to die
+constexpr Reason ReasonFor(Enemy const& enemy, bool window, bool killOpen, PurposeWeights const& weights)
+{
+    Reason best;
+    auto const offer = [&](Purpose purpose, float worth)
+    {
+        if (worth > best.worth)
+            best = {purpose, worth};
+    };
+    if (enemy.healer)
+        offer(Purpose::Healing, weights.healing * (window ? 6.0f : killOpen ? 5.0f : 2.5f));
+    if (enemy.saves && enemy.victim)
+        offer(Purpose::Defence, weights.defence * (window ? 5.0f : 4.0f));
+    if (enemy.urgency > 0.0f)
+        offer(Purpose::Pressure, weights.pressure * (2.5f + 3.0f * enemy.urgency));
+    if (enemy.ending)
+        offer(Purpose::Cast, weights.cast * (enemy.heavy ? 4.5f : 2.2f));
+    offer(Purpose::Damage, weights.damage * (1.0f + (enemy.bursts ? 1.0f : 0.0f) + (enemy.ranged ? 0.5f : 0.0f)));
+    return best;
+}
+
+// The enemy on which a control serves the best purpose. `lands(index, use, reason)` as in Choose
+template <typename Lands>
+Choice ChooseByPurpose(std::span<Enemy const> enemies, std::size_t kept, bool window, Lands&& lands,
+                       PurposeWeights const& weights = {})
+{
+    Choice best;
+    float bestWorth = 0.0f;
+    for (std::size_t i = 0; i < enemies.size(); ++i)
+    {
+        Enemy const& enemy = enemies[i];
+        if (UseOf(enemy) == Use::None)
+            continue;
+        bool killOpen = false;
+        for (std::size_t other = 0; other < enemies.size(); ++other)
+            killOpen = killOpen || (other != i && enemies[other].healthPct <= KILL_PCT);
+        Reason const reason = ReasonFor(enemy, window, killOpen, weights);
+        // no flips between equals
+        float const worth = reason.worth + (i == kept && reason.worth > 0.0f ? 0.5f : 0.0f);
+        if (worth > bestWorth && lands(i, UseOf(enemy), reason))
+        {
+            best = Choice{i, JobOf(enemy), reason.purpose};
+            bestWorth = worth;
+        }
+    }
+    return best;
 }
 }  // namespace ControlChoice
 

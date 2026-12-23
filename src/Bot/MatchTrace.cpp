@@ -739,6 +739,11 @@ void MatchTrace::OnClaim(Player* bot, uint8 what, ObjectGuid unit, uint32 spell)
     PushRow(key, row);
 }
 
+void MatchTrace::OnPurpose(Player* bot, uint8 purpose, ObjectGuid unit, uint32 spell)
+{
+    OnClaim(bot, MatchTraceRules::PURPOSES_FROM + purpose, unit, spell);
+}
+
 void MatchTrace::OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ownS, float enemyS)
 {
     uint32 const key = ArenaKeyOf(bot);

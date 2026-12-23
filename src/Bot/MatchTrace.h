@@ -121,6 +121,8 @@ public:
     static void OnOccasion(Player* bot, uint8 kind);
     // A new claim or goal of the bot (MatchTraceRules::ClaimIndex) about a unit (0 = none); spell: the press's, 0 for
     // a goal
+    // A control was cast for a purpose (ControlChoice::Purpose)
+    static void OnPurpose(Player* bot, uint8 purpose, ObjectGuid unit, uint32 spell);
     static void OnClaim(Player* bot, uint8 what, ObjectGuid unit, uint32 spell);
     // The bot reads a new phase of its team's fight (TeamReadRules::Phase) about a unit (0 = none), with the seconds
     // until its own side and the enemy lose their next member (-1 = unknown)

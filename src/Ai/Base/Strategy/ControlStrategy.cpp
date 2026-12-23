@@ -29,6 +29,7 @@
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
+#include "MatchTrace.h"
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -300,6 +301,7 @@ struct CcTargetPick
     uint32 dispels = 0;  // CcPickInput::DispelMask
     bool chain = false;  // the healer to shut out: one control after the other
     CcRowMask saved = 0;  // the rows that wait for the window
+    ControlChoice::Purpose purpose = ControlChoice::Purpose::None;
 };
 
 // The rows that wait for the window: with a reserve of 1 all that have a cooldown, with one of 0 none. On the healer
@@ -314,6 +316,57 @@ CcRowMask CcSavedRows(CcBotState const& state, float reserve, bool onHealer)
             ControlWindow::Precious(state, index) + (onHealer ? 0.3f : 0.0f) > 1.0f - reserve)
             saved |= CcOptionBit(index);
     return saved;
+}
+
+constexpr uint8 HURT_PCT = 70;            // [E] a heal on one below it is worth stopping
+constexpr uint32 ENDS_IN_MS = 900;        // [E] a cast with less left is about to end
+constexpr uint32 LONG_CAST_MS = 1900;     // [E] a cast of so long is worth stopping for its damage
+constexpr uint8 PRESSED_PCT = 50;         // [E] a mate below it with two enemies on it needs relief
+constexpr uint8 PRESSED_ALONE_PCT = 33;   // [E] and with one
+
+// What a control of the enemy would be for
+void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Player*> const& mates,
+                    CcWindow const& window, ControlChoice::Enemy& enemy)
+{
+    using namespace EnemyPictureRules;
+    enemy.victim = window.Open() ? window.Victim == unit->GetGUID()
+                                 : enemy.ownTarget && enemy.healthPct <= ControlChoice::KILL_PCT;
+    enemy.saves = enemy.victim && (EnemyPicture::KindsOf(botAI, unit).ready & (Defence | Immunity | Escape));
+    enemy.bursts = EnemyPicture::ShownBurst(botAI, unit);
+
+    if (EnemyPicture::Cast const cast = EnemyPicture::RunningCast(botAI, unit); cast.info && cast.castMs)
+    {
+        Unit* const on = cast.target ? botAI->GetUnit(cast.target) : unit;
+        bool const heal = cast.info->HasEffect(SPELL_EFFECT_HEAL);
+        bool const ours = on && on->IsPlayer() && bot->IsInSameRaidWith(on->ToPlayer());
+        enemy.heavy = heal ? on && on->GetHealthPct() < HURT_PCT
+                           : ours && IsPvpTestCcGroup(static_cast<uint32>(
+                                         GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(cast.info), false)));
+        enemy.ending = cast.castMs <= cast.elapsedMs + ENDS_IN_MS &&
+                       (enemy.heavy || (!heal && cast.castMs >= LONG_CAST_MS));
+    }
+
+    // Whom it attacks, and how much that one needs relief
+    auto const attacks = [](Unit* foe, Player* mate)
+    { return foe->GetVictim() == mate || foe->GetTarget() == mate->GetGUID(); };
+    auto const relief = [&](Player* mate)
+    {
+        if (!mate->IsAlive() || !attacks(unit, mate) || enemy.healer)
+            return;
+        float const health = mate->GetHealthPct();
+        if (health >= PRESSED_PCT)
+            return;
+        uint32 on = 0;
+        for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+            if (Unit* const foe = botAI->GetUnit(guid); foe && foe->IsPlayer() && foe->IsAlive() && attacks(foe, mate))
+                ++on;
+        if (on >= 2 || health < PRESSED_ALONE_PCT)
+            enemy.urgency = std::max(enemy.urgency, 1.0f - health / PRESSED_PCT);
+    };
+    relief(bot);
+    for (Player* const mate : mates)
+        if (mate != bot)
+            relief(mate);
 }
 
 // The time before the end of the team's control at which a bot turns to the next one
@@ -354,6 +407,7 @@ bool CcShutOut(PlayerbotAI* botAI, Player* bot, CcBotState const& state, CcParam
     pick.unit = unit;
     pick.use = hit ? ControlChoice::Use::Solid : ControlChoice::Use::Any;
     pick.chain = true;
+    pick.purpose = ControlChoice::Purpose::Healing;
     pick.saved = comboMask;
     return true;
 }
@@ -368,6 +422,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     if (CcTargetPick pick; shutsOut && CcShutOut(botAI, bot, state, params, comboMask, nowMs, pick))
         return pick;
     float const reserve = Tune::Value(botAI, Tune::Key::CcReserve, 0.0f);
+    bool const byPurpose = Tune::Value(botAI, Tune::Key::CcPurpose, false);
 
     Group* const group = bot->GetGroup();
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
@@ -413,6 +468,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         // The bots of the chain see to that one
         enemy.leftAlone = enemy.leftAlone || (shutsOut && guid == window.ShutOut);
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
+        if (byPurpose)
+            CcReadPurposes(botAI, bot, unit, mates, window, enemy);
         if (guid == state.CcTarget && FocusBefore(nowMs, state.CcTargetUntilMs))
             kept = enemies.size();
         units.push_back(unit);
@@ -455,11 +512,19 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     };
     bool const byTime = Tune::Value(botAI, Tune::Key::CcTime, false);
     // In the window the victim's stuns are free, the others' controls wait for the healer
+    // With a purpose that matters now the reserve is there to be spent
+    bool spends = false;
+    bool onlyInstant = false;
     auto const savedOn = [&](std::size_t index) -> CcRowMask
     {
-        if (window.Open() && enemies[index].ownTarget)
-            return 0;
-        return CcSavedRows(state, reserve, enemies[index].healer);
+        CcRowMask saved = 0;
+        if (onlyInstant)
+            for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
+                if ((state.ReadyMask & CcOptionBit(row)) && CcCastMsNow(bot, state, static_cast<int8>(row)))
+                    saved |= CcOptionBit(row);
+        if (byPurpose ? spends : window.Open() && enemies[index].ownTarget)
+            return saved;
+        return saved | CcSavedRows(state, reserve, enemies[index].healer);
     };
     auto const lands = [&](std::size_t index, ControlChoice::Use use) -> float
     {
@@ -481,7 +546,30 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
             return 0.0f;
         return byTime ? std::max(static_cast<float>(netMs), 1.0f) / 1000.0f : 1.0f;
     };
-    ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands, weights);
+    ControlChoice::Choice choice;
+    if (byPurpose)
+    {
+        ControlChoice::PurposeWeights worths;
+        worths.healing = Tune::Value(botAI, Tune::Key::PpHeal, 1.0f);
+        worths.defence = Tune::Value(botAI, Tune::Key::PpDefence, 1.0f);
+        worths.pressure = Tune::Value(botAI, Tune::Key::PpPressure, 1.0f);
+        worths.cast = Tune::Value(botAI, Tune::Key::PpCast, 1.0f);
+        worths.damage = Tune::Value(botAI, Tune::Key::PpDamage, 1.0f);
+        choice = ControlChoice::ChooseByPurpose(
+            enemies, kept, window.Open(),
+            [&](std::size_t index, ControlChoice::Use use, ControlChoice::Reason const& reason)
+            {
+                spends = reason.purpose != ControlChoice::Purpose::Damage;
+                onlyInstant = reason.purpose == ControlChoice::Purpose::Cast;
+                return lands(index, use) > 0.0f;
+            },
+            worths);
+        spends = choice.purpose != ControlChoice::Purpose::Damage;
+        onlyInstant = choice.purpose == ControlChoice::Purpose::Cast;
+    }
+    else
+        choice = ControlChoice::Choose(enemies, kept, lands, weights);
+    state.PickPurpose = static_cast<uint8>(choice.purpose);
 
     // A free healer some yards beyond the reach is worth the walk, and a control is not spent on another one meanwhile
     float const walkYards = Tune::Value(botAI, Tune::Key::CcWalk, 0.0f);
@@ -540,7 +628,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
     if (choice.index == ControlChoice::Choice::NONE)
         return {};
     return CcTargetPick{units[choice.index], ControlChoice::UseOf(enemies[choice.index]), false,
-                        dispelledOn(choice.index), false, savedOn(choice.index)};
+                        dispelledOn(choice.index), false, savedOn(choice.index),
+                        choice.purpose};
 }
 
 // The team's CC target of the plan: the moon in an arena (DT.1: the group's icon). False without one; a moon that is
@@ -1301,6 +1390,7 @@ bool CcReadyTrigger::IsActive()
 
     state.PickRow = row;
     state.PickIsChain = view.AuraOnTarget;
+    state.PickPurpose = static_cast<uint8>(pick.purpose);
     state.PickTarget = target->GetGUID();
     state.PickCcTarget = ccTarget->GetGUID();
     return true;
@@ -1380,6 +1470,8 @@ bool TeamCcAction::Execute(Event /*event*/)
         state.FailedUntilMs = getMSTime() + CC_FAILED_BACKOFF_MS;
         return false;
     }
+
+    MatchTrace::OnPurpose(bot, state.PickPurpose, target->GetGUID(), state.KnownSpell[row]);
 
     // G4c-d F2/F3: the cast's aura (only its landing counts as the chain the bot picked: noted at the pick) and the
     // delay from the chain's moment, learned unless a cast of the bot's own or the cyclone held it

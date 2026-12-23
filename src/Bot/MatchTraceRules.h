@@ -10,9 +10,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <string_view>
 
+#include "ControlChoice.h"
 #include "GroupClaims.h"
 
 // The match trace's rows for occasions, claims and stopped casts (PvP test bench VT18c), free of core objects so
@@ -32,6 +34,9 @@ constexpr std::array<char const*, 8> CLAIM_NAMES = {"interrupt", "control", "dis
                                                     "target",    "burst",   "protect", "retreat"};
 constexpr std::uint8_t FIRST_INTENT = static_cast<std::uint8_t>(GroupClaims::Kind::Taunt);
 static_assert(CLAIM_NAMES.size() == FIRST_INTENT + static_cast<std::size_t>(GroupClaims::Intent::Count));
+
+// A control's purpose shares the claim's row, from this index on
+constexpr std::uint8_t PURPOSES_FROM = 100;
 
 // A press's kind (never None) and a goal as an index of CLAIM_NAMES
 constexpr std::uint8_t ClaimIndex(GroupClaims::Kind kind) { return static_cast<std::uint8_t>(kind) - 1; }
@@ -54,6 +59,10 @@ inline std::string OccasionJson(std::uint32_t ms, std::uint64_t unit, std::strin
 inline std::string ClaimJson(std::uint32_t ms, std::uint64_t unit, std::uint8_t what, std::uint64_t target,
                              std::uint32_t spell)
 {
+    if (what >= PURPOSES_FROM)
+        return RowStart(ms, "purpose", unit) + ",\"why\":\"" +
+               ControlChoice::PURPOSE_NAMES[(what - PURPOSES_FROM) % std::size(ControlChoice::PURPOSE_NAMES)] +
+               "\",\"tgt\":" + std::to_string(target) + ",\"spell\":" + std::to_string(spell) + "}";
     return RowStart(ms, "claim", unit) + ",\"what\":\"" + CLAIM_NAMES[what < CLAIM_NAMES.size() ? what : 0] +
            "\",\"tgt\":" + std::to_string(target) + (spell ? ",\"spell\":" + std::to_string(spell) : "") + "}";
 }
