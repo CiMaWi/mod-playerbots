@@ -317,20 +317,19 @@ void TestTowers()
     Wintergrasp::Field field = War(true);
     SideState state = Army(40, {4949, 2432});
     constexpr int middle = Wintergrasp::TOWER + 1;
-    auto const find = [&](TaskKind kind)
+    auto const find = [&](TaskKind kind, int place = middle)
     {
         static std::vector<Task> tasks;
         tasks = Wintergrasp::Tasks(state, field);
-        return Find(tasks, kind, middle);
+        return Find(tasks, kind, place);
     };
-    Check(!find(TaskKind::Guard) && !find(TaskKind::HuntEngine), "a whole tower needs nobody");
-    field.Towers[1].Damaged = true;
-    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 6, "some ride to a tower that is shot at");
-    state.Members[5].At = {4400, 2800};
-    Check(find(TaskKind::Guard)->Wanted == 1, "one stays while no engine is there");
+    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 4, "the tower they come to first is watched");
+    Check(!find(TaskKind::Guard, middle + 1), "the others are not");
+    field.Towers[2].Damaged = true;
+    Check(find(TaskKind::Guard, middle + 1) && !find(TaskKind::Guard), "unless they shoot at another one");
+    field.Towers[2].Damaged = false;
     field.TheirEngines = {{4420, 2780}};
     Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 6, "the engine there is hunted");
-    field.Towers[1].Damaged = false;
     field.TheirEngines = {{4850, 2850}};
     Check(find(TaskKind::HuntEngine) && Straight(find(TaskKind::HuntEngine)->At, field.Towers[1].At) < 1.0f,
           "one on its way is met at the tower");

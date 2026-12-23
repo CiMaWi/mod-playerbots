@@ -79,6 +79,7 @@ struct Rules
     int RelicGuards = 3;   // once only the last door holds
     int TowerCrews = 2;    // engines the defenders send against the southern towers
     int Healers = 3;       // with the engines
+    int TowerWatch = 4;    // at the southern tower that is the next goal of their engines
     int TowerHunters = 6;  // for a southern tower that an engine shoots at or drives to
 };
 
@@ -362,18 +363,16 @@ private:
                 isSeen && yards < NEAR_TOWER ? *_memory.Raider : _field.Towers[*raided].At, Share(_rules.TowerHunters),
                 WORTH_HUNT);
 
+        // The next one that they drive to is watched from the start: who is called from a fight comes too late. A
+        // person may choose another one
+        std::optional<int> next = TowerNear(_field.KeepBuilder);
         for (int number = 0; number < TOWERS; ++number)
-        {
-            Tower const& tower = _field.Towers[number];
-            if (tower.Broken || !tower.Damaged || number == raided)
-                continue;
+            if (_field.Towers[number].Damaged && !_field.Towers[number].Broken)
+                next = number;
 
-            // Who is there and sees no engine stays as the watch
-            bool const isWatched =
-                std::ranges::any_of(_state.Members, [&](Member const& member)
-                                    { return member.Alive && Straight(member.At, tower.At) < NEAR_TOWER; });
-            Add(TaskKind::Guard, TOWER + number, tower.At, isWatched ? 1 : Share(_rules.TowerHunters), WORTH_HUNT);
-        }
+        if (next && next != raided)
+            Add(TaskKind::Guard, TOWER + *next, _field.Towers[*next].At, raided ? 1 : Share(_rules.TowerWatch),
+                WORTH_HUNT);
     }
 
     void RunAttack()
@@ -433,20 +432,8 @@ private:
     void RunDefence()
     {
         Line const& line = _field.Lines[_line];
-        bool towersStand = false;
-        Point tower;
-        for (Tower const& each : _field.Towers)
-        {
-            if (each.Broken ||
-                (towersStand && Straight(each.At, _field.KeepBuilder) > Straight(tower, _field.KeepBuilder)))
-                continue;
-
-            tower = each.At;
-            towersStand = true;
-        }
-
-        if (towersStand)
-            AddCrews(KEEP, Share(_rules.TowerCrews), tower);
+        if (std::optional<int> const tower = TowerNear(_field.KeepBuilder))
+            AddCrews(KEEP, Share(_rules.TowerCrews), _field.Towers[*tower].At);
 
         if (_line + 1 == LINES)
             Add(TaskKind::Guard, RELIC, _field.Relic, Share(_rules.RelicGuards), WORTH_GUARD);
