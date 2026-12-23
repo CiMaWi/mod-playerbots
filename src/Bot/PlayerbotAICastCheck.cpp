@@ -303,6 +303,12 @@ bool CanPayNow(Player* bot, SpellInfo const* spellInfo)
     return bot && spellInfo && !CastPay::FirstLack(CastCostOf(bot, spellInfo, nullptr));
 }
 
+bool AuraBarsCast(Player const* bot, SpellInfo const* spellInfo)
+{
+    return spellInfo && ((spellInfo->ExcludeCasterAuraSpell && bot->HasAura(spellInfo->ExcludeCasterAuraSpell)) ||
+                         (spellInfo->ExcludeTargetAuraSpell && bot->HasAura(spellInfo->ExcludeTargetAuraSpell)));
+}
+
 // The "Cast test" row (CF.194, N2; CF.198): a test cast of the bot's own spell, the spell object and CheckCast only
 // (the `item for spell` look-up is read before it), beside "Cast gate"
 static PerfMonitorOperation* StartCastTest()
