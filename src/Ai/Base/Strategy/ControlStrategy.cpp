@@ -22,7 +22,6 @@
 #include "CcState.h"
 #include "CombatTarget.h"
 #include "ControlAuras.h"
-#include "DruidShapeshiftActions.h"
 #include "FocusState.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
@@ -35,8 +34,6 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
-#include "Steering.h"
-#include "TestConstraints.h"
 #include "Timer.h"
 #include "Tune.h"
 
@@ -150,34 +147,10 @@ bool CcFormTakes(Player const* bot, SpellInfo const* info)
     return info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK;
 }
 
-// The tree of life keeps a druid from cyclone and roots: a player leaves it for one, and pays the way back with mana
-// and a global cooldown. No other form is left for a control
-bool CcLeavesFormFor(Player const* bot, SpellInfo const* info)
-{
-    return bot->GetShapeshiftForm() == FORM_TREE && !info->Stances && !CcFormTakes(bot, info);
-}
-
-// Drops the tree for a cast that goes out then: nothing else holds it back (a walk, a hide it would run past, a
-// silence, the reach, the mana for it and for the way back)
-void CcLeaveForm(PlayerbotAI* botAI, SpellInfo const* info, std::string const& name, Unit* target)
-{
-    Player* const bot = botAI->GetBot();
-    if (!CcLeavesFormFor(bot, info) || bot->isMoving() || !bot->IsStandState() || Steering::StandWaits(botAI, info) ||
-        !TestConstraints::CastsOnItsOwn(botAI->testConstraints) || !druid::CoversFormReturn(botAI, name))
-        return;
-
-    Spell* const probe = new Spell(bot, info, TRIGGERED_IGNORE_SHAPESHIFT);
-    probe->m_targets.SetUnitTarget(target);
-    SpellCastResult const result = probe->CheckCast(true);
-    delete probe;
-    if (result == SPELL_CAST_OK)
-        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-}
-
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
 // on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell the core takes in the
-// bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row off) or for which a
-// druid leaves the tree (CcLeavesFormFor)
+// bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row off). A druid does
+// not leave the tree of life for a control: measured, it heals less by more than the control is worth
 CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)
 {
     comboMask = 0;
@@ -193,7 +166,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || (!CcFormTakes(bot, info) && !CcLeavesFormFor(bot, info)))
+        if (!info || !CcFormTakes(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -1131,9 +1104,6 @@ bool TeamCcAction::Execute(Event /*event*/)
 
     // The trap row casts the trap spell (it goes down at the hunter's feet; the row's reach is 5 yd). G4d-c: the CC
     // immune line (PlayerbotAI::CastSpell) names a cast of this action as the tactic's
-    if (SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[row]))
-        CcLeaveForm(botAI, info, CC_OPTIONS[row].Action, target);
-
     state.TeamCcCasting = true;
     bool const cast = botAI->CastSpell(state.KnownSpell[row], target);
     state.TeamCcCasting = false;
