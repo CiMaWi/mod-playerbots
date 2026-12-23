@@ -622,7 +622,9 @@ void RunCcSelftest(ChatHandler* handler)
     constexpr uint8 Disorient = DIMINISHING_DISORIENT;
     constexpr uint8 Fear = DIMINISHING_FEAR;
     constexpr uint8 Stun = DIMINISHING_CONTROLLED_STUN;
-    CcConfig const config{};
+    // The rules are checked with a floor of 3 s, under the second repeat of a group; the default's own check is below
+    CcConfig config;
+    config.CcMinExpectedMs = 3000;
     // The attribute defaults: every ability the skill (0 at skill 0), every trait 50
     auto const plain = [](uint8 skill)
     {
@@ -632,8 +634,7 @@ void RunCcSelftest(ChatHandler* handler)
 
         return values;
     };
-    auto const params = [&](uint8 skill)
-    { return ComputeCcParams(skill, plain(skill), Linear, config); };
+    auto const params = [&](uint8 skill) { return ComputeCcParams(skill, plain(skill), Linear, config); };
     auto const groupName = [](uint8 group)
     { return group < PVPTEST_DR_GROUP_COUNT ? PVPTEST_DR_GROUP_NAMES[group] : "?"; };
     auto const makeSpell = [](uint8 group, uint8 drType, uint32 baseMs, uint32 capMs, uint32 castMs, float rangeYards)
@@ -740,6 +741,9 @@ void RunCcSelftest(ChatHandler* handler)
     input.Levels[Disorient] = 2;
     check(PickCc(input, synthetic, aware) == CC_NO_ROW && PickCc(input, synthetic, unaware) == Polymorph,
           "a DR-aware bot casts a third CC of a group (a quarter of its duration)");
+    CcParams const byDefault = ComputeCcParams(80, plain(80), Linear, CcConfig{});
+    check(byDefault.MinExpectedMs == 1500 && PickCc(input, synthetic, byDefault) == Polymorph,
+          "a DR-aware bot leaves out a CC that lasts longer than the default floor");
     CcPickInput undead;
     undead.ReadyMask = CcOptionBit(Shackle);
     undead.DistanceYards = 10.0f;

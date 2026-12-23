@@ -16,7 +16,6 @@
 #include "AiFactory.h"
 #include "ArenaCc.h"
 #include "ArenaCcSpells.h"
-#include "Battleground.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "CastPayNow.h"
@@ -238,20 +237,10 @@ bool CcHealerNeeded(Player* bot)
     return false;
 }
 
-float CcLongestReach(CcBotState const& state, CcRowMask ready)
+float CcReachOf(CcBotState const& state, int8 row)
 {
-    float reach = 0.0f;
-    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
-    {
-        if (!(ready & CcOptionBit(index)))
-            continue;
-
-        CcOption const& option = CC_OPTIONS[index];
-        reach =
-            std::max(reach, option.ReachYards ? static_cast<float>(option.ReachYards) : state.Spells[index].RangeYards);
-    }
-
-    return reach;
+    CcOption const& option = CC_OPTIONS[row];
+    return option.ReachYards ? static_cast<float>(option.ReachYards) : state.Spells[row].RangeYards;
 }
 
 // The rows of CC_OPTIONS a unit may get for its use: the own target only a stun or a horror
@@ -1135,7 +1124,11 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     {
         pick = CcChooseTarget(botAI, bot, state, 0, nowMs);
         if (!pick.unit)
+        {
+            // The first look has let go of the target the trigger keeps
+            state.CcTarget = kept.CcTarget;
             pick = CcChooseTarget(botAI, bot, state, 0, nowMs, farther);
+        }
     }
     Unit* const target = pick.unit;
     CcParams const& params = state.Params;
@@ -1176,7 +1169,7 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     if (row == CC_NO_ROW)
         return {};
 
-    return {target->GetGUID(), state.KnownSpell[row], CcLongestReach(state, CcOptionBit(row)) + between};
+    return {target->GetGUID(), state.KnownSpell[row], CcReachOf(state, row) + between};
 }
 
 Unit* TeamCcAction::GetTarget()
