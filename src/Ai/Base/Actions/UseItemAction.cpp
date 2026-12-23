@@ -376,11 +376,11 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
     // mount, so a mounted bot's answer stands
     bool const movingOnly = !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
-    // An item without a cast (a mana gem) is used on the walk: a bot that has to keep moving in a fight never stood still
-    // long enough for it
+    // An item without a cast (a mana gem) is used on the walk: a bot that has to keep moving in a fight never stood
+    // still long enough for it
     bool const walksOn = cause == ItemUse::Cause::None || Steering::StepsBetweenCasts(botAI);
-    ItemUse::WalkAnswer const answer = ItemUse::OnTheWalk(bot->isMoving(), cause, movingOnly, walksOn,
-                                                          [this]() { return !Steering::Refuses(botAI); });
+    ItemUse::WalkAnswer const answer =
+        ItemUse::OnTheWalk(bot->isMoving(), cause, movingOnly, walksOn, [this]() { return !Steering::Refuses(botAI); });
     if (answer == ItemUse::WalkAnswer::Refuse)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));

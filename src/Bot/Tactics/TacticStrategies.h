@@ -30,7 +30,7 @@ struct TacticStrategyRow
     uint32 Tactics;  // the tactics that want the strategy
     char const* Strategy;
     TacticEngine Engine;
-    bool Cleanser;   // only for a class that dispels its partner's crowd control
+    bool Cleanser;  // only for a class that dispels its partner's crowd control
 };
 
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
