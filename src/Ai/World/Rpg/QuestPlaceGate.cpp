@@ -11,6 +11,7 @@
 
 #include "Player.h"
 #include "QuestIndex.h"
+#include "RaceMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "ThreadCheck.h"
@@ -71,9 +72,9 @@ uint8 SidesOpened(uint32 zoneId, uint32 areaId, uint32 phaseMask, uint32 faction
            {
                if (row.auraSpell > 0)
                    return false;
-               if (!row.raceMask || (row.raceMask & RACEMASK_ALLIANCE))
+               if (!row.raceMask || (row.raceMask & RaceMgr::GetAllianceRaceMask()))
                    sides |= 1u << TEAM_ALLIANCE;
-               if (!row.raceMask || (row.raceMask & RACEMASK_HORDE))
+               if (!row.raceMask || (row.raceMask & RaceMgr::GetHordeRaceMask()))
                    sides |= 1u << TEAM_HORDE;
                return sides == BOTH_SIDES;
            });
