@@ -51,6 +51,9 @@ enum class Mutant : std::uint8_t
     NotesEarly,
     SearchesAgain,
     CallsStartAnew,
+    CallsEndIt,
+    OpensFights,
+    LandsLater,
     KeepsGone
 };
 
@@ -250,20 +253,30 @@ Order Choose(HiddenRules::Record const& record, Skill const& skill, Facts const&
     return order;
 }
 
-// After each step of the memory. True when a search ended in it
-inline bool Step(Search& search, HiddenRules::Memory const& memory, Skill const& skill, std::uint32_t nowMs)
+// After each step of the memory. True when a search ended in it. mayOpen: an enemy the bot has not fought is searched
+// for too, though a hit begins a fight
+inline bool Step(Search& search, HiddenRules::Memory const& memory, Skill const& skill, std::uint32_t nowMs,
+                 bool mayOpen)
 {
     HiddenRules::Record const* const record = HiddenRules::Latest(memory);
     if (search.live)
     {
+        // A teammate's newer sight guides the search under way; its casts stay counted
+        if (record && record->source == HiddenRules::Source::Told && !Reached(record->lostMs, search.lostMs) &&
+            (record->fought || mayOpen) && !Wrong(Mutant::CallsEndIt))
+            search.lostMs = record->lostMs;
         bool const same = (record && record->lostMs == search.lostMs) || Wrong(Mutant::KeepsGone);
         bool const late = nowMs - search.lostMs >= SEARCH_MS && !Wrong(Mutant::NoTimeLimit);
         bool const spent = search.given || (search.made >= skill.casts && !Wrong(Mutant::NoCastLimit));
         if (same && (search.flying || (!late && !spent)))
             return false;
         search.live = false;
+        // A cast under way tells nothing any more
+        search.flying &= Wrong(Mutant::LandsLater);
         return true;
     }
+    if (record && !record->fought && !mayOpen && !Wrong(Mutant::OpensFights))
+        return false;
     if (!record || nowMs - record->lostMs >= SEARCH_MS)
         return false;
     if (search.any && !Wrong(Mutant::SearchesAgain))

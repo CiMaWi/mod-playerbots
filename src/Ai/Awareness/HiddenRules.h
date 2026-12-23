@@ -309,6 +309,7 @@ struct Record
     Occasion occasion = Occasion::Fight;
     Sample last;
     bool noticed = true;          // false: lost neither in sight nor framed; no search, no guard
+    bool fought = false;          // it was on the bot's PvP references while it was watched
     std::uint32_t lostMs = 0;     // when it stopped being perceived, not noticed: last.ms; every end counts from here
     float blindYards = NO_YARDS;  // eyes teach only nearer than this
     std::uint32_t movedMs = 0;    // the places stand at this moment
@@ -731,7 +732,8 @@ inline Change Lose(Memory& memory, EnemyKey key, bool framed, std::uint32_t bot,
     record.level = watch->level;
     record.hide = hide;
     record.last = watch->last;
-    record.occasion = OccasionOf(hide, record.last.healthPct, watch->fought);
+    record.fought = watch->fought;
+    record.occasion = OccasionOf(hide, record.last.healthPct, record.fought);
     record.noticed = saw || framed;
     std::uint32_t const gapMs = nowMs - record.last.ms;
     if (!record.noticed && gapMs >= PLACED_MS)
@@ -871,7 +873,8 @@ inline Change Told(Memory& memory, Call const& call, std::uint32_t bot, std::uin
     record.level = call.level;
     record.hide = HideBy(call.playerClass, 0);
     record.last = {call.x, call.y, call.z, 0.0f, false, 100.0f, call.seenMs};
-    record.occasion = OccasionOf(record.hide, record.last.healthPct, watch && watch->fought);
+    record.fought = watch && watch->fought;
+    record.occasion = OccasionOf(record.hide, record.last.healthPct, record.fought);
     record.lostMs = call.seenMs;
     record.movedMs = call.seenMs;
     record.rng = Seed(bot, call.key, call.seenMs);

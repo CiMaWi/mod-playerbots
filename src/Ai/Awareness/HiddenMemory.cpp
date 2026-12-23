@@ -35,6 +35,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "WorldPvp.h"
 
 namespace HiddenMemory
 {
@@ -385,8 +386,11 @@ void EndDuel(Player* bot, Store& store, std::uint32_t nowMs)
 void StepSearch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
 {
     HiddenSearch::Search& search = store.search;
-    if (!search.live && (!HiddenRules::Latest(store.memory) || !botAI->TacticEnabledHere(TacticId::Search)))
+    HiddenRules::Record const* const record = HiddenRules::Latest(store.memory);
+    if (!search.live && (!record || !botAI->TacticEnabledHere(TacticId::Search)))
         return;
+    // A bot that starts fights by its enthusiasm begins none by a cast at a guess
+    bool const mayOpen = !WorldPvp::StartsByRules(botAI) || (record && record->key == store.duel);
     bool const channels = search.flying && search.channel;
     Spell const* const channel = channels ? bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) : nullptr;
     bool const runs = channel && channel->GetSpellInfo()->Id == search.spell;
@@ -394,7 +398,7 @@ void StepSearch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now
     // A channel that broke before its first hit has shown nothing
     if (landed && (runs || !channels))
         HiddenRules::AreaEmpty(store.memory, search.at.x, search.at.y, search.radius);
-    bool const over = HiddenSearch::Step(search, store.memory, SearchSkill(botAI), nowMs);
+    bool const over = HiddenSearch::Step(search, store.memory, SearchSkill(botAI), nowMs, mayOpen);
     if (runs && (landed || over))
         bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
     if (over && EventLog::Wanted(EventLog::EventType::Hidden))

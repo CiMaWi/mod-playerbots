@@ -264,7 +264,7 @@ Run Play(std::uint32_t seed, HS::Skill const& skill, std::span<HS::Area const> a
                 1500 + static_cast<std::uint32_t>(dice.Below(4500))};
     HS::Search search;
     Run run;
-    HS::Step(search, memory, skill, LOST);
+    HS::Step(search, memory, skill, LOST, true);
     bool hit = false;
     bool falling = false;
     for (std::uint32_t ms = LOST + 100; ms < LOST + 16000; ms += 100)
@@ -300,7 +300,7 @@ Run Play(std::uint32_t seed, HS::Skill const& skill, std::span<HS::Area const> a
                 run.notedMs.push_back(ms);
                 HR::AreaEmpty(memory, at.x, at.y, radius);
             }
-            if (HS::Step(search, memory, skill, ms))
+            if (HS::Step(search, memory, skill, ms, true))
             {
                 ++run.ends;
                 run.endMs = ms;
@@ -350,27 +350,62 @@ void Machine()
     HS::Skill const skill = HS::SkillOf(0, 0);
     HS::Search search;
     HR::Memory memory;
-    Check(11, !HS::Step(search, memory, skill, LOST) && !search.any && !HS::Due(search, LOST), "a search for nobody");
+    Check(11, !HS::Step(search, memory, skill, LOST, true) && !search.any && !HS::Due(search, LOST),
+          "a search for nobody");
     memory = Lost(4.0f, 0.0f);
-    HS::Step(search, memory, skill, LOST);
+    HS::Step(search, memory, skill, LOST, true);
     Take(memory, Seen(5, HR::ROGUE, 3.0f, 0.0f, LOST + 400), LOST + 400);
-    Check(11, HS::Step(search, memory, skill, LOST + 400) && !HS::Due(search, LOST + 1000),
+    Check(11, HS::Step(search, memory, skill, LOST + 400, true) && !HS::Due(search, LOST + 1000),
           "found: the search goes on");
     Take(memory, Unseen(5, 9.0f, 9.0f, LOST + 1000), LOST + 1000);
-    HS::Step(search, memory, skill, LOST + 1000);
+    HS::Step(search, memory, skill, LOST + 1000, true);
     Check(11, search.live && search.lostMs == LOST + 1000, "a new loss begins no search");
 
     HS::Search calls;
     HR::Memory first = Told(5.0f, 0.0f, LOST);
-    HS::Step(calls, first, skill, LOST + 2000);
+    HS::Step(calls, first, skill, LOST + 2000, true);
     Check(11, calls.live, "a teammate's word begins no search");
     calls.live = false;
     HR::Memory const again = Told(6.0f, 0.0f, LOST + 8000);
-    HS::Step(calls, again, skill, LOST + 10000);
+    HS::Step(calls, again, skill, LOST + 10000, true);
     Check(11, !calls.live, "each call begins a search");
     HR::Memory const later = Told(6.0f, 0.0f, LOST + 30000);
-    HS::Step(calls, later, skill, LOST + 32000);
+    HS::Step(calls, later, skill, LOST + 32000, true);
     Check(11, calls.live, "a late call begins none");
+
+    HS::Search under;
+    HR::Memory moved = Lost(4.0f, 0.0f);
+    HS::Step(under, moved, skill, LOST, true);
+    under.made = 1;
+    HR::Told(moved, {HR::EnemyKey::Of(5), HR::ROGUE, 80, 12.0f, 0.0f, 0.0f, LOST + 1000}, BOT, LOST + 3000);
+    Check(11,
+          HR::Latest(moved)->source == HR::Source::Told && !HS::Step(under, moved, skill, LOST + 3000, true) &&
+              under.live && under.made == 1,
+          "a teammate's newer sight ends the search under way");
+
+    // Its cast is still under way when the enemy is found: it must not land in a later search
+    HS::Search flying;
+    HR::Memory soon = Lost(4.0f, 0.0f);
+    HS::Step(flying, soon, skill, LOST, true);
+    HS::Pressed(flying, {HS::Answer::Cast, 0, true, 4.0f, 0.0f, 1.0f}, Storm(), true, {}, LOST + 100);
+    Take(soon, Seen(5, HR::ROGUE, 3.0f, 0.0f, LOST + 400), LOST + 400);
+    Check(11, HS::Step(flying, soon, skill, LOST + 400, true) && !HS::Landed(flying, LOST + 9000),
+          "a cast of a search that is over lands later");
+
+    HR::Memory stranger;
+    HR::Look calm = Seen(5, HR::ROGUE, 4.0f, 0.0f, LOST);
+    calm.fights = false;
+    Take(stranger, calm, LOST);
+    Take(stranger, Unseen(5, 9.0f, 9.0f, LOST + 200), LOST + 200);
+    HS::Search opens;
+    HS::Search fair;
+    HS::Search free;
+    HR::Memory const foe = Lost(4.0f, 0.0f);
+    HS::Step(opens, stranger, skill, LOST + 200, false);
+    HS::Step(fair, foe, skill, LOST, false);
+    HS::Step(free, stranger, skill, LOST + 200, true);
+    Check(11, HR::Latest(stranger) && !opens.live && fair.live && free.live,
+          "a bot that may open no fight searches for an enemy it has not fought, or for none");
 }
 
 // The same looks, another true path, an enemy alive or dead: the same casts, bit for bit
@@ -418,8 +453,9 @@ void Found()
     auto const four = shares(plain, HS::SkillOf(0, 4000));
     std::printf("found after cast 1 / all, one area of 8 yd: from 2 s %.0f / %.0f %%, from 4 s %.0f / %.0f %%\n",
                 two[0], two[1], four[0], four[1]);
-    Check(0, std::fabs(two[0] - 43.0f) <= 7.0f && std::fabs(two[1] - 68.0f) <= 7.0f, "found shares from 2 s");
-    Check(0, std::fabs(four[0] - 29.0f) <= 7.0f && four[1] >= 45.0f && four[1] <= 69.0f, "found shares from 4 s");
+    Check(0, std::fabs(two[0] - 43.0f) <= 5.0f && std::fabs(two[1] - 68.0f) <= 5.0f, "found shares from 2 s");
+    // The research finds 62 with a fourth cast, which SEARCH_MS leaves no time for; with 12 s it is 61 here
+    Check(0, std::fabs(four[0] - 29.0f) <= 5.0f && std::fabs(four[1] - 55.0f) <= 5.0f, "found shares from 4 s");
     for (std::uint8_t pvp : {10, 50, 90})
     {
         std::uint32_t const notice = pvp == 10 ? 1500 : pvp == 50 ? 900 : 500;
@@ -485,24 +521,17 @@ struct MutantRow
     int rule;
 };
 
-constexpr std::array<MutantRow, 18> MUTANTS{{
-    {HS::Mutant::LateIsAtOnce, "LateIsAtOnce", 1},
-    {HS::Mutant::GapForgotten, "GapForgotten", 2},
-    {HS::Mutant::ToldIsSeen, "ToldIsSeen", 3},
-    {HS::Mutant::ClearIgnored, "ClearIgnored", 4},
-    {HS::Mutant::ClearByCentre, "ClearByCentre", 4},
-    {HS::Mutant::RangeIgnored, "RangeIgnored", 5},
-    {HS::Mutant::ReachIgnored, "ReachIgnored", 6},
-    {HS::Mutant::BusyGuesses, "BusyGuesses", 7},
-    {HS::Mutant::ThinGoesOn, "ThinGoesOn", 8},
-    {HS::Mutant::AllIntents, "AllIntents", 9},
-    {HS::Mutant::LastAreaFirst, "LastAreaFirst", 10},
-    {HS::Mutant::NoTimeLimit, "NoTimeLimit", 11},
-    {HS::Mutant::NoCastLimit, "NoCastLimit", 11},
-    {HS::Mutant::SearchesAgain, "SearchesAgain", 11},
-    {HS::Mutant::CallsStartAnew, "CallsStartAnew", 11},
-    {HS::Mutant::KeepsGone, "KeepsGone", 11},
-    {HS::Mutant::NoNotice, "NoNotice", 12},
+constexpr std::array<MutantRow, 21> MUTANTS{{
+    {HS::Mutant::LateIsAtOnce, "LateIsAtOnce", 1},      {HS::Mutant::GapForgotten, "GapForgotten", 2},
+    {HS::Mutant::ToldIsSeen, "ToldIsSeen", 3},          {HS::Mutant::ClearIgnored, "ClearIgnored", 4},
+    {HS::Mutant::ClearByCentre, "ClearByCentre", 4},    {HS::Mutant::RangeIgnored, "RangeIgnored", 5},
+    {HS::Mutant::ReachIgnored, "ReachIgnored", 6},      {HS::Mutant::BusyGuesses, "BusyGuesses", 7},
+    {HS::Mutant::ThinGoesOn, "ThinGoesOn", 8},          {HS::Mutant::AllIntents, "AllIntents", 9},
+    {HS::Mutant::LastAreaFirst, "LastAreaFirst", 10},   {HS::Mutant::NoTimeLimit, "NoTimeLimit", 11},
+    {HS::Mutant::NoCastLimit, "NoCastLimit", 11},       {HS::Mutant::SearchesAgain, "SearchesAgain", 11},
+    {HS::Mutant::CallsStartAnew, "CallsStartAnew", 11}, {HS::Mutant::CallsEndIt, "CallsEndIt", 11},
+    {HS::Mutant::OpensFights, "OpensFights", 11},       {HS::Mutant::LandsLater, "LandsLater", 11},
+    {HS::Mutant::KeepsGone, "KeepsGone", 11},           {HS::Mutant::NoNotice, "NoNotice", 12},
     {HS::Mutant::NotesEarly, "NotesEarly", 12},
 }};
 
@@ -552,7 +581,7 @@ void Timing()
     auto const a = std::chrono::steady_clock::now();
     bool any = false;
     for (std::uint32_t i = 0; i < 10000000; ++i)
-        any |= HS::Due(search, clock) || HS::Step(search, none, skill, clock);
+        any |= HS::Due(search, clock) || HS::Step(search, none, skill, clock, true);
     auto const b = std::chrono::steady_clock::now();
     HR::Memory memory = Lost(4.0f, 0.0f);
     Pass(memory, {}, LOST + 3000);

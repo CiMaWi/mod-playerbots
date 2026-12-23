@@ -63,7 +63,8 @@ SpellInfo const* CheapestRank(Player* bot, std::uint32_t highest)
 // The spell as the rule reads it; false when the bot cannot press it now
 bool AreaOf(Player* bot, SpellInfo const* info, HiddenSearch::Area& area)
 {
-    if (info->CalcCastTime(bot) || bot->GetSpellHistory()->HasCooldown(info->Id) ||
+    SpellHistory const* const history = bot->GetSpellHistory();
+    if (info->CalcCastTime(bot) || history->HasCooldown(info->Id) || history->HasGlobalCooldown(info) ||
         (info->IsChanneled() && bot->isMoving()))
         return false;
     if (info->PowerType == POWER_MANA)
@@ -100,6 +101,8 @@ bool KeepClear(PlayerbotAI* botAI, Player* bot, std::span<Player* const> side, U
         return false;
     if (CombatTarget::BreakableControl(botAI, unit))
         return true;
+    if (unit->IsCritter())
+        return false;
     // Every player of the other side of a match is in the fight
     if (bot->InBattleground() && unit->IsControlledByPlayer())
         return false;
@@ -144,7 +147,12 @@ void TacticSearchStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 bool SearchHiddenTrigger::IsActive() { return HiddenMemory::SearchDue(botAI); }
 
-bool SearchHiddenAction::isUseful() { return HiddenMemory::SearchDue(botAI) && !botAI->IsInVehicle(); }
+// Not out of the bot's own hiding, nor over a channel: a cast at a spot would end an Evocation
+bool SearchHiddenAction::isUseful()
+{
+    return HiddenMemory::SearchDue(botAI) && !botAI->IsInVehicle() && !bot->HasStealthAura() &&
+           !bot->HasInvisibilityAura() && !bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+}
 
 bool SearchHiddenAction::Execute(Event /*event*/)
 {
