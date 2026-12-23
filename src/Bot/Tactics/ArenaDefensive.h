@@ -540,7 +540,7 @@ struct DefensiveBotState
     uint32 LastPressMs = 0;
 };
 
-// tactics selftest defensive (also the offline harness): the pure policy with synthetic health streams
+// tests/tactics-selftest, suite defensive: the pure policy with synthetic health streams
 template <typename Check>
 void RunDefensiveChecks(Check&& check)
 {

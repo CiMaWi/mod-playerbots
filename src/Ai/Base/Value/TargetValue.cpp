@@ -181,15 +181,6 @@ bool FindTargetStrategy::IsHighPriority(Unit* attacker)
     return false;
 }
 
-WorldPosition LastLongMoveValue::Calculate()
-{
-    LastMovement& lastMove = *context->GetValue<LastMovement&>("last movement");
-    if (lastMove.lastPath.empty())
-        return WorldPosition();
-
-    return lastMove.lastPath.getBack();
-}
-
 WorldPosition HomeBindValue::Calculate()
 {
     return WorldPosition(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ, 0.f);

@@ -1051,11 +1051,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     return {false, false, GoalApply::FallbackWord(reason), true, note, GoalApply::BoundMoves(reason, stoneCooling)};
 }
 
-std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)
+std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI)
 {
+    bool const questingOnly =
+        TestConstraints::QuestingOnly(botAI->testConstraints, sPlayerbotAIConfig.Lone.TestQuestingOnly);
     std::vector<NewRpgStatus> statuses;
-    for (uint32 const status :
-         GoalApply::IdleList(step.fallback, step.moving, sPlayerbotAIConfig.Lone.TestQuestingOnly, step.purpose))
+    for (uint32 const status : GoalApply::IdleList(step.fallback, step.moving, questingOnly, step.purpose))
         statuses.push_back(static_cast<NewRpgStatus>(status));
     return statuses;
 }

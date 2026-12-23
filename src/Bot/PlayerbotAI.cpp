@@ -31,6 +31,7 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
+#include "BotKindRules.h"
 #include "BotRpgState.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
@@ -151,6 +152,7 @@
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "TestPlayer.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -1780,11 +1782,6 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
         aiObjectContext->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last area trigger")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last taxi")->Get().Set(nullptr);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")
-            ->Get()
-            ->setTarget(TravelMgr::instance().nullTravelDestination, TravelMgr::instance().nullWorldPosition, true);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setStatus(TRAVEL_STATUS_EXPIRED);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setExpireIn(1000);
         resetRpgState();
     }
 
@@ -5366,10 +5363,16 @@ bool IsRealPlayer(Player* player)
 
 bool IsPersonPlayer(Player* player)
 {
-    // A client's player, or the headless test player (no PlayerbotAI); never a bot
     WorldSession const* session = player ? player->GetSession() : nullptr;
-    PlayerbotAI* ai = session ? GET_PLAYERBOT_AI(player) : nullptr;
-    return session && !(ai && ai->IsBotAI());
+    if (!session)
+        return false;
+
+    PlayerbotAI const* ai = GET_PLAYERBOT_AI(player);
+    bool const botAI = ai && ai->IsBotAI();
+    bool const headless = session->IsHeadless();
+    // Asked only for a headless session without a bot's AI: the test player, or a bot that is still logging in
+    bool const testPlayer = headless && !botAI && TestPlayerMgr::Instance().IsTestPlayer(player);
+    return BotKindRules::IsPerson(headless, testPlayer, botAI);
 }
 
 bool IsSelfBot(Player* player)
@@ -5882,6 +5885,7 @@ void PlayerbotAI::_fillGearScoreData(Player* player, Item* item, std::vector<uin
             (*gearScore)[SLOT_MAIN_HAND] = std::max((*gearScore)[SLOT_MAIN_HAND], level);
             break;
         case INVTYPE_SHIELD:
+        case INVTYPE_HOLDABLE:
         case INVTYPE_WEAPONOFFHAND:
             (*gearScore)[EQUIPMENT_SLOT_OFFHAND] = std::max((*gearScore)[EQUIPMENT_SLOT_OFFHAND], level);
             break;
@@ -5905,6 +5909,7 @@ void PlayerbotAI::_fillGearScoreData(Player* player, Item* item, std::vector<uin
             (*gearScore)[EQUIPMENT_SLOT_BODY] = std::max((*gearScore)[EQUIPMENT_SLOT_BODY], level);
             break;
         case INVTYPE_CHEST:
+        case INVTYPE_ROBE:
             (*gearScore)[EQUIPMENT_SLOT_CHEST] = std::max((*gearScore)[EQUIPMENT_SLOT_CHEST], level);
             break;
         case INVTYPE_WAIST:
@@ -6051,49 +6056,6 @@ std::string const PlayerbotAI::HandleRemoteCommand(std::string const command)
         return "constraints " + TestConstraints::Format(testConstraints);
     else if (command == "hold")
         return "hold " + TestConstraints::Format(testConstraints & TestConstraints::HOLD);
-    else if (command == "travel")
-    {
-        std::ostringstream out;
-
-        TravelTarget* target = GetAiObjectContext()->GetValue<TravelTarget*>("travel target")->Get();
-        if (target->getDestination())
-        {
-            out << "Destination = " << target->getDestination()->getName();
-
-            out << ": " << target->getDestination()->getTitle();
-
-            out << " v: " << target->getDestination()->getVisitors();
-
-            if (!(*target->getPosition() == WorldPosition()))
-            {
-                out << "(" << target->getPosition()->getAreaName() << ")";
-                out << " distance: " << target->getPosition()->distance(bot) << "y";
-                out << " v: " << target->getPosition()->getVisitors();
-            }
-        }
-
-        out << " Status = ";
-
-        if (target->getStatus() == TRAVEL_STATUS_NONE)
-            out << " none";
-        else if (target->getStatus() == TRAVEL_STATUS_PREPARE)
-            out << " prepare";
-        else if (target->getStatus() == TRAVEL_STATUS_TRAVEL)
-            out << " travel";
-        else if (target->getStatus() == TRAVEL_STATUS_WORK)
-            out << " work";
-        else if (target->getStatus() == TRAVEL_STATUS_COOLDOWN)
-            out << " cooldown";
-        else if (target->getStatus() == TRAVEL_STATUS_EXPIRED)
-            out << " expired";
-
-        if (target->getStatus() != TRAVEL_STATUS_EXPIRED)
-            out << " Expire in " << (target->getTimeLeft() / 1000) << "s";
-
-        out << " Retry " << target->getRetryCount(true) << "/" << target->getRetryCount(false);
-
-        return out.str();
-    }
     else if (command == "budget")
     {
         std::ostringstream out;

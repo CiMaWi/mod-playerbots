@@ -11,7 +11,6 @@
 #include <variant>
 #include <vector>
 
-#include "BankRulesInput.h"
 #include "BroadcastHelper.h"
 #include "EventLog.h"
 #include "HandInRoomRules.h"
@@ -20,8 +19,6 @@
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
 #include "Log.h"
-#include "LootAction.h"
-#include "MarketRules.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgHelpers.h"
@@ -38,8 +35,8 @@
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestItemUse.h"
+#include "RoomCandidates.h"
 #include "RpgMemos.h"
-#include "SkillPathLive.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -206,37 +203,11 @@ bool NewRpgBaseAction::TurnInQuest(Quest const* quest, ObjectGuid guid)
     return true;
 }
 
-namespace
-{
-constexpr uint32 HAND_IN_ROOM_HEARTHSTONE = 6948;
-constexpr uint32 HAND_IN_ROOM_MANA_GEMS = 4;  // ItemLimitCategory.dbc: every mana gem (LootAction's NR6)
-
-// questing WQ43: a stack the room before a hand-in never destroys: a quest item the bot owns (QU14, QuestItemUse.h), a
-// worn item, a bag, the hearthstone, a profession's tool, a key, a conjured thing the bot uses (its caster conjures it
-// again; mana gems carry no conjured flag), and a thing without vendor value, but neither an unusable conjured one
-// (often one the bot cannot get back) nor a quest item the bot does not own, which is an ordinary item. The kept stock
-// (planner PN49: water and food within the stock target, usable ammunition) is kept too, by ItemUse::KeptStacks
-bool KeptAtHandIn(Player* bot, Item const* item)
-{
-    ItemTemplate const* const proto = item->GetTemplate();
-    bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == HAND_IN_ROOM_MANA_GEMS;
-    bool const tool = proto->TotemCategory != 0 ||
-                      (proto->Class == ITEM_CLASS_WEAPON && (proto->SubClass == ITEM_SUBCLASS_WEAPON_MISC ||
-                                                             proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE));
-    bool const owned = OwnsQuestItem(bot, *proto);
-    bool const unownedQuestItem = !owned && IsQuestItem(*proto);
-    bool const usable = bot->CanUseItem(proto) == EQUIP_ERR_OK;
-    return owned || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
-           proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE || (conjured && usable) ||
-           (proto->SellPrice == 0 && !(conjured && !usable) && !unownedQuestItem);
-}
-}  // namespace
-
 // questing WQ43 (WQ.49): room before a hand-in (HandInRoomRules.h). Run only at a hand-in the game refuses; a bot of
-// the living world (KeepsLogRule) whose bags alone refuse the reward destroys the stacks worth least
-// (LootRoom::WorthOf) it may lose in its general slots until the reward's items fit, one Inventory
-// destroyed_for_hand_in row each (id the item, amount the stack's worth, the vendor value for a priceless one). Nothing
-// goes when the stacks that may go cannot make the room: the order then ends `bags`
+// the living world (KeepsLogRule) whose bags alone refuse the reward destroys the stacks worth least of those it may
+// lose (RoomCandidates.h, StaysAtHandIn) until the reward's items fit, one Inventory destroyed_for_hand_in row each (id
+// the item, amount the stack's worth). Nothing goes when the stacks that may go cannot make the room: the order then
+// ends `bags`
 bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
 {
     uint32 const choice = quest->GetRewChoiceItemsCount() > 1 ? BestRewardIndex(quest) : 0;
@@ -281,30 +252,11 @@ bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
     uint32 const slotsShort =
         std::max<uint32>(1, Planner::HandInRoom::SlotsShort(needed, WorldTravel::FreeGeneralSlots(bot)));
 
-    std::vector<Item*> items;
+    WorldTravel::RoomCandidates const carried = WorldTravel::CarriedCandidates(botAI);
     std::vector<Planner::HandInRoom::Stack> stacks;
-    // The kept stock as the loot's space destroy marks it, every stack asked in the bags' order (planner PN49)
-    ItemUse::KeptStacks keptStock(botAI);
-    // Gear kept for a later level counts at its later worth, from what the bags hold now
-    BankMail::RefreshCarriedKeeps(botAI);
-    Market::View const market = Planner::MarketView();
-    auto const visit = [this, &items, &stacks, &keptStock, &market](Item* item)
-    {
-        if (!item)
-            return;
-        items.push_back(item);
-        bool const inKeptStock = keptStock.Take(item);
-        bool const kept = inKeptStock || KeptAtHandIn(bot, item);
-        uint64 const worth =
-            kept ? 0 : LootRoom::WorthOf(botAI, market, item->GetTemplate(), item->GetCount(), item->IsSoulBound());
-        stacks.push_back({worth, kept});
-    };
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        visit(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-        if (Bag* const bag = bot->GetBagByPos(bagSlot); WorldTravel::IsGeneralBag(bag))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-                visit(bag->GetItemByPos(slot));
+    stacks.reserve(carried.stacks.size());
+    for (WorldTravel::SpaceCandidate const& candidate : carried.stacks)
+        stacks.push_back({candidate.Worth, WorldTravel::StaysAtHandIn(candidate)});
 
     std::vector<std::size_t> const victims = Planner::HandInRoom::Victims(stacks, slotsShort);
     if (TestProbe::On(botAI->testConstraints))
@@ -316,19 +268,15 @@ bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
     }
     for (std::size_t const at : victims)
     {
-        Item* const item = items[at];
+        Item* const item = carried.items[at];
         uint32 const itemId = item->GetEntry();
         // Destroyed units are no use: the use measure does not count them (NE8a)
         uint16 const nonUse = Planner::NonUseKindsOf(botAI, item->GetTemplate());
         uint32 const units = item->GetCount();
-        ItemTemplate const* const proto = item->GetTemplate();
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
         Planner::NoteNonUse(botAI, nonUse, units);
-        // A priceless stack goes last; its row shows what a vendor pays
-        uint64 const value = stacks[at].value == WorldTravel::WORTH_PRICELESS
-                                 ? static_cast<uint64>(proto->SellPrice) * units
-                                 : stacks[at].value;
-        EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_hand_in", itemId, static_cast<int64>(value));
+        EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_hand_in", itemId,
+                       static_cast<int64>(stacks[at].value));
     }
     if (!victims.empty())
         LOG_DEBUG("playerbots", "[Quest] {} destroyed {} stacks for the reward of quest {}", bot->GetName(),

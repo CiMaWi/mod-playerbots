@@ -45,9 +45,9 @@ struct BotStateFacts
     bool casting = false;
     bool looting = false;     // A loot target is set.
     bool resting = false;     // Sitting with a food or drink aura.
-    bool travelling = false;  // Travel target on its way.
-    bool working = false;     // Travel target at its destination.
-    std::string questTitle;   // The travel destination's quest, when it has one.
+    bool travelling = false;  // Holds a trip.
+    bool working = false;     // Quests without a trip.
+    std::string questTitle;   // The quest its status works on, when one is picked.
     std::string zone;
     std::string area;
     uint32_t mapId = 0;

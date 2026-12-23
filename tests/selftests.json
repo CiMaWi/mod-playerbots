@@ -1825,10 +1825,14 @@
                 "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
-                "{core}/src/common"
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
             ],
             "flags": [
-                "/O2"
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },

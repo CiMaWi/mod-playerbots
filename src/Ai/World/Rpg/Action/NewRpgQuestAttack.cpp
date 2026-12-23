@@ -325,6 +325,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
     if (inCombat)
         return false;
     data.lastEngage = getMSTime();
+    data.chainUse.Engaged(data.questId, Planner::QuestExec::ObjectiveOf(data.place), data.lastEngage);
 
     if (!creature || !creature->IsAlive())
     {
