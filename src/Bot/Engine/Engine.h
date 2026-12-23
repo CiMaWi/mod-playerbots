@@ -14,6 +14,7 @@
 #include "Trigger.h"
 #include "TriggerPass.h"
 #include <array>
+#include <atomic>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -75,7 +76,9 @@ public:
     bool removeStrategy(std::string const name, bool init = true);
     bool HasStrategy(std::string const name);
     Strategy* GetStrategy(std::string const name);
-    void removeAllStrategies();
+    // init false: the caller adds the new strategies and calls Init, so other threads never see the engine without a
+    // role (HasStrategyType)
+    void removeAllStrategies(bool init = true);
     void toggleStrategy(std::string const name);
     std::string const ListStrategies();
     std::vector<std::string> GetStrategies();
@@ -91,7 +94,7 @@ public:
     void AddActionExecutionListener(ActionExecutionListener* listener) { actionExecutionListeners.Add(listener); }
 
     void removeActionExecutionListener(ActionExecutionListener* listener) { actionExecutionListeners.Remove(listener); }
-    bool HasStrategyType(StrategyType type) { return strategyTypeMask & type; }
+    bool HasStrategyType(StrategyType type) { return strategyTypeMask.load(std::memory_order_relaxed) & type; }
     // The strategies whose target exclusions the bot plays with, as of the last Init
     std::vector<Strategy*> const& GetExcludingStrategies() const { return excludingStrategies; }
     std::vector<TriggerNode*> const& GetTriggers() const { return triggers; }
@@ -138,7 +141,9 @@ protected:
     float lastRelevance;
     std::string lastAction;
     std::string lastTried;
-    uint32 strategyTypeMask;
+    // The types of the strategies as of the last Init, set once there: group members on other threads read it
+    // (PlayerbotAI::IsTank), also while this bot builds its engine again
+    std::atomic<uint32> strategyTypeMask{0};
     std::vector<Strategy*> excludingStrategies;
     uint32 buildCount = 0;
     // FP2 (CF13c, CF13g): per row of the fight source (Steering::FightRow), the permission that last switched it on;

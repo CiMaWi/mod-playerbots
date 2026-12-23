@@ -298,7 +298,6 @@ inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std:
     MarketSim::Market market;
     market.seed = seed;
     market.hours = RUN_HOURS;
-    market.config = LiveAuctionConfig();  // the bots' habits as on the server
     market.fees.rates.time = static_cast<float>(clockRate);
     market.fees.rates.deposit = static_cast<float>(clockRate);
     market.goods = goods;
@@ -382,8 +381,8 @@ inline MarketSim::Market CraftedUseMarket(std::vector<UseGood> const& uses, std:
         sell[row.item] = row.sellPrice;
     for (std::uint32_t const item : USE_ITEMS)
         stacks[item] = USE_STACK;
-    market.crafts = std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config,
-                                                  SkillPath::Fault::None, stacks);
+    market.crafts =
+        std::make_shared<SaleCrafter>(std::move(index), alchemist, sell, market.fees, market.config, stacks);
     return market;
 }
 
@@ -454,7 +453,7 @@ inline MarketSim::Market FundingMarket(std::uint32_t seed)
 // EC40a's tailor, who buys bolts and thread for the bags asked for, drinks an elixir an hour a seller lists
 inline MarketSim::Market FundedCrafterMarket(std::shared_ptr<Recipes::RecipeIndex const> index, std::uint32_t seed)
 {
-    MarketSim::Market market = AskedBagMarket(std::move(index), SkillPath::Fault::None, seed, true);
+    MarketSim::Market market = AskedBagMarket(std::move(index), seed, true);
     market.goods.push_back({ORDER_ELIXIR, 0, 1, 0, 2 * ORDER_ELIXIR_COPPER, 0, 15});
     for (std::uint32_t lot = 0; lot < static_cast<std::uint32_t>(ASK_HOURS); ++lot)
         market.planted.push_back({0, {ORDER_ELIXIR, 1}, ORDER_ELIXIR_COPPER, 48});

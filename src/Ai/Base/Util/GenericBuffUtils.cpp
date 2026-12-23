@@ -11,6 +11,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "ReachRule.h"
 #include "SpecTable.h"
 #include "SpellAuras.h"
 #include "SpellMgr.h"
@@ -81,8 +82,8 @@ namespace ai::buff
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* member = gref->GetSource();
-            if (!member || !member->IsInWorld() || !member->IsAlive() ||
-                member->GetMap() != bot->GetMap() || !groupSpellInfo->GetAuraRankForLevel(member->GetLevel()))
+            if (!member || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+                !groupSpellInfo->GetAuraRankForLevel(member->GetLevel()))
             {
                 continue;
             }

@@ -26,6 +26,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Steering.h"
@@ -105,7 +106,7 @@ uint64 LostPartner(Player* bot, uint64 keepGuid, uint32 budget, uint32& rays)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
 
         partners.push_back(

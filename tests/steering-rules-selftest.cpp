@@ -29,6 +29,7 @@
 
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "SteeringSourceRules.h"
 
 namespace
 {

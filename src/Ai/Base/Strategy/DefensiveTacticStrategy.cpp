@@ -25,6 +25,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -114,7 +115,7 @@ bool SelfDefensiveHeldForPartner(PlayerbotAI* botAI, Player* bot, uint32 spellId
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsAlive() && member->IsInMap(bot))
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInMap(bot))
             return true;
     }
 

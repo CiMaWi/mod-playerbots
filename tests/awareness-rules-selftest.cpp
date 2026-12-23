@@ -2757,6 +2757,21 @@ void TestDeadFixed()
     facts.deathsInRow = ROW_HEALER_AT + 4;
     facts.ownedByPlayer = true;
     Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 3: a player's bot is not sent by the row");
+    // GC6 (GR.24): a living leader at the body sends no ghost to the healer by the row or the deadly ground
+    facts = QuietGhost();
+    facts.deathsInRow = ROW_HEALER_AT;
+    facts.leaderAtCorpse = true;
+    facts.atLeader = true;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Leader),
+          "dead 3: the third death with the leader at the body: run back");
+    facts.deathsInRow = ROW_DEADLY_AT;
+    facts.corpseGround = Ground::Deadly;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Leader), "dead 3: deadly ground with the leader at the body: run back");
+    facts.leaderAtCorpse = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::DeadlyGround), "dead 3: deadly ground without it: the healer");
+    facts.deathsInRow = ROW_HEALER_AT;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted),
+          "dead 3: the third death without the leader: the healer");
     facts = QuietGhost();
     facts.playerHold = PlayerHold::Healer;
     Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseCamped), "dead 3: world PvP sends it to the healer");
@@ -3389,7 +3404,7 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
         DeadReason healer = DeadReason::None;
         if (!facts.corpseHere)
             healer = DeadReason::CorpseAway;
-        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer)
+        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer && !facts.leaderAtCorpse)  // GC6
             healer = DeadReason::CorpseRunsExhausted;
         else if (facts.playerHold == PlayerHold::Healer)
             healer = DeadReason::CorpseCamped;
@@ -3700,11 +3715,13 @@ void TestDeadGenerated()
         }
         else if (step.reason == DeadReason::Leader)
             reason = facts.atLeader;
+        // GC6 (GR.24): with a living leader at the body the rows send no ghost to the healer
+        bool const atLeader = step.reason == DeadReason::Leader && facts.leaderAtCorpse;
         bool const deadlyRow =
             facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer;
         bool const allowed = reason && facts.reclaimHere && !facts.leaderDown && facts.playerHold == PlayerHold::None &&
-                             (facts.deathsInRow < ROW_HEALER_AT || facts.ownedByPlayer || closed) &&
-                             (!deadlyRow || closed);
+                             (facts.deathsInRow < ROW_HEALER_AT || facts.ownedByPlayer || closed || atLeader) &&
+                             (!deadlyRow || closed || atLeader);
         counterexamples += !allowed;
         closedRises += closed && facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer;
     }
@@ -5770,7 +5787,7 @@ UnitList ListOf(Picture const& picture, std::vector<std::uint64_t> const& guids)
     return list;
 }
 
-// The engine's call as the game side asks it (Awareness::JoinersOf), its place part at the engine's default radius
+// The engine's call as the game side asks it (Awareness::JoinersIn), its place part at the engine's default radius
 constexpr float ASSIST_YARDS = 10.0f;
 
 UnitList CallOf(Picture const& picture, std::int16_t target)

@@ -51,6 +51,7 @@
 #include "QuestGroupRules.h"
 #include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "RouteService.h"
 #include "SessionRules.h"
 #include "ShareQuestAction.h"
@@ -182,7 +183,8 @@ AwayView AwayViewOf(Player* bot, Group* group)
     {
         view.roster[i] = found[i].first;
         Player* member = found[i].second;
-        if (member != bot && (!member->IsInWorld() || member->GetMap() != bot->GetMap()))
+        // Beyond the reach its planner state is another task's: it writes itself away (map chunks 2 MD4a)
+        if (member != bot && !ReachRule::InReach(bot, member))
             continue;
         view.known |= static_cast<uint8>(1u << i);
         if (AwayNow(member))
@@ -241,8 +243,9 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
 
 namespace
 {
-// Groups-2 GR16: a company's person on the member's map (null: none there) and whether the member is the voice that
-// says the group's choices (CompanyRules::Voice over the bot members; no gains yet, so the lowest guid)
+// Groups-2 GR16: a company's person within the member's reach (null: none there; its quest log is read) and whether the
+// member is the voice that says the group's choices (CompanyRules::Voice over the bot members; no gains yet, so the
+// lowest guid)
 struct CompanySide
 {
     Player* person = nullptr;
@@ -260,7 +263,7 @@ CompanySide CompanySideOf(Player* bot, Group* group)
             continue;
         if (IsPersonPlayer(member))
         {
-            if (!side.person && member->IsInWorld() && member->GetMap() == bot->GetMap())
+            if (!side.person && ReachRule::InReach(bot, member))
                 side.person = member;
             continue;
         }
@@ -270,7 +273,7 @@ CompanySide CompanySideOf(Player* bot, Group* group)
     return side;
 }
 
-// Groups-2 GR16: a quest of the member's log, under way, that it may share and its person (on its map) lacks and may
+// Groups-2 GR16: a quest of the member's log, under way, that it may share and its person (in reach) lacks and may
 // take: the voice's suggestion (CompanyRules::FreePlan::share); 0: none. O(log size)
 uint32 QuestToSuggest(Player* bot, Player* person)
 {

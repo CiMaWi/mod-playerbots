@@ -303,23 +303,22 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
             entry.events.Came(member);  // WS17c: a stop that ended before it came is not its row
         }
         // WS13b: who is away, by the writer's view of the members it judges; a change marks the plan old, and a member
-        // back is waited for again at its next absence
-        uint8 const newAway = static_cast<uint8>((entry.away & ~known) | (away & known));
-        if (newAway != entry.away)
+        // back is waited for again at its next absence. MD4a: one it does not judge keeps the board's mark, a death's
+        // across a new roster too
+        entry.deathNoted = false;
+        uint8 kept = entry.away;
+        for (size_t i = 0; i < roster.size() && i < 8; ++i)
         {
-            uint32 const now = std::max<uint32>(getMSTime(), 1);
-            for (size_t i = 0; i < roster.size() && i < 8; ++i)
-            {
-                State::Member& mate = entry.members[roster[i]];
-                bool const gone = (newAway >> i) & 1;
-                bool const wentAway = gone && !mate.away;
-                mate.Seen(gone, now);
-                if (wentAway)
-                    _state->ReleaseSpot(entry, roster[i], member);  // WS17f: an away member's busy mark lapses
-            }
-            entry.away = newAway;
-            ++entry.inputSeq;
+            uint8 const bit = static_cast<uint8>(1u << i);
+            auto const mate = entry.members.find(roster[i]);
+            if (mate == entry.members.end())
+                continue;
+            if (known & ~away & bit)
+                mate->second.died = false;
+            if (mate->second.died)
+                kept |= bit;
         }
+        _state->SetAway(entry, static_cast<uint8>((kept & ~known) | (away & known)), member);
         bool const selfAway = own.away;
         // A job that fetches a new share (ShareWaiting asked it) marks nothing old: its walk since the last write would
         // ask the next plan, whose share the others fetch with their walks, without end (run 2: a pair at its camp went
@@ -693,7 +692,7 @@ bool QuestGroupBoard::ShareWaiting(uint64 member, uint8 known, uint8 away)
         return false;
     State::Entry& entry = found->second;
     // WS13b: who is away changed by this member's view; its write marks the plan old
-    if ((entry.away ^ away) & known)
+    if (((entry.away ^ away) & known) || entry.deathNoted)
         return true;
     // WS17c: the held stop's clocks (the wait for away members, the bound): an end makes the plan old
     Planner::QuestGroupRules::Hold::Change const change =
@@ -710,6 +709,32 @@ bool QuestGroupBoard::ShareWaiting(uint64 member, uint8 known, uint8 away)
         return false;
     own->second.shareAsked = true;
     return true;
+}
+
+void QuestGroupBoard::NoteDeath(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    State::Entry* const entry = _state->EntryOf(member, &own);
+    if (!entry)
+        return;
+    own->died = true;
+    size_t const at = std::find(entry->roster.begin(), entry->roster.end(), member) - entry->roster.begin();
+    if (at >= entry->roster.size() || at >= 8 || own->away)
+        return;
+    _state->SetAway(*entry, static_cast<uint8>(entry->away | (1u << at)), member);
+    entry->deathNoted = true;
+}
+
+bool QuestGroupBoard::IsAway(uint64 member)
+{
+    if (!_members.load(std::memory_order_relaxed))
+        return false;
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::Member* own = nullptr;
+    return _state->EntryOf(member, &own) && own->away;
 }
 
 bool QuestGroupBoard::NoteNoOptions(uint64 member)
@@ -852,6 +877,13 @@ bool QuestGroupBoard::FollowReach(uint32 group, float yards)
         ++entry.inputSeq;
     }
     return true;
+}
+
+bool QuestGroupBoard::HasFollowReach(uint32 group) const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    auto const found = _state->groups.find(group);
+    return found != _state->groups.end() && found->second.followReach > 0.0f;
 }
 
 QuestGroupBoard::Review QuestGroupBoard::CompanyReview(uint64 member)

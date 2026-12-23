@@ -3261,6 +3261,31 @@ inline void Routes(std::vector<Check>& checks)
                 plainSpot->valuePerMinute > plainRoute->valuePerMinute && replanTakes && has(tripRanked, lone) &&
                 lone(tripRanked.options.front()) && plainRoute->bonus == 0.0f,
             Summary(carried) + " / " + Summary(tripRanked));
+
+        // Planner 6 PZ1a: a held class step's own orders carry the rank as its take does; an order that takes it (a
+        // group's route may) serves no bot that holds it
+        Snapshot holder = bot;
+        holder.quests = {{CLASS_QUEST, 0, {}}};
+        auto const servedBy = [&](std::uint32_t objective)
+        {
+            RoutePlan serving = SampleRoute(bot, 120.0f);
+            serving.orders.front().expected.push_back({CLASS_QUEST, objective, 1});
+            routed.route = &serving;
+            return Goals::Rank(holder, routed);
+        };
+        Ranked const field = servedBy(0);
+        Ranked const handIn = servedBy(ORDER_HAND_IN);
+        Ranked const take = servedBy(ORDER_TAKE);
+        auto const carries = [&](Ranked const& ranked)
+        {
+            Option const* const route = routeOf(ranked);
+            return route && route->bonus > 0.0f && IsRoute(ranked.options.front()) && !has(ranked, lone);
+        };
+        Add(checks,
+            "class quest (PZ1a): the near route with a held class step's field or its hand-in carries it, first, no "
+            "trip beside it; one that takes the held step carries nothing (mutant: takes() without the field)",
+            carries(field) && carries(handIn) && !carries(take) && has(take, lone),
+            Summary(field) + " / " + Summary(handIn) + " / " + Summary(take));
     }
 
     // Questing-3 QT5a part A (QT5-pingpong.md section 1): the six rankings of round 2's zone ping-pong with the near
@@ -3888,6 +3913,7 @@ inline void CompanyWishes(std::vector<Check>& checks)
     bool const table =
         want(GoalKind::Errand, "repair") == Want::Errand && want(GoalKind::BuyBag) == Want::Errand &&
         want(GoalKind::Errand, BOUND_HEARTH_REASON) == Want::Errand && want(GoalKind::Hearth, "home") == Want::Hearth &&
+        want(GoalKind::Errand, SICK_HEARTH_REASON) == Want::Hearth &&
         want(GoalKind::Quest, ClassQuests::REASON_WORD) == Want::ClassQuest &&
         want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
         want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
@@ -3897,6 +3923,28 @@ inline void CompanyWishes(std::vector<Check>& checks)
         want(GoalKind::Quest, ROUTE_FAR_REASON, TargetType::Route) == Want::Other &&
         want(GoalKind::Quest, ROUTE_REASON, TargetType::Route) == Want::None && want(GoalKind::SickWait) == Want::None;
     Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");
+
+    // GC5 (GR.23): a sick member's stone home is its wish (hearth) before it goes; a lone sick bot keeps it
+    Snapshot sick = worn;
+    sick.sickMs = 60000;
+    sick.sickErrandOpen = true;
+    auto const stone = [](Ranked const& ranked)
+    {
+        return std::any_of(ranked.options.begin(), ranked.options.end(),
+                           [](Option const& option) { return option.reason == SICK_HEARTH_REASON; });
+    };
+    // No errand in reach: the sick bot's one way to one is its stone
+    Situation const nowhere = Base();
+    Ranked const sickAlone = Rank(sick, nowhere);
+    Ranked const sickMember = Rank(company(sick), nowhere);
+    Situation stoneGoing = nowhere;
+    stoneGoing.wishGoing.kind = GoalKind::Errand;
+    stoneGoing.wishGoing.reason = SICK_HEARTH_REASON;
+    Ranked const sickGoes = Rank(company(sick), stoneGoing);
+    Add(checks, "company wishes: a sick member ranks no stone before its wish goes (the wish is hearth)",
+        stone(sickAlone) && !stone(sickMember) && sickMember.wish && sickMember.wish->reason == SICK_HEARTH_REASON &&
+            WantOf(*sickMember.wish) == CompanyRules::Want::Hearth && stone(sickGoes),
+        Summary(sickAlone) + " | " + Summary(sickMember) + " | " + Summary(sickGoes));
 }
 
 // Groups-2 GR16d: a test's noquest holds the quest goals a company member would choose, never its share (the way to

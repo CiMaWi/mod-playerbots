@@ -189,6 +189,13 @@ inline bool StaysFor(bool reviewStays, uint32_t aimQuest, bool aimQuestOpen)
     return reviewStays || (aimQuest && aimQuestOpen);
 }
 
+// Groups-3 GC4 (GR.6): an order to do the quest the company aims at, still open, takes no member off the company's
+// plan: the person leads there. Another quest, or the aim's once it is done (its hand-in), is ordered as ever
+inline bool HoldsQuestOrder(uint32_t aimQuest, uint32_t quest, bool questOpen)
+{
+    return aimQuest && quest == aimQuest && questOpen;
+}
+
 // Groups-2 GR20 (follow in a company): the reach its plan pins the members within around the person while the person
 // asked them to follow (QuestGroupBoard::FollowReach), instead of QuestGroup PersonReachYards. A tuning value the
 // nights read: above the key's floor of 10 yards, so the pin still finds a node
@@ -311,6 +318,17 @@ inline bool AsksAfterEnd(bool returned, bool release, Kind ended, EndReason reas
 // Whether a bot takes a master at all (the accept, a real player's login beside it): never a random bot
 inline bool TakesMaster(Who bot) { return bot != Who::RandomBot; }
 
+// Groups-3 GC4: whom a bot follows, as its conversation is told: its master; without one, the group's leader for a bot
+// that takes a master, and for a random bot the person of its company who asked it to follow (`asked`: 0 while the
+// board holds no follow reach). 0 for nobody
+inline uint64_t Followed(Who bot, uint64_t master, uint64_t leader, uint64_t asked)
+{
+    if (master)
+        return master;
+
+    return TakesMaster(bot) ? leader : asked;
+}
+
 // The master a bot takes in its group (PlayerbotAI::FindNewMaster outside a battleground): none for a random bot;
 // upstream's for the others: the leader when a person or a self bot leads, else the first other person or self bot in
 // group order; 0 for none
@@ -331,13 +349,45 @@ inline uint32_t MasterFor(Who bot, uint32_t botGuid, Roster const& roster)
 
 // Whether a dead bot in a group waits to be raised instead of releasing at once (AutoReleaseSpiritAction): a bot whose
 // master is a person waits, as upstream; a random bot has no master, so it waits while a person shares its group (a
-// company). Account alts and self bots keep upstream's master test
-inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster)
+// company). Account alts and self bots keep upstream's master test. GC6 (GR.24): a random bot's wait ends once both its
+// death and its group's last fight lie raiseSeconds back; it then releases and runs back
+inline bool WaitsForRaise(Who bot, bool masterIsPerson, Roster const& roster, uint32_t sinceDeathSeconds,
+                          uint32_t sinceFightSeconds, uint32_t raiseSeconds)
 {
-    if (masterIsPerson)
-        return true;
+    if (bot != Who::RandomBot)
+        return masterIsPerson;
 
-    return bot == Who::RandomBot && Holds(roster, Who::Person);
+    if (!masterIsPerson && !Holds(roster, Who::Person))
+        return false;
+
+    return sinceDeathSeconds < raiseSeconds || sinceFightSeconds < raiseSeconds;
+}
+
+// GC5 (GR.23): whether a bot stands with a person, so nothing takes it away unsaid: a bot whose master is a person, as
+// before (an account alt), and a member of a company (random bots, which have no master). `purpose` is the cached kind
+// of the bot's group purpose
+inline bool StandsWithPerson(bool masterIsPerson, std::optional<Kind> const& purpose)
+{
+    return masterIsPerson || purpose == Kind::Company;
+}
+
+// GC7 (GR.25): the user's packets that also reach the random bots of their own group; every other packet of theirs is
+// an order and stays with their master-bound bots. The numbers are Opcodes.h's (checked in Playerbots.cpp)
+constexpr uint16_t OPCODE_PUSH_QUEST_TO_PARTY = 0x19D;
+constexpr uint16_t OPCODE_RAID_READY_CHECK = 0x322;
+constexpr uint16_t OPCODE_RAID_READY_CHECK_FINISHED = 0x3C6;
+
+inline bool ReachesCompany(uint16_t opcode)
+{
+    return opcode == OPCODE_PUSH_QUEST_TO_PARTY || opcode == OPCODE_RAID_READY_CHECK ||
+           opcode == OPCODE_RAID_READY_CHECK_FINISHED;
+}
+
+// GC7: whether a bot leaves a dungeon key to a person: it answers to another person (their alt), or a person is in its
+// group; a self bot loots keys for itself
+inline bool LeavesKeyToPerson(bool selfBot, bool otherPersonMaster, bool personInGroup)
+{
+    return !selfBot && (otherPersonMaster || personInGroup);
 }
 
 // PlayerbotSecurityLevel's numbers
@@ -578,17 +628,21 @@ struct Clocks
 {
     uint32_t graceSeconds = 60;
     uint32_t holdSeconds = 600;
+    uint32_t raiseSeconds = 120;  // GC6 (GR.24): a dead company bot's wait for a resurrection
 };
 constexpr uint32_t GRACE_SECONDS_MIN = 5;
 constexpr uint32_t GRACE_SECONDS_MAX = 600;
 constexpr uint32_t HOLD_SECONDS_MIN = 10;
 constexpr uint32_t HOLD_SECONDS_MAX = 7200;
+constexpr uint32_t RAISE_SECONDS_MIN = 5;
+constexpr uint32_t RAISE_SECONDS_MAX = 3600;
 
 inline Clocks Bounded(Clocks clocks)
 {
     clocks.graceSeconds = std::clamp(clocks.graceSeconds, GRACE_SECONDS_MIN, GRACE_SECONDS_MAX);
     clocks.holdSeconds =
         std::clamp(clocks.holdSeconds, std::max(HOLD_SECONDS_MIN, clocks.graceSeconds), HOLD_SECONDS_MAX);
+    clocks.raiseSeconds = std::clamp(clocks.raiseSeconds, RAISE_SECONDS_MIN, RAISE_SECONDS_MAX);
     return clocks;
 }
 

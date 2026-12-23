@@ -11,6 +11,7 @@
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
+#include "BattleGroundJoinAction.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
@@ -394,6 +395,34 @@ inline bool LeadsCompleteArenaTeamGroup(Player* leader, ArenaTeam const* team, u
 
     return true;
 }
+
+// map-chunks-2 MD13: a captain's rated arena join, decided on the world thread, where its members' queue state may be
+// read wherever they are (BGJoinAction::JoinRatedArena)
+class ArenaTeamJoinOperation : public PlayerbotOperation
+{
+public:
+    ArenaTeamJoinOperation(ObjectGuid captainGuid, BattlegroundQueueTypeId queueTypeId)
+        : _captainGuid(captainGuid), _queueTypeId(queueTypeId)
+    {
+    }
+
+    bool Execute() override
+    {
+        Player* captain = ObjectAccessor::FindPlayer(_captainGuid);
+        PlayerbotAI* botAI = captain ? PlayerbotsMgr::instance().GetPlayerbotAI(captain) : nullptr;
+        return botAI && BGJoinAction(botAI).JoinRatedArena(_queueTypeId);
+    }
+
+    ObjectGuid GetBotGuid() const override { return _captainGuid; }
+
+    std::string GetName() const override { return "ArenaTeamJoin"; }
+
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_captainGuid) != nullptr; }
+
+private:
+    ObjectGuid _captainGuid;
+    BattlegroundQueueTypeId _queueTypeId;
+};
 
 // Form arena group (world thread): queued by BGJoinAction::gatherArenaTeam, the only path that forms an arena group.
 // forceRepick (Playerbots.ArenaTeam.RepickEachQueue): re-form a standing group with the members given (a new pair)

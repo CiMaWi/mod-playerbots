@@ -194,7 +194,7 @@ void RaidBwlStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExc
         bool holdsBoss = bossVictim == bot;
         if (!holdsBoss && (!bossVictimPlayer || !PlayerbotAI::IsTank(bossVictimPlayer)))
         {
-            Unit* mainTank = botAI->GetUnit(PlayerbotAI::GetMainTankGuid(bot->GetGroup()));
+            Unit* mainTank = botAI->GetUnit(PlayerbotAI::GetMainTankGuid(bot));
             holdsBoss = mainTank && mainTank->IsAlive() ? PlayerbotAI::IsMainTank(bot)
                                                         : PlayerbotAI::IsAssistTankOfIndex(bot, 0, true);
         }

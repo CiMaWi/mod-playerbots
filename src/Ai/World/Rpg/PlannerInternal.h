@@ -128,7 +128,8 @@ struct QuestTests
 
 // Groups and guilds WS13b: a questing group's online members by guid (the board's roster order) and who of them is
 // away as the bot can judge it on its map thread: dead or a ghost, on an errand trip, or with an interlude goal
-// (QuestGroupRules::Classify). A member on another map is not judged here: its own view judges it
+// (QuestGroupRules::Classify). A member on another map or beyond the reach (ReachRule::InReach) is not judged here:
+// its own view judges it, and its death is written at its edge (QuestGroupBoard::NoteDeath)
 struct AwayView
 {
     std::array<uint64, 8> roster{};

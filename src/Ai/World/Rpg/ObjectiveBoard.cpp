@@ -52,10 +52,7 @@ std::optional<AreaState> StateOf(AreaRow const& row)
     if (!script)
         return std::nullopt;
     WorldPackets::WorldState::InitWorldStates packet;
-    {
-        std::lock_guard<std::recursive_mutex> const lock(*script->GetScriptLock());
-        script->FillInitialWorldStates(packet);
-    }
+    script->CallFillInitialWorldStates(packet);
     std::vector<WorldStatePair> pairs;
     pairs.reserve(packet.Worldstates.size());
     for (auto const& shown : packet.Worldstates)

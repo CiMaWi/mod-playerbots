@@ -509,7 +509,7 @@ void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observ
     for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member))
             continue;
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
         if (!memberAI || memberAI->GetMaster() != bot)

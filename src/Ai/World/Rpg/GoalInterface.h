@@ -328,8 +328,8 @@ struct NotStarted
     Executor executor{Executor::None};
 };
 
-// What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another camp (a class
-// quest's lone trip to its giver), or the quest route (questing WQ18a)
+// What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another place (a class
+// quest's lone trip to its next place), or the quest route (questing WQ18a)
 enum class QuestRole : std::uint8_t
 {
     Delivery,
@@ -3064,6 +3064,7 @@ struct BridgeFacts
     bool there{false};            // the place is on the bot's map within GIVER_YARDS
     bool openWorld{true};         // the bot is not in an instance
     bool questInLog{false};       // the quest is in the log and has not failed
+    bool companyAim{false};       // the quest is the open aim of the bot's company (CompanyRules::HoldsQuestOrder)
     bool canGrind{true};          // the bot is not resting (a town or an inn)
     bool canGather{false};        // herbalism or mining
     std::function<bool()> route;  // a route from the bot to the place exists
@@ -3086,6 +3087,8 @@ inline BridgeAnswer BridgeCheck(BridgeOrder order, BridgeFacts const& facts)
                 return BridgeAnswer::CannotNow;
             return facts.route && facts.route() ? BridgeAnswer::Done : BridgeAnswer::NoRoute;
         case BridgeOrder::Quest:
+            if (facts.companyAim)
+                return BridgeAnswer::GoalHeld;
             return facts.questInLog ? BridgeAnswer::Done : BridgeAnswer::NoSuchQuest;
         case BridgeOrder::GrindHere:
             if (!facts.openWorld)
