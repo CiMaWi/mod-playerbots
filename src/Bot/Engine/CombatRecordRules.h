@@ -365,6 +365,13 @@ enum class BreakRule : std::uint8_t
 // CF.186: a swing (`by` 0) or an auto-repeat shot fires on a timer of its own; an unknown hit (-1) does not
 constexpr bool TimerHit(std::int64_t by, bool autoRepeat) { return by == 0 || autoRepeat; }
 
+// A hit by the control's own spell breaks none: the core leaves that spell's aura out (Unit::DealDamage passes its id
+// as the exception to RemoveAurasWithInterruptFlags), as Gouge's damage does
+constexpr bool OwnSpellHit(std::int64_t controlSpell, std::int64_t hitSpell)
+{
+    return hitSpell > 0 && hitSpell == controlSpell;
+}
+
 // CF.248: a timer's hit reads Timer when the bot's last decision ended before the refusal began (the later of the
 // control's landing and the free bit's turning on); no decision stamped (-1) and a tie read FreeEnemy
 constexpr BreakRule RuleAtStart(std::int64_t startMs, std::int64_t controlAgeMs, std::int64_t freeAgeMs, bool timer,

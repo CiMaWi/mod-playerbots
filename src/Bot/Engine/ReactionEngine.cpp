@@ -18,7 +18,6 @@
 #include "GenericSpellActions.h"
 #include "OwnCastAnswer.h"
 #include "PerfMonitor.h"
-#include "ControlTrial.h"
 #include "PetCast.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -483,8 +482,6 @@ bool ReactionEngine::InterruptBreaksNow(Action* reaction, uint32 ownLeftMs) cons
 
     uint32 const castMs = static_cast<uint32>(cast->GetCastTime());
     uint32 const enemyLeft = static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
-    if (ControlTrial::Of(botAI).ibreak > 0.0f)
-        return enemyLeft > 150 && ownLeftMs + 100 > enemyLeft;
     bool const naturalBusyStop =
         sPlayerbotAIConfig.NaturalReaction.Reeval.Enable && botAI->GetTactics().BusyModel(botAI->GetPvpSkill());
     return CastBreak::InterruptBreaks(naturalBusyStop, castMs, enemyLeft, ownLeftMs);

@@ -47,8 +47,7 @@ inline constexpr auto HealthFunnelRow = spec::Rows(spec::Heal("health funnel", H
 // (band order)
 inline constexpr auto FelhunterRows = spec::Rows(
     spec::Dispel("devour magic purge", DispelOn::Enemy, DispelType::Magic),
-    spec::Dispel("devour magic on party", DispelOn::Party, DispelType::Magic), spec::Interrupt("spell lock"),
-    spec::Interrupt("spell lock on enemy healer", spec::Who::EnemyHealer));
+    spec::Dispel("devour magic on party", DispelOn::Party, DispelType::Magic), spec::Interrupt("spell lock"));
 
 // Rotation, at its head: a pet lost in a fight comes back only on the shortened summon, Fel Domination's; the summon is
 // the rule's pet, else the Imp (KC.34)

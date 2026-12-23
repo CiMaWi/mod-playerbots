@@ -58,11 +58,6 @@
     X(CcNet, "cc.net", "ms", 0.0f, 6000.0f)                 \
     X(CcHold, "cc.hold", Tune::ON_OFF, 0.0f, 1.0f)          \
     X(CcWalk, "cc.walk", "yd", 0.0f, 40.0f)                 \
-    X(CcNoDelay, "cc.nodelay", Tune::ON_OFF, 0.0f, 1.0f)    \
-    X(IcRows, "ic.rows", Tune::ON_OFF, 0.0f, 1.0f)          \
-    X(IcHold, "ic.hold", Tune::ON_OFF, 0.0f, 1.0f)          \
-    X(IcRank, "ic.rank", "rank", 0.0f, 5.0f)                \
-    X(IcHurt, "ic.hurt", "%", 0.0f, 101.0f)                 \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
     X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
     X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)

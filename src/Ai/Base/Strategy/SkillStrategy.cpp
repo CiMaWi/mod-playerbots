@@ -13,11 +13,9 @@
 #include "ArenaFocusTarget.h"
 #include "ArenaInterrupt.h"
 #include "BotTactics.h"
-#include "ControlTrial.h"
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
-#include "Tune.h"
 #include "ReactionKeys.h"
 #include "SkillConfig.h"
 #include "Spell.h"
@@ -77,6 +75,8 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"vanish", C::Defensive},
         // the threat drops beside vanish (CF.256): a bot under full skill notices its threat late
         {"cower", C::Defensive},
+        {"feint", C::Defensive},
+        {"dismantle", C::Defensive},
         {"feign death", C::Defensive},
         {"fade", C::Defensive},
         {"invisibility", C::Defensive},
@@ -143,6 +143,7 @@ std::unordered_map<std::string, SkillNoticeCategory> const& CategoryTable()
         {"sap", C::CrowdControl},
         {"shackle undead", C::CrowdControl},
         {"blind", C::CrowdControl},
+        {"kidney shot on snare target", C::CrowdControl},
         {"gouge", C::CrowdControl},
         {"fear", C::CrowdControl},
         {"cyclone", C::CrowdControl},
@@ -363,8 +364,6 @@ float SkillMultiplier::GetValue(Action* action)
         return 1.0f;
 
     if (botAI->GetBotSkill().Full())
-        return 1.0f;
-    if (category == SkillNoticeCategory::CrowdControl && Tune::Value(botAI, Tune::Key::CcNoDelay, false))
         return 1.0f;
 
     if (!bot->IsInCombat() && !AnswersFight(actionClass, action))

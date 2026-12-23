@@ -10,8 +10,8 @@
 #include <limits>
 
 #include "AiObjectContext.h"
-#include "ControlTrial.h"
 #include "ObjectAccessor.h"
+#include "PartyMemberToHeal.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -37,7 +37,13 @@ DispelRules::UnitFacts UnitOf(Player* bot, Unit* unit)
 
 bool RestAllowed(Player* bot)
 {
-    return DispelRules::RestAllowed(bot->GetMaxPower(POWER_MANA) > 0, bot->GetPowerPct(POWER_MANA));
+    return DispelRules::RestAllowed(bot->GetMaxPower(POWER_MANA) > 0, bot->GetPowerPct(POWER_MANA),
+                                    static_cast<float>(sPlayerbotAIConfig.MediumMana));
+}
+
+bool Due(PlayerbotAI* botAI, DispelRules::Tier tier)
+{
+    return DispelRules::Due(tier, tier == DispelRules::Tier::Rest && PartyMemberToHeal::PatientCritical(botAI));
 }
 
 namespace
@@ -118,7 +124,7 @@ DispelRules::Tier Walk(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint64
     DispelRules::UnitFacts unitFacts = UnitOf(bot, unit);
     DispelRules::Removed const& removed = RemovedBy(botAI);
     uint32 const nowMs = getMSTime();
-    unitFacts.pause = removed.Pauses(nowMs) || ControlTrial::HealsFirst(botAI);
+    unitFacts.pause = removed.Pauses(nowMs);
     uint32 const cleaned = unitFacts.friendly ? CleanedTypes(unit) : 0;
     bool const restAllowed = RestAllowed(bot);
     DispelRules::Tier worst = DispelRules::Tier::None;

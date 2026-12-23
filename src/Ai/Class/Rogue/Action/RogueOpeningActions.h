@@ -8,6 +8,8 @@
 #define PLAYERBOTS_ROGUEOPENINGACTIONS_H
 
 #include "GenericSpellActions.h"
+#include "ReachTargetActions.h"
+#include "Value.h"
 
 class PlayerbotAI;
 class Unit;
@@ -28,6 +30,38 @@ class CastAmbushAction : public CastMeleeSpellAction
 {
 public:
     CastAmbushAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "ambush") {}
+};
+
+// KC16e-3 (KC.209): the creature beside the current target that would join the fight (SapRules::Joins), the nearest
+// to the bot, read from the cached near list on demand; none while the bot knows no Sap
+class SapTargetValue : public UnitCalculatedValue
+{
+public:
+    SapTargetValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "sap target") {}
+
+    Unit* Calculate() override;
+};
+
+// The Sap opener: at the sap target, only while the current target is not yet in combat with the bot (SapRules::Due);
+// out of the spell's melee reach the bot first walks to the sap target, stealthed (its prerequisite)
+class CastSapAction : public CastSpellAction
+{
+public:
+    CastSapAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "sap") {}
+
+    Value<Unit*>* GetTargetValue() override;
+    bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override { return {NextAction("reach sap target")}; }
+};
+
+// The Sap's walk: to melee reach of the sap target (the fight's steering anchors on the current target, so this walk
+// moves as the reaches without a permission do)
+class ReachSapTargetAction : public ReachTargetAction
+{
+public:
+    ReachSapTargetAction(PlayerbotAI* botAI);
+
+    std::string const GetTargetName() override { return "sap target"; }
 };
 
 #endif

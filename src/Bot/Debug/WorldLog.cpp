@@ -13,7 +13,10 @@
 #include "Chat.h"
 #include "Config.h"
 #include "ContentLocks.h"
+#include "EventCalendar.h"
 #include "EventLog.h"
+#include "GameEventMgr.h"
+#include "GameTime.h"
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -160,6 +163,29 @@ bool WorldLog::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
     return true;
 }
 
+namespace
+{
+// The governed events that run this session, so a check can tell a running holiday's quest from an ended one's
+void LogCalendar()
+{
+    Acore::EventCalendar::State const& calendar = sGameEventMgr->GetCalendarState();
+    if (!WorldLog::Active() || !calendar.PhaseId)
+        return;
+
+    std::string events;
+    for (uint16 const eventId : sGameEventMgr->GetActiveEventList())
+        if (Acore::EventCalendar::IsGoverned(eventId))
+            events += (events.empty() ? "" : " ") + std::to_string(eventId);
+
+    uint64 const t = WorldLog::NowMs();
+    WorldLogWriter::Instance().EnqueueWorldLog(
+        WorldLogFormat::Stream::Meta,
+        WorldLogFormat::FormatMetaRow({t, WorldLogFormat::META_CALENDAR, calendar.PhaseId,
+                                       (GameTime::GetGameTime().count() - calendar.Start) / MINUTE, events}),
+        1, t);
+}
+}  // namespace
+
 class WorldLogWorldScript : public WorldScript
 {
 public:
@@ -174,6 +200,7 @@ public:
         // own startup hook runs before the log is active
         if (uint32 const tier = ContentLocks::Current().tier)
             EventLog::EmitAt(0, WorldLogFormat::Place{}, EventLog::EventType::Tier, "startup", tier);
+        LogCalendar();
     }
 };
 

@@ -13,7 +13,6 @@
 #include "CharmInfo.h"
 #include "CombatTallyState.h"
 #include "CombatTarget.h"
-#include "ControlTrial.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"
@@ -151,15 +150,6 @@ bool ComboPointsAvailableTrigger::IsActive() { return AI_VALUE2(uint8, "combo", 
 
 bool ComboPointsNotFullTrigger::IsActive() { return AI_VALUE2(uint8, "combo", "current target") < amount; }
 
-bool TargetWithComboPointsLowerHealTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    return ComboPointsAvailableTrigger::IsActive() && EstimatedLifeSeconds(botAI, target) <= lifeTime;
-}
-
 bool LoseAggroTrigger::IsActive()
 {
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -250,7 +240,9 @@ bool DebuffTrigger::IsActive()
     if (!target || !target->IsAlive() || !target->IsInWorld())
         return false;
 
-    return BuffTrigger::IsActive() && EstimatedLifeSeconds(botAI, target) >= needLifeTime;
+    // The life time holds against creatures only (KC.85, KC.268), as in CastDebuffSpellAction::isUseful
+    return BuffTrigger::IsActive() &&
+           (target->IsPlayer() || EstimatedLifeSeconds(botAI, target) >= needLifeTime);
 }
 
 bool DebuffOnBossTrigger::IsActive()
@@ -386,9 +378,6 @@ bool ItemCountTrigger::IsActive() { return AI_VALUE2(uint32, "item count", item)
 
 bool InterruptSpellTrigger::IsActive()
 {
-    if (ControlTrial::RowOff(botAI, spell))
-        return false;
-
     if (!SpellTrigger::IsActive())
         return false;
 
@@ -598,11 +587,6 @@ bool TargetChangedTrigger::IsActive()
     Unit* oldTarget = context->GetValue<Unit*>("old target")->Get();
     Unit* target = context->GetValue<Unit*>("current target")->Get();
     return target && oldTarget != target;
-}
-
-bool InterruptEnemyHealerTrigger::IsActive()
-{
-    return !ControlTrial::RowOff(botAI, getName()) && SpellTrigger::IsActive();
 }
 
 Value<Unit*>* InterruptEnemyHealerTrigger::GetTargetValue()

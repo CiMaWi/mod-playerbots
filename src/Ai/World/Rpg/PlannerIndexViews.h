@@ -45,6 +45,9 @@ std::uint8_t GiverHostility(std::uint32_t factionTemplate);
 // World thread: the spawns that exist only while their game event runs (as TravelMgr::PrepareDestinationCache)
 std::unordered_set<std::uint32_t> EventCreatureSpawns();
 std::unordered_set<std::uint32_t> EventObjectSpawns();
+// World thread, for the quest index: the same without the spawns of the holidays that run this session
+std::unordered_set<std::uint32_t> AbsentEventCreatureSpawns();
+std::unordered_set<std::uint32_t> AbsentEventObjectSpawns();
 // World thread: the point's zone and area on its loaded map; false when the map is not loaded or the area unknown
 bool ResolveArea(std::uint32_t mapId, float x, float y, float z, std::uint32_t& zoneId, std::uint32_t& areaId);
 
