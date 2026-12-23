@@ -71,6 +71,7 @@ struct Rules
     bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
+    bool LastAll = true;     // then that half goes at once, shared by all that is in danger, and before their boss
 };
 
 // The captain's group before his house, from one look at the match to the next
@@ -83,6 +84,7 @@ struct Gathering
 
 namespace Detail
 {
+constexpr float WORTH_LAST_TOWER = 80.0f;  // or our captain: the fall ends the match
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
@@ -228,6 +230,21 @@ private:
         _tasks.erase(first + 1, _tasks.end());
     }
 
+    static bool InDanger(Node const& node)
+    {
+        return node.Tower && !node.Burnt && node.Assault != Side::Us &&
+               (node.Owner != Side::Us || node.Assault == Side::Them);
+    }
+
+    // Near the end half the side saves what would cost most of what is left; the other half goes on
+    int LastShare() const
+    {
+        auto const towers = std::ranges::count_if(
+            _field.Ours, [&](Node const& node) { return InDanger(node) && node.TurnsAtMs > _state.NowMs; });
+        int const inDanger = static_cast<int>(towers) + (_field.OurCaptain && _field.CaptainCalls ? 1 : 0);
+        return std::max(_hands / 2 / std::max(inDanger, 1), 1);
+    }
+
     void WinBack(Node const& node)
     {
         if (node.Burnt || (node.Owner == Side::Us && node.Assault != Side::Them))
@@ -239,38 +256,58 @@ private:
             return;
         }
 
-        int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
+        int hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
         // More than a third of the side for one place loses more than the place, until the match hangs on it
         int const usual = static_cast<int>(static_cast<float>(_hands) * _rules.RecallMost);
-        int const most = node.Tower && _field.Left <= _rules.FewLeft ? std::max(_hands / 2, usual) : usual;
+        bool const isLast = node.Tower && _field.Left <= _rules.FewLeft;
+        int const most = isLast ? std::max(_hands / 2, usual) : usual;
         if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
 
         constexpr float toTurnIt = 12.0f;
         float const left = node.TurnsAtMs > _state.NowMs ? (node.TurnsAtMs - _state.NowMs) / SECOND_MS : 0.0f;
-        if (node.Tower && SecondsFor(node.At, hands) + toTurnIt > left)
+        auto const inTime = [&](int number) { return SecondsFor(node.At, number) + toTurnIt <= left; };
+        if (node.Tower && !inTime(hands))
             return;
 
-        Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, hands,
-                         node.Tower ? WORTH_TOWER_BACK : WORTH_GRAVEYARD_BACK);
+        // Nobody may have seen how many hold it, and there is no second try
+        int const least = hands;
+        int const share = LastShare();
+        if (isLast && _rules.LastAll && share > hands && inTime(share))
+            hands = share;
+
+        Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, least,
+                         isLast && _rules.LastAll ? WORTH_LAST_TOWER
+                         : node.Tower             ? WORTH_TOWER_BACK
+                                                  : WORTH_GRAVEYARD_BACK);
         task.EndsAtMs = node.TurnsAtMs;
         task.End = TaskEnd::Relieved;
     }
 
     void SaveCaptain()
     {
-        if (!_rules.CaptainGuards || !_field.OurCaptain || !_field.CaptainCalls)
+        // Near the end his death costs most of what is left, or all of it
+        bool const isLast = _rules.LastAll && _field.Left <= _rules.FewLeft;
+        if ((!_rules.CaptainGuards && !isLast) || !_field.OurCaptain || !_field.CaptainCalls)
             return;
 
         Point const& at = *_field.OurCaptain;
         int const foes = Foes(at);
-        int const hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : Share(_rules.CaptainGuards);
+        int const usual = Share(std::max(_rules.CaptainGuards, _rules.RecallHands));
+        int hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : usual;
+        int const most = std::max(_hands / 2, 1);
         // He holds out for about a minute
         constexpr float holdsOut = 60.0f;
-        if (hands > std::max(_hands / 2, 1) || SecondsFor(at, hands) > holdsOut)
+        if (hands > most || SecondsFor(at, hands) > holdsOut)
             return;
 
-        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2, WORTH_OUR_CAPTAIN);
+        // One enemy alone can make him call: until somebody sees how many they are, a quarter of the side at the most
+        int const share = std::min(LastShare(), std::max(_hands / 4, 1));
+        if (isLast && !foes && share > hands && SecondsFor(at, share) <= holdsOut)
+            hands = share;
+
+        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2,
+                         isLast ? WORTH_LAST_TOWER : WORTH_OUR_CAPTAIN);
         task.End = TaskEnd::Relieved;
         task.Together = true;
     }
