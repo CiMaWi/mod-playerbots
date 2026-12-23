@@ -216,7 +216,20 @@ void Guesses()
               !HS::Wanted(*HR::Latest(old), busy, LOST + 3000) &&
               HS::Choose(*HR::Latest(memory), full, With(both, {}, true), LOST, Anywhere).atOnce &&
               HS::Wanted(*HR::Latest(memory), busy, LOST),
-          "a bot that fights an enemy it sees guesses, or does not cast at once");
+          "a bot that fights an enemy it sees guesses late, or does not cast at once");
+    HR::Memory fresh = Lost(10.0f, 0.0f);
+    Pass(fresh, {}, LOST + 2500);
+    std::array<HS::Area, 1> narrow{Storm()};
+    narrow[0].radius = 3.0f;
+    HS::Order const good = HS::Choose(*HR::Latest(fresh), full, busy, LOST + 2500, Anywhere);
+    Check(7,
+          good.answer == HS::Answer::Cast && !good.atOnce && good.share >= HS::SHARE_BUSY &&
+              HS::Wanted(*HR::Latest(fresh), busy, LOST + 2500),
+          "beside an enemy it sees the bot leaves out a good guess at a fresh loss");
+    HS::Order const poor = HS::Choose(*HR::Latest(fresh), full, With(narrow, {}, true), LOST + 2500, Anywhere);
+    HS::Order const calm = HS::Choose(*HR::Latest(fresh), full, With(narrow), LOST + 2500, Anywhere);
+    Check(13, calm.share < HS::SHARE_BUSY && calm.answer != HS::Answer::Wait && poor.answer == HS::Answer::Wait,
+          "a poor guess beside an enemy it sees");
     std::array const twins{Burst(), Burst()};
     Check(10, HS::Choose(*HR::Latest(old), full, With(twins), LOST + 3000, Anywhere).area == 0,
           "of equal spots the cheaper area");
@@ -521,7 +534,7 @@ struct MutantRow
     int rule;
 };
 
-constexpr std::array<MutantRow, 21> MUTANTS{{
+constexpr std::array<MutantRow, 22> MUTANTS{{
     {HS::Mutant::LateIsAtOnce, "LateIsAtOnce", 1},      {HS::Mutant::GapForgotten, "GapForgotten", 2},
     {HS::Mutant::ToldIsSeen, "ToldIsSeen", 3},          {HS::Mutant::ClearIgnored, "ClearIgnored", 4},
     {HS::Mutant::ClearByCentre, "ClearByCentre", 4},    {HS::Mutant::RangeIgnored, "RangeIgnored", 5},
@@ -532,7 +545,7 @@ constexpr std::array<MutantRow, 21> MUTANTS{{
     {HS::Mutant::CallsStartAnew, "CallsStartAnew", 11}, {HS::Mutant::CallsEndIt, "CallsEndIt", 11},
     {HS::Mutant::OpensFights, "OpensFights", 11},       {HS::Mutant::LandsLater, "LandsLater", 11},
     {HS::Mutant::KeepsGone, "KeepsGone", 11},           {HS::Mutant::NoNotice, "NoNotice", 12},
-    {HS::Mutant::NotesEarly, "NotesEarly", 12},
+    {HS::Mutant::NotesEarly, "NotesEarly", 12},         {HS::Mutant::BusyThin, "BusyThin", 13},
 }};
 
 template <class Run>

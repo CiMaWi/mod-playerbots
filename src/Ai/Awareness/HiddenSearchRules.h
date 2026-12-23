@@ -26,6 +26,9 @@ constexpr std::uint32_t NOTE_MS = 300;     // from the landing: by then an enemy
 constexpr std::uint32_t RETRY_MS = 500;
 constexpr std::uint32_t TOLD_REST_MS = 20000;  // calls do not start a new search each time
 constexpr float SHARE_LEAST = 0.10f;
+// Beside an enemy it sees the bot gives a cast at a guess only while the loss is fresh and the guess is good
+constexpr std::uint32_t BUSY_MS = 3000;
+constexpr float SHARE_BUSY = 0.25f;
 constexpr float CLEAR_YARDS = 3.0f;  // a unit beside the area may step into it
 constexpr float MANA_LEFT_PCT = 40.0f;
 constexpr std::size_t AREAS_MAX = 4;
@@ -43,6 +46,7 @@ enum class Mutant : std::uint8_t
     RangeIgnored,
     ReachIgnored,
     BusyGuesses,
+    BusyThin,
     ThinGoesOn,
     NoTimeLimit,
     NoCastLimit,
@@ -116,7 +120,7 @@ struct Clear
 struct Facts
 {
     HiddenRules::Point bot;
-    bool busy = false;  // the bot fights an enemy it sees: it casts at once or not at all
+    bool busy = false;  // the bot fights an enemy it sees: only a fresh loss and a good guess are worth a cast
     std::span<Area const> areas;
     std::span<Clear const> clear;
 };
@@ -156,6 +160,12 @@ struct Search
 };
 
 inline bool Reached(std::uint32_t atMs, std::uint32_t nowMs) { return static_cast<std::int32_t>(nowMs - atMs) >= 0; }
+
+// A guess is no use now: the bot has an enemy to fight, and the hidden one has had time to go anywhere
+inline bool TooBusy(HiddenRules::Record const& record, Facts const& facts, std::uint32_t nowMs)
+{
+    return facts.busy && Reached(record.lostMs + BUSY_MS, nowMs) && !Wrong(Mutant::BusyGuesses);
+}
 
 constexpr float PaceOf(HiddenRules::Hide hide)
 {
@@ -209,7 +219,8 @@ inline bool Wanted(HiddenRules::Record const& record, Facts const& facts, std::u
         return HoldsLast(record, area, spot, HiddenRules::YardsBetween(facts.bot.x, facts.bot.y, spot.x, spot.y),
                          nowMs);
     };
-    return facts.busy ? std::any_of(facts.areas.begin(), facts.areas.end(), holds) : !facts.areas.empty();
+    return TooBusy(record, facts, nowMs) ? std::any_of(facts.areas.begin(), facts.areas.end(), holds)
+                                         : !facts.areas.empty();
 }
 
 // The next cast. reach(Area const&, float x, float y): the ground and the line to a spot on it
@@ -229,7 +240,7 @@ Order Choose(HiddenRules::Record const& record, Skill const& skill, Facts const&
         if (HoldsLast(record, area, spot, flight, nowMs) && fits(area, spot.x, spot.y))
             return {Answer::Cast, i, true, spot.x, spot.y, HiddenRules::ShareAt(record, spot, area.radius, 4)};
     }
-    if (facts.busy && !Wrong(Mutant::BusyGuesses))
+    if (TooBusy(record, facts, nowMs))
         return {};
 
     Order order;
@@ -248,6 +259,9 @@ Order Choose(HiddenRules::Record const& record, Skill const& skill, Facts const&
             (Wrong(Mutant::LastAreaFirst) && best.share == order.share))
             order = {Answer::Cast, i, false, best.x, best.y, best.share};
     }
+    // Beside a visible enemy a poor guess ends nothing: the bot may stand better in a moment
+    if (facts.busy && order.share < SHARE_BUSY && !Wrong(Mutant::BusyThin))
+        return {};
     if (order.answer == Answer::Cast && order.share < SHARE_LEAST && !Wrong(Mutant::ThinGoesOn))
         order.answer = Answer::Over;
     return order;
