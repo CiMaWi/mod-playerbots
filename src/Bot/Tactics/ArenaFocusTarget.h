@@ -126,7 +126,7 @@ inline FocusAct ClassifyFocusAct(uint64 target, uint64 own, uint64 focus)
 
 // PlayerbotAI::CastSpell selects the cast's target and restores the selection after the cast: the earlier one, or for
 // a focus action none (the partner reads the bot's target, DT.12); else the cast's target stays selected, as before.
-// A focus action restores it this way also when the cast fails (a failed cast returns early)
+// A refused cast gives back the earlier selection, also none
 inline uint64 FocusSelectionAfterCast(uint64 before, uint64 castTarget, bool focusAct)
 {
     if (before != 0)
@@ -208,7 +208,7 @@ struct FocusTargetPick
 
 namespace ArenaFocusTargetTest
 {
-// `tactics selftest focus`'s G4e cases (pure; Tactics.cpp's RunFocusSelftest calls them, an offline harness too)
+// The G4e cases of tests/tactics-selftest's suite focus (pure)
 template <typename Check>
 void RunFocusTargetSelftest(Check&& check)
 {

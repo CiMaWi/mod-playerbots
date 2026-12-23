@@ -9,6 +9,7 @@
 #include "Awareness.h"
 #include "Creature.h"
 #include "FoodActions.h"
+#include "GatherPassBy.h"
 #include "Group.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
@@ -88,7 +89,12 @@ public:
 
         Player const* const player = victim->ToPlayer();
         if (!player)
+        {
+            // Economy EC9b: the bot's own hit on its kill on the way
+            if (PlayerbotAI* const botAI = BotOf(attacker))
+                GatherPassBy::NoteWayHit(botAI, victim->GetGUID());
             return;
+        }
         if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
         {
             botAI->Notify(BotEvents::Damage);

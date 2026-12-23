@@ -31,6 +31,7 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
+#include "BotKindRules.h"
 #include "BotStepRows.h"
 #include "EquipPushRecord.h"
 #include "BotRpgState.h"
@@ -54,6 +55,7 @@
 #include "Common.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
+#include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
 #include "Engine.h"
 #include "EventLog.h"
@@ -138,6 +140,7 @@
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "TestPlayer.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -1731,11 +1734,6 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
         aiObjectContext->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last area trigger")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last taxi")->Get().Set(nullptr);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")
-            ->Get()
-            ->setTarget(TravelMgr::instance().nullTravelDestination, TravelMgr::instance().nullWorldPosition, true);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setStatus(TRAVEL_STATUS_EXPIRED);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setExpireIn(1000);
         resetRpgState();
     }
 
@@ -3261,7 +3259,7 @@ bool PlayerbotAI::IsTank(Player* player, bool bySpec)
             break;
         case CLASS_DRUID:
             if (tab == DRUID_TAB_FERAL && (player->GetShapeshiftForm() == FORM_BEAR ||
-                                           player->GetShapeshiftForm() == FORM_DIREBEAR || player->HasAura(16931)))
+                                           player->GetShapeshiftForm() == FORM_DIREBEAR || !druid::PlaysCat(player)))
             {
                 return true;
             }
@@ -4364,8 +4362,8 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     ObjectGuid oldSel = bot->GetSelectedUnit() ? bot->GetSelectedUnit()->GetGUID() : ObjectGuid();
     // G4e: the own target before the cast (the focus act line, while the harness counts or the tactic is on here),
-    // and an action on the focus target (never the own target), which gives the selection back after the cast, a
-    // failed one too (FocusSelectionAfterCast)
+    // and an action on the focus target (never the own target), which gives the selection back after the cast
+    // (FocusSelectionAfterCast)
     bool const notesFocus = target != bot && (pvpTestCounting || TacticEnabledHere(TacticId::FocusTarget));
     bool const onFocus = tactics->focusState && tactics->focusState->Target.Is(target->GetGUID());
     ObjectGuid ownBefore;
@@ -4377,11 +4375,13 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     bool const focusAct = onFocus && ClassifyFocusAct(target->GetGUID().GetRawValue(), ownBefore.GetRawValue(),
                                                       tactics->focusState->Target.Pick.Guid) == FocusAct::Focus;
-    auto const restoreFocusSelection = [this, &oldSel, target, focusAct]()
+    // A refused cast gives back the selection it found: the steering layer keeps the walk to the target by it, so a bot
+    // left with itself selected would stand. With none found the bot's own target stays selected
+    auto const refuse = [this, &oldSel, target, focusAct]()
     {
-        if (focusAct)
-            bot->SetSelection(
-                ObjectGuid(FocusSelectionAfterCast(oldSel.GetRawValue(), target->GetGUID().GetRawValue(), true)));
+        if (oldSel || focusAct || target != aiObjectContext->GetValue<Unit*>("current target")->Get())
+            bot->SetSelection(oldSel);
+        return false;
     };
 
     bot->SetSelection(target->GetGUID());
@@ -4399,8 +4399,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             tactics->GetTurnState().NoteCastWait(target->GetGUID().GetRawValue(), getMSTime());
 
             SetNextCheckDelay(sPlayerbotAIConfig.NaturalFacing.CastRetryMs);
-            restoreFocusSelection();
-            return false;
+            return refuse();
         }
         // failWithDelay = true;
     }
@@ -4410,8 +4409,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (failWithDelay)
     {
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
-        restoreFocusSelection();
-        return false;
+        return refuse();
     }
 
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
@@ -4519,8 +4517,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         Steering::FightMoveRefused(this);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
-        restoreFocusSelection();
-        return false;
+        return refuse();
     }
 
     // spell->m_targets.SetUnitTarget(target);
@@ -4630,8 +4627,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             TellMasterNoFacing(out);
         }
 
-        restoreFocusSelection();
-        return false;
+        return refuse();
     }
     // if (spellInfo->Effects[0].Effect == SPELL_EFFECT_OPEN_LOCK || spellInfo->Effects[0].Effect ==
     // SPELL_EFFECT_SKINNING)
@@ -5303,10 +5299,16 @@ bool IsRealPlayer(Player* player)
 
 bool IsPersonPlayer(Player* player)
 {
-    // A client's player, or the headless test player (no PlayerbotAI); never a bot
     WorldSession const* session = player ? player->GetSession() : nullptr;
-    PlayerbotAI* ai = session ? GET_PLAYERBOT_AI(player) : nullptr;
-    return session && !(ai && ai->IsBotAI());
+    if (!session)
+        return false;
+
+    PlayerbotAI const* ai = GET_PLAYERBOT_AI(player);
+    bool const botAI = ai && ai->IsBotAI();
+    bool const headless = session->IsHeadless();
+    // Asked only for a headless session without a bot's AI: the test player, or a bot that is still logging in
+    bool const testPlayer = headless && !botAI && TestPlayerMgr::Instance().IsTestPlayer(player);
+    return BotKindRules::IsPerson(headless, testPlayer, botAI);
 }
 
 bool IsSelfBot(Player* player)
@@ -5515,21 +5517,6 @@ bool PlayerbotAI::IsOpposing(Player* player) { return IsOpposing(player->getRace
 bool PlayerbotAI::IsOpposing(uint8 race1, uint8 race2)
 {
     return (IsAlliance(race1) && !IsAlliance(race2)) || (!IsAlliance(race1) && IsAlliance(race2));
-}
-
-void PlayerbotAI::RemoveShapeshift()
-{
-    RemoveAura("bear form");
-    RemoveAura("dire bear form");
-    RemoveAura("moonkin form");
-    RemoveAura("travel form");
-    RemoveAura("cat form");
-    RemoveAura("flight form");
-    bot->RemoveAura(33943);  // The latter added for now as RemoveAura("flight form") currently does not work.
-    RemoveAura("swift flight form");
-    RemoveAura("aquatic form");
-    RemoveAura("ghost wolf");
-    // RemoveAura("tree of life");
 }
 
 // Mirrors Blizzard’s GetAverageItemLevel rules :
@@ -5812,6 +5799,7 @@ void PlayerbotAI::_fillGearScoreData(Player* player, Item* item, std::vector<uin
             (*gearScore)[SLOT_MAIN_HAND] = std::max((*gearScore)[SLOT_MAIN_HAND], level);
             break;
         case INVTYPE_SHIELD:
+        case INVTYPE_HOLDABLE:
         case INVTYPE_WEAPONOFFHAND:
             (*gearScore)[EQUIPMENT_SLOT_OFFHAND] = std::max((*gearScore)[EQUIPMENT_SLOT_OFFHAND], level);
             break;
@@ -5835,6 +5823,7 @@ void PlayerbotAI::_fillGearScoreData(Player* player, Item* item, std::vector<uin
             (*gearScore)[EQUIPMENT_SLOT_BODY] = std::max((*gearScore)[EQUIPMENT_SLOT_BODY], level);
             break;
         case INVTYPE_CHEST:
+        case INVTYPE_ROBE:
             (*gearScore)[EQUIPMENT_SLOT_CHEST] = std::max((*gearScore)[EQUIPMENT_SLOT_CHEST], level);
             break;
         case INVTYPE_WAIST:
@@ -5981,49 +5970,6 @@ std::string const PlayerbotAI::HandleRemoteCommand(std::string const command)
         return "constraints " + TestConstraints::Format(testConstraints);
     else if (command == "hold")
         return "hold " + TestConstraints::Format(testConstraints & TestConstraints::HOLD);
-    else if (command == "travel")
-    {
-        std::ostringstream out;
-
-        TravelTarget* target = GetAiObjectContext()->GetValue<TravelTarget*>("travel target")->Get();
-        if (target->getDestination())
-        {
-            out << "Destination = " << target->getDestination()->getName();
-
-            out << ": " << target->getDestination()->getTitle();
-
-            out << " v: " << target->getDestination()->getVisitors();
-
-            if (!(*target->getPosition() == WorldPosition()))
-            {
-                out << "(" << target->getPosition()->getAreaName() << ")";
-                out << " distance: " << target->getPosition()->distance(bot) << "y";
-                out << " v: " << target->getPosition()->getVisitors();
-            }
-        }
-
-        out << " Status = ";
-
-        if (target->getStatus() == TRAVEL_STATUS_NONE)
-            out << " none";
-        else if (target->getStatus() == TRAVEL_STATUS_PREPARE)
-            out << " prepare";
-        else if (target->getStatus() == TRAVEL_STATUS_TRAVEL)
-            out << " travel";
-        else if (target->getStatus() == TRAVEL_STATUS_WORK)
-            out << " work";
-        else if (target->getStatus() == TRAVEL_STATUS_COOLDOWN)
-            out << " cooldown";
-        else if (target->getStatus() == TRAVEL_STATUS_EXPIRED)
-            out << " expired";
-
-        if (target->getStatus() != TRAVEL_STATUS_EXPIRED)
-            out << " Expire in " << (target->getTimeLeft() / 1000) << "s";
-
-        out << " Retry " << target->getRetryCount(true) << "/" << target->getRetryCount(false);
-
-        return out.str();
-    }
     else if (command == "budget")
     {
         std::ostringstream out;

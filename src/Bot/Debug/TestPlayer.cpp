@@ -263,6 +263,40 @@ bool TestPlayerMgr::HandlePartyCommand(ChatHandler* handler, char const* args)
     return character->Party(handler, text);
 }
 
+bool TestPlayerMgr::HandleGuildChatCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string text(args ? args : "");
+    Character* character = Instance().Pick(handler, text);
+    if (!character)
+        return false;
+
+    if (text.find_first_not_of(" \t\n\r\f\v") == std::string::npos)
+        return Fail(handler, "Usage: .playerbots testplayer guild [as=<test player>] <text>");
+
+    return character->GuildChat(handler, text);
+}
+
+bool TestPlayerMgr::HandleChannelCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::size_t const colon = rest.find(':');
+    std::size_t const text = colon == std::string::npos ? colon : rest.find_first_not_of(' ', colon + 1);
+    if (colon == 0 || text == std::string::npos)
+        return Fail(handler, "Usage: .playerbots testplayer channel [as=<test player>] <channel name>: <text>");
+
+    return character->ChannelChat(handler, rest.substr(0, colon), rest.substr(text));
+}
+
 bool TestPlayerMgr::HandleGroupCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -574,6 +608,52 @@ bool TestPlayerMgr::Character::Party(ChatHandler* handler, std::string const& te
     packet << text;
     _session->HandleMessagechatOpcode(packet);
     handler->PSendSysMessage("Test player {} sent party chat: {}", _name, text);
+    return true;
+}
+
+bool TestPlayerMgr::Character::GuildChat(ChatHandler* handler, std::string const& text)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (!player->GetGuildId())
+        return Fail(handler, "The test player is in no guild");
+
+    uint32 const lang = player->GetTeamId() == TEAM_ALLIANCE ? LANG_COMMON : LANG_ORCISH;
+    WorldPacket packet(CMSG_MESSAGECHAT, 4 + 4 + text.size() + 1);
+    packet << uint32(CHAT_MSG_GUILD);
+    packet << lang;
+    packet << text;
+    _session->HandleMessagechatOpcode(packet);
+    handler->PSendSysMessage("Test player {} sent guild chat: {}", _name, text);
+    return true;
+}
+
+bool TestPlayerMgr::Character::ChannelChat(ChatHandler* handler, std::string const& channel, std::string const& text)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    // A client joins its zone's channels by itself and this session has none: join them as it would (silently, so
+    // Trade outside a city says nothing). The core names each one after the zone, so no name is sent.
+    for (uint32 const id : {static_cast<uint32>(ChatChannelId::GENERAL), static_cast<uint32>(ChatChannelId::TRADE),
+                            static_cast<uint32>(ChatChannelId::LOCAL_DEFENSE)})
+    {
+        WorldPacket join(CMSG_JOIN_CHANNEL);
+        join << id << uint8(1) << uint8(0) << std::string() << std::string();
+        _session->HandleJoinChannel(join);
+    }
+
+    uint32 const lang = player->GetTeamId() == TEAM_ALLIANCE ? LANG_COMMON : LANG_ORCISH;
+    WorldPacket packet(CMSG_MESSAGECHAT, 4 + 4 + channel.size() + 1 + text.size() + 1);
+    packet << uint32(CHAT_MSG_CHANNEL);
+    packet << lang;
+    packet << channel;
+    packet << text;
+    _session->HandleMessagechatOpcode(packet);
+    handler->PSendSysMessage("Test player {} sent to channel {}: {}", _name, channel, text);
     return true;
 }
 
@@ -1020,6 +1100,8 @@ void TestPlayerMgr::OnChatSent(ObjectGuid receiver, WorldPacket const& packet)
                           : type == CHAT_MSG_PARTY || type == CHAT_MSG_PARTY_LEADER ? "party"
                           : type == CHAT_MSG_WHISPER                                ? "whisper"
                           : type == CHAT_MSG_YELL                                   ? "yell"
+                          : type == CHAT_MSG_GUILD                                  ? "guild"
+                          : type == CHAT_MSG_CHANNEL                                ? "channel"
                                                                                     : nullptr;
     if (!channel)
         return;

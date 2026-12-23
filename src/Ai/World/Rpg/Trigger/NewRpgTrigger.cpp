@@ -11,6 +11,7 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "CraftVisit.h"
+#include "GatherPassBy.h"
 #include "GoalModel.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBook.h"
@@ -42,6 +43,8 @@ bool TripHeldTrigger::IsActive()
 }
 
 bool GhostTripHeldTrigger::IsActive() { return botAI->GetTravel().HoldsGhostTrip(); }
+
+bool KillOnTheWayTrigger::IsActive() { return GatherPassBy::HoldsKill(botAI); }
 
 bool FollowAboardTrigger::IsActive()
 {

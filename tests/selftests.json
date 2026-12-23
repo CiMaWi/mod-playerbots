@@ -17,6 +17,7 @@
         {
             "file": "auction-market-selftest.cpp",
             "includes": [
+                "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -28,7 +29,10 @@
             "needs": [
                 "{repo}/tests/fixtures/auction-market-night.txt",
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
-                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+                "{repo}/tests/fixtures/auction-reference-inputs.txt",
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/conf/playerbots.conf.dist"
             ],
             "success": "auction-market: \\d+ passed, 0 failed"
         },
@@ -82,6 +86,13 @@
                 "src/Bot"
             ],
             "success": "BANK selftest: \\d+ checks, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "bot-events-selftest.cpp",
@@ -160,7 +171,9 @@
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "counterexamples: 0\\b[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -168,7 +181,9 @@
             "file": "bridge-own-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -176,7 +191,9 @@
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -353,6 +370,14 @@
                 "src/Bot",
                 "src/Mgr/Travel",
                 "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "class-reagents-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Ai/Base/Value"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -634,6 +659,29 @@
             "success": "GATHER rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "glyph-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/conf/playerbots.conf.dist",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+            ],
+            "success": "glyph-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "equip-pass-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -778,6 +826,13 @@
             "success": "dispel-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "expected-damage-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "expected-damage: \\d+ passed, 0 failed"
+        },
+        {
             "file": "assembly-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -851,7 +906,9 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1529,10 +1586,14 @@
                 "src/Bot",
                 "src/Bot/Tactics",
                 "src/Util",
-                "{core}/src/common"
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
             ],
             "flags": [
-                "/O2"
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },
@@ -1617,6 +1678,16 @@
                 "src/Bot/Engine"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-warrior-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-warrior: \\d+ passed, 0 failed"
         },
         {
             "file": "spec-table-selftest.cpp",
@@ -1894,6 +1965,24 @@
                 "src/Ai/Class/Warrior/Table"
             ],
             "success": "spec-cast-at-me: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-death-knight-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table"
+            ],
+            "success": "spec-death-knight: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-finish-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Trigger"
+            ],
+            "success": "rogue-finish: \\d+ passed, 0 failed"
         },
         {
             "file": "warlock-tap-selftest.cpp",

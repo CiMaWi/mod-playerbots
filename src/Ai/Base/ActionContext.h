@@ -19,10 +19,8 @@
 #include "CcTacticStrategy.h"
 #include "ChangeStrategyAction.h"
 #include "ChangeTalentsAction.h"
-#include "CheckValuesAction.h"
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
-#include "ChooseTravelTargetAction.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
 #include "DestroyItemAction.h"
@@ -48,7 +46,6 @@
 #include "LootRollAction.h"
 #include "LosTacticStrategy.h"
 #include "MoveToRpgTargetAction.h"
-#include "MoveToTravelTargetAction.h"
 #include "MovementActions.h"
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
@@ -74,7 +71,6 @@
 #include "ShareQuestAction.h"
 #include "StayActions.h"
 #include "SuggestWhatToDoAction.h"
-#include "TravelAction.h"
 #include "UseBuffsStrategy.h"
 #include "UseItemAction.h"
 #include "VehicleActions.h"
@@ -95,9 +91,6 @@ public:
         creators["crpg"] = &ActionContext::crpg;
         creators["choose rpg target"] = &ActionContext::choose_rpg_target;
         creators["move to rpg target"] = &ActionContext::move_to_rpg_target;
-        creators["travel"] = &ActionContext::travel;
-        creators["choose travel target"] = &ActionContext::choose_travel_target;
-        creators["move to travel target"] = &ActionContext::move_to_travel_target;
         creators["move out of collision"] = &ActionContext::move_out_of_collision;
         creators["move random"] = &ActionContext::move_random;
         creators["attack"] = &ActionContext::melee;
@@ -191,7 +184,6 @@ public:
         creators["random bot update"] = &ActionContext::random_bot_update;
         creators["delay"] = &ActionContext::delay;
         creators["greet"] = &ActionContext::greet;
-        creators["check values"] = &ActionContext::check_values;
         creators["ra"] = &ActionContext::ra;
         creators["give food"] = &ActionContext::give_food;
         creators["give water"] = &ActionContext::give_water;
@@ -303,6 +295,7 @@ public:
         creators["new rpg wander npc"] = &ActionContext::new_rpg_wander_npc;
         creators["new rpg do quest"] = &ActionContext::new_rpg_do_quest;
         creators["new rpg attack quest target"] = &ActionContext::new_rpg_attack_quest_target;
+        creators["kill on the way"] = &ActionContext::kill_on_the_way;
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
         creators["new rpg outdoor pvp"] = &ActionContext::new_rpg_outdoor_pvp;
         creators["new rpg do gather"] = &ActionContext::new_rpg_do_gather;
@@ -326,12 +319,8 @@ private:
     static Action* crpg(PlayerbotAI* botAI) { return new CRpgAction(botAI); }
     static Action* choose_rpg_target(PlayerbotAI* botAI) { return new ChooseRpgTargetAction(botAI); }
     static Action* move_to_rpg_target(PlayerbotAI* botAI) { return new MoveToRpgTargetAction(botAI); }
-    static Action* travel(PlayerbotAI* botAI) { return new TravelAction(botAI); }
-    static Action* choose_travel_target(PlayerbotAI* botAI) { return new ChooseTravelTargetAction(botAI); }
-    static Action* move_to_travel_target(PlayerbotAI* botAI) { return new MoveToTravelTargetAction(botAI); }
     static Action* move_out_of_collision(PlayerbotAI* botAI) { return new MoveOutOfCollisionAction(botAI); }
     static Action* move_random(PlayerbotAI* botAI) { return new MoveRandomAction(botAI); }
-    static Action* check_values(PlayerbotAI* botAI) { return new CheckValuesAction(botAI); }
     static Action* greet(PlayerbotAI* botAI) { return new GreetAction(botAI); }
     static Action* drop_target(PlayerbotAI* botAI) { return new DropTargetAction(botAI); }
     static Action* attack_duel_opponent(PlayerbotAI* botAI) { return new AttackDuelOpponentAction(botAI); }
@@ -543,6 +532,7 @@ private:
     static Action* new_rpg_wander_npc(PlayerbotAI* botAI) { return new NewRpgWanderNpcAction(botAI); }
     static Action* new_rpg_do_quest(PlayerbotAI* botAI) { return new NewRpgDoQuestAction(botAI); }
     static Action* new_rpg_attack_quest_target(PlayerbotAI* botAI) { return new NewRpgAttackQuestTargetAction(botAI); }
+    static Action* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayAction(botAI); }
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }
     static Action* new_rpg_outdoor_pvp(PlayerbotAI* botAI) { return new NewRpgOutdoorPvpAction(botAI); }
     static Action* new_rpg_do_gather(PlayerbotAI* botAI) { return new NewRpgDoGatherAction(botAI); }

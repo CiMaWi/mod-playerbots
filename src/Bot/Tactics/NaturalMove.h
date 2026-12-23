@@ -687,7 +687,7 @@ inline bool TrackAimTrue(TrackBotState& state, float distance, float reach, floa
     return true;
 }
 
-// tactics selftest track (also the offline harness): the numbers by skill, the draws, the ring, then simulated chases
+// tests/tactics-selftest, suite track: the numbers by skill, the draws, the ring, then simulated chases
 // (a call every 100 ms, as the AI's checks) on a straight run, a circle and a zigzag: the prediction error falls with
 // skill, every level misses a sudden turn (at its first call after it and over the lag and a sample gap after it,
 // leading along the old heading), the turn rate helps on the circle and the pattern on the zigzag

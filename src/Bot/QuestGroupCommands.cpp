@@ -175,8 +175,8 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
         id, members, written, version, node, published && published->route ? published->route->orders.size() : 0,
         entry ? entry->jobs : 0, entry && entry->inFlight ? 1 : 0, entry ? entry->dropped : 0,
         entry ? entry->failed : 0, held.empty() ? "-" : held, entry ? static_cast<uint32>(entry->away) : 0,
-        entry ? entry->waits : 0, entry && entry->hold.WaitFromMs() ? 1 : 0, entry ? entry->hold.Left() : 0,
-        entry ? entry->hold.Held().node : 0, entry ? entry->stopEnds : 0, shares.empty() ? "-" : shares,
+        entry ? entry->waits : 0, entry && entry->stop.hold.WaitFromMs() ? 1 : 0, entry ? entry->stop.hold.Left() : 0,
+        entry ? entry->stop.hold.Held().node : 0, entry ? entry->stopEnds : 0, shares.empty() ? "-" : shares,
         waiting.empty() ? "-" : waiting, loot);
 
     std::string gaps;
@@ -214,7 +214,7 @@ bool QuestGroupBoard::HandleCheckCommand(ChatHandler* handler, char const* args)
         // take (present or away), and that has not taken the next share yet, still holds the stop just over
         else if (key == "stop" && !value.empty())
         {
-            uint32 const stop = entry ? entry->hold.Held().node : 0;
+            uint32 const stop = entry ? entry->stop.hold.Held().node : 0;
             uint32 mine = 0;
             bool between = false;
             if (entry)
@@ -313,10 +313,10 @@ bool QuestGroupBoard::HandleShowCommand(ChatHandler* handler, char const* args)
             for (auto const& [guid, mate] : entry->members)
                 if (mate.since && now - mate.since > ageMs)
                     ageMs = now - mate.since;
-            if (entry->hold.Held().node)
-                stopText = Acore::StringFormat("{} kind {} held {} ms", entry->hold.Held().node,
-                                               entry->heldFar ? "far" : "quest",
-                                               entry->hold.Held().begunMs ? now - entry->hold.Held().begunMs : 0);
+            if (entry->stop.hold.Held().node)
+                stopText = Acore::StringFormat(
+                    "{} kind {} held {} ms", entry->stop.hold.Held().node, entry->stop.heldFar ? "far" : "quest",
+                    entry->stop.hold.Held().begunMs ? now - entry->stop.hold.Held().begunMs : 0);
             if (Published const* published = entry->published.get())
                 for (size_t i = 0; i < published->roster.size() && i < published->sharedFrom.size(); ++i)
                     for (SharedFrom const& from : published->sharedFrom[i])

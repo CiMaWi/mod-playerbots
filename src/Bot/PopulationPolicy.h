@@ -479,10 +479,11 @@ enum RetireProtect : uint32_t
     RetireLadderRoster = 1u << 6,   // named in playerbots_ladder_roster
     RetireGrouped = 1u << 7,        // in a group (saved groups outlive a logout)
     RetireClone = 1u << 8,          // on a lab-bots clone account, or no account known
-    RetireRaidGuild = 1u << 9,      // in a raiding bot guild of the guild book (guilds WGU.6)
+    RetireCircle = 1u << 9,         // another bot of its circle holds a shared statement (BotCircleRules.h)
+    RetireRaidGuild = 1u << 10,     // in a raiding bot guild of the guild book (guilds WGU.6)
 };
 
-constexpr uint32_t RetireProtectBits = 10;
+constexpr uint32_t RetireProtectBits = 11;
 
 // One bot the pass looks at: its level, its highest acquaintance score with a real player and its protections
 struct RetireCandidate
@@ -601,8 +602,8 @@ inline std::vector<uint32_t> SelectRetirees(std::vector<RetireCandidate> const& 
 // The protections as text (log lines): "guild|friend|...", "score" when only the score protects
 inline std::string RetireReasons(uint32_t protect, uint32_t score, uint32_t maxScore)
 {
-    static char const* const names[RetireProtectBits] = {"online", "away",   "guild", "friend", "arena",
-                                                         "leader", "ladder", "group", "clone",  "raid"};
+    static char const* const names[RetireProtectBits] = {"online", "away",  "guild", "friend", "arena", "leader",
+                                                         "ladder", "group", "clone", "circle", "raid"};
     std::string text;
     for (uint32_t bit = 0; bit < RetireProtectBits; ++bit)
         if (protect & (1u << bit))

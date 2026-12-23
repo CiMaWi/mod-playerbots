@@ -1011,11 +1011,6 @@ void GuildBook::JudgeCharter(uint32 owner, uint32 now)
     // Its own guild or another's: the core ends its petition with either
     if (sCharacterCache->GetCharacterGuildIdByGuid(guid))
     {
-        // The core deletes the petition before its signatures, whose delete then finds none: a later petition with the
-        // same id would get them at a restart
-        CharacterDatabase.Execute(
-            "DELETE FROM petition_sign WHERE ownerguid = {} AND petition_id NOT IN (SELECT petition_id FROM petition)",
-            owner);
         RemoveCharter(owner);
         return;
     }
@@ -1461,20 +1456,11 @@ void GuildBook::TurnIn(Player* bot, ObjectGuid charter)
     if (bot->GetGuildId())
         return;
 
-    Petition const* petition = sPetitionMgr->GetPetition(charter);
-    uint32 const petitionId = petition ? petition->petitionId : 0;
     WorldPacket packet = PetitionPackets::TurnIn(charter);
     bot->GetSession()->HandleTurnInPetitionOpcode(packet);
     Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
     if (!guild)
         return;
-
-    // The core forgets the petition while it makes the guild and leaves the signatures' rows, which a later petition
-    // with the same id would get at a restart
-    CharacterDatabasePreparedStatement* stmt =
-        CharacterDatabase.GetPreparedStatement(CHAR_DEL_PETITION_SIGNATURE_BY_ID);
-    stmt->SetData(0, petitionId);
-    CharacterDatabase.Execute(stmt);
 
     AddEntry(bot, *guild);
     if (_charters.contains(bot->GetGUID().GetCounter()))

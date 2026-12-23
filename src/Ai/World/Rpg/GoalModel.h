@@ -916,7 +916,7 @@ private:
     // explorer's factor; the option's worth leaves that factor out
     void AddFarRoute(RoutePlan const& route)
     {
-        RoutePlan const* best = BestFarRoute(route, _bot.race, _bot.level);
+        RoutePlan const* best = _situation.noFar ? nullptr : BestFarRoute(route, _bot.race, _bot.level);
         if (!best)
             return;
         QuestOrder const& first = best->orders.front();
@@ -1807,9 +1807,10 @@ struct GoalPlan
     std::vector<std::uint32_t> earnStops;
     std::uint32_t gatherRefusedItem{0};  // Situation::gatherRefusedItem: the map thread's skip row (WR20c)
     float gatherRefusedLevels{0.0f};
-    std::uint32_t gatherBagsFull{0};  // Situation::gatherBagsFull: the map thread's skip row (WPC9)
-    std::uint32_t gatherUnarmed{0};   // Situation::gatherUnarmed: the map thread's skip row (WPC10)
-    RouteGaps routeGaps;              // the candidates the plan's goals left out for want of a route
+    std::uint32_t gatherBagsFull{0};                // Situation::gatherBagsFull: the map thread's skip row (WPC9)
+    std::uint32_t gatherUnarmed{0};                 // Situation::gatherUnarmed: the map thread's skip row (WPC10)
+    SessionOffer sessionOffer{SessionOffer::None};  // Situation::sessionOffer: a replaced session's end row (EC57)
+    RouteGaps routeGaps;                            // the candidates the plan's goals left out for want of a route
     // NR14: the own stops the plan found due, whose spawns the next snapshot seeks (Planner FillOwnStopsSeen): the
     // trainers for due class training or riding, the mount vendors for due riding. A wanted list its snapshot skipped
     // (ownStopsSkipped) left the due stop without a walk: the map thread asks for the next plan at once
@@ -1842,7 +1843,7 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
         return ClassQuests::Route::No;
-    float const count = record->xpBase ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
+    float const count = record->Counts() ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
     bool unknown = false;
     for (std::uint32_t const index : record->givers)
     {
@@ -2199,6 +2200,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.gatherRefusedLevels = situation.gatherRefusedLevels;
     plan.gatherBagsFull = situation.gatherBagsFull;
     plan.gatherUnarmed = situation.gatherUnarmed;
+    plan.sessionOffer = situation.sessionOffer;
     plan.trainersWanted = situation.training.due || situation.riding.due;
     plan.mountVendorsWanted = situation.riding.due;
     plan.strengthAsked = situation.strengthAsked;

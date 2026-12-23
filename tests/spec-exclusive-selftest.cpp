@@ -736,8 +736,8 @@ void Tables()
               size(paladin::ProtectionTable.View(), "seal of vengeance") == 5 &&
               size(paladin::HolyTable.View(), "seal of righteousness") == 5,
           "families: the seal families hold 6, 6, 5 and 5 rows (ret, offheal, prot, holy)");
-    Check(size(paladin::RetributionTable.View(), "devotion aura") == 7,
-          "families: the aura family holds its seven rows without Instead");
+    Check(size(paladin::RetributionTable.View(), "devotion aura") == 8,
+          "families: the aura family holds its eight rows without Instead");
     Check(size(hunter::BeastMasteryTable.View(), "aspect of the viper") == 8 &&
               size(hunter::MarksmanshipTable.View(), "aspect of the hawk") == 8 &&
               size(hunter::SurvivalTable.View(), "aspect of the pack") == 8,

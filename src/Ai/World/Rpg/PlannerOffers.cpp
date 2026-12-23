@@ -177,8 +177,8 @@ bool FriendOrGuildMate(Player* bot, uint32 asker)
 
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
 // takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
-// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. A
-// test's bot reads only its crew's offers (TestConstraints::ReadsOffer)
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties. An
+// isolated test bot reads only its crew's offers (TestConstraints::ReadsOffer)
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot, TestConstraints::Set constraints,
                                        uint32 crew)
 {

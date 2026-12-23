@@ -460,12 +460,51 @@ int main()
             leg.fareCopper = i == 1 ? 150 : 0;
             in.route.legs.push_back(leg);
         }
+        {
+            RouteInput town = in;
+            town.place = "Elwynn Forest";
+            RouteItems(town, items);
+            Check(items[0].name == "elwynn_forest" && Is(items[0], RouteRow::Total),
+                  "route: the total row carries the town's name");
+        }
         RouteItems(in, items);
-        Check(items.size() == 4 && items[0].name == "thunderbluff" && Is(items[0], RouteRow::Total) &&
+        Check(items.size() == 5 && items[0].name == "thunderbluff" && Is(items[0], RouteRow::Total) &&
                   items[0].value == 401 && items[0].extra == 150 && items[1].name == "walk" &&
                   items[2].name == "flight" && items[2].value == 101 && items[2].extra == 150 &&
-                  Is(items[3], RouteRow::Leg),
-              "route: total (seconds, fare), then the legs in order");
+                  Is(items[3], RouteRow::Leg) && Is(items[4], RouteRow::Way) &&
+                  items[4].text == BridgeTexts::Lookups::ROUTE_WAY_WOULD,
+              "route: total (seconds, fare), the legs in order, then that it is the way it would take");
+        {
+            RouteInput trip = in;
+            trip.goal = {1, 100.0f, 100.0f, 0.0f};
+            trip.tripEnd = {1, 110.0f, 100.0f, 0.0f};
+            for (float seconds : {10.0f, 200.0f, 30.0f, 40.0f})
+            {
+                TravelRoute::Leg leg;
+                leg.type = TravelRoute::LegType::Flight;
+                leg.seconds = seconds;
+                leg.fareCopper = 100;
+                trip.tripLegs.push_back(leg);
+            }
+            trip.tripLeg = 1;
+            trip.legGoneSeconds = 50;
+            trip.farePaid = true;
+            RouteItems(trip, items);
+            Check(
+                items.size() == 5 && Is(items[0], RouteRow::Total) && items[0].value == 220 && items[0].extra == 200 &&
+                    items[1].value == 150 && items[1].extra == 0 && items[3].value == 40 &&
+                    items[4].text == BridgeTexts::Lookups::ROUTE_WAY_TAKING,
+                "route: on its second of four legs to the place: three legs and the time left, the paid fare not due");
+            trip.tripEnd = {1, 300.0f, 100.0f, 0.0f};
+            RouteItems(trip, items);
+            Check(items[0].value == 401 && items.back().text == BridgeTexts::Lookups::ROUTE_WAY_WOULD,
+                  "route: a trip to another place gives the search's answer");
+            trip.tripEnd = trip.goal;
+            trip.tripLegs.clear();
+            trip.tripLeg = 0;
+            RouteItems(trip, items);
+            Check(items[0].value == 401, "route: a trip without legs gives the search's answer");
+        }
         for (std::uint32_t i = 0; i < 20; ++i)
             in.route.legs.push_back(in.route.legs.front());
         RouteItems(in, items);
@@ -630,6 +669,19 @@ int main()
         Check(manyItems.size() == NEEDS_SHOWN && manyItems.size() == Limit(BotStateTopic::Needs) &&
                   Is(manyItems[NEEDS_SHOWN - 2], NeedRow::Reserve) && Is(manyItems[NEEDS_SHOWN - 1], NeedRow::Saving),
               "needs: more needs than the cap are cut, the reserve and the saving entry kept");
+
+        // A market need reads as a search at the auction house, its price per unit; a vendor need beside it stays a
+        // purchase (mutant: the market order worded like the vendor's)
+        NeedList market;
+        market.needs.push_back(need(NeedOrder::Market, 1000, 1000, false, BREAD_ID));
+        market.needs.back().units = 2;
+        market.needs.push_back(need(NeedOrder::FoodWater, 800, 800, true, BREAD_ID));
+        std::vector<BotStateItem> const marketItems = make(market);
+        Check(marketItems[0].text == "I am looking for Good Bread at the auction house and would pay at most " +
+                                         UpkeepNeeds::Money(500) + " for each, the gold is set aside." &&
+                  marketItems[1].text.rfind("I must pay for Good Bread: ", 0) == 0 &&
+                  marketItems[1].text.find("auction house") == std::string::npos,
+              "needs: a market need is a search at the auction house, a vendor need is not");
 
         // One list: the topic's need entries are the command's needs, in its order
         NeedList both;
@@ -1037,6 +1089,17 @@ int main()
         Check(keys.size() == 4 && key("purpose") == "company" && key("aim") == "Protect the Frontier" &&
                   key("wish") == "errand" && key("wish_state") == "said",
               "group: the open keys purpose, aim, wish, wish_state");
+        Check(key("invited_to") == "-", "group: no invitation: no invited_to key");
+        {
+            GroupInput invited = in;
+            invited.invitedTo = "Vesna";
+            std::vector<StateKey> const more = GroupKeys(invited);
+            bool same = more.size() == keys.size() + 1;
+            for (std::size_t i = 0; same && i < keys.size(); ++i)
+                same = more[i].key == keys[i].key && more[i].value == keys[i].value;
+            Check(same && more.back().key == "invited_to" && std::get<std::string>(more.back().value) == "Vesna",
+                  "group: an open invitation: invited_to with the leader's name, last, the four unchanged");
+        }
         bool wellFormed = keys.size() <= 8;
         for (StateKey const& k : keys)
             wellFormed = wellFormed && !k.key.empty() && k.key.size() <= 24 && k.key[0] >= 'a' && k.key[0] <= 'z' &&

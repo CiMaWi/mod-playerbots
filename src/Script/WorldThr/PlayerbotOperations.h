@@ -656,6 +656,8 @@ public:
 
     bool Execute() override
     {
+        bool wanted = PlayerbotHolder::FinishPendingLogin(m_botGuid);
+
         // find and verify bot still exists
         Player* bot = ObjectAccessor::FindConnectedPlayer(m_botGuid);
         if (!bot)
@@ -666,14 +668,17 @@ public:
         {
             WorldSession* masterSession = sWorldSessionMgr->FindSession(m_masterAccountId);
             Player* masterPlayer = masterSession ? masterSession->GetPlayer() : nullptr;
-            if (masterPlayer)
-                holder = PlayerbotsMgr::instance().GetPlayerbotMgr(masterPlayer);
+            if (PlayerbotHolder* mgr = masterPlayer ? PlayerbotsMgr::instance().GetPlayerbotMgr(masterPlayer) : nullptr)
+                holder = mgr;
+            else
+                wanted = false;  // the master left meanwhile
         }
 
-        if (!holder)
-            return false;
-
+        // An unwanted bot logs in and out again: the logout needs the bot in a holder, with its AI
         holder->OnBotLogin(bot);
+        if (!wanted)
+            holder->LogoutPlayerBot(m_botGuid);
+
         return true;
     }
 
@@ -681,7 +686,8 @@ public:
     uint32 GetPriority() const override { return 100; }
     std::string GetName() const override { return "OnBotLogin"; }
 
-    bool IsValid() const override { return ObjectAccessor::FindConnectedPlayer(m_botGuid) != nullptr; }
+    // Always run: the pending login ends here even when the character is gone
+    bool IsValid() const override { return true; }
 
 private:
     ObjectGuid m_botGuid;

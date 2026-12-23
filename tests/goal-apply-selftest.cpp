@@ -2341,10 +2341,10 @@ void OrderToItsEnd()
     BotGoals leaves;
     Goals::Replan const sets = joined(meeting, false, leaves);
     BotGoals fights;
-    Goals::Replan const later = joined(meeting, true, fights);
+    Goals::Replan const inFight = joined(meeting, true, fights);
     Check(sets.verdict == Goals::ReplanVerdict::Switch && sets.chosen &&
               sets.chosen->kind == Goals::GoalKind::GuildMeet && OrderReplaced(leaves) &&
-              later.verdict == Goals::ReplanVerdict::Stay && later.deferred && !OrderReplaced(fights),
+              inFight.verdict == Goals::ReplanVerdict::Stay && inFight.deferred && !OrderReplaced(fights),
           "order: the guild's meeting replaces the running order too, and waits while its target is in hand");
 
     BotGoals goes = walking(a);
@@ -2525,6 +2525,11 @@ void GrindRules()
     all.insert(all.end(), {grind, bridgeGrind, moneySpot});
     std::size_t const breaks = GrindBreaks(GrindRuns, all);
     std::size_t const before = GrindBreaks(GrindRunsBefore, all);
+    // Economy EC9b: the named pick's gate opens only with every term, and opens nothing for "attack anything"
+    int named = 0;
+    for (int bits = 0; bits < 16; ++bits)
+        named += WayPickAllowed((bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0) != (bits == 7);
+    Check(named == 0, "grind gate: the kill on the way needs a led bot, the open world, no nofight and no sickness");
     std::printf("  grind ticks: %zu breaks now, %zu with the three old multipliers\n", breaks, before);
     Check(breaks == 0 && before > 0,
           "grind pick (WQ.45): a planner-led open-world bot picks a mob only under a chosen grind, not under "
@@ -3415,8 +3420,8 @@ void CompanyWish()
     Goals::Ranked meeting;
     meeting.ok = true;
     meeting.options.resize(2);
-    meeting.options[0].kind = GoalKind::GuildMeet;
-    meeting.options[1].kind = GoalKind::Errand;
+    meeting.options[0].kind = Goals::GoalKind::GuildMeet;
+    meeting.options[1].kind = Goals::GoalKind::Errand;
     Goals::Ranked behind = meeting;
     std::swap(behind.options[0], behind.options[1]);
     Check(Goals::AwaitedLeads(meeting, false) && !Goals::AwaitedLeads(meeting, true) &&

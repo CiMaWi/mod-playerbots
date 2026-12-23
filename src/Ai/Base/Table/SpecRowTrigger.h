@@ -60,6 +60,8 @@ private:
     // Resolves the row when the combat engine was rebuilt; false when the row does not stand in the bot's table
     bool Resolved();
     void Resolve();
+    // CF.203: big or not by the row's spell; still open while the spell reads unknown
+    void DecideCooldown();
     bool RuleHolds(uint32 now);
     bool TermHolds(spec::Term const& term, uint32 now);
     // CF.153: a long heal yields while a relieve row of the table is live and the patient can wait
@@ -84,6 +86,8 @@ private:
     spec::Row const* row = nullptr;
 
     KindRule::Rule rule;
+    // A big cooldown rule not decided yet (KC29): the row's spell read unknown when the row resolved; else nullptr
+    Value<uint32>* undecidedCooldown = nullptr;
     spec::Gate gate = spec::Gate::None;
     // A Heal row's yield (CF.153): the table's relieve rows, the heal's spell id and the patient's pick (CF.270)
     std::vector<SpecRowTrigger*> relieveRows;

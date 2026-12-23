@@ -19,6 +19,7 @@
 #include "GatherRateTypes.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "PlaceMemoryState.h"
 #include "QuestDef.h"
 #include "QuestOrderTypes.h"
 #include "Strategy.h"
@@ -91,6 +92,7 @@ struct NewRpgInfo
         uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
         uint32 creditAt{0};
         uint32 lastEngage{0};      // the last engage tick out of a fight
+        Planner::ChainUse chainUse{};
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
@@ -130,7 +132,7 @@ struct NewRpgInfo
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
-        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
+        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): since the last use or closed need, over all needs
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
         // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
         // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
@@ -204,6 +206,7 @@ struct NewRpgInfo
         // and way then, the stops it took and resolved; the status's end enters it in the tally
         uint32 spanStartMs{0};
         GatherRate::Span span;
+        GatherPlaces::Visit visit;  // what a greedy bot's memory of places notes of it (economy EC36b)
     };
     // RPG_DO_FISH: a fishing trip (professions WR16b, NewRpgDoFish.h): the place the order or plan named, the stand
     // probed there and the water it faces, what the pole replaced, the casts so far
