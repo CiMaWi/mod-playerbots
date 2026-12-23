@@ -76,8 +76,8 @@ struct Rules
     int CompanyHands = 0;     // at most so many gather before they go to a gate with the engines; 0: each goes at once
     int SecondLaneHands = 0;  // so many keep the other lane busy; 0: nobody
     int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
-    int SallyHands = 0;       // at most so many gather behind the gate before they go out; 0: each goes at once
-    bool SalliesOut = false;  // the guards of a gate meet who shoots at it instead of waiting behind it
+    int SallyHands = 9;       // at most so many gather behind the gate before they go out; 0: each goes at once
+    bool SalliesOut = true;   // the guards of a gate meet who shoots at it instead of waiting behind it
 };
 
 // The lines of gates from the beach inwards

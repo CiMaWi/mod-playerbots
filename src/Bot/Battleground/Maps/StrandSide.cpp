@@ -124,15 +124,18 @@ private:
         Strand::Rules rules;
         int const defence = variant % 10;
         int const attack = variant / 10;
-        rules.SalliesOut = defence == 1 || defence == 2 || defence == 8;
-        if (defence >= 7)
-            rules.SallyHands = 9;
-
-        if (defence >= 2)
-            rules.HunterShare = defence == 6 ? 2 : defence == 8 ? 3 : 1;
-
-        if (defence == 4 || defence == 5)
+        // As it was before: whoever is no hunter waits behind the gate, and nobody for the others
+        if (defence == 1)
+        {
+            rules.SalliesOut = false;
+            rules.SallyHands = 0;
+        }
+        else if (defence == 2 || defence == 3)
+            rules.HunterShare = defence - 1;
+        else if (defence == 4 || defence == 5)
             rules.Gunners = 5 - defence;
+        else if (defence == 6 || defence == 7)
+            rules.SallyHands = defence == 6 ? 6 : 12;
 
         if (attack == 1 || attack == 2)
             rules.GraveyardHands = (attack - 1) * 2;
