@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "ObjectGuid.h"
 #include "StallNet.h"
 
 namespace Planner::GoalApply
@@ -63,6 +64,14 @@ inline AskClass AskClassOf(bool first, uint8 why)
     return why & ASK_STATUS_END ? AskClass::StatusEnd : AskClass::Other;
 }
 
+// A "wait here" of the bridge and who asked for it (groups-3 GC25); PlayerbotBridge::EndStayIfOver ends it
+struct StayOrder
+{
+    ObjectGuid asker;  // empty: no wait of the bridge's
+    uint32 sinceMs{0};
+    bool shared{false};  // the asker was in the bot's group when it asked (GC.24)
+};
+
 struct BotState
 {
     uint32 stateVersion{0};  // counts the bot's situation changes; a result of an older version is not used
@@ -94,6 +103,8 @@ struct BotState
     bool stalled{false};  // questing-4 QU35: the stall net asked (StepStallNet), a breaking moment too
     StallNet stallNet;    // its window
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
+    // The bridge's "wait here" the bot holds, any bot's (GC25); the next AI check ends one without the strategy
+    StayOrder stayOrder;
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
     // (NewRpgInternal::KeepKillValues); null: none built yet
     std::shared_ptr<Planner::QuestFields::KillValues const> killValues;

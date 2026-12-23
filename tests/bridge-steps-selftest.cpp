@@ -16,6 +16,7 @@
 #include "BridgeAbilities.h"
 #include "BridgeIntentEffect.h"
 
+using PlayerbotBridge::EndsStay;
 using PlayerbotBridge::Intent;
 using PlayerbotBridge::PartnerRefusal;
 using PlayerbotBridge::Refusal;
@@ -43,6 +44,23 @@ constexpr uint64_t Joined = 0x1F10000000000042ull;
 
 int main()
 {
+    // GC25: every act either ends a "wait here" or is one a standing bot carries out
+    Intent const standing[] = {Intent::Stay,         Intent::PausePlan, Intent::WishHold, Intent::Emote,
+                               Intent::Roll,         Intent::Ready,     Intent::Mark,     Intent::Formation,
+                               Intent::FocusHealing, Intent::Cast,      Intent::UseItem,  Intent::ShareQuest,
+                               Intent::AcceptQuest};
+    for (int act = 0; act <= static_cast<int>(Intent::GroupAim); ++act)
+    {
+        Intent const operation = static_cast<Intent>(act);
+        bool keeps = false;
+        for (Intent const one : standing)
+            keeps = keeps || one == operation;
+
+        char label[64];
+        std::snprintf(label, sizeof(label), "act %d %s a stay", act, keeps ? "keeps" : "ends");
+        Check(EndsStay(operation) != keeps, label);
+    }
+
     Check(StepScope(Intent::JoinGroup, Result::Applied, Captured, Joined) == Joined,
           "an applied join: the next step checks the joined group");
     Check(StepScope(Intent::JoinGroup, Result::Rejected, Captured, Joined) == Captured,

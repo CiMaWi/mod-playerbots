@@ -41,6 +41,7 @@
 #include "EventLog.h"
 #include "Formations.h"
 #include "FriendMgr.h"
+#include "GoalInterface.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "InviteToGroupAction.h"
@@ -51,6 +52,8 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PlannerBotState.h"
+#include "PlannerService.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "PositionAction.h"
@@ -189,11 +192,40 @@ Result RunCommand(Action& action, char const* command, std::string const& param,
 // too). Execute admitted only a partner of the bot's group outside battlegrounds, so the bot is grouped.
 Result FollowOnce(ActFacts const& act, Refusal& why) { return PersonFollow(act.Ai, act.Partner, why); }
 
-// The "stay" command (StayChatShortcutAction); a masterless bot stays for its requester.
+// The "stay" command (StayChatShortcutAction); a masterless bot stays for its requester. The bot's plan pauses with
+// it for as long as it stays (GC.23); a bot outside the planner's scope has none and only stands.
 Result StayOnce(PlayerbotAI* ai, Player* partner)
 {
     StayChatShortcutAction stay(ai);
-    return RunCommand(stay, "stay", "", partner);
+    Result const result = RunCommand(stay, "stay", "", partner);
+    if (result != Result::Applied)
+        return result;
+
+    Player* bot = ai->GetBot();
+    Group* group = bot->GetGroup();
+    ai->planner.stayOrder = {partner->GetGUID(), getMSTime(), group && group->IsMember(partner->GetGUID())};
+    if (Planner::BridgeGoal(ai, bot, BridgeOrder::Pause, "", 0) == BridgeAnswer::Done && ai->planner.goals)
+        ai->planner.goals->stayPause = true;
+
+    return result;
+}
+
+// GC25: the bot stops waiting: "stay" leaves both engines ("follow", which it pushed out, comes back), the spots are
+// forgotten and the stay's pause of the plan ends. No goal is touched.
+void EndStay(PlayerbotAI* ai)
+{
+    ai->planner.stayOrder = {};
+    if (ai->HasStrategy("stay", BOT_STATE_NON_COMBAT) || ai->HasStrategy("stay", BOT_STATE_COMBAT))
+    {
+        ai->ChangeStrategy("-stay,+follow", BOT_STATE_NON_COMBAT);
+        ai->ChangeStrategy("-stay", BOT_STATE_COMBAT);
+        PositionsResetAction positions(ai, "stay end");
+        positions.ResetReturnPosition();
+        positions.ResetStayPosition();
+    }
+
+    if (ai->planner.goals)
+        Planner::GoalApply::EndStayPause(*ai->planner.goals);
 }
 
 // Moves away once from the bot's own opponent (its "current target" value, never wire data). Not the group-member
@@ -1417,6 +1449,18 @@ Result PersonFollow(PlayerbotAI* ai, Player* partner, Refusal& why)
     return RunCommand(follow, "follow", "", partner);
 }
 
+void EndStayIfOver(PlayerbotAI* ai)
+{
+    Planner::StayOrder const& order = ai->planner.stayOrder;
+    Player* bot = ai->GetBot();
+    Player* asker = ObjectAccessor::FindConnectedPlayer(order.asker);
+    Group* group = bot->GetGroup();
+    bool const askerWith = asker && group && group->IsMember(order.asker);
+    if (!ai->HasStrategy("stay", BOT_STATE_NON_COMBAT) ||
+        Planner::GoalApply::StayOver(order.shared, askerWith, order.sinceMs, getMSTime()))
+        EndStay(ai);
+}
+
 Result Execute(PostMapJoin const& phase, std::span<Order const> steps, std::function<bool()> const& authorize,
                std::vector<StepOutcome>* outcomes)
 {
@@ -1824,7 +1868,18 @@ Result RunRow(AbilityRow const& row, ActFacts& act, Refusal& why)
         return Refuse(why, reason);
 
     QuietScope const quiet;
-    return row.Effect(act, why);
+    // GC25: a waiting bot's own stay refuses a pull and holds an attack, so those two end it before their effect; any
+    // other act that moves the bot ends it once it applied. A refused order leaves the bot waiting.
+    Intent const operation = row.Operation;
+    bool const fights = operation == Intent::Attack || operation == Intent::Pull;
+    if (fights)
+        EndStay(act.Ai);
+
+    Result const result = row.Effect(act, why);
+    if (!fights && EndsStay(operation) && (result == Result::Applied || why == Refusal::AlreadyThere))
+        EndStay(act.Ai);
+
+    return result;
 }
 
 // How many of a parameter's two forms, id and name, an order fills: one for a row that takes it, else none.

@@ -1005,6 +1005,7 @@ struct BotGoals
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
+    bool stayPause{false};              // the pause belongs to a "wait here" and lasts as long as it (GC25)
     std::uint32_t publishedChanges{0};  // the slot's change count and the pause as last published (MarkPublished)
     bool publishedPaused{false};
     bool shortOpen{false};  // a NeedShort window is open: the plans taken since its begin had a shortfall
@@ -3164,6 +3165,7 @@ inline bool TakeBridgeGoal(BotGoals& goals, Active goal)
     if (!goals.slot.Set(std::move(goal)))
         return false;
     goals.paused = false;
+    goals.stayPause = false;
     return true;
 }
 
@@ -3178,19 +3180,40 @@ inline bool BridgePause(BotGoals& goals, bool pause, std::uint32_t nowMs)
         goals.slot.Cancel(Source::Bridge);
         goals.run.running = false;
     }
+    // A pause_plan told to a waiting bot keeps the stay's pause: the wait holds until the next order (GC.23)
+    goals.stayPause = pause && goals.stayPause;
     goals.paused = pause;
     goals.pausedMs = pause ? nowMs : 0;
     goals.situationChanged = goals.situationChanged || !pause;
     return pause || bridgeGoal;
 }
 
-// An idle bot's plan is still paused; a pause older than PAUSE_MS ends here
-inline bool StillPaused(BotGoals& goals, std::uint32_t nowMs)
+// An idle bot's plan is still paused. A stay's pause lasts while the bot stays (stays: it has the strategy "stay");
+// any other pause older than PAUSE_MS ends here
+inline bool StillPaused(BotGoals& goals, std::uint32_t nowMs, bool stays)
 {
-    if (goals.paused && nowMs - goals.pausedMs < PAUSE_MS)
+    if (goals.paused && (goals.stayPause ? stays : nowMs - goals.pausedMs < PAUSE_MS))
         return true;
     goals.paused = false;
+    goals.stayPause = false;
     return false;
+}
+
+// GC25: the stay is over. Only its own pause ends, and no goal is touched: the order that ended the stay may have set
+// one
+inline void EndStayPause(BotGoals& goals)
+{
+    if (!goals.stayPause)
+        return;
+    goals.stayPause = false;
+    goals.paused = false;
+    goals.situationChanged = true;
+}
+
+// GC.24: a wait asked from the bot's group ends when the asker is offline or gone from it; any other lasts PAUSE_MS
+inline bool StayOver(bool shared, bool askerWith, std::uint32_t sinceMs, std::uint32_t nowMs)
+{
+    return shared ? !askerWith : nowMs - sinceMs >= PAUSE_MS;
 }
 
 // The published view no longer shows the bot's slot or pause: a goal's end or a pause's end publishes at the next

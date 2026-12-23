@@ -193,6 +193,9 @@ Refusal DungeonNamed(std::string const& name, uint32_t& dungeonId);
 // company keeps the person in follow reach, in another group a bridge goal to the person, never a master; an alt
 // takes the person as master. World thread
 Result PersonFollow(PlayerbotAI* ai, Player* person, Refusal& why);
+// Groups-3 GC25: for a bot holding a "wait here", ends it when the strategy is gone or GC.24's end has come
+// (GoalApply::StayOver). The bot's own AI check
+void EndStayIfOver(PlayerbotAI* ai);
 
 bool Takes(AbilityRow const& row, OrderField field);
 // The row's parameter carried in the field; null for none.

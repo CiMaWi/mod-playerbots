@@ -210,6 +210,49 @@ constexpr uint64_t StepScope(Intent operation, Result result, uint64_t scope, ui
     return operation == Intent::JoinGroup && result == Result::Applied ? botGroup : scope;
 }
 
+// GC25 (GC.23): whether the act ends a "wait here": every order a standing bot cannot carry out does. A new verb must
+// choose (no default: the selftest build fails on a verb left out).
+constexpr bool EndsStay(Intent operation)
+{
+    switch (operation)
+    {
+        case Intent::Stay:
+        case Intent::PausePlan:
+        case Intent::WishHold:
+        case Intent::Emote:
+        case Intent::Roll:
+        case Intent::Ready:
+        case Intent::Mark:
+        case Intent::Formation:
+        case Intent::FocusHealing:
+        case Intent::Cast:
+        case Intent::UseItem:
+        case Intent::ShareQuest:
+        case Intent::AcceptQuest:
+            return false;
+        case Intent::Follow:
+        case Intent::Flee:
+        case Intent::Pull:
+        case Intent::GoTo:
+        case Intent::Quest:
+        case Intent::Errands:
+        case Intent::SetHearth:
+        case Intent::GrindHere:
+        case Intent::GatherHere:
+        case Intent::MeetAt:
+        case Intent::ResumePlan:
+        case Intent::LeaveGroup:
+        case Intent::JoinGroup:
+        case Intent::Attack:
+        case Intent::WishGo:
+        case Intent::TakeSeat:
+        case Intent::GroupAim:
+            return true;
+    }
+
+    return true;
+}
+
 // LC.3: the acts that are speech. A new verb is none until it is named here.
 constexpr bool IsSpeech(Intent operation) { return operation == Intent::Emote; }
 

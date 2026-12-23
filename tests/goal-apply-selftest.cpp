@@ -5539,12 +5539,58 @@ int main()
         Check(BridgePause(pausing, true, 1000) && !pausing.slot.Query().Is() && pausing.paused &&
                   !pausing.run.running && !pausing.stalled,
               "a pause ends the planner's goal without a stall");
-        Check(StillPaused(pausing, 1000 + PAUSE_MS - 1) && pausing.paused, "a paused bot waits");
-        Check(!StillPaused(pausing, 1000 + PAUSE_MS) && !pausing.paused, "a pause ends by itself after PAUSE_MS");
+        Check(StillPaused(pausing, 1000 + PAUSE_MS - 1, false) && pausing.paused, "a paused bot waits");
+        Check(!StillPaused(pausing, 1000 + PAUSE_MS, false) && !pausing.paused,
+              "a pause ends by itself after PAUSE_MS");
         BotGoals wrapped;
         BridgePause(wrapped, true, 0xFFFFFF00u);
-        Check(StillPaused(wrapped, 0xFFFFFF80u) && StillPaused(wrapped, 0x100u),
+        Check(StillPaused(wrapped, 0xFFFFFF80u, false) && StillPaused(wrapped, 0x100u, false),
               "the pause's age survives the clock's wrap");
+
+        // GC25: a "wait here" pauses the plan for as long as the bot stays, and only the stay's own end frees it
+        BotGoals staying;
+        staying.slot.Set(GoalOf(Goals::GoalKind::Quest, 1, Source::Planner));
+        BridgePause(staying, true, 1000);
+        staying.stayPause = true;
+        Check(StillPaused(staying, 1000 + 3 * PAUSE_MS, true) && staying.paused,
+              "a stay's pause holds past ten minutes (mutant: the bot walks off a wait)");
+        Check(!StillPaused(staying, 1001, false) && !staying.paused && !staying.stayPause,
+              "a stay's pause ends with the strategy");
+        BotGoals plain;
+        BridgePause(plain, true, 1000);
+        Check(!StillPaused(plain, 1000 + PAUSE_MS, true), "pause_plan ends after ten minutes also for a standing bot");
+        BotGoals both;
+        BridgePause(both, true, 1000);
+        both.stayPause = true;
+        BridgePause(both, true, 2000);
+        Check(both.stayPause && StillPaused(both, 2000 + PAUSE_MS, true),
+              "pause_plan told to a waiting bot keeps the stay's pause");
+        BridgePause(both, false, 3000);
+        Check(!both.paused && !both.stayPause, "a resume ends a stay's pause");
+        BotGoals freed;
+        BridgePause(freed, true, 1000);
+        freed.stayPause = true;
+        Check(TakeBridgeGoal(freed, go) && !freed.stayPause, "a goal order ends the stay's pause");
+        EndStayPause(freed);
+        Check(freed.slot.Query().source == Source::Bridge && freed.slot.Query().kind == go.kind,
+              "a goal order after a stay keeps its new goal (mutant: the stay's end resumes and cancels it)");
+        BotGoals released;
+        BridgePause(released, true, 1000);
+        released.stayPause = true;
+        released.situationChanged = false;
+        EndStayPause(released);
+        Check(!released.paused && !released.stayPause && released.situationChanged,
+              "a stay's end frees the plan and asks for a fresh one");
+        BotGoals paused;
+        BridgePause(paused, true, 1000);
+        EndStayPause(paused);
+        Check(paused.paused, "an order that ends no stay's pause leaves pause_plan alone");
+
+        Check(!StayOver(true, true, 1000, 1000 + 3 * PAUSE_MS), "a wait asked from the group lasts while he is there");
+        Check(StayOver(true, false, 1000, 1001), "it ends when he is offline or gone from the group");
+        Check(!StayOver(false, false, 1000, 1000 + PAUSE_MS - 1) && StayOver(false, true, 1000, 1000 + PAUSE_MS),
+              "a wait asked from outside the group lasts ten minutes at most");
+        Check(!StayOver(false, false, 0xFFFFFF00u, 0x100u), "the wait's age survives the clock's wrap");
 
         // The published view: OnIdle publishes a stale one, also for a bot that then waits for its plan
         BotGoals viewed;
@@ -5561,8 +5607,9 @@ int main()
         Check(!ViewStale(viewed), "an empty slot's end changes nothing");
         BridgePause(viewed, true, 100);
         MarkPublished(viewed);
-        Check(StillPaused(viewed, 100 + PAUSE_MS - 1) && !ViewStale(viewed), "a pause that goes on keeps the view");
-        Check(!StillPaused(viewed, 100 + PAUSE_MS) && ViewStale(viewed),
+        Check(StillPaused(viewed, 100 + PAUSE_MS - 1, false) && !ViewStale(viewed),
+              "a pause that goes on keeps the view");
+        Check(!StillPaused(viewed, 100 + PAUSE_MS, false) && ViewStale(viewed),
               "a pause's end by itself makes the view stale (mutant: the bot stays busy)");
         BotGoals resumed;
         TakeBridgeGoal(resumed, grind);
