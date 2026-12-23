@@ -169,6 +169,13 @@ private:
         // Whoever has nothing better goes for their captain first
         if (variant == 1)
             rules.CaptainHands = 40;
+        // Whoever rides back goes in one strong group
+        else if (variant == 2)
+        {
+            rules.RecallHands = 12;
+            rules.RecallMost = 0.6f;
+            rules.RecallsAsOne = true;
+        }
 
         return rules;
     }

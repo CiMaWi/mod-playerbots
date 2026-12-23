@@ -168,6 +168,27 @@ void TestTowers()
     field.Middle.Owner = Side::Us;
     field.Middle.TurnsAtMs = 200000;
     Check(Find(Tasks(Army(40, {600, 0}), field), TaskKind::Relieve, MIDDLE), "and won back");
+
+    field = Opening();
+    field.Ours[0].Assault = field.Ours[1].Assault = Side::Them;
+    field.Ours[0].TurnsAtMs = 200000;
+    field.Ours[1].TurnsAtMs = 100000;
+    Alterac::Rules rules = Spread();
+    rules.RecallHands = 12;
+    rules.RecallMost = 0.6f;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
+          "two places, two groups");
+    rules.RecallsAsOne = true;
+    tasks = Tasks(Army(40, {500, 0}), field, rules);
+    Task const* const together = Find(tasks, TaskKind::Relieve, OUR_TOWER);
+    Check(together && together->Wanted == 12 && !Find(tasks, TaskKind::Relieve, OUR_GRAVEYARD),
+          "as one: all of them for the tower first");
+    state = Army(40, {500, 0});
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 20 : 0), 0, 0, 0}; };
+    tasks = Tasks(state, field, rules);
+    Check(Find(tasks, TaskKind::Relieve, OUR_TOWER) && Find(tasks, TaskKind::Relieve, OUR_TOWER)->Wanted == 21,
+          "as one: also against half their side");
 }
 
 void TestBoss()

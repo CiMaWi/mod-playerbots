@@ -64,6 +64,8 @@ struct Rules
     float FirmYards = 1.0f;           // while the time of one runs, the next is no farther from it; 0: anywhere
     float BossShare = 0.5f;           // of the side, gathered before it goes in
     uint32_t CaptainWaitsMs = 90000;  // of the group for the rest of it, three waves
+    float RecallMost = 0.334f;        // of the side, for one place of ours
+    bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
 };
 
@@ -108,8 +110,13 @@ public:
         if (!_hands)
             return {};
 
-        for (Node const& node : _field.Ours)
-            WinBack(node);
+        if (_rules.RecallsAsOne)
+            WinBackAsOne();
+        else
+        {
+            for (Node const& node : _field.Ours)
+                WinBack(node);
+        }
 
         SaveCaptain();
         if (_rules.MineHands && !_field.MineIsOurs)
@@ -186,6 +193,25 @@ private:
             Add(TaskKind::Take, node.Id, node.At, hands, 1, WORTH_MIDDLE);
     }
 
+    // Five for each of three places meet the same enemies one after the other
+    void WinBackAsOne()
+    {
+        size_t const before = _tasks.size();
+        for (Node const& node : _field.Ours)
+            WinBack(node);
+
+        auto const first = _tasks.begin() + static_cast<std::ptrdiff_t>(before);
+        if (std::distance(first, _tasks.end()) < 2)
+            return;
+
+        // A tower before a graveyard, then the one whose time runs out first: those behind it can still be reached
+        auto const next =
+            std::ranges::min_element(first, _tasks.end(), [](Task const& a, Task const& b)
+                                     { return std::pair(-a.Worth, a.EndsAtMs) < std::pair(-b.Worth, b.EndsAtMs); });
+        std::iter_swap(first, next);
+        _tasks.erase(first + 1, _tasks.end());
+    }
+
     void WinBack(Node const& node)
     {
         if (node.Burnt || (node.Owner == Side::Us && node.Assault != Side::Them))
@@ -199,7 +225,8 @@ private:
 
         int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
         // More than a third of the side for one place loses more than the place, until the match hangs on it
-        int const most = node.Tower && _field.Left <= _rules.FewLeft ? _hands / 2 : _hands / 3;
+        int const usual = static_cast<int>(static_cast<float>(_hands) * _rules.RecallMost);
+        int const most = node.Tower && _field.Left <= _rules.FewLeft ? std::max(_hands / 2, usual) : usual;
         if (hands > std::max(most, Share(_rules.RecallHands)))
             return;
 
