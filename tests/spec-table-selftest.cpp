@@ -1812,7 +1812,8 @@ void TestPaladinIdle()
     Check(wrong.empty(), what + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
-// KC.230, KC.231: Retribution and Protection switch to Seal of Wisdom below 30 % mana; no combat row for Crusader Aura
+// KC.230, KC.231: Retribution and Protection switch to Seal of Wisdom below 30 % mana; Devotion Aura stands in under
+// "bcast" until Concentration Aura is known; no combat row for Crusader Aura
 void TestPaladinSealAndAura()
 {
     std::vector<std::string> wrong;
@@ -1820,6 +1821,7 @@ void TestPaladinSealAndAura()
                                          paladin::ProtectionTable.View(), paladin::HolyTable.View()})
     {
         std::string const name(table.name);
+        size_t concentration = table.count, devotion = table.count;
         bool lowLine = false;
         for (size_t i = 0; i < table.count; ++i)
         {
@@ -1827,14 +1829,21 @@ void TestPaladinSealAndAura()
             if (row.action == "seal of wisdom" && row.whenCount == 1 && row.when[0].atom == spec::Atom::PowerBelow &&
                 row.when[0].number == 30)
                 lowLine = true;
+            if (row.action == "concentration aura")
+                concentration = i;
+            if (row.action == "devotion aura" && row.option == "bcast" && row.needCount == 1 &&
+                row.needs[0].need == spec::Need::NotKnows && row.needs[0].spell == "concentration aura")
+                devotion = i;
             if (row.action == "crusader aura")
                 wrong.push_back(name + ": no Crusader Aura row");
         }
         if (table.rows != paladin::HolyTable.View().rows && !lowLine)
             wrong.push_back(name + ": Seal of Wisdom below 30 % mana");
+        if (concentration == table.count || devotion == table.count || devotion < concentration)
+            wrong.push_back(name + ": Devotion Aura after Concentration Aura, until that is known");
     }
-    Check(wrong.empty(), "the paladin's seal mana line and Crusader Aura" +
-                             (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
+    Check(wrong.empty(),
+          "the paladin's seal mana line and auras" + (wrong.empty() ? std::string() : " (not: " + wrong.front() + ")"));
 }
 
 // KC.232: Protection's Avenger's Shield is a plain spender after Hammer of the Righteous (a single target), its Aoe

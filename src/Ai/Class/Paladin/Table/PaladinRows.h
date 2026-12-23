@@ -115,15 +115,17 @@ inline constexpr auto HolySealRows =
                spec::Renewal("seal of righteousness", Subject::Self));
 
 // The auras, one switch group of options (one on at a time, INTERFACE 15.7, 15.25): Devotion stands in for
-// Retribution Aura while that is not learned. Crusader Aura is the non-combat rule's
-inline constexpr auto AuraRows =
-    spec::Rows(spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
-               spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")).Option("baoe"),
-               spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
-               spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
-               spec::Renewal("fire resistance aura", Subject::Self).Option("rfire"),
-               spec::Renewal("frost resistance aura", Subject::Self).Option("rfrost"),
-               spec::Renewal("shadow resistance aura", Subject::Self).Option("rshadow"));
+// Retribution Aura and for Concentration Aura while that is not learned (KC.231). Crusader Aura is the non-combat
+// rule's
+inline constexpr auto AuraRows = spec::Rows(
+    spec::Renewal("retribution aura", Subject::Self).Option("baoe"),
+    spec::Renewal("devotion aura", Subject::Self).When(spec::Lacks("retribution aura")).Option("baoe"),
+    spec::Renewal("devotion aura", Subject::Self).Option("barmor"),
+    spec::Renewal("concentration aura", Subject::Self).Option("bcast"),
+    spec::Renewal("devotion aura", Subject::Self).Requires(spec::NotKnows("concentration aura")).Option("bcast"),
+    spec::Renewal("fire resistance aura", Subject::Self).Option("rfire"),
+    spec::Renewal("frost resistance aura", Subject::Self).Option("rfrost"),
+    spec::Renewal("shadow resistance aura", Subject::Self).Option("rshadow"));
 
 // The mana line of the optional damage spells (KC.227): Exorcism and the single-target Consecration play while mana is
 // at least 40 %; below it the pool stays for the Judgement, the seal and the bot's own heal. Retribution's Consecration
