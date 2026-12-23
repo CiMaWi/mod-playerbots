@@ -453,7 +453,8 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
     {
         auto const inArea =
             std::remove_if(input.pois.begin(), input.pois.end(),
-                           [&locks](PoiInput const& poi) {
+                           [&locks](PoiInput const& poi)
+                           {
                                return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
                                                                                 poi.points.front().second);
                            });
