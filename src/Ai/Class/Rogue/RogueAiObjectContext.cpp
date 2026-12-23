@@ -68,9 +68,7 @@ public:
     {
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
-        creators["opening stun"] = &RogueTriggerFactoryInternal::opening_stun;
         creators["second opening"] = &RogueTriggerFactoryInternal::second_opening;
-        creators["gates open soon"] = &RogueTriggerFactoryInternal::gates_open_soon;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
@@ -80,9 +78,7 @@ public:
 private:
     static Trigger* kick(PlayerbotAI* botAI) { return new KickInterruptSpellTrigger(botAI); }
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
-    static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
     static Trigger* second_opening(PlayerbotAI* botAI) { return new SecondOpeningTrigger(botAI); }
-    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {
         return new ComboFinishTrigger(botAI, {"mutilate", "hemorrhage", "sinister strike"});

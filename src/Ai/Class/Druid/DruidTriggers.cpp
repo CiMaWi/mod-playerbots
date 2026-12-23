@@ -32,6 +32,11 @@ bool HealerShouldAttackAndNotBlanketingTrigger::IsActive()
     return HealerShouldAttackTrigger::IsActive();
 }
 
+bool CatGatesOpenSoonTrigger::IsActive()
+{
+    return botAI->HasStrategy("cat", BOT_STATE_COMBAT) && GatesOpenSoonTrigger::IsActive();
+}
+
 bool AquaticFormTrigger::IsActive()
 {
     return !bot->IsInCombat() && !botAI->HasAura("aquatic form", bot) &&

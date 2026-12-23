@@ -7,15 +7,17 @@
 #ifndef PLAYERBOTS_DRUIDTRIGGERS_H
 #define PLAYERBOTS_DRUIDTRIGGERS_H
 
+#include <set>
+
 #include "CureTriggers.h"
 #include "GenericTriggers.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpTriggers.h"
 #include "RtiTriggers.h"
 #include "SharedDefines.h"
 #include "Trigger.h"
-#include <set>
 
 inline constexpr uint32 SPELL_TREE_OF_LIFE = 33891;
 
@@ -179,6 +181,14 @@ public:
 
 private:
     bool const starfireTurn;
+};
+
+// A cat's prowl before an arena's gates open
+class CatGatesOpenSoonTrigger : public GatesOpenSoonTrigger
+{
+public:
+    CatGatesOpenSoonTrigger(PlayerbotAI* botAI) : GatesOpenSoonTrigger(botAI) {}
+    bool IsActive() override;
 };
 
 #endif
