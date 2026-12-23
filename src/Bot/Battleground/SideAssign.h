@@ -143,7 +143,10 @@ private:
             return false;
 
         if (std::any_of(_tasks.begin(), _tasks.end(),
-                        [&](Task const& other) { return other.Asker == member.Leader && member.Holds == other.Key; }))
+                        [&](Task const& other) {
+                            return other.Asker == member.Leader && other.Key.Kind != TaskKind::Escort &&
+                                   member.Holds == other.Key;
+                        }))
             return false;
 
         return std::any_of(_state.Members.begin(), _state.Members.end(),

@@ -1226,6 +1226,16 @@ void TestOrderHands()
             if (task.Key.Place == ST)
                 Check(wanted() == task.Wanted, "riding past with own bots sends no guard away");
         person.Passing = false;
+
+        std::vector<Task> asked = tasks;
+        asked.push_back(WithItsPlayer(person));
+        for (Member& member : board.State.Members)
+            if (member.Led)
+                member.Holds = asked.back().Key;
+        std::vector<int> const company = AssignTasks(board.State, asked);
+        for (size_t i = 0; i < company.size(); ++i)
+            sent += company[i] != NO_TASK && !board.State.Members[i].Human && asked[company[i]].Key.Place == ST;
+        Check(!sent, "nor does another guard come when the player asks for company");
         OrderBook book;
         book.Give({person.Id, OrderKind::WithMe, false, NO_PLACE, person.At, 3}, board.State.NowMs);
         Hands const hands = given(board, book);
