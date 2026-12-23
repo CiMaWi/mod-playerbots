@@ -23,6 +23,13 @@ MapRules ArathiRules()
 {
     MapRules rules;
     rules.AssaultSeconds = std::chrono::duration<float>(BG_AB_FLAG_CAPTURING_TIME).count();
+    // Tuned against the old play: many groups that go on attacking win, help for places under assault comes too late
+    rules.GoesOn = true;
+    rules.Groups = 3;
+    rules.QuietGuards = 1;
+    rules.Reliefs = 0;
+    rules.RideOn = 1;
+    rules.Yields = 1;
     return rules;
 }
 
