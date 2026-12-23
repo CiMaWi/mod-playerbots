@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,6 +84,10 @@ struct MailVisitData
     uint32 mailsOpened{0};
     uint32 moneyTaken{0};  // copper
     uint32 itemsTaken{0};
+    // Guilds WGU4a: the mail to send once the takes are done, tried once; its end goes to BotBankMail::lastSend
+    std::optional<MailSendOrder> send;
+    std::vector<WaitingUnits> sendUnits;  // what each queued item was: a sent item is gone from the bot
+    bool sendAwaited{false};              // the send is queued and not answered; moneyBefore and stepTick are its own
 };
 
 // The bank's own data of a banker visit (BankVisit.h; the lifecycle is BotBankMail::visit). Items move in place, so
@@ -260,6 +265,7 @@ struct BotBankMail
     BankKnowledge bank;
     VisitState visit;  // the one visit the driver runs (Visit.h), of any kind
     MailVisitData mailData;
+    MailSendResult lastSend;  // None again when a visit with a new order begins; it outlives a reset
     BankVisitData bankData;
     CraftVisitData craftData;
     AuctionVisitData auctionData;

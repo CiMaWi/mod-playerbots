@@ -11,6 +11,7 @@
 #include "AiObjectContext.h"
 #include "BankMailConfig.h"
 #include "GameTime.h"
+#include "GuildBankStore.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -144,5 +145,27 @@ MailOptions BuildMailOptions(std::vector<uint32_t> const& uniqueMails)
     options.mailsPerVisit = sPlayerbotAIConfig.BankMail.MailsPerVisit;
     options.uniqueMails = uniqueMails;
     return options;
+}
+
+std::vector<SendItemIn> BuildSendIn(Player* bot, MailSendOrder const& order)
+{
+    std::vector<SendItemIn> items;
+    items.reserve(order.items.size());
+    for (uint32 const itemGuid : order.items)
+    {
+        SendItemIn& in = items.emplace_back();
+        Item const* item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid));
+        // The core would take worn and banked items too; an order is for the bags
+        in.held = item && Player::IsInventoryPos(item->GetBagSlot(), item->GetSlot());
+        if (!in.held)
+            continue;
+        in.entry = item->GetEntry();
+        in.count = item->GetCount();
+        in.free = GuildBankStore::FreeInBags(bot, in.entry);
+        // The core's own tests (WorldSession::HandleSendMail)
+        in.bound = !item->CanBeTraded(true) || item->GetTemplate()->HasFlag(ITEM_FLAG_CONJURED) ||
+                   item->GetUInt32Value(ITEM_FIELD_DURATION);
+    }
+    return items;
 }
 }  // namespace BankMail

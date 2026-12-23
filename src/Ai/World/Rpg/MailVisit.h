@@ -33,9 +33,13 @@ class PlayerbotAI;
 //   bool QueueDelete(Player* bot, ObjectGuid const& mailbox, uint32 mailId);
 //   bool QueueMailStep(Player* bot, ObjectGuid const& mailbox, Step const& step);
 //   std::optional<MailboxSpot> FindMailboxSpot(Player* bot, char const*& refusal);
-//   bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot);
+//   bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot, MailSendOrder const* send = nullptr);
 // The visit is stepped by the visit driver (Visit.h StepVisit) through `new rpg visit`.
 // Each Queue* returns false without a session; none calls a handler, and none reads the mail list.
+//
+// Guilds WGU4a: a visit can carry one mail to send. It goes after the takes (their money may pay the postage), is
+// checked by JudgeSend, tried once, and read back from the bags and the purse. Its end is one `mail` decision row of
+// choice `send` and BotBankMail::lastSend, whatever ended the visit.
 namespace BankMail
 {
 // A mailbox's spawn: the planner's service index entry nearest the bot on its map (no entry: the mailbox is looked
@@ -53,8 +57,9 @@ bool QueueMailStep(Player* bot, ObjectGuid const& mailbox, Step const& step);
 std::optional<MailboxSpot> FindMailboxSpot(Player* bot, char const*& refusal);
 // The nearest mailbox spawn within yards of a place (an errand stop's own mailbox); distance is from the bot
 std::optional<MailboxSpot> MailboxSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards);
-// World thread or the bot's map thread: starts a visit to the spot; false while a visit of any kind runs
-bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot);
+// World thread or the bot's map thread: starts a visit to the spot; false while a visit of any kind runs (the order is
+// then not taken, and lastSend stays as it was)
+bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot, MailSendOrder const* send = nullptr);
 
 // Visits started and ended since the server start, by how they ended (any thread)
 std::string MailVisitCounters();

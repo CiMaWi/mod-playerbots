@@ -483,6 +483,69 @@ inline void CheckUnspentAuction(Checker& checker)
     replaced.auction = AuctionLeft(20, false, false);
     checker.Check(!replaced.auction.held && !replaced.auction.wanted, "the next visit's end replaces the record");
 }
+
+// Guilds WGU4a: a mail to send
+inline SendItemIn SendItem(uint32_t entry, uint32_t count, uint32_t free)
+{
+    SendItemIn item;
+    item.entry = entry;
+    item.count = count;
+    item.free = free;
+    return item;
+}
+
+inline void CheckSend(Checker& checker)
+{
+    constexpr uint32_t CLOTH = 2589;
+    constexpr uint32_t ORE = 2770;
+    checker.Check(Postage(0) == 30 && Postage(1) == 30 && Postage(12) == 360, "30 copper an item, 30 with none");
+    checker.Check(SendCost(2, GOLD) == GOLD + 60 && SendCost(1, MAIL_WORTH_CAP) == uint64_t{MAIL_WORTH_CAP} + 30,
+                  "the cost is the money and the postage, and does not wrap");
+
+    std::vector<SendItemIn> const cloth = {SendItem(CLOTH, 20, 20)};
+    checker.Check(JudgeSend(true, cloth, 0, 30) == SendWord::None, "a stack and its postage: asked");
+    checker.Check(JudgeSend(true, cloth, 0, 29) == SendWord::NoGold, "one copper short of the postage");
+    checker.Check(JudgeSend(true, {}, GOLD, GOLD + 30) == SendWord::None &&
+                      JudgeSend(true, {}, GOLD, GOLD + 29) == SendWord::NoGold,
+                  "gold needs its sum and 30 copper");
+    checker.Check(JudgeSend(true, {}, MAIL_WORTH_CAP, MAIL_WORTH_CAP) == SendWord::NoGold,
+                  "a sum beyond 32 bits is no small one");
+    checker.Check(
+        JudgeSend(true, std::vector<SendItemIn>(12, SendItem(CLOTH, 1, 13)), 0, GOLD) == SendWord::None &&
+            JudgeSend(true, std::vector<SendItemIn>(13, SendItem(CLOTH, 1, 13)), 0, GOLD) == SendWord::TooMany,
+        "twelve items a mail");
+    checker.Check(JudgeSend(false, cloth, 0, GOLD) == SendWord::UnknownReceiver, "no such receiver");
+
+    std::vector<SendItemIn> bound = {SendItem(CLOTH, 20, 20), SendItem(ORE, 1, 1)};
+    bound[1].bound = true;
+    checker.Check(JudgeSend(true, bound, 0, GOLD) == SendWord::Bound, "one bound item refuses the mail");
+    checker.Check(JudgeSend(true, bound, 0, 0) == SendWord::Bound, "the item's reason comes before the purse's");
+    bound[0].held = false;
+    checker.Check(JudgeSend(true, bound, 0, GOLD) == SendWord::Gone, "an item that left the bags");
+
+    checker.Check(JudgeSend(true, {SendItem(CLOTH, 20, 25), SendItem(CLOTH, 5, 25)}, 0, GOLD) == SendWord::None,
+                  "two stacks within the unmarked units");
+    checker.Check(JudgeSend(true, {SendItem(CLOTH, 20, 24), SendItem(CLOTH, 5, 24)}, 0, GOLD) == SendWord::Marked,
+                  "two stacks that each fit, but not together");
+    checker.Check(JudgeSend(true, {SendItem(CLOTH, 20, 20), SendItem(ORE, 10, 9)}, 0, GOLD) == SendWord::Marked,
+                  "each entry has its own marks");
+
+    checker.Check(JudgeSent(2, 2, GOLD, GOLD - 60, 60) == SendWord::Sent, "both items left");
+    checker.Check(JudgeSent(2, 2, GOLD, GOLD + 500, 60) == SendWord::Sent, "sent, though money came in meanwhile");
+    checker.Check(JudgeSent(2, 0, GOLD, GOLD, 60) == SendWord::Core && JudgeSent(2, 0, GOLD, 0, 60) == SendWord::Core,
+                  "the items stayed: the core refused, whatever the purse did");
+    checker.Check(JudgeSent(0, 0, GOLD, GOLD - 130, 130) == SendWord::Sent &&
+                      JudgeSent(0, 0, GOLD, GOLD, 130) == SendWord::Core &&
+                      JudgeSent(0, 0, GOLD, GOLD - 129, 130) == SendWord::Core &&
+                      JudgeSent(0, 0, GOLD, GOLD + 1, 130) == SendWord::Core,
+                  "gold only: the purse fell by the sum and the postage");
+    checker.Check(std::string(SendWordOf(SendWord::Sent)) == "sent" &&
+                      std::string(SendWordOf(SendWord::UnknownReceiver)) == "unknown_receiver" &&
+                      std::string(SendWordOf(SendWord::Bound)) == "bound" &&
+                      std::string(SendWordOf(SendWord::Marked)) == "marked" &&
+                      std::string(SendWordOf(SendWord::NoGold)) == "no_gold",
+                  "the row's words");
+}
 }  // namespace MailSelftestDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -502,6 +565,7 @@ inline MailSelftestDetail::Result RunMailRulesSelftest(std::vector<std::string>&
     CheckWaiting(checker);
     CheckUnspentMail(checker);
     CheckUnspentAuction(checker);
+    CheckSend(checker);
     lines.push_back("MAIL selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 // The bank and mail plain types a bot's state holds (BankMailState.h): a mail visit's steps and verdicts
@@ -119,6 +120,43 @@ struct MailVerdict
     uint32_t itemsTaken = 0;
     uint32_t itemsLeft = 0;
     uint32_t worthLeft = 0;  // copper left in the mail that the bot has now seen
+};
+
+// The items one mail holds (MAX_MAIL_ITEMS)
+constexpr uint32_t SEND_ITEMS_MAX = 12;
+
+// One mail to send on a mailbox visit (guilds WGU4a). Whole stacks: the client's packet names items, not units
+struct MailSendOrder
+{
+    uint32_t receiver = 0;  // the character's low guid; 0: no character has the name
+    std::string receiverName;
+    std::vector<uint32_t> items;  // the bag items' low guids, at most SEND_ITEMS_MAX
+    uint32_t money = 0;           // copper, the postage not included
+    std::string subject;          // empty: the bot's default text
+};
+
+// How a send order ended, the reason of its decision row (world log kind `mail`, choice `send`)
+enum class SendWord : uint8_t
+{
+    None,  // no order, or not decided yet
+    Sent,
+    UnknownReceiver,
+    TooMany,     // more than SEND_ITEMS_MAX items
+    Gone,        // an item is not in the bags
+    Bound,       // an item that may not be mailed: soulbound, conjured, with a duration, a bag that is not empty
+    Marked,      // more than the units that did not come from the guild bank
+    NoGold,      // the purse does not hold the money and the postage
+    Core,        // queued, and the core sent nothing
+    Unanswered,  // queued, and the visit ended before the core's answer: the mail may still go
+    Cut          // the visit ended before the send
+};
+
+// The last send order's end, for the caller that gave it: None until the visit is through with it
+struct MailSendResult
+{
+    uint32_t receiver = 0;
+    SendWord word = SendWord::None;
+    uint32_t paid = 0;  // copper that left the purse, the postage included
 };
 
 // The bank decision row's choice and reason (world log kind `bank`)

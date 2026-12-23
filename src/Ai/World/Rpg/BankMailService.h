@@ -55,6 +55,7 @@ inline BotBankMail AfterReset(BotBankMail const& before)
     after.unspent = before.unspent;
     after.triedRun = before.triedRun;
     after.guildBank = before.guildBank;
+    after.lastSend = before.lastSend;
     return after;
 }
 

@@ -30,6 +30,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotTextMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -60,6 +61,33 @@ bool Queue(Player* bot, OpcodeClient opcode, ObjectGuid const& mailbox, uint32 m
     session->QueuePacket(packet);
     return true;
 }
+
+// CMSG_SEND_MAIL as the client writes it (WorldSession::HandleSendMail)
+bool QueueSend(Player* bot, ObjectGuid const& mailbox, MailSendOrder const& order)
+{
+    constexpr size_t SEND_PACKET_BYTES = 256;
+    constexpr uint32 DEFAULT_STATIONERY = 41;
+    WorldSession* session = bot->GetSession();
+    if (!session)
+        return false;
+
+    std::string const subject =
+        order.subject.empty() ? PlayerbotTextMgr::instance().GetBotTextOrDefault("mail_send_subject", "For you", {})
+                              : order.subject;
+    WorldPacket* packet = new WorldPacket(CMSG_SEND_MAIL, SEND_PACKET_BYTES);
+    *packet << mailbox << order.receiverName << subject << std::string();  // no body
+    *packet << DEFAULT_STATIONERY << uint32(0);
+    *packet << static_cast<uint8>(order.items.size());
+    uint8 slot = 0;
+    for (uint32 const itemGuid : order.items)
+        *packet << slot++ << ObjectGuid::Create<HighGuid::Item>(itemGuid);
+    *packet << order.money << uint32(0);  // no cash on delivery
+    *packet << uint64(0) << uint8(0);
+    session->QueuePacket(packet);
+    return true;
+}
+
+static_assert(SEND_ITEMS_MAX == MAX_MAIL_ITEMS);
 
 bool SameStep(Step const& left, Step const& right)
 {
@@ -138,6 +166,67 @@ void WriteMailRows(Player* bot, MailVisitData const& visit, VisitPlan const& las
     }
 }
 
+// The order is through: its row, the items that left, and the result its caller reads
+void FinishSend(PlayerbotAI* botAI, Player* bot, SendWord word)
+{
+    MailVisitData& visit = botAI->bankMail.mailData;
+    MailSendOrder const& order = *visit.send;
+    uint32 const purse = bot->GetMoney();
+    uint32 const paid = word == SendWord::Sent && visit.moneyBefore > purse ? visit.moneyBefore - purse : 0;
+    botAI->bankMail.lastSend = MailSendResult{.receiver = order.receiver, .word = word, .paid = paid};
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Mail, "send", SendWordOf(word),
+                       static_cast<float>(order.money),
+                       {{"items", static_cast<float>(order.items.size())},
+                        {"postage", static_cast<float>(Postage(order.items.size()))},
+                        {"paid", static_cast<float>(paid)}},
+                       order.receiver);
+    if (word == SendWord::Sent)
+        for (WaitingUnits const& sent : visit.sendUnits)
+            EventLog::Emit(bot, EventLog::EventType::ItemOut, "mail", sent.entry, sent.units);
+    LOG_DEBUG("playerbots", "[Bank mail] {} mail to {}: {}, {} items and {} copper, {} paid", bot->GetName(),
+              order.receiverName, SendWordOf(word), order.items.size(), order.money, paid);
+    visit.sendAwaited = false;
+    visit.send.reset();
+}
+
+// The queued send's answer, once the drain ran
+SendWord ReadSend(Player* bot, MailVisitData const& visit)
+{
+    std::vector<uint32> const& items = visit.send->items;
+    auto const gone = std::count_if(items.begin(), items.end(), [bot](uint32 itemGuid)
+                                    { return !bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid)); });
+    return JudgeSent(static_cast<uint32>(items.size()), static_cast<uint32>(gone), visit.moneyBefore, bot->GetMoney(),
+                     SendCost(items.size(), visit.send->money));
+}
+
+// The visit's mail, once nothing is left to take: queued, or refused with its row
+VisitTurn StartSend(PlayerbotAI* botAI, Player* bot)
+{
+    MailVisitData& visit = botAI->bankMail.mailData;
+    MailSendOrder const& order = *visit.send;
+    std::vector<SendItemIn> const items = BuildSendIn(bot, order);
+    SendWord word = JudgeSend(order.receiver != 0, items, order.money, bot->GetMoney());
+    if (word == SendWord::None)
+    {
+        visit.moneyBefore = bot->GetMoney();
+        visit.stepTick = static_cast<uint32>(GameTime::GetGameTimeMS().count());
+        for (SendItemIn const& item : items)
+            visit.sendUnits.push_back({item.entry, item.count});
+        visit.sendAwaited = QueueSend(bot, botAI->bankMail.visit.object, order);
+        if (visit.sendAwaited)
+            return VisitTurn{VisitNext::Await};
+        word = SendWord::Core;
+    }
+    FinishSend(botAI, bot, word);
+    return VisitTurn{VisitNext::End, VisitEnd::Done};
+}
+
+// The drain that answers the step queued last has not run
+bool DrainIsDue(Player* bot, MailVisitData const& visit)
+{
+    return static_cast<uint32>(GameTime::GetGameTimeMS().count()) == visit.stepTick || bot->IsBeingTeleported();
+}
+
 uint32 LimitSeconds() { return sPlayerbotAIConfig.BankMail.MailVisitDeadlineSeconds; }
 
 // By its type: the service index's mailbox spawns name no template the search needs
@@ -160,9 +249,12 @@ bool MailboxInReach(Player* bot, WorldObject const& mailbox, float& /*range*/)
 VisitTurn AwaitAnswer(PlayerbotAI* botAI, Player* bot)
 {
     MailVisitData& visit = botAI->bankMail.mailData;
-    if (static_cast<uint32>(GameTime::GetGameTimeMS().count()) == visit.stepTick || bot->IsBeingTeleported())
+    if (DrainIsDue(bot, visit))
         return VisitTurn{VisitNext::Pending};
-    TakeAnswer(bot, visit);
+    if (visit.sendAwaited)
+        FinishSend(botAI, bot, ReadSend(bot, visit));
+    else
+        TakeAnswer(bot, visit);
     return VisitTurn{VisitNext::Continue};
 }
 
@@ -191,7 +283,7 @@ VisitTurn QueueNext(PlayerbotAI* botAI, Player* bot)
                                                      [&planned](Step const& done) { return SameStep(planned, done); });
                              });
     if (next == plan.steps.end())
-        return VisitTurn{VisitNext::End, VisitEnd::Done};
+        return visit.send ? StartSend(botAI, bot) : VisitTurn{VisitNext::End, VisitEnd::Done};
 
     visit.moneyBefore = bot->GetMoney();
     if (!QueueMailStep(bot, botAI->bankMail.visit.object, *next))
@@ -208,6 +300,11 @@ bool WriteMailEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Visi
 {
     MailVisitData& visit = botAI->bankMail.mailData;
     char const* how = VisitEndWord(VisitKind::Mail, end);
+    if (visit.send)
+        FinishSend(botAI, bot,
+                   !visit.sendAwaited       ? SendWord::Cut
+                   : DrainIsDue(bot, visit) ? SendWord::Unanswered
+                                            : ReadSend(bot, visit));
     // Once the visit planned at the mailbox, the rows come from the live list's plan (the step that found nothing
     // left to queue planned the same list). Mail list read: the bot's own map thread inside its AI update, or the
     // world thread (BankMailState.h)
@@ -341,12 +438,21 @@ std::optional<MailboxSpot> MailboxSpotNear(Player* bot, uint32 mapId, float x, f
 
 VisitKindRow const& MailVisitRow() { return MAIL_VISIT; }
 
-bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot)
+bool BeginMailVisit(PlayerbotAI* botAI, MailboxSpot const& spot, MailSendOrder const* send)
 {
     if (!BeginVisit(botAI, VisitKind::Mail, &spot))
         return false;
     botAI->bankMail.mailData = MailVisitData{};
     botAI->bankMail.mailData.options = BuildMailOptions(botAI->bankMail.mail.uniqueMails);
+    if (send)
+    {
+        botAI->bankMail.mailData.send = *send;
+        // Each item once: the core charges the postage per line
+        std::vector<uint32>& items = botAI->bankMail.mailData.send->items;
+        std::sort(items.begin(), items.end());
+        items.erase(std::unique(items.begin(), items.end()), items.end());
+        botAI->bankMail.lastSend = MailSendResult{.receiver = send->receiver};
+    }
     return true;
 }
 
