@@ -119,11 +119,16 @@ private:
 };
 
 // The one accept for a single quest outside a giver's menu (a start item, a shared quest, a party's escort, the
-// accept-all action): LogAccept's for a bot KeepsLogRule covers, else nothing more than the caller's own checks
+// accept-all action): LogAccept's for a bot KeepsLogRule covers, else SpecialisesUnchosen beside the caller's own
+// checks
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest);
 
+// Whether the quest teaches a specialisation the bot's skill path did not choose (WPC.43): no accept of a bot's own
+// takes it, whatever drives the bot. False while the quest index builds
+bool SpecialisesUnchosen(Player* bot, Quest const* quest);
+
 // Whether a bot KeepsLogRule does not cover takes a quest a giver offers: upstream's filter (the game's checks, worth
-// and capable doing)
+// and capable doing) and SpecialisesUnchosen
 bool FreeBotTakes(Player* bot, Quest const* quest);
 
 // Player::CanInteractWithQuestGiver without the distance check.

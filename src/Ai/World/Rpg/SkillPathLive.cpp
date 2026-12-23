@@ -687,6 +687,56 @@ void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Pa
 
 namespace
 {
+// What the quest teaches, a specialisation before a recipe; 0 without the index
+std::uint32_t LessonOf(std::uint32_t quest)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    Recipes::QuestSource const* const source = index ? index->QuestOf(quest) : nullptr;
+    if (!source || source->teaches.empty())
+        return 0;
+    for (Recipes::QuestTeach const& lesson : source->teaches)
+        if (Recipes::SpecialisationRuleOf(lesson.spell))
+            return lesson.spell;
+    return source->teaches.front().spell;
+}
+
+void QuestRow(Player* bot, std::uint32_t quest, Professions::Reason reason, SkillPath::PathQuest const& on)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                       Professions::ChoiceWord(Professions::Choice::Quest), Professions::ReasonWord(reason),
+                       static_cast<float>(on.worth),
+                       {{"cost", static_cast<float>(on.copper)},
+                        {"minutes", static_cast<float>(on.minutes)},
+                        {"teaches", static_cast<float>(LessonOf(on.id))},
+                        {"for", static_cast<float>(on.id)},
+                        {"ready", on.ready ? 1.0f : 0.0f}},
+                       quest);
+}
+}  // namespace
+
+void NoteChosenQuest(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path)
+{
+    std::uint32_t const last = before ? before->quest.id : 0;
+    if (last == path.quest.id || !WorldLog::Active())
+        return;
+    if (last && !bot->GetQuestRewardStatus(last))
+        QuestRow(bot, last, Professions::Reason::Settled, before->quest);
+    if (path.quest.id)
+        QuestRow(bot, path.quest.id, Professions::Reason::Chosen, path.quest);
+}
+
+void NoteQuestStep(Player* bot, std::uint32_t quest, bool done)
+{
+    if (!WorldLog::Active())
+        return;
+    SkillPath::Path const* const path = KeptPath(GET_PLAYERBOT_AI(bot));
+    if (path && path->quest.id &&
+        std::find(path->quest.quests.begin(), path->quest.quests.end(), quest) != path->quest.quests.end())
+        QuestRow(bot, quest, done ? Professions::Reason::Done : Professions::Reason::Taken, path->quest);
+}
+
+namespace
+{
 // Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units); a piece
 // of gear made to wear (economy EC55a) with its item
 std::string PerkText(SkillPath::Path const& path)
@@ -710,9 +760,9 @@ std::string QuestText(SkillPath::PathQuest const& quest)
     std::string lacks;
     for (SkillPath::Units const& lack : quest.lacking)
         lacks += Acore::StringFormat("{}{} x{}", lacks.empty() ? "" : ", ", lack.item, lack.units);
-    return Acore::StringFormat("{} (worth {:.0f}, {:.0f} minutes, {} quests), first: {} {}{}; lacks: {}", quest.id,
-                               quest.worth, quest.minutes, quest.quests.size(), step, quest.firstId,
-                               quest.ready ? ", ready" : "", lacks.empty() ? "nothing" : lacks);
+    return Acore::StringFormat("{} (worth {:.0f}, cost {:.0f}, {:.0f} minutes, {} quests), first: {} {}{}; lacks: {}",
+                               quest.id, quest.worth, quest.copper, quest.minutes, quest.quests.size(), step,
+                               quest.firstId, quest.ready ? ", ready" : "", lacks.empty() ? "nothing" : lacks);
 }
 }  // namespace
 

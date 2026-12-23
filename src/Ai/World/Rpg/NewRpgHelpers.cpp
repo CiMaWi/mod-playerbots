@@ -226,15 +226,23 @@ bool LogAccept::Allows(Quest const* quest) { return Refuses(quest) == Planner::Q
 bool LogAccepts(PlayerbotAI* botAI, Player* bot, Quest const* quest)
 {
     if (!KeepsLogRule(botAI))
-        return true;
+        return !SpecialisesUnchosen(bot, quest);
     LogAccept take(bot);
     return take.Allows(quest);
+}
+
+bool SpecialisesUnchosen(Player* bot, Quest const* quest)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestRecord const* const record = index ? index->Find(quest->GetQuestId()) : nullptr;
+    return record && record->Has(Planner::QuestFlag::SPECIALISATION) &&
+           Planner::QuestLog::SpecialisesUnchosen(record->id, true, Planner::CraftQuestOf(bot));
 }
 
 bool FreeBotTakes(Player* bot, Quest const* quest)
 {
     return bot->CanTakeQuest(quest, false) && bot->CanAddQuest(quest, false) && IsQuestWorthDoing(bot, quest) &&
-           IsQuestCapableDoing(bot, quest);
+           IsQuestCapableDoing(bot, quest) && !SpecialisesUnchosen(bot, quest);
 }
 
 bool CanInteractWithQuestGiver(Player* bot, Object* questGiver)

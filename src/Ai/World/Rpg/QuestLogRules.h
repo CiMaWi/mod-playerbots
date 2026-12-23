@@ -145,12 +145,19 @@ constexpr std::array<char const*, static_cast<std::size_t>(Refusal::Count)> REFU
 
 inline char const* Word(Refusal refusal) { return REFUSALS[static_cast<std::size_t>(refusal)]; }
 
+// WPC.43: a quest that teaches a specialisation, a choice for life, is taken by the bot whose skill path chose it
+// alone: asked of every bot, also one the log's rule does not cover (NewRpgHelpers::SpecialisesUnchosen)
+constexpr bool SpecialisesUnchosen(std::uint32_t quest, bool specialises, std::uint32_t craftQuest)
+{
+    return specialises && !Take::IsCraftQuest(quest, craftQuest);
+}
+
 inline Refusal Refuses(Offer const& quest, Facts const& bot)
 {
     if (!quest.gameAllows)
         return Refusal::Game;
     bool const chosen = Take::IsCraftQuest(quest.id, bot.craftQuest);
-    if (quest.specialises && !chosen)
+    if (SpecialisesUnchosen(quest.id, quest.specialises, bot.craftQuest))
         return Refusal::CraftChoice;
     if (!chosen && IsGrey(quest.level, bot.grayLevel))
         return Refusal::Grey;

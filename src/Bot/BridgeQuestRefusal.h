@@ -53,14 +53,18 @@ constexpr QuestRefusalRow const& QuestRefusalOf(Planner::QuestLog::Refusal reaso
     return QuestRefusalRows[static_cast<std::size_t>(reason)];
 }
 
-// The answer to an accept: the game's no first, then the log's rule (a call that gives its reason) for a bot it covers
+// The answer to an accept: the game's no first, then the log's rule (a call that gives its reason) for a bot it covers,
+// for another only a specialisation it did not choose (NewRpgHelpers::SpecialisesUnchosen)
 template <typename Rule>
-Refusal AcceptAnswer(bool gameTakes, bool keepsLogRule, Rule&& rule)
+Refusal AcceptAnswer(bool gameTakes, bool keepsLogRule, bool specialisesUnchosen, Rule&& rule)
 {
     if (!gameTakes)
         return Refusal::CannotNow;
 
-    return keepsLogRule ? QuestRefusalOf(rule()).Code : Refusal::None;
+    if (!keepsLogRule)
+        return specialisesUnchosen ? Refusal::QuestCraftChoice : Refusal::None;
+
+    return QuestRefusalOf(rule()).Code;
 }
 }  // namespace PlayerbotBridge
 

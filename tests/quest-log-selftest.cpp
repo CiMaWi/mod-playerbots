@@ -1090,14 +1090,18 @@ void BridgeAnswerCases()
     for (Case const& one : cases)
     {
         auto const rule = [&]() { return QuestLog::Refuses(one.offer, bot); };
-        Check(PlayerbotBridge::AcceptAnswer(true, true, rule) == one.code &&
+        Check(PlayerbotBridge::AcceptAnswer(true, true, false, rule) == one.code &&
                   PlayerbotBridge::QuestRefusalOf(rule()).Sentence == one.sentence,
               std::string("bridge accept: ") + one.name);
-        Check(PlayerbotBridge::AcceptAnswer(true, false, rule) == Bridge::None &&
-                  PlayerbotBridge::AcceptAnswer(false, true, rule) == Bridge::CannotNow,
+        // Another bot is refused by nothing but a specialisation it did not choose
+        bool const unchosen = QuestLog::SpecialisesUnchosen(one.offer.id, one.offer.specialises, bot.craftQuest);
+        Check(PlayerbotBridge::AcceptAnswer(true, false, unchosen, rule) ==
+                      (one.offer.specialises ? Bridge::QuestCraftChoice : Bridge::None) &&
+                  PlayerbotBridge::AcceptAnswer(false, true, unchosen, rule) == Bridge::CannotNow &&
+                  PlayerbotBridge::AcceptAnswer(false, false, true, rule) == Bridge::CannotNow,
               std::string("bridge accept: a bot the rule does not cover, and the game's no first: ") + one.name);
         // The mutant: the rule is not asked
-        if (PlayerbotBridge::AcceptAnswer(true, true, []() { return QuestLog::Refusal::None; }) != one.code)
+        if (PlayerbotBridge::AcceptAnswer(true, true, false, []() { return QuestLog::Refusal::None; }) != one.code)
             ++skipped;
     }
     Check(skipped == 8, "bridge accept: the mutant that skips the rule fails every reason's case");
@@ -1168,6 +1172,10 @@ void CraftQuestCases()
                   what + "a specialisation is taken by choice alone, its items held" + (listed ? ", listed" : ""));
         }
     }
+    // Every bot is asked, also one the log's rule does not cover: only the chosen one passes, any other quest does
+    Check(QuestLog::SpecialisesUnchosen(CHOSEN, true, 0) && QuestLog::SpecialisesUnchosen(OTHER, true, CHOSEN) &&
+              !QuestLog::SpecialisesUnchosen(CHOSEN, true, CHOSEN) && !QuestLog::SpecialisesUnchosen(CHOSEN, false, 0),
+          "craft quest: a specialisation is no free bot's quest");
     QuestLog::Facts const nobody{.grayLevel = GrayLevel(LEVEL), .givenUp = {}};
     Check(QuestLog::Refuses({.id = 0, .level = 10, .gameAllows = true}, nobody) == QuestLog::Refusal::Grey &&
               QuestLog::Abandon({.id = 0, .level = 10}, GrayLevel(LEVEL)) == Drop::Grey,

@@ -699,6 +699,7 @@ Refusal AcceptCheck(ActFacts const& act)
     Quest const* quest = sObjectMgr->GetQuestTemplate(act.QuestId);
     bool const gameTakes = quest && act.Bot->CanTakeQuest(quest, false) && act.Bot->CanAddQuest(quest, false);
     Refusal const answer = AcceptAnswer(gameTakes, NewRpgHelpers::KeepsLogRule(act.Ai),
+                                        quest && NewRpgHelpers::SpecialisesUnchosen(act.Bot, quest),
                                         [&]() { return NewRpgHelpers::LogAccept(act.Bot).Refuses(quest); });
     // The rule's no closes the share, as AcceptQuestShareAction does: a bot that keeps its sharer (the divider) is busy
     // for every later share

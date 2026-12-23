@@ -77,7 +77,8 @@ struct ProfessionLine
     std::string name;
     std::string rank;  // a rank word
     ProfessionGoal goal{ProfessionGoal::None};
-    bool making{false};  // its crafts for skill are castable from the bags now
+    bool making{false};   // its crafts for skill are castable from the bags now
+    std::string quest{};  // the title of the quest it learns by next (WPC7c); empty: none
 };
 
 struct ProfessionsInput
@@ -128,6 +129,14 @@ inline BotStateItem ProfessionLineItem(ProfessionRow row, std::string name, std:
     return {std::move(name), 0, 0, static_cast<std::uint8_t>(row), std::move(text), RowWord(row)};
 }
 
+// The words for a quest the path learns by
+inline std::string QuestGoalText(std::string const& quest)
+{
+    std::string text = BridgeTexts::Lookups::PROF_QUEST;
+    std::string const mark = "{quest}";
+    return text.replace(text.find(mark), mark.size(), quest);
+}
+
 // One row per profession (cut to leave room for the lacks row), then one lacks row when the path lacks anything; a bot
 // the rules do not govern, or one with no profession: one row saying so
 inline void ProfessionsItems(ProfessionsInput const& in, std::vector<BotStateItem>& items)
@@ -153,7 +162,10 @@ inline void ProfessionsItems(ProfessionsInput const& in, std::vector<BotStateIte
         std::string text = line.name + L::LOOKUP_SEP + line.rank;
         if (line.goal != ProfessionGoal::None)
             text.append(line.making ? L::PROF_MAKING : L::PROF_TOWARDS).append(GoalWord(line.goal));
-        else
+        if (!line.quest.empty())
+            text.append(line.goal != ProfessionGoal::None ? L::PROF_AND : L::PROF_TOWARDS)
+                .append(QuestGoalText(line.quest));
+        else if (line.goal == ProfessionGoal::None)
             text.append(L::PROF_NO_GOAL);
         text.append(L::LOOKUP_END);
         items.push_back(ProfessionLineItem(ProfessionRow::Profession, line.name, std::move(text)));

@@ -111,6 +111,15 @@ void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* be
 // buy (`wanted`) or no longer buys (`settled`). A login's first path writes its own once more
 void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
 
+// The bot's thread, as it takes a plan's path (WPC7c): a `profession` `quest` row when the quest the path learns by
+// changed: `chosen` with its worth, bill and lesson, `settled` for one left undone. A login's first path writes its own
+// once more
+void NoteChosenQuest(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
+// The bot's thread, at an accept or a hand-in: the same row, `taken` or `done`, when the quest is on the kept path's
+// bill
+void NoteQuestStep(Player* bot, std::uint32_t quest, bool done);
+
 // World thread: `playerbots professions path <bot>`, the path computed now from a fresh snapshot (the stretches
 // weighed, the one chosen, its next steps, the second choice) beside the path the bot keeps. `path <bot> stock` (a GM
 // test fixture, WR14b): the chosen stretch's wants put into the bags, the path computed again and kept as the plan's

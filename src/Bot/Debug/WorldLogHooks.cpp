@@ -34,6 +34,7 @@
 #include "QuestStatEvents.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
+#include "SkillPathLive.h"
 #include "SpecRules.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -371,6 +372,8 @@ public:
         if (EventLog::Wanted(EventLog::EventType::QuestAccept) && player && quest)
             EventLog::Emit(player, EventLog::EventType::QuestAccept, EventLog::SOURCE_OTHER, quest->GetQuestId(),
                            player->GetQuestLevel(quest));
+        if (player && quest)
+            Planner::NoteQuestStep(player, quest->GetQuestId(), false);
     }
 
     void OnPlayerQuestAbandon(Player* player, uint32 questId) override
@@ -666,8 +669,10 @@ public:
 
     void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
     {
-        if (quest)
-            EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
+        if (!quest)
+            return;
+        EventLog::Emit(player, EventLog::EventType::QuestDone, "quest", quest->GetQuestId(), ONE_EVENT);
+        Planner::NoteQuestStep(player, quest->GetQuestId(), true);
     }
 
     // The kill hooks (Unit::Kill, after it set the death state) name the victim's killer for its life and write the
