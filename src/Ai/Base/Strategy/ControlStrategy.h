@@ -18,7 +18,6 @@
 #include "ObjectGuid.h"
 #include "Strategy.h"
 #include "Trigger.h"
-#include "Value.h"
 
 class PlayerbotAI;
 class Unit;

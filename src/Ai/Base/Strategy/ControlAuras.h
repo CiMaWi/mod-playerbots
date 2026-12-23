@@ -18,6 +18,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Unit.h"
 
 // What the control, trinket and dispel files read of the control auras on a unit
