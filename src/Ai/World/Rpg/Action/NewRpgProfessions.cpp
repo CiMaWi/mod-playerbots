@@ -259,7 +259,7 @@ uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
 uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
 {
     return GuildOrderRules::OwnOf(bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item),
-                                  Guilds::HeldForOrders(bot->GetGUID().GetCounter(), item));
+                                  Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item));
 }
 }  // namespace
 

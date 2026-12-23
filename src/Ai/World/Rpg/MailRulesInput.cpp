@@ -12,7 +12,6 @@
 #include "BankMailConfig.h"
 #include "GameTime.h"
 #include "GuildBankStore.h"
-#include "GuildOrderBoard.h"
 #include "GuildOrderWork.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
@@ -154,8 +153,9 @@ MailOptions BuildMailOptions(std::vector<uint32_t> const& uniqueMails)
     return options;
 }
 
-std::vector<SendItemIn> BuildSendIn(Player* bot, MailSendOrder const& order)
+std::vector<SendItemIn> BuildSendIn(PlayerbotAI* botAI, MailSendOrder const& order)
 {
+    Player const* bot = botAI->GetBot();
     std::vector<SendItemIn> items;
     items.reserve(order.items.size());
     for (uint32 const itemGuid : order.items)
@@ -168,7 +168,7 @@ std::vector<SendItemIn> BuildSendIn(Player* bot, MailSendOrder const& order)
             continue;
         in.entry = item->GetEntry();
         in.count = item->GetCount();
-        in.free = order.order ? Guilds::MailUnitsFor(bot, order.order, order.receiver, in.entry)
+        in.free = order.order ? Guilds::MailUnitsFor(botAI, order.order, order.receiver, in.entry)
                               : GuildBankStore::FreeInBags(bot, in.entry);
         // The core's own tests (WorldSession::HandleSendMail)
         in.bound = !item->CanBeTraded(true) || item->GetTemplate()->HasFlag(ITEM_FLAG_CONJURED) ||

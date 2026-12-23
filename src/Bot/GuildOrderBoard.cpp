@@ -50,27 +50,17 @@ std::shared_ptr<GuildOrderRules::BotOrders const> Guilds::OrdersOf(uint32 bot)
 
 uint32 Guilds::HeldForOrders(uint32 bot, uint32 entry) { return HeldUnits(*OrdersOf(bot), entry); }
 
+uint32 Guilds::HeldForCrafts(uint32 bot, uint32 entry) { return GuildOrderRules::HeldForCrafts(*OrdersOf(bot), entry); }
+
 uint32 Guilds::OwnInBags(Player const* bot, uint32 entry)
 {
-    return OwnOf(GuildBankStore::InBags(bot, entry), HeldForOrders(bot->GetGUID().GetCounter(), entry));
+    return OwnOf(GuildBankStore::InBags(bot, entry), HeldForCrafts(bot->GetGUID().GetCounter(), entry));
 }
 
 bool Guilds::AllForOrders(Player const* bot, uint32 entry)
 {
     uint32 const held = HeldForOrders(bot->GetGUID().GetCounter(), entry);
     return held && !OwnOf(GuildBankStore::InBags(bot, entry), held);
-}
-
-uint32 Guilds::MailUnitsFor(Player const* bot, uint32 order, uint32 receiver, uint32 entry)
-{
-    uint32 const guid = bot->GetGUID().GetCounter();
-    std::shared_ptr<BotOrders const> const orders = OrdersOf(guid);
-    for (std::vector<Order> const* side : {&orders->asked, &orders->toMake})
-        for (Order const& each : *side)
-            if (each.id == order && receiver == (guid == each.asker ? each.crafter : each.asker))
-                return MailUnits(GuildBankStore::InBags(bot, entry), HeldUnits(*orders, entry),
-                                 UnitsFor(each, guid, entry));
-    return 0;
 }
 
 void GuildOrderBoard::Load()

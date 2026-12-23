@@ -947,10 +947,10 @@ void FillUpkeep(Player* bot, Snapshot& snapshot)
                       AddMaterial(snapshot, item, false);
                   });
     VisitBankItems(bot, [&](Item const* item) { AddMaterial(snapshot, item, true); });
-    // What it holds for a guild order is no material of its own (guilds WGU4c)
+    // What it holds for a guild order's craft is no material of its own (guilds WGU4c)
     std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
     for (MaterialHeld& held : snapshot.materials)
-        if (uint32 const ordered = GuildOrderRules::HeldUnits(*orders, held.item))
+        if (uint32 const ordered = GuildOrderRules::HeldForCrafts(*orders, held.item))
         {
             uint32 const own = GuildOrderRules::OwnOf(held.bags + held.bank, ordered);
             held.bank = std::min(held.bank, own);
@@ -1154,9 +1154,9 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
     GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (SkillPath::Path const* path = KeptPath(botAI); path && goals && goals->plan)
     {
-        // but for what it holds for the guild orders (guilds WGU4c)
+        // but for what it holds for the crafts of guild orders (guilds WGU4c)
         auto const held = [bot, &heldInAll](uint32 item)
-        { return GuildOrderRules::OwnOf(heldInAll(item), Guilds::HeldForOrders(bot->GetGUID().GetCounter(), item)); };
+        { return GuildOrderRules::OwnOf(heldInAll(item), Guilds::HeldForCrafts(bot->GetGUID().GetCounter(), item)); };
         auto const payout = [](uint32 item)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);

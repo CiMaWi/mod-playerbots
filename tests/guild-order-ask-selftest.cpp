@@ -8,8 +8,8 @@
 // WGU4c): cases, random worlds and a control per rule.
 //
 // The world is one bot's bags with random orders, guild bank marks and own use. It sells, lists, deposits, gives away,
-// crafts and mails through the rules the server asks (SaleWalk, StockUnits, DecideKeep, MayLeave, OwnOf, MailUnits):
-// - no unit an order holds leaves the bags but in that order's own mail, and never more than the order names;
+// and crafts through the rules the server asks (SaleWalk, StockUnits, DecideKeep, MayLeave, OwnOf):
+// - no unit an order holds leaves the bags (its own mail: guild-order-legs-selftest.cpp);
 // - what the bot keeps for itself is kept on top of the held units, so no unit is counted for both;
 // - no unit of the guild bank is sold, listed or given away.
 // The wishes: what is asked for fits one mail each way, can be paid, and costs less than the item is worth.
@@ -55,7 +55,6 @@ struct Rules
     uint32_t (*orderKeep)(uint32_t, uint32_t) = OrderKeep;
     uint32_t (*mayLeave)(uint32_t, uint32_t, uint32_t) = MayLeave;
     uint32_t (*own)(uint32_t, uint32_t) = OwnOf;
-    uint32_t (*mail)(uint32_t, uint32_t, uint32_t) = MailUnits;
     uint32_t (*most)(WorldTravel::SaleKeeps const&) = [](WorldTravel::SaleKeeps const& keeps) { return keeps.Most(); };
     uint32_t (*fit)(uint32_t, StackedUnits const&, std::vector<StackedUnits> const&) = CastsThatFit;
     Weighed (*weigh)(std::vector<Supply> const&, uint64_t, uint32_t) = Weigh;
@@ -118,9 +117,9 @@ std::vector<Case> Cases(Rules const& r)
     add("held: every order counts",
         HeldUnits(both, 300) == 12 && AskedUnits(both, 300) == 8 && HeldUnits(both, 100) == 2);
 
-    add("mail: its own units", r.mail(20, 12, 4) == 4);
-    add("mail: not another order's", r.mail(10, 12, 4) == 2 && r.mail(8, 12, 4) == 0);
-    add("mail: not of the order", r.mail(20, 0, 0) == 0);
+    both.toMake.push_back(gather);
+    add("held: a gatherer's goods from a sale, not from its own crafts",
+        HeldUnits(both, 100) == 4 && HeldForCrafts(both, 100) == 2 && HeldForCrafts(both, 300) == 12);
 
     add("lots: cheapest first", CostOf({{9, 5}, {3, 4}}, 6) == 30u);
     add("lots: too few", !CostOf({{9, 5}}, 6) && CostOf({}, 0) == 0u);
@@ -298,7 +297,7 @@ std::string Live(Rules const& r, uint32_t seed)
         uint32_t const marked = world.marks[entry];
         uint32_t keeps = held;
         bool sells = true;
-        switch (world.Below(6))
+        switch (world.Below(5))
         {
             case 0:  // a vendor
             {
@@ -345,26 +344,10 @@ std::string Live(Rules const& r, uint32_t seed)
             case 3:  // a gift, a trade, a disenchant
                 world.Take(entry, std::min(r.mayLeave(before, marked, heldByRule), 1 + world.Below(20)));
                 break;
-            case 4:  // a craft of its own
+            default:  // a craft of its own
                 world.Take(entry, r.own(before, heldByRule));
                 sells = false;
                 break;
-            default:  // the mail of one order
-            {
-                std::vector<Order> all = world.orders.asked;
-                all.insert(all.end(), world.orders.toMake.begin(), world.orders.toMake.end());
-                if (all.empty())
-                    continue;
-                Order const& order = all[world.Below(static_cast<uint32_t>(all.size()))];
-                uint32_t const mine = UnitsFor(order, BOT, entry);
-                uint32_t const sent = r.mail(before, heldByRule, r.unitsFor(order, BOT, entry));
-                if (sent > mine)
-                    return "a mail with more than its order's units";
-                world.Take(entry, sent);
-                keeps = held - mine;
-                sells = false;
-                break;
-            }
         }
         uint32_t const after = world.Carried(entry);
         if (after < std::min(before, held) && keeps >= held)
@@ -516,15 +499,6 @@ Control const CONTROLS[] = {
      "a unit of the guild bank sold"},
     {"a craft takes what the bags hold", [](Rules& r) { r.own = [](uint32_t carried, uint32_t) { return carried; }; },
      "a held unit left"},
-    {"a mail takes whole stacks",
-     [](Rules& r)
-     {
-         r.mail = [](uint32_t carried, uint32_t held, uint32_t mine) { return mine ? OwnOf(carried, held - mine) : 0; };
-     },
-     "a mail with more than its order's units"},
-    {"a mail takes another order's units",
-     [](Rules& r) { r.mail = [](uint32_t carried, uint32_t, uint32_t mine) { return std::min(carried, mine); }; },
-     "a unit counted twice"},
     {"no bound of a mail",
      [](Rules& r)
      {

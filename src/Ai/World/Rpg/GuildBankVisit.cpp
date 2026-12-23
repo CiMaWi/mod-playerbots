@@ -91,6 +91,7 @@ GuildBankState& KnownOf(PlayerbotAI* botAI, Player const* bot)
         state.rightsOnWay = 0;
         state.tab = {};
         state.lookedUntil = 0;
+        state.visitedUntil = 0;
         state.gaveUntil = 0;
         state.given = 0;
         state.stayed.clear();
@@ -812,6 +813,7 @@ bool WriteVaultEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     }
     if (end == VisitEnd::Done)
     {
+        known.visitedUntil = GuildBankStore::DayEnds();
         if (visit.nextTab)
             known.lookedUntil = GuildBankStore::DayEnds();
         for (GuildBankMove const& move : visit.moves)
@@ -872,7 +874,7 @@ Units UnitsHeld(Player const* bot)
     return units;
 }
 
-bool GuildBankOffers(PlayerbotAI* botAI)
+bool GuildBankOffers(PlayerbotAI* botAI, bool ownTrip)
 {
     Player* bot = botAI->GetBot();
     if (!GuildsConfigStorage().Enable || !bot->GetGuildId() || botAI->HasGameClientMaster())
@@ -893,6 +895,8 @@ bool GuildBankOffers(PlayerbotAI* botAI)
             AnyTab(state, [](GuildBankTab const& tab) { return tab.view && tab.takes; }))
             return true;
     }
+    if (ownTrip && GameTime::GetGameTime().count() < state.visitedUntil)
+        return false;
     return AnyTab(state, [](GuildBankTab const& tab) { return tab.deposit; }) && !PlanPuts(botAI, bot, state).empty();
 }
 

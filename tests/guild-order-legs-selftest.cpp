@@ -14,6 +14,7 @@
 // - no unit is lost or doubled: materials, and products counted as the materials in them;
 // - a filled order gave the asker its units, any other gave it back what it sent, and the crafter has at least what it
 //   began with.
+// A second world is one crafter with several orders of the same material and product (ShareBags).
 
 #include <algorithm>
 #include <cstdint>
@@ -134,6 +135,42 @@ std::vector<Case> Cases(Rules const& r)
     add("gatherer: sends what is complete", r.duty(gather, CRAFTER, {{}, 2, 0}) == Duty{Kind::Send, Leg::Product});
     add("gatherer: waits",
         r.duty(gather, CRAFTER, {{}, 1, 0}) == Duty{} && r.duty(gather, ASKER, {{}, 2, 0}) == Duty{});
+
+    // The bags of a bot with several orders. `have`: product, cloth, gems
+    auto const share = [](std::vector<OrderWork> works, uint32_t bot, std::vector<uint32_t> const& have, uint32_t own)
+    {
+        ShareBags(
+            works, bot, [&have](uint32_t entry)
+            { return entry == PRODUCT ? have[0]
+                     : entry == CLOTH ? have[1]
+                     : entry == GEM   ? have[2]
+                                      : 0; },
+            [own](uint32_t) { return own; });
+        return works;
+    };
+    using Units = std::vector<uint32_t>;
+    Order second = sent;
+    second.id = 8;
+    std::vector<OrderWork> two = share({{&sent, {{}, 0, 1}}, {&second, {{}, 0, 1, true}}}, CRAFTER, {0, 8, 2}, 0);
+    add("share: a second order in the mailbox does not block the first",
+        two[0].facts.materials == Units{8, 2} && two[1].facts.materials == Units{0, 0});
+    two = share({{&second, {{}, 0, 1}}, {&sent, {{}, 0, 1}}}, CRAFTER, {2, 8, 2}, 0);
+    add("share: what is made is the older one's, the materials the other's",
+        two[0].order == &sent && two[0].facts.product == 2 && two[0].facts.materials == Units{0, 0} &&
+            !two[1].facts.product && two[1].facts.materials == Units{8, 2});
+    Order uses = CraftOrder(State::Sent);
+    uses.id = 9;
+    uses.item = 101;
+    uses.materials = {{PRODUCT, 2}};
+    two = share({{&sent, {{}, 0, 1}}, {&uses, {{}, 0, 1}}}, CRAFTER, {2, 8, 2}, 0);
+    add("share: another's material is no product", !two[0].facts.product && two[1].facts.materials == Units{2});
+    Order asks2 = asked;
+    asks2.id = 8;
+    two = share({{&asked, {{}, 0, 1}}, {&asks2, {{}, 0, 1}}}, ASKER, {0, 8, 2}, 0);
+    add("share: the asker's materials for one of two orders make one mail",
+        two[0].facts.materials == Units{8, 2} && two[1].facts.materials == Units{0, 0});
+    two = share({{&gather, {}}}, CRAFTER, {3, 0, 0}, 2);
+    add("share: a gatherer's own use comes first", two[0].facts.product == 1);
 
     // The parcel
     std::vector<BagStack> const bags = {{1, CLOTH, 5}, {2, CLOTH, 20}, {3, GEM, 3}, {4, CLOTH, 7}};
@@ -446,6 +483,103 @@ std::string Search(Rules const& r, uint32_t courses)
     return "";
 }
 
+// ---- Several orders of one crafter: each is filled, none is given up and no unit is claimed twice
+
+using Share = void (*)(std::vector<OrderWork>&, uint32_t const (&)[3]);
+
+void BySharing(std::vector<OrderWork>& works, uint32_t const (&have)[3])
+{
+    ShareBags(
+        works, CRAFTER,
+        [&have](uint32_t entry)
+        {
+            return have[entry == PRODUCT ? 0 : entry == CLOTH ? 1 : 2];
+        },
+        [](uint32_t) { return 0u; });
+}
+
+// An order gets what the bags hold beyond all that the others are owed
+void ByHolding(std::vector<OrderWork>& works, uint32_t const (&have)[3])
+{
+    BotOrders orders;
+    for (OrderWork const& work : works)
+        orders.toMake.push_back(*work.order);
+    auto const units = [&](Order const& order, uint32_t entry)
+    {
+        uint32_t const mine = UnitsFor(order, CRAFTER, entry);
+        return std::min(mine, OwnOf(have[entry == PRODUCT ? 0
+                                         : entry == CLOTH ? 1
+                                                          : 2],
+                                    OwnOf(HeldUnits(orders, entry), mine)));
+    };
+    for (OrderWork& work : works)
+    {
+        work.facts.product = units(*work.order, PRODUCT);
+        work.facts.materials = {units(*work.order, CLOTH), units(*work.order, GEM)};
+    }
+}
+
+std::string Several(Share share, uint32_t seed)
+{
+    World world(seed);
+    uint32_t const perCast = 1 + world.Below(2);
+    std::vector<Order> orders;
+    for (uint32_t i = 2 + world.Below(2); i > 0; --i)
+    {
+        orders.push_back(CraftOrder(State::Sent, 1 + world.Below(4), perCast));
+        orders.back().id = i;
+    }
+    std::vector<bool> inMail(orders.size() + 1, true);                    // by id
+    uint32_t have[3] = {world.Below(3), world.Below(6), world.Below(3)};  // some of its own
+    for (uint32_t step = 0; step < 300 && !orders.empty(); ++step)
+    {
+        if (Order const& mail = orders[world.Below(static_cast<uint32_t>(orders.size()))]; inMail[mail.id])
+        {
+            inMail[mail.id] = false;
+            have[1] += mail.materials[0].units;
+            have[2] += mail.materials[1].units;
+        }
+        std::vector<OrderWork> works;
+        for (Order const& order : orders)
+            works.push_back({&order, {{}, 0, perCast, inMail[order.id], true}});
+        share(works, have);
+        uint32_t claimed[3] = {};
+        for (OrderWork const& work : works)
+        {
+            claimed[0] += work.facts.product;
+            claimed[1] += work.facts.materials[0];
+            claimed[2] += work.facts.materials[1];
+            if (DutyOf(*work.order, CRAFTER, work.facts).kind == Duty::Kind::GiveUp)
+                return "given up with its materials there";
+        }
+        if (claimed[0] > have[0] || claimed[1] > have[1] || claimed[2] > have[2])
+            return "a unit for two orders";
+        OrderWork const& work = works[world.Below(static_cast<uint32_t>(works.size()))];
+        Duty const duty = DutyOf(*work.order, CRAFTER, work.facts);
+        if (duty.kind == Duty::Kind::Craft)
+        {
+            uint32_t const casts = 1 + world.Below(duty.casts);
+            have[0] += casts * perCast;
+            have[1] -= casts * 4;
+            have[2] -= casts;
+        }
+        else if (duty.kind == Duty::Kind::Send)
+        {
+            have[0] -= work.order->units;
+            orders.erase(orders.begin() + (work.order - orders.data()));
+        }
+    }
+    return orders.empty() ? "" : "an order not filled";
+}
+
+std::string SearchSeveral(Share share, uint32_t courses)
+{
+    for (uint32_t seed = 1; seed <= courses; ++seed)
+        if (std::string const fault = Several(share, seed); !fault.empty())
+            return fault;
+    return "";
+}
+
 struct Control
 {
     char const* name;
@@ -565,6 +699,11 @@ int main()
     constexpr uint32_t COURSES = 20000;
     std::string const seen = Search(Rules{}, COURSES);
     Check(seen.empty(), "a course: " + seen);
+    std::string const several = SearchSeveral(BySharing, COURSES);
+    Check(several.empty(), "several orders: " + several);
+    std::string const held = SearchSeveral(ByHolding, COURSES);
+    std::cout << "  holds each order's units against the others: " << held << "\n";
+    Check(!held.empty(), "control: holds each order's units against the others");
     for (Control const& control : CONTROLS)
     {
         Rules rules;

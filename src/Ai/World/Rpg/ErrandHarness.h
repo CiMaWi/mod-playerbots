@@ -2487,8 +2487,8 @@ inline void GuildMasterTrip(std::vector<Check>& checks)
 }
 
 // Guilds WGU2b: the guild's bank joins a stop with a vault beside it, before the vendor; alone it makes no trip, and a
-// closed bank (no tab, nothing to do there) or a bot outside the trip rules is offered none. It goes there for its
-// own sake when it is near (WGU4e)
+// closed bank (no tab, nothing to do there) or a bot outside the trip rules is offered none. When it is worth it the
+// bot goes there for its own sake, if it is near (WGU4e)
 inline void GuildBankJoins(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = GovernedBot(0, 12);
@@ -2506,13 +2506,16 @@ inline void GuildBankJoins(std::vector<Check>& checks)
     ErrandSnapshot content = GovernedBot(20, 0);
     content.GuildBankOpen = true;
     WithServices(content, {}, {{GUILD_VAULT, At(310.0f, 10.0f), SERVICE_GUILD_BANK}});
+    TripPlan const again = Plan(content, Request(content), TripProviders());
+    content.GuildBankTrip = true;
     TripPlan const alone = Plan(content, Request(content), TripProviders());
     WithServices(content, {}, {{GUILD_VAULT, At(3000.0f, 0.0f), SERVICE_GUILD_BANK}});
     TripPlan const far = Plan(content, Request(content), TripProviders());
-    Add(checks, "guild bank: closed to the bot, no errand; open, a trip of its own to a near vault, none to a far one",
-        !PlanHasKind(none, ErrandKind::GuildBank) && PlanHasKind(alone, ErrandKind::GuildBank) && far.Stops.empty() &&
-            far.Refused.size() == 1,
-        Describe(none) + " / " + Describe(alone) + " / " + Describe(far));
+    Add(checks,
+        "guild bank: closed to the bot, no errand; only to join, no trip; worth one, to a near vault, not a far one",
+        !PlanHasKind(none, ErrandKind::GuildBank) && again.Stops.empty() && PlanHasKind(alone, ErrandKind::GuildBank) &&
+            far.Stops.empty() && far.Refused.size() == 1,
+        Describe(none) + " / " + Describe(again) + " / " + Describe(alone) + " / " + Describe(far));
 
     // Guilds WGU4c: a guildmate waits for a mail
     ErrandSnapshot owing = GovernedBot(20, 0);

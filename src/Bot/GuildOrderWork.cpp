@@ -16,6 +16,7 @@
 #include "CraftRecord.h"
 #include "CraftRules.h"
 #include "GameTime.h"
+#include "GuildBankStore.h"
 #include "GuildBook.h"
 #include "GuildOrderBoard.h"
 #include "InventorySlots.h"
@@ -28,6 +29,8 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotTextMgr.h"
 #include "RecipeIndex.h"
+#include "SkillPathLive.h"
+#include "SkillPathTypes.h"
 
 namespace Guilds
 {
@@ -90,20 +93,44 @@ struct Work
     uint32 mate = 0;
 };
 
-Work WorkOn(PlayerbotAI* botAI, Player* bot, Order const& order, Recipes::RecipeIndex const& index)
+uint32 MateOf(Order const& order, uint32 bot) { return bot == order.asker ? order.crafter : order.asker; }
+
+// The bot's open orders, each with its part of the bags
+std::vector<OrderWork> SharesOf(PlayerbotAI* botAI, BotOrders const& orders, Recipes::RecipeIndex const& index)
 {
+    Player const* bot = botAI->GetBot();
+    uint32 const guid = GuidOf(bot);
+    std::vector<OrderWork> works;
+    for (std::vector<Order> const* side : {&orders.toMake, &orders.asked})
+        for (Order const& order : *side)
+        {
+            OrderWork& work = works.emplace_back();
+            work.order = &order;
+            if (Recipes::Recipe const* recipe = order.spell ? index.RecipeOf(order.spell) : nullptr)
+                work.facts.perCast = recipe->productCount;
+            work.facts.inMail = guid == order.crafter && order.kind == Kind::Craft && MaterialsInMail(bot, order);
+        }
+    ShareBags(
+        works, guid, [bot](uint32 entry) { return GuildBankStore::InBags(bot, entry); },
+        [botAI](uint32 entry)
+        {
+            SkillPath::Path const* path = Planner::KeptPath(botAI);
+            SkillPath::Material const* used = path ? SkillPath::MaterialOf(*path, entry) : nullptr;
+            return used ? static_cast<uint32>(used->used) : 0u;
+        });
+    return works;
+}
+
+Work WorkOn(PlayerbotAI* botAI, Player* bot, OrderWork const& share, Recipes::RecipeIndex const& index)
+{
+    Order const& order = *share.order;
     uint32 const guid = GuidOf(bot);
     Work work;
-    work.mate = guid == order.asker ? order.crafter : order.asker;
-    for (Material const& each : order.materials)
-        work.facts.materials.push_back(MailUnitsFor(bot, order.id, work.mate, each.entry));
-    work.facts.product = MailUnitsFor(bot, order.id, work.mate, order.item);
-    if (Recipes::Recipe const* recipe = order.spell ? index.RecipeOf(order.spell) : nullptr)
-        work.facts.perCast = recipe->productCount;
+    work.facts = share.facts;
+    work.mate = MateOf(order, guid);
     if (guid == order.crafter && order.kind == Kind::Craft)
     {
         Recipes::Recipe const* recipe = index.RecipeOf(order.spell);
-        work.facts.inMail = MaterialsInMail(bot, order);
         work.facts.canMake = recipe && CanMake(botAI, bot, *recipe);
     }
     work.duty = DutyOf(order, guid, work.facts);
@@ -201,17 +228,35 @@ void ForEachWork(PlayerbotAI* botAI, Visitor&& visit)
     if (!index)
         return;
     SettleUnanswered(botAI, bot);
-    for (std::vector<Order> const* side : {&orders->toMake, &orders->asked})
-        for (Order const& order : *side)
-        {
-            Work const work = WorkOn(botAI, bot, order, *index);
-            if (work.duty.kind == Duty::Kind::GiveUp)
-                GuildBook::Instance().TellOrder(order.id, GuidOf(bot), GuildOrderRules::Event::GaveUp);
-            if (!visit(bot, *orders, order, work))
-                return;
-        }
+    for (OrderWork const& share : SharesOf(botAI, *orders, *index))
+    {
+        Work const work = WorkOn(botAI, bot, share, *index);
+        if (work.duty.kind == Duty::Kind::GiveUp)
+            GuildBook::Instance().TellOrder(share.order->id, GuidOf(bot), GuildOrderRules::Event::GaveUp);
+        if (!visit(bot, *orders, *share.order, work))
+            return;
+    }
 }
 }  // namespace
+
+uint32 MailUnitsFor(PlayerbotAI* botAI, uint32 order, uint32 receiver, uint32 entry)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    if (!botAI || !index)
+        return 0;
+    uint32 const guid = GuidOf(botAI->GetBot());
+    std::shared_ptr<BotOrders const> const orders = OrdersOf(guid);
+    for (OrderWork const& share : SharesOf(botAI, *orders, *index))
+    {
+        if (share.order->id != order || receiver != MateOf(*share.order, guid))
+            continue;
+        uint32 units = entry == share.order->item ? share.facts.product : 0;
+        for (std::size_t i = 0; i < share.order->materials.size(); ++i)
+            units += share.order->materials[i].entry == entry ? share.facts.materials[i] : 0;
+        return units;
+    }
+    return 0;
+}
 
 std::optional<OrderMail> NextOrderMail(PlayerbotAI* botAI, std::vector<uint32> const& tried)
 {

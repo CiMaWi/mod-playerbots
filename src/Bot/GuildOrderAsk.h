@@ -21,7 +21,8 @@
 // Game-free; tests/guild-order-ask-selftest.cpp.
 //
 // The held units come before the bot's own use of an item: what its skill path, its quests or its stock keep is kept on
-// top of them. The units the guild bank marked are no third share: they are the order's or the bot's own.
+// top of them, but for a gatherer's goods (HeldForCrafts). The units the guild bank marked are no third share: they are
+// the order's or the bot's own.
 namespace GuildOrderRules
 {
 // ---- What is held
@@ -65,6 +66,17 @@ inline uint32_t HeldUnits(BotOrders const& orders, uint32_t entry)
     return units;
 }
 
+// Of them, what the bot's own crafts leave alone and its own need does not count. A gatherer's goods are its own until
+// they are mailed: were they not, its skill path would go and gather its herbs a second time, for the order
+inline uint32_t HeldForCrafts(BotOrders const& orders, uint32_t entry)
+{
+    uint32_t units = AskedUnits(orders, entry);
+    for (Order const& order : orders.toMake)
+        if (order.kind == Kind::Craft)
+            units += UnitsFor(order, order.crafter, entry);
+    return units;
+}
+
 // The units of an entry that no sale, listing or deposit takes; 0: no order holds any, the bot's other keeps decide
 constexpr uint32_t OrderKeep(uint32_t held, uint32_t ownUse) { return held ? held + ownUse : 0; }
 
@@ -75,13 +87,6 @@ constexpr uint32_t OwnOf(uint32_t carried, uint32_t held) { return carried > hel
 constexpr uint32_t MayLeave(uint32_t carried, uint32_t marked, uint32_t held)
 {
     return OwnOf(carried, std::max(marked, held));
-}
-
-// The units that may go into an order's own mail: at most the order's (`mine`), and none that another order holds.
-// The guild bank's may go: materials of the asker's own order are its own use
-constexpr uint32_t MailUnits(uint32_t carried, uint32_t held, uint32_t mine)
-{
-    return std::min(mine, OwnOf(carried, OwnOf(held, mine)));
 }
 
 // ---- What becomes an order

@@ -160,6 +160,7 @@ struct GuildBankState
     uint32 rightsOnWay = 0;  // asked for and not answered: the gold waits for the last answer, the one after its packet
     std::array<GuildBankTab, 6> tab{};
     uint32 lookedUntil = 0;      // unix seconds: the bot looked into the bank on the day that ends then
+    uint32 visitedUntil = 0;     // unix seconds: a visit was done on the day that ends then
     uint32 gaveUntil = 0;        // unix seconds: a gift was tried on the day that ends then
     uint64 given = 0;            // copper, since the login
     std::vector<uint32> stayed;  // entries that day's visits could not put in: no reason to come again
@@ -173,8 +174,9 @@ GuildBankState& GuildBankOf(PlayerbotAI* botAI);
 
 // The bot's map thread, once per errand check: a tab is open to the bot and it has something to put in, or has not
 // looked for something to take today; or the guild wants a tab and the bot has a gift for it or buys it. Asks for the
-// rights when it does not know them; the next check has the answer
-bool GuildBankOffers(PlayerbotAI* botAI);
+// rights when it does not know them; the next check has the answer. `ownTrip`: worth going there for itself (WGU4e); a
+// thing to put in is that once a day only, later ones join a stop the bot makes anyway: nearly every kill drops one
+bool GuildBankOffers(PlayerbotAI* botAI, bool ownTrip = false);
 
 std::optional<VisitSpot> GuildBankSpotNear(Player* bot, uint32 mapId, float x, float y, float z, float yards);
 bool BeginGuildBankVisit(PlayerbotAI* botAI, VisitSpot const& spot);

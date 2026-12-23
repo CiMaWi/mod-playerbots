@@ -265,7 +265,7 @@ inline Strength::Choice ChoiceOf(StrengthInputs const& in)
 struct Favours
 {
     float orderMail{-1.0f};  // a mailbox, while an order's mail is to be sent or lies unopened
-    float guildBank{-1.0f};  // a guild vault, while the bank has something for the bot (BankMail::GuildBankOffers)
+    float guildBank{-1.0f};  // a guild vault, while the bank is worth a trip of its own (BankMail::GuildBankOffers)
 };
 
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live

@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -174,6 +175,79 @@ inline bool HasMaterials(Order const& order, WorkFacts const& facts, uint32_t ca
     return true;
 }
 
+// The whole casts that are in the product
+constexpr uint32_t CastsDone(Order const& order, WorkFacts const& facts)
+{
+    return facts.perCast ? std::min(facts.product / facts.perCast, CastsFor(order.units, facts.perCast)) : 0;
+}
+
+// An open order of the bot and what of the bags is for it
+struct OrderWork
+{
+    Order const* order = nullptr;
+    WorkFacts facts;
+};
+
+// Shares the bags out to the bot's orders: fills `materials` and `product` of each, from its other facts. Every unit
+// goes to one order at most, so two orders of one item neither block nor rob each other: first what the bot makes for
+// others, then the materials it owes, then what it gathered beyond its own use; the older order first. An order whose
+// materials still lie in the mailbox waits and takes nothing. `carried(entry)`, `ownUse(entry)`: units
+template <typename Carried, typename OwnUse>
+void ShareBags(std::vector<OrderWork>& works, uint32_t bot, Carried const& carried, OwnUse const& ownUse)
+{
+    std::map<uint32_t, uint32_t> left;
+    auto const rest = [&](uint32_t entry) -> uint32_t&
+    {
+        auto const [found, first] = left.try_emplace(entry, 0);
+        if (first)
+            found->second = carried(entry);
+        return found->second;
+    };
+    auto const take = [&](uint32_t entry, uint32_t units, uint32_t kept)
+    {
+        uint32_t& there = rest(entry);
+        uint32_t const taken = std::min(units, OwnOf(there, kept));
+        there -= taken;
+        return taken;
+    };
+    auto const makes = [bot](OrderWork const& work)
+    {
+        return work.order->kind == Kind::Craft && work.order->state != State::Asked && IsOpen(*work.order) &&
+               work.order->crafter == bot && !work.facts.inMail;
+    };
+
+    std::sort(works.begin(), works.end(),
+              [](OrderWork const& a, OrderWork const& b) { return a.order->id < b.order->id; });
+    for (OrderWork& work : works)
+    {
+        work.facts.product = 0;
+        work.facts.materials.assign(work.order->materials.size(), 0);
+    }
+    for (OrderWork& work : works)
+    {
+        if (!makes(work))
+            continue;
+        Order const& order = *work.order;
+        // What it is to make may be another's material
+        uint32_t others = 0;
+        for (OrderWork const& other : works)
+            if (&other != &work && makes(other))
+                others += UnitsIn(other.order->materials, order.item);
+        work.facts.product = take(order.item, order.units, others);
+        uint32_t const casts = CastsFor(order.units, work.facts.perCast) - CastsDone(order, work.facts);
+        for (std::size_t i = 0; i < order.materials.size(); ++i)
+            work.facts.materials[i] =
+                take(order.materials[i].entry, UnitsForCasts(order, order.materials[i], work.facts.perCast, casts), 0);
+    }
+    for (OrderWork& work : works)
+        if (work.order->kind == Kind::Craft && work.order->state == State::Asked && work.order->asker == bot)
+            for (std::size_t i = 0; i < work.order->materials.size(); ++i)
+                work.facts.materials[i] = take(work.order->materials[i].entry, work.order->materials[i].units, 0);
+    for (OrderWork& work : works)
+        if (work.order->kind == Kind::Gather && work.order->state == State::Asked && work.order->crafter == bot)
+            work.facts.product = take(work.order->item, work.order->units, ownUse(work.order->item));
+}
+
 // The units of a leg's mail
 inline std::vector<Material> LoadOf(Order const& order, Leg leg, WorkFacts const& facts)
 {
@@ -183,7 +257,7 @@ inline std::vector<Material> LoadOf(Order const& order, Leg leg, WorkFacts const
         return {{order.item, order.units}};
     // Whole casts only: what its casts made and the materials of the others, the crafter's own units stay its own
     uint32_t const all = CastsFor(order.units, facts.perCast);
-    uint32_t const done = facts.perCast ? std::min(facts.product / facts.perCast, all) : 0;
+    uint32_t const done = CastsDone(order, facts);
     std::vector<Material> load;
     if (uint32_t const made = std::min(facts.perCast ? done * facts.perCast : facts.product, order.units))
         load.push_back({order.item, made});

@@ -386,6 +386,8 @@ struct ErrandSnapshot
     // The guild's bank has a tab open to the bot, and it has something to put in or has not looked into it today
     // (guilds WGU2b)
     bool GuildBankOpen = false;
+    // And it is worth going there for itself: not only for a thing to put in on a day it was there (guilds WGU4e)
+    bool GuildBankTrip = false;
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
@@ -1075,8 +1077,8 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
 }
 
 // The guild's bank (guilds WGU2b): what a guildmate could use goes there instead of to the vendor, so the bot earns
-// nothing by it: a favour, worth a trip to a vault within a few minutes (WGU4e). It ends itself: a visit looks once a
-// day, gives once a day, and what it could not put in is no reason to come again
+// nothing by it. It joins a stop the trip makes anyway and pays no detour; as a favour it is worth a trip to a vault
+// within a few minutes (WGU4e), once a day for what the bot has to put in
 inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     if (!snapshot.Governed || !snapshot.GuildBankOpen)
@@ -1085,7 +1087,7 @@ inline void ProvideGuildBank(ErrandSnapshot const& snapshot, std::vector<ErrandO
     ErrandOffer offer;
     offer.Kind = ErrandKind::GuildBank;
     offer.Service = SERVICE_GUILD_BANK;
-    offer.WorthCopper = FavourWorth(snapshot.Rates);
+    offer.WorthCopper = snapshot.GuildBankTrip ? FavourWorth(snapshot.Rates) : JOIN_WORTH;
     offers.push_back(offer);
 }
 

@@ -229,7 +229,7 @@ VisitTurn StartSend(PlayerbotAI* botAI, Player* bot)
 {
     MailVisitData& visit = botAI->bankMail.mailData;
     MailSendOrder const& order = *visit.send;
-    std::vector<SendItemIn> const items = BuildSendIn(bot, order);
+    std::vector<SendItemIn> const items = BuildSendIn(botAI, order);
     SendWord word = JudgeSend(order.receiver != 0, items, order.money, bot->GetMoney());
     if (word == SendWord::None)
     {

@@ -348,7 +348,7 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
         favours.orderMail = walkTo(ServiceKind::Mailbox);
     // The bank's rules read the bags and the guild: asked only with a vault near
     if (bot->GetGuildId())
-        if (float const walk = walkTo(ServiceKind::GuildBank); walk >= 0.0f && BankMail::GuildBankOffers(botAI))
+        if (float const walk = walkTo(ServiceKind::GuildBank); walk >= 0.0f && BankMail::GuildBankOffers(botAI, true))
             favours.guildBank = walk;
     return favours;
 }
@@ -356,7 +356,7 @@ Goals::Favours FavoursNear(PlayerbotAI* botAI)
 bool FavourStays(PlayerbotAI* botAI, std::string_view reason)
 {
     return (reason == Goals::ORDER_MAIL_REASON && Guilds::HasOrderMail(botAI)) ||
-           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI));
+           (reason == Goals::GUILD_BANK_REASON && BankMail::GuildBankOffers(botAI, true));
 }
 
 bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
