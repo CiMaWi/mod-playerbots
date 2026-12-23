@@ -771,6 +771,117 @@ void CheckPick()
     Check(PickPerSlot({}, 100000, all).empty(), "pick: nothing listed");
 }
 
+// The selection before EC65, one pick per replaced slot alone: the negative control of CheckPickHands
+std::vector<std::size_t> PickByReplacedSlot(std::vector<GearWorth::Offer> const& offers, std::uint64_t spendable)
+{
+    auto const fits = [&](GearWorth::Offer const& offer)
+    { return offer.price <= offer.ceiling && offer.price <= spendable; };
+
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < offers.size(); ++i)
+        if (offers[i].worth)
+            order.push_back(i);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b)
+                     {
+                         if (fits(offers[a]) != fits(offers[b]))
+                             return fits(offers[a]);
+                         if (GearWorth::Surplus(offers[a]) != GearWorth::Surplus(offers[b]))
+                             return GearWorth::Surplus(offers[a]) > GearWorth::Surplus(offers[b]);
+                         return offers[a].price < offers[b].price;
+                     });
+
+    std::vector<std::size_t> picks;
+    std::uint32_t picked = 0;
+    for (std::size_t const i : order)
+        if (!(picked & (1u << offers[i].slot)))
+        {
+            picked |= 1u << offers[i].slot;
+            picks.push_back(i);
+        }
+    return picks;
+}
+
+// One visit never buys two pieces that need the same slot (EC65): a two-hander fills both hands
+void CheckPickHands()
+{
+    using GearWorth::Offer;
+    using GearWorth::PickPerSlot;
+    using Picks = std::vector<std::size_t>;
+
+    constexpr std::uint8_t HEAD = 0;
+    constexpr std::uint8_t MAIN_HAND = 15;
+    constexpr std::uint8_t OFF_HAND = GearWorth::SLOT_OFF_HAND;
+    constexpr std::uint32_t BOTH = (1u << MAIN_HAND) | (1u << OFF_HAND);
+    auto const all = [](std::size_t) { return true; };
+    Offer const twoHander{1, MAIN_HAND, BOTH, 3000, 1000, 3000};
+    Offer const shield{2, OFF_HAND, 1u << OFF_HAND, 1500, 500, 1500};
+    Offer const sword{3, MAIN_HAND, 1u << MAIN_HAND, 2000, 1000, 2000};
+
+    Check(PickPerSlot({twoHander, shield}, 100000, all) == Picks{0}, "hands: the two-hander's surplus is larger");
+    Check(PickPerSlot({shield, twoHander}, 100000, all) == Picks{1}, "hands: the two-hander's, listed last");
+    Offer bigShield = shield;
+    bigShield.worth = bigShield.ceiling = 9000;
+    Check(PickPerSlot({twoHander, bigShield}, 100000, all) == Picks{1}, "hands: the shield's surplus is larger");
+    Check(PickPerSlot({bigShield, twoHander}, 100000, all) == Picks{0}, "hands: the shield's, listed first");
+    Check(PickPerSlot({sword, shield}, 100000, all) == Picks{1, 0}, "hands: a one-hander and a shield");
+    Check(PickPerSlot({twoHander, shield}, 700, all) == Picks{1}, "hands: a two-hander beyond the gold");
+    Check(PickPerSlot({twoHander, shield}, 100, all) == Picks{0, 1}, "hands: unpayable picks block nothing");
+
+    std::vector<std::size_t> asked;
+    PickPerSlot({twoHander, shield}, 100000,
+                [&](std::size_t i)
+                {
+                    asked.push_back(i);
+                    return true;
+                });
+    Check(asked == Picks{0}, "hands: a filled slot's offer is not asked about");
+    Check(PickPerSlot({twoHander, shield}, 100000, [](std::size_t i) { return i != 0; }) == Picks{1},
+          "hands: a refused two-hander fills nothing");
+
+    // Random offers of a head and both hands: no two payable picks have a common slot
+    constexpr std::uint32_t SEED = 6501;
+    std::mt19937 rng(SEED);
+    auto const draw = [&](std::uint32_t from, std::uint32_t to)
+    { return std::uniform_int_distribution<std::uint32_t>(from, to)(rng); };
+    std::array<Offer, 5> const kinds = {Offer{1, MAIN_HAND, BOTH}, Offer{2, OFF_HAND, 1u << OFF_HAND},
+                                        Offer{3, MAIN_HAND, 1u << MAIN_HAND}, Offer{4, MAIN_HAND, 1u << OFF_HAND},
+                                        Offer{5, HEAD, 1u << HEAD}};
+    std::size_t clashes = 0;
+    std::size_t oldClashes = 0;
+    for (std::size_t round = 0; round < 20000; ++round)
+    {
+        std::vector<Offer> offers;
+        for (std::uint32_t n = draw(1, 6); n; --n)
+        {
+            Offer offer = kinds[draw(0, kinds.size() - 1)];
+            offer.worth = draw(1, 3000);
+            offer.price = draw(1, 3000);
+            offer.ceiling = draw(1, 3000);
+            offers.push_back(offer);
+        }
+        std::uint64_t const spendable = draw(0, 3000);
+        auto const clash = [&](Picks const& picks)
+        {
+            std::uint32_t filled = 0;
+            for (std::size_t const i : picks)
+            {
+                if (offers[i].price > offers[i].ceiling || offers[i].price > spendable)
+                    continue;
+                if (offers[i].slots & filled)
+                    return true;
+                filled |= offers[i].slots;
+            }
+            return false;
+        };
+        clashes += clash(PickPerSlot(offers, spendable, all));
+        oldClashes += clash(PickByReplacedSlot(offers, spendable));
+    }
+    std::cout << "pick: seed " << SEED << ", clashes " << clashes << ", old rule " << oldClashes << '\n';
+    Check(!clashes, "hands: random offers never give two payable picks with a common slot");
+    Check(oldClashes > 0, "hands: control, the old rule does");
+}
+
 void CheckNoOfferSlot()
 {
     using GearWorth::NoOfferSlots;
@@ -1285,6 +1396,7 @@ int main()
     CheckChoice();
     CheckEmptySlot();
     CheckPick();
+    CheckPickHands();
     CheckNoOfferSlot();
     CheckScroll();
     CheckAsks();
