@@ -231,9 +231,10 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     {
         size_t const size = 1 + std::count(sides[0].begin(), sides[0].end(), ',');
         ForcedGround const* const ground = FindForcedGround(options.MapKey);
-        if (size != 2 && size != 3 && size != 5 && (!ground || size != ground->Roster))
+        // Down to half a side: then two matches of forty fit beside each other on one lab
+        if (size != 2 && size != 3 && size != 5 && (!ground || size > ground->Roster || 2 * size < ground->Roster))
             return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5, or "
-                                                            "a full side with map=ws|ab|ey|av|ic",
+                                                            "half to a full side with map=ws|ab|ey|av|ic",
                                                             size));
 
         params.ArenaType = static_cast<uint8>(size);
