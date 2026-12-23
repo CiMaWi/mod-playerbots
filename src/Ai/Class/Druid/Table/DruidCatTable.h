@@ -55,9 +55,6 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Opener("pounce").When(spec::Trigger("combo points not full")),
     // Flight (awareness AS12b): the move tools and the racials
     FleeDashRow, race::RaceRows,
-    // Heal: the instant Healing Touch after a finisher (Predatory Strikes), in a group too: it costs the form for a
-    // moment
-    spec::Heal("healing touch on party", HealthTier::Medium).When(spec::Has("predator's swiftness")),
     // Heal, solo: Regrowth on the bot at low health, Healing Touch before it
     SoloSelfHealRows,
     // Heal (option "offheal"): Regrowth, then Healing Touch at critical health, Healing Touch at low, Rejuvenation at
