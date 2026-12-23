@@ -19,30 +19,13 @@
 
 namespace druid
 {
-// While enemy players beat on the cat it fights as a bear (PvP survival VR17): its armor and health, Frenzied
-// Regeneration, Bash and a short rotation
-inline constexpr spec::Row CatAsBearRegenerationRow =
-    spec::Defensive("frenzied regeneration", HealthTier::Medium).When(spec::Has("dire bear form"));
-inline constexpr auto CatAsBearBashRows =
-    spec::Rows(spec::Interrupt("bash").When(spec::Has("dire bear form")),
-               spec::Interrupt("bash on enemy healer", spec::Who::EnemyHealer).When(spec::Has("dire bear form")));
-inline constexpr auto CatAsBearRows =
-    spec::Rows(spec::Spender("mangle (bear)").When(spec::Has("dire bear form")),
-               spec::Renewal("demoralizing roar", Subject::Target).When(spec::Has("dire bear form")),
-               spec::Spender("maul").When(spec::Has("dire bear form"), spec::PowerAtLeast(30)));
-
 inline constexpr auto CatRows = spec::Rows(
     // Survive: Survival Instincts at low health, Barkskin at medium; Cower on threat
-    InstinctsRows, BarkskinRow, CatAsBearRegenerationRow, spec::Shed("cower"),
+    InstinctsRows, BarkskinRow, spec::Shed("cower"),
     // Dispel, solo: Remove Curse, Abolish Poison on the bot
     FeralCureRows,
-    // Interrupt, as a bear
-    CatAsBearBashRows,
-    // Move, at its head: Cat Form (against players who beat on it Dire Bear Form), then Prowl toward the current target
-    spec::Form("dire bear form").When(spec::Trigger("beset")),
-    spec::Form("cat form").When(spec::Trigger("not beset")),
-    spec::Form("cat form").Requires(spec::NotKnows("dire bear form")),
-    spec::Form("prowl").When(spec::Trigger("enemy out of melee"), spec::Trigger("not beset")),
+    // Move, at its head: Cat Form, then Prowl toward the current target
+    spec::Form("cat form"), spec::Form("prowl").When(spec::Trigger("enemy out of melee")),
     // Cat Form taken again against a root or snare, low on energy (KC.222), before a move tool that a root wastes
     CatReshiftRow,
     // the flag dashes; Feral Charge (option "feral charge") and Dash to close in
@@ -82,7 +65,6 @@ inline constexpr auto CatRows = spec::Rows(
     // the finishers at five combo points: Rip, Maim; Ferocious Bite when it is time
     spec::Spender("rip").When(spec::Combo(5)), spec::Spender("maim").When(spec::Combo(5)),
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite time")),
-    CatAsBearRows,
     // Mangle and Rake on the target
     spec::Renewal("mangle (cat)", Subject::Target).When(spec::Lacks("prowl")),
     spec::Renewal("rake", Subject::TargetMine).When(spec::Lacks("prowl")),
