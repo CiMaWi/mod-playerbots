@@ -267,10 +267,18 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
         return 0;
     std::uint32_t const wanted = std::max<std::uint32_t>(objective.count, 1);
     std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
-    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(QUEST_ITEMS))
+    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(slot.items.size()))
         return wanted;
     std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
     return held >= wanted ? 0 : wanted - held;
+}
+
+// Whether a use waits for its item, which the world must give first (QuestObjective::needs)
+inline bool Waits(QuestRecord const& quest, QuestObjective const& objective, QuestSlot const& slot)
+{
+    return objective.needs != POI_NONE &&
+           std::any_of(quest.objectives.begin(), quest.objectives.end(), [&objective, &slot](QuestObjective const& item)
+                       { return item.poiIndex == objective.needs && LeftOf(item, slot) > 0; });
 }
 
 inline float SecondsOf(QuestObjective const& objective)
@@ -608,7 +616,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
                 continue;
             QuestObjective const& objective = QuestExec::ObjectiveAt(*quest, at);
             std::uint32_t const left = Detail::LeftOf(objective, slot);
-            if (!left)
+            if (!left || Detail::Waits(*quest, objective, slot))
                 continue;
             NeedKind const kind = Detail::KindOf(QuestExec::WorkOf(objective, team));
             std::vector<NeedSource> sources = Detail::SourcesOf(index, *quest, at, kind);

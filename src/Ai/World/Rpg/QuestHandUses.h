@@ -41,16 +41,15 @@ inline void AddWatchtowers(std::vector<HandUse>& rows, std::uint32_t quest)
     constexpr std::uint32_t ITEM_BEACON_TORCH = 12815;
     constexpr std::uint32_t SPELL_PLACE_TORCH = 17016;
     constexpr std::uint32_t NPC_TOWER_ONE = 10902;
-    constexpr std::uint32_t GO_TOWER_ONE_FOCUS = 176094;
-    constexpr float FOCUS_YARDS = 10.0f;
-    for (std::uint32_t tower = 0; tower < 4; ++tower)
+    constexpr float TORCH_YARDS = 5.0f;  // the tower looks for the torch 10 yd around it
+    for (std::uint32_t tower = NPC_TOWER_ONE; tower < NPC_TOWER_ONE + 4; ++tower)
         rows.push_back({quest,
-                        NPC_TOWER_ONE + tower,
+                        tower,
                         ITEM_BEACON_TORCH,
                         SPELL_PLACE_TORCH,
-                        UseKind::Focus,
-                        {GO_TOWER_ONE_FOCUS + tower},
-                        FOCUS_YARDS,
+                        UseKind::UnitAlive,
+                        {tower},
+                        TORCH_YARDS,
                         CREDIT_MS,
                         0});
 }

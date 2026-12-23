@@ -377,20 +377,26 @@ void GatherUses(QuestGather& input)
     {
         if (!quest)
             continue;
-        std::array<uint32, 1 + QUEST_SOURCE_ITEM_IDS_COUNT> sources{quest->GetSrcItemId()};
-        std::copy(std::begin(quest->ItemDrop), std::end(quest->ItemDrop), sources.begin() + 1);
-        std::sort(sources.begin(), sources.end());
+        // The start item is held from the taking on; an ItemDrop item is fetched, a required one gathered
+        std::vector<UseItem> sources{{id, quest->GetSrcItemId(), 0, {}, POI_NONE}};
+        for (int32 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+            sources.push_back({id, quest->ItemDrop[i], 0, {}, POI_FIRST_FETCH + i});
+        for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            sources.push_back({id, quest->RequiredItemId[i], 0, {}, POI_FIRST_ITEM + i, true});
         for (std::size_t i = 0; i < sources.size(); ++i)
         {
+            bool const known = std::any_of(sources.begin(), sources.begin() + static_cast<std::ptrdiff_t>(i),
+                                           [&](UseItem const& other) { return other.itemId == sources[i].itemId; });
             ItemTemplate const* item =
-                sources[i] && (!i || sources[i] != sources[i - 1]) ? sObjectMgr->GetItemTemplate(sources[i]) : nullptr;
+                sources[i].itemId && !known ? sObjectMgr->GetItemTemplate(sources[i].itemId) : nullptr;
             if (!item)
                 continue;
             for (auto const& use : item->Spells)
                 if (use.SpellId > 0 && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE &&
                     addSpell(static_cast<uint32>(use.SpellId)))
                 {
-                    UseItem entry{id, item->ItemId, static_cast<uint32>(use.SpellId), {}};
+                    UseItem entry = sources[i];
+                    entry.spellId = static_cast<uint32>(use.SpellId);
                     if (auto const it = unlockedBy.find(item->ItemId); it != unlockedBy.end())
                         entry.lockObjects = it->second;
                     std::sort(entry.lockObjects.begin(), entry.lockObjects.end());
@@ -689,7 +695,7 @@ struct TalkCredits
     std::unordered_map<uint64, TalkCredit> own;  // creature << 32 | the entry it credits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
-    std::unordered_map<uint32, TalkCredit> events;            // quest -> the creature that gives its event
+    std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
     std::unordered_map<uint32, std::vector<uint32>> spawned;  // every creature the world spawns -> its spawns
 };
 

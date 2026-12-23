@@ -134,20 +134,6 @@ WorldLogFormat::Alternatives StretchAlternatives(PlayerbotAI* botAI, bool flight
     return {{"flight", flight ? 1.0f : 0.0f}, {"take_yd", yards}, {"since_s", seconds}};
 }
 
-// Whether the objective in this quest-log slot (0..3 creature or object, QUEST_OBJECTIVES_COUNT + i item i) still
-// needs progress; POI_NONE: whether the quest's exploration or event has not happened yet
-bool SlotOpen(Quest const* quest, QuestStatusData const& progress, int32 slot)
-{
-    if (slot == Planner::POI_NONE)
-        return quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) && !progress.Explored;
-    if (slot >= 0 && slot < QUEST_OBJECTIVES_COUNT)
-        return quest->RequiredNpcOrGo[slot] != 0 &&
-               progress.CreatureOrGOCount[slot] < quest->RequiredNpcOrGoCount[slot];
-    int32 const item = slot - QUEST_OBJECTIVES_COUNT;
-    return item >= 0 && item < QUEST_ITEM_OBJECTIVES_COUNT && quest->RequiredItemId[item] != 0 &&
-           progress.ItemCount[item] < quest->RequiredItemCount[item];
-}
-
 // The step function over the bot's log and the index's places (QuestExecRules.h); false while the index is still
 // building. For a step that works an objective, `place` is where
 bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestExec::Step& step,
@@ -170,8 +156,9 @@ bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& d
     Planner::QuestExec::LogState const log{
         progress && (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE),
         status == QUEST_STATUS_COMPLETE};
-    auto const open = [quest, progress](int32 slot) { return progress && SlotOpen(quest, *progress, slot); };
     Player* const player = bot;
+    auto const open = [player, quest, progress](int32 slot)
+    { return progress && Planner::LogSlotOpen(player, quest, *progress, slot); };
     auto const hasSkill = [player](uint16 skill) { return player->HasSkill(skill); };
     Planner::QuestPlaces::Skip skip;
     if (data.left != WorldPosition())
@@ -250,7 +237,7 @@ bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
     auto const it = bot->getQuestStatusMap().find(data.questId);
     return data.quest && it != bot->getQuestStatusMap().end() &&
            bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE &&
-           SlotOpen(data.quest, it->second, data.objectiveIdx);
+           Planner::LogSlotOpen(bot, data.quest, it->second, data.objectiveIdx);
 }
 }  // namespace
 
@@ -264,7 +251,8 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
         // The step stands while its objective is open: the log is the state (a tried place was left when tried)
         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
         auto const it = bot->getQuestStatusMap().find(questId);
-        if (!quest || it == bot->getQuestStatusMap().end() || !SlotOpen(quest, it->second, data.objectiveIdx))
+        if (!quest || it == bot->getQuestStatusMap().end() ||
+            !Planner::LogSlotOpen(bot, quest, it->second, data.objectiveIdx))
         {
             // WQ6d trace: a talk hold whose option was picked ends here when the log closed the objective
             if (data.selected)
@@ -643,7 +631,7 @@ std::vector<Planner::QuestFieldExec::TriggerSpot> TriggerSpots(Player* bot, Plan
             continue;
         Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, open.objective);
         if (Planner::QuestExec::WorkOf(objective, team) != Planner::QuestExec::Work::Explore ||
-            !SlotOpen(quest, status->second, Planner::POI_NONE))
+            !Planner::LogSlotOpen(bot, quest, status->second, Planner::POI_NONE))
             continue;
         if (AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(objective.target))
             spots.push_back({static_cast<uint32>(need), objective.target, trigger->map, trigger->x, trigger->y});
@@ -1281,6 +1269,8 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.useStep = 0;
+    data.useHoldMs = 0;
     data.openSpell = 0;
     data.sightPoints = 0;  // QS29: per hold; the left set stays for the status
     data.repointAt = 0;

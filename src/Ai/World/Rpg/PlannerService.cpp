@@ -92,6 +92,7 @@ constexpr double NANOS_PER_MICRO = 1000.0;
 static_assert(TAXI_WORDS == TaxiMaskSize, "the snapshot's taxi mask has PlayerTaxi's layout");
 static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest objective");
 static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
+static_assert(QUEST_FETCHES == QUEST_SOURCE_ITEM_IDS_COUNT, "and one per ItemDrop item");
 static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Questing),
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
 static_assert(Goals::PURPOSE_KIND_COMPANY == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Company),

@@ -372,7 +372,7 @@ std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, Que
             left = done >= objective.count ? 0 : objective.count - done;
         }
         std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;  // QS24a: an item at its count less those held
-        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(QUEST_ITEMS))
+        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(slot.items.size()))
         {
             std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
             left = held >= left ? 0 : left - held;
