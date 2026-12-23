@@ -7,13 +7,14 @@
 #ifndef _PLAYERBOT_PVPTESTFIGHT_H
 #define _PLAYERBOT_PVPTESTFIGHT_H
 
-#include <array>
-#include <atomic>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "Common.h"
 #include "ObjectGuid.h"
+#include "PvpTestFightRules.h"
+#include "PvpTestFightTable.h"
 #include "PvpTestRecord.h"
 #include "PvpTestUtil.h"
 
@@ -24,45 +25,27 @@ class Unit;
 struct PvpTestFightParams
 {
     std::string Kind;   // duel or brawl
-    std::string SideA;  // bot names, comma separated
+    std::string SideA;  // bot names, comma separated, or alliance:<n> / horde:<n>
     std::string SideB;
     std::string MatchId;
-    PvpTestLevels Levels;  // level=; not given: the level cap
+    PvpTestLevels Levels;            // level=; not given: the level cap
+    PvpTestFightRules::Place Place;  // at=; not given: Playerbots.PvpTest.FightLocation
+    bool PlaceGiven = false;
+    float Gap = PvpTestFightRules::DefaultGap;    // gap=: yards between the sides
+    bool Swap = false;                            // swap=1: the sides change places
+    uint32 Seed = 0;                              // seed=: the draw of a side asked for by faction
+    std::vector<PvpTestFightRules::Place> Spots;  // side A, then side B; filled by PrepareSpots
 };
 
-// Damage, healing, killing blows and deaths of the bots of the running fight (the battleground scores do not exist in
-// the open world). The hooks run on map threads: they read and write nothing but the fixed atomic slots below, and a
-// single relaxed load ends them while no fight runs. The world thread owns Begin and End.
+// Damage, healing, killing blows and deaths of the bots of the running fights (the battleground scores do not exist in
+// the open world), each fight in counters of its own. The hooks run on map threads and touch nothing but the table's
+// atomics; a single relaxed load ends them while no fight runs. The world thread owns Begin and End.
 class PvpTestFightStats
 {
 public:
-    static constexpr size_t MaxSlots = 16;
-    static constexpr size_t NoSlot = MaxSlots;
-
-    struct Totals
-    {
-        uint32 Damage = 0;
-        uint32 Healing = 0;
-        uint32 KillingBlows = 0;
-        uint32 Deaths = 0;
-    };
-
-    // How a duel ended, as the duel-end hook saw it
-    struct DuelEnd
-    {
-        bool Seen = false;
-        size_t Winner = NoSlot;
-        size_t Loser = NoSlot;
-        uint32 Type = 0;  // DuelCompleteType
-    };
-
     static PvpTestFightStats& Instance();
 
-    // Slots are the members in order, the first sideASize of them on side A
-    void Begin(std::vector<ObjectGuid> const& members, size_t sideASize);
-    void End();
-    Totals Get(size_t slot) const;
-    DuelEnd GetDuelEnd() const;
+    PvpTestFightTable& Table() { return _table; }
 
     // Map threads
     void OnDamage(Unit* attacker, Unit* victim, uint32 damage);
@@ -72,20 +55,9 @@ public:
     void OnDuelEnd(Player* winner, Player* loser, uint32 type);
 
 private:
-    PvpTestFightStats();
+    PvpTestFightStats() = default;
 
-    size_t FindSlot(uint64 rawGuid) const;
-    bool SameSide(size_t first, size_t second) const;
-    void CountKill(uint64 killerGuid, uint64 killedGuid);
-
-    std::atomic<bool> _active{false};
-    std::atomic<size_t> _sideASize{0};
-    std::array<std::atomic<uint64>, MaxSlots> _guids;
-    std::array<std::atomic<uint32>, MaxSlots> _damage;
-    std::array<std::atomic<uint32>, MaxSlots> _healing;
-    std::array<std::atomic<uint32>, MaxSlots> _kills;
-    std::array<std::atomic<uint32>, MaxSlots> _deaths;
-    std::atomic<uint32> _duelEnd{0};
+    PvpTestFightTable _table;
 };
 
 // One forced fight between bots of two sides in the open world, ticked from the world thread. Stages: Gather (log in,
@@ -108,6 +80,10 @@ public:
 
     // Builds the two sides from name rosters; returns false with the reason in error
     static bool Resolve(PvpTestFightParams const& params, PvpTestSide& sideA, PvpTestSide& sideB, std::string& error);
+    // Fills params.Spots with the ground under each bot's place; returns false with the reason in error
+    static bool PrepareSpots(PvpTestFightParams& params, size_t sideASize, size_t sideBSize, std::string& error);
+    // Replaces alliance:<n> and horde:<n> by names of free random bots (one query)
+    static bool DrawFactions(PvpTestFightParams& params, std::set<ObjectGuid> const& inUse, std::string& error);
 
     void Update(uint32 diff);
     // Ends the job early: the bots are sent back
@@ -118,6 +94,7 @@ public:
     std::string Describe() const;
     std::string ResultLine() const;
     ObjectGuid GetIssuer() const { return _issuer; }
+    PvpTestFightParams const& GetParams() const { return _params; }
     PvpTestMatchRecord BuildRecord() const;
     // Side A, then side B
     std::vector<ObjectGuid> AllMembers() const { return _members; }
@@ -156,6 +133,7 @@ private:
     void UpdateBrawl();
     void EndFight();
     void CaptureStats();
+    void EndCounters();
     void UpdateTearDown();
     void FinishTearDown(bool timedOut);
     void SetWinner(size_t winnerSide, std::string const& reason);
@@ -182,7 +160,8 @@ private:
     uint32 _fightTicks = 0;
     uint32 _fightTickSumMs = 0;
     uint32 _challengeMs = 0;
-    bool _statsBegun = false;
+    // The fight's counters in PvpTestFightTable, NoFight while it counts nothing
+    size_t _counters = PvpTestFightTable::NoFight;
     bool _duelSeen = false;
     bool _duelStarted = false;
     bool _acceptSent = false;

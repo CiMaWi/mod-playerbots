@@ -20,6 +20,7 @@
 
 #include "Common.h"
 #include "PvpTestCounters.h"
+#include "PvpTestFightRules.h"
 #include "PvpTestRecordRules.h"
 
 class Player;
@@ -129,6 +130,8 @@ struct PvpTestMatchRecord
     bool RatingsKnown = false;
     // VT6 (additive): the mean world tick of the fight in milliseconds (0 = unknown, written as null)
     uint32 TickMs = 0;
+    // VT13 (additive): the place of an open-world fight; null for an arena match
+    std::optional<PvpTestFightRules::FightFacts> Fight;
     std::array<PvpTestSideRecord, 2> Sides;
 };
 
