@@ -90,8 +90,7 @@ struct DeadMemo
     AwarenessRules::DeadReason healerReason = AwarenessRules::DeadReason::None;
     bool graveWithoutHealer = false;  // a search at the grave found no healer (GraveFacts::searched)
     AwarenessRules::DeadStep last;
-    std::uint32_t lastMs = 0;         // 0: no step yet
-    std::uint32_t holdRecheckMs = 0;  // world PvP's recheck while it holds the ghost (playerHold Wait)
+    std::uint32_t lastMs = 0;  // 0: no step yet
     AwarenessRules::DeadFacts facts;
     AwarenessRules::WalkWatch walk;  // AW33b: the walk under way and its window (WalkStalled)
     // PB15a: the way of the walk's last order and the target it was ordered to (NoteWalkWay; empty: none)
@@ -139,6 +138,8 @@ struct Leaving
 {
     bool active = false;
     AwarenessRules::LeaveCause cause = AwarenessRules::LeaveCause::Ground;
+    // World PvP WP61: it rose near a player it keeps away from; it walks first and recovers after (RecoverFactsOf)
+    bool fromRise = false;
     // When and where from: the rise, or the moment and the place the bot gave up
     std::uint32_t startMs = 0;
     std::uint32_t originMap = 0;
@@ -607,8 +608,11 @@ bool LeaveWalks(PlayerbotAI* botAI);
 bool Leaves(PlayerbotAI const* botAI);
 // ... and it walks away from a player: it rests to full only after that (the trigger `rest to full`)
 bool WalksFromPlayer(PlayerbotAI* botAI);
-// Begins the leaving of a bot that gave a place up because of a player (WorldPvp::GiveUpPlace, which ended its status)
-void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y);
+// Begins the leaving of a bot that gave a place up because of a player (WorldPvp::GiveUpPlace, which ended its
+// status). `fromRise` (WP61): it has just risen, and its recovery waits until the leaving is over (EndPlayerLeaving)
+void BeginPlayerLeaving(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, bool fromRise);
+// The leaving is over: one from a rise hands the bot to its recovery, if that still runs
+void EndLeaving(PlayerbotAI* botAI);
 // The leaving's place, once per walk: the nearest node of the travel graph (planar, within LEAVE_SEARCH_YARDS) that is
 // LEAVE_AWAY_YARDS or more from the rise, is no transport stop and whose ground is not deadly for the bot healthy.
 // Because of a player: from the place given up, and of those the best by WorldPvp::JudgeRetreat; a later walk goes as

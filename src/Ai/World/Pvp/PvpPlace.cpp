@@ -113,6 +113,34 @@ void Row(Player* bot, char const* choice, char const* reason, PlaceLook const& l
                        static_cast<float>(look.ms / IN_MILLISECONDS),
                        {{Word(look.why), 1.0f}, {"flag", flagged ? 1.0f : 0.0f}}, tripId);
 }
+
+uint32 HeldTripId(PlayerbotAI* botAI)
+{
+    HeldTrip const* const trip = botAI->GetTravel().Trip();
+    return trip ? trip->tripId : 0;
+}
+
+// The leaving begins, from the failure's goal. `closes`: the ground is given up and nothing is picked in it for a while
+void Leave(PlayerbotAI* botAI, Player* bot, PlaceMemo& memo, PlaceLook const& look,
+           FailedAttempts::Failure const& failure, bool closes, uint32 nowMs)
+{
+    uint32 const tripId = HeldTripId(botAI);
+    memo.gaveUpMs = CoverStamp(nowMs);
+    memo.leftMs = 0;
+    memo.stayMs = 0;
+    memo.clear = {};
+    // Before the status ends, so that whatever is picked next reads the entry
+    if (closes)
+        botAI->GetTravel().NoteFailure(FailedAttempts::AREA_CAUSE, failure, tripId);
+    Row(bot, "leave", AwarenessRules::LeaveWord(AwarenessRules::LeaveCause::Player), look, bot->IsPvP(), tripId);
+    RpgStatus::Start(botAI, NewRpgInfo::Rest{}, STATUS_WORD,
+                     closes ? StatusEnd::Outcome::Danger : StatusEnd::Outcome::Interrupted, {.here = true});
+    Awareness::BeginPlayerLeaving(botAI, failure.goal.MapId, failure.goal.X, failure.goal.Y,
+                                  look.why == PlaceWhy::Rose);
+    // A plan made before knows nothing of the entry
+    if (closes)
+        Planner::SituationChanged(botAI);
+}
 }  // namespace
 
 void NoteLeavesFight(PlayerbotAI* botAI)
@@ -163,26 +191,29 @@ bool GiveUpPlace(PlayerbotAI* botAI)
         failure.goal = {bot->GetMapId(), look.work.place->x, look.work.place->y, look.work.place->z};
 
     bool const flagged = bot->IsPvP();
-    HeldTrip const* const trip = botAI->GetTravel().Trip();
-    uint32 const tripId = trip ? trip->tripId : 0;
     if (StaysHere(flagged, flagged || Planner::HasElsewhere(botAI, failure.goal)))
     {
         memo.stayMs = CoverStamp(nowMs);
-        Row(bot, "stay", "nowhere", look, flagged, tripId);
+        Row(bot, "stay", "nowhere", look, flagged, HeldTripId(botAI));
         return false;
     }
-    memo.gaveUpMs = CoverStamp(nowMs);
-    memo.leftMs = 0;
-    memo.stayMs = 0;
-    memo.clear = {};
-    // Before the status ends, so that whatever is picked next reads the entry
-    botAI->GetTravel().NoteFailure(FailedAttempts::AREA_CAUSE, failure, tripId);
-    Row(bot, "leave", AwarenessRules::LeaveWord(AwarenessRules::LeaveCause::Player), look, flagged, tripId);
-    RpgStatus::Start(botAI, NewRpgInfo::Rest{}, STATUS_WORD, StatusEnd::Outcome::Danger, {.here = true});
-    Awareness::BeginPlayerLeaving(botAI, failure.goal.MapId, failure.goal.X, failure.goal.Y);
-    // A plan made before knows nothing of the entry
-    Planner::SituationChanged(botAI);
+    Leave(botAI, bot, memo, look, failure, true, nowMs);
     return true;
+}
+
+void LeaveRise(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!Enabled() || !MayLeave(botAI, bot) || !LookForThreats(botAI).count)
+        return;
+    PlaceLook look;
+    look.why = PlaceWhy::Rose;
+    FailedAttempts::Failure failure;
+    failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    failure.goal = failure.spot;
+    // It walks off in any case; a bot nobody may attack and with nothing to do elsewhere may come back
+    bool const closes = !StaysHere(bot->IsPvP(), bot->IsPvP() || Planner::HasElsewhere(botAI, failure.goal));
+    Leave(botAI, bot, MemoOf(botAI), look, failure, closes, getMSTime());
 }
 
 bool LeavingClear(PlayerbotAI* botAI)

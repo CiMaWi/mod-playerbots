@@ -20,6 +20,7 @@
 #include "CellImpl.h"
 #include "Chat.h"
 #include "CombatManager.h"
+#include "Corpse.h"
 #include "EventLog.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -63,11 +64,11 @@ ThreatGate GateOf(PlayerbotAI* botAI, uint32_t nowMs)
 }
 
 // The bot entered on this player, or fights it and has not left that fight. A caster that chases holds it only as its
-// current target
+// current target. The dead fight nobody, though the pick outlives the bot
 bool Fought(PlayerbotAI* botAI, Player* bot, uint64_t guid, uint32_t nowMs)
 {
     BotEnthusiasm const* const state = botAI->enthusiasm.get();
-    if (!state || state->left)
+    if (!state || state->left || !bot->IsAlive())
         return false;
     if (IsPick(*state, guid, nowMs) || bot->GetCombatManager().IsInCombatWith(ObjectGuid(guid)))
         return true;
@@ -76,13 +77,20 @@ bool Fought(PlayerbotAI* botAI, Player* bot, uint64_t guid, uint32_t nowMs)
     return target && target->GetGUID().GetRawValue() == guid;
 }
 
+// The height a player's is measured from: a ghost rises at its corpse, whatever the height it looks from
+float JudgedZ(Player* bot, Picture const& picture)
+{
+    Corpse const* const corpse = bot->IsAlive() ? nullptr : bot->GetCorpse();
+    return corpse ? corpse->GetPositionZ() : picture.self.z;
+}
+
 ThreatFacts FactsOf(PlayerbotAI* botAI, Player* bot, Picture const& picture, Seen const& seen, uint32_t nowMs)
 {
     ThreatFacts facts;
     facts.flagged = seen.pvpFlagged;
     facts.fought = facts.flagged && Fought(botAI, bot, seen.guid, nowMs);
     facts.colour = ColourOf(picture.self.level, static_cast<uint32_t>(picture.self.level + seen.levelDiff));
-    facts.heightYards = seen.z - picture.self.z;
+    facts.heightYards = seen.z - JudgedZ(bot, picture);
     return facts;
 }
 
@@ -273,10 +281,10 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
             Record(bot, THREAT_ROW_BEGIN, note.threat, ThreatEnd::None, nowMs);
         if (note.end != ThreatEnd::None)
             ended(note.threat, note.end);
-        if (note.holds && bot->IsAlive())
+        if (note.holds)
         {
             seen.reachYards = reach;
-            seen.bandYards = REACH_HEIGHT_YARDS;
+            seen.bandYards = bot->IsAlive() ? REACH_HEIGHT_YARDS : AwarenessRules::NO_BAND_YARDS;
         }
     }
     EndLook(*memo, AwarenessRules::HoldsEveryone(picture), nowMs, ended);

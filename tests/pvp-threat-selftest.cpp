@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "AwarenessRules.h"
@@ -626,6 +627,8 @@ void TestPlaceWhy()
     left.left = true;
     left.passes = true;
     Check(WhyGivesUp(left) == PlaceWhy::Left, "place: a fight it left");
+    Check(std::string_view(Word(PlaceWhy::Rose)) == "rose" && std::string_view(Word(PlaceWhy::Covered)) == "covered",
+          "place: the words of the rows");
     Check(StaysHere(false, false) && !StaysHere(false, true) && !StaysHere(true, false) && !StaysHere(true, true),
           "place: only a bot with its flag down and nothing elsewhere stays");
 }

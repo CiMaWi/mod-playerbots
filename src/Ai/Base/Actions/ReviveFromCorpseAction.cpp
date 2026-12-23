@@ -399,10 +399,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
             StopGhost(bot);
             LogGhostWay(botAI, bot, corpse, *dead, nullptr, {}, 0.0f, true);
             // AW33b: never past the bound (AwarenessRules::DeadDelayMs)
-            botAI->SetNextCheckDelay(AwarenessRules::DeadDelayMs(
-                dead->last.reason == AwarenessRules::DeadReason::Player && dead->holdRecheckMs ? dead->holdRecheckMs
-                                                                                               : DEAD_WAIT_RECHECK_MS,
-                dead->facts.ghostSeconds));
+            botAI->SetNextCheckDelay(AwarenessRules::DeadDelayMs(DEAD_WAIT_RECHECK_MS, dead->facts.ghostSeconds));
             return true;
         case DeadAct::Rise:
             // `revive from corpse` sends the reclaim: `corpse near` (the core's own 39 yd test, as reclaimHere) queues
@@ -833,6 +830,10 @@ bool LeaveDangerAction::Execute(Event /*event*/)
     if (store && store->leaveDue)
     {
         Awareness::JudgeLeave(botAI);
+        // World PvP WP61: a rise near a player the bot keeps away from begins its way off, which follows from the next
+        // tick
+        if (!store->leaving.active)
+            WorldPvp::LeaveRise(botAI);
         // The tick goes on: `recover` and, for a sick bot, the sickness rule's end of its status follow at once
         return false;
     }
@@ -960,7 +961,7 @@ bool LeaveDangerAction::Step()
                            since, where);
         // AS33 (AS32 fault 4): the walk goes on to its place after the done (ASL1); a death on it still drops it
         store->leaveTrip = Awareness::LeaveWalks(botAI) ? botAI->GetTravel().Trip()->tripId : 0;
-        leaving = Awareness::Leaving{};
+        Awareness::EndLeaving(botAI);
         return false;
     }
     // A begun cast of the stone runs out (or is broken) before any other step

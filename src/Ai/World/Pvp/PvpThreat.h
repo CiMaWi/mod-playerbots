@@ -66,8 +66,8 @@ bool PicksItsPlaces(PlayerbotAI* botAI);
 // in a sanctuary, and the player in no zone where bots start no fight (a neutral town)
 bool ShowsEnemyFlag(Player const* bot, Player* player);
 // The picture's fill, after the last unit: the threats' reach and height band, and the PvpThreat rows. A walk over the
-// units without a flagged enemy player and without a threat of the picture before. A dead bot's picture gets no reach:
-// its ghost walks as before
+// units without a flagged enemy player and without a threat of the picture before. A ghost's picture has them too: it
+// rises outside every reach (WP61), and their height is measured from its corpse
 void MarkThreats(PlayerbotAI* botAI, Player* bot, AwarenessRules::Picture& picture, uint32_t nowMs);
 
 // `playerbots fight threats <bot> [expect=<player>:<none|near|attackable>[:<why>],..]` (world thread, between map

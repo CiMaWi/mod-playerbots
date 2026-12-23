@@ -329,12 +329,13 @@ inline Threat ThreatFrom(ThreatMemo const& memo, uint64_t guid, bool ownFlag, ui
 enum class PlaceWhy : uint8_t
 {
     None,
-    Left,    // it left a fight by its enthusiasm, and the fight is over
-    Driven,  // its flag is up and a threat has been in its picture
-    Covered  // threats have covered what it came for
+    Left,     // it left a fight by its enthusiasm, and the fight is over
+    Driven,   // its flag is up and a threat has been in its picture
+    Covered,  // threats have covered what it came for
+    Rose      // it has risen from the dead with a threat near (WP61)
 };
 
-constexpr std::array<char const*, 4> PLACE_WHY_WORDS = {"none", "left", "driven", "covered"};
+constexpr std::array<char const*, 5> PLACE_WHY_WORDS = {"none", "left", "driven", "covered", "rose"};
 constexpr char const* Word(PlaceWhy why) { return PLACE_WHY_WORDS[static_cast<std::size_t>(why)]; }
 
 constexpr uint32_t PLACE_DRIVEN_MS = 60 * 1000;  // [E]

@@ -715,13 +715,6 @@
             "success": "pvp-cover: \\d+ passed, 0 failed"
         },
         {
-            "file": "ghost-wait-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Pvp"
-            ],
-            "success": "\\d+ passed, 0 failed"
-        },
-        {
             "file": "fish-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

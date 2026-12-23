@@ -23,15 +23,25 @@ namespace WorldPvp
 {
 struct BotEnthusiasm;
 struct EnthusiasmValues;
-struct GhostValues;
 }  // namespace WorldPvp
 
 // World PvP (WP.19, WP23, WP24): persistent bots in the open world enter and leave fights by their enthusiasm
 // (FightEnthusiasm.cpp, its rules in FightEnthusiasm.h and Enthusiasm.h); there is no fight object. Battlegrounds,
-// arenas, dungeons, other bots and PvpTest's forced fighters keep today's attack on sight. The ghost's wait is in
-// GhostWait.h
+// arenas, dungeons, other bots and PvpTest's forced fighters keep today's attack on sight
 namespace WorldPvp
 {
+// A bot's real master (WP.6): `has` for a game client's player or a selfbot as master (HasGameClientMaster), and
+// `master` that player. Under the test constraint realmaster any master counts, in a bot group its leader: `has`
+// then holds also for a lone bot, whose `master` is null (it may join no one's fight)
+struct RealMasterFacts
+{
+    bool has = false;
+    Player* master = nullptr;
+};
+// The bot's map thread, read uncached (two pointer checks, the group leader's lookup only under the constraint);
+// nothing for no AI. Not to be kept past the call
+RealMasterFacts RealMasterOf(PlayerbotAI* botAI);
+
 // The bot's map thread (cheap, cached): whether this bot starts fights by the rules: a persistent bot on an
 // open-world map outside battlegrounds and arenas that PvpTest does not force. Such a bot attacks another player only
 // in PvP combat it is in or as the enemy it entered on by enthusiasm
@@ -128,12 +138,11 @@ void NoteObjective(PlayerbotAI* botAI, bool atObjective);
 // distance; no pick, no row, no cost). For PvpThreat.cpp (WP67a)
 bool WouldJoin(PlayerbotAI* botAI, Player* enemy);
 
-// The enthusiasm and ghost values, built once from the config at each config load (LoadConfigTables:
+// The enthusiasm values, built once from the config at each config load (LoadConfigTables:
 // startup and `.reload config`, the world thread) and swapped in whole; a map thread reads the
 // ones published last. PvpTest's fighters are not here: they carry the constraint row onsight (WP.6)
 void PublishConfigValues(WorldPvpConfig const& config);
 EnthusiasmValues const& EnthusiasmConfigValues();
-GhostValues const& GhostConfigValues();
 }  // namespace WorldPvp
 
 // The PvP-kill hooks (the killed player's map thread): the death edit of a bot victim (and its memory of the killer)

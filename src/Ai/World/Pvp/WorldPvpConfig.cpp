@@ -16,19 +16,15 @@ using WorldPvpRow = ConfigRow<WorldPvpConfig>;
 using EnthusiasmRow = ConfigRow<WorldPvpEnthusiasmConfig>;
 
 constexpr uint32_t MaxRadiusYards = 2000;
-constexpr uint32_t DayInSeconds = 86400;
 constexpr float MaxPoints = 1000.0f;
 constexpr float MaxWeight = 100.0f;
 
-constexpr std::array<WorldPvpRow, 7> WorldPvpRows = {{
+constexpr std::array<WorldPvpRow, 4> WorldPvpRows = {{
     {"Enable", &WorldPvpConfig::Enable, 0, 0, ConfigKind::NotYet},
     {"Flag.Margin", &WorldPvpConfig::FlagMargin, 0.0f, MaxPoints, ConfigKind::TuningListed,
      ConfigOutOfRange::KeepDefault},
     {"ScanYards", &WorldPvpConfig::ScanYards, 1, 200},
     {"GraveyardYards", &WorldPvpConfig::GraveyardYards, 0, MaxRadiusYards},
-    {"GhostEnemyYards", &WorldPvpConfig::GhostEnemyYards, 0, MaxRadiusYards},
-    {"GhostRecheckSeconds", &WorldPvpConfig::GhostRecheckSeconds, 1, 600, ConfigKind::TuningListed},
-    {"GhostSpiritHealerSeconds", &WorldPvpConfig::GhostSpiritHealerSeconds, 0, DayInSeconds, ConfigKind::TuningListed},
 }};
 
 // A float value out of range keeps the default (KeepDefault, as the hand-written read did); a whole number clamps

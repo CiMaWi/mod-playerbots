@@ -66,7 +66,6 @@
 #include "FocusState.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
-#include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "GroupClaimsBot.h"

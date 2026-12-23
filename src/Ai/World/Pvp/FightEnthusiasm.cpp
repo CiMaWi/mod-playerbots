@@ -29,7 +29,6 @@
 #include "FleeRules.h"
 #include "GameGraveyard.h"
 #include "GameTime.h"
-#include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
@@ -773,6 +772,21 @@ public:
 };
 }  // namespace
 
+RealMasterFacts RealMasterOf(PlayerbotAI* botAI)
+{
+    if (!botAI)
+        return RealMasterFacts();
+    if (botAI->HasGameClientMaster())
+        return {true, botAI->GetMaster()};
+    if (!TestConstraints::HasRealMaster(botAI->testConstraints))
+        return RealMasterFacts();
+    Player* const bot = botAI->GetBot();
+    Player* master = botAI->GetMaster();
+    if (!master || master == bot)
+        master = botAI->GetGroupLeader();
+    return {true, master != bot ? master : nullptr};
+}
+
 bool StartsByRules(PlayerbotAI* botAI) { return StartsByRules(PlaceOf(botAI)); }
 
 bool MayTake(PlayerbotAI* botAI, Unit* unit)
@@ -1182,8 +1196,6 @@ void PublishConfigValues(WorldPvpConfig const& config)
 }
 
 EnthusiasmValues const& EnthusiasmConfigValues() { return Values(); }
-
-GhostValues const& GhostConfigValues() { return publishedValues.load(std::memory_order_acquire)->ghost; }
 }  // namespace WorldPvp
 
 void AddWorldPvpScripts() { new WorldPvp::WorldPvpPlayerScript(); }

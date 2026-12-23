@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "Enthusiasm.h"
-#include "GhostWait.h"
 #include "NoWayRules.h"
 #include "OpenedOnRules.h"
 #include "PvpKeepRules.h"
@@ -658,9 +657,8 @@ inline uint32_t JoinTerms(JoinFacts const& facts, EnthusiasmValues const& values
 struct ConfigValues
 {
     EnthusiasmValues enthusiasm;
-    GhostValues ghost;
 
-    explicit ConfigValues(WorldPvpConfig const& config) : enthusiasm(FromConfig(config)), ghost(config) {}
+    explicit ConfigValues(WorldPvpConfig const& config) : enthusiasm(FromConfig(config)) {}
 };
 }  // namespace WorldPvp
 
