@@ -103,9 +103,8 @@ void Closers()
     Check(Closes(6, 3.0f, false, false) == "none", "a while between two slows");
     Check(Closes(4, 7.9f, false, true) == "none" && Closes(4, 8.0f, false, true) == "shadowstep",
           "a jump only from out of reach");
-    Check(Closes(1, 3.0f, false, true) == "hamstring" && Closes(1, 8.0f, false, true) == "piercing howl" &&
-              Closes(1, 12.0f, false, true) == "none",
-          "a warrior's slows by their reach");
+    Check(Closes(7, 3.0f, false, true) == "frost shock" && Closes(7, 26.0f, false, true) == "none",
+          "a shaman's slow within its reach");
     Check(Closes(8, 3.0f, false, true) == "none", "a class without a row has none");
 }
 }  // namespace
