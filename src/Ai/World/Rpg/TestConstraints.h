@@ -197,6 +197,9 @@ constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 // the far taste reads no zone balance draws (groups-2 GR24e), so a case's far choice does not hang on where the run's
 // other bots stand; the bot's own draw is nodraw's (bit 64)
 constexpr Set NOZONEDRAW = Bit(64);
+// the planner offers no move to a far place (events WHE3d), so a case's bot plans the quests where the case put it (bit
+// 67; 65 and 66 are consolidation 3's)
+constexpr Set NOFAR = Bit(67);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -343,6 +346,8 @@ constexpr Row ROWS[] = {
      "apply"},
     {"nozonedraw", Kind::Other, NOZONEDRAW,
      "planner route build (DrawsFor, QuestGroupBoard): the bot's far taste reads no zone balance draws"},
+    {"nofar", Kind::Other, NOFAR,
+     "planner's ranking (AddFarRoute): no option moves the lone bot to a far place's quests; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -581,6 +586,8 @@ inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
 inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
 // nozonedraw, read where the planner's situation is built (Goals::Situation::noZoneDraw; nothing to apply or undo)
 inline bool ZoneDrawHeld(Set set) { return (set & NOZONEDRAW) != 0; }
+// nofar, read where the planner's situation is built (Goals::Situation::noFar; nothing to apply or undo)
+inline bool FarHeld(Set set) { return (set & NOFAR) != 0; }
 // quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
 // undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
 inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }

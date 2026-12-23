@@ -57,6 +57,7 @@
 #include "CreatureData.h"
 #include "DBCStores.h"
 #include "DispelFacts.h"
+#include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
 #include "Engine.h"
 #include "EventLog.h"
@@ -3310,7 +3311,7 @@ bool PlayerbotAI::IsTank(Player* player, bool bySpec)
             break;
         case CLASS_DRUID:
             if (tab == DRUID_TAB_FERAL && (player->GetShapeshiftForm() == FORM_BEAR ||
-                                           player->GetShapeshiftForm() == FORM_DIREBEAR || player->HasAura(16931)))
+                                           player->GetShapeshiftForm() == FORM_DIREBEAR || !druid::PlaysCat(player)))
             {
                 return true;
             }
@@ -4577,7 +4578,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
         // bot->StopMoving();
         // FP5 (CF13c): refused only because the bot moves; inside its role's reach the fight source holds it
         // REFUSED_HOLD_MS so the next check casts, outside it the bot keeps walking (the rule decides)
-        Steering::FightMoveRefused(this);
+        Steering::FightMoveRefused(this, spellInfo);
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         return refuse();
@@ -4882,7 +4883,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
-        Steering::FightMoveRefused(this);  // FP5 (CF13c), as the unit cast's wait; CF.122 as there
+        Steering::FightMoveRefused(this, spellInfo);  // FP5 (CF13c), as the unit cast's wait; CF.122 as there
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
         delete spell;
         return false;
@@ -5601,21 +5602,6 @@ bool PlayerbotAI::IsOpposing(Player* player) { return IsOpposing(player->getRace
 bool PlayerbotAI::IsOpposing(uint8 race1, uint8 race2)
 {
     return (IsAlliance(race1) && !IsAlliance(race2)) || (!IsAlliance(race1) && IsAlliance(race2));
-}
-
-void PlayerbotAI::RemoveShapeshift()
-{
-    RemoveAura("bear form");
-    RemoveAura("dire bear form");
-    RemoveAura("moonkin form");
-    RemoveAura("travel form");
-    RemoveAura("cat form");
-    RemoveAura("flight form");
-    bot->RemoveAura(33943);  // The latter added for now as RemoveAura("flight form") currently does not work.
-    RemoveAura("swift flight form");
-    RemoveAura("aquatic form");
-    RemoveAura("ghost wolf");
-    // RemoveAura("tree of life");
 }
 
 // Mirrors Blizzard’s GetAverageItemLevel rules :

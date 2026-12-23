@@ -734,7 +734,7 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
 
     Player* bot = botAI->GetBot();
     bool const onPlayer = target && target->ToPlayer();
-    if (onPlayer && !botAI->TacticEnabledHere(TacticId::TargetSpend))
+    if (onPlayer && !botAI->TacticEnabledHere(TacticId::TargetRule))
         return true;
     if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
         return false;  // nothing to press: no reading, no row

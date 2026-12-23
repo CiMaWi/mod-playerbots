@@ -1386,14 +1386,16 @@ void SpecRowTrigger::Resolve()
         }
         defensive->Hold(big, std::move(others), tool, std::move(earlier));
     }
-    if (CooldownRowTrigger* const cooldown = dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
+    undecidedCooldown = nullptr;
+    if (dynamic_cast<CooldownRowTrigger*>(rule.owned.get()))
     {
-        // CF.203: big by the measure's test; a short spell keeps no rule and is used when ready
-        uint32 const id = castSpell.empty() ? 0 : context->GetValue<uint32>("spell id", castSpell)->Get();
-        if (CombatRecord::BigCooldown(id ? sSpellMgr->GetSpellInfo(id) : nullptr))
-            cooldown->Hold(id);
-        else
+        if (castSpell.empty())
             rule.owned.reset();
+        else
+        {
+            undecidedCooldown = context->GetValue<uint32>("spell id", castSpell);
+            DecideCooldown();
+        }
     }
     gate = spec::GateOf(*row);
     relieveRows.clear();
@@ -1481,6 +1483,19 @@ bool SpecRowTrigger::IsActive()
     return live;
 }
 
+void SpecRowTrigger::DecideCooldown()
+{
+    uint32 const id = undecidedCooldown->Get();
+    if (!id)
+        return;
+    undecidedCooldown = nullptr;
+    // CF.203: big by the measure's test; a short spell keeps no rule and is used when ready
+    if (CombatRecord::BigCooldown(sSpellMgr->GetSpellInfo(id)))
+        static_cast<CooldownRowTrigger*>(rule.owned.get())->Hold(id);
+    else
+        rule.owned.reset();
+}
+
 bool SpecRowTrigger::Resolved()
 {
     uint32 const build = botAI->GetCombatEngineBuild();
@@ -1517,6 +1532,11 @@ bool SpecRowTrigger::RuleHolds(uint32 now)
     // without Instead is due only in stealth (INTERFACE §15.4, §15.11)
     if (!spec::GateOpen(gate, gate == spec::Gate::NoAgainQueued && botAI->CombatAgainQueued(),
                         gate == spec::Gate::Stealthed && bot->HasStealthAura()))
+        return false;
+    // KC29: only a row whose spell stands known is asked for its rule, so a spell never learned costs nothing here
+    if (undecidedCooldown)
+        DecideCooldown();
+    if (undecidedCooldown)
         return false;
     bool due = true;
     if (rule.owned)

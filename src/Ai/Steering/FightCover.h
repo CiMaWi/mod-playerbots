@@ -15,6 +15,7 @@
 #include "FightCoverRules.h"
 
 class Player;
+class Unit;
 
 namespace HiddenRules
 {
@@ -82,6 +83,7 @@ struct Store
     FightCoverRules::Stand best;
     bool hereDue = false;
     bool bestDue = false;
+    FightCoverRules::Solve solve;  // a best place asked over several steps (Wish::sideCost)
     std::uint32_t solvedMs = 0;
     FightCoverRules::Point solvedAt;      // where the bot was then ...
     FightCoverRules::Point solvedAnchor;  // ... and the anchor ...
@@ -101,6 +103,9 @@ struct Store
 // `anchorSeen`: the bot sees its anchor from where it stands. Returns the rays asked
 std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules::Wish const& wish,
                  std::span<FightCoverRules::Circle const> shut, bool anchorSeen, std::size_t rays, std::uint32_t nowMs);
+
+// How many of the places beside the anchor (FightCoverRules::SidesOf) the bot would not see from `at`; `rays` counts on
+std::size_t Unseen(Player* bot, FightCoverRules::Cell const& at, Unit const* anchor, std::size_t& rays);
 
 // Where the layer is sent on a way now (FightCoverRules::Aim); ground questions, no ray
 FightCoverRules::Aimed AimOn(Player* bot, FightCoverRules::Place const& place, float radius);

@@ -60,8 +60,9 @@
 //   (F7; it may close in again between casts, F8), or while a row of the bot's table needs a distance it does not have
 //   (the executor refused it for the spell's least range just now): then the row keeps the enemy's reach and
 //   BACK_MARGIN_YARDS. From an enemy after the bot that is held or slower than it, the bot steps so far that its next
-//   cast ends before the enemy is back, when that pays (AU60c, BackYards); between two such steps being slower is no
-//   gain. An enemy after the bot as fast as it, not casting, no row needing distance: no gain, no row.
+//   cast ends before the enemy is back, when that pays (AU60c, BackYards), and from a player in a hard fight as far as
+//   a step can open (VP4); between two such steps being slower is no gain. An enemy after the bot as fast as it, not
+//   casting, no row needing distance: no gain, no row.
 // - VP2: a path (FP4) does not switch FightDanger off. A bot in a harmful area leaves it first (its entries: the danger
 //   rows, the cast's hold and the drops, no reach, place or back), then the path is the answer again. A path whose next
 //   WAY_SECONDS come into an area is broken off at the edge, and the bot stands there until its way is free. One bound
@@ -115,6 +116,7 @@ constexpr std::uint32_t TOO_CLOSE_MS = 1000;  // AU60a: an interrupt refused for
 constexpr float OUTER_RING = 0.95f;           // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
+constexpr float GLOBAL_SECONDS = 1.5f;          // the longest global cooldown: a step goes on so much longer at most
 constexpr std::uint32_t KITE_WATCH_MS = 10000;  // AU60d: a step's outcome is watched this long after it began
 constexpr std::uint32_t NEVER_MS = std::numeric_limits<std::uint32_t>::max();  // a "since" of what never happened
 constexpr float NO_END_SECONDS = 1.0e6f;  // AU60c: what remains of a slow without end
@@ -170,6 +172,8 @@ enum class Mutant : std::uint8_t
     BackIgnoresPays,         // I-FP10: a step from a moving enemy that costs more time than it wins
     BackIgnoresHard,         // I-FP10: ... and none in a hard fight
     BackHardSkipsLimits,     // I-FP10: a hard fight skips the limits too
+    BackLongFromCreatures,   // I-FP10 (VP4): the longest step also from a creature, whoever tanks it
+    BackEndsInReach,         // I-FP10 (VP4): the longest step though it ends in the enemy's reach
     BackIgnoresStep,         // I-FP10: no limit to the yards a step opens
     BackIgnoresReach,        // I-FP10: ... to the bot's own reach
     BackIgnoresWait,         // I-FP10: ... to the time the casts wait
@@ -177,6 +181,9 @@ enum class Mutant : std::uint8_t
     BackIgnoresSlowEnd,      // I-FP10: a slow that ends before the cast does
     BackShortensMoving,      // I-FP10: a shorter step from an enemy that follows
     BackOutlivesArrival,     // I-FP10: the row stays on once the step arrived
+    BackStandsInGlobal,      // I-FP10: a step ends though the global cooldown lets no cast begin yet
+    BackGlobalForever,       // I-FP10: ... or goes on as long as instants keep it running
+    BackGlobalSkipsLimits,   // I-FP10: ... out of the bot's own reach too
     BackJudgesAgain,         // I-FP10: a step under way is judged anew
     BackNoPause,             // I-FP10: the next step does not wait for a cast
     BackTurnsWithPath,       // I-FP8 (VP14a): the row and the path to the target's sight take turns
@@ -276,9 +283,12 @@ struct Facts
     float enemyFreeSpeed = RUN_SPEED;
     bool enemyHoldEnds = false;
     float slowLeftSeconds = NO_END_SECONDS;
-    // ... the bot's next cast, and whether the fight is hard (HardFight)
+    // ... the bot's next cast, whether the fight is hard (HardFight), and whether that enemy is a player or a player's
+    // pet
     float nextCastSeconds = CAST_SECONDS;
+    float globalSeconds = 0.0f;  // what is left of the bot's global cooldown (an instant on the walk): no cast begins
     bool hardFight = false;
+    bool enemyIsPlayers = false;
     // FP2: the rows' permissions (a veto switches one off)
     bool allowDanger = true;
     bool allowReach = true;
@@ -728,13 +738,30 @@ inline bool StaysNearHome(Unit const& enemy, Point away, float yards)
     return then <= std::max(BACK_HOME_YARDS, now);
 }
 
+// The direction away from the enemy; on top of it, away from its home, where the home's bound is tightest
+inline Point AwayFrom(Facts const& f, Unit const& enemy, float apart)
+{
+    Point away = SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.x, enemy.y});
+    if (apart <= SteeringRules::REACH_SLACK_YARDS)
+        away = SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.homeX, enemy.homeY});
+    float const length = SteeringRules::Length(away);
+    return length > SteeringRules::REACH_SLACK_YARDS ? SteeringRules::Scale(away, 1.0f / length) : Point{1.0f, 0.0f};
+}
+
+// The yards between the bot and its target after a walk of so many seconds: a target that is the enemy follows with it
+inline float TargetYardsAfter(Facts const& f, Unit const& target, Unit const& enemy, Point away, float seconds)
+{
+    Point const at{target.x, target.y};
+    Point const then =
+        target.id == enemy.id ? SteeringRules::Add(at, SteeringRules::Scale(away, FollowSpeed(f) * seconds)) : at;
+    Point const bot = SteeringRules::Add(Point{f.x, f.y}, SteeringRules::Scale(away, f.speed * seconds));
+    return SteeringRules::Length(SteeringRules::Sub(bot, then));
+}
+
 // The distance at which a step begun now ends; 0 for no step
 inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, float apart)
 {
-    using SteeringRules::Add;
     using SteeringRules::Dot;
-    using SteeringRules::Length;
-    using SteeringRules::Scale;
     using SteeringRules::Sub;
     float const least = f.enemyReach + BACK_MARGIN_YARDS;
     float const follows = FollowSpeed(f);
@@ -745,12 +772,7 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     float const full = least + back;
     Point const bot{f.x, f.y};
     Point const at{target.x, target.y};
-    // Away from the enemy; on top of it, away from its home, where the home's bound is tightest
-    Point away = Sub(bot, Point{enemy.x, enemy.y});
-    if (apart <= SteeringRules::REACH_SLACK_YARDS)
-        away = Sub(bot, Point{enemy.homeX, enemy.homeY});
-    float const length = Length(away);
-    away = length > SteeringRules::REACH_SLACK_YARDS ? Scale(away, 1.0f / length) : Point{1.0f, 0.0f};
+    Point const away = AwayFrom(f, enemy, apart);
 
     // What fits: the yards a step opens, the time the casts wait for it, the bot's own reach, the enemy's home
     float opens = BACK_STEP_YARDS;
@@ -761,6 +783,8 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     bool all = false;
     bool pays = false;
     bool hard = f.hardFight;
+    bool fromPlayer = f.enemyIsPlayers;
+    bool endsInReach = false;
     bool shortens = follows <= 0.0f;
     float slowLeft = f.slowLeftSeconds;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
@@ -773,6 +797,8 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     all = mutant == Mutant::BackHardSkipsLimits && hard;
     pays = mutant == Mutant::BackIgnoresPays;
     hard = hard && mutant != Mutant::BackIgnoresHard;
+    fromPlayer = fromPlayer || mutant == Mutant::BackLongFromCreatures;
+    endsInReach = mutant == Mutant::BackEndsInReach;
     shortens = shortens || mutant == Mutant::BackShortensMoving;
     slowLeft = mutant == Mutant::BackIgnoresSlowEnd ? NO_LIMIT : slowLeft;
 #endif
@@ -780,15 +806,13 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     auto const fits = [&](float yards)
     {
         float const walk = (yards - apart) / walkSpeed;
-        // A target that is the enemy follows with it
-        Point const then = target.id == enemy.id ? Add(at, Scale(away, follows * walk)) : at;
-        return all || (yards <= most && Length(Sub(Add(bot, Scale(away, f.speed * walk)), then)) <= reach &&
+        return all || (yards <= most && TargetYardsAfter(f, target, enemy, away, walk) <= reach &&
                        (!home || StaysNearHome(enemy, away, follows * walk + back)));
     };
-    // A hard fight takes all a step can open, whether or not it covers the next cast: the yards are a runner's head
-    // start and room for instants (one against one with players, 2026-12-23: 37 % won against 30 %; no farther than the
-    // next cast needs: 34 %)
-    if (hard && fits(most))
+    // A hard fight takes all a step from a player can open, whether or not it covers the next cast: the yards are a
+    // runner's head start and room for instants (one against one, 2026-12-23: +2.2 +- 2.4 points of health; beside the
+    // hold on an attacker at hand +3.4 +- 3.0). Not from a creature: a group's tank would have to follow it
+    if (hard && fromPlayer && (most > least || endsInReach) && fits(most))
         return most;
     if (shortens)
     {
@@ -808,6 +832,33 @@ inline float BackYards(Facts const& f, Unit const& target, Unit const& enemy, fl
     // The time the enemy then needs to be back is at least the walk; a hard fight skips this test only
     pays = pays || full - f.enemyReach >= follows * walk;
     return pays || hard ? full : 0.0f;
+}
+
+// Where a step that is over goes on to while the global cooldown runs, for the bot could only stand and wait for the
+// enemy; 0: it ends. So far that the next cast, begun when the cooldown is over, ends before the enemy is back
+inline float GlobalYards(Facts const& f, Unit const& target, Unit const& enemy, float apart, std::uint32_t sinceMs)
+{
+    float seconds = std::min(f.globalSeconds, GLOBAL_SECONDS);
+    bool bounded = sinceMs >= STEP_FIRST_MS + static_cast<std::uint32_t>(GLOBAL_SECONDS * 1000.0f);
+    bool limits = true;
+#ifdef FIGHT_PLACE_RULES_MUTANTS
+    seconds = mutant == Mutant::BackStandsInGlobal ? 0.0f : seconds;
+    bounded = bounded && mutant != Mutant::BackGlobalForever;
+    limits = mutant != Mutant::BackGlobalSkipsLimits;
+#endif
+    float const follows = FollowSpeed(f);
+    if (seconds <= 0.0f || bounded || follows >= f.speed)
+        return 0.0f;
+    float const back = ReturnSpeed(f) * f.nextCastSeconds;
+    float const yards =
+        std::min(apart + (f.speed - follows) * seconds, f.enemyReach + BACK_MARGIN_YARDS + back + follows * seconds);
+    if (apart + SteeringRules::KEPT_YARDS >= yards)
+        return 0.0f;
+    Point const away = AwayFrom(f, enemy, apart);
+    float const walk = (yards - apart) / (f.speed - follows);
+    bool const fits =
+        TargetYardsAfter(f, target, enemy, away, walk) <= f.reach && StaysNearHome(enemy, away, follows * walk + back);
+    return fits || !limits ? yards : 0.0f;
 }
 
 // The step under way ends here
@@ -834,7 +885,14 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
         if (mutant == Mutant::BackJudgesAgain)
             step.yards = BackYards(f, target, enemy, apart);
 #endif
-        if (step.enemyId != f.enemyId || !can || arrived || f.nowMs - step.beganMs >= STEP_FIRST_MS)
+        std::uint32_t const sinceMs = f.nowMs - step.beganMs;
+        bool const here = step.enemyId == f.enemyId && can;
+        if (here && !arrived && sinceMs < STEP_FIRST_MS)
+            return step.yards;
+        float const on = here ? GlobalYards(f, target, enemy, apart, sinceMs) : 0.0f;
+        if (on > 0.0f)
+            step.yards = on;
+        else
             EndBack(step, f.nowMs);
         return step.yards;
     }

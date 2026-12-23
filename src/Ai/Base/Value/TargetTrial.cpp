@@ -142,7 +142,7 @@ TargetTrial::Variant const& TargetTrial::Of(PlayerbotAI* botAI)
 {
     static Table const table = Load();
     uint32 index = 0;
-    for (uint32 bit = 0; bit < 5; ++bit)
+    for (uint32 bit = 0; bit < 3; ++bit)
         if (botAI->TacticEnabledHere(static_cast<TacticId>(static_cast<uint32>(TacticId::TargetV1) + bit)))
             index |= 1u << bit;
     return table[index];

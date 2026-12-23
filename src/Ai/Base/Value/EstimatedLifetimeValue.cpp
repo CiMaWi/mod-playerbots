@@ -5,12 +5,14 @@
  */
 
 #include "EstimatedLifetimeValue.h"
+
 #include "AiFactory.h"
+#include "ExpectedDamageRules.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
-#include "ReachRule.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "SharedDefines.h"
 #include "TargetTrial.h"
 
@@ -69,16 +71,12 @@ float EstimatedGroupDpsValue::Calculate()
             groupPlayer.push_back(member);
         }
     }
+    bool const alone = groupPlayer.size() == 1;
     for (Player* player : groupPlayer)
     {
-        float roleMultiplier;
-        if (PlayerbotAI::IsTank(player))
-            roleMultiplier = 0.3f;
-        else if (PlayerbotAI::IsHeal(player))
-            roleMultiplier = 0.1f;
-        else
-            roleMultiplier = 1.0f;
-        float basicDps = GetBasicDps(player->GetLevel());
+        float const roleMultiplier =
+            ExpectedDamage::RoleShare(alone, PlayerbotAI::IsTank(player), PlayerbotAI::IsHeal(player));
+        float const basicDps = ExpectedDamage::PerSecond(static_cast<float>(player->GetLevel()));
         float basicGs = GetBasicGs(player->GetLevel());
         uint32 mixedGearScore = PlayerbotAI::GetMixedGearScore(player, true, false, 12);
         float gs_modifier = (float)mixedGearScore / basicGs;
@@ -106,41 +104,6 @@ float EstimatedGroupDpsValue::Calculate()
         bonus = 1.05f;
     ownDps *= bonus;
     return totalDps * bonus;
-}
-
-float EstimatedGroupDpsValue::GetBasicDps(uint32 level)
-{
-    float basic_dps;
-
-    if (level <= 15)
-    {
-        basic_dps = 5 + level * 1;
-    }
-    else if (level <= 25)
-    {
-        basic_dps = 20 + (level - 15) * 2;
-    }
-    else if (level <= 45)
-    {
-        basic_dps = 40 + (level - 25) * 3;
-    }
-    else if (level <= 55)
-    {
-        basic_dps = 100 + (level - 45) * 20;
-    }
-    else if (level <= 60)
-    {
-        basic_dps = 300 + (level - 55) * 50;
-    }
-    else if (level <= 70)
-    {
-        basic_dps = 550 + (level - 60) * 65;
-    }
-    else
-    {
-        basic_dps = 1200 + (level - 70) * 200;
-    }
-    return basic_dps;
 }
 
 float EstimatedGroupDpsValue::GetBasicGs(uint32 level)
