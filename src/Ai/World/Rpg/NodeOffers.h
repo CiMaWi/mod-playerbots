@@ -598,7 +598,7 @@ inline std::vector<Hit> HitsOf(std::span<NodeSupply const> supply, std::span<Nee
     std::vector<Hit> hits;
     for (std::uint32_t at = 0; at < listed.size(); ++at)
     {
-        if (listed[at].alone)
+        if (listed[at].alone || !needs[listed[at].need].left)
             continue;
         for (NeedSource const& source : needs[listed[at].need].sources)
         {
