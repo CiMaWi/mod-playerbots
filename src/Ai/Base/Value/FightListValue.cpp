@@ -22,6 +22,7 @@
 #include "ReachRule.h"
 #include "StringFormat.h"
 #include "Tokenize.h"
+#include "WorldPvp.h"
 
 using namespace FightListRules;
 
@@ -44,6 +45,12 @@ std::string NameWord(std::string name)
 {
     std::replace(name.begin(), name.end(), ' ', '_');
     return name;
+}
+
+// The list has more than "attackers" to say: an open-world fight with players, the bot's or a member's
+bool InPlayerFight(Player* bot)
+{
+    return !bot->GetMap()->Instanceable() && (bot->GetCombatManager().HasPvPCombat() || bot->GetGroup());
 }
 }  // namespace
 
@@ -110,6 +117,47 @@ List FightListValue::Calculate()
     }
     Order(list);
     return list;
+}
+
+GuidVector FightListValue::Fighters(PlayerbotAI* botAI)
+{
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    GuidVector fighters = context->GetValue<GuidVector>("attackers")->Get();
+    if (!InPlayerFight(botAI->GetBot()))
+        return fighters;
+    for (Entry const& entry : context->GetValue<List>("fight list")->RefGet())
+    {
+        if (!Fights(entry))
+            continue;
+        // the list may be older than "attackers", which names a duel opponent or a marked player
+        ObjectGuid const guid(entry.guid);
+        if (std::find(fighters.begin(), fighters.end(), guid) != fighters.end())
+            continue;
+        Unit* const unit = botAI->GetUnit(guid);
+        if (unit && !WorldPvp::LeftAlone(botAI, unit))
+            fighters.push_back(guid);
+    }
+    return fighters;
+}
+
+uint32 FightListValue::OnBotWithoutSwing(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!InPlayerFight(bot))
+        return 0;
+    uint32 count = 0;
+    // read for every table row: no copy of the list
+    for (Entry const& entry : botAI->GetAiObjectContext()->GetValue<List>("fight list")->RefGet())
+    {
+        if (!(entry.why & WHY_ON_BOT))
+            continue;
+        Unit* const unit = botAI->GetUnit(ObjectGuid(entry.guid));
+        // "on bot" covers the bot's pet too, which is no attacker of the bot
+        if (unit && unit->IsAlive())
+            count += CountsWithoutSwing(entry.kind, Awareness::FightsWhom(bot, unit) == bot->GetGUID().GetRawValue(),
+                                        unit->GetVictim() == bot);
+    }
+    return count;
 }
 
 bool FightListValue::HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)

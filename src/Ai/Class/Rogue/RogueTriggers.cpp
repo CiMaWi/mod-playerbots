@@ -6,8 +6,11 @@
 
 #include "RogueTriggers.h"
 
+#include <algorithm>
+
 #include "GenericTriggers.h"
 #include "Playerbots.h"
+#include "RogueOpeningRules.h"
 #include "ServerFacade.h"
 #include "SpellAuras.h"
 
@@ -54,4 +57,25 @@ bool UnstealthTrigger::IsActive()
     return botAI->GetMaster() &&
            ServerFacade::instance().IsDistanceGreaterThan(AI_VALUE2(float, "distance", "group leader"), 10.0f) &&
            AI_VALUE2(bool, "moving", "group leader");
+}
+
+bool SecondOpeningTrigger::IsActive()
+{
+    if (!rogue::OpensAgain(bot->GetHealthPct(), true))
+        return false;
+    return std::ranges::any_of(bot->getAttackers(), [](Unit const* attacker) { return attacker->IsPlayer(); });
+}
+
+bool FinishingStunTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return target && target->IsPlayer() && AI_VALUE2(uint8, "combo", "current target") >= rogue::STUN_POINTS &&
+           !target->HasUnitState(UNIT_STATE_CONTROLLED) &&
+           target->GetDiminishing(DIMINISHING_CONTROLLED_STUN) < DIMINISHING_LEVEL_3;
+}
+
+bool SlicePointsTrigger::IsActive()
+{
+    Unit* const target = AI_VALUE(Unit*, "current target");
+    return !target || !target->IsPlayer() || AI_VALUE2(uint8, "combo", "current target") < rogue::FINISH_POINTS;
 }

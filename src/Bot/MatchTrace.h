@@ -31,7 +31,8 @@ enum class TraceKind : uint8
     Death,
     Occasion,
     Claim,
-    Interrupt
+    Interrupt,
+    Team
 };
 
 // One event of a trace: plain values only (no strings, no game objects), formatted on the writer thread. Guid and
@@ -43,7 +44,7 @@ struct TraceRow
     uint32 Ms = 0;
     TraceKind Kind = TraceKind::Pos;
     // Pos: health %; Cancel: 1 = cancelled by the caster; CcOn/CcOff: the mechanic; Action: the skill category;
-    // Occasion: its kind; Claim: MatchTraceRules::ClaimIndex
+    // Occasion: its kind; Claim: MatchTraceRules::ClaimIndex; Team: TeamReadRules::Phase (X, Y: the sides' seconds)
     uint8 Extra = 0;
     // CcOff: the AuraRemoveMode
     uint8 Extra2 = 0;
@@ -121,6 +122,11 @@ public:
     // A new claim or goal of the bot (MatchTraceRules::ClaimIndex) about a unit (0 = none); spell: the press's, 0 for
     // a goal
     static void OnClaim(Player* bot, uint8 what, ObjectGuid unit, uint32 spell);
+    // The bot reads a new phase of its team's fight (TeamReadRules::Phase) about a unit (0 = none), with the seconds
+    // until its own side and the enemy lose their next member (-1 = unknown)
+    static void OnTeamPhase(Player* bot, uint8 phase, ObjectGuid unit, float ownS, float enemyS);
+    // The bot reads a chance to kill the unit (WindowRules.h), or its end; points and why as the rules give them
+    static void OnTeamWindow(Player* bot, bool open, ObjectGuid victim, float points, uint8 why);
 
     // The traces line of .playerbots matchlog status
     static std::string StatusText();

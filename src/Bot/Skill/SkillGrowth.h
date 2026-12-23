@@ -25,7 +25,7 @@
 //     progress = (skill - first roll) / (potential - first roll), clamped to 0-1,
 // rounded stochastically (floor, plus one with the fraction's chance from a hash of the match and the guid), so the
 // expected skill after n matches is first roll + gap x (1 - (1 - gain / gap)^n). Pure functions: no bots, no config
-// singleton, no generator state, so .playerbots tactics selftest growth and the harnesses drive them.
+// singleton, no generator state, so tests/tactics-selftest (suite growth) drives them.
 
 constexpr uint64 SKILL_GROWTH_POTENTIAL_SALT = 0x6B0761A5D2C3B4F7ULL;
 constexpr uint64 SKILL_GROWTH_ROUND_SALT = 0x3C6EF372FE94F82BULL;

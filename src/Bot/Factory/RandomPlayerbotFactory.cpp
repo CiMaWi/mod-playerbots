@@ -51,6 +51,40 @@ namespace
 {
 constexpr uint32 FactoryCharactersPerAccount = 10;  // CreateRandomBots fills an account up to this
 
+// The classes the startup refill makes on the account, at most `limit`: those that may be made and that none of its
+// characters has. By class, not by the count of characters: an account filled while no Death Knight may be made gets
+// one once they may, and no second warrior meanwhile (startup, world thread)
+std::vector<uint8> MissingClasses(uint32 accountId, uint32 limit)
+{
+    uint32 heldMask = 0;
+    if (QueryResult result =
+            CharacterDatabase.Query("SELECT DISTINCT class FROM characters WHERE account = {}", accountId))
+    {
+        do
+        {
+            heldMask |= 1 << (result->Fetch()[0].Get<uint8>() - 1);
+        } while (result->NextRow());
+    }
+
+    std::vector<uint8> classes;
+    for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES && classes.size() < limit; ++cls)
+    {
+        uint32 const classMask = 1 << (cls - 1);
+        if ((heldMask & classMask) || !(classMask & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(cls))
+            continue;
+
+        if (classMask & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
+            continue;
+
+        // GP20: no Death Knight while they may not be made
+        if (cls == CLASS_DEATH_KNIGHT && !RandomPlayerbotFactory::DeathKnightMayBeMade())
+            continue;
+
+        classes.push_back(cls);
+    }
+    return classes;
+}
+
 // The characters the startup refill may make on each of `accounts` (account id, characters held; in account order):
 // no limit unless the population follows the targets, then the roster accounts together only up to the roster's count
 // while they hold no character, else none; an account's role is the type AssignAccountTypes stored for it
@@ -913,6 +947,11 @@ void RandomPlayerbotFactory::CreateRandomBots()
             continue;
         }
 
+        std::vector<uint8> const classes =
+            MissingClasses(accountId, std::min(FactoryCharactersPerAccount - count, limits[accountIndex]));
+        if (classes.empty())
+            continue;
+
         // Test names (Playerbots.RandomBotTestNamePrefix) need no name pool
         if (!nameCached && sPlayerbotAIConfig.Lone.TestNamePrefix.empty())
         {
@@ -951,21 +990,8 @@ void RandomPlayerbotFactory::CreateRandomBots()
                                                 time_t(0), LOCALE_enUS, 0, false, false, 0);
         sessionBots.push_back(session);
 
-        uint32 created = 0;
-        for (uint8 cls = CLASS_WARRIOR; cls < MAX_CLASSES - count && created < limits[accountIndex]; ++cls)
+        for (uint8 const cls : classes)
         {
-            // skip nonexistent classes
-            if (!((1 << (cls - 1)) & CLASSMASK_ALL_PLAYABLE) || !sChrClassesStore.LookupEntry(cls))
-                continue;
-
-            // skip disabled with config classes
-            if ((1 << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
-                continue;
-
-            // GP20: no Death Knight while they may not be made
-            if (cls == CLASS_DEATH_KNIGHT && !DeathKnightMayBeMade())
-                continue;
-
             Player* playerBot = factory.CreateRandomBot(session, cls, nameCache);
             if (!playerBot)
             {
@@ -980,7 +1006,6 @@ void RandomPlayerbotFactory::CreateRandomBots()
             playerBot->CleanupsBeforeDelete();
             delete playerBot;
             bot_creation++;
-            ++created;
         }
     }
 
@@ -993,7 +1018,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
             std::this_thread::sleep_for(1s);
         }
         LOG_INFO("playerbots", ">> {} Characters loaded into database in {} ms", bot_creation, GetMSTimeDiffToNow(timer));
-        Population::ReloadRoster();  // a ".playerbots reload" fill adds to a roster loaded already
+        Population::ReloadRoster();  // the roster may be loaded already
     }
 
     for (WorldSession* session : sessionBots)

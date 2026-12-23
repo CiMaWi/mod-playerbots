@@ -1693,8 +1693,7 @@ bool KaelthasSunstriderLootLegendaryWeaponsAction::EquipLegendaryWeapon(uint32 i
             if (bot->CanUseItem(itemProto) != EQUIP_ERR_OK)
                 continue;
 
-            float const score = calculator.CalculateItem(
-                itemProto->ItemId, item->GetItemRandomPropertyId());
+            float const score = calculator.CalculatePiece(item);
             if (score > bestScore)
             {
                 bestScore = score;

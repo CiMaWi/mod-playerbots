@@ -6,6 +6,7 @@
 
 #include "BotPastMgr.h"
 
+#include <algorithm>
 #include <sstream>
 
 #include "BotRecordMgr.h"
@@ -159,6 +160,16 @@ std::vector<Colour> BotPastMgr::Colours(uint32 guid)
     std::lock_guard<std::mutex> guard(_lock);
     auto const found = _book.Colours.find(guid);
     return found == _book.Colours.end() ? std::vector<Colour>() : found->second;
+}
+
+uint32 BotPastMgr::MaxSharedId()
+{
+    uint32 highest = 0;
+    std::lock_guard<std::mutex> guard(_lock);
+    for (auto const& [guid, statements] : _book.Statements)
+        for (Statement const& statement : statements)
+            highest = std::max(highest, statement.SharedId);
+    return highest;
 }
 
 Refusal BotPastMgr::SetStatement(uint32 guid, Statement statement)

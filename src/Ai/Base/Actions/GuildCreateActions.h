@@ -7,7 +7,6 @@
 #ifndef PLAYERBOTS_GUILDCREATEACTIONS_H
 #define PLAYERBOTS_GUILDCREATEACTIONS_H
 
-#include "ChooseTravelTargetAction.h"
 #include "InventoryAction.h"
 
 class PlayerbotAI;
@@ -41,19 +40,19 @@ public:
     bool isUseful() override;
 };
 
-class PetitionTurnInAction : public ChooseTravelTargetAction
+class PetitionTurnInAction : public Action
 {
 public:
-    PetitionTurnInAction(PlayerbotAI* botAI) : ChooseTravelTargetAction(botAI, "turn in petitn") {}
+    PetitionTurnInAction(PlayerbotAI* botAI) : Action(botAI, "turn in petitn") {}
 
     bool Execute(Event event) override;
     bool isUseful() override;
 };
 
-class BuyTabardAction : public ChooseTravelTargetAction
+class BuyTabardAction : public Action
 {
 public:
-    BuyTabardAction(PlayerbotAI* botAI) : ChooseTravelTargetAction(botAI, "buy tabard") {}
+    BuyTabardAction(PlayerbotAI* botAI) : Action(botAI, "buy tabard") {}
 
     bool Execute(Event event) override;
     bool isUseful() override;

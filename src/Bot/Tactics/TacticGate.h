@@ -18,7 +18,7 @@
 
 // The skill gate of the tactics: a bot uses a tactic when it knows it (a threshold with per-bot jitter) and uses it in
 // the current window (a chance per window); the tactic's numbers are lerped over skill; effort and three style traits
-// shape the rest. Pure functions: no bots, no config singleton, so .playerbots tactics selftest gate drives them with
+// shape the rest. Pure functions: no bots, no config singleton, so tests/tactics-selftest (suite gate) drives them with
 // synthetic guids, skills and times. PlayerbotAI::SetPvpSkill caches a TacticGateState per bot; the tactics ask
 // BotTactics::TacticActive. Skill 0 (the skill system off) is full ability: every tactic known and used, effort 100,
 // style neutral. Hidden like the skill: only GM commands and measurement records show these values.

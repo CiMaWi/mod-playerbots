@@ -113,18 +113,19 @@ float SpeedOf(Player const* player)
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
-bool FollowsItsPlayer(SideMatch const& match, Player* player)
+// The person whose own bot this is, while both are in the match; nullptr for everyone else
+Player* ItsPlayer(SideMatch const& match, Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Player* const master = botAI ? botAI->GetMaster() : nullptr;
-    if (!master || master == player || !IsPersonPlayer(master))
-        return false;
+    if (!master || master == player || !IsPersonPlayer(master) || master->GetBgTeamId() != player->GetBgTeamId())
+        return nullptr;
 
     if (match.Bg())
-        return master->GetBattlegroundId() == player->GetBattlegroundId();
+        return master->GetBattlegroundId() == player->GetBattlegroundId() ? master : nullptr;
 
     Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
-    return war && war->IsPlayerInBattlefield(master->GetGUID());
+    return war && war->IsPlayerInBattlefield(master->GetGUID()) ? master : nullptr;
 }
 
 MemberId IdOf(Player const* player) { return player->GetGUID().GetCounter(); }
@@ -136,8 +137,13 @@ Member MemberOf(SideMatch const& match, Player* player, uint32 nowMs)
     member.At = {player->GetPositionX(), player->GetPositionY()};
     member.Alive = player->IsAlive();
     member.Human = IsPersonPlayer(player);
-    member.Led = FollowsItsPlayer(match, player);
+    if (Player const* const leader = ItsPlayer(match, player))
+    {
+        member.Led = true;
+        member.Leader = IdOf(leader);
+    }
     member.Drives = player->GetVehicle() && player->GetVehicleBase()->GetEntry() != NPC_KEEP_CANNON;
+    member.Fights = player->IsInCombat();
     member.Speed = SpeedOf(player);
     if (member.Alive)
         return member;
@@ -224,13 +230,18 @@ void SidePlan::Update(SideMatch const& match)
         _map->Read(match, TEAM_ALLIANCE, state);
         NotePlaces(state);
     }
-    if (!watched && !moved && static_cast<int32>(nowMs - _nextPassMs) < 0)
-        return;
-
-    _nextPassMs = nowMs + PASS_MS;
+    bool const passes = watched || moved || static_cast<int32>(nowMs - _nextPassMs) >= 0;
+    if (passes)
+        _nextPassMs = nowMs + PASS_MS;
     for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
-        if (!_sides[team].Off)
+    {
+        if (_sides[team].Off)
+            continue;
+        if (passes)
             Pass(match, team, nowMs);
+        if (_sides[team].TurnsBackTo)
+            TurnBack(match, team, nowMs);
+    }
 }
 
 bool SidePlan::Order(TeamId team, std::string const& order)
@@ -325,12 +336,26 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
                 member.Speed = RUN_SPEED;
 
     MapRules const rules = _map->Decide(team, aim, state);
+    side.Shuns = rules.Shuns;
+    side.TurnsBackTo = rules.Shuns && aim.Kind != AimKind::MustScore ? rules.MusterAt : std::nullopt;
     side.Tasks = ListTasks(state, rules, aim);
     side.Orders.Write(state, side.Tasks);
     std::vector<int> const given = AssignTasks(state, side.Tasks);
     for (size_t i = 0; i < state.Members.size(); ++i)
-        Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],
+    {
+        Member const& member = state.Members[i];
+        std::optional<Task> own;
+        if (given[i] == NO_TASK && member.Led)
+            if (auto const player = std::ranges::find(state.Members, member.Leader, &Member::Id);
+                player != state.Members.end())
+                own = WithItsPlayer(*player);
+
+        Give(member, side.Holders[member.Id],
+             own                   ? &*own
+             : given[i] == NO_TASK ? nullptr
+                                   : &side.Tasks[given[i]],
              nowMs);
+    }
 
     std::vector<std::optional<TaskKey>> next;
     next.reserve(state.Members.size());
@@ -481,9 +506,75 @@ void SidePlan::Gather(OneSide& side, SideState const& state, MapRules const& rul
     for (Member const& member : state.Members)
         if (std::optional<Task> const& task = side.Holders[member.Id].Task; task && gathers(*task) && !member.Human)
             goers.push_back({member.Id, member.At, member.Alive, task->At});
-    for (MemberId const id :
-         side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs))
+    std::vector<MemberId> const waiting =
+        side.Muster.Waiting(goers, *rules.MusterAt, rules.Muster, rules.MusterSeconds * IN_MILLISECONDS, state.NowMs,
+                            rules.MusterKeeps);
+    for (MemberId const id : waiting)
         side.Holders[id].Task->WaitsAt = rules.MusterAt;
+
+    auto const there = std::count_if(goers.begin(), goers.end(), [&](Muster::Goer const& goer)
+                                     { return goer.Alive && Straight(goer.At, *rules.MusterAt) <= MUSTER_RADIUS; });
+    for (Muster::Goer const& goer : goers)
+    {
+        Holder& holder = side.Holders[goer.Id];
+        bool const gathers = goer.Alive && std::ranges::find(waiting, goer.Id) != waiting.end();
+        if (goer.Alive && gathers != holder.Gathers)
+            WorldLog::Decision(goer.Id, WorldLogFormat::DecisionKind::SideTurn, gathers ? "gathers" : "sets_out",
+                               WordOf(holder.Task->Key.Kind), static_cast<float>(there),
+                               {{"yards", Straight(goer.At, *rules.MusterAt)}}, _match);
+        holder.Gathers = gathers;
+    }
+}
+
+void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
+{
+    OneSide& side = _sides[team];
+    std::vector<Member> members;
+    for (Player* const player : match.Players())
+        if (player->GetBgTeamId() == team)
+            members.push_back(MemberOf(match, player, nowMs));
+
+    auto const known = side.Sightings.Known(nowMs, MEETING_THEIRS);
+    for (Member const& member : members)
+    {
+        Holder& holder = side.Holders[member.Id];
+        bool const isGoer = holder.Task && holder.Task->Key.AboutFlag &&
+                            (holder.Task->Key.Kind == TaskKind::Take || holder.Task->Key.Kind == TaskKind::Recover);
+        if (!isGoer || !member.Alive || member.Human || member.Led)
+        {
+            holder.GivesWaySinceMs = 0;
+            continue;
+        }
+
+        Meeting meeting;
+        meeting.Ours =
+            static_cast<int>(std::count_if(members.begin(), members.end(), [&](Member const& other)
+                                           { return other.Alive && Straight(other.At, member.At) <= MEETING_OURS; }));
+        meeting.Theirs = known(member.At).Number;
+        meeting.Fights = member.Fights;
+        bool const before = holder.GivesWaySinceMs != 0;
+        bool const stands = before && !member.Fights && nowMs - holder.GivesWaySinceMs < VERDICT_MS;
+        if (stands || GivesWay(meeting, side.Shuns, before))
+        {
+            if (!before)
+            {
+                holder.GivesWaySinceMs = nowMs;
+                WorldLog::Decision(member.Id, WorldLogFormat::DecisionKind::SideTurn, "gives_way",
+                                   WordOf(holder.Task->Key.Kind), static_cast<float>(meeting.Theirs),
+                                   {{"ours", static_cast<float>(meeting.Ours)}}, _match);
+            }
+            holder.Task->GivesWay = true;
+            holder.Task->WaitsAt = side.TurnsBackTo;
+            continue;
+        }
+
+        holder.GivesWaySinceMs = 0;
+        if (holder.Task->GivesWay)
+        {
+            holder.Task->GivesWay = false;
+            holder.Task->WaitsAt.reset();
+        }
+    }
 }
 
 void SidePlan::Give(Member const& member, Holder& holder, Task const* task, uint32 nowMs)

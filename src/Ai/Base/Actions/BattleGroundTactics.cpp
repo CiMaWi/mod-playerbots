@@ -1995,7 +1995,7 @@ bool WsgObjectiveRouteAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
-                  bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
+                  bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false, false, true) &&
                   !PlayerHasFlag::Stays(botAI) &&
                   (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
@@ -2021,6 +2021,9 @@ bool BGTactics::ExecuteWsgRoute()
     _wsgState._wsgRouteBlocked = false;
     ValidateWsgRoute();
     UpdateWsgRouteLane();
+    // A corridor that leads past the gathering point goes on far behind it
+    if (IsNearWsgMuster())
+        ClearWsgRoute();
     CheckWsgRouteProgress();
     LastMovement const& lastMove = AI_VALUE(LastMovement&, "last movement");
     if (lastMove.priority > MovementPriority::MOVEMENT_NORMAL &&
@@ -2047,10 +2050,26 @@ bool BGTactics::ExecuteWsgRoute()
         return moved;
     }
 
+    // Nor does it jump down from the level it is to wait on
+    if (IsNearWsgMuster())
+        return false;
+
     WsgJumpResult jumpResult = WsJumpDown();
     if (jumpResult == WsgJumpResult::Blocked)
         _wsgState._wsgRouteBlocked = true;
     return jumpResult == WsgJumpResult::Moved;
+}
+
+bool BGTactics::IsNearWsgMuster()
+{
+    constexpr float walksStraight = 150.0f;
+    constexpr float sameLevel = 12.0f;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
+        return false;
+
+    PositionInfo goal = AI_VALUE(PositionMap&, "position")["bg objective"];
+    return goal.isSet() && std::fabs(goal.z - bot->GetPositionZ()) < sameLevel;
 }
 
 bool BGTactics::CanStartWsgRouteFallback()
@@ -2071,7 +2090,7 @@ bool WsgObjectiveApproachAction::Execute(Event /*event*/) { return moveToObjecti
 
 bool WsgObjectiveCorridorAction::isUseful()
 {
-    return CanStartWsgRouteFallback() && WsgObjectiveRouteAction::isUseful();
+    return CanStartWsgRouteFallback() && !IsNearWsgMuster() && WsgObjectiveRouteAction::isUseful();
 }
 
 bool WsgObjectiveCorridorAction::Execute(Event /*event*/) { return selectObjectiveWp(vPaths_WS); }
@@ -2090,7 +2109,7 @@ bool WsgEscortFollowAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS || !bot->IsAlive() ||
-        bot->IsImmobilizedState() || bot->IsNonMeleeSpellCast(false))
+        bot->IsImmobilizedState() || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     if (!context->GetValue<ObjectGuid>("wsg follow carrier")->Get().IsEmpty())
         return true;
@@ -2149,7 +2168,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
     Battleground* bg = player->GetBattleground();
     if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS)
         return false;
-    if (player->IsNonMeleeSpellCast(false))
+    if (player->IsNonMeleeSpellCast(false, false, true))
         return true;
     if (!botAI->IsHeal(player))
         return false;
@@ -2167,7 +2186,10 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
     if (task.WaitsAt)
     {
-        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
+        constexpr float aboveTerraces = 45.0f;
+        Position point(task.WaitsAt->X, task.WaitsAt->Y);
+        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
+                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
         constexpr float musterSpread = 8.0f;
         return bot->GetRandomPoint(point, musterSpread);
     }
@@ -5354,7 +5376,7 @@ bool BGTactics::teamFlagTaken()
 bool BGTactics::ClearObsoleteWsgFollow()
 {
     Battleground* bg = bot->GetBattleground();
-    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bot->IsNonMeleeSpellCast(false))
+    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     Value<ObjectGuid>* ownership = context->GetValue<ObjectGuid>("wsg follow carrier");
     ObjectGuid guid = ownership->Get();
@@ -5389,7 +5411,7 @@ bool BGTactics::ClearObsoleteWsgFollow()
 
 bool BGTactics::protectFC()
 {
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     Battleground* bg = bot->GetBattleground();

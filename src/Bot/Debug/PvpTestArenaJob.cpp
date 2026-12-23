@@ -453,6 +453,15 @@ bool PvpTestArenaJob::GatherMember(PvpTestSide& side, size_t index)
         return false;
     }
 
+    // The last match's bars (Forbearance, Hypothermia, Weakened Soul) outlast death and the way into the next arena,
+    // which here begins at once: without this a bot plays it without its strongest tools
+    player->RemoveAppliedAuras(
+        [](AuraApplication const* applied)
+        {
+            Aura const* const aura = applied->GetBase();
+            return !applied->IsPositive() && !aura->IsPassive() && aura->GetMaxDuration() > 0;
+        });
+
     return !player->IsInCombat();
 }
 

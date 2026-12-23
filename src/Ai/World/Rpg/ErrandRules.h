@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "CraftLineTypes.h"
 #include "ItemWorthRules.h"
 #include "MailRules.h"
 
@@ -278,20 +279,6 @@ struct ProfessionAt
     bool Due = false;
 };
 
-// Economy EC15a (EC.12): a reagent of a lagging line's next craft and where a town run gets its units: the bags, the
-// bank, the mail, the house within the buy line's ceiling, a supply vendor (Materials::Kind::Bought)
-struct CraftReagent
-{
-    uint32_t Item = 0;
-    uint32_t PerCast = 0;
-    uint32_t Bags = 0;
-    uint32_t Bank = 0;          // the run withdraws them before the craft
-    uint32_t Mail = 0;          // waiting in the mail: taken before the craft
-    uint32_t HouseUnits = 0;    // listed within the buy line's ceiling
-    uint32_t HouseCopper = 0;   // a listed unit's price, at most that ceiling
-    uint32_t VendorCopper = 0;  // a supply vendor's price a unit; 0 = no vendor sells it
-};
-
 // Economy EC15a: the line that lags and its next craft, also with nothing for it in the bags: the inputs of its town
 // run's worth (CraftTownOf); LagPoints 0 = no lag, no town run
 struct CraftLine
@@ -301,6 +288,8 @@ struct CraftLine
     uint32_t TaughtBy = 0;  // economy EC45: the trainer spell that teaches it, when the bot does not know it yet
     uint32_t Focus = 0;     // its station's spell focus; 0 = none
     bool Carried = false;   // the bot lights the station itself
+    bool Cooling = false;   // economy EC60: but not now, its spell cools: no run
+    uint32_t Skill = 0;     // economy EC61: the line's skill value
     uint32_t Slots = 0;     // bag slots its first cast takes beyond what its reagents free
     uint32_t LagPoints = 0;
     float PointsPerCast = 0.0f;  // the points a cast is expected to give at the craft's colour
@@ -392,6 +381,7 @@ struct ErrandSnapshot
     // Needs and errands NR12b: copper listing the banked sale stock fetches above a vendor's payout
     // (BankKnowledge::stockGain): the auction offer counts it, and a banker before the auction stop withdraws it
     uint32_t BankStockWorth = 0;
+    CraftTried Tried{};  // economy EC61: the line the last town run that made nothing was planned from
 };
 
 using ErrandProvider = void (*)(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers);
@@ -598,7 +588,9 @@ enum class CraftCause : uint8_t
     NoRecipe,        // the line has no craft the bot knows that gives a point
     NothingBuyable,  // what the bot holds and what is offered within the ceilings make no cast
     NoGold,          // the offers would make one, the gold the run may spend buys none
-    NoTown           // the run needs a stop with an auctioneer and a mailbox and none is in reach
+    NoTown,          // the run needs a stop with an auctioneer and a mailbox and none is in reach
+    FireCooling,     // economy EC60: the bot lights the station itself and the spell cools
+    Tried            // economy EC61: the last run from this line made nothing
 };
 
 constexpr char const* CraftCauseWord(CraftCause cause)
@@ -615,6 +607,10 @@ constexpr char const* CraftCauseWord(CraftCause cause)
             return "no_gold";
         case CraftCause::NoTown:
             return "no_town";
+        case CraftCause::FireCooling:
+            return "fire_cooling";
+        case CraftCause::Tried:
+            return "tried";
     }
     return "none";
 }
@@ -642,6 +638,40 @@ struct CraftSources
     bool House = false;
     bool Vendor = false;
 };
+
+// Economy EC61 (EC.12): a town run that made nothing leaves the line it was planned from, and no run starts from that
+// line again. Any difference lifts it: the skill, the recipe known, the station carried, a reagent's units in the bags,
+// the bank, the mail or the house, a vendor that sells it, and after a bags_full end more free slots. Never a clock
+inline CraftTried CraftTriedOf(ErrandSnapshot const& snapshot)
+{
+    CraftLine const& line = snapshot.Craft.Line;
+    return {line.Recipe, line.Skill, line.Known, line.Carried, false, snapshot.FreeSlots, line.Reagents};
+}
+
+inline bool SameCraftLine(CraftTried const& tried, ErrandSnapshot const& now)
+{
+    CraftLine const& line = now.Craft.Line;
+    return tried.Recipe && tried.Recipe == line.Recipe && tried.Skill == line.Skill && tried.Known == line.Known &&
+           tried.Carried == line.Carried && (!tried.BagsFull || now.FreeSlots <= tried.FreeSlots) &&
+           std::equal(tried.Reagents.begin(), tried.Reagents.end(), line.Reagents.begin(), line.Reagents.end(),
+                      [](CraftReagent const& a, CraftReagent const& b)
+                      {
+                          return a.Item == b.Item && a.Bags == b.Bags && a.Bank == b.Bank && a.Mail == b.Mail &&
+                                 a.HouseUnits == b.HouseUnits && !a.VendorCopper == !b.VendorCopper;
+                      });
+}
+
+// The end of a town run planned from `planned`: made something clears the record, an interrupted one leaves it as it is
+inline void NoteRunEnd(CraftTried& record, CraftTried const& planned, bool made, bool bagsFull, bool interrupted)
+{
+    if (made)
+        record = {};
+    else if (!interrupted)
+    {
+        record = planned;
+        record.BagsFull = bagsFull;
+    }
+}
 
 // Whether `casts` casts find their reagents: the bags first, then the bank, the mail, then the cheaper seller (economy
 // EC21, as the path's materials take their cheapest source): the house up to its listed units where it lists them
@@ -744,6 +774,16 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
     if (!line.Recipe || !KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
     {
         town.Cause = CraftCause::NoRecipe;
+        return town;
+    }
+    if (line.Focus && line.Cooling)
+    {
+        town.Cause = CraftCause::FireCooling;
+        return town;
+    }
+    if (SameCraftLine(snapshot.Tried, snapshot))
+    {
+        town.Cause = CraftCause::Tried;
         return town;
     }
 
@@ -2148,6 +2188,7 @@ enum class ErrandEndRow : uint8_t
 {
     Run,    // errand_run: a stop was visited; the minutes of a trip that opened one count for t (ErrandEnd)
     Abort,  // errand_abort: no stop was visited
+    Cut,    // errand_cut: no stop was visited when something outside the trip ended it (StatusEnd::Cut)
     Sick    // errand_sick: resurrection sickness ended the trip; its minutes do not count
 };
 
@@ -2163,12 +2204,12 @@ inline bool TripOpened(TripPlan const& plan)
 // Only a healthy trip with a visited stop that opened a trip (TripOpened) adds its
 // minutes to t, the usual trip's minutes. A trip of stops at hand opened none: its seconds as t would pull t down to a
 // visit (the floor CurrentRates reads it at), and the bot would price a trip of its own as one stop (NQ8 review)
-inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick)
+inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick, bool cut)
 {
     if (sick)
         return ErrandEndRow::Sick;
     if (!visited)
-        return ErrandEndRow::Abort;
+        return cut ? ErrandEndRow::Cut : ErrandEndRow::Abort;
     if (opened)
         AddTripMinutes(measure, minutes);
     return ErrandEndRow::Run;
@@ -2182,6 +2223,8 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
             return "errand_run";
         case ErrandEndRow::Abort:
             return "errand_abort";
+        case ErrandEndRow::Cut:
+            return "errand_cut";
         case ErrandEndRow::Sick:
             return "errand_sick";
     }

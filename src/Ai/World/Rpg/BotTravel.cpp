@@ -11,6 +11,7 @@
 #include "CheckMountStateAction.h"
 #include "EventLog.h"
 #include "GameObject.h"
+#include "GatherPassBy.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -279,11 +280,11 @@ std::optional<uint32> BotTravel::PaceMs() const
     return std::nullopt;
 }
 
-void BotTravel::NoteMeshMove(MeshMove::Kind kind, uint32 pathType, float lastStep, bool counted)
+void BotTravel::NoteMeshMove(MeshMove::Kind kind, uint32 pathType)
 {
     if (!WorldLog::Active())
         return;
-    if (MeshMove::Note(meshMoves, kind, MeshMove::Classify(pathType, lastStep), counted))
+    if (MeshMove::Note(meshMoves, kind, MeshMove::Classify(pathType)))
     {
         MeshMove::Spot& spot = meshMoves.last[static_cast<size_t>(kind)];
         spot = {bot->GetMapId(), bot->GetZoneId(), bot->GetAreaId(), bot->GetPositionX(), bot->GetPositionY()};
@@ -311,6 +312,8 @@ void BotTravel::PreGate(uint32 maintenanceMs, HeldTrip* travel, std::optional<Tr
 {
     if (MeshMove::FlushDue(meshMoves, maintenanceMs))
         FlushMeshMoves(maintenanceMs);
+    // Economy EC9b: the pet held at a kill on the way, and given back however the pick ended
+    GatherPassBy::KeepWayPet(botAI);
     bool const revalidateProgress = passengerCadence.Revalidate;
     PassengerAdapter passenger(*bot, traceTravel);
     // Boarding has one owner (WT62, WT.48): a bot on no transport is probed only for the vessel it means to board

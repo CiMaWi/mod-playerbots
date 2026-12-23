@@ -14,7 +14,9 @@
 #include <string>
 #include <unordered_map>
 
+#include "AmmoFit.h"
 #include "EventLog.h"
+#include "GlyphReader.h"
 #include "Item.h"
 #include "LoadoutStore.h"
 #include "LoadoutStoreRules.h"
@@ -152,7 +154,8 @@ std::unordered_map<uint32, LoadoutRules::SwapPlan>& Plans()
 }
 
 // ActivateSpec, then what the group needs to be whole: the trained ranks carry the group's spec mask, so they are
-// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only)
+// taught while it is active (WLO2); group 2's glyph slots that opened after its setup are filled (empty slots only) for
+// a bot that is granted free glyphs, not for one that keeps its possessions
 void Activate(Player* bot, uint8 want)
 {
     if (bot->GetActiveSpec() == want)
@@ -166,15 +169,19 @@ void Activate(Player* bot, uint8 want)
     factory.LearnTalentSpellRanks();
     if (want == 1)
         factory.InitGlyphs(true);
+    GlyphReader::RefreshSoon(bot);
     bot->SendTalentsInfoData(false);
 }
 
 // A PvP item could take the slot now, by the parts of CanEquipItem that do not depend on what is worn (level, skill,
 // armour proficiency, class, the slot); dual wield and Titan's Grip are the plan's (canDualWield, titanGrip), the
-// slot being free is the take-offs'. The put-on's CanEquipItem decides in the end (a refusal is a mismatch)
+// slot being free is the take-offs'. The put-on's CanEquipItem decides in the end (a refusal is a mismatch). A hunter
+// keeps a bow it can fire instead of a gun it has no bullets for, and the other way round (AmmoFit::Disarms)
 bool Usable(Player* bot, Item* item, uint8 slot)
 {
-    return bot->CanUseItem(item, false) == EQUIP_ERR_OK && bot->FindEquipSlot(item->GetTemplate(), slot, true) == slot;
+    return bot->CanUseItem(item, false) == EQUIP_ERR_OK &&
+           bot->FindEquipSlot(item->GetTemplate(), slot, true) == slot &&
+           (slot != EQUIPMENT_SLOT_RANGED || !AmmoFit::Disarms(bot, item->GetTemplate()));
 }
 
 LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCalculator& calc, bool pvp)
@@ -188,7 +195,7 @@ LoadoutRules::SwapItem ItemOf(Player* bot, Item* item, uint8 slot, StatsWeightCa
     out.entry = item->GetEntry();
     out.invType = uint8(proto->InventoryType);
     out.unique = proto->HasFlag(ITEM_FLAG_UNIQUE_EQUIPPABLE);
-    out.score = calc.CalculateItem(out.entry, item->GetItemRandomPropertyId(), slot);
+    out.score = calc.CalculatePiece(item, slot);
     out.usable = !pvp || Usable(bot, item, slot);
     return out;
 }
@@ -337,6 +344,10 @@ GearDone Apply(Player* bot, PlayerbotAI* botAI, uint8 want, bool gearPvp)
     }
     else
         Activate(bot, 0);
+
+    // a gun after a bow, or back: the selected ammunition follows the weapon
+    if (done.moved)
+        AmmoFit::Fit(bot);
 
     // the shares stay (other talents and other gear change the maximum); a druid in a form loses its mana in
     // ActivateSpec

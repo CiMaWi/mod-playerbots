@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -33,13 +33,16 @@ struct BagCopy
 // An item with no durability (maximum 0) is never broken
 constexpr bool IsBroken(uint32_t durability, uint32_t maxDurability) { return durability == 0 && maxDurability > 0; }
 
-// usage(entry, suffix) -> true when the usage value says EQUIP, REPLACE or BAD_EQUIP; score(entry, suffix) -> float.
+// usage(entry, suffix) -> true when the usage value says EQUIP, REPLACE or BAD_EQUIP; score(copy) -> float, the copy
+// as it is (its enchant and gems). Of the copies of one item and suffix the best scored one is the candidate.
 // Result: the guids to equip, lowest score first (two candidates for one slot: the best ends worn).
 template <class UsageFn, class ScoreFn>
 std::vector<uint64_t> Select(std::vector<BagCopy> const& copies, UsageFn usage, ScoreFn score)
 {
     std::vector<std::pair<float, uint64_t>> candidates;
-    std::unordered_set<std::string> judged;  // one copy per item and suffix
+    // One candidate per item and suffix: its index in candidates, NONE when the usage value refused the key
+    constexpr std::size_t NONE = static_cast<std::size_t>(-1);
+    std::unordered_map<std::string, std::size_t> judged;
     for (BagCopy const& copy : copies)
     {
         if (!copy.equippable)
@@ -52,11 +55,20 @@ std::vector<uint64_t> Select(std::vector<BagCopy> const& copies, UsageFn usage, 
         std::string key = std::to_string(copy.entry);
         if (copy.suffix != 0)
             key += "," + std::to_string(copy.suffix);
-        if (!judged.insert(key).second)
-            continue;
-
-        if (usage(copy.entry, copy.suffix))
-            candidates.emplace_back(score(copy.entry, copy.suffix), copy.guid);
+        auto const [found, fresh] = judged.try_emplace(key, NONE);
+        if (fresh)
+        {
+            if (!usage(copy.entry, copy.suffix))
+                continue;
+            found->second = candidates.size();
+            candidates.emplace_back(score(copy), copy.guid);
+        }
+        else if (found->second != NONE)
+        {
+            float const better = score(copy);
+            if (better > candidates[found->second].first)
+                candidates[found->second] = {better, copy.guid};
+        }
     }
 
     std::stable_sort(candidates.begin(), candidates.end(),

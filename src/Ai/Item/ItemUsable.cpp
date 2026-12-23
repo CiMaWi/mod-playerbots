@@ -300,7 +300,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
-    listed.casts = unit->IsNonMeleeSpellCast(false);
+    listed.casts = unit->IsNonMeleeSpellCast(false, false, true);
     listed.friendly = bot->IsFriendlyTo(unit);
     // CF.124: the victim is the bot or a living member of its group within the listing's yards (the group danger's
     // attackers; a pet is no member, so an enemy on a pet waits)
@@ -859,6 +859,10 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     // NearUnit::flees). WI21e: the wear of the bot and its mates near, by the same gate (a ready repair gadget out of
     // a fight), so a whole member places one for worn mates; the trip it spares each of them is the spend's saving
     situation.tripMinutes = usable.tripMinutes;
+    // Its readiness first: SampleSituation refreshes only the kinds already wanted, and a repair for mates is wanted
+    // only once their wear is read here
+    if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, false))
+        RefreshReady(bot, usable, KindBit(Kind::Summon));
     if (!situation.inFight && HoldsSub(usable.fight, Sub::Repair, true))
     {
         situation.selfWorn = GearWantsRepair(bot);

@@ -83,9 +83,10 @@ inline bool IsUseFailWord(char const* word)
 }
 
 // Whether a quest status's end writes its failure row at the status door (questing WQ19b). On an order (WQ.43 point
-// 6) a target that is not there writes none: only no_ender does, the failed hand-in, and a use that really fails
-// (WQ19a: given up with a use's word, for the quest of the need being worked); any other quest status does when it is
-// given up (Abandoned) or ends with a give-up word whatever its outcome (a walk's deadline, timeout, ends TimedOut)
+// 6) a target that is not there writes none: only no_ender does, the failed hand-in, and an order given up with a
+// use's word (WQ19a; a need closed for its use wrote its row at the close, CloseWorked); any other quest status does
+// when it is given up (Abandoned) or ends with a give-up word whatever its outcome (a walk's deadline, timeout, ends
+// TimedOut)
 inline bool WritesFailure(bool order, StatusEnd::Outcome outcome, char const* word)
 {
     if (order)

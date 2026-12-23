@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
@@ -31,12 +32,12 @@
 #include "Battleground.h"
 #include "BotEvents.h"
 #include "BotKind.h"
+#include "BotKindRules.h"
 #include "BotRpgState.h"
 #include "BotSkill.h"
 #include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "EnemyPicture.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
@@ -58,6 +59,7 @@
 #include "DispelFacts.h"
 #include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
+#include "EnemyPicture.h"
 #include "Engine.h"
 #include "EquipPushRecord.h"
 #include "EventLog.h"
@@ -65,7 +67,7 @@
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
 #include "FleeRules.h"
-#include "FocusState.h"
+#include "FocusTargetState.h"
 #include "FoodActions.h"
 #include "GameObjectData.h"
 #include "GameTime.h"
@@ -123,8 +125,8 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PvpFlag.h"
-#include "PvpThreat.h"
 #include "PvpTestCounters.h"
+#include "PvpThreat.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
 #include "RaceMgr.h"
@@ -145,12 +147,13 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
-#include "SurvivalWatch.h"
 #include "TacticHooks.h"
+#include "TeamRead.h"
 #include "TestCaster.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
+#include "TestPlayer.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -161,7 +164,6 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
-#include "Without.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -775,9 +777,9 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     if (fightTally.IsOpen())
         CombatTally::OnUpdate(this);
 
-    // PvP survival VR8: how the bot lives and dies in a counted match
+    // A counted match: how the bot lives and dies (VR8) and how it reads its team's fight (VA3)
     if (pvpTestCounting)
-        SurvivalWatch::Tick(this);
+        PvpTestTick(this);
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)
@@ -836,7 +838,7 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
 
     // The scheduler's events (BotEvents.h): what the server's hooks noted since the last update and the edges this
     // update sees wake the bot. A combat edge ends a wait an action asked for too (unless the bot casts)
-    bool isCasting = bot->IsNonMeleeSpellCast(true);
+    bool isCasting = bot->IsNonMeleeSpellCast(true, false, true);
     TakeEvents(isCasting);
 
     // The engine rule (EngineRules.h, CF9e): an attacked bot enters its combat engine, waits or leaves, before the
@@ -1780,11 +1782,6 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
         aiObjectContext->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last area trigger")->Get().Set(nullptr);
         aiObjectContext->GetValue<LastMovement&>("last taxi")->Get().Set(nullptr);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")
-            ->Get()
-            ->setTarget(TravelMgr::instance().nullTravelDestination, TravelMgr::instance().nullWorldPosition, true);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setStatus(TRAVEL_STATUS_EXPIRED);
-        aiObjectContext->GetValue<TravelTarget*>("travel target")->Get()->setExpireIn(1000);
         resetRpgState();
     }
 
@@ -4319,24 +4316,11 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     return result;
 }
 
-bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
-{
-    uint32 const kinds = Without::Kinds(this);
-    if (!kinds)
-        return false;
-    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!info)
-        return false;
-    uint32 const spellKinds =
-        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
-    return (spellKinds & kinds) != 0;
-}
-
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
     // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
         return false;
     if (!spellId)
         return false;
@@ -4771,7 +4755,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId) || OpenerFirst(spellId))
         return false;
 
     if (!spellId)
@@ -5250,7 +5234,7 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string const sp
         return false;
 
     uint32 spellid = aiObjectContext->GetValue<uint32>("spell id", spell)->Get();
-    if (!spellid || !target->IsNonMeleeSpellCast(true))
+    if (!spellid || !target->IsNonMeleeSpellCast(true, false, true))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
@@ -5366,10 +5350,16 @@ bool IsRealPlayer(Player* player)
 
 bool IsPersonPlayer(Player* player)
 {
-    // A client's player, or the headless test player (no PlayerbotAI); never a bot
     WorldSession const* session = player ? player->GetSession() : nullptr;
-    PlayerbotAI* ai = session ? GET_PLAYERBOT_AI(player) : nullptr;
-    return session && !(ai && ai->IsBotAI());
+    if (!session)
+        return false;
+
+    PlayerbotAI const* ai = GET_PLAYERBOT_AI(player);
+    bool const botAI = ai && ai->IsBotAI();
+    bool const headless = session->IsHeadless();
+    // Asked only for a headless session without a bot's AI: the test player, or a bot that is still logging in
+    bool const testPlayer = headless && !botAI && TestPlayerMgr::Instance().IsTestPlayer(player);
+    return BotKindRules::IsPerson(headless, testPlayer, botAI);
 }
 
 bool IsSelfBot(Player* player)
@@ -5882,6 +5872,7 @@ void PlayerbotAI::_fillGearScoreData(Player* player, Item* item, std::vector<uin
             (*gearScore)[SLOT_MAIN_HAND] = std::max((*gearScore)[SLOT_MAIN_HAND], level);
             break;
         case INVTYPE_SHIELD:
+        case INVTYPE_HOLDABLE:
         case INVTYPE_WEAPONOFFHAND:
             (*gearScore)[EQUIPMENT_SLOT_OFFHAND] = std::max((*gearScore)[EQUIPMENT_SLOT_OFFHAND], level);
             break;
@@ -5905,6 +5896,7 @@ void PlayerbotAI::_fillGearScoreData(Player* player, Item* item, std::vector<uin
             (*gearScore)[EQUIPMENT_SLOT_BODY] = std::max((*gearScore)[EQUIPMENT_SLOT_BODY], level);
             break;
         case INVTYPE_CHEST:
+        case INVTYPE_ROBE:
             (*gearScore)[EQUIPMENT_SLOT_CHEST] = std::max((*gearScore)[EQUIPMENT_SLOT_CHEST], level);
             break;
         case INVTYPE_WAIST:
@@ -6051,49 +6043,6 @@ std::string const PlayerbotAI::HandleRemoteCommand(std::string const command)
         return "constraints " + TestConstraints::Format(testConstraints);
     else if (command == "hold")
         return "hold " + TestConstraints::Format(testConstraints & TestConstraints::HOLD);
-    else if (command == "travel")
-    {
-        std::ostringstream out;
-
-        TravelTarget* target = GetAiObjectContext()->GetValue<TravelTarget*>("travel target")->Get();
-        if (target->getDestination())
-        {
-            out << "Destination = " << target->getDestination()->getName();
-
-            out << ": " << target->getDestination()->getTitle();
-
-            out << " v: " << target->getDestination()->getVisitors();
-
-            if (!(*target->getPosition() == WorldPosition()))
-            {
-                out << "(" << target->getPosition()->getAreaName() << ")";
-                out << " distance: " << target->getPosition()->distance(bot) << "y";
-                out << " v: " << target->getPosition()->getVisitors();
-            }
-        }
-
-        out << " Status = ";
-
-        if (target->getStatus() == TRAVEL_STATUS_NONE)
-            out << " none";
-        else if (target->getStatus() == TRAVEL_STATUS_PREPARE)
-            out << " prepare";
-        else if (target->getStatus() == TRAVEL_STATUS_TRAVEL)
-            out << " travel";
-        else if (target->getStatus() == TRAVEL_STATUS_WORK)
-            out << " work";
-        else if (target->getStatus() == TRAVEL_STATUS_COOLDOWN)
-            out << " cooldown";
-        else if (target->getStatus() == TRAVEL_STATUS_EXPIRED)
-            out << " expired";
-
-        if (target->getStatus() != TRAVEL_STATUS_EXPIRED)
-            out << " Expire in " << (target->getTimeLeft() / 1000) << "s";
-
-        out << " Retry " << target->getRetryCount(true) << "/" << target->getRetryCount(false);
-
-        return out.str();
-    }
     else if (command == "budget")
     {
         std::ostringstream out;
@@ -6243,22 +6192,9 @@ Item* PlayerbotAI::FindAmmo() const
     // Get equipped ranged weapon
     if (Item* rangedWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        uint32 weaponSubClass = rangedWeapon->GetTemplate()->SubClass;
-        uint32 requiredAmmoType = 0;
-
-        // Determine the correct ammo type based on the weapon
-        switch (weaponSubClass)
-        {
-            case ITEM_SUBCLASS_WEAPON_GUN:
-                requiredAmmoType = ITEM_SUBCLASS_BULLET;
-                break;
-            case ITEM_SUBCLASS_WEAPON_BOW:
-            case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-                requiredAmmoType = ITEM_SUBCLASS_ARROW;
-                break;
-            default:
-                return nullptr;  // Not a ranged weapon that requires ammo
-        }
+        uint32 const requiredAmmoType = AmmoFit::KindOf(rangedWeapon->GetTemplate());
+        if (!requiredAmmoType)
+            return nullptr;  // Not a ranged weapon that requires ammo
 
         // Search inventory for the correct ammo type
         return FindItemInInventory(

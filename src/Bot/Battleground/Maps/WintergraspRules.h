@@ -79,15 +79,23 @@ struct Rules
     int RelicGuards = 3;   // once only the last door holds
     int TowerCrews = 2;    // engines the defenders send against the southern towers
     int Healers = 3;       // with the engines
+    int TowerWatch = 4;    // at the southern tower that is the next goal of their engines
     int TowerHunters = 6;  // for a southern tower that an engine shoots at or drives to
+};
+
+// Where the attackers' gathering for one line stands
+struct Gathering
+{
+    int Line = 0;
+    uint32_t SinceMs = 0;          // the first of the engines came to the muster
+    uint32_t SetOutMs = 0;         // they went on
+    std::vector<MemberId> SetOut;  // those engines
 };
 
 // What the attackers remember from one plan to the next
 struct Memory
 {
-    int Line = 0;                      // of the muster
-    uint32_t SinceMs = 0;              // the first of the engines came to the muster
-    std::optional<uint32_t> SetOutMs;  // they went on
+    Gathering Muster;
 
     // An engine that was on its way to the southern towers when it was last seen
     std::optional<Point> Raider;
@@ -243,23 +251,31 @@ private:
     bool Gathers()
     {
         constexpr uint32_t patience = 75000;
-        constexpr uint32_t underWay = 20000;  // to pass the point of no return
-        if (_memory.Line != static_cast<int>(_line))
+        constexpr uint32_t lost = 60000;  // one that is not past by then stands somewhere
+        Gathering& muster = _memory.Muster;
+        if (muster.Line != static_cast<int>(_line))
         {
-            _memory = {};
-            _memory.Line = static_cast<int>(_line);
+            muster = {};
+            muster.Line = static_cast<int>(_line);
         }
 
-        if (_memory.SetOutMs && _state.NowMs - *_memory.SetOutMs < underWay)
+        Line const& line = _field.Lines[_line];
+        auto const isUnderWay = [&](Member const& member)
+        {
+            return member.Alive && member.Drives &&
+                   std::ranges::find(muster.SetOut, member.Id) != muster.SetOut.end() &&
+                   !IsPast(member.At, line.Muster, line.Before);
+        };
+        if (_state.NowMs - muster.SetOutMs < lost && std::ranges::any_of(_state.Members, isUnderWay))
             return false;
 
-        _memory.SetOutMs.reset();
-        Line const& line = _field.Lines[_line];
+        muster.SetOut.clear();
         float const musterYards = Straight(line.Muster, line.Before);
         int engines = 0;
         int company = 0;
         int bots = 0;
         int drivers = 0;
+        std::vector<MemberId> gathered;
         for (Member const& member : _state.Members)
         {
             if (!member.Alive)
@@ -268,17 +284,21 @@ private:
             bots += !member.Human && !member.Led;
             drivers += !member.Human && member.Drives;
             if (Straight(member.At, line.Muster) < NEAR_MUSTER || Straight(member.At, line.Before) < musterYards)
+            {
                 ++(member.Drives ? engines : company);
+                if (member.Drives && !member.Human)
+                    gathered.push_back(member.Id);
+            }
         }
 
         if (!engines)
         {
-            _memory.SinceMs = 0;
+            muster.SinceMs = 0;
             return true;
         }
 
-        if (!_memory.SinceMs)
-            _memory.SinceMs = std::max(_state.NowMs, 1u);
+        if (!muster.SinceMs)
+            muster.SinceMs = std::max(_state.NowMs, 1u);
 
         // Many are strong enough alone, few hold the gate while most fight elsewhere, and none stands still to be
         // broken
@@ -291,11 +311,12 @@ private:
         bool const areStrong = company >= _rules.Company * bots / full || engines >= 2 * _rules.EnginesTogether ||
                                elsewhere >= Share(_rules.Busy);
         if ((engines < together || !areStrong) && Foes(line.Muster) <= company &&
-            _state.NowMs - _memory.SinceMs < patience)
+            _state.NowMs - muster.SinceMs < patience)
             return true;
 
-        _memory.SinceMs = 0;
-        _memory.SetOutMs = _state.NowMs;
+        muster.SinceMs = 0;
+        muster.SetOutMs = _state.NowMs;
+        muster.SetOut = std::move(gathered);
         return false;
     }
 
@@ -365,18 +386,16 @@ private:
                 isSeen && yards < NEAR_TOWER ? *_memory.Raider : _field.Towers[*raided].At, Share(_rules.TowerHunters),
                 WORTH_HUNT);
 
+        // The next one that they drive to is watched from the start: who is called from a fight comes too late. A
+        // person may choose another one
+        std::optional<int> next = TowerNear(_field.KeepBuilder);
         for (int number = 0; number < TOWERS; ++number)
-        {
-            Tower const& tower = _field.Towers[number];
-            if (tower.Broken || !tower.Damaged || number == raided)
-                continue;
+            if (_field.Towers[number].Damaged && !_field.Towers[number].Broken)
+                next = number;
 
-            // Who is there and sees no engine stays as the watch
-            bool const isWatched =
-                std::ranges::any_of(_state.Members, [&](Member const& member)
-                                    { return member.Alive && Straight(member.At, tower.At) < NEAR_TOWER; });
-            Add(TaskKind::Guard, TOWER + number, tower.At, isWatched ? 1 : Share(_rules.TowerHunters), WORTH_HUNT);
-        }
+        if (next && next != raided)
+            Add(TaskKind::Guard, TOWER + *next, _field.Towers[*next].At, raided ? 1 : Share(_rules.TowerWatch),
+                WORTH_HUNT);
     }
 
     void RunAttack()
@@ -393,7 +412,12 @@ private:
         int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
         _gathers = Gathers();
         int const engines = AddCrews(buildsAt, _hands, line.Before);
-        bool const isSiege = engines || (_field.EnginesLeft && Builders(true) && buildsAt != NOWHERE);
+        // More engines than three workshops give have no crews. Before that nobody waits for the first engine: all win
+        // the next workshop together
+        constexpr size_t enough = 3;
+        bool const areEnough = ours.size() >= enough;
+        bool const canBuild = _field.EnginesLeft && Builders(true) && buildsAt != NOWHERE;
+        bool const isSiege = engines || (canBuild && areEnough);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -405,13 +429,11 @@ private:
             Workshop const& workshop = _field.Workshops[theirs[i]];
             int const foes = Foes(workshop.At);
             int const hands = std::max(Share(_rules.FarHands), foes + 1);
-            // Whom most of the enemy hold off there, they do not hold off at the gate; and more engines than three
-            // workshops give have no crews
-            constexpr size_t enough = 3;
-            if (isSiege && (foes > Free() / 2 || ours.size() >= enough))
+            // Whom most of the enemy hold off there, they do not hold off at the gate
+            if (isSiege && (foes > Free() / 2 || areEnough))
                 continue;
 
-            if (i && !isSiege)
+            if (i && !isSiege && !canBuild)
                 Add(TaskKind::Take, theirs[i], workshop.At, hands, WORTH_FAR);
             else if (!i)
                 Add(TaskKind::Take, theirs[i], workshop.At, isSiege ? std::max(hands, Free() / 2) : Free() * 2 / 3,
@@ -436,20 +458,8 @@ private:
     void RunDefence()
     {
         Line const& line = _field.Lines[_line];
-        bool towersStand = false;
-        Point tower;
-        for (Tower const& each : _field.Towers)
-        {
-            if (each.Broken ||
-                (towersStand && Straight(each.At, _field.KeepBuilder) > Straight(tower, _field.KeepBuilder)))
-                continue;
-
-            tower = each.At;
-            towersStand = true;
-        }
-
-        if (towersStand)
-            AddCrews(KEEP, Share(_rules.TowerCrews), tower);
+        if (std::optional<int> const tower = TowerNear(_field.KeepBuilder))
+            AddCrews(KEEP, Share(_rules.TowerCrews), _field.Towers[*tower].At);
 
         if (_line + 1 == LINES)
             Add(TaskKind::Guard, RELIC, _field.Relic, Share(_rules.RelicGuards), WORTH_GUARD);

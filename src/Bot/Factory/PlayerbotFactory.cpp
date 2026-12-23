@@ -1940,7 +1940,7 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
     }
 }
 
-bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
+bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
 {
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
@@ -1960,11 +1960,12 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
         return true;
     }
     // The core sets a glyph in the active group only and InitGlyphs reads the group's talents, so the setup is one
-    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs, group 1 back
+    // cycle (the count is 2 here, never 1): group 2 cleared, its link (no fill-in beyond it), its glyphs when they are
+    // granted (economy EC62b: a persistent bot buys them), group 1 back
     bot->ActivateSpec(1);
     bot->resetTalents(true);
     LearnCapLink(bot, specNo);
-    InitGlyphs(false);
+    InitGlyphs(false, fixture);
     bot->ActivateSpec(0);
     LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
@@ -4971,9 +4972,12 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
 }
 
-void PlayerbotFactory::InitGlyphs(bool increment)
+void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
 {
     bot->InitGlyphsForLevel();
+    if (!fixture && !Upkeep::Granted(bot, UpkeepKind::Glyph))
+        return;
+
     if (!increment && botAI &&
         botAI->GetAiObjectContext()->GetValue<bool>("custom_glyphs")->Get())
         return;   // // Added for custom Glyphs - custom glyphs flag test

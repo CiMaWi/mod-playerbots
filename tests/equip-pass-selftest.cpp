@@ -7,9 +7,10 @@
 // Standalone check of which bag items the equip pass puts on (planner-4 PW19, src/Ai/World/Rpg/EquipPassRules.h).
 // The model's usage says what the engine says today: an entry is wanted when its most durable copy (worn or in the
 // bags) is not broken, so a broken bag copy is "wanted" whenever a whole copy exists (the w7 bot 639 loop with the
-// Bard's Belt). The rule must leave a broken copy out and still pick the whole one. Cases C1 to C8, then five
-// mutants of the rule (a second function copy with one change each), each of which must fail its named case.
-// Usage: equip-pass-selftest. Exit code 1 on a failed check or a surviving mutant.
+// Bard's Belt). The rule must leave a broken copy out and still pick the whole one, and of two copies of one item the
+// better one (EC49: an enchanted copy over a bare one). Cases C1 to C9, then six mutants of the rule (a second function
+// copy with one change each), each of which must fail its named case. Usage: equip-pass-selftest. Exit code 1 on a
+// failed check or a surviving mutant.
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -78,7 +79,7 @@ Result MutantSelect(int mutant, std::vector<BagCopy> const& copies, UsageFn usag
             continue;
 
         if (usage(copy.entry, copy.suffix))
-            candidates.emplace_back(score(copy.entry, copy.suffix), copy.guid);
+            candidates.emplace_back(score(copy), copy.guid);
     }
     if (mutant != 5)
         std::stable_sort(candidates.begin(), candidates.end(),
@@ -94,6 +95,7 @@ struct Model
     std::vector<BagCopy> bags;
     std::vector<BagCopy> worn;
     std::map<std::pair<uint32_t, int32_t>, float> scores;
+    std::map<uint64_t, float> pieces;  // a copy's own score (its enchant), over its entry's
 
     // The engine as it behaves today: the entry's most durable copy decides, a broken lone copy is not wanted
     bool Wants(uint32_t entry, int32_t /*suffix*/) const
@@ -104,6 +106,12 @@ struct Model
                 if (copy.entry == entry && !EquipPass::IsBroken(copy.durability, copy.maxDurability))
                     whole = true;
         return whole;
+    }
+
+    float ScoreOf(BagCopy const& copy) const
+    {
+        auto it = pieces.find(copy.guid);
+        return it == pieces.end() ? Score(copy.entry, copy.suffix) : it->second;
     }
 
     float Score(uint32_t entry, int32_t suffix) const
@@ -125,7 +133,7 @@ Result Run(int mutant, Model const& model)
 {
     return MutantSelect(
         mutant, model.bags, [&model](uint32_t e, int32_t s) { return model.Wants(e, s); },
-        [&model](uint32_t e, int32_t s) { return model.Score(e, s); });
+        [&model](BagCopy const& c) { return model.ScoreOf(c); });
 }
 
 // All cases against the rule with `mutant`; returns the names of the cases that failed
@@ -175,6 +183,14 @@ std::set<std::string> RunCases(int mutant, bool print)
         m.scores[{2001, 0}] = 3.0f;
         m.scores[{2002, 0}] = 1.5f;
         check(Run(mutant, m) == Result{61, 60}, "C7 lowest score first");
+    }
+    {  // C9: the enchanted copy behind a bare one wins; with no enchant the first copy stands (control)
+        Model m;
+        m.bags = {Copy(70, RING, 0, 100), Copy(71, RING, 0, 100)};
+        m.scores[{RING, 0}] = 2.0f;
+        check(Run(mutant, m) == Result{70}, "C9 two bare copies: one candidate, the first");
+        m.pieces[71] = 5.0f;
+        check(Run(mutant, m) == Result{71}, "C9 the enchanted copy wins over the bare one");
     }
     {  // C8: invariants over random bags
         constexpr uint32_t SEED = 20261221;
@@ -245,7 +261,7 @@ int main()
     std::set<std::string> const base = RunCases(0, true);
     std::cout << "production rule: " << (base.empty() ? "all cases pass" : "CASES FAIL") << "\n";
 
-    std::map<int, std::string> const named = {{1, "C1"}, {2, "C2"}, {3, "C5"}, {4, "C6"}, {5, "C7"}};
+    std::map<int, std::string> const named = {{1, "C1"}, {2, "C2"}, {3, "C5"}, {4, "C6"}, {5, "C7"}, {6, "C9"}};
     int survivors = 0;
     for (auto const& [mutant, caseName] : named)
     {

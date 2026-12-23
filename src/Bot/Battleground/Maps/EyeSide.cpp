@@ -37,6 +37,11 @@ MapRules EyeRules()
     rules.AssaultSeconds = 0.0f;  // heads turn a tower
     rules.PlacesForFlag = 2;
     rules.MiddleHands = 5;
+    rules.QuietGuards = 1;
+    rules.Reliefs = 0;
+    rules.Yields = 2;
+    rules.GoesOn = true;
+    rules.Groups = 3;
     rules.RideOn = 1;
     return rules;
 }

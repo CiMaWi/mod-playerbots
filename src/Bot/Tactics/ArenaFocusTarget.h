@@ -21,7 +21,7 @@
 // G4e: the focus target, the pure parts. A bot whose Dexterity reaches Natural.Reaction.Ease.FocusDexterity keeps a
 // second enemy (in an arena the moon, else the enemy healer or the CC target) and kicks or controls it at the focus
 // ease while its own target stays; below the threshold the same action is priced as a new target (G0h3), as before.
-// The game side is ArenaFocusTarget.cpp's FollowFocusTarget; the state is FocusState.h's FocusTargetState.
+// The game side is ArenaFocusTarget.cpp's FollowFocusTarget; the state is FocusTargetState.h's.
 
 class PlayerbotAI;
 class Unit;
@@ -62,7 +62,7 @@ inline bool FocusTargetCapable(uint8 skill, uint8 dexterity, uint8 focusDexterit
     return skill == 0 || dexterity >= focusDexterity;
 }
 
-// The chance the picker takes the plan's moon over the enemy healer, straight from Teamwork 1 to 99
+// The chance the picker takes the group's moon over the enemy healer, straight from Teamwork 1 to 99
 inline float FocusMoonShare(uint8 teamwork, uint32 pctAt1, uint32 pctAt99)
 {
     float const at1 = static_cast<float>(std::min<uint32>(pctAt1, 100));
@@ -215,7 +215,7 @@ struct FocusTargetPick
 
 namespace ArenaFocusTargetTest
 {
-// `tactics selftest focus`'s G4e cases (pure; Tactics.cpp's RunFocusSelftest calls them, an offline harness too)
+// The G4e cases of tests/tactics-selftest's suite focus (pure)
 template <typename Check>
 void RunFocusTargetSelftest(Check&& check)
 {

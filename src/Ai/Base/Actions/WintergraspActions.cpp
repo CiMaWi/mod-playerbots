@@ -107,7 +107,7 @@ bool WarTaskAction::Execute(Event /*event*/)
     if (bot->GetVehicle())
         return Drive(task ? &*task : nullptr);
 
-    if (!task || bot->IsNonMeleeSpellCast(false))
+    if (!task || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     // One click ends the war
@@ -139,9 +139,9 @@ bool WarTaskAction::Execute(Event /*event*/)
 // An engine without a driver keeps its place among those a side may have, so it is taken before another is built
 bool WarTaskAction::BoardLeft()
 {
-    constexpr float near = 40.0f;
+    constexpr float reach = 40.0f;
     std::list<Creature*> engines;
-    bot->GetCreatureListWithEntryInGrid(engines, {Wintergrasp::ENGINES.begin(), Wintergrasp::ENGINES.end()}, near);
+    bot->GetCreatureListWithEntryInGrid(engines, {Wintergrasp::ENGINES.begin(), Wintergrasp::ENGINES.end()}, reach);
     auto const left =
         std::ranges::find_if(engines,
                              [&](Creature const* engine)
@@ -303,10 +303,10 @@ bool WarTaskAction::Hunt(Task const& task)
     return AI_VALUE(Unit*, "current target") != engine && Attack(engine);
 }
 
-bool WarTaskAction::GoTo(Point const& at, float near)
+bool WarTaskAction::GoTo(Point const& at, float within)
 {
     Unit const* const mover = bot->GetVehicleBase() ? bot->GetVehicleBase() : bot;
-    if (Straight(At(*mover), at) <= near)
+    if (Straight(At(*mover), at) <= within)
         return false;
 
     if (Wintergrasp::Hill const* const hill = bot->GetVehicle() ? nullptr : Wintergrasp::HillUnder(*bot))

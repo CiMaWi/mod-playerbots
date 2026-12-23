@@ -126,6 +126,13 @@ std::string DeleteStatement(uint32 guid, Row const& row)
 }
 }  // namespace
 
+std::optional<uint32> ContinentOfZone(uint32 mapId, uint32 zone)
+{
+    uint32 const counted = GetVirtualMapForMapAndZone(mapId, zone);
+    MapEntry const* map = sMapStore.LookupEntry(counted);
+    return map && map->IsContinent() ? std::optional<uint32>(counted) : std::nullopt;
+}
+
 bool BotRecord::Active() { return BotRecordMgr::Instance().Active(); }
 
 void BotRecordMgr::Load()
@@ -164,7 +171,10 @@ void BotRecordMgr::Load()
             row.Expires = fields[10].Get<uint32>();
             uint32 const guid = fields[0].Get<uint32>();
             if (row.EventKind == Kind::Visit)
+            {
+                RecordRules::CountTo(row, ContinentOfZone(row.Map, row.Zone));
                 visits += _visits[guid].Load(std::move(row)) ? 1 : 0;
+            }
             else
             {
                 _rows[guid].push_back(std::move(row));
@@ -403,7 +413,7 @@ void BotRecordMgr::OnZoneEnter(Player* player, uint32 zone, uint32 area)
     at.Zone = zone;
     at.Area = area;
     at.Instance = map->IsDungeon();
-    at.Continent = map->GetEntry() && map->GetEntry()->IsContinent();
+    at.Continent = ContinentOfZone(at.Map, zone);
     uint32 const guid = player->GetGUID().GetCounter();
     std::vector<RecordRules::Visited> written;
     {

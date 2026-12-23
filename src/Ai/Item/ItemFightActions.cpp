@@ -68,7 +68,8 @@ constexpr std::uint32_t WALK_PAUSE_MS = ItemUse::CABLES_WALK_MS;
 // the test's nouse: no request of the bot's own
 bool MayUse(Player* bot)
 {
-    return ItemUse::Allowed(bot, ItemUse::Caller::Fight) && !ItemUse::Pending(bot) && !bot->IsNonMeleeSpellCast(true);
+    return ItemUse::Allowed(bot, ItemUse::Caller::Fight) && !ItemUse::Pending(bot) &&
+           !bot->IsNonMeleeSpellCast(true, false, true);
 }
 }  // namespace
 
@@ -180,7 +181,7 @@ ItemUse::ObjectFacts FactsOf(Player* bot, GameObject* object, ItemUse::GroupObje
     ItemUse::ObjectFacts facts;
     facts.kind = kind;
     facts.inFight = bot->IsInCombat();
-    facts.busy = bot->IsNonMeleeSpellCast(false);
+    facts.busy = bot->IsNonMeleeSpellCast(false, false, true);
     facts.clicked = clicked;
     ObjectGuid const ownerGuid = object->GetOwnerGUID();
     facts.owner = ownerGuid && ownerGuid == bot->GetGUID();

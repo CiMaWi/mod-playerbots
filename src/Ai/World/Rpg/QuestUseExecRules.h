@@ -23,7 +23,7 @@ namespace Planner
 {
 namespace QuestExec
 {
-constexpr char const* NO_ITEM = "no_item";    // no rule's item is in the bags: the order ends (no item is handed out)
+constexpr char const* NO_ITEM = "no_item";    // no rule's item is in the bags (none is handed out): the need closes
 constexpr char const* NO_SPELL = "no_spell";  // a class-spell rule the bot knows no rank of
 constexpr std::uint8_t USE_RETRIES = 3;       // refusals that waiting may change, per target, before it is passed over
 constexpr float USE_REACH_MIN_YARDS = 3.0f;   // the walk in: the rule's range less a margin, within these bounds
@@ -169,13 +169,12 @@ inline Refusal AfterUseRefusal(ItemUse::Cause cause, std::uint8_t tries, bool ob
     return points + 1 < SIGHT_POINTS ? Refusal::Repoint : Refusal::PassOver;
 }
 
-// Questing-3 QT48: a refusal that waiting does not change (the game's own checks: engine, handler). An order that
-// passed over LASTING_TARGETS targets for one with no use between ends with that cause's word, so the planner's
-// memory of failed orders takes over
+// Questing-3 QT48: a refusal that waiting does not change (the game's own checks: engine, handler). A need that
+// passed over LASTING_TARGETS targets for one with no use between closes with that cause's word (CloseWorked)
 constexpr std::uint8_t LASTING_TARGETS = 3;
 
 // A target is about to be passed over for `cause`: counts a lasting one in `targets` (0 again after a use); true:
-// the order ends instead
+// the need closes instead
 inline bool LastingEnds(ItemUse::Cause cause, std::uint8_t& targets)
 {
     if (cause != ItemUse::Cause::Engine && cause != ItemUse::Cause::Handler)

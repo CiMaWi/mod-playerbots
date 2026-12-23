@@ -1056,7 +1056,9 @@ void TestPersonWatch()
     Check(!person.WorksAt(AT[ST]), "nor is running through on foot");
     walk(AT[BS], {0, 0}, 0, NOW + 300 * SECOND, true);
     Check(person.WorksAt(AT[BS]), "so is fighting there");
-    person.See(AT[BS], false, false, NOW + 301 * SECOND);
+    walk({AT[BS].X - 70, AT[BS].Y}, {14, 0}, 5, NOW + 330 * SECOND, true);
+    Check(!person.WorksAt(AT[BS]), "riding past in a fight is not");
+    person.See(AT[BS], false, false, NOW + 336 * SECOND);
     Check(!person.WorksAt(AT[BS]), "the dead do nothing");
 }
 
@@ -1106,7 +1108,7 @@ void TestOrders()
     Check(at(ST) < 6, "an order ends after three minutes");
     person.At = AT[FA];
     order(person, OrderKind::Guard, FA, 1);
-    Check(at(FA, person.Id) == 2, "the person and one bot, also where the plan wants more");
+    Check(at(FA, person.Id) == 1, "one bot beside the person, also where the plan wants more");
     order(person, OrderKind::Free, NO_PLACE, 0);
     order(person, OrderKind::Take, GM, 4);
     Check(at(GM) >= 4, "four take the mine");
@@ -1123,6 +1125,108 @@ void TestOrders()
     board.State.Members.erase(board.State.Members.begin() + 12);
     book.Write(board.State, tasks);
     Check(tasks.empty(), "who left asks for nothing");
+}
+
+// Who asks is no hand of their order, nor is another person near; a player's own bots go where that player says
+void TestOrderHands()
+{
+    // The bots that the ordered task got, and of these the own ones of member 13
+    struct Hands
+    {
+        int All = 0;
+        int Own = 0;
+    };
+    auto const given = [](Board& board, OrderBook& book)
+    {
+        std::vector<Task> tasks = ListTasks(board.State, board.Rules, board.Goal);
+        book.Write(board.State, tasks);
+        std::vector<int> const result = AssignTasks(board.State, tasks);
+        Hands hands;
+        for (size_t i = 0; i < result.size(); ++i)
+        {
+            if (result[i] == NO_TASK || tasks[result[i]].Asker == NO_MEMBER || board.State.Members[i].Human)
+                continue;
+
+            ++hands.All;
+            hands.Own += board.State.Members[i].Led;
+        }
+        return hands;
+    };
+    auto const fill = [](Board& board)
+    {
+        board.Own({FA, ST}).Put(8, AT[FA]).Put(4, AT[LM]).Put(2, BASE);
+        for (size_t i = 10; i < 14; ++i)
+            board.State.Members[i].Human = true;
+    };
+    {
+        Board board;
+        fill(board);
+        OrderBook book;
+        Member& person = board.State.Members[12];
+        person.Heading = GM;
+        book.Give({person.Id, OrderKind::Take, false, GM, AT[GM], 1}, board.State.NowMs);
+        Check(given(board, book).All == 1, "one to the mine while the person rides there themselves");
+        book.Give({person.Id, OrderKind::Take, false, GM, AT[GM], 2}, board.State.NowMs);
+        Check(given(board, book).All == 2, "two, when two are asked for");
+        person.Heading = NO_PLACE;
+        for (size_t i = 10; i < 14; ++i)
+            board.State.Members[i].At = AT[LM];
+        book.Give({person.Id, OrderKind::WithMe, false, NO_PLACE, person.At, 3}, board.State.NowMs);
+        Check(given(board, book).All == 3, "three come along, whoever else stands by");
+    }
+    {
+        Board board;
+        fill(board);
+        OrderBook book;
+        MemberId const person = board.State.Members[12].Id;
+        for (size_t i = 0; i < 8; ++i)
+        {
+            board.State.Members[i].Led = true;
+            board.State.Members[i].Leader = person;
+        }
+        for (size_t i = 8; i < 10; ++i)
+            board.State.Members[i].Human = true;
+        Check(given(board, book).All == 0, "without an order they take no task");
+        book.Give({person, OrderKind::Guard, false, ST, AT[ST], 2}, board.State.NowMs);
+        Hands const hands = given(board, book);
+        Check(hands.All == 2 && hands.Own == 2, "two of the player's own bots go where the player says");
+        book.Give({board.State.Members[13].Id, OrderKind::Guard, false, FA, AT[FA], 2}, board.State.NowMs);
+        Check(given(board, book).Own == 2, "and not where another person says");
+        Check(WithItsPlayer(board.State.Members[12]).Key.OrderedBy == person, "the rest stay with the player");
+    }
+    {
+        // A person with three own bots at a quiet place: nobody else has to stand there
+        Board board;
+        fill(board);
+        Member& person = board.State.Members[12];
+        person.At = AT[ST];
+        for (size_t i = 0; i < 3; ++i)
+        {
+            board.State.Members[i].Led = true;
+            board.State.Members[i].Leader = person.Id;
+            board.State.Members[i].At = AT[ST];
+        }
+        std::vector<Task> const tasks = ListTasks(board.State, board.Rules, board.Goal);
+        std::vector<int> const result = AssignTasks(board.State, tasks);
+        int sent = 0;
+        for (size_t i = 0; i < result.size(); ++i)
+            sent += result[i] != NO_TASK && !board.State.Members[i].Human && tasks[result[i]].Key.Place == ST;
+        Check(!sent, "their own bots count where they stand");
+    }
+    {
+        Board board;
+        fill(board);
+        OrderBook book;
+        MemberId const person = board.State.Members[12].Id;
+        book.Give({person, OrderKind::Take, false, ST, AT[ST], 3}, board.State.NowMs);
+        Check(given(board, book).All == 3, "to take what is ours is to guard it");
+        for (Place& place : board.State.Places)
+            if (place.Id == ST)
+                place.Owner = Side::Them;
+        Check(given(board, book).All == 0, "and the place lost ends the guard");
+        book.Give({person, OrderKind::Guard, false, ST, AT[ST], 3}, board.State.NowMs);
+        Check(given(board, book).All == 3, "a guard asked for a place of theirs stands");
+    }
 }
 
 int main()
@@ -1144,6 +1248,7 @@ int main()
     TestCalls();
     TestPersonWatch();
     TestOrders();
+    TestOrderHands();
     std::printf("bg-side selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
