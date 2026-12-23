@@ -5750,8 +5750,11 @@ void CheckUpgradeCandidates()
     Check(open.size() == UPGRADE_CANDIDATES + 2 && special(open) == Found{{PLATE, ARMORSMITH}, {BLADE, WEAPONSMITH}},
           "upgrade pieces: a smith without a lesson is asked the plate and the blade beside the 24, not the hammer");
     Found const armourer = ask({ARMORSMITH}, REFERENCE);
-    Check(armourer.size() == UPGRADE_CANDIDATES && special(armourer).empty(),
-          "upgrade pieces: an armour smith is asked no other lesson's piece");
+    Check(armourer.size() == UPGRADE_CANDIDATES + 1 && special(armourer).empty() && armourer.count(PLATE),
+          "upgrade pieces: an armour smith is asked its own plate beside the 24 and no other lesson's piece");
+    Check(ask({ARMORSMITH, PLATE + 1000}, 210 - NEARNESS_SPAN).count(PLATE) &&
+              !ask({ARMORSMITH}, 210 - NEARNESS_SPAN).count(PLATE),
+          "upgrade pieces: the plate it knows at any reference, the one to learn within the path's nearness");
     Check(special(ask({WEAPONSMITH}, REFERENCE)) == Found{{HAMMER, HAMMERSMITH}},
           "upgrade pieces: a weapon smith is asked the hammer smith's");
     Check(special(ask({}, 210 - NEARNESS_SPAN)).empty() &&
@@ -6270,6 +6273,14 @@ void CheckQuestChains(std::string const& root, std::ostream& file, std::string c
                 asked.insert(candidate.item);
         Check(asked == std::set<std::uint32_t>{30069, 30070, 30071, 30072, 30073},
               "WPC7c: a real smith of level 52 is asked the two leggings and the three weapons of the first lessons");
+        // the lesson taken, its pieces stay uses: what the quest was chosen for is still learned and made
+        std::set<std::uint32_t> own;
+        for (UpgradeCandidate const& candidate : UpgradeCandidates(
+                 index, {52, [](std::uint16_t skill) { return skill == SMITH ? 260u : 0u; },
+                         [](std::uint32_t spell) { return spell == WEAPONSMITH; }, [](std::uint16_t) { return 255u; }}))
+            own.insert(candidate.item);
+        Check(own.count(30071) && own.count(30072) && own.count(30073),
+              "WPC7c: a real weapon smith of level 52 is still asked the three weapons its lesson opened");
     }
     auto const everything = [&]
     {
