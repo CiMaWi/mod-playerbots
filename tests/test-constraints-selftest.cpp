@@ -48,6 +48,7 @@ struct Order
     std::optional<int> aboardAt;  // the order's deck offset (TravelCrossing::Spot): its identity is enough here
     std::uint32_t quest{0};
     std::uint32_t tactics{0};
+    int tune{0};  // the settings (Tune.h): their identity is enough here
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
@@ -646,16 +647,19 @@ void TestTable()
         Order first;
         first.on = TACTICS;
         first.tactics = 5;
+        first.tune = 1;
         Order other;
         other.on = NOFIGHT;
         Merge(first, std::move(other));
         Order later;
         later.on = TACTICS;
         later.tactics = 9;
+        later.tune = 2;
         Order swapped = first;
         Merge(swapped, std::move(later));
-        Check(first.tactics == 5 && (first.on & TACTICS) && swapped.tactics == 9,
-              "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
+        Check(
+            first.tactics == 5 && first.tune == 1 && (first.on & TACTICS) && swapped.tactics == 9 && swapped.tune == 2,
+            "tactics: a pending order keeps its set through another row's order, a later set wins (CF.335)");
     }
     Check(Format(0) == "none" && Format(NOFIGHT | HEARTH) == "hearth,nofight", "format: none and table order");
     Check(Names() ==

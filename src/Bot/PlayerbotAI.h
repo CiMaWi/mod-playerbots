@@ -54,6 +54,10 @@ enum class TurnSnapSite : uint8;  // NaturalTurn.h
 // PvpTestCounters.h
 enum class TacticCounter : uint8;
 struct PvpTestCounterBlock;
+namespace Tune
+{
+struct TuneSet;  // Tune.h
+}
 namespace CombatRecord
 {
 struct State;  // CombatRecord.h
@@ -851,6 +855,8 @@ public:
     BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     TestConstraints::Set testConstraints{0};
+    // The settings the row `tactics` gave the bot (Tune.h, read by Tune::Value only); null without them; not saved
+    std::shared_ptr<Tune::TuneSet const> testTune;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};
