@@ -252,7 +252,12 @@ bool DpsAssistAction::isUseful()
     if (PlayerHasFlag::IsCapturingFlag(bot))
         return false;
 
-    return true;
+    return !PlaceHold::RidesPast(botAI, GetTarget());
+}
+
+bool TankAssistAction::isUseful()
+{
+    return AttackAction::isUseful() && !PlaceHold::RidesPast(botAI, GetTarget());
 }
 
 bool AttackRtiTargetAction::Execute(Event /*event*/)
