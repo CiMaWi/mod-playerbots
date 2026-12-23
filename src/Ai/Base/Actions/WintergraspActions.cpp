@@ -10,6 +10,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "MoveSplineInit.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "Playerbots.h"
 #include "ScriptedGossip.h"
@@ -322,13 +323,28 @@ bool WarTaskAction::GoTo(Point const& at, float near)
 
     std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at);
     Point const& to = stop ? stop->At : at;
-    bool const goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
-    bool const isLost = !goes && lastSearch.nodeLimit;
+    bool goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
+    // In the river MoveTo looks for a way along the bottom, where there is none; the stop's own height is the surface
+    if (!goes && stop && refusal == Refusal::NoHeight)
+        goes = SwimTo(*stop);
+
+    bool const isLost = !goes && (lastSearch.nodeLimit || (stop && refusal == Refusal::NoHeight));
     _searchFailedMs = isLost ? now : 0;
     if (isLost)
         _farWalk.Lose();
 
     return goes;
+}
+
+bool WarTaskAction::SwimTo(Wintergrasp::Stop const& stop)
+{
+    PathGenerator path(bot);
+    path.CalculatePath(stop.At.X, stop.At.Y, stop.Z);
+    if (!(path.GetPathType() & (PATHFIND_NORMAL | PATHFIND_INCOMPLETE)))
+        return false;
+
+    return MoveCounted(bot->GetMapId(), stop.At.X, stop.At.Y, stop.Z, MeshMove::Kind::Other, path, true,
+                       MovementPriority::MOVEMENT_NORMAL);
 }
 
 // The walls stop no bot, so it is told: the owners' portals lead in, a jump from the wall leads out, and their engines
