@@ -122,6 +122,7 @@ public:
         creators["plan due"] = &TriggerContext::plan_due;
         creators["focus mark"] = &TriggerContext::focus_mark;
         creators["cc ready"] = &TriggerContext::cc_ready;
+        creators["cc far"] = &TriggerContext::cc_far;
         creators["own cc target"] = &TriggerContext::own_cc_target;
         creators["cc matters"] = &TriggerContext::cc_matters;
         creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
@@ -413,6 +414,7 @@ private:
     static Trigger* plan_due(PlayerbotAI* botAI) { return new PlanDueTrigger(botAI); }
     static Trigger* focus_mark(PlayerbotAI* botAI) { return new FocusMarkTrigger(botAI); }
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
+    static Trigger* cc_far(PlayerbotAI* botAI) { return new CcFarTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
     static Trigger* cc_matters(PlayerbotAI* botAI) { return new CcMattersTrigger(botAI); }
     static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }

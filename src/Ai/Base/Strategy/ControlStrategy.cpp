@@ -352,6 +352,47 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         return PickCc(input, state.Spells, params) != CC_NO_ROW && bot->IsWithinLOSInMap(unit);
     };
     ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
+
+    // A free healer some yards beyond the reach is worth the walk, and a control is not spent on another one meanwhile
+    float const walkYards = Tune::Value(botAI, Tune::Key::CcWalk, 0.0f);
+    if (walkYards > 0.0f && !PlayerbotAI::IsHeal(bot) && choice.job != ControlChoice::Job::Kill &&
+        choice.job != ControlChoice::Job::Healer)
+    {
+        float nearest = 0.0f;
+        for (std::size_t i = 0; i < enemies.size(); ++i)
+        {
+            ControlChoice::Use const use = ControlChoice::UseOf(enemies[i]);
+            Unit* const unit = units[i];
+            if (!enemies[i].healer || enemies[i].ownTarget || use == ControlChoice::Use::None || CcImmuneAll(unit))
+                continue;
+
+            CcRowMask const rows = CcRowsThatTake(CcRowsFor(state.ReadyMask & ~comboMask, use), state, unit);
+            CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
+            input.TeamDotOn = use == ControlChoice::Use::Solid;
+            float const yards = input.DistanceYards;
+            float reach = 0.0f;
+            // the row that reaches farthest among those that would land
+            while (input.ReadyMask)
+            {
+                input.DistanceYards = 0.0f;
+                int8 const row = PickCc(input, state.Spells, params);
+                if (row == CC_NO_ROW)
+                    break;
+                input.ReadyMask &= ~CcOptionBit(static_cast<uint8>(row));
+                reach = std::max(reach, CC_OPTIONS[row].ReachYards ? static_cast<float>(CC_OPTIONS[row].ReachYards)
+                                                                   : state.Spells[row].RangeYards);
+            }
+            if (reach <= 0.0f || yards > reach + walkYards || (nearest > 0.0f && yards - reach >= nearest))
+                continue;
+
+            nearest = std::max(yards - reach, 0.1f);
+            state.WalkTarget = unit->GetGUID();
+            state.WalkReach = std::max(reach - 2.0f, 1.0f);
+        }
+        if (nearest > 0.0f)
+            return {};
+    }
+
     if (choice.job == ControlChoice::Job::Kill)
     {
         if (state.CcTarget == units[choice.index]->GetGUID())
@@ -769,6 +810,7 @@ void PvpCcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 void TacticCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("cc ready", {NextAction("team cc", TeamCcRelevance)}));
+    triggers.push_back(new TriggerNode("cc far", {NextAction("reach cc target", TeamCcRelevance - 0.5f)}));
     triggers.push_back(new TriggerNode("own cc target", {NextAction("cc retarget", CcRetargetRelevance)}));
 }
 
@@ -904,6 +946,7 @@ bool CcReadyTrigger::IsActive()
     state.PickUntilMs = nowMs + CC_READY_REFRESH_MS;
     state.PickRow = CC_NO_ROW;
     state.PickIsChain = false;
+    state.WalkTarget = ObjectGuid::Empty;
     Player* const bot = botAI->GetBot();
     bool const guarding = state.ChainGuardUntilMs && FocusBefore(nowMs, state.ChainGuardUntilMs);
     if (!bot->IsAlive() || bot->IsNonMeleeSpellCast(false) || !botAI->GetTactics().TacticActive(TacticId::Cc))
@@ -1110,6 +1153,30 @@ bool CcReadyTrigger::IsActive()
     state.PickTarget = target->GetGUID();
     state.PickCcTarget = ccTarget->GetGUID();
     return true;
+}
+
+bool CcFarTrigger::IsActive()
+{
+    CcBotState const& state = botAI->GetTactics().GetCcState();
+    return !state.WalkTarget.IsEmpty() && FocusBefore(getMSTime(), state.PickUntilMs + CC_READY_REFRESH_MS) &&
+           !CcHealerNeeded(botAI->GetBot());
+}
+
+Unit* ReachCcTargetAction::GetTarget() { return botAI->GetUnit(botAI->GetTactics().GetCcState().WalkTarget); }
+
+bool ReachCcTargetAction::isUseful()
+{
+    distance = botAI->GetTactics().GetCcState().WalkReach;
+    return ReachTargetAction::isUseful();
+}
+
+bool ReachCcTargetAction::Execute(Event /*event*/)
+{
+    granted = false;
+    refusal = Refusal::None;
+    distance = botAI->GetTactics().GetCcState().WalkReach;
+    Unit* const target = GetTarget();
+    return target && Reach(target);
 }
 
 Unit* TeamCcAction::GetTarget()

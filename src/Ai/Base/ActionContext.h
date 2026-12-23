@@ -145,6 +145,7 @@ public:
         creators["dps assist"] = &ActionContext::dps_assist;
         creators["arena plan"] = &ActionContext::arena_plan;
         creators["team cc"] = &ActionContext::team_cc;
+        creators["reach cc target"] = &ActionContext::reach_cc_target;
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
         creators["dispel cc on party"] = &ActionContext::dispel_cc_on_party;
@@ -402,6 +403,7 @@ private:
     static Action* dps_assist(PlayerbotAI* botAI) { return new DpsAssistAction(botAI); }
     static Action* arena_plan(PlayerbotAI* botAI) { return new ArenaPlanAction(botAI); }
     static Action* team_cc(PlayerbotAI* botAI) { return new TeamCcAction(botAI); }
+    static Action* reach_cc_target(PlayerbotAI* botAI) { return new ReachCcTargetAction(botAI); }
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
     static Action* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyAction(botAI); }

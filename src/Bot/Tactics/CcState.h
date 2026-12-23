@@ -57,6 +57,9 @@ struct CcBotState
     uint32 FailedUntilMs = 0;
     // The CC target outside a moon (battleground, world, an arena without one): another than the own target
     ObjectGuid CcTarget;
+    // The enemy healer to walk to for a control and the reach of that control; empty: none
+    ObjectGuid WalkTarget;
+    float WalkReach = 0.0f;
     uint32 CcTargetUntilMs = 0;
     // cc ready's answer until PickUntilMs: the row, the unit it goes on and the planned CC target (they differ on a
     // wrong-target window)
