@@ -613,7 +613,11 @@ OpenedOnRules::Opener OpenerOf(Player* bot, BotEnthusiasm const& state, uint32 n
                                       player->HasUnitState(UNIT_STATE_CASTING));
     };
     uint64 const guid = opener->GetGUID().GetRawValue();
-    return {guid, IsPick(state, guid, nowMs), OpenedOnRules::AimOf(hurts(bot), hurts(opener))};
+    // A pick made while the bot looks who it was is its answer to him
+    OpenedOnRules::State const& opened = state.opened;
+    bool const answers =
+        opened.phase == OpenedOnRules::Phase::Looks && static_cast<int32>(state.pickMs - opened.sinceMs) >= 0;
+    return {guid, IsPick(state, guid, nowMs) && !answers, OpenedOnRules::AimOf(hurts(bot), hurts(opener))};
 }
 
 // The moment the bot is opened on, once an update of its fight; at an end without an answer its fight_answer row
@@ -637,6 +641,7 @@ void CheckOpened(Player* bot, BotEnthusiasm& state, uint32 nowMs)
         alternatives.Add({"levels", static_cast<float>(by->GetLevel()) - static_cast<float>(bot->GetLevel())});
     }
     alternatives.Add({"lost", std::max(0.0f, opened.healthPct - bot->GetHealthPct())});
+    alternatives.Add({"aim", static_cast<float>(opened.aim)});
     uint32 const lastedMs = nowMs - opened.sinceMs;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightAnswer, "none",
                        lastedMs >= OpenedOnRules::PHASE_MS ? "no_tool" : "over", static_cast<float>(lastedMs),

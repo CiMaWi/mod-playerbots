@@ -102,13 +102,9 @@ bool FleeAttackersAction::Execute(Event /*event*/)
     return StepAway(flight, x, y, nowMs);
 }
 
-uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
+std::vector<Unit*> FleeAttackersAction::Pursuers() const
 {
-    x = 0.0f;
-    y = 0.0f;
-    nearestYards = 0.0f;
-    uint32 foes = 0;
-    std::vector<Unit*> seen;
+    std::vector<Unit*> pursuers;
     // The PvP combat references hold whoever attacks the bot or it attacked. (getAttackers() holds only the units
     // whose melee victim the bot is: no caster)
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
@@ -121,10 +117,21 @@ uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
         if (Player* const owner = other->GetCharmerOrOwnerPlayerOrPlayerItself();
             owner && owner->IsInWorld() && owner->GetMap() == bot->GetMap() && owner->IsAlive())
             other = owner;
-        if (!other->IsInWorld() || other->GetMapId() != bot->GetMapId() || !other->IsAlive() ||
-            std::find(seen.begin(), seen.end(), other) != seen.end())
-            continue;
-        seen.push_back(other);
+        if (other->IsInWorld() && other->GetMapId() == bot->GetMapId() && other->IsAlive() &&
+            std::find(pursuers.begin(), pursuers.end(), other) == pursuers.end())
+            pursuers.push_back(other);
+    }
+    return pursuers;
+}
+
+uint32 FleeAttackersAction::Foes(float& x, float& y, float& nearestYards)
+{
+    x = 0.0f;
+    y = 0.0f;
+    nearestYards = 0.0f;
+    uint32 foes = 0;
+    for (Unit* const other : Pursuers())
+    {
         float const yards = bot->GetExactDist2d(other);
         if (!foes || yards < nearestYards)
             nearestYards = yards;
@@ -163,14 +170,13 @@ bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, float nearestYards, 
                            alternatives, foe ? foe->GetGUID().GetCounter() : 0);
     };
 
-    // The nearest first; one who is held already needs no tool
+    // The nearest first; one who is held already needs no tool, and nobody presses one at a player he does not see
     std::vector<Player*> foes;
     bool held = false;
-    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+    for (Unit* const other : Pursuers())
     {
-        Unit* const other = ref ? ref->GetOther(bot) : nullptr;
-        Player* const foe = other ? other->ToPlayer() : nullptr;
-        if (!foe || !foe->IsInWorld() || foe->GetMapId() != bot->GetMapId() || !foe->IsAlive())
+        Player* const foe = other->ToPlayer();
+        if (!foe || !bot->CanSeeOrDetect(foe))
             continue;
         if (foe->HasUnitState(UNIT_STATE_CONTROLLED))
             held = true;
@@ -208,7 +214,7 @@ bool FleeAttackersAction::Hinder(FleeRules::Flight& flight, float nearestYards, 
                 return true;
             }
             // It turns towards the pursuer first; later on it runs on instead
-            if (sinceMs < HinderRules::PRESS_MS)
+            if (sinceMs < HinderRules::PRESS_MS && !tool.around && !bot->HasInArc(static_cast<float>(M_PI), foe))
                 return true;
         }
     }

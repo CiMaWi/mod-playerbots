@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_FLEEATTACKERSACTION_H
 #define _PLAYERBOT_FLEEATTACKERSACTION_H
 
+#include <vector>
+
 #include "FleeRules.h"
 #include "MovementActions.h"
 #include "Value.h"
@@ -51,8 +53,9 @@ private:
         Refused
     };
 
-    // The enemy players in PvP combat with the bot (a pet at its owner's place, no totems): their number, their centre
-    // and the nearest's distance
+    // The enemy players in PvP combat with the bot (a pet stands for its owner, where he is; no totems)
+    std::vector<Unit*> Pursuers() const;
+    // Their number, their centre and the nearest's distance
     uint32 Foes(float& x, float& y, float& nearestYards);
     // The flight's tools against its pursuers (HinderRules.h), in its first moment and when one is on the bot again:
     // true while it holds the turn (the press, or the turn towards the pursuer); the fight_answer rows
