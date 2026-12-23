@@ -20,6 +20,7 @@
 #include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "Live.h"
 #include "MatchTrace.h"
 #include "MatchTraceRules.h"
 #include "ObjectMgr.h"
@@ -532,6 +533,10 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         // Trial: outside the burst window an interrupt goes only to a cast of this rank
         if (int const reserve = Tune::Value(botAI, Tune::Key::IcReserve, 0); reserve > 0 && castTarget->IsPlayer())
             c.stoppable = Rank(c) >= (ControlWindow::Of(botAI).Open() && c.heal ? 0 : reserve);
+        // Trial: an interrupt has a purpose, too: a heal, a control, or damage at one of ours who is in trouble
+        if (float const line = Tune::Value(botAI, Tune::Key::Try5, 0.0f);
+            line > 0.0f && c.stoppable && castTarget->IsPlayer() && !c.heal && !c.control)
+            c.stoppable = castTarget != unit && Ours(bot, castTarget) && Live::Of(botAI, castTarget->ToPlayer()).liveS < line;
         units[count++] = unit;
     };
 
