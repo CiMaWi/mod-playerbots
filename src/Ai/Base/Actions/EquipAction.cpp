@@ -15,9 +15,9 @@
 #include <utility>
 #include <vector>
 
-#include "Event.h"
 #include "EquipPassRules.h"
 #include "EquipPushRecord.h"
+#include "Event.h"
 #include "ItemCountValue.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -25,6 +25,7 @@
 #include "LoadoutSwap.h"
 #include "Playerbots.h"
 #include "RandomItemMgr.h"
+#include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldLog.h"
 

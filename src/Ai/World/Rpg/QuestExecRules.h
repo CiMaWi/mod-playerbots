@@ -585,10 +585,7 @@ inline ExploreAct ExploreVerdict(bool inside, bool sent, bool holdOver)
 }
 
 // Planner-4 PW3: a trigger the bot stands in credits its quest whatever order the bot is on (a player's client sends
-// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset. At most
-// this many quests of the log are looked at in a tick
-constexpr std::uint32_t CREDIT_QUESTS_MAX = 25;
-
+// the message on any entry): out of combat, on the trigger's map, inside it, the exploration still unset.
 inline bool CreditsTrigger(bool inCombat, bool sameMap, bool inside, bool explored)
 {
     return !inCombat && sameMap && inside && !explored;

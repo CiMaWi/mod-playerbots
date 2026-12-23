@@ -727,6 +727,10 @@ void Kinds()
               Near(needs[2].worthPerCredit, 1.0),
           "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
           "where every ender is hostile");
+    std::vector<QuestSlot> const done = {{70, 0, {}, {}, true}};
+    std::vector<Need> const explored = Needs(index, done, 0, Pricing{}, ALONE);
+    Check(explored.size() == 1 && explored[0].kind == NeedKind::Talk,
+          "an explored slot has no explore need, its other objectives still have theirs");
 
     // Outdoor-pvp-objectives WOP15: a held objective's quest is the visit's work; only its hand-in is the route's
     for (QuestRecord& quest : index.quests)

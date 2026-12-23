@@ -24,6 +24,7 @@
 #include "ObjectMgr.h"
 #include "ObjectiveTokens.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexViews.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
 #include "Player.h"

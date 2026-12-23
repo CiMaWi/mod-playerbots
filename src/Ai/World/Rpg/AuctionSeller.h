@@ -23,8 +23,8 @@ class PlayerbotAI;
 // (AuctionSeller.cpp) and the market simulation (tests/AuctionMarketSim.h), which fill the same plain struct
 namespace AuctionRules
 {
-// A bot as the seller's chances read it: its id in the draws, its traits in [-1, 1] (GoalModel.h weights) and its need
-// of gold now (PlannerUpkeep.cpp CopperWeightOf)
+// A bot as the seller's chances read it: its id in the draws, its traits in [-1, 1] (MoneyNeedRules.h weights) and its
+// need of gold now (PlannerUpkeep.cpp CopperWeightOf)
 struct SellerFacts
 {
     std::uint64_t drawId{0};

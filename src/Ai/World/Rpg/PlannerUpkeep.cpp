@@ -53,6 +53,8 @@
 #include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerBotState.h"
+#include "PlannerCommands.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"

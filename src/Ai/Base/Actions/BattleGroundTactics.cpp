@@ -5,6 +5,13 @@
  */
 
 #include "BattleGroundTactics.h"
+
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <optional>
+#include <span>
+
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "BattleGroundJoinAction.h"
@@ -33,16 +40,12 @@
 #include "PvpTriggers.h"
 #include "PvpValues.h"
 #include "Random.h"
+#include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"
 #include "Timer.h"
 #include "Vehicle.h"
-#include <algorithm>
-#include <array>
-#include <mutex>
-#include <optional>
-#include <span>
 
 // common bg positions
 Position const WS_WAITING_POS_HORDE_1 = {944.981f, 1423.478f, 345.434f, 6.18f};

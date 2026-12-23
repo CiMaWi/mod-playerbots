@@ -114,9 +114,9 @@ WorldLogFormat::Alternatives StartStop(PlayerbotAI* botAI, WorldPosition const& 
         if (entry)
             fields.Add({"entry", static_cast<float>(entry)});
     }
-    if (Map* const map = sMapMgr->FindMap(at.GetMapId(), 0))
-        if (uint32 const area =
-                map->GetAreaId(PHASEMASK_NORMAL, at.GetPositionX(), at.GetPositionY(), at.GetPositionZ()))
+    // By map id: the stop can lie on another map, whose own threads may be running
+    if (sMapMgr->FindMap(at.GetMapId(), 0))
+        if (uint32 const area = sMapMgr->GetAreaId(PHASEMASK_NORMAL, at.GetMapId(), at))
             fields.Add({"area", static_cast<float>(area)});
     return fields;
 }

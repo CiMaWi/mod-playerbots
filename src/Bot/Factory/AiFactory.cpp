@@ -5,6 +5,7 @@
  */
 
 #include "AiFactory.h"
+
 #include "ArenaOnlyConfig.h"
 #include "BattlegroundMgr.h"
 #include "DKAiObjectContext.h"
@@ -20,6 +21,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PriestAiObjectContext.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReactionEngine.h"
 #include "RogueAiObjectContext.h"
 #include "ShamanAiObjectContext.h"

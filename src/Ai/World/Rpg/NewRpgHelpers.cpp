@@ -24,6 +24,7 @@
 #include "ObjectMgr.h"
 #include "ObjectiveQuests.h"
 #include "PlannerBotState.h"
+#include "PlannerIndexViews.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -313,7 +314,7 @@ bool RoomRefusesReward(Player* bot, Quest const* quest, uint32 choice)
     return full;
 }
 
-bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, uint64 constraints)
+bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, TestConstraints::Set constraints)
 {
     if (bot->CanRewardQuest(quest, choice, false))
         return true;

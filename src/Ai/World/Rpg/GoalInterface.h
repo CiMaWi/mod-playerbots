@@ -993,13 +993,13 @@ struct BotGoals
     QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
     QuestAway::Book away;              // planner PT5: the quests whose ender was away, held out for its respawn
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
-    // on (PlannerService.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
+    // on (PlannerFill.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)
     std::uint64_t takeKey{0};
     std::uint32_t takeMs{0};
     std::vector<std::uint32_t> takeable;
     // questing-2 QS5 (d): the reward upgrades as last read (Snapshot::upgrades), the key of what they depend on
-    // (PlannerService.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
+    // (PlannerFill.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
     std::uint64_t upgradeKey{0};
     std::uint32_t upgradeMs{0};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;

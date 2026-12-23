@@ -4,8 +4,8 @@
  * or (at your option) any later version.
  */
 
-// Standalone check of the world log's Player-free part (src/Bot/Debug/WorldLogFormat.h): the checks the console's
-// "playerbots worldlog selftest" runs (WorldLogSelftest.h), and four threads admitting rows through one QueueAccount
+// Standalone check of the world log's Player-free part (src/Bot/Debug/WorldLogFormat.h): the checks of
+// WorldLogSelftest.h, and four threads admitting rows through one QueueAccount
 // under a mutex while a writer thread takes them. Optional argument: a folder that receives one sample segment per
 // server stream (header row and rows: events, state, meta, decisions and a recorder case as the module formats them)
 // for a cross-check through the hub's ingest.

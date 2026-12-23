@@ -42,6 +42,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "ObjectiveTokens.h"
+#include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"

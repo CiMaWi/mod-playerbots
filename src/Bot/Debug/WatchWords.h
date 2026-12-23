@@ -92,7 +92,7 @@ struct Names
 enum class Why : std::uint8_t
 {
     None,
-    Goal,    // the goal model's reasons (GoalModel.h)
+    Goal,    // the goal model's reasons (GoalTypes.h)
     Errand,  // an errand trip's start reasons, else the goal's
     Abort,
     Death,
@@ -107,7 +107,7 @@ enum class Why : std::uint8_t
 
 using Word = std::pair<std::string_view, std::string_view>;
 
-// Every goal reason of GoalModel.h but the filters' (the selftest reads the file)
+// Every goal reason of the goal model but the filters' (the selftest reads its files)
 constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"cap", "too many dungeon parties already"},
                                {"sick_hearth", "sick, and the inn is safe"},

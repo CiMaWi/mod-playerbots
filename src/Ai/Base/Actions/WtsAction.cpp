@@ -5,11 +5,13 @@
  */
 
 #include "WtsAction.h"
+
 #include "AiFactory.h"
 #include "Event.h"
 #include "ItemUsageValue.h"
 #include "ItemVisitors.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 
 bool WtsAction::Execute(Event event)
 {

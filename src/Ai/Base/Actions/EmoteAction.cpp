@@ -6,6 +6,8 @@
 
 #include "EmoteAction.h"
 
+#include <mutex>
+
 #include "Event.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
@@ -18,8 +20,9 @@ char* strstri(char const* haystack, char const* needle);
 
 EmoteActionBase::EmoteActionBase(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
 {
-    if (emotes.empty())
-        InitEmotes();
+    // Bots on several map threads create this action at the same time
+    static std::once_flag emotesOnce;
+    std::call_once(emotesOnce, &EmoteActionBase::InitEmotes);
 }
 
 EmoteAction::EmoteAction(PlayerbotAI* botAI) : EmoteActionBase(botAI, "emote"), Qualified() {}

@@ -13,11 +13,9 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotMgr.h"
-#include "RandomPlayerbotMgr.h"
 #include "SharedValueContext.h"
 #include "Spell.h"
 #include "SpellMgr.h"
-#include "TravelNode.h"
 
 std::vector<std::string> split(std::string const s, char delim);
 void split(std::vector<std::string>& dest, std::string const str, char const* delim);
