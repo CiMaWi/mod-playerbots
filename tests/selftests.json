@@ -810,6 +810,7 @@
         {
             "file": "group-purpose-selftest.cpp",
             "includes": [
+                "src/Ai/World/Rpg",
                 "src/Bot"
             ],
             "success": "group-purpose: \\d+ passed, 0 failed"
@@ -871,6 +872,13 @@
                 "src/Ai/Awareness"
             ],
             "success": "control-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "control-choice-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "control-choice: \\d+ passed, 0 failed"
         },
         {
             "file": "heal-rules-selftest.cpp",
@@ -2239,6 +2247,13 @@
                 "src/Ai/Base/Survival"
             ],
             "success": "drink-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "shelter-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "shelter-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "regroup-rules-selftest.cpp",

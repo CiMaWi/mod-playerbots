@@ -285,7 +285,9 @@ void Table()
     {
         Ids const answer = AnswerOf(bot, index);
         QuestRecord const& quest = *index.Find(id);
-        return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, Has(answer, id), holidayEnded), FactsOf(bot)));
+        // The modelled answer refuses grey itself; the game's CanTakeQuest does not, and the accept's own word is asked
+        bool const gameAllows = id == GREY || Has(answer, id);
+        return QuestLog::Word(QuestLog::Refuses(QuestLog::OfferOf(quest, gameAllows, holidayEnded), FactsOf(bot)));
     };
     auto const is = [](char const* got, char const* want) { return std::string(got) == want; };
     Check(is(refusal(GREY), "grey"), "accept: grey by the game's line (13 for a level-20 bot)");
@@ -1005,6 +1007,28 @@ void GreenBesideYellowCases()
     Check(agree, "green: whatever the drop reads, the accept refuses");
 }
 
+// Planner-5 PY9: the scenario cases log-full and log-grey. The log's size is no rule: a full log offered one more quest
+// keeps all of it and takes the offer; a grey quest leaves as grey and the quest beside it stays
+void FullAndGreyLogCases()
+{
+    constexpr std::uint8_t LEVEL = 12;
+    constexpr std::uint32_t HELD = 25;
+    std::uint32_t kept = 0;
+    for (std::uint32_t id = 1; id <= HELD; ++id)
+    {
+        QuestRecord const record = Plain(id, 9 + static_cast<std::int32_t>(id % 8));
+        if (QuestLog::Abandon(HeldOf(record, false), GrayLevel(LEVEL)) == Drop::Keep)
+            ++kept;
+    }
+    std::vector<std::uint32_t> const none;
+    QuestLog::Facts const facts{.grayLevel = GrayLevel(LEVEL), .givenUp = none};
+    Check(kept == HELD && QuestLog::Accepts(QuestLog::OfferOf(Plain(HELD + 1, 10), true, false), facts),
+          "log: a full log offered a quest drops nothing and takes it");
+    Check(QuestLog::Abandon(HeldOf(Plain(47, 7), false), GrayLevel(20)) == Drop::Grey &&
+              QuestLog::Abandon(HeldOf(Plain(2118, 14), false), GrayLevel(20)) == Drop::Keep,
+          "log: a grey quest leaves as grey, the quest beside it stays");
+}
+
 // LC33: accept_quest over the bridge asks this accept and tells its reason: one case per reason with its sentence, an
 // accepted quest passes, and an answer that skips the rule fails a case
 void BridgeAnswerCases()
@@ -1074,6 +1098,7 @@ int main(int argc, char** argv)
     GeneratedCases(seed);
     Wq34::Run(seed);
     GreenBesideYellowCases();
+    FullAndGreyLogCases();
     BridgeAnswerCases();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

@@ -109,7 +109,7 @@ bool DropTargetAction::Execute(Event /*event*/)
     {
         ObjectGuid guid = target->GetGUID();
         if (guid)
-            context->GetValue<LootObjectStack*>("available loot")->Get()->Add(guid);
+            context->GetValue<LootObjectStack*>("available loot")->Get()->AddKill(guid);
     }
 
     // ObjectGuid pullTarget = context->GetValue<ObjectGuid>("pull target")->Get();

@@ -122,7 +122,7 @@ public:
     }
 
     // Why `route go` and `route transport` refuse a bot (the same six checks, in this order), or null
-    static char const* RouteRefusal(PlayerbotAI* botAI, Player* bot)
+    static char const* RouteRefusal(PlayerbotAI* botAI, Player* bot, bool ghost = false)
     {
         if (!TravelGraph::Instance().IsReady())
             return "the travel graph is not ready";
@@ -130,7 +130,9 @@ public:
             return "not a persistent bot (honest travel, random bot, no real master)";
         if (!botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
             return "the bot does not run the new rpg strategy";
-        if (!bot->IsAlive())
+        if (ghost && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+            return "no ghost";
+        if (!ghost && !bot->IsAlive())
             return "dead";
         if (bot->IsInFlight())
             return "in flight";
@@ -148,16 +150,20 @@ public:
         if (!botAI)
             return false;
         Player* bot = botAI->GetBot();
-        std::string const text(place);
+        // `ghost` names a dead bot's trip: a plain order to a dead bot stays refused, so a test sees the death
+        std::string text(place);
+        bool const ghost = text.starts_with("ghost ");
+        if (ghost)
+            text.erase(0, text.find(' ') + 1);
         std::optional<TravelRoute::Point> const dest = TravelPlaces::Resolve(text);
         if (!dest)
         {
-            handler->SendErrorMessage("Usage: .playerbots route go <bot> <place>|<x,y,z,map>; places: {}",
+            handler->SendErrorMessage("Usage: .playerbots route go <bot> [ghost ]<place>|<x,y,z,map>; places: {}",
                                       TravelPlaces::Names());
             return false;
         }
 
-        char const* refusal = RouteRefusal(botAI, bot);
+        char const* refusal = RouteRefusal(botAI, bot, ghost);
         MapEntry const* destMap = sMapStore.LookupEntry(dest->mapId);
         if (!refusal && (!destMap || destMap->Instanceable()))
             refusal = "the destination is not on a continent";
@@ -171,6 +177,7 @@ public:
         TravelOrder order;
         order.dest = WorldPosition(dest->mapId, dest->x, dest->y, dest->z);
         order.place = named ? named->name : text;
+        order.ghost = ghost;
         order.postedMs = getMSTime();
         handler->PSendSysMessage("ROUTE go: {} -> {} ({}, {:.0f}, {:.0f}, {:.0f}) ordered; see [Route] {} travel to {}",
                                  target.GetName(), order.place, dest->mapId, dest->x, dest->y, dest->z,

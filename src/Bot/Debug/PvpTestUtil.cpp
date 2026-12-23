@@ -17,6 +17,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotFactory.h"
 #include "StringFormat.h"
 #include "TestPlayer.h"
 #include "World.h"
@@ -123,6 +124,14 @@ void LeaveQueues(Player* player)
         sBattlegroundMgr->GetBattlegroundQueue(queueTypeId).RemovePlayer(player->GetGUID(), true);
         player->RemoveBattlegroundQueueId(queueTypeId);
     }
+}
+
+void Restock(Player* player)
+{
+    PlayerbotFactory factory(player, player->GetLevel());
+    factory.InitAmmo();
+    factory.InitReagents();
+    factory.InitConsumables();
 }
 
 PvpTestLevels LevelsOrCap(PvpTestLevels const& levels)
