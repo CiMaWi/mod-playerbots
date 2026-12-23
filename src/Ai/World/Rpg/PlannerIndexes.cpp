@@ -46,6 +46,7 @@
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
+#include "PlannerSmartWalk.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -303,16 +304,10 @@ uint8 FrontLevel(std::vector<uint8>& levels)
 uint32 zoneDrawLogTimer = 0;
 constexpr uint32 ZONE_DRAW_LOG_MS = 5 * MINUTE * IN_MILLISECONDS;
 
-// PY19: how far the spawn's waypoint path leads from its spawn, 2D. The addon is the core's
-// (Creature::GetCreatureAddon: the spawn's own, else its template's)
+// PY19: how far the spawn's waypoint path leads from its spawn, 2D
 float PathFarYards(ObjectGuid::LowType guid, CreatureData const& data)
 {
-    if (data.movementType != WAYPOINT_MOTION_TYPE)
-        return 0.0f;
-    CreatureAddon const* addon = sObjectMgr->GetCreatureAddon(guid);
-    if (!addon)
-        addon = sObjectMgr->GetCreatureTemplateAddon(data.id);
-    WaypointPath const* path = addon ? sWaypointMgr->GetPath(addon->path_id) : nullptr;
+    WaypointPath const* const path = PathOf(guid, data);
     if (!path)
         return 0.0f;
     float farthest = 0.0f;
@@ -1224,4 +1219,13 @@ bool HandleStationCommand(ChatHandler* handler, std::vector<std::string> const& 
     return true;
 }
 
+WaypointPath const* PathOf(ObjectGuid::LowType guid, CreatureData const& data)
+{
+    if (data.movementType != WAYPOINT_MOTION_TYPE)
+        return nullptr;
+    CreatureAddon const* addon = sObjectMgr->GetCreatureAddon(guid);
+    if (!addon)
+        addon = sObjectMgr->GetCreatureTemplateAddon(data.id);
+    return addon ? sWaypointMgr->GetPath(addon->path_id) : nullptr;
+}
 }  // namespace Planner

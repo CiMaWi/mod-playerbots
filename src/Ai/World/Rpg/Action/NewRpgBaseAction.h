@@ -138,6 +138,13 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
+    // Questing-coverage (`ender_by_script`, `giver_by_script`): no giver in reach offers anything, but one of the
+    // bot's quests ends at, or is given by, a person that an item in its bags or an object near it calls. True: the bot
+    // walks to the object, or stands and waits for the person, whom the giver search finds then (NewRpgQuestCall.cpp)
+    bool CallQuestPerson();
+    // Whether the bot called somebody within the last minute (questId: for this quest; 0: for any): a rider lands and a
+    // fight ends before the bot can reach the person
+    bool AwaitsCalled(uint32 questId = 0) const;
     // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
     // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
     // approach's: its walk dropped, the giver value read again
@@ -157,6 +164,8 @@ protected:
     // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten
     // giver's event); true when it is back in the log
     bool RestartQuest(Quest const* quest, ObjectGuid giver);
+    // Why the game would refuse that take, a word for the trace; null when it would not
+    char const* RestartRefusal(Quest const* quest, ObjectGuid giver);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
     // A complete quest handed in at the giver beside the bot: room first (MakeRoomForHandIn), the reward by
     // BestRewardIndex, the rows; true when rewarded
