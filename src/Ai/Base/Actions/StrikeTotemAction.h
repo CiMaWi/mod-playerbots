@@ -11,12 +11,12 @@
 #include "Trigger.h"
 #include "Value.h"
 
-// A trial: the enemy totem worth one instant strike now, or none
-class TotemToStrikeValue : public UnitCalculatedValue
+// PvP targets VG24: the enemy totem worth one instant strike now (TotemRules), or none
+class TotemToStrikeValue : public ObjectGuidCalculatedValue
 {
 public:
-    TotemToStrikeValue(PlayerbotAI* botAI) : UnitCalculatedValue(botAI, "totem to strike", 500) {}
-    Unit* Calculate() override;
+    TotemToStrikeValue(PlayerbotAI* botAI) : ObjectGuidCalculatedValue(botAI, "totem to strike", 500) {}
+    ObjectGuid Calculate() override;
 };
 
 class TotemToStrikeTrigger : public Trigger
