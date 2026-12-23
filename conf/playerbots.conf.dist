@@ -2425,9 +2425,9 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # yet. With the Cc tactic enabled and known at the bot's skill (arena, battleground, open-world PvP), the strategy
 # "tactic cc" casts the bot's longest-lasting usable CC (its highest known rank; a loss of control before a root, no
 # root on a rooted target or on the moon; a healer waits while a teammate is below CriticalHealth) on the team's CC
-# target: the moon in an arena, else the strongest enemy other than its own target and the skull; the class tables'
-# old hold actions (polymorph and the "* on cc" ones) are muted there ("pvp cc"); outside the scope, or below
-# Cc.KnownFromSkill, they act as before. An
+# target: the moon in an arena, else its own target for a stun or a horror, else a healer before a caster before the
+# others, the skull left out; the class tables' old hold actions (polymorph and the "* on cc" ones) are muted there
+# ("pvp cc"); outside the scope, or below Cc.KnownFromSkill, they act as before. An
 # ...AtSkill1 / ...AtSkill99 pair is lerped over one attribute of the bot along Playerbots.Skill.CurveExponent (with the
 # attribute defaults that is the skill; skill 0 takes the skill-99 value and passes every ...FromSkill threshold).
 # When a bot knows crowd control at all is Playerbots.Tactics.Cc.KnownFromSkill (the gate key above; 30 is the
