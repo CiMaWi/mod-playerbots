@@ -19,6 +19,7 @@
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
+#include "ThreatWalkRules.h"
 
 class ChatHandler;
 class Multiplier;
@@ -28,6 +29,7 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
+struct Position;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -55,6 +57,7 @@ struct WalkSeen
 struct ShiftStore;
 // The stand source's (positioning VP14a)
 struct StandStore;
+struct HiddenStore;
 
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
@@ -167,6 +170,15 @@ struct Store
     std::uint32_t walkAttacks = 0;
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
+    // WP67a (ThreatWalkRules.h): the players the bot keeps away from. How long they have held it up; when the near
+    // picture last held one (0: none in it); whether the walk's act is about them, `kept` the long way then; their way
+    // round's gain and its last step (0: none); where the walk's wait began
+    SteeringRules::ThreatStop threatStop;
+    std::uint32_t threatMs = 0;
+    bool threatLed = false;
+    SteeringRules::RoundGain roundGain;
+    std::uint32_t roundMs = 0;
+    SteeringRules::Point holdAt;
     // The recovery's stay (AS15, AS.56, §19.5): where the bot rested when a creature came near (the entry's point
     // while it holds), and how often the entry was set
     float recoverX = 0.0f;
@@ -277,8 +289,11 @@ struct Store
     // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
     // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step
     std::unique_ptr<StandStore> stand;
+    // The question for a hidden place under way (positioning VP17, HiddenPlace), made at the first one
+    std::unique_ptr<HiddenStore> hidden;
     bool fightPathYields = false;
     std::uint32_t standTaken = 0;
+    std::uint32_t standHides = 0;
     std::uint32_t standSteps = 0;
     std::uint32_t standAsked = 0;
     std::uint32_t standRays = 0;
@@ -339,6 +354,9 @@ void NoteWalkEnd(PlayerbotAI* botAI, float orderX, float orderY, float endX, flo
 // lapses SteeringRules::WALK_GOAL_MS after the last note, at a fight's begin and at the creature's death, so a
 // caller renews it each tick it walks and never clears it. On the bot's map thread
 void NoteWalkGoal(PlayerbotAI* botAI, ObjectGuid goal);
+// WP67a: whether the walk leaves a waypoint out because of a player it keeps away from: the place lies in that player's
+// reach, or behind the bot on the way it went round of. Its trip goes on to the next one. O(units of the near picture)
+bool GoneRound(PlayerbotAI* botAI, float x, float y);
 // PI1: a creature beside the goal, by the same rules but without a stamp: one that blocked the walk, whose fight the
 // caller takes or which it passes by its own choice. It stays named until it is dead or gone (up to
 // SteeringRules::WALK_BESIDE_MAX at once, the oldest goes)
@@ -356,6 +374,26 @@ bool Refuses(Player* bot, Raw raw = Raw::Move);
 // ends at the next step. Refuses notes each Raw::Order it lets through; an order that does not walk (attack, cast) is
 // noted by its action. Without a stance's store nothing is noted
 void NoteOrder(PlayerbotAI* botAI, std::string_view name);
+// Positioning VP17: the bot is behind cover from a cast, so nothing walks it back into sight, or (VP19) it let go of a
+// target that circles: the reach actions and ArenaTactics do not run. One bit, of the layer's last step
+bool StandHolds(PlayerbotAI* botAI);
+// Positioning VP19: the bot let go of this target, which led it round something out of its healer's sight: the target
+// choice counts it as one it cannot act on, unless it is in reach
+bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
+// ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
+// past the moment a hide is planned for. FightMoveRefused leaves no hold for either
+bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);
+// Positioning §1.11, for who wants to rest: the nearest place within a walk of FightCoverRules::SEARCH_WALK_YARDS that
+// no enemy player the bot perceives sees, the 5 nearest within 60 yd, outside where it still suspects a hidden one. An
+// answer and no stance: the caller walks there itself. Ask again at each AI step until it is not Pending, some 3 calls
+// an enemy; on the bot's map thread
+enum class Asked : std::uint8_t
+{
+    Pending,
+    None,
+    Found
+};
+Asked HiddenPlace(PlayerbotAI* botAI, Position& place);
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);
@@ -365,6 +403,10 @@ bool Carried(Player* bot);
 // bot stands and the source Recover sets its stay. The layer renews the stay while a creature is near and the bot
 // still recovers, and withdraws it otherwise. Call it before a source's Clear that would empty the list (EndFlight)
 void Recover(PlayerbotAI* botAI);
+// WP67a: a bot that rests to full asks this at each step of its rest, for an ordinary rest has no watch: when a player
+// it keeps away from is near, the source Recover leads it off as it leads a recovery, and the rest goes on there. No
+// creature moves it. A bot held up too long with its flag down rests where it is (SteeringRules::HoldsUp)
+void GuardRest(PlayerbotAI* botAI);
 
 // The fight source (CF13c, PHASES-D-E.md FP1 to FP5): the rows an action switches on (FP2)
 enum class FightRow : std::uint8_t

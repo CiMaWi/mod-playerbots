@@ -36,8 +36,8 @@ inline constexpr auto ShadowRows = spec::Rows(
     spec::Heal("lesser heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
     spec::Heal("renew on party", HealthTier::Medium).When(spec::Lacks("shadowform")), FleeHinderRows,
     // Rotation
-    ShieldRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
-    InnerFireRows,
+    ShieldRows, DuelRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low),
+    ManaRows, InnerFireRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("damage mana")).Option("shadow aoe"),
     // option "shadow debuff"
@@ -59,6 +59,7 @@ inline constexpr auto ShadowRows = spec::Rows(
         .Effect("vampiric touch")
         .When(spec::Trigger("damage mana"))
         .Option("shadow aoe"),
+    spec::Spender("mana burn on enemy").When(spec::TargetToDrain()),  // class matchups VM8
     // Smite is Mind Flay's fall-back (INTERFACE 15.22), refused in Shadowform; Shadow Word: Death casts while moving
     spec::Spender("mind blast").When(spec::Trigger("damage mana")),
     spec::Spender("mind flay").When(spec::Trigger("damage mana")),

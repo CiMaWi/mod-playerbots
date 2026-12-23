@@ -79,6 +79,7 @@
 #include "TravelPlaces.h"
 #include "WorldLog.h"
 #include "WorldLogStatus.h"
+#include "WorldPvpConfig.h"
 #include "WorldTravelConfig.h"
 
 namespace Planner
@@ -95,6 +96,8 @@ static_assert(Goals::PURPOSE_KIND_QUESTING == static_cast<std::uint8_t>(GroupPur
               "the goal model's questing kind is GroupPurposeRules' (WS13a)");
 static_assert(Goals::PURPOSE_KIND_COMPANY == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Company),
               "the goal model's company kind is GroupPurposeRules' (groups-2 GR12a)");
+static_assert(Goals::PURPOSE_KIND_OBJECTIVE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::Objective),
+              "GoalModel.h names the objective purpose kind by its number");
 static_assert(Goals::PURPOSE_KIND_ELITE == static_cast<std::uint8_t>(GroupPurposeRules::Kind::EliteQuest) &&
                   Goals::PURPOSE_KIND_ELITE < Goals::OFFER_KINDS,
               "the goal model's elite kind is GroupPurposeRules' and has a provider slot (WS3b)");
@@ -693,7 +696,7 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
     StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;
-    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot) : 0};
+    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot, goals.run.kind) : 0};
     if (step == StallStep::Begin)
     {
         state.stallNet.mark = mark;
@@ -920,7 +923,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             (state.pending || state.snapshotDue))
             return {false, true, "awaits_plan"};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
-            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+            GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
         NoteStalled(bot, goals);
         std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
@@ -949,7 +952,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 SituationChanged(botAI);
             }
             if (goals.run.running)
-                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
+                GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot, goals.run.kind));
             NoteStalled(bot, goals);
             goals.slot.End(now);
         }

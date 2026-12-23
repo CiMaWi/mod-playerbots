@@ -11,6 +11,7 @@
 #include "CombatTallyState.h"
 #include "EngineRules.h"
 #include "NewRpgInfo.h"
+#include "ObjectiveMemory.h"
 #include "PlannerBotState.h"
 #include "PursuitTypes.h"
 #include "RpgMemos.h"
@@ -27,6 +28,7 @@ struct BotRpgState
     CombatTally::CastRefusal castRefusal = CombatTally::CastRefusal::None;
     CombatTally::PowerGate powerGate;
     RpgMemos rpgMemos;
+    Objectives::Memory objectiveMemory;
     Pursuit::Clocks pursuitClocks;
     EngineRules::Memory engineMemory;
     EngineRules::DropMarks engineDropMarks;

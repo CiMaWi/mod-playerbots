@@ -13,6 +13,11 @@
 #include <map>
 #include <vector>
 
+namespace BgSide
+{
+struct Task;
+}
+
 class Player;
 class PlayerbotAI;
 class Unit;
@@ -64,6 +69,8 @@ public:
     WsgTeamAssignment Calculate() override;
 
 private:
+    WsgTeamAssignment FromTask(BgSide::Task const& task) const;
+
     std::vector<ObjectGuid> _escortGuids;
 };
 

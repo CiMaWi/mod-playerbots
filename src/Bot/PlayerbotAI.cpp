@@ -36,6 +36,7 @@
 #include "BotStepRows.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
+#include "EnemyPicture.h"
 #include "BotTravel.h"
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
@@ -54,6 +55,7 @@
 #include "Common.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
+#include "DispelFacts.h"
 #include "EmoteAction.h"
 #include "Engine.h"
 #include "EquipPushRecord.h"
@@ -102,6 +104,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "Occasion.h"
 #include "PartyMemberToHeal.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
@@ -118,6 +121,7 @@
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PvpFlag.h"
+#include "PvpThreat.h"
 #include "PvpTestCounters.h"
 #include "QuestStatEvents.h"
 #include "RBAC.h"
@@ -155,6 +159,7 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
+#include "Without.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -390,6 +395,7 @@ PlayerbotAI::PlayerbotAI()
       castRefusal(rpgState->castRefusal),
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
+      objectiveMemory(rpgState->objectiveMemory),
       pursuitClocks(rpgState->pursuitClocks),
       bot(nullptr),
       master(nullptr),
@@ -420,6 +426,7 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       castRefusal(rpgState->castRefusal),
       powerGate(rpgState->powerGate),
       rpgMemos(rpgState->rpgMemos),
+      objectiveMemory(rpgState->objectiveMemory),
       pursuitClocks(rpgState->pursuitClocks),
       forceRebuff(bot),
       bot(bot),
@@ -752,6 +759,10 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
         if (PerformanceData* const row = sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::Time (combat)"))
             row->Record(static_cast<uint64_t>(elapsed) * 1000);
     }
+
+    // Test bench VT7: a counted match's occasions and samples, on their own clocks
+    if (pvpTestCounting)
+        Occasion::Update(this);
 
     // G0e: the natural tracer's pre-gate point, on its own clock (one relaxed load while nothing is traced)
     if (NaturalTrace::Any())
@@ -4304,11 +4315,24 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     return result;
 }
 
+bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
+{
+    uint32 const kinds = Without::Kinds(this);
+    if (!kinds)
+        return false;
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    uint32 const spellKinds =
+        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
+    return (spellKinds & kinds) != 0;
+}
+
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
-    // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn)
-    if (!TestConstraints::CastsOnItsOwn(testConstraints))
+    // A test's nocast bot starts no spell of its own (TestConstraints::CastsOnItsOwn), nor a left-out kind (Without.h)
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
         return false;
     if (!spellId)
         return false;
@@ -4543,7 +4567,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // Before prepare(): afterwards the event owns it and GetCastTime() becomes valid; a
     // CanPrepare veto returns before the event exists, so the spell would leak instead.
     // CF.122: so does a bot that walks to a melee reach it stands beyond (FightHold's own predicate)
-    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
@@ -4599,6 +4623,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
             ? CombatRecord::PressBefore(this, spellInfo, targets.GetUnitTarget(), targets.HasDst() ? dst : nullptr)
             : CombatRecord::Press{};
 
+    DispelFacts::Seen const dispels = DispelFacts::See(this, spellInfo, target);
     SpellCastResult result = spell->prepare(&targets);
 
     if (result != SPELL_CAST_OK)
@@ -4681,6 +4706,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
     // WaitForSpellCast(spell);
     CombatRecord::PressDone(this, press);
+    DispelFacts::Remember(this, dispels, target);
 
     aiObjectContext->GetValue<LastSpellCast&>("last spell cast")
         ->Get()
@@ -4741,7 +4767,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 
 bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* itemTarget)
 {
-    if (!TestConstraints::CastsOnItsOwn(testConstraints))
+    if (!TestConstraints::CastsOnItsOwn(testConstraints) || LeftOutSpell(spellId))
         return false;
 
     if (!spellId)
@@ -4847,7 +4873,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
 
     // Before prepare(): afterwards the event owns and deletes the spell (no double free).
     // A CanPrepare veto returns before the event exists, so the spell would leak instead.
-    if ((bot->isMoving() || Steering::FightWalkFirst(this)) &&
+    if ((bot->isMoving() || Steering::FightWalkFirst(this) || Steering::StandWaits(this, spellInfo)) &&
         Steering::MoveBreaks(spellInfo, spellInfo->CalcCastTime(bot)))
     {
         // bot->StopMoving();
@@ -7405,7 +7431,11 @@ uint32 PlayerbotAI::GetReactDelay()
     // asked for by a bot without a status. A wait an action asked for is longer and stays (YieldThread only raises)
     NewRpgStatus const status = rpgInfo.GetStatus();
     if (bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() && !bot->IsNonMeleeSpellCast(false) &&
-        (status == RPG_DO_QUEST || status == RPG_ERRANDS || (planner.pending && status == RPG_IDLE)))
+        (status == RPG_DO_QUEST || status == RPG_ERRANDS || status == RPG_OUTDOOR_PVP ||
+         (planner.pending && status == RPG_IDLE)))
+        return BotEvents::STEP_CHECK_MS;
+    // The rider of a town's attack throws its bombs in the flight (outdoor-pvp-objectives WOP24)
+    if (status == RPG_OUTDOOR_PVP && bot->IsInFlight())
         return BotEvents::STEP_CHECK_MS;
     // In combat the regular check is the scheduler's fallback (BotEvents.h): events and timers wake the bot before
     // it. Not where the natural cadence sets the check, in a battleground, or for a real player's bot

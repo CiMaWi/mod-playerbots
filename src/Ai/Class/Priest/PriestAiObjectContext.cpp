@@ -182,6 +182,8 @@ public:
         creators["hex of weakness"] = &PriestAiObjectContextInternal::hex_of_weakness;
         creators["shadowguard"] = &PriestAiObjectContextInternal::shadowguard;
         creators["desperate prayer"] = &PriestAiObjectContextInternal::desperate_prayer;
+        creators["fear ward"] = &PriestAiObjectContextInternal::fear_ward;
+        creators["mana burn on enemy"] = &PriestAiObjectContextInternal::mana_burn_on_enemy;
         creators["fear ward on main tank"] = &PriestAiObjectContextInternal::fear_ward_on_main_tank;
         creators["starshards"] = &PriestAiObjectContextInternal::starshards;
         creators["feedback"] = &PriestAiObjectContextInternal::feedback;
@@ -276,6 +278,8 @@ private:
     static Action* lightwell(PlayerbotAI* botAI) { return new CastLightwellAction(botAI); }
     static Action* prayer_of_healing(PlayerbotAI* botAI) { return new CastPrayerOfHealingAction(botAI); }
     static Action* levitate(PlayerbotAI* botAI) { return new CastLevitateAction(botAI); }
+    static Action* fear_ward(PlayerbotAI* botAI) { return new CastFearWardAction(botAI); }
+    static Action* mana_burn_on_enemy(PlayerbotAI* botAI) { return new CastOnEnemyAction(botAI, "mana burn"); }
     static Action* mana_burn(PlayerbotAI* botAI) { return new CastManaBurnAction(botAI); }
     static Action* silence_on_enemy_healer(PlayerbotAI* botAI) { return new CastSilenceOnEnemyHealerAction(botAI); }
     static Action* silence(PlayerbotAI* botAI) { return new CastSilenceAction(botAI); }

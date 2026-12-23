@@ -48,6 +48,7 @@ constexpr float EYE_YARDS = 2.0f;
 constexpr float CLIMB_YARDS = 0.4f;  // over 0.1 yd of way: more is an edge
 
 constexpr int HEALER = 24;  // the own healer's sight (positioning VP16), beside the invariants' numbers
+constexpr int FAR = 25;     // stands farther away than STAND_WALK_YARDS
 
 struct Tally
 {
@@ -157,18 +158,18 @@ struct World
     Cell At(Point at) const { return {at.x, at.y, Height(at)}; }
 };
 
-void BuildFloor(World const& world, Point centre, FC::Floor& floor)
+void BuildFloor(World const& world, Point centre, FC::Floor& floor, float yards = FC::FLOOR_YARDS)
 {
     std::vector<Cell> cells;
-    for (int x = FC::Index(centre.x - FC::FLOOR_YARDS); x <= FC::Index(centre.x + FC::FLOOR_YARDS); ++x)
-        for (int y = FC::Index(centre.y - FC::FLOOR_YARDS); y <= FC::Index(centre.y + FC::FLOOR_YARDS); ++y)
+    for (int x = FC::Index(centre.x - yards); x <= FC::Index(centre.x + yards); ++x)
+        for (int y = FC::Index(centre.y - yards); y <= FC::Index(centre.y + yards); ++y)
         {
             Point const at{static_cast<float>(x), static_cast<float>(y)};
-            if (FC::Apart(at, centre) <= FC::FLOOR_YARDS && world.Free(at) &&
+            if (FC::Apart(at, centre) <= yards && world.Free(at) &&
                 std::fabs(world.Height(at) - world.Height(centre)) <= FC::FLOOR_BAND_YARDS)
                 cells.push_back(world.At(at));
         }
-    FC::Build(floor, cells, centre, world.Height(centre));
+    FC::Build(floor, cells, centre, world.Height(centre), FC::CellsFor(yards));
 }
 
 enum class Kind : std::uint8_t
@@ -677,6 +678,23 @@ void Hand(Tally& tally)
     place = FC::Exit(floor, walks, sweeps, {}, asks);
     tally.Check(13, place.found && !two.Sees(place.at, foes[0]) && !two.Sees(place.at, foes[1]),
                 "a place out of two enemies' sight");
+    // VP17's question: the same outside a disc where a hidden enemy is suspected, within a step's rays
+    if (place.found)
+    {
+        Point const disc = place.at;
+        auto const near = [disc](Cell const& cell) { return FC::Apart(FC::Flat(cell), disc) <= 3.0f; };
+        for (FC::Sweep& sweep : both)
+            FC::Spoil(sweep, floor, near);
+        asks.rays = 0;
+        place = FC::Exit(floor, walks, sweeps, {}, asks, FC::TriesFor(2));
+        tally.Check(0, !place.found || FC::Apart(place.at, disc) > 3.0f, "a hidden place lies in no suspected disc");
+        tally.Check(13, !place.found || (!two.Sees(place.at, foes[0]) && !two.Sees(place.at, foes[1])),
+                    "... and still out of two enemies' sight");
+        tally.Check(16, asks.rays <= static_cast<long>(FC::RAYS_STEP), "its last step asked too many rays");
+    }
+    for (std::size_t sweeps = 1; sweeps <= 5; ++sweeps)
+        tally.Check(16, FC::TriesFor(sweeps) >= 1 && FC::TriesFor(sweeps) * sweeps <= FC::RAYS_STEP,
+                    "the tries of a place hidden from all fit into a step's rays");
 
     // The chaser (19)
     FP::Facts pace;
@@ -755,6 +773,198 @@ void HealerReach(Tally& tally, float nearer)
     tally.Check(HEALER, alone.place.found && !alone.healerSees, "a place out of the healer's sight is still a place");
 }
 
+// ---- A longer walk ----
+
+struct FarCount
+{
+    long fights = 0;
+    long scanned = 0;  // one ray a cell knows a place with an exit in the budget
+    long found = 0;
+    long steps = 0;  // of the sweep
+    long stepsMost = 0;
+};
+
+constexpr std::array<float, 4> FAR_WALKS{8.0f, 14.0f, 20.0f, 28.0f};
+
+// Few obstacles far apart, as on the large arena floors
+void PlayFar(std::uint32_t seed, float walk, FarCount& count, Tally& tally)
+{
+    Random random{std::mt19937(seed)};
+    World world;
+    for (int i = 0; i < 4; ++i)
+    {
+        Point const at{(i % 2 ? 17.0f : -17.0f) + random.In(-3.0f, 3.0f),
+                       (i / 2 ? 17.0f : -17.0f) + random.In(-3.0f, 3.0f)};
+        world.blocks.push_back({at, at, random.In(2.0f, 4.0f)});
+    }
+    Point bot;
+    Point enemy;
+    Point anchor;
+    if (!PointOf(world, random, {0.0f, 0.0f}, 0.0f, 20.0f, bot) ||
+        !PointOf(world, random, {0.0f, 0.0f}, 0.0f, 14.0f, anchor) ||
+        !PointOf(world, random, anchor, 2.0f, 20.0f, enemy) || !world.Sees(bot, anchor))
+        return;
+    std::vector<FC::Circle> shut;
+    if (random.Whole(0, 1))
+        shut.push_back({enemy, 6.0f});
+    FC::Floor floor;
+    FC::Walks walks;
+    FC::Sweep sweep;
+    BuildFloor(world, bot, floor, FC::FloorYards(walk));
+    FC::WalkFrom(floor, world.At(bot), shut, walks, FC::SearchYards(walk));
+    FC::Begin(sweep, floor, walks, 1, enemy, 0.0f);
+    FC::Sweep scan = sweep;
+    Scan(scan, world, floor, enemy);
+    long steps = 0;
+    for (; !sweep.done && steps < 200; ++steps)
+        tally.Check(16,
+                    FC::Advance(sweep, floor, walks, FC::RAYS_STEP, 1000, [&](std::uint16_t cell)
+                                { return world.Sees(FC::Flat(floor.cells[cell]), enemy); }) <= FC::RAYS_STEP,
+                    "a step of a wide sweep asked more than its rays");
+    ++count.fights;
+    count.steps += steps;
+    count.stepsMost = std::max(count.stepsMost, steps);
+    FC::Wish wish;
+    wish.anchor = anchor;
+    wish.most = random.Whole(0, 1) ? 38.0f : FC::Apart(bot, anchor) + 1.0f;
+    wish.budget = 6.0f;
+    wish.walk = walk;
+    Asks const asks{world, floor, {enemy}, anchor, {}};
+    bool exists = false;
+    std::vector<float> exits(floor.cells.size());
+    std::vector<std::uint16_t> from(floor.cells.size());
+    for (std::size_t c = 0; c < exits.size(); ++c)
+        exits[c] = FC::Covered(floor, scan, static_cast<std::uint16_t>(c)) &&
+                           !FC::Shut(asks.Of(static_cast<std::uint16_t>(c)), shut)
+                       ? 0.0f
+                       : FC::NO_WAY;
+    FC::Spread(floor, exits, from, wish.budget, [](std::uint16_t, std::uint16_t) { return true; });
+    for (std::size_t c = 0; c < exits.size() && !exists; ++c)
+        exists = walks.yards[c] <= walk && exits[c] <= wish.budget &&
+                 FC::InReach(asks.Of(static_cast<std::uint16_t>(c)), wish) &&
+                 world.Sees(asks.Of(static_cast<std::uint16_t>(c)), anchor);
+    FC::Stand const stand = FC::Best(floor, walks, &sweep, shut, wish, asks);
+    count.scanned += exists;
+    count.found += exists && stand.place.found && stand.exitYards <= wish.budget + 1.0f;
+    tally.Check(16, asks.rays <= static_cast<long>(FC::RAYS_STEP), "a far stand asked more than a step's rays");
+    if (!stand.place.found)
+        return;
+    tally.Check(FAR, stand.place.walk <= walk + 0.01f, "a stand lies farther than the walk asked for");
+    tally.Check(13, world.Sees(stand.place.at, anchor), "a far stand without its anchor in sight");
+    tally.Check(1, KeepsOut(stand.place, shut), "a far stand or its way in shut ground");
+    tally.Check(FAR, stand.exitKnown || stand.exitYards == FC::EXIT_FAR_YARDS, "a stand's exit is not known");
+    tally.Check(13, !stand.exitKnown || !world.Sees(FC::Flat(stand.exit), enemy), "a stand's exit cell is in sight");
+    for (std::size_t i = 0; FC::Far(walk) && i < stand.place.cornerCount; ++i)
+        tally.Check(FAR, FC::Apart(stand.place.corners[i], anchor) <= wish.most,
+                    "a long way leaves its anchor's reach");
+}
+
+void FarWalks(Tally& tally, int seeds, bool prints)
+{
+    // The walks reach as far as they are asked to
+    {
+        FC::Floor floor;
+        FC::Walks walks;
+        BuildFloor({}, {0.0f, 0.0f}, floor, FC::FloorYards(20.0f));
+        FC::WalkFrom(floor, {}, {}, walks, FC::SearchYards(20.0f));
+        std::uint16_t const there = FC::CellNear(floor, {25.0f, 0.0f, 0.0f});
+        tally.Check(FAR, there != FC::NO_CELL && walks.yards[there] < 26.0f, "a longer search ends too early");
+    }
+    // A fence that hides nothing, and the only way round it leaves the anchor's reach
+    {
+        Point const enemy{10.0f, -25.0f};
+        Point const anchor{0.0f, -20.0f};
+        World world;
+        world.blocks = {{{4.0f, -18.0f}, {4.0f, 5.0f}, 0.2f, false}, {{8.0f, -8.0f}, {12.0f, -8.0f}, 0.5f}};
+        FC::Floor floor;
+        FC::Walks walks;
+        FC::Sweep sweep;
+        BuildFloor(world, {0.0f, 0.0f}, floor, FC::FloorYards(20.0f));
+        FC::WalkFrom(floor, {}, {}, walks, FC::SearchYards(20.0f));
+        FC::Begin(sweep, floor, walks, 1, enemy, 0.0f);
+        FC::Advance(sweep, floor, walks, 1000, 1,
+                    [&](std::uint16_t cell) { return world.Sees(FC::Flat(floor.cells[cell]), enemy); });
+        FC::Wish wish;
+        wish.anchor = anchor;
+        wish.budget = 6.0f;
+        wish.walk = 20.0f;
+        wish.most = 21.0f;
+        FC::Stand const stand = FC::Best(floor, walks, &sweep, {}, wish, Asks{world, floor, {enemy}, anchor, {}});
+        tally.Check(FAR, !stand.place.found || stand.place.at.x < 4.0f,
+                    "a way that leaves its anchor's reach is taken");
+    }
+    // The values without a longer walk are the constants, to the bit
+    tally.Check(FAR,
+                FC::SearchYards(FC::STAND_WALK_YARDS) == FC::SEARCH_WALK_YARDS &&
+                    FC::FloorYards(FC::STAND_WALK_YARDS) == FC::FLOOR_YARDS &&
+                    FC::CellsFor(FC::FLOOR_YARDS) == FC::CELLS_MAX && FC::PartsOf(FC::FLOOR_YARDS) == 1 &&
+                    FC::PartOf(FC::FLOOR_YARDS, 0).least == 0.0f &&
+                    FC::PartOf(FC::FLOOR_YARDS, 0).greatest == FC::FLOOR_YARDS,
+                "the short walk's values are the constants");
+    long const disc = [&]
+    {
+        long n = 0;
+        for (int x = -18; x <= 18; ++x)
+            for (int y = -18; y <= 18; ++y)
+                n += x * x + y * y <= 18 * 18;
+        return n;
+    }();
+    for (float const walk : FAR_WALKS)
+    {
+        float const yards = FC::FloorYards(walk);
+        std::size_t const parts = FC::PartsOf(yards);
+        long whole = 0;
+        std::vector<long> in(parts, 0);
+        // Centres off the lattice, distances rounded as the engine rounds them
+        constexpr int CENTRES = 100;
+        long lost = 0;
+        for (int i = 0; i < CENTRES; ++i)
+        {
+            Point const centre{4055.0f + 0.1f * static_cast<float>(i % 10),
+                               2919.0f + 0.1f * static_cast<float>(i / 10)};
+            for (int x = FC::Index(centre.x - yards) - 1; x <= FC::Index(centre.x + yards) + 1; ++x)
+                for (int y = FC::Index(centre.y - yards) - 1; y <= FC::Index(centre.y + yards) + 1; ++y)
+                {
+                    Point const at{static_cast<float>(x), static_cast<float>(y)};
+                    double const apart = std::hypot(static_cast<double>(at.x) - static_cast<double>(centre.x),
+                                                    static_cast<double>(at.y) - static_cast<double>(centre.y));
+                    long times = 0;
+                    for (std::size_t part = 0; part < parts; ++part)
+                    {
+                        FC::Ring const ring = FC::PartOf(yards, part);
+                        bool const has = apart >= static_cast<double>(ring.least) &&
+                                         apart <= static_cast<double>(ring.greatest) &&
+                                         FC::InPart(at, centre, yards, part);
+                        in[part] += has;
+                        times += has;
+                    }
+                    bool const inside = apart <= static_cast<double>(yards);
+                    whole += inside;
+                    lost += times != (inside ? 1 : 0);
+                }
+        }
+        tally.Check(FAR, !lost, "a floor point is in no part or in two");
+        for (long const points : in)
+            tally.Check(FAR, points * 100 <= disc * 103 * CENTRES, "a part of the floor is larger than a short walk's");
+        tally.Check(FAR, static_cast<std::size_t>(whole / CENTRES) <= FC::CellsFor(yards),
+                    "a floor keeps too few cells");
+        FarCount count;
+        for (int seed = 0; seed < seeds; ++seed)
+            PlayFar(static_cast<std::uint32_t>(seed), walk, count, tally);
+        if (prints)
+            std::printf(
+                "walk %2.0f: %ld fights, a place in %.0f %%, found %.0f %% of them; sweep %.1f steps, most %ld; "
+                "floor in %zu parts\n",
+                walk, count.fights,
+                100.0 * static_cast<double>(count.scanned) / static_cast<double>(std::max(1L, count.fights)),
+                100.0 * static_cast<double>(count.found) / static_cast<double>(std::max(1L, count.scanned)),
+                static_cast<double>(count.steps) / static_cast<double>(std::max(1L, count.fights)), count.stepsMost,
+                parts);
+        tally.Check(FAR, !seeds || count.found * 100 >= count.scanned * 85,
+                    "the search finds too few of the far places");
+    }
+}
+
 bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
 {
     FC::mutant = mutant;
@@ -768,6 +978,8 @@ bool Caught(FC::Mutant mutant, int invariant, char const* name, int seeds)
         for (int seed = 0; seed < seeds; ++seed)
             Play(static_cast<Kind>(k), static_cast<std::uint32_t>(seed), counts[k], tally, false);
     Judge(counts, tally);
+    if (invariant == FAR)
+        FarWalks(tally, 300, false);
     FC::mutant = FC::Mutant::None;
     long const by = tally.failedBy[invariant];
     std::printf("  mutant %-16s invariant %2d: %s (%ld)\n", name, invariant, by ? "caught" : "NOT CAUGHT", by);
@@ -787,6 +999,7 @@ int main(int argc, char** argv)
         for (int seed = 0; seed < seeds; ++seed)
             Play(static_cast<Kind>(k), static_cast<std::uint32_t>(seed), counts[k], tally, true);
     Judge(counts, tally);
+    FarWalks(tally, seeds, true);
 
     std::printf("%-8s %6s %6s %6s %6s %6s %6s | %5s %4s %5s %6s %4s | %6s | %5s %6s %6s %6s\n", "floor", "pairs",
                 "exits", "found", "near%", "extra", "stands", "rays", "most", "solve", "ground", "most", "corner",
@@ -830,6 +1043,11 @@ int main(int argc, char** argv)
     missed += !Caught(FC::Mutant::CutsCorners, 0, "CutsCorners", 0);
     missed += !Caught(FC::Mutant::ForgetsHealer, HEALER, "ForgetsHealer", 0);
     missed += !Caught(FC::Mutant::AsksBeside, HEALER, "AsksBeside", 0);
+    missed += !Caught(FC::Mutant::ForgetsDiscs, 0, "ForgetsDiscs", 0);
+    missed += !Caught(FC::Mutant::SearchesNear, FAR, "SearchesNear", 0);
+    missed += !Caught(FC::Mutant::FloorAtOnce, FAR, "FloorAtOnce", 0);
+    missed += !Caught(FC::Mutant::RingsOverlap, FAR, "RingsOverlap", 0);
+    missed += !Caught(FC::Mutant::WayOutOfReach, FAR, "WayOutOfReach", 0);
     tally.Check(0, missed == 0, "every mutant is caught");
     std::printf("fight-cover: %ld passed, %ld failed\n", tally.passed, tally.failed);
     return tally.failed ? 1 : 0;

@@ -22,13 +22,13 @@ inline constexpr auto SurvivalRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders; between them the Heal band's Mend Pet (KC.19)
     race::RaceRows, PetRows, FleeHinderRows,
     // Rotation
-    CallPetRows, race::RaceCooldownRows, KillShotRows, UpkeepRows, spec::Spender("explosive shot"),
+    CallPetRows, race::RaceCooldownRows, KillShotRows, SnareRows, UpkeepRows, spec::Spender("explosive shot"),
     // the second enemy sleeps at range, before the trap, which lies at the hunter's feet (KC.82)
     spec::Control("wyvern sting"), UtilityRows,
     spec::Cooldown("kill command", spec::CooldownUse::Damage).When(spec::Lacks("kill command")),
     // Black Arrow cannot be shot in melee reach, so a single enemy there gets the trap, which shares its cooldown
     spec::Renewal("black arrow", Subject::TargetMine),
-    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
+    spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")), DrainRows,
     spec::Recover("viper sting", spec::ManaTier::Low),
     spec::Renewal("serpent sting", Subject::TargetMine)
         .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),

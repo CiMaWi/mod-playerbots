@@ -731,6 +731,8 @@ void GroupPurposeMgr::Drain()
                     break;
                 LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) run ended {}, held until all are out",
                          KindWord(purpose->kind), NameOf(purpose->asker), purpose->group, EndWord(reason));
+                if (purpose->kind != Kind::Dungeon)
+                    break;
                 // A run that ends during a stop's preparation is saved leaving, with this end (WD9c)
                 DungeonRunMgr::Instance().NoteRunEnded(purpose->asker, reason);
                 // A done run is each bot member's finished dungeon (WD5d): a first visit is no reason to come again
@@ -1265,7 +1267,7 @@ bool GroupPurposeMgr::QuestOn(uint32 asker, EndReason reason, uint8 step)
     // is held until then); at the deadline or the hold's bound with one inside it ends as any party's, whose release
     // takes it out
     Kind const was = held->kind;
-    bool const dungeon = TakesRunEnd(was);
+    bool const dungeon = was == Kind::Dungeon;
     if ((dungeon && AnyBotInDungeon(held->group)) || !_book.Return(asker))
         return false;
 

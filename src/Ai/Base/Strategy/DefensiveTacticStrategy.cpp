@@ -30,6 +30,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 // G5d: the Defensive and Protect tactics, the game side (policy in ArenaDefensive.h)
 namespace
@@ -177,7 +178,10 @@ bool BurstTrigger::IsActive()
     input.FocusedBy = state.FocusedBy;
     input.EnemyTeam = DefensiveEnemyTeam(bot);
     input.OpenerDue = DefensiveOpenerDue(state.OpenerDrawn, state.CombatSinceMs, nowMs);
-    DefensiveReason const reason = SelfDefensiveReason(input, state.Params);
+    // A test's side may press at another health line (Tune.h def.hp)
+    DefensiveParams params = state.Params;
+    params.HpPct = Tune::Value(botAI, Tune::Key::DefHp, params.HpPct);
+    DefensiveReason const reason = SelfDefensiveReason(input, params);
     if (potion)
         return state.Params.PotionEnable && reason != DefensiveReason::None && input.HpPct <= state.Params.PotionHpPct;
 

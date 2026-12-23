@@ -240,6 +240,11 @@ void Grammar()
     Check(EliteWant(7, 1, 0, 0, 0, 0.0f, 0.0f, 0.0f).needs == "123 a1-1" &&
               EliteWant(7, 1, 30, 20, 0, 0.0f, 0.0f, 0.0f).needs == "123 a30-30",
           "the elite band never starts below 1 nor ends below its start");
+    // Outdoor-pvp-objectives WOP22
+    WantOrder const party = ObjectiveWant(3518, 4, 64, 80, 530, 1.0f, 2.0f, 3.0f);
+    Check(party.kind == Kind::Objective && party.target == 3518 && party.needs == "1234 a64-80,a64-80,a64-80,a64-80" &&
+              ParseNeeds(party.needs, read) && read.slots.size() == 4,
+          "an objective's want: any roles, asked up to the zone");
 }
 
 void Heap()

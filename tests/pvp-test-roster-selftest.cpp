@@ -162,6 +162,7 @@ struct Candidate
     uint8_t ClassId;
     std::string Spec;
     uint32_t ItemLevel;
+    uint8_t Level = 0;
 };
 
 struct Team
@@ -231,6 +232,48 @@ std::string Draw(uint32_t index, std::vector<std::vector<PvpTestCompSlot>> const
 
     return sideA + " / " + sideB;
 }
+// level=, "class/any" and the draw below the level cap (test bench VT8)
+void CheckLevels()
+{
+    using PvpTestUtil::ParseLevels;
+
+    PvpTestLevels levels;
+    Check(ParseLevels("19", levels) && levels.Min == 19 && levels.Max == 19, "one level");
+    Check(ParseLevels("20-24", levels) && levels.Min == 20 && levels.Max == 24 &&
+              PvpTestUtil::LevelsText(levels) == "20-24",
+          "a range");
+    for (std::string const bad : {"", "0", "24-20", "19-", "-19", "a", "19-20-21", "300", "1000000000000"})
+        Check(!ParseLevels(bad, levels), "refused level: " + bad);
+
+    std::vector<std::vector<PvpTestCompSlot>> comps;
+    std::string error;
+    Check(PvpTestRoster::ParseComps("warrior/any+paladin/holy", 2, comps, error) &&
+              PvpTestRoster::SlotText(comps[0][0]) == "warrior/any",
+          "class/any parses");
+
+    // Two warriors of one spec fit side B; the one of A's level wins over the one nearer in item level
+    auto const usable = [](uint32_t) { return true; };
+    std::vector<Candidate> const pool = {
+        {1, "a", 1, "arms", 100, 20}, {2, "b", 1, "arms", 100, 24}, {3, "c", 1, "arms", 120, 20}};
+    std::vector<std::pair<Candidate const*, Candidate const*>> picks;
+    for (uint32_t seed = 0; seed < 6; ++seed)
+    {
+        picks.clear();
+        PvpTestRoster::DrawComp({{1, "arms"}}, pool, std::set<uint32_t>(), seed, usable, picks);
+        Check(picks.size() == 1 && (picks[0].first->Guid == 2 || picks[0].second->Guid != 2),
+              "nearest level, seed " + std::to_string(seed));
+    }
+
+    // A bot without a spec fills any slot of its class; "any" takes every spec, and B prefers A's
+    std::vector<Candidate> const mixed = {{1, "a", 1, "", 100, 10}, {2, "b", 1, "fury", 100, 10}};
+    picks.clear();
+    Check(PvpTestRoster::DrawComp({{1, "any"}}, mixed, std::set<uint32_t>(), 1, usable, picks).empty() &&
+              picks.size() == 1,
+          "any takes every spec");
+    picks.clear();
+    Check(!PvpTestRoster::DrawComp({{1, "arms"}}, mixed, std::set<uint32_t>(), 1, usable, picks).empty(),
+          "a fury warrior is no arms warrior");
+}
 }  // namespace
 
 int main()
@@ -269,6 +312,8 @@ int main()
     Check(PvpTestRoster::ClassName(10).empty() && PvpTestRoster::ClassName(12).empty() &&
               PvpTestRoster::ClassName(11) == "druid",
           "class names");
+
+    CheckLevels();
 
     std::cout << "pvp-test-roster: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

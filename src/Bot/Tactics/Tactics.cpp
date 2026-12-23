@@ -62,6 +62,7 @@
 #include "Timer.h"
 #include "TrinketStrategy.h"
 #include "Tune.h"
+#include "Without.h"
 #include "WorldSession.h"
 
 namespace
@@ -2148,6 +2149,8 @@ bool TacticCommands::HandleShowCommand(ChatHandler* handler, char const* args)
                              botAI->GetPvpSkill());
     handler->PSendSysMessage("  mask: {} (the test constraint row tactics)", FormatTacticMask(mask));
     handler->PSendSysMessage("  tune: {} (the same row; Tune.h)", Tune::Describe(botAI));
+    handler->PSendSysMessage("  without: {} (the same row; Without.h)",
+                             botAI->testWithout ? botAI->testWithout->text : "none");
 
     uint32 here = 0;
     for (uint32 index = 0; index < TACTIC_COUNT; ++index)

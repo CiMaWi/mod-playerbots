@@ -35,6 +35,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Tune.h"
 
 namespace
 {
@@ -913,13 +914,14 @@ bool CcReadyTrigger::IsActive()
             return false;
     }
 
-    // The chain's moment: the CC lands ChainLeadMs before the team's CC ends; the answer is asked again at that
+    // The chain's moment: the CC lands leadMs before the team's CC ends; the answer is asked again at that
     // moment rather than a whole refresh later (the engine's cadence and the reaction model add the spread, DT.11)
     uint32 const castMs = CcCastMsNow(bot, state, row);
-    if (chains && !ChainDue(view, castMs, params.ChainLeadMs, true))
+    uint32 const leadMs = Tune::Value(botAI, Tune::Key::CcLead, params.ChainLeadMs);
+    if (chains && !ChainDue(view, castMs, leadMs, true))
     {
         ++state.ChainWaits;
-        uint32 const waitMs = CcChainWaitMs(view, castMs, params.ChainLeadMs);
+        uint32 const waitMs = CcChainWaitMs(view, castMs, leadMs);
         if (waitMs && waitMs < CC_READY_REFRESH_MS)
             state.PickUntilMs = nowMs + waitMs;
 

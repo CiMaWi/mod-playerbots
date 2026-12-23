@@ -48,25 +48,41 @@ struct WantOrder
 // earshot, so zone and city would offer only to bots that decline
 constexpr std::string_view ELITE_STEPS = "123";
 
-// An elite request for `slots` members of any role in the band minLevel..maxLevel, the quest its target, the meeting
-// place the asking bot's position, the family's deadline (WS3b; the planner's executor); a request ParseNeeds reads
-inline WantOrder EliteWant(uint32_t quest, uint32_t slots, uint8_t minLevel, uint8_t maxLevel, uint32_t map, float x,
-                           float y, float z)
+// A request for `slots` members of any role in the band minLevel..maxLevel, the meeting place
+// the asking bot's position, the family's deadline (WS3b; the planner's executor); a request ParseNeeds reads
+inline WantOrder HelpersWant(Kind kind, uint32_t target, std::string_view steps, uint32_t slots, uint8_t minLevel,
+                             uint8_t maxLevel, uint32_t map, float x, float y, float z)
 {
     WantOrder order;
-    order.kind = Kind::EliteQuest;
-    order.target = quest;
+    order.kind = kind;
+    order.target = target;
     order.map = map;
     order.x = x;
     order.y = y;
     order.z = z;
-    order.needs = std::string(ELITE_STEPS) + ' ';
+    order.needs = std::string(steps) + ' ';
     uint8_t const low = std::max<uint8_t>(minLevel, 1);
     std::string const slot = std::string(1, ROLE_LETTERS[static_cast<uint8_t>(Role::Any)]) + std::to_string(low) + "-" +
                              std::to_string(std::max(low, maxLevel));
     for (uint32_t index = 0; index < slots && index < MAX_SLOTS; ++index)
         order.needs += (index ? "," : "") + slot;
     return order;
+}
+
+inline WantOrder EliteWant(uint32_t quest, uint32_t slots, uint8_t minLevel, uint8_t maxLevel, uint32_t map, float x,
+                           float y, float z)
+{
+    return HelpersWant(Kind::EliteQuest, quest, ELITE_STEPS, slots, minLevel, maxLevel, map, x, y, z);
+}
+
+// An objective's request (outdoor-pvp-objectives WOP22), its target the area's zone. The zone hears it too: who comes
+// does so by its own wish for the area
+constexpr std::string_view OBJECTIVE_STEPS = "1234";
+
+inline WantOrder ObjectiveWant(uint32_t zone, uint32_t slots, uint8_t minLevel, uint8_t maxLevel, uint32_t map, float x,
+                               float y, float z)
+{
+    return HelpersWant(Kind::Objective, zone, OBJECTIVE_STEPS, slots, minLevel, maxLevel, map, x, y, z);
 }
 
 // Empty on success, else what is wrong

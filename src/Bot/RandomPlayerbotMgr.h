@@ -226,6 +226,7 @@ public:
     static void NoteArenaOnlyInviteAccepted();
     // Playerbots.ArenaOnly.Enable, the bot's own thread: a random bot has its match strategies only while it stands on
     // its battleground's own map; with a battleground id but elsewhere (accepted, not ported) it still waits
+    // (and in a forced open-world fight of PvpTest)
     static bool ArenaOnlyOnMatchMap(Player* bot);
     // Playerbots.ArenaOnly.Enable, map thread (Player::RewardHonor, out-of-arena honorable kill of a random bot): logs
     // the bot's state, counts it and takes the gain back (honor 0, the two kill counts lowered again)
