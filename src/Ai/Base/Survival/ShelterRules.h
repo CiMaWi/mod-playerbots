@@ -18,6 +18,8 @@ namespace ShelterRules
 constexpr float TROUBLE_SECONDS = 8.0f;        // it begins under this ...
 constexpr float TROUBLE_PCT = 60.0f;           // ... and under this health
 constexpr float WELL_PCT = 60.0f;              // it comes back at this health ...
+constexpr float ALONE_PCT = 85.0f;             // the last healer of its side goes under this ...
+constexpr float ALONE_WELL_PCT = 95.0f;        // ... and comes back at this
 constexpr float SAFE_SECONDS = 12.0f;          // ... when it lives this long
 constexpr float ARRIVAL_SPARE_SECONDS = 0.5f;  // the bot lives this much longer than the walk
 constexpr float MATE_SECONDS = 6.0f;           // a healer comes back for a mate under this
@@ -35,6 +37,7 @@ struct Facts
     std::uint32_t shooters = 0;  // enemies who aim at the bot from afar and see it
     std::uint32_t melee = 0;     // enemies on it at arm's length
     bool healer = false;
+    bool alone = false;           // a healer whose side is dead: nobody waits for it, and time is on its side
     bool mends = true;            // somebody heals it there, or it can eat
     float mateSeconds = 3600.0f;  // the shortest life among the mates
     bool place = false;           // a place out of sight is known, or the bot is at one
@@ -69,8 +72,10 @@ constexpr std::string_view Word(End end)
 // a corner saves nothing: they come along
 constexpr bool Wants(Facts const& facts)
 {
-    return facts.mends && !facts.leaves && !facts.held && !facts.killInReach && facts.liveS < TROUBLE_SECONDS &&
-           facts.healthPct < TROUBLE_PCT && facts.shooters > 0 && facts.shooters >= facts.melee &&
+    return facts.mends && !facts.leaves && !facts.held && !facts.killInReach &&
+           (facts.alone ? facts.healthPct < ALONE_PCT
+                        : facts.liveS < TROUBLE_SECONDS && facts.healthPct < TROUBLE_PCT) &&
+           facts.shooters > 0 && facts.shooters >= facts.melee &&
            !(facts.healer && facts.mateSeconds < MATE_SECONDS && facts.mateSeconds < facts.liveS);
 }
 
@@ -82,7 +87,7 @@ public:
     {
         if (!_on)
         {
-            if (!Refused(facts.nowMs) && Wants(facts) && facts.place &&
+            if ((facts.alone || !Refused(facts.nowMs)) && Wants(facts) && facts.place &&
                 facts.walkSeconds + ARRIVAL_SPARE_SECONDS < facts.liveS)
                 Begin(facts.nowMs);
             return _on;
@@ -135,9 +140,10 @@ private:
             _quietMs = facts.nowMs;
         if (facts.nowMs - _quietMs >= FOLLOWED_MS)
             return End::Followed;
-        if (ageMs >= HOLD_MS && facts.healthPct >= WELL_PCT && facts.liveS >= SAFE_SECONDS)
+        if (ageMs >= HOLD_MS && facts.healthPct >= (facts.alone ? ALONE_WELL_PCT : WELL_PCT) &&
+            facts.liveS >= SAFE_SECONDS)
             return End::Well;
-        return ageMs >= MOST_MS ? End::Time : End::None;
+        return ageMs >= MOST_MS && !facts.alone ? End::Time : End::None;
     }
 
     void Close(End end, std::uint32_t nowMs)

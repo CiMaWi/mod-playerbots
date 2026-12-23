@@ -86,6 +86,22 @@ float MateSeconds(PlayerbotAI* botAI)
     return least;
 }
 
+// The healer who is left of its side in an arena
+bool LastHealer(Player* bot)
+{
+    if (!bot->InArena() || !PlayerbotAI::IsHeal(bot) || !bot->GetGroup())
+        return false;
+    bool dead = false;
+    for (GroupReference* ref = bot->GetGroup()->GetFirstMember(); ref; ref = ref->next())
+        if (Player const* const member = ref->GetSource(); member && member != bot && member->IsInMap(bot))
+        {
+            if (member->IsAlive())
+                return false;
+            dead = true;
+        }
+    return dead;
+}
+
 void Read(PlayerbotAI* botAI, Shelter& shelter)
 {
     Player* const bot = botAI->GetBot();
@@ -94,6 +110,7 @@ void Read(PlayerbotAI* botAI, Shelter& shelter)
     facts.healthPct = bot->GetHealthPct();
     facts.liveS = Live::Of(botAI, bot).liveS;
     facts.healer = PlayerbotAI::IsHeal(bot);
+    facts.alone = LastHealer(bot);
     ItemUse::BotUsable const* const usable = botAI->botUsable.get();
     facts.mends = facts.healer || HealerNear(bot) || (usable->drinking && usable->drinking->food);
     facts.mateSeconds = facts.healer ? MateSeconds(botAI) : LiveRules::NO_LOSS_SECONDS;
@@ -121,8 +138,8 @@ void Row(Player* bot, Shelter const& shelter, bool begins)
 {
     ShelterRules::Facts const& facts = shelter.facts;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Survive, begins ? "shelter" : "shelter_end",
-                       begins ? "trouble" : ShelterRules::Word(shelter.state.LastEnd()), facts.liveS,
-                       {{"health", facts.healthPct}, {"walk", facts.walkSeconds}}, 0);
+                       begins ? (facts.alone ? "alone" : "trouble") : ShelterRules::Word(shelter.state.LastEnd()),
+                       facts.liveS, {{"health", facts.healthPct}, {"walk", facts.walkSeconds}}, 0);
 }
 }  // namespace
 
@@ -153,8 +170,10 @@ bool ShelterTrigger::IsActive()
         return false;
     }
     // the gates in the order of their cost; a running state ends by its own rule
-    if (!before && (bot->GetHealthPct() >= ShelterRules::TROUBLE_PCT || shelter->state.Refused(getMSTime()) ||
-                    Live::Of(botAI, bot).liveS >= ShelterRules::TROUBLE_SECONDS))
+    if (!before &&
+        (bot->GetHealthPct() >= ShelterRules::TROUBLE_PCT || shelter->state.Refused(getMSTime()) ||
+         Live::Of(botAI, bot).liveS >= ShelterRules::TROUBLE_SECONDS) &&
+        (bot->GetHealthPct() >= ShelterRules::ALONE_PCT || !LastHealer(bot)))
     {
         shelter->hiding.found = false;  // a place found now would be stale at the next trouble
         return false;
