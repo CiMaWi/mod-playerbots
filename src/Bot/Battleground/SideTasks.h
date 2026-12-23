@@ -39,6 +39,7 @@ struct MapRules
     // out
     uint8_t MusterHunt = 0;
     std::optional<Point> MusterAt;
+    bool MusterHome = false;  // MusterAt is on the own terrace, not in the field (Warsong)
     // Who goes for a flag and is not in a fight yet turns back to the muster point before so many enemies more than
     // ours (SideMuster.h). 0: never
     uint8_t Shuns = 0;

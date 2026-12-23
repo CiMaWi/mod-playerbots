@@ -2160,7 +2160,10 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
     if (task.WaitsAt)
     {
-        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
+        constexpr float aboveTerraces = 45.0f;
+        Position point(task.WaitsAt->X, task.WaitsAt->Y);
+        point.m_positionZ = bot->GetMap()->GetHeight(point.GetPositionX(), point.GetPositionY(),
+                                                     WS_ROAM_POS.GetPositionZ() + aboveTerraces);
         constexpr float musterSpread = 8.0f;
         return bot->GetRandomPoint(point, musterSpread);
     }
