@@ -261,17 +261,18 @@ enum class Atom : uint8_t
     // The enemy picture (EnemyPicture.h, class matchups VM3). All are false against a creature but TargetIsCreature
     TargetIsPlayer,
     TargetIsCreature,
-    TargetStyle,    // it fights in one of the styles
-    TargetReady,    // it may have one of the kinds of tool ready
-    TargetSpent,    // it used one of a kind, and none of that kind can be back
-    EnemyReady,     // any enemy of the fight, seen a moment ago, may have one of the kinds ready
-    TargetSheds,    // it shows a form or a buff that sheds roots and snares
-    TargetToSnare,  // a melee player that comes for the bot, neither slowed nor able to shed it
-    TargetToCatch,  // a shooter, caster or healer that leaves the bot's melee reach, not slowed
-    TargetToDrain,  // a healer whose mana is worth more than its health now
-    TargetCasts,    // it lives by its casts
-    NoEnemyReady,   // no enemy of the fight can have one of the kinds ready
-    FearableOnMe    // an enemy player of one of the styles is on the bot in reach, and shows nothing that stops fear
+    TargetStyle,     // it fights in one of the styles
+    TargetReady,     // it may have one of the kinds of tool ready
+    TargetSpent,     // it used one of a kind, and none of that kind can be back
+    EnemyReady,      // any enemy of the fight, seen a moment ago, may have one of the kinds ready
+    TargetSheds,     // it shows a form or a buff that sheds roots and snares
+    TargetToSnare,   // a melee player that comes for the bot, neither slowed nor able to shed it
+    TargetToCatch,   // a shooter, caster or healer that leaves the bot's melee reach, not slowed
+    TargetToDrain,   // a healer whose mana is worth more than its health now
+    TargetToWeaken,  // a player with a healer on its side, whose heals nothing weakens yet
+    TargetCasts,     // it lives by its casts
+    NoEnemyReady,    // no enemy of the fight can have one of the kinds ready
+    FearableOnMe     // an enemy player of one of the styles is on the bot in reach, and shows nothing that stops fear
 };
 
 struct Term
@@ -324,6 +325,7 @@ constexpr Term TargetSheds() { return MakeTerm(Atom::TargetSheds, 0); }
 constexpr Term TargetToSnare() { return MakeTerm(Atom::TargetToSnare, 0); }
 constexpr Term TargetToCatch() { return MakeTerm(Atom::TargetToCatch, 0); }
 constexpr Term TargetToDrain() { return MakeTerm(Atom::TargetToDrain, 0); }
+constexpr Term TargetToWeaken() { return MakeTerm(Atom::TargetToWeaken, 0); }
 constexpr Term TargetCasts() { return MakeTerm(Atom::TargetCasts, 0); }
 constexpr Term NoEnemyReady(uint32_t kinds) { return MakeTerm(Atom::NoEnemyReady, kinds); }
 template <typename... Styles>

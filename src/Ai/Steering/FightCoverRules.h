@@ -134,7 +134,11 @@ enum class Mutant : std::uint8_t
     FearsMelee,        // OFF: a melee enemy costs as much as a caster
     ReadsSweep,        // OFF: exits that count for nothing are asked all the same
     TrustsOldRays,     // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
-    GivesUpAtFirst     // a way whose first cell the bot cannot walk to is given up, though another is open
+    GivesUpAtFirst,    // a way whose first cell the bot cannot walk to is given up, though another is open
+    TowardBlind,       // OUT: a point toward an enemy is not asked whether it sees it
+    TowardFar,         // OUT: ... may lie farther than its walk
+    TowardLeavesMate,  // OUT: ... or out of the mate's reach
+    TowardForgets      // OUT: what the looks before refused is asked again
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -1051,6 +1055,88 @@ inline float EdgeOf(Floor const& floor, Place const& place, float z, std::span<S
     return std::min(edge * place.walk / flat, place.walk);
 }
 
+// ---- The nearest point that reaches and sees an enemy (section 1.20) ----
+
+struct Toward
+{
+    Point target;
+    float most = 0.0f;  // within this of the target
+    float walk = 0.0f;  // by this walk at most, and not farther than it from `from`
+    Point from;
+    bool hasMate = false;  // whom the bot serves: it stays in reach, and in sight where such a point is found too
+    Point mate;
+    float mateMost = 0.0f;
+};
+
+constexpr float REFUSED_YARDS = 3.0f;  // one refused point speaks for those within this
+constexpr std::size_t REFUSED_MAX = 64;
+
+// The points refused so far, kept over the looks until the target or the bot has moved
+struct Refused
+{
+    Point target;
+    Point bot;
+    std::array<Point, REFUSED_MAX> at{};
+    std::size_t count = 0;
+};
+
+// The nearest such cell by the walk; NO_CELL: none yet. `asks`, a ray each, `rays` at most:
+//   bool SeesTarget(std::uint16_t cell), bool SeesMate(std::uint16_t cell)
+template <class Asks>
+std::uint16_t Nearest(Floor const& floor, Walks const& walks, Toward const& wish, Refused& refused, std::size_t rays,
+                      Asks const& asks)
+{
+    bool forgets = Apart(refused.target, wish.target) >= SWEEP_MOVED_YARDS ||
+                   Apart(refused.bot, Flat(walks.bot)) >= SWEEP_MOVED_YARDS;
+    bool anyWalk = false;
+    bool leavesMate = !wish.hasMate;
+    bool blind = false;
+#ifndef FIGHT_COVER_RIGHT
+    forgets = forgets || Wrong(Mutant::TowardForgets);
+    anyWalk = Wrong(Mutant::TowardFar);
+    leavesMate = leavesMate || Wrong(Mutant::TowardLeavesMate);
+    blind = Wrong(Mutant::TowardBlind);
+#endif
+    if (forgets)
+        refused = Refused{wish.target, Flat(walks.bot), {}, 0};
+
+    std::vector<std::uint16_t> cells;
+    for (std::size_t c = 0; c < floor.cells.size(); ++c)
+    {
+        Point const at = Flat(floor.cells[c]);
+        if (walks.yards[c] < NO_WAY && Apart(at, wish.target) <= wish.most &&
+            (anyWalk || (walks.yards[c] <= wish.walk && Apart(at, wish.from) <= wish.walk)) &&
+            (leavesMate || Apart(at, wish.mate) <= wish.mateMost))
+            cells.push_back(static_cast<std::uint16_t>(c));
+    }
+    std::sort(cells.begin(), cells.end(), [&walks](std::uint16_t a, std::uint16_t b)
+              { return walks.yards[a] != walks.yards[b] ? walks.yards[a] < walks.yards[b] : a < b; });
+
+    std::uint16_t unseenByMate = NO_CELL;
+    for (std::uint16_t const cell : cells)
+    {
+        Point const at = Flat(floor.cells[cell]);
+        if (rays < 2 || refused.count == REFUSED_MAX)
+            break;
+        if (std::any_of(refused.at.begin(), refused.at.begin() + refused.count,
+                        [at](Point other) { return Apart(at, other) < REFUSED_YARDS; }))
+            continue;
+        --rays;
+        if (blind || asks.SeesTarget(cell))
+        {
+            if (!wish.hasMate)
+                return cell;
+            --rays;
+            if (asks.SeesMate(cell))
+                return cell;
+            if (unseenByMate == NO_CELL)
+                unseenByMate = cell;
+        }
+        refused.at[refused.count++] = at;
+    }
+    return unseenByMate;
+}
+
 // ---- The answers ----
 
 // The nearest place out of the sight of every sweep's enemy. Every sweep is halved at least, and of this floor. `asks`:
@@ -1504,7 +1590,8 @@ struct Solve
     std::size_t steps = 0;
 };
 
-// Best for a wish with a sideCost: `asks` as its, and std::size_t Unseen(std::uint16_t cell), the places beside the
+// Best for a wish with a sideCost, or with a second sight worth a longer search (a named place's approach, asked as its
+// healer's): `asks` as its, and std::size_t Unseen(std::uint16_t cell), the places beside the
 // anchor (SidesOf) not seen from there, SIDES rays. A cell's cost is whole only when it was asked; until then it has
 // that of the nearest asked one within SIDE_YARDS, or none for what is not known. So the cheapest is asked, the order
 // made anew, and the one that is still the cheapest gets its way drawn. At most RAYS_STEP rays and GROUND_MAX ground

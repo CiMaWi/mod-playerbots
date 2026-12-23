@@ -25,6 +25,7 @@ class Player;
 
 // Opt-in PvP harness (Playerbots.PvpTest.Enable): GM and console commands that force matches between bot teams.
 // Single matches and plans of N matches (concurrent matches use disjoint bots); each finished match writes a record.
+// The harness pairs its teams itself, past the arena queue: how a team gets into the queue is ArenaJoins' part.
 // Duels and brawls in the open world are single jobs of their own, up to PvpTestFightTable::MaxFights at once.
 class PvpTestMgr
 {

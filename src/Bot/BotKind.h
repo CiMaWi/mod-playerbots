@@ -8,6 +8,7 @@
 #define _PLAYERBOT_BOTKIND_H
 
 class Player;
+class PlayerbotAI;
 
 // The bot-kind facts (rules in BotKindRules.h). The per-bot answers are PlayerbotAI::IsPersistentBot() and
 // PlayerbotAI::KeepsPossessions(); these are the same answers for a site that holds only a Player*.
@@ -30,6 +31,10 @@ bool KeepsPossessions(Player* bot);
 // A random bot obeys no chat command from a non-GM other than itself (groups-2 GR.6, CompanyRules::CommandLevel); the
 // definition is in BotKind.cpp beside PlayerbotAI::FindNewMaster, the master rule of the same kinds
 bool RefusesCommand(Player* bot, Player* from);
+
+// CompanyRules::StandsWithPerson for a bot, from its master and the cached kind of its group's purpose (GC5, GR.23):
+// cheap, on any thread
+bool StandsWithPerson(PlayerbotAI* botAI);
 
 // BotKindRules::NoClientPlays for a character that is loading (PlayerScript::OnPlayerLoadFromDB): it needs no AI
 bool NoClientPlays(Player const* player);

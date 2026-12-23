@@ -148,9 +148,14 @@ enum class DecisionKind : uint8_t
                // on the side read it, else log; value the enemies told of; x, y), ref the match
     SideTurn,  // battlegrounds (VB13): on the way to a flag it turned back before more enemies than its people
                // there can take on (choice gives_way, reason its task, value the enemies; ref the match)
+    Arena,     // arena ladder (VL7b, VL8): join or refused (an arena queue join, reason its word, value the
+               // team size; rated), the answer to a player's queue: answer (reason ladder or world, value the
+               // seconds waited; size, distance; ref the team), meet (value the seconds waited), no_team and
+               // no_answer (bot 0), and kept (bot 0, every 10 min: reason the size, value the whole free
+               // teams; kept, wanted)
 };
 
-constexpr size_t DECISION_KIND_COUNT = 69;
+constexpr size_t DECISION_KIND_COUNT = 70;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -166,9 +171,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "take",            "earn",            "combat_hold",     "combat_relieve",  "big_cooldown",
     "threat_hold",     "threat_shift",    "heal_draw",       "item_group",      "company",
     "shift",           "fight_answer",    "survive",         "side_task",       "side_place",
-    "objective",       "picture",         "side_call",       "side_turn"};
+    "objective",       "picture",         "side_call",       "side_turn",       "arena"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::SideTurn) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Arena) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 // The alternatives a row holds (the last two came with awareness AT2a, their columns after `ref`); Offer keeps the
 // best OFFERED_ALTERNATIVES

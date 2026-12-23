@@ -22,11 +22,9 @@
 #include "ChooseRpgTargetAction.h"
 #include "ChooseTargetActions.h"
 #include "ControlStrategy.h"
-#include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
 #include "DestroyItemAction.h"
 #include "DispelStrategy.h"
-#include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
 #include "EmoteAction.h"
 #include "FishingAction.h"
@@ -44,11 +42,9 @@
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
 #include "KeepAtHandAction.h"
-#include "KiteTacticStrategy.h"
 #include "LeaveGroupAction.h"
 #include "LootAction.h"
 #include "LootRollAction.h"
-#include "LosTacticStrategy.h"
 #include "MoveToRpgTargetAction.h"
 #include "MovementActions.h"
 #include "NewRpgAction.h"
@@ -56,6 +52,7 @@
 #include "NewRpgDoGather.h"
 #include "NewRpgDoJoin.h"
 #include "NewRpgOutdoorPvP.h"
+#include "NewRpgQuestGuard.h"
 #include "NewRpgVisitAction.h"
 #include "OutfitAction.h"
 #include "PetsAction.h"
@@ -72,6 +69,7 @@
 #include "RpgSubActions.h"
 #include "RtiAction.h"
 #include "SayAction.h"
+#include "SearchTacticStrategy.h"
 #include "ShareQuestAction.h"
 #include "StayActions.h"
 #include "StrandActions.h"
@@ -143,13 +141,7 @@ public:
         creators["cc retarget"] = &ActionContext::cc_retarget;
         creators["pvp trinket"] = &ActionContext::pvp_trinket;
         creators["dispel cc on party"] = &ActionContext::dispel_cc_on_party;
-        creators["self defensive"] = &ActionContext::self_defensive;
-        creators["regain los"] = &ActionContext::regain_los;
-        creators["break los"] = &ActionContext::break_los;
-        creators["pillar step"] = &ActionContext::pillar_step;
-        creators["kite step"] = &ActionContext::kite_step;
-        creators["prep drink"] = &ActionContext::prep_drink;
-        creators["safe drink"] = &ActionContext::safe_drink;
+        creators["search hidden"] = &ActionContext::search_hidden;
         creators["flee attackers"] = &ActionContext::flee_attackers;
         creators["keep at hand"] = [](PlayerbotAI* botAI) { return new KeepAtHandAction(botAI); };
         creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
@@ -314,6 +306,7 @@ public:
         creators["new rpg wander random"] = &ActionContext::new_rpg_wander_random;
         creators["new rpg wander npc"] = &ActionContext::new_rpg_wander_npc;
         creators["new rpg do quest"] = &ActionContext::new_rpg_do_quest;
+        creators["guard quest scene"] = &ActionContext::guard_quest_scene;
         creators["new rpg attack quest target"] = &ActionContext::new_rpg_attack_quest_target;
         creators["kill on the way"] = &ActionContext::kill_on_the_way;
         creators["new rpg travel flight"] = &ActionContext::new_rpg_travel_flight;
@@ -400,13 +393,7 @@ private:
     static Action* cc_retarget(PlayerbotAI* botAI) { return new CcRetargetAction(botAI); }
     static Action* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketAction(botAI); }
     static Action* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyAction(botAI); }
-    static Action* self_defensive(PlayerbotAI* botAI) { return new SelfDefensiveAction(botAI); }
-    static Action* regain_los(PlayerbotAI* botAI) { return new RegainLosAction(botAI); }
-    static Action* break_los(PlayerbotAI* botAI) { return new BreakLosAction(botAI); }
-    static Action* pillar_step(PlayerbotAI* botAI) { return new PillarStepAction(botAI); }
-    static Action* kite_step(PlayerbotAI* botAI) { return new KiteStepAction(botAI); }
-    static Action* prep_drink(PlayerbotAI* botAI) { return new PrepDrinkAction(botAI); }
-    static Action* safe_drink(PlayerbotAI* botAI) { return new SafeDrinkAction(botAI); }
+    static Action* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenAction(botAI); }
     static Action* flee_attackers(PlayerbotAI* botAI) { return new FleeAttackersAction(botAI); }
     static Action* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatAction(botAI); }
     static Action* dps_aoe(PlayerbotAI* botAI) { return new DpsAoeAction(botAI); }
@@ -561,6 +548,7 @@ private:
     static Action* new_rpg_wander_random(PlayerbotAI* botAI) { return new NewRpgWanderRandomAction(botAI); }
     static Action* new_rpg_wander_npc(PlayerbotAI* botAI) { return new NewRpgWanderNpcAction(botAI); }
     static Action* new_rpg_do_quest(PlayerbotAI* botAI) { return new NewRpgDoQuestAction(botAI); }
+    static Action* guard_quest_scene(PlayerbotAI* botAI) { return new GuardQuestSceneAction(botAI); }
     static Action* new_rpg_attack_quest_target(PlayerbotAI* botAI) { return new NewRpgAttackQuestTargetAction(botAI); }
     static Action* kill_on_the_way(PlayerbotAI* botAI) { return new KillOnTheWayAction(botAI); }
     static Action* new_rpg_travel_flight(PlayerbotAI* botAI) { return new NewRpgTravelFlightAction(botAI); }

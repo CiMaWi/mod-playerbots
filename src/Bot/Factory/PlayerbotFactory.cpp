@@ -90,7 +90,14 @@ enum RoguePoisonId
     DEADLY_POISON_VII = 22054,
     DEADLY_POISON_VIII = 43232,
     DEADLY_POISON_IX = 43233,
-    CRIPPLING_POISON = 3775
+    CRIPPLING_POISON = 3775,
+    WOUND_POISON = 10918,
+    WOUND_POISON_II = 10920,
+    WOUND_POISON_III = 10921,
+    WOUND_POISON_IV = 10922,
+    WOUND_POISON_V = 22055,
+    WOUND_POISON_VI = 43234,
+    WOUND_POISON_VII = 43235
 };
 
 enum SharpeningStoneId
@@ -1212,6 +1219,14 @@ void PlayerbotFactory::InitConsumables()
                 break;
             }
             // against players (UseBuffsStrategy.cpp, BuffBot::slows)
+            for (uint32 itemId : {WOUND_POISON_VII, WOUND_POISON_VI, WOUND_POISON_V, WOUND_POISON_IV, WOUND_POISON_III,
+                                  WOUND_POISON_II, WOUND_POISON})
+                if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId))
+                    if (proto->RequiredLevel <= level)
+                    {
+                        items.push_back({itemId, 20});
+                        break;
+                    }
             if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(CRIPPLING_POISON))
                 if (proto->RequiredLevel <= level)
                     items.push_back({CRIPPLING_POISON, 20});
@@ -4957,7 +4972,14 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
                                     DEADLY_POISON_IV,
                                     DEADLY_POISON_III,
                                     DEADLY_POISON_II,
-                                    DEADLY_POISON};
+                                    DEADLY_POISON,
+                                    WOUND_POISON_VII,
+                                    WOUND_POISON_VI,
+                                    WOUND_POISON_V,
+                                    WOUND_POISON_IV,
+                                    WOUND_POISON_III,
+                                    WOUND_POISON_II,
+                                    WOUND_POISON};
 
     for (Item* item : items)
     {

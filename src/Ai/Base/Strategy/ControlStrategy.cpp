@@ -141,12 +141,20 @@ void CcRefreshTable(Player* bot, CcBotState& state, uint32 nowMs)
     state.TableBuiltMs = nowMs;
 }
 
+// The form test as Spell::CheckCast makes it: an aura may lift it (metamorphosis for the warlock's controls)
+bool CcFormTakes(Player const* bot, SpellInfo const* info)
+{
+    for (AuraEffect const* const ignore : bot->GetAuraEffectsByType(SPELL_AURA_MOD_IGNORE_SHAPESHIFT))
+        if (ignore->IsAffectedOnSpell(info))
+            return true;
+
+    return info->CheckShapeshift(bot->GetShapeshiftForm()) == SPELL_CAST_OK;
+}
+
 // The rows the bot can start now: known, off cooldown, not waiting after a failed cast, a finisher with combo points
-// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell with Stances only in a
-// form the core accepts (G4d: bash in bear form, maim in cat form; the bot does not shift for a CC, and a failed cast
-// would back the row off). The test holds for every such row: sap and cheap shot need stealth (PickCc's NeedsStealth
-// already asked for it; Shadow Dance's IGNORE_SHAPESHIFT is not honoured), hibernate is not ready in a feral form;
-// psychic scream and shackle undead carry ALLOW_WHILE_NOT_SHAPESHIFTED and stay ready
+// on some target (comboMask; CcComboRowsOn keeps it only with points on the CC target), a spell the core takes in the
+// bot's form (CcFormTakes: bash in bear form, maim in cat form; a refused cast would back the row off). A druid does
+// not leave the tree of life for a control: measured, it heals less by more than the control is worth
 CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& comboMask)
 {
     comboMask = 0;
@@ -162,7 +170,7 @@ CcRowMask CcReadyRows(Player* bot, CcBotState& state, uint32 nowMs, CcRowMask& c
             continue;
 
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
-        if (!info || (info->Stances && info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK))
+        if (!info || !CcFormTakes(bot, info))
             continue;
 
         if (info->NeedsComboPoints())
@@ -1113,6 +1121,97 @@ bool CcReadyTrigger::IsActive()
     return true;
 }
 
+// The trigger's tests in its order, without reach and sight; a change there belongs here too
+CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
+{
+    BotTactics& tactics = botAI->GetTactics();
+    CcBotState const& kept = tactics.GetCcState();
+    Player* const bot = botAI->GetBot();
+    if (!kept.TableBuilt || !kept.KnownMask || !bot->IsAlive() || !tactics.TacticActive(TacticId::Cc))
+        return {};
+
+    // The shared helpers note what they find in the state: here in a copy
+    CcBotState state = kept;
+    uint32 const nowMs = getMSTime();
+    if (underway)
+        state.FailedMask = 0;
+
+    CcRowMask comboMask = 0;
+    CcRowMask ready = CcReadyRows(bot, state, nowMs, comboMask);
+    // Nobody walks up to an enemy for a control round himself
+    ready &= ~(comboMask | CC_SELF_AOE_ROWS);
+    for (uint8 index = 0; index < CC_OPTION_COUNT; ++index)
+    {
+        CcRowMask const bit = CcOptionBit(index);
+        if (!(ready & bit))
+            continue;
+
+        // The last test is not the trigger's: without the mana the walk would be for nothing
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(state.KnownSpell[index]);
+        bool const needsForm = info->Stances && !info->HasAttribute(SPELL_ATTR2_ALLOW_WHILE_NOT_SHAPESHIFTED);
+        if (CC_OPTIONS[index].NeedsStealth || needsForm || botAI->LeftOutSpell(info->Id) ||
+            (info->PowerType == POWER_MANA &&
+             info->CalcPowerCost(bot, info->GetSchoolMask()) > static_cast<int32>(bot->GetPower(POWER_MANA))))
+            ready &= ~bit;
+    }
+
+    if (!ready)
+        return {};
+
+    CcTargetPick pick;
+    float const reach = CcLongestReach(state, ready);
+    if (!CcMoonTarget(botAI, bot, pick))
+    {
+        pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach);
+        if (!pick.unit)
+            pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach + farther);
+    }
+    Unit* const target = pick.unit;
+    CcParams const& params = state.Params;
+    if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
+        CcUnitControlled(target) || CcTeamBehind(bot, params) || CcHealerNeeded(bot))
+        return {};
+
+    CcConfig const& config = sPlayerbotAIConfig.TacticCc;
+    if (params.Chains && config.CcChainEnable && CcTeamCastingCcAt(bot, target->GetGUID()))
+        return {};
+
+    Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    bool const killWindow =
+        current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
+    if (!underway && CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
+        return {};
+
+    CcPickInput input;
+    input.ReadyMask = ready;
+    input.TargetIsPlayer = target->IsPlayer();
+    input.DrAsPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+    input.CreatureType = static_cast<uint8>(target->GetCreatureType());
+    input.DistanceYards = bot->GetDistance(target);
+    input.TargetInCombat = target->IsInCombat();
+    input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
+    input.ControlOnly = pick.onMoon;
+    input.TeamDotOn =
+        config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
+        botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
+    if (params.DrAware)
+        input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
+
+    // A row that reaches the target already is the one the trigger would pick
+    int8 row = PickCc(input, state.Spells, params);
+    float const between = bot->GetExactDist(target) - input.DistanceYards;
+    if (row == CC_NO_ROW)
+    {
+        input.DistanceYards = 0.0f;
+        row = PickCc(input, state.Spells, params);
+    }
+
+    if (row == CC_NO_ROW)
+        return {};
+
+    return {target->GetGUID(), state.KnownSpell[row], CcLongestReach(state, CcOptionBit(row)) + between};
+}
+
 Unit* TeamCcAction::GetTarget()
 {
     CcBotState& state = botAI->GetTactics().GetCcState();
@@ -1159,6 +1258,11 @@ bool TeamCcAction::Execute(Event /*event*/)
     state.TeamCcCasting = false;
     if (!cast)
     {
+        // Refused before the core saw it: the bot still walks or turns to the target (PlayerbotAI::CastSpell). The next
+        // try goes out
+        if (botAI->LastPrepareResult() < 0)
+            return false;
+
         state.FailedMask |= CcOptionBit(static_cast<uint8>(row));
         state.FailedUntilMs = getMSTime() + CC_FAILED_BACKOFF_MS;
         return false;

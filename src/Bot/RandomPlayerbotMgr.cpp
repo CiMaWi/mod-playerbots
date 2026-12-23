@@ -21,11 +21,13 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "ArenaJoins.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BotArenaTeams.h"
 #include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
@@ -81,7 +83,6 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "RpgNavMeshSnap.h"
-#include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SidePlan.h"
 #include "StallLog.h"
@@ -1097,9 +1098,17 @@ uint32 RandomPlayerbotMgr::RemoveRandomBots()
         removeHorde = std::min(removeHorde, toRemove - budgetAlliance);
     }
 
-    // playerBots is ordered by GUID, so without a shuffle the lowest GUIDs would always be the ones logged out.
+    // playerBots is ordered by GUID, so without a shuffle the lowest GUIDs would always be the ones logged out. While
+    // the population rotates, its schedule says whose turn it is.
     std::shuffle(allianceBots.begin(), allianceBots.end(), RandomEngine::Instance());
     std::shuffle(hordeBots.begin(), hordeBots.end(), RandomEngine::Instance());
+    if (Population::IsRotation())
+    {
+        auto const before = [](ObjectGuid a, ObjectGuid b)
+        { return Population::LogoutBefore(a.GetCounter(), b.GetCounter()); };
+        std::sort(allianceBots.begin(), allianceBots.end(), before);
+        std::sort(hordeBots.begin(), hordeBots.end(), before);
+    }
 
     std::vector<ObjectGuid> toLogout;
     toLogout.insert(toLogout.end(), allianceBots.begin(), allianceBots.begin() + removeAlliance);
@@ -1150,7 +1159,6 @@ uint32 RandomPlayerbotMgr::GetScheduledBotCount()
 void RandomPlayerbotMgr::LoadBattleMastersCache()
 {
     BattleMastersCache.clear();
-    BattleMasterSpawnIds.clear();
 
     LOG_INFO("playerbots", "Loading Battlemasters Cache...");
 
@@ -1167,16 +1175,7 @@ void RandomPlayerbotMgr::LoadBattleMastersCache()
         Field* fields = result->Fetch();
         uint32 entry = fields[0].Get<uint32>();
         battleMasterEntries.emplace_back(entry, fields[1].Get<uint32>());
-        BattleMasterSpawnIds.emplace(entry, 0);
     } while (result->NextRow());
-
-    // Resolve every entry to its first spawn once; 0 marks entries with no static spawn.
-    for (auto const& [spawnId, creatureData] : sObjectMgr->GetAllCreatureData())
-    {
-        auto spawnIt = BattleMasterSpawnIds.find(creatureData.id);
-        if (spawnIt != BattleMasterSpawnIds.end() && !spawnIt->second)
-            spawnIt->second = spawnId;
-    }
 
     uint32 count = 0;
 
@@ -1750,8 +1749,7 @@ namespace
 // The lifecycle kind of a random bot (LifecycleRules.h): on a living world every random bot is persistent
 LifecycleRules::Kind RandomBotKind()
 {
-    return LifecycleRules::KindOf(BotKind::LivingWorld(), sPlayerbotAIConfig.ArenaOnly.Enable,
-                                  LadderMgr::Instance().IsHostedOnly());
+    return LifecycleRules::KindOf(BotKind::LivingWorld(), sPlayerbotAIConfig.ArenaOnly.Enable);
 }
 }  // namespace
 
@@ -1819,8 +1817,7 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
         }
 
         // do not randomize or teleport immediately after server start (prevent lagging). The events follow the bot's
-        // kind (LifecycleRules::AtLogin): an arena ladder server never randomizes, its bots are ladder members whose
-        // levels, talents and gear come with them from main
+        // kind (LifecycleRules::AtLogin); on an arena-only server ProcessBot leaves a bot at the minimum level as it is
         LifecycleRules::LoginSchedule const login = LifecycleRules::AtLogin(kind);
         if (login.randomize && !GetEventValue(bot, "randomize"))
         {
@@ -2330,10 +2327,11 @@ void RandomPlayerbotMgr::InitArenaTeams()
 
     RandomPlayerbotFactory::LoadArenaTeamData();
 
-    LOG_INFO("playerbots", "Bot arena teams: 2v2={}/{}, 3v3={}/{}, 5v5={}/{}",
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_2v2), sPlayerbotAIConfig.RandomBotArenaTeam2v2Count,
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_3v3), sPlayerbotAIConfig.RandomBotArenaTeam3v3Count,
-             RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_5v5), sPlayerbotAIConfig.RandomBotArenaTeam5v5Count);
+    BotArenaTeams const& teams = BotArenaTeams::Instance();
+    LOG_INFO("playerbots", "World bot arena teams: 2v2={}/{}, 3v3={}/{}, 5v5={}/{}",
+             teams.Count(ARENA_TYPE_2v2, ArenaTeamPurpose::World), sPlayerbotAIConfig.RandomBotArenaTeam2v2Count,
+             teams.Count(ARENA_TYPE_3v3, ArenaTeamPurpose::World), sPlayerbotAIConfig.RandomBotArenaTeam3v3Count,
+             teams.Count(ARENA_TYPE_5v5, ArenaTeamPurpose::World), sPlayerbotAIConfig.RandomBotArenaTeam5v5Count);
 }
 
 void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot)
@@ -4588,90 +4586,6 @@ void RandomPlayerbotMgr::Remove(Player* bot)
     PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<BotLogoutOperation>(owner));
 }
 
-CreatureData const* RandomPlayerbotMgr::GetCreatureDataByEntry(uint32 entry)
-{
-    if (entry != 0)
-    {
-        for (auto const& itr : sObjectMgr->GetAllCreatureData())
-            if (itr.second.id == entry)
-                return &itr.second;
-    }
-
-    return nullptr;
-}
-
-ObjectGuid RandomPlayerbotMgr::GetBattleMasterGUID(Player* bot, BattlegroundTypeId bgTypeId)
-{
-    ObjectGuid battleMasterGUID = ObjectGuid::Empty;
-
-    TeamId team = bot->GetTeamId();
-    std::vector<uint32> Bms;
-
-    // find, not operator[]: several map threads read the cache at once
-    for (TeamId const side : {team, TEAM_NEUTRAL})
-    {
-        auto const byType = BattleMastersCache.find(side);
-        if (byType == BattleMastersCache.end())
-            continue;
-
-        auto const entries = byType->second.find(bgTypeId);
-        if (entries != byType->second.end())
-            Bms.insert(Bms.end(), entries->second.begin(), entries->second.end());
-    }
-
-    if (Bms.empty())
-        return battleMasterGUID;
-
-    float dist1 = FLT_MAX;
-
-    for (auto i = begin(Bms); i != end(Bms); ++i)
-    {
-        CreatureData const* data = nullptr;
-        auto spawnIt = BattleMasterSpawnIds.find(*i);
-        if (spawnIt == BattleMasterSpawnIds.end())
-            data = sRandomPlayerbotMgr.GetCreatureDataByEntry(*i);
-        else if (spawnIt->second)
-            data = sObjectMgr->GetCreatureData(spawnIt->second);
-
-        // Before GetUnit, which reads the spawn's map: another map can be updating on its own thread
-        if (!data || data->mapid != bot->GetMapId())
-            continue;
-
-        Unit* Bm = PlayerbotAI::GetUnit(data);
-        if (!Bm)
-            continue;
-
-        // return first available guid on map if queue from anywhere
-        if (!BattlegroundMgr::IsArenaType(bgTypeId))
-        {
-            battleMasterGUID = Bm->GetGUID();
-            break;
-        }
-
-        AreaTableEntry const* zone = sAreaTableStore.LookupEntry(Bm->GetZoneId());
-        if (!zone)
-            continue;
-
-        if (zone->team == 4 && bot->GetTeamId() == TEAM_ALLIANCE)
-            continue;
-
-        if (zone->team == 2 && bot->GetTeamId() == TEAM_HORDE)
-            continue;
-
-        if (Bm->getDeathState() == DeathState::Dead)
-            continue;
-
-        float dist2 = ServerFacade::instance().GetDistance2d(bot, data->posX, data->posY);
-        if (dist2 < dist1)
-        {
-            dist1 = dist2;
-            battleMasterGUID = Bm->GetGUID();
-        }
-    }
-
-    return battleMasterGUID;
-}
-
 namespace
 {
 // Playerbots.ArenaOnly.SpreadContinents: three safe spots per continent and faction (the faction's cities and towns or
@@ -4797,32 +4711,11 @@ std::atomic<uint64> arenaOnlyJoinsSent{0};
 std::atomic<uint64> arenaOnlyJoinsNotReady{0};
 std::atomic<uint64> arenaOnlyInvitesAccepted{0};
 std::atomic<uint64> arenaOnlyHonorKills{0};
-std::atomic<uint64> arenaOnlyNoBattlemaster{0};
-// Captains of a standing arena group (any server): joins held back for a busy member, and the waits they made (first
-// held join -> the group queues), keyed by captain
-std::atomic<uint64> arenaPartnerBusy{0};
-std::atomic<uint64> arenaPartnerWaits{0};
-std::atomic<uint64> arenaPartnerWaitMsTotal{0};
-std::atomic<uint32> arenaPartnerWaitMsMax{0};
-std::array<std::atomic<uint64>, 6> arenaPartnerWaitBuckets{};
-std::atomic<uint32> arenaPartnerBusyLogged{0};
-// Releases dropped as stale: the captain's last held join lies more than ArenaPartnerHoldGapMs back (its group
-// dissolved or re-formed through the non-standing path meanwhile), so the time since its first hold is no wait
-std::atomic<uint64> arenaPartnerStale{0};
-// A held captain retries every bg join check (about 2 s); a longer gap between two holds means a new hold
-constexpr uint32 ArenaPartnerHoldGapMs = 60 * IN_MILLISECONDS;
-struct ArenaPartnerHold
-{
-    uint32 first;
-    uint32 last;
-};
-std::mutex arenaPartnerBusyLock;
-std::unordered_map<ObjectGuid::LowType, ArenaPartnerHold> arenaPartnerBusySince;
 // .playerbots arenaonly force join (console, world thread only): the captain, its partner given a battleground id of
-// no battleground, and the held-join count before
+// no battleground, and the count of refused joins before
 ObjectGuid arenaOnlyForcedCaptain;
 ObjectGuid arenaOnlyForcedPartner;
-uint64 arenaOnlyForcedBusyBefore = 0;
+uint64 arenaOnlyForcedRefusedBefore = 0;
 // .playerbots arenaonly force bg (console, world thread only): the bot given a battleground id of no battleground,
 // and its strategy lists before
 constexpr uint32 ArenaOnlyForcedBattlegroundId = 0xFFFFFFF0;
@@ -4846,83 +4739,13 @@ void RandomPlayerbotMgr::NoteArenaOnlyIdle(uint32 ms)
     ++arenaOnlyIdleBuckets[bucket];
 }
 
-void RandomPlayerbotMgr::NoteArenaOnlyJoin(bool sent) { ++(sent ? arenaOnlyJoinsSent : arenaOnlyJoinsNotReady); }
+void RandomPlayerbotMgr::NoteArenaOnlyJoin(bool sent)
+{
+    if (sPlayerbotAIConfig.ArenaOnly.Enable)
+        ++(sent ? arenaOnlyJoinsSent : arenaOnlyJoinsNotReady);
+}
 
 void RandomPlayerbotMgr::NoteArenaOnlyInviteAccepted() { ++arenaOnlyInvitesAccepted; }
-
-void RandomPlayerbotMgr::NoteArenaOnlyNoBattlemaster() { ++arenaOnlyNoBattlemaster; }
-
-void RandomPlayerbotMgr::NoteArenaGroupReady(Player* captain, Player* busyMember)
-{
-    uint32 const now = getMSTime();
-    ObjectGuid::LowType const key = captain->GetGUID().GetCounter();
-    if (busyMember)
-    {
-        ++arenaPartnerBusy;
-        bool first = false;
-        {
-            std::lock_guard<std::mutex> guard(arenaPartnerBusyLock);
-            auto const [it, added] = arenaPartnerBusySince.try_emplace(key, ArenaPartnerHold{now, now});
-            first = added;
-            if (!added)
-            {
-                // an old entry of a hold that ended without the group queueing: this is a new hold
-                if (getMSTimeDiff(it->second.last, now) > ArenaPartnerHoldGapMs)
-                {
-                    it->second.first = now;
-                    first = true;
-                }
-
-                it->second.last = now;
-            }
-        }
-
-        // the member may stand on another map: only plain fields are read
-        if (!first || !sPlayerbotAIConfig.ArenaOnly.Enable || arenaPartnerBusyLogged.fetch_add(1) >= 200)
-            return;
-
-        LOG_INFO(
-            "playerbots",
-            "ARENA partner busy: captain {} holds its join for {}: map {} instance {}, battleground id {} type {}, "
-            "queued {}, free queue slot {}, alive {}, teleporting {}, in world {} (first 200 of a start)",
-            captain->GetName(), busyMember->GetName(), busyMember->GetMapId(), busyMember->GetInstanceId(),
-            busyMember->GetBattlegroundId(), uint32(busyMember->GetBattlegroundTypeId()),
-            busyMember->InBattlegroundQueue(), busyMember->HasFreeBattlegroundQueueId(), busyMember->IsAlive(),
-            busyMember->IsBeingTeleported(), busyMember->IsInWorld());
-        return;
-    }
-
-    uint32 since = 0;
-    {
-        std::lock_guard<std::mutex> guard(arenaPartnerBusyLock);
-        auto const it = arenaPartnerBusySince.find(key);
-        if (it == arenaPartnerBusySince.end())
-            return;
-
-        ArenaPartnerHold const hold = it->second;
-        arenaPartnerBusySince.erase(it);
-        if (getMSTimeDiff(hold.last, now) > ArenaPartnerHoldGapMs)
-        {
-            ++arenaPartnerStale;
-            return;
-        }
-
-        since = hold.first;
-    }
-
-    uint32 const ms = getMSTimeDiff(since, now);
-    ++arenaPartnerWaits;
-    arenaPartnerWaitMsTotal += ms;
-    uint32 max = arenaPartnerWaitMsMax.load();
-    while (ms > max && !arenaPartnerWaitMsMax.compare_exchange_weak(max, ms))
-        max = arenaPartnerWaitMsMax.load();
-
-    size_t bucket = 0;
-    while (bucket < 5 && ms >= ArenaOnlyIdleBucketSeconds[bucket] * IN_MILLISECONDS)
-        ++bucket;
-
-    ++arenaPartnerWaitBuckets[bucket];
-}
 
 bool RandomPlayerbotMgr::ArenaOnlyOnMatchMap(Player* bot)
 {
@@ -5088,8 +4911,8 @@ bool RandomPlayerbotMgr::HandleArenaOnlyForceCommand(ChatHandler* handler, char 
     }
 
     // "join": the first call gives the partner of a waiting captain with a standing group a battleground id of no
-    // battleground (a member still in its last match); the second (a few seconds later) checks that the captain held
-    // its join (count up, not queued) and clears the id
+    // battleground (a member still in its last match); the second (a few seconds later) checks that the core
+    // refused the join (count up, not queued) and clears the id
     if (mode == "join" && arenaOnlyForcedCaptain.IsEmpty())
     {
         for (auto const& [guid, bot] : sRandomPlayerbotMgr.playerBots)
@@ -5118,7 +4941,7 @@ bool RandomPlayerbotMgr::HandleArenaOnlyForceCommand(ChatHandler* handler, char 
                                            PLAYER_MAX_BATTLEGROUND_QUEUES, false, false, partner->GetTeamId());
                 arenaOnlyForcedCaptain = bot->GetGUID();
                 arenaOnlyForcedPartner = partner->GetGUID();
-                arenaOnlyForcedBusyBefore = arenaPartnerBusy.load();
+                arenaOnlyForcedRefusedBefore = ArenaJoins::Instance().Refused();
                 handler->PSendSysMessage(
                     "ARENAONLY force join: captain {} of team #{} ({}v{}), partner {} has battleground id {} (no such "
                     "battleground); run \"force join\" again in a few seconds",
@@ -5150,12 +4973,12 @@ bool RandomPlayerbotMgr::HandleArenaOnlyForceCommand(ChatHandler* handler, char 
             return true;
         }
 
-        uint64 const held = arenaPartnerBusy.load() - arenaOnlyForcedBusyBefore;
+        uint64 const refused = ArenaJoins::Instance().Refused() - arenaOnlyForcedRefusedBefore;
         bool const captainQueued = captain->InBattlegroundQueue();
         handler->PSendSysMessage(
-            "ARENAONLY force join: {} - captain {}: joins held {} (all captains), captain queued {}, partner id kept "
+            "ARENAONLY force join: {} - captain {}: joins refused {} (all captains), captain queued {}, partner id kept "
             "{}; id cleared",
-            held && !captainQueued && idKept ? "PASS" : "FAIL", captain->GetName(), held, captainQueued, idKept);
+            refused && !captainQueued && idKept ? "PASS" : "FAIL", captain->GetName(), refused, captainQueued, idKept);
         return true;
     }
 
@@ -5221,15 +5044,7 @@ bool RandomPlayerbotMgr::HandleArenaOnlyStatusCommand(ChatHandler* handler, char
     handler->PSendSysMessage(
         "ARENAONLY: honorable kills outside an arena {} (gain taken back; one \"ARENAONLY honor kill\" log line each)",
         arenaOnlyHonorKills.load());
-    uint64 const waits = arenaPartnerWaits.load();
-    handler->PSendSysMessage(
-        "ARENAONLY: joins held for a busy partner {} (the core would drop them), waits {}, mean {} ms, max {} ms, "
-        "under 5/10/20/40/80 s and over {}/{}/{}/{}/{}/{}, stale holds dropped {}; arena joins without a battlemaster "
-        "on the map {}",
-        arenaPartnerBusy.load(), waits, waits ? arenaPartnerWaitMsTotal.load() / waits : 0,
-        arenaPartnerWaitMsMax.load(), arenaPartnerWaitBuckets[0].load(), arenaPartnerWaitBuckets[1].load(),
-        arenaPartnerWaitBuckets[2].load(), arenaPartnerWaitBuckets[3].load(), arenaPartnerWaitBuckets[4].load(),
-        arenaPartnerWaitBuckets[5].load(), arenaPartnerStale.load(), arenaOnlyNoBattlemaster.load());
+    handler->PSendSysMessage("ARENAONLY: arena joins: {}", ArenaJoins::Instance().StatusText());
     return true;
 }
 

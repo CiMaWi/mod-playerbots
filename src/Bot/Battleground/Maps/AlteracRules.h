@@ -7,6 +7,9 @@
 #ifndef PLAYERBOTS_ALTERACRULES_H
 #define PLAYERBOTS_ALTERACRULES_H
 
+#include <limits>
+#include <utility>
+
 #include "SideTasks.h"
 
 // What a side of Alterac Valley does, from what every player's map shows. Free of game types
@@ -135,7 +138,10 @@ public:
         }
 
         if (GoesForBoss())
+        {
+            _gathering.WentIn = false;
             AddBoss();
+        }
         else
             Attack();
 
@@ -198,18 +204,23 @@ private:
     // Five for each of three places meet the same enemies one after the other
     void WinBackAsOne()
     {
-        size_t const before = _tasks.size();
+        auto const before = static_cast<std::ptrdiff_t>(_tasks.size());
         for (Node const& node : _field.Ours)
             WinBack(node);
 
-        auto const first = _tasks.begin() + static_cast<std::ptrdiff_t>(before);
+        // Who holds a place we are taking back stays there
+        auto const isHeld = [](Task const& task) { return task.Key.Kind == TaskKind::HoldAssault; };
+        auto const first = std::stable_partition(_tasks.begin() + before, _tasks.end(), isHeld);
         if (std::distance(first, _tasks.end()) < 2)
             return;
 
-        // A tower before a graveyard, then the one whose time runs out first: those behind it can still be reached
+        // A tower before a graveyard, then the one whose time runs out first: those behind it can still be reached.
+        // One that is theirs already has no time left to run
+        auto const turnsAt = [](Task const& task)
+        { return task.EndsAtMs ? task.EndsAtMs : std::numeric_limits<uint32_t>::max(); };
         auto const next =
-            std::ranges::min_element(first, _tasks.end(), [](Task const& a, Task const& b)
-                                     { return std::pair(-a.Worth, a.EndsAtMs) < std::pair(-b.Worth, b.EndsAtMs); });
+            std::ranges::min_element(first, _tasks.end(), [&](Task const& a, Task const& b)
+                                     { return std::pair(-a.Worth, turnsAt(a)) < std::pair(-b.Worth, turnsAt(b)); });
         std::iter_swap(first, next);
         _tasks.erase(first + 1, _tasks.end());
     }
@@ -348,6 +359,7 @@ private:
 
     void GoForCaptain()
     {
+        bool const wentIn = std::exchange(_gathering.WentIn, false);
         if (!_field.Captain || _state.NowMs < _gathering.NotBeforeMs)
             return;
 
@@ -368,7 +380,7 @@ private:
         auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
         auto const isSent = [&](Member const& member) { return member.Holds == key; };
         int const fewest = (needed + 1) / 2;
-        _gathering.WentIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, _gathering.WentIn ? fewest : needed, isOfGroup);
+        _gathering.WentIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, wentIn ? fewest : needed, isOfGroup);
         if (_gathering.WentIn || !GoesIn(*_field.Captain, NEAR_CAPTAIN, 1, isSent))
             _gathering.FirstMs.reset();
         else if (!_gathering.FirstMs)
@@ -378,11 +390,13 @@ private:
             // Worthier tasks have taken the others
             if (!GoesIn(*_field.Captain, NEAR_CAPTAIN, fewest, isOfGroup))
             {
-                _gathering = {.NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs};
+                _gathering = {};
+                _gathering.NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs;
                 return;
             }
 
-            _gathering = {.WentIn = true};
+            _gathering = {};
+            _gathering.WentIn = true;
         }
 
         AddGroup(CAPTAIN, _gathering.WentIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);

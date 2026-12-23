@@ -7,6 +7,7 @@
 #include "ArenaTeamActions.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamMgr.h"
+#include "LoadoutGrantRules.h"
 #include "PlayerbotOperations.h"
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
@@ -46,9 +47,14 @@ bool ArenaTeamAcceptAction::Execute(Event event)
 
     bool accept = true;
 
-    if (bot->GetArenaTeamId(at->GetSlot()))
+    // A random bot is in one arena team, whatever its size
+    bool inTeam = bot->GetArenaTeamId(at->GetSlot()) != 0;
+    if (sRandomPlayerbotMgr.IsRandomBot(bot))
+        for (uint8 slot = 0; slot < LoadoutGrantRules::ARENA_TEAM_SLOTS; ++slot)
+            inTeam = inTeam || bot->GetArenaTeamId(slot) != 0;
+
+    if (inTeam)
     {
-        // bot is already in an arena team
         std::string text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
             "arena_team_already_in_team", "Sorry, I am already in such team", {});
         bot->Say(text, LANG_UNIVERSAL);

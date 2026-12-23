@@ -237,6 +237,7 @@ void TestMeeting()
     auto const crowds = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X > 100 ? 4 : 1)}; };
     Check(BackTo({0, 0}, 3, {{30, 0}, {-90, 0}, {-60, 0}}, crowds)->X == -60, "back to the nearest out of the meeting");
     Check(!BackTo({60, 0}, 3, {{120, 0}, {70, 0}}, crowds), "not to people who stand among more");
+    Check(MayTurn(1, false) && MayTurn(2, true) && !MayTurn(2, false), "twice, and the second time to its end");
     Check(!BackTo({0, 0}, 3, {{-300, 0}}, crowds), "nor across the whole map");
     Check(turns(1, 2, 1) && turns(3, 5, 2), "it turns back before more than it can take on");
     Check(!turns(2, 2, 1) && !turns(3, 4, 2), "even, or fewer than the margin, it goes on");

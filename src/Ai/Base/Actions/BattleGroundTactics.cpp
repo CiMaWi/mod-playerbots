@@ -35,6 +35,7 @@
 #include "GameObject.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "HiddenMemory.h"
 #include "IVMapMgr.h"
 #include "IsleRules.h"
 #include "LastMovementValue.h"
@@ -1566,7 +1567,7 @@ bool BGTactics::FinishWsgJump()
     {
         auto const [points, landing] = WsgLedge(team);
         Position const& at = points[landing];
-        constexpr float ofThisLedge = 30.0f;
+        constexpr float ofThisLedge = 35.0f;
         if (bot->GetExactDist(at) > ofThisLedge)
             continue;
         ClearWsgRoute();
@@ -1647,26 +1648,42 @@ BGTactics::WsgJumpResult BGTactics::WsJumpDown()
     return moved ? WsgJumpResult::Moved : WsgJumpResult::Blocked;
 }
 
+// From the start platform down in two jumps: from the second place to the third, from the fourth to the last
+Position const EY_HORDE_JUMPS[] = {
+    EY_WAITING_POS_HORDE,
+    {1838.007f, 1539.856f, 1253.383f},
+    {1846.264f, 1535.062f, 1240.796f},
+    {1849.813f, 1527.303f, 1237.262f},
+    {1849.041f, 1518.884f, 1223.624f},
+};
+Position const EY_ALLIANCE_JUMPS[] = {
+    EY_WAITING_POS_ALLIANCE,           {2492.955f, 1597.769f, 1254.828f}, {2484.601f, 1598.209f, 1244.344f},
+    {2478.424f, 1609.539f, 1238.651f}, {2475.926f, 1619.658f, 1218.706f},
+};
+
+bool BGTactics::FinishEyeJump()
+{
+    if (!bot->IsAlive() || !bot->movespline->Finalized())
+        return false;
+
+    auto const spot = [](Position const& at)
+    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
+    Position const* const jumps = bot->GetTeamId() == TEAM_HORDE ? EY_HORDE_JUMPS : EY_ALLIANCE_JUMPS;
+    for (uint32 const landing : {2, 4})
+    {
+        Position const& to = jumps[landing];
+        if (BgSide::HangsBetween(spot(jumps[landing - 1]), spot(to), spot(bot->GetPosition())))
+            return JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
+    }
+    return false;
+}
+
 bool BGTactics::eyJumpDown()
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg)
         return false;
-    Position const hordeJumpPositions[] = {
-        EY_WAITING_POS_HORDE,
-        {1838.007f, 1539.856f, 1253.383f},
-        {1846.264f, 1535.062f, 1240.796f},
-        {1849.813f, 1527.303f, 1237.262f},
-        {1849.041f, 1518.884f, 1223.624f},
-    };
-    Position const allianceJumpPositions[] = {
-        EY_WAITING_POS_ALLIANCE,
-        {2492.955f, 1597.769f, 1254.828f},
-        {2484.601f, 1598.209f, 1244.344f},
-        {2478.424f, 1609.539f, 1238.651f},
-        {2475.926f, 1619.658f, 1218.706f},
-    };
-    Position const* positons = bot->GetTeamId() == TEAM_HORDE ? hordeJumpPositions : allianceJumpPositions;
+    Position const* positons = bot->GetTeamId() == TEAM_HORDE ? EY_HORDE_JUMPS : EY_ALLIANCE_JUMPS;
     {
         if (bot->GetDistance(positons[0]) < 16.0f)
         {
@@ -1855,6 +1872,10 @@ bool BGTactics::Execute(Event /*event*/)
 
     if (getName() == "check flag")
     {
+        // In combat too, where nothing else brings it down: a jump broken off leaves it in the air
+        if (bgType == BATTLEGROUND_EY && FinishEyeJump())
+            return true;
+
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;
     }
@@ -2232,7 +2253,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
            healTarget->GetMap() == player->GetMap() && player->IsFriendlyTo(healTarget) &&
            healTarget->GetHealthPct() < sPlayerbotAIConfig.MediumHealth &&
            player->IsWithinDistInMap(healTarget, sPlayerbotAIConfig.HealDistance) &&
-           player->IsWithinLOSInMap(healTarget);
+           Steering::SeesToAct(player, healTarget);
 }
 
 std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
@@ -4628,7 +4649,10 @@ void BGTactics::CheckWsgRouteProgress()
     _wsgAvoidMs = now;
     ClearWsgRoute();
     ClearWsgLane();
-    if (way.GetPathType() & PATHFIND_NOPATH)
+    constexpr float farthestLeap = 40.0f;
+    constexpr float highestLeap = 5.0f;
+    if ((way.GetPathType() & PATHFIND_NOPATH) && bot->GetExactDist(to) <= farthestLeap &&
+        to.GetPositionZ() <= bot->GetPositionZ() + highestLeap)
         JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
 }
 
@@ -5823,7 +5847,8 @@ bool ArenaTactics::Execute(Event /*event*/)
     Unit* target = bot->GetVictim();
     if (target && !IsHiddenEnemyPlayer(bot, target))
     {
-        bool losBlocked = !bot->IsWithinLOSInMap(target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
+        bool losBlocked =
+            !Steering::SeesToAct(bot, target) || fabs(bot->GetPositionZ() - target->GetPositionZ()) > 5.0f;
 
         if (losBlocked)
         {
@@ -5841,6 +5866,10 @@ bool ArenaTactics::Execute(Event /*event*/)
             }
         }
     }
+
+    // Positioning VP23: on guard the bot is not sent off to the middle
+    if (HiddenMemory::GuardStays(botAI))
+        return false;
 
     if (!bot->IsInCombat())
         return moveToCenter(bg);

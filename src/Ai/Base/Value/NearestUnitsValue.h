@@ -27,6 +27,8 @@ public:
 protected:
     virtual void FindUnits(std::list<Unit*>& targets) = 0;
     virtual bool AcceptUnit(Unit* unit) = 0;
+    // The sight a list without ignoreLos asks for, once per accepted unit: the full one
+    virtual bool SeesUnit(Unit* unit);
 
     float range;
     bool ignoreLos;
