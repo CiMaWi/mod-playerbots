@@ -286,34 +286,39 @@ void TestWays()
 
     bool allArrive = true;
     bool allNear = true;
-    for (Point const& from : places)
-        for (Point const& to : places)
-        {
-            constexpr int most = 200;
-            constexpr float stride = 60.0f;
-            constexpr float farthest = 480.0f;
-            Point at = from;
-            FarWalk walk;
-            int steps = 0;
-            for (; steps < most && Straight(at, to) > stride; ++steps)
+    bool allDry = true;
+    for (bool const dry : {false, true})
+        for (Point const& from : places)
+            for (Point const& to : places)
             {
-                std::optional<Stop> const next = walk.Next(at, to);
-                Point const& goal = next ? next->At : to;
-                float const yards = Straight(at, goal);
-                allNear = allNear && yards <= farthest;
-                float const part = std::min(1.0f, stride / yards);
-                at = {at.X + (goal.X - at.X) * part, at.Y + (goal.Y - at.Y) * part};
+                constexpr int most = 200;
+                constexpr float stride = 60.0f;
+                constexpr float farthest = 480.0f;
+                Point at = from;
+                FarWalk walk;
+                int steps = 0;
+                for (; steps < most && Straight(at, to) > stride; ++steps)
+                {
+                    std::optional<Stop> const next = walk.Next(at, to, dry);
+                    allDry &= !dry || !next ||
+                              (next->At.X != WAY_STOPS[RIVER].At.X && next->At.X != WAY_STOPS[RIVER_WEST].At.X);
+                    Point const& goal = next ? next->At : to;
+                    float const yards = Straight(at, goal);
+                    allNear = allNear && yards <= farthest;
+                    float const part = std::min(1.0f, stride / yards);
+                    at = {at.X + (goal.X - at.X) * part, at.Y + (goal.Y - at.Y) * part};
+                }
+                allArrive = allArrive && steps < most;
             }
-            allArrive = allArrive && steps < most;
-        }
     Check(allArrive, "the stops lead from everywhere to everywhere");
     Check(allNear, "what is searched for is near enough");
-    Check(!FarWalk().Next({4949, 2432}, {4990, 2540}), "a near place needs no stop");
+    Check(allDry, "no engine is sent into the river");
+    Check(!FarWalk().Next({4949, 2432}, {4990, 2540}, false), "a near place needs no stop");
 
     FarWalk walk;
-    std::optional<Stop> const first = walk.Next({4391, 3304}, {4949, 2432});
+    std::optional<Stop> const first = walk.Next({4391, 3304}, {4949, 2432}, false);
     walk.Lose();
-    std::optional<Stop> const second = walk.Next({4391, 3304}, {4949, 2432});
+    std::optional<Stop> const second = walk.Next({4391, 3304}, {4949, 2432}, false);
     Check(first && second && first->At.X != second->At.X, "a stop without a way is given up for another");
 }
 }  // namespace

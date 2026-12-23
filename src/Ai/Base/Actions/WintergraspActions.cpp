@@ -321,7 +321,7 @@ bool WarTaskAction::GoTo(Point const& at, float near)
     if (_searchFailedMs && getMSTimeDiff(_searchFailedMs, now) < pause)
         return false;
 
-    std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at);
+    std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at, bot->GetVehicle());
     Point const& to = stop ? stop->At : at;
     bool goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
     // In the river MoveTo looks for a way along the bottom, where there is none; the stop's own height is the surface

@@ -278,7 +278,14 @@ private:
         KeepTowers();
         Line const& line = _field.Lines[_line];
         std::vector<int> const ours = WorkshopsOf(true, _field.Relic);
-        int const engines = AddCrews(ours.empty() ? NOWHERE : ours.front(), _hands, line.Before);
+        // Engines are built where the way of a crew and that of its engine are the shortest together
+        auto const wayOver = [&](int number)
+        {
+            Point const& at = _field.Workshops[number].At;
+            return Straight(_state.Home, at) + Straight(at, _field.Relic);
+        };
+        int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
+        int const engines = AddCrews(buildsAt, _hands, line.Before);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -304,7 +311,7 @@ private:
         constexpr float behind = 15.0f;
         Point const at = engines && Gathers(engines) ? line.Muster
                          : engines && _field.Lead    ? Point{_field.Lead->X - behind, _field.Lead->Y}
-                         : !engines && Builders()    ? _field.Workshops[ours.front()].Builder
+                         : !engines && Builders()    ? _field.Workshops[buildsAt].Builder
                                                      : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
