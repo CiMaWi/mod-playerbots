@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -988,6 +989,11 @@ OpenedOnRules::Phase OpenedOn(PlayerbotAI* botAI)
     return botAI && botAI->enthusiasm ? botAI->enthusiasm->opened.phase : OpenedOnRules::Phase::None;
 }
 
+uint32_t SinceOpened(PlayerbotAI* botAI, uint32_t nowMs)
+{
+    return OpenedOn(botAI) == OpenedOnRules::Phase::Opened ? nowMs - botAI->enthusiasm->opened.sinceMs : 0;
+}
+
 float LostSinceOpened(PlayerbotAI* botAI)
 {
     return botAI && botAI->enthusiasm ? OpenedOnRules::Lost(botAI->enthusiasm->opened, botAI->GetBot()->GetHealthPct())
@@ -998,6 +1004,17 @@ void NoteAnswered(PlayerbotAI* botAI)
 {
     if (botAI && botAI->enthusiasm)
         OpenedOnRules::Answered(botAI->enthusiasm->opened);
+}
+
+uint32_t SinceHeldOff(PlayerbotAI* botAI, uint32_t nowMs)
+{
+    return botAI && botAI->heldOffMs ? nowMs - botAI->heldOffMs : std::numeric_limits<uint32_t>::max();
+}
+
+void NoteHeldOff(PlayerbotAI* botAI, uint32_t nowMs)
+{
+    if (botAI)
+        botAI->heldOffMs = nowMs;
 }
 
 bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)

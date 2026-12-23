@@ -43,6 +43,7 @@
 #include "GuildAcceptAction.h"
 #include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
+#include "HoldOffAction.h"
 #include "InviteToGroupAction.h"
 #include "ItemFightActions.h"
 #include "KiteTacticStrategy.h"
@@ -155,6 +156,7 @@ public:
         creators["prep drink"] = &ActionContext::prep_drink;
         creators["safe drink"] = &ActionContext::safe_drink;
         creators["flee attackers"] = &ActionContext::flee_attackers;
+        creators["hold off"] = [](PlayerbotAI* botAI) { return new HoldOffAction(botAI); };
         creators["retreat"] = &ActionContext::retreat;
         creators["dps aoe"] = &ActionContext::dps_aoe;
         creators["attack rti target"] = &ActionContext::attack_rti_target;
