@@ -555,10 +555,8 @@
                 "src/Ai/Item/ItemUseConfig.cpp",
                 "src/Bot/NaturalTraceConfig.cpp",
                 "src/Bot/Tactics/ArenaCcConfig.cpp",
-                "src/Bot/Tactics/ArenaCoverConfig.cpp",
                 "src/Bot/Tactics/ArenaFocusConfig.cpp",
                 "src/Bot/Tactics/ArenaInterruptConfig.cpp",
-                "src/Bot/Tactics/ArenaKiteConfig.cpp",
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
                 "src/Bot/Tactics/NaturalPathConfig.cpp",
@@ -1971,6 +1969,19 @@
                 "/O2"
             ],
             "success": "counterexamples: 0[\\s\\S]*fight-shift: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "hidden-search-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "hidden-search: \\d+ passed, 0 failed"
         },
         {
             "file": "hidden-rules-selftest.cpp",

@@ -286,16 +286,16 @@ void AddBoost(PlayerbotAI* facade, Engine* engine)
         engine->addStrategy("boost", false);
 }
 
-// The tactics' strategies of the combat engine (TacticStrategies.h): a row wanted by the bot's mask or by a base scope
-// of the context the engine is built in
-void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engine)
+// The tactics' strategies of one engine (TacticStrategies.h): a row wanted by the bot's mask or by a base scope of
+// the context the engine is built in
+void AddTacticStrategies(Player* player, PlayerbotAI* const facade, Engine* engine, TacticEngine kind)
 {
     TacticContext const built = ClassifyTacticContext(player->InArena(), player->InBattleground(), false);
     bool const cleanser = TacticCleanser(player->getClass());
     uint32 const mask = facade->GetTacticMask();
     for (TacticStrategyRow const& row : TACTIC_STRATEGY_ROWS)
     {
-        if (TacticRowWanted(row, mask, built, cleanser))
+        if (row.Engine == kind && TacticRowWanted(row, mask, built, cleanser))
             engine->addStrategy(row.Strategy, false);
     }
 }
@@ -537,7 +537,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
     // The tactics' strategies (CF.335, TacticStrategies.h): those of the bot's mask (the test constraint row
     // `tactics`) and of the tactics whose base scope holds the engine's build context (CF.338: cc and owncc in an
     // arena's engine, built again at its entry); their triggers and multipliers test the tactic's gate at run time
-    AddTacticStrategies(player, facade, engine);
+    AddTacticStrategies(player, facade, engine, TacticEngine::Combat);
 
     // Playerbots.ArenaOnly.Enable: a waiting random bot does not fight outside a battleground (packet handlers and
     // chat commands only); if it dies, RandomPlayerbotMgr::ProcessBot revives it where it stands. "In" = on the
@@ -724,6 +724,8 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     }
     else
         nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.NonCombatStrategies);
+
+    AddTacticStrategies(player, facade, nonCombatEngine, TacticEngine::NonCombat);
 
     // Battleground switch
     if (player->InBattleground() && player->GetBattleground())

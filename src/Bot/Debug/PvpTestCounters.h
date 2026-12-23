@@ -144,48 +144,16 @@ struct PvpTestCcCounters
     X(PathHops, "pathHops") \
     /* G2c: hops refused by the guards (edge, void, arc ray, landing) */ \
     X(PathHopsRefused, "pathHopsRefused") \
-    /* G2e: regains of LOS started */ \
-    X(LosRegains, "losRegains") \
-    /* G2e: regains not finished within TimeoutMs */ \
-    X(LosTimeouts, "losTimeouts") \
     /* G2e: ms a healer could not see an alive partner (both sides count it) */ \
     X(PartnerLosLostMs, "partnerLosLostMs") \
-    /* G2f: LOS breaks from an enemy cast started */ \
-    X(LosBreaks, "losBreaks") \
-    /* G2f: enemy casts that failed for the lost LOS */ \
-    X(CastsLosBroken, "castsLosBroken") \
-    /* G2f: pillar hops made */ \
-    X(PillarSteps, "pillarSteps") \
-    /* G2e/G2f: relocations the guards refused (hold time, relocations per window) */ \
-    X(RelocGuards, "relocGuards") \
-    /* G3a: kite steps issued */ \
-    X(KiteSteps, "kiteSteps") \
     /* G3a: sum of the distance x10 from a healer/caster to the nearest melee on it (1 sample/s) */ \
     X(MeleeDistX10, "meleeDistX10") \
     /* G3a: those samples */ \
     X(MeleeDistN, "meleeDistN") \
     /* G3a: ms a melee was within the melee distance */ \
     X(MeleeNearMs, "meleeNearMs") \
-    /* G3a: kite steps that were a snare */ \
-    X(KiteSnares, "kiteSnares") \
-    /* G3a: kite steps that were a pillar step */ \
-    X(KitePillars, "kitePillars") \
-    /* G3a: kite steps towards the partner */ \
-    X(KitePartner, "kitePartner") \
-    /* G3a: kite steps that were a jump */ \
-    X(KiteJumps, "kiteJumps") \
     /* G3a: FleeAction executions of a bot in a counted match */ \
     X(FleeRuns, "fleeRuns") \
-    /* G2g: tactical jumps made */ \
-    X(Jumps, "jumps") \
-    /* G2g: of them to escape */ \
-    X(JumpsEscape, "jumpsEscape") \
-    /* G2g: of them to chase */ \
-    X(JumpsChase, "jumpsChase") \
-    /* G2g: jumps refused by the guards */ \
-    X(JumpsRefused, "jumpsRefused") \
-    /* G2g: landings below the spot's floor - 2 yd */ \
-    X(JumpFalls, "jumpFalls") \
     /* CF.340: the Interrupt tactic's decisions (BotTactics::DecideInterrupt, one per enemy cast) */ \
     X(IntDecided, "intDecided") \
     /* CF.340: casts of the Dispel tactic's dispel cc on party */ \

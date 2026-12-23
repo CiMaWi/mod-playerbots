@@ -26,12 +26,9 @@ class SpellInfo;
 class Unit;
 struct CastNote;
 struct CcBotState;
-struct CoverBotState;
 struct FakeBotState;
 struct FocusTargetState;
 struct InterruptBotState;
-struct JumpBotState;
-struct KiteBotState;
 struct PathBotState;
 struct TrackBotState;
 struct TurnBotState;
@@ -107,18 +104,11 @@ public:
     FakeBotState& GetFakeState();
     TurnBotState& GetTurnState();
     TrackBotState& GetTrackState();
-    // Natural paths (NaturalPath.h, G2c) and the Los and Pillar tactics' cover state (ArenaCover.h, G2e, G2f): the same
+    // Natural paths (NaturalPath.h, G2c): the same
     PathBotState& GetPathState();
-    CoverBotState& GetCoverState();
-    // The Kite and Jump tactics' state (ArenaKite.h, ArenaJump.h; G3a, G2g): the same
-    KiteBotState& GetKiteState();
-    JumpBotState& GetJumpState();
-    // The hooks (CS5 design 4.1), on the bot's own update. PreGate: on a Player::Update before the AI check delay
-    // while work has BotWork::PreGateStep or JumpTest (the natural pre-gate stepper, the jump test); true when the
-    // jump test took the update. OnCheck: at each AI
-    // check after RefreshNaturalTiming (the opponent memory, the tracking ring, the followers), only for a bot the
-    // live test admits (TacticFollowers.h; true when it ran). probed: the check's context probe
-    bool PreGate(uint32 work);
+    // The hook (CS5 design 4.1), on the bot's own update at each AI check, after RefreshNaturalTiming (the opponent
+    // memory, the tracking ring, the followers), only for a bot the live test admits (TacticFollowers.h; true when it
+    // ran). probed: the check's context probe
     bool OnCheck(uint32 nowMs, bool busyModel, TacticContext probed);
     // After prepare() in PlayerbotAI::CastSpell: the harness counts, the focus act and the trace, with the tactics'
     // hooks (TacticHooks.h) in their order. note: what CastSpell read before prepare() changed the target
@@ -132,10 +122,6 @@ public:
     // stop the kick did not follow
     bool OnOwnCast(Spell* currentSpell, uint32 ownLeft, bool busyModel, uint32 nowMs);
     void NoteUnfollowedStop(uint32 nowMs);
-    // The jump test (G2g, `tactics jump test`): while set, UpdateAI runs StepJumpTest instead of the engines (a frozen
-    // test bot); its work bit (BotWork::JumpTest) else
-    void StepJumpTest(uint32 nowMs);
-    void SetJumpTest(bool on);
     // The natural pre-gate stepper (G5e's cancel instant, G2a's turn steps): called from UpdateAI before the AI
     // gates on every Player::Update while its work bit is set (SetNaturalPreGate(true)). nowMs = getMSTime().
     void StepNaturalPreGate(uint32 nowMs);
@@ -177,9 +163,6 @@ private:
     std::unique_ptr<TurnBotState> turnState;            // the same (GetTurnState)
     std::unique_ptr<TrackBotState> trackState;          // the same (GetTrackState)
     std::unique_ptr<PathBotState> pathState;            // the same (GetPathState)
-    std::unique_ptr<CoverBotState> coverState;          // the same (GetCoverState)
-    std::unique_ptr<KiteBotState> kiteState;            // the same (GetKiteState)
-    std::unique_ptr<JumpBotState> jumpState;            // the same (GetJumpState)
     std::atomic<uint32> fightEnemyCount{0};
     std::array<std::atomic<uint64>, TACTIC_FIGHT_ENEMIES_MAX> fightEnemies{};
 };

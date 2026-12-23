@@ -433,6 +433,46 @@ inline std::uint8_t LockedSchools(Record const& record, std::uint32_t nowMs)
     return Since(record.lockMs, nowMs) < record.lockForMs ? record.lockedSchools : 0;
 }
 
+// The locks that run on a player itself, each school by its own clock: a lock of a second school ends none before it
+struct Locks
+{
+    std::array<std::uint32_t, SCHOOLS> atMs{};
+    std::array<std::uint32_t, SCHOOLS> forMs{};
+
+    std::uint32_t Left(std::size_t school, std::uint32_t nowMs) const
+    {
+        std::uint32_t const since = Since(atMs[school], nowMs);
+        return since < forMs[school] ? forMs[school] - since : 0;
+    }
+
+    // A school that is locked already keeps its clock: an interrupt stops no cast of it
+    void Note(std::uint8_t schools, std::uint32_t lastMs, std::uint32_t nowMs)
+    {
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+            if ((schools & (1u << i)) && !Left(i, nowMs))
+            {
+                atMs[i] = nowMs;
+                forMs[i] = lastMs;
+            }
+    }
+
+    // How long all of the schools yet stay locked; 0: one of them is free
+    std::uint32_t LeftOfAll(std::uint8_t schools, std::uint32_t nowMs) const
+    {
+        std::uint32_t least = 0;
+        for (std::size_t i = 0; i < SCHOOLS; ++i)
+        {
+            if (!(schools & (1u << i)))
+                continue;
+            std::uint32_t const left = Left(i, nowMs);
+            if (!left)
+                return 0;
+            least = least ? std::min(least, left) : left;
+        }
+        return least;
+    }
+};
+
 inline Use const* UseOf(Record const* record, std::uint8_t tool)
 {
     if (record)

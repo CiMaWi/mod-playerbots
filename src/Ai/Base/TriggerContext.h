@@ -20,10 +20,8 @@
 #include "HoldOffAction.h"
 #include "ItemFightTriggers.h"
 #include "KeepAtHandAction.h"
-#include "KiteTacticStrategy.h"
 #include "LfgTriggers.h"
 #include "LootTriggers.h"
-#include "LosTacticStrategy.h"
 #include "NamedObjectContext.h"
 #include "NewRpgQuestGuard.h"
 #include "NewRpgStrategy.h"
@@ -33,6 +31,7 @@
 #include "RangeTriggers.h"
 #include "RpgTriggers.h"
 #include "RtiTriggers.h"
+#include "SearchTacticStrategy.h"
 #include "SpecRowTrigger.h"
 #include "StrikeTotemAction.h"
 #include "StuckTriggers.h"
@@ -121,11 +120,7 @@ public:
         creators["cc ready"] = &TriggerContext::cc_ready;
         creators["own cc target"] = &TriggerContext::own_cc_target;
         creators["dispel cc on party"] = &TriggerContext::dispel_cc_on_party;
-        creators["target out of los"] = &TriggerContext::target_out_of_los;
-        creators["partner out of los"] = &TriggerContext::partner_out_of_los;
-        creators["cast at me"] = &TriggerContext::cast_at_me;
-        creators["pillar step"] = &TriggerContext::pillar_step;
-        creators["melee on me"] = &TriggerContext::melee_on_me;
+        creators["search hidden"] = &TriggerContext::search_hidden;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["enemy keeps away"] = [](PlayerbotAI* botAI) { return new EnemyKeepsAwayTrigger(botAI); };
         creators["attacker at hand"] = [](PlayerbotAI* botAI) { return new AttackerAtHandTrigger(botAI); };
@@ -407,11 +402,7 @@ private:
     static Trigger* cc_ready(PlayerbotAI* botAI) { return new CcReadyTrigger(botAI); }
     static Trigger* own_cc_target(PlayerbotAI* botAI) { return new OwnCcTargetTrigger(botAI); }
     static Trigger* dispel_cc_on_party(PlayerbotAI* botAI) { return new DispelCcOnPartyTrigger(botAI); }
-    static Trigger* target_out_of_los(PlayerbotAI* botAI) { return new TargetOutOfLosTrigger(botAI); }
-    static Trigger* partner_out_of_los(PlayerbotAI* botAI) { return new PartnerOutOfLosTrigger(botAI); }
-    static Trigger* cast_at_me(PlayerbotAI* botAI) { return new CastAtMeTrigger(botAI); }
-    static Trigger* pillar_step(PlayerbotAI* botAI) { return new PillarStepTrigger(botAI); }
-    static Trigger* melee_on_me(PlayerbotAI* botAI) { return new MeleeOnMeTrigger(botAI); }
+    static Trigger* search_hidden(PlayerbotAI* botAI) { return new SearchHiddenTrigger(botAI); }
     static Trigger* world_pvp_retreat(PlayerbotAI* botAI) { return new WorldPvpRetreatTrigger(botAI); }
     static Trigger* fight_lost(PlayerbotAI* botAI) { return new FightLostTrigger(botAI); }
     static Trigger* not_dps_aoe_target_active(PlayerbotAI* botAI) { return new NotDpsAoeTargetActiveTrigger(botAI); }

@@ -13,10 +13,8 @@
 
 #include "AcquaintanceConfig.h"
 #include "ArenaCcConfig.h"
-#include "ArenaCoverConfig.h"
 #include "ArenaFocusConfig.h"
 #include "ArenaInterruptConfig.h"
-#include "ArenaKiteConfig.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
@@ -376,10 +374,6 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(AvoidFamily, sPlayerbotAIConfig.TacticCc),
         MakeEntry(InterruptFamily, sPlayerbotAIConfig.TacticInterrupt),
         MakeEntry(FakeFamily, sPlayerbotAIConfig.TacticFake),
-        MakeEntry(LosFamily, sPlayerbotAIConfig.TacticLos),
-        MakeEntry(PillarFamily, sPlayerbotAIConfig.TacticPillar),
-        MakeEntry(KiteFamily, sPlayerbotAIConfig.TacticKite),
-        MakeEntry(JumpFamily, sPlayerbotAIConfig.TacticJump),
         MakeEntry(SkillFamily, sPlayerbotAIConfig.Skill, SkillCodeTails),
         MakeEntry(SkillGateFamily, sPlayerbotAIConfig.SkillGate),
         MakeEntry(SkillGrowthFamily, sPlayerbotAIConfig.SkillGrowth),

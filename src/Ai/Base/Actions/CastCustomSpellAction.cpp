@@ -13,6 +13,7 @@
 #include "NaturalTurn.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "PvpValues.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
 #include "Steering.h"
@@ -137,9 +138,12 @@ bool CastCustomSpellAction::Execute(Event event)
         return false;
     }
 
-    if (target != bot && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target, sPlayerbotAIConfig.SightDistance))
+    // Turn first and give the order again; where the door turns nobody (VP24: held, or an enemy player out of sight)
+    // the order would come back for ever, so the cast is tried and refused as it is
+    if (target != bot && !bot->HasUnitState(UNIT_STATE_CONTROLLED) && !IsHiddenEnemyPlayer(bot, target) &&
+        !bot->HasInArc(CAST_ANGLE_IN_FRONT, target, sPlayerbotAIConfig.SightDistance))
     {
-        botAI->FaceTarget(target, TurnSnapSite::CastCommand);  // G2a: the natural turn where it applies, else the snap
+        botAI->Face(TurnGoal::At(target), TurnSnapSite::CastCommand);
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
 
         msg << "cast " << text;

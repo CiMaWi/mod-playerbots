@@ -18,15 +18,16 @@
 #include "FoodActions.h"
 #include "ItemUsageValue.h"
 #include "ItemUse.h"
+#include "ItemUseRules.h"
 #include "LootObjectStack.h"
 #include "MountRules.h"
+#include "NaturalTurn.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgOutdoorPvP.h"
 #include "ObjectUse.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "ServerFacade.h"
 #include "Steering.h"
 #include "TestConstraints.h"
 
@@ -143,7 +144,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
 
     if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    ServerFacade::instance().SetFacingTo(bot, go);
+    botAI->Face(TurnGoal::At(go), TurnSnapSite::UseObject);
 
     // Planner-5 PY23: by its lock, as a client opens it
     ObjectUse::Result const used = ObjectUse::Use(bot, go, ItemUse::Caller::Chat);
@@ -369,22 +370,24 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     }
 
     // Check first: a caller that polls (its trigger holds while a cast runs) writes no row per update, and a use the
-    // core would refuse never stops a walk
-    bool const mayStop = bot->isMoving() && !Steering::Refuses(botAI);
+    // core would refuse never stops a walk, nor asks the steering layer for the stop (ItemUse::OnTheWalk)
     uint32 engine = 0;
     ItemUse::Cause const cause = ItemUse::Check(bot, request, &engine);
     // The engine refuses food and drink to a walking bot, which the stop below mends; it answers before it looks at a
-    // mount, so a mounted bot's answer stands. An item without a cast (a mana gem) is used on the walk: a bot that has
-    // to keep moving in a fight never stood still long enough for it
-    bool const mustStop =
-        mayStop && !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
-    if (cause != ItemUse::Cause::None && !mustStop)
+    // mount, so a mounted bot's answer stands
+    bool const movingOnly = !bot->IsMounted() && cause == ItemUse::Cause::Engine && engine == SPELL_FAILED_MOVING;
+    // An item without a cast (a mana gem) is used on the walk: a bot that has to keep moving in a fight never stood
+    // still long enough for it
+    bool const walksOn = cause == ItemUse::Cause::None || Steering::StepsBetweenCasts(botAI);
+    ItemUse::WalkAnswer const answer =
+        ItemUse::OnTheWalk(bot->isMoving(), cause, movingOnly, walksOn, [this]() { return !Steering::Refuses(botAI); });
+    if (answer == ItemUse::WalkAnswer::Refuse)
     {
         NoteRestHold(botAI, bot, caller, "check:", ItemUse::CauseWord(cause));
         return false;
     }
 
-    if (mustStop)
+    if (answer == ItemUse::WalkAnswer::Stop)
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);

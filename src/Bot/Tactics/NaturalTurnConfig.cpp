@@ -36,13 +36,12 @@ void FinishTurn(TurnConfig& out)
     out.CorrectionDelayMaxMs = std::max(out.CorrectionDelayMaxMs, out.CorrectionDelayMinMs);
 }
 
-constexpr std::array<TurnRow, 24> TurnRows = {{
+constexpr std::array<TurnRow, 22> TurnRows = {{
     {"Enable", &TurnConfig::Enable, 0, 0, ConfigKind::Test},
     {"Contexts", &TurnConfig::ContextsText, 0, 0, ConfigKind::Tuning, ConfigOutOfRange::Clamp, &ParseTurnContexts},
     {"OutsidePvpInSight", &TurnConfig::OutsidePvpInSight},
     {"InSightYards", &TurnConfig::InSightYards, 0, MaxYards},
     {"InSightCacheMs", &TurnConfig::InSightCacheMs, 0, MaxMs},
-    {"Mode", &TurnConfig::Mode, 1, 2, ConfigKind::TuningListed},
     {"MsFor180AtSkill1", &TurnConfig::MsFor180AtSkill1, 0, MaxMs},
     {"MsFor180AtSkill99", &TurnConfig::MsFor180AtSkill99, 0, MaxMs},
     {"MinMs", &TurnConfig::MinMs, 0, MaxMs},
@@ -59,7 +58,6 @@ constexpr std::array<TurnRow, 24> TurnRows = {{
     {"KeyboardDegPerS", &TurnConfig::KeyboardDegPerS, 0, MaxMs},
     {"PacketMinDeg", &TurnConfig::PacketMinDeg, 0, MaxDegrees},
     {"PacketMinMs", &TurnConfig::PacketMinMs, 0, MaxMs},
-    {"SplineMinDeg", &TurnConfig::SplineMinDeg, 0, MaxDegrees},
     {"CastRetryMs", &TurnConfig::CastRetryMs, 0, MaxMs},
 }};
 }  // namespace

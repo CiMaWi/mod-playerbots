@@ -7,17 +7,16 @@
 #include "Occasion.h"
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 #include "AiObjectContext.h"
-#include "ArenaCover.h"
 #include "ArenaInterruptSpells.h"
-#include "ArenaKite.h"
+#include "ArenaStart.h"
 #include "Battleground.h"
 #include "FreeRules.h"
 #include "Group.h"
 #include "ItemUsable.h"
-#include "LosTactic.h"
 #include "MatchTrace.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -44,17 +43,16 @@ bool Due(uint32& lastMs, uint32 everyMs, uint32 nowMs)
     return true;
 }
 
-// Before the gates open and in Ring of Valor's first moments nothing is sampled, as in the kiting and sight tactics
+// Before the gates open and in Ring of Valor's first moments nothing is sampled
 bool IdleHere(Player* bot)
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg)
         return false;
 
-    bool const ringOfValor = bg->isArena() && bg->GetMapId() == COVER_MAP_RING_OF_VALOR;
+    bool const ringOfValor = bg->isArena() && bg->GetMapId() == ARENA_MAP_RING_OF_VALOR;
     uint32 const prepMs = sWorld->getIntConfig(CONFIG_ARENA_PREP_TIME) * IN_MILLISECONDS;
-    return LosArenaIdle(bg->GetStatus() == STATUS_IN_PROGRESS, ringOfValor, LosSinceGatesMs(bg->GetStartTime(), prepMs),
-                        sPlayerbotAIConfig.TacticPillar.RvIdleMs);
+    return ArenaIdle(bg->GetStatus() == STATUS_IN_PROGRESS, ringOfValor, ArenaSinceGatesMs(bg->GetStartTime(), prepMs));
 }
 
 // ---- stoppable cast -----------------------------------------------------------------------------------------------
@@ -165,27 +163,22 @@ void LookForStoppableCast(PlayerbotAI* botAI, Player* bot, Occasion::State& stat
 
 // ---- the samples every side counts --------------------------------------------------------------------------------
 
-// A ranged bot's nearest free melee player on it (tactics.meleeDistX10, meleeDistN, meleeNearMs)
+// A ranged bot's nearest melee player on it (tactics.meleeDistX10, meleeDistN, meleeNearMs)
 void SampleMelee(PlayerbotAI* botAI, Player* bot, uint32 lastMs, uint32 nowMs)
 {
-    float nearest = KITE_NO_MELEE;
+    float nearest = std::numeric_limits<float>::max();
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
     {
         Player* const player = ObjectAccessor::GetPlayer(*bot, guid);
         if (!player || !player->IsAlive() || !player->IsInWorld() || player->GetMap() != bot->GetMap())
             continue;
 
-        KiteMeleeView view;
-        view.Yards = bot->GetDistance(player);
-        view.Melee = !PlayerbotAI::IsRanged(player);
-        view.TargetsBot = player->GetVictim() == bot || player->GetTarget() == bot->GetGUID();
-        view.Controlled = player->HasUnitState(UNIT_STATE_LOST_CONTROL) || player->HasUnitState(UNIT_STATE_ROOT) ||
-                          player->IsRooted() || player->isFrozen();
-        if (KiteMeleeSampled(view))
-            nearest = std::min(nearest, view.Yards);
+        bool const onBot = player->GetVictim() == bot || player->GetTarget() == bot->GetGUID();
+        if (onBot && !PlayerbotAI::IsRanged(player))
+            nearest = std::min(nearest, bot->GetDistance(player));
     }
 
-    KiteSample const sample = KiteTakeSample(sPlayerbotAIConfig.TacticKite, lastMs, nearest, nowMs);
+    PvpTestRecordRules::MeleeSample const sample = PvpTestRecordRules::TakeMeleeSample(lastMs, nearest, nowMs);
     if (!sample.Counted)
         return;
 
@@ -199,7 +192,7 @@ void SampleMelee(PlayerbotAI* botAI, Player* bot, uint32 lastMs, uint32 nowMs)
 // partner was out of sight then
 void SamplePartnerSight(PlayerbotAI* botAI, Player* bot, Occasion::State& state, uint32 lastMs, uint32 nowMs)
 {
-    if (uint32 const lostMs = LosLostGapMs(state.LostPartner != 0, lastMs, nowMs))
+    if (uint32 const lostMs = PvpTestRecordRules::LostSightMs(state.LostPartner != 0, lastMs, nowMs))
         botAI->CountTactic(TacticCounter::PartnerLosLostMs, lostMs);
 
     uint64 const keep = state.LostPartner;
@@ -208,7 +201,7 @@ void SamplePartnerSight(PlayerbotAI* botAI, Player* bot, Occasion::State& state,
     if (!group)
         return;
 
-    std::vector<LosPartner> partners;
+    std::vector<PvpTestRecordRules::Partner> partners;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
@@ -219,7 +212,7 @@ void SamplePartnerSight(PlayerbotAI* botAI, Player* bot, Occasion::State& state,
             {member->GetGUID().GetRawValue(), member->IsAlive(), bot->GetDistance(member), member->GetHealthPct()});
     }
 
-    LosPartnerOrder(partners, keep);
+    PvpTestRecordRules::OrderPartners(partners, keep);
     for (std::size_t index = 0; index < partners.size() && index < SIGHT_RAYS; ++index)
     {
         Player* const member = ObjectAccessor::GetPlayer(*bot, ObjectGuid(partners[index].Guid));
@@ -263,10 +256,10 @@ void Occasion::Update(PlayerbotAI* botAI)
         return;
 
     uint32 lastMs = state.MeleeMs;
-    if (Due(state.MeleeMs, KITE_SENSE_MS, nowMs) && PlayerbotAI::IsRanged(bot))
+    if (Due(state.MeleeMs, PvpTestRecordRules::SAMPLE_MS, nowMs) && PlayerbotAI::IsRanged(bot))
         SampleMelee(botAI, bot, lastMs, nowMs);
 
     lastMs = state.SightMs;
-    if (Due(state.SightMs, LOS_REFRESH_MS, nowMs) && PlayerbotAI::IsHeal(bot))
+    if (Due(state.SightMs, PvpTestRecordRules::SAMPLE_MS, nowMs) && PlayerbotAI::IsHeal(bot))
         SamplePartnerSight(botAI, bot, state, lastMs, nowMs);
 }

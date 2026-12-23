@@ -81,6 +81,7 @@ struct Clock : public DataMap::Base
     uint8 lockedSchools = 0;
     uint32 lockMs = 0;
     uint32 lockForMs = 0;
+    Rules::Locks locks;  // the same by school, for the locked one itself (OwnLockMs)
 };
 
 Rules::Enemy EnemyOf(Player const* enemy)
@@ -290,6 +291,7 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
     clock.lockedSchools = schools;
     clock.lockMs = nowMs;
     clock.lockForMs = forMs;
+    clock.locks.Note(schools, forMs, nowMs);
     PerfMonitorScope scope(PerfRow());
     // The one it stopped knows who did not let its cast through (NoteLetThrough)
     Player* const actor = ActorOf(caster);
@@ -838,6 +840,18 @@ uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy)
     uint32 const nowMs = getMSTime();
     Rules::Record const* const record = player ? RecordOf(botAI, player, nowMs) : nullptr;
     return record ? Rules::LockedSchools(*record, nowMs) : 0;
+}
+
+uint32 OwnLockMs(Player const* bot, uint8 schools)
+{
+    Clock const* const clock = schools ? bot->CustomData.Get<Clock>(CLOCK_KEY) : nullptr;
+    if (!clock)
+        return 0;
+    // The core's answer goes first: a lock a talent shortened, or one that was taken off, is over before its clock
+    for (uint32 i = SPELL_SCHOOL_NORMAL; i < MAX_SPELL_SCHOOL; ++i)
+        if ((schools & (1 << i)) && !bot->GetSpellHistory()->IsSchoolLocked(static_cast<SpellSchoolMask>(1 << i)))
+            return 0;
+    return clock->locks.LeftOfAll(schools, getMSTime());
 }
 
 Heals HealsSeen(PlayerbotAI* botAI, Unit* enemy)

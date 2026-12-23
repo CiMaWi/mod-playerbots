@@ -1931,9 +1931,6 @@ Playerbots.Natural.Reaction.ServerTickMs = -1
 # G5b's judgement, see Reeval at ReactionParams). Default: FocusDexterity 40, Reeval.Enable 0
 Playerbots.Natural.Reaction.Ease.FocusDexterity = 40
 Playerbots.Natural.Reaction.Reeval.Enable = 0
-# Positioning: regain los, break los and pillar step (G2e, G2f) as reactions, dated from the first look; a reaction only
-# like Movement (no notice counter). Default: 0 (they go at once)
-Playerbots.Natural.Reaction.Positioning.Enable = 0
 
 # Natural cadence: bots in Contexts check their AI at least every CheckMs (20-1000) in combat in a started match
 # (battleground and arena gates open; open-world PvP fights when World is listed) instead of upstream's combat
@@ -1969,8 +1966,7 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # outside the core's 180-degree arc (the bot tries again after CastRetryMs); swings wait for the core's own arc. The
 # server orientation is written at every map update; a heartbeat packet follows only on a change of more than
 # PacketMinDeg at least PacketMinMs after the last one, and the turn's end goes out as soon as that rate allows.
-# Mode 1: heartbeat packets (default); Mode 2: one facing spline per leg of at least SplineMinDeg (smaller legs use the
-# heartbeat rule). A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
+# A moving bot keeps the snap (its path sets its facing). OutsidePvpInSight 1: also out of PvP and
 # out of dungeons and raids, for a bot with a real player within InSightYards (the answer is kept InSightCacheMs).
 # Scripted raid and dungeon facing is untouched. Needs the Natural tactic in the bot's tactic mask (the test
 # constraint row tactics) like the other natural layers. tests/tactics-selftest (suite turn) checks the curve;
@@ -1979,7 +1975,6 @@ Playerbots.Natural.Cadence.SkillStretch = 0
 # (heartbeats sent by turns) and NaturalTurn::Snap (snaps at the four points while it is off for the bot) show the
 # cost and the packet counts. Default: off (the instant snap).
 Playerbots.Natural.Facing.Enable = 0
-Playerbots.Natural.Facing.Mode = 1
 
 # Natural chasing and tracking (G2b): in Contexts (as above) a bot chasing a target sees it as it was Lag ms ago (a
 # ring of the target's past positions, one sample per SampleMs, RingSamples of them), the lag log-normal around
@@ -2442,7 +2437,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # per bot by the test constraint row tactics (.playerbots route constraint <bot> tactics=<name>+<name> on|off; the
 # PvP harness's tacticsA= / tacticsB= post it per side for a match); no key switches a tactic on. The keys
 # Playerbots.Tactics.Enable, Playerbots.Tactics.<Name>.Enable and Playerbots.Tactics.<Name>.Scope are retired.
-# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>] | cover scan | jump scan|test
+# GM commands: .playerbots tactics show <bot> | stats [reset] | selftest [<suite>]
 # Per tactic, the skill gate (KnownFromSkill, UseChanceAtSkill1/99) is config table rows, documented at
 # TacticSettings (src/Bot/Tactics/TacticIds.h); ".playerbots config Playerbots.Tactics.<Name>." prints them with
 # their defaults and bounds. The names and their scopes:
@@ -2451,11 +2446,7 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 #   Dispel      All                        partner's crowd control dispelled first
 #   Interrupt   All                        interrupt choice and timing
 #   Fake        Arena,Battleground,World   fake casts
-#   Los         Arena,Battleground,World   line of sight regained
-#   Pillar      Arena                      pillar play
-#   Kite        Arena,Battleground,World   kiting
 #   Natural     All                        natural reaction, facing, tracking, paths (PvE: in sight of a real player)
-#   Jump        Arena                      tactical jumps
 #   FocusTarget Arena,Battleground,World   kicks and crowd control on a focus target, the own target kept (G4e)
 
 # Crowd control and its avoidance: the numbers of the Cc and OwnCc tactics (all keys optional, the defaults
@@ -2580,12 +2571,6 @@ Playerbots.Skill.Attributes.Corr.Aggression-Caution = -0.2
 # Fake casts (G5e; the tactic in the bot's mask, scope Arena,Battleground,World); the numbers are config table
 # rows, documented at FakeConfig.
 
-# Line of sight and pillar play (G2e, G2f; the Los tactic, scope Arena,Battleground,World, and the Pillar tactic,
-# scope Arena, in the bot's mask); the numbers are config table rows, documented at LosConfig.
-
-# Kiting and jumps (G3a, G2g; Kite and Jump read their numbers only so far). The Kite (scope Arena,Battleground,World)
-# and Jump (scope Arena) tactics act when the bot's mask holds them.
-# (Kite and Jump numbers are config table rows, documented at KiteConfig and JumpConfig.)
 
 #
 #

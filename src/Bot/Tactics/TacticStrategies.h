@@ -15,26 +15,32 @@
 // and for the test constraint row `tactics`, which adds and removes them on a running bot (TestConstraintStates.cpp). A
 // row is wanted when the bot's mask holds one of its tactics or the engine's build context lies in a base scope of one
 // (CF.338: cc and owncc in an arena's engine); its triggers and multipliers test the tactic's gate at run time.
-// Fake, Natural, Jump, FocusTarget, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28,
-// Wide, Circle, CircleAll, KeepOff and KeepOffRanged have no strategy of their own: their hooks and followers test the
-// gate.
+// Fake, Natural, FocusTarget, Stand, StandRanged, HealReach, Hide, Far14, Far20, NoChase, Far28, Wide, Circle,
+// CircleAll, KeepOff, KeepOffRanged, KeepOffIdle and StepOut have no strategy of their own: their hooks and followers
+// test the gate.
+enum class TacticEngine : uint8
+{
+    Combat,
+    NonCombat
+};
+
 struct TacticStrategyRow
 {
     uint32 Tactics;  // the tactics that want the strategy
     char const* Strategy;
+    TacticEngine Engine;
     bool Cleanser;  // only for a class that dispels its partner's crowd control
 };
 
 constexpr uint32 TACTICS_CC = TacticBit(TacticId::Cc) | TacticBit(TacticId::OwnCc);
 
-constexpr std::array<TacticStrategyRow, 7> TACTIC_STRATEGY_ROWS = {{
-    {TACTICS_CC, "tactic cc", false},
-    {TACTICS_CC, "pvp cc", false},
-    {TacticBit(TacticId::Interrupt), "tactic interrupt", false},
-    {TacticBit(TacticId::Los), "tactic los", false},
-    {TacticBit(TacticId::Pillar), "tactic pillar", false},
-    {TacticBit(TacticId::Kite), "tactic kite", false},
-    {TacticBit(TacticId::Dispel), "tactic dispel", true},
+constexpr std::array<TacticStrategyRow, 6> TACTIC_STRATEGY_ROWS = {{
+    {TACTICS_CC, "tactic cc", TacticEngine::Combat, false},
+    {TACTICS_CC, "pvp cc", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Interrupt), "tactic interrupt", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Dispel), "tactic dispel", TacticEngine::Combat, true},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::Combat, false},
+    {TacticBit(TacticId::Search), "tactic search", TacticEngine::NonCombat, false},
 }};
 
 // The classes whose cleanses free a partner of crowd control: paladin 2, priest 5, shaman 7 (SharedDefines.h's
