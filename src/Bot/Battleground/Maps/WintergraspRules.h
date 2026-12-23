@@ -412,7 +412,12 @@ private:
         int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
         _gathers = Gathers();
         int const engines = AddCrews(buildsAt, _hands, line.Before);
-        bool const isSiege = engines || (_field.EnginesLeft && Builders(true) && buildsAt != NOWHERE);
+        // More engines than three workshops give have no crews. Before that nobody waits for the first engine: all win
+        // the next workshop together
+        constexpr size_t enough = 3;
+        bool const areEnough = ours.size() >= enough;
+        bool const canBuild = _field.EnginesLeft && Builders(true) && buildsAt != NOWHERE;
+        bool const isSiege = engines || (canBuild && areEnough);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -424,13 +429,11 @@ private:
             Workshop const& workshop = _field.Workshops[theirs[i]];
             int const foes = Foes(workshop.At);
             int const hands = std::max(Share(_rules.FarHands), foes + 1);
-            // Whom most of the enemy hold off there, they do not hold off at the gate; and more engines than three
-            // workshops give have no crews
-            constexpr size_t enough = 3;
-            if (isSiege && (foes > Free() / 2 || ours.size() >= enough))
+            // Whom most of the enemy hold off there, they do not hold off at the gate
+            if (isSiege && (foes > Free() / 2 || areEnough))
                 continue;
 
-            if (i && !isSiege)
+            if (i && !isSiege && !canBuild)
                 Add(TaskKind::Take, theirs[i], workshop.At, hands, WORTH_FAR);
             else if (!i)
                 Add(TaskKind::Take, theirs[i], workshop.At, isSiege ? std::max(hands, Free() / 2) : Free() * 2 / 3,

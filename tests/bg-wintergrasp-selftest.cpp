@@ -303,6 +303,10 @@ void TestThreeWorkshopsAreEnough()
                                    [](Task const& task) { return task.Key.Kind == TaskKind::Take; });
     };
     Check(takes(), "a siege from two workshops wins a third");
+    std::vector<Task> const start = Wintergrasp::Tasks(state, field);
+    int const hands = Find(start, TaskKind::Take, 0)->Wanted;
+    Check(hands > 20 && !Find(start, TaskKind::Take, 1) && !Find(start, TaskKind::Escort, Wintergrasp::LINE),
+          "until an engine drives they win it together");
     field.Workshops[0].Owner = Side::Us;
     Check(!takes(), "with three all go to the gate");
 }
