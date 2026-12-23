@@ -866,6 +866,45 @@ void GatherSources(SourceGather& sources)
             sources.owners.push_back({SourceKind::Object, lootId, entry});
 }
 
+// World thread, in GatherQuests: the start items that put on an aura which a talk (15), an object's or area trigger's
+// script (22) or a menu (14) asks for
+void GatherWears(std::vector<QuestRecord>& quests)
+{
+    std::unordered_set<uint32> asked;
+    QueryResult result = WorldDatabase.Query(
+        "SELECT DISTINCT ConditionValue1 FROM conditions WHERE ConditionTypeOrReference = {} AND NegativeCondition = 0 "
+        "AND SourceTypeOrReferenceId IN ({}, {}, {})",
+        static_cast<uint32>(CONDITION_AURA), static_cast<uint32>(CONDITION_SOURCE_TYPE_GOSSIP_MENU),
+        static_cast<uint32>(CONDITION_SOURCE_TYPE_GOSSIP_MENU_OPTION),
+        static_cast<uint32>(CONDITION_SOURCE_TYPE_SMART_EVENT));
+    if (!result)
+        return;
+    do
+        asked.insert(result->Fetch()[0].Get<uint32>());
+    while (result->NextRow());
+    for (QuestRecord& record : quests)
+    {
+        Quest const* const quest = sObjectMgr->GetQuestTemplate(record.id);
+        ItemTemplate const* const item =
+            quest && quest->GetSrcItemId() ? sObjectMgr->GetItemTemplate(quest->GetSrcItemId()) : nullptr;
+        if (!item)
+            continue;
+        for (auto const& use : item->Spells)
+        {
+            uint32 const spellId = use.SpellId > 0 && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE ? use.SpellId : 0;
+            SpellInfo const* const spell = asked.count(spellId) ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+            if (!spell)
+                continue;
+            for (SpellEffectInfo const& effect : spell->Effects)
+                if (effect.IsAura() && effect.TargetA.GetTarget() == TARGET_UNIT_CASTER)
+                {
+                    record.wearItem = item->ItemId;
+                    record.wearAura = spellId;
+                }
+        }
+    }
+}
+
 // World thread only: copies the quest templates, relations, POIs, area triggers and the spawns of givers, enders and
 // kill or object targets (GM commands change these stores at runtime), so the worker reads only this copy. WT33b: each
 // POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the node targets
@@ -899,6 +938,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             }
         input.quests.push_back(std::move(record));
     }
+    GatherWears(input.quests);
 
     std::unordered_set<uint64> related;  // EntryKey of givers and enders
     auto const givesQuests = [](uint32 entry)

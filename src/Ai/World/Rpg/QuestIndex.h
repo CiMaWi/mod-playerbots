@@ -345,6 +345,10 @@ struct QuestRecord
     // one negative active opens it (Player::SatisfyQuestPreviousQuest); empty in synthetic records, which give prev
     std::vector<std::int32_t> prevAny;
     QuestEvent event{QuestEvent::None};
+    // The start item whose spell puts on the aura that a talk option, an object or an area trigger asks for (a
+    // disguise, a sight), and that aura; 0: none
+    std::uint32_t wearItem{0};
+    std::uint32_t wearAura{0};
     // WT35b: a use rule that completes the quest (its event flag, POI_NONE), worked as an objective; use None: none
     QuestObjective eventUse{ObjectiveKind::Turnin, 0, 1, POI_NONE, {}};
     // WT36a: per side (0 Alliance, 1 Horde) the first work the executor refuses in the quest, as QuestExec::Work + 1;

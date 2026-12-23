@@ -91,7 +91,7 @@ struct NewRpgInfo
         uint32 lastScan{0};
         uint32 creditTrigger{0};  // planner-4 PW3: the trigger the last credit message went for, and when
         uint32 creditAt{0};
-        uint32 lastEngage{0};      // the last engage tick out of a fight
+        uint32 lastEngage{0};  // the last engage tick out of a fight
         Planner::ChainUse chainUse{};
         uint32 engagedMs{0};       // the held target's pursuit clock (QuestExec::Pursue)
         bool ticking{false};       // the engage tick before counted
@@ -128,9 +128,10 @@ struct NewRpgInfo
         // actedAt), and the need's count before the use
         uint32 openSpell{0};
         uint16 openCount{0};
-        bool selected{false};  // WT35f: the held talk creature's option was picked (after its hello, actedAt)
-        uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
-        uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
+        bool selected{false};   // WT35f: the held talk creature's option was picked (after its hello, actedAt)
+        uint8 useTries{0};      // WT35b: the framework's retriable refusals at the held use target, the last ask
+        uint32 wearAskedAt{0};  // when the quest's disguise was last put on (QuestRecord::wearItem)
+        uint32 useAskedAt{0};   // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
         // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
         // act's time (0: none) and how many of the objective's items the bot held at it

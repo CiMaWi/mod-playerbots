@@ -188,7 +188,9 @@ Planner::QuestExec::BeatSeen SeeBeat(Player* bot, NewRpgInfo::DoQuest const& dat
     seen.busy = creature->IsInCombat() || creature->IsInEvadeMode();
     seen.away = (creature->GetCreatureTemplate()->npcflag & UNIT_NPC_FLAG_QUESTGIVER) != 0 &&
                 !creature->HasNpcFlag(UNIT_NPC_FLAG_QUESTGIVER);
-    seen.inReach = bot->GetDistance(creature) <= QUEST_TALK_REACH_YARDS && bot->IsWithinLOSInMap(creature);
+    // A giver may fly above its arena while its scene lasts (npc_battle_at_valhalas): the bot waits below it
+    seen.inReach = (bot->GetDistance(creature) <= QUEST_TALK_REACH_YARDS && bot->IsWithinLOSInMap(creature)) ||
+                   (seen.away && bot->GetDistance2d(creature) <= QUEST_TALK_REACH_YARDS);
     return seen;
 }
 }  // namespace

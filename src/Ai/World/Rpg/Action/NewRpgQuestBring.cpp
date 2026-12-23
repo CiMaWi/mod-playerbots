@@ -53,7 +53,9 @@ using Planner::QuestBrings::Turn;
 constexpr float BRING_NEAR_YARDS = 2.0f;                           // up to the creature whose sight brings it
 constexpr float BRING_ACCEPT_YARDS = INTERACTION_DISTANCE - 2.0f;  // the giver's talk
 constexpr uint32 BRING_NEAR_HOLD_MS = 5 * IN_MILLISECONDS;         // beside a creature that brings nothing out
-constexpr uint32 BRING_ASK_MS = 1500;                              // between two asks for a refused item use
+constexpr float WEAR_YARDS = 30.0f;                                // a quest's disguise is put on this near to the work
+constexpr uint32 WEAR_ASK_MS = 10 * 1000;
+constexpr uint32 BRING_ASK_MS = 1500;  // between two asks for a refused item use
 
 // A quest_exec decision row (world-log.md): ref is the quest
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -234,6 +236,34 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
     NoteBrought(bot, data, BringHow::Accept, entry);
     ClearTarget(data);
     return true;
+}
+
+bool NewRpgDoQuestAction::PutOn(NewRpgInfo::DoQuest& data, float yards)
+{
+    if (yards > WEAR_YARDS || bot->IsInCombat())
+        return false;
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestRecord const* const record = index ? index->Find(data.questId) : nullptr;
+    if (!record || !record->wearItem || bot->HasAura(record->wearAura))
+        return false;
+    if (ItemUse::Pending(bot))
+        return true;
+    // A refused use leaves the work its turn until the next ask
+    if (data.wearAskedAt && GetMSTimeDiffToNow(data.wearAskedAt) < WEAR_ASK_MS)
+        return false;
+    data.wearAskedAt = getMSTime();
+    Item* const item = bot->GetItemByEntry(record->wearItem);
+    if (!item)
+        return false;
+    if (bot->isMoving() && !Steering::Refuses(botAI))
+        bot->StopMoving();
+    if (bot->IsMounted())
+        bot->Dismount();
+    ItemUse::UseResult const result = ItemUse::Use(bot, ItemUse::OnSelf(item, ItemUse::Caller::Quest));
+    bool const used = result.outcome == ItemUse::Outcome::Used || result.outcome == ItemUse::Outcome::Pending;
+    Trace(bot, "wear", used ? "used" : ItemUse::CauseWord(result.cause), yards, data.questId,
+          {{"item", static_cast<float>(record->wearItem)}});
+    return used;
 }
 
 bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place)

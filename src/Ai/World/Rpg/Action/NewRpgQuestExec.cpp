@@ -413,6 +413,14 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
     ApproachView const approach = ApproachState();
     if (!Planner::QuestFieldExec::KeepsApproach(approach.byTrip, approach.object == data.targetGuid))
         DropApproach();
+    if (Unit* const held = botAI->GetUnit(data.targetGuid))
+    {
+        if (PutOn(data, bot->GetDistance(held)))
+            return true;
+    }
+    else if (GameObject* const object = botAI->GetGameObject(data.targetGuid))
+        if (PutOn(data, bot->GetDistance(object)))
+            return true;
     switch (HeldWorkOf(data))
     {
         case HeldWork::Talk:

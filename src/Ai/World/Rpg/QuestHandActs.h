@@ -148,6 +148,10 @@ inline std::vector<HandAct> Rows()
     rows.push_back(TalkTo(13232, 31312, 31304, 10040, 1, 10 * 1000));
     // The margrave calls the foe out: a scene, then the fight
     rows.push_back(TalkTo(13235, 30698, 31306, 10060, 0, 120 * 1000, {30698}));
+    // The suspects, seen through with the quest's item, attack after the talk and count as kills (npc_hidden_cultist)
+    rows.push_back(TalkTo(11794, 25827, 25827, 9217, 0, 30 * 1000, {25827}));
+    rows.push_back(TalkTo(11794, 25828, 25828, 9219, 0, 30 * 1000, {25828}));
+    rows.push_back(TalkTo(11794, 25248, 25248, 9218, 0, 30 * 1000, {25248}));
     // Prisoners who answer a talk with a fight
     rows.push_back(TalkTo(12245, 27376, 27376, 9507, 0, 30 * 1000, {27376}));
     rows.push_back(TalkTo(12245, 27378, 27378, 9508, 0, 30 * 1000, {27378}));

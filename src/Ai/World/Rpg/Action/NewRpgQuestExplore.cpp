@@ -114,6 +114,8 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition
     AreaTrigger const* trigger = triggerId ? sObjectMgr->GetAreaTrigger(triggerId) : nullptr;
 
     float const yards = bot->GetDistance(centre);
+    if (PutOn(data, yards))
+        return true;
     ExploreAct const act = trigger ? Planner::QuestExec::ExploreVerdict(
                                          bot->IsInAreaTriggerRadius(trigger), data.actedAt != 0,
                                          data.actedAt && GetMSTimeDiffToNow(data.actedAt) >= QUEST_TRIGGER_HOLD_MS)
