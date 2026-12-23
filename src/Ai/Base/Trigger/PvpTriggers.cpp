@@ -142,12 +142,17 @@ bool PlayerHasFlag::Carries(Player* bot)
     return bot->GetGUID() == battleground->GetFlagPickerGUID(Battleground::GetOtherTeamId(bot->GetBgTeamId()));
 }
 
+bool PlayerHasFlag::Stays(PlayerbotAI* botAI)
+{
+    return Carries(botAI->GetBot()) && botAI->GetAiObjectContext()->GetValue<bool>("carrier turns")->Get();
+}
+
 bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
     if (IsCapturingFlag(bot))
         return true;
-    if (!Carries(bot) || botAI->GetAiObjectContext()->GetValue<bool>("carrier turns")->Get())
+    if (!Carries(bot) || Stays(botAI))
         return false;
     // In its own room, on the way to another hiding place
     constexpr float thereYards = 12.0f;
@@ -160,12 +165,8 @@ bool PlayerHasFlag::IsUnderWay(PlayerbotAI* botAI)
 bool PlayerHasFlag::IsCapturingFlag(Player* bot)
 {
     // One that turned on its pursuer fights as any other
-    if (Carries(bot))
-    {
-        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
-        if (botAI && botAI->GetAiObjectContext()->GetValue<bool>("carrier turns")->Get())
-            return false;
-    }
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot); botAI && Stays(botAI))
+        return false;
 
     if (bot->InBattleground())
     {

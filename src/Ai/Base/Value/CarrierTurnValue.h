@@ -11,7 +11,8 @@
 
 class PlayerbotAI;
 
-// Whether the bot, on its way with the flag and alone, fights the one enemy behind it ("carrier turns", BgSide::Turns)
+// Whether the bot stays where it is with the flag ("carrier turns"): alone, to fight the one enemy behind it
+// (BgSide::Turns), or, with nobody after it, for its own people (BgSide::WaitsForCompany)
 class CarrierTurnValue : public CalculatedValue<bool>
 {
 public:
@@ -20,7 +21,12 @@ public:
     bool Calculate() override;
 
 private:
+    bool Turns();
+    bool Waits();
+
     bool _turns = false;
+    uint32 _waitedMs = 0;
+    uint32 _waitsSinceMs = 0;  // 0: it does not wait
 };
 
 #endif

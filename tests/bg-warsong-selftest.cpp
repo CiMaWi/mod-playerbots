@@ -215,6 +215,19 @@ void TestChase()
     Check(turns(1, 0, 40, 60, 300, true) && !turns(1, 0, 20, 60, 300, true), "it ends the fight unless it is losing");
     Check(!Turns({1, 0, 90, 100, 300, false}, false), "one who is after somebody else is no pursuer");
 }
+
+void TestCompany()
+{
+    constexpr uint32_t most = 15000;
+    auto const waits = [](int with, int behind, int hunters, float home, uint32_t waited)
+    { return WaitsForCompany({with, behind, hunters, home, waited}, most); };
+    Check(waits(0, 3, 0, 500, 0) && waits(1, 1, 0, 500, 14000), "the carrier waits for two");
+    Check(!waits(2, 3, 0, 500, 0), "with two beside it, it goes");
+    Check(!waits(0, 1, 0, 500, 0), "one alone is not worth the wait");
+    Check(!waits(0, 3, 1, 500, 0), "it runs from whoever is after it");
+    Check(!waits(0, 3, 0, 100, 0) && !waits(0, 3, 0, 500, most), "not when nearly there, not for ever");
+    Check(!WaitsForCompany({0, 3, 0, 500, 0}, 0), "the rule is off");
+}
 }  // namespace
 
 int main()
@@ -224,6 +237,7 @@ int main()
     TestNumbers();
     TestTasks();
     TestChase();
+    TestCompany();
     std::printf("bg-warsong selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

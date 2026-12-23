@@ -46,6 +46,8 @@ public:
     static bool IsCapturingFlag(Player* bot);
     // Has the enemy's flag in Warsong, wherever it stands
     static bool Carries(Player* bot);
+    // Has it and stays for now, to fight or for its people (CarrierTurnValue)
+    static bool Stays(PlayerbotAI* botAI);
     // Has it and is to go on, fight or not
     static bool IsUnderWay(PlayerbotAI* botAI);
 };

@@ -150,6 +150,7 @@ struct Task
     std::optional<Point> WaitsAt;  // for the rest of its group, before it sets out
     bool Tools = false;         // the carrier uses its class's own means on the run
     bool Turns = false;         // the carrier fights a lone pursuer
+    uint8_t WaitsFor = 0;       // seconds a trip the carrier may wait for its people
     bool Sticks = false;        // an escort leaves its own fight when its carrier goes on
     float Worth = 0.0f;
     bool Together = false;  // go in as a group

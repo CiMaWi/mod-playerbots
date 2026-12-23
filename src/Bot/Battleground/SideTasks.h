@@ -29,6 +29,7 @@ struct MapRules
     bool FittestTakes = false;  // Task::FittestTakes of their flag at its stand
     bool CarrierTools = true;   // Task::Tools
     bool CarrierTurns = false;  // Task::Turns
+    uint8_t CarrierWaits = 0;   // Task::WaitsFor
     uint8_t Muster = 0;         // so many wait for each other before they go for their flag (SideMuster.h); 0: nobody
     uint8_t MusterSeconds = 20;
     // So do those who go after the carrier of our flag, once it has crossed the middle. 1: always, 2: while both are
@@ -299,6 +300,7 @@ private:
             task.Lane = _rules.CarryLane;
         task.Sticks = _rules.EscortsStick && task.Key.Kind == TaskKind::Escort;
         task.Turns = _rules.CarrierTurns && task.Key.Kind == TaskKind::Carry;
+        task.WaitsFor = task.Key.Kind == TaskKind::Carry ? _rules.CarrierWaits : 0;
         task.Tools = _rules.CarrierTools && task.Key.Kind == TaskKind::Carry;
         task.FittestTakes = _rules.FittestTakes && task.Key.Kind == TaskKind::Take;
         task.Key.FlagOf = flag.Owner;

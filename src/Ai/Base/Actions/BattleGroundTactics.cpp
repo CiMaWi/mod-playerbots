@@ -1755,6 +1755,9 @@ bool BGTactics::Execute(Event /*event*/)
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;
 
+        if (PlayerHasFlag::Stays(botAI))
+            return false;
+
         if (useBuff())
             return true;
 
@@ -1982,6 +1985,7 @@ bool WsgObjectiveRouteAction::isUseful()
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
+                  !PlayerHasFlag::Stays(botAI) &&
                   (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
         return false;
