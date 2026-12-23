@@ -7,6 +7,7 @@
 #include "ControlStrategy.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <span>
@@ -382,6 +383,71 @@ CcRowMask CcPetRows(PlayerbotAI* botAI, CcRowMask rows, Unit* unit)
     return rows;
 }
 
+// Trial diagnosis: with an attacked enemy at or below 45 % and a healer of its side free, what each bot could do about
+// that healer, once a second and bot
+enum class HealerWhy : uint8
+{
+    NoRow,
+    Breakable,
+    Reach,
+    Diminished,
+    Immune,
+    Sight,
+    Claimed,
+    Lands,
+    Count
+};
+
+void CcHealerWhy(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params, CcRowMask comboMask,
+                 uint32 nowMs, std::vector<Unit*> const& units, std::vector<ControlChoice::Enemy> const& enemies)
+{
+    static std::array<std::atomic<uint32>, static_cast<std::size_t>(HealerWhy::Count)> counts{};
+    static std::atomic<uint32> asked{0};
+    if ((nowMs / 250) % 4 != 0)
+        return;
+    bool const falling = std::any_of(enemies.begin(), enemies.end(), [](ControlChoice::Enemy const& e)
+                                     { return e.attacked && !e.healer && e.healthPct <= 45; });
+    if (!falling)
+        return;
+
+    HealerWhy best = HealerWhy::Count;
+    for (std::size_t i = 0; i < units.size(); ++i)
+    {
+        if (!enemies[i].healer || enemies[i].petWorth > 0.0f || enemies[i].held)
+            continue;
+        HealerWhy why = HealerWhy::Lands;
+        CcRowMask const usable = CcComboRowsOn(bot, state, state.ReadyMask, comboMask, units[i]);
+        CcRowMask const rows = CcRowsThatTake(usable, bot, state, units[i]);
+        CcPickInput input = CcInputFor(bot, state, params, units[i], usable, nowMs);
+        input.DistanceYards = 0.0f;
+        input.Levels = {};
+        auto const none = [&] { return PickCc(input, state.Spells, params) == CC_NO_ROW; };
+        if (none())
+            why = HealerWhy::NoRow;
+        else if (input.TeamDotOn = enemies[i].mateOn || enemies[i].teamDot; none())
+            why = HealerWhy::Breakable;
+        else if (input.DistanceYards = bot->GetDistance(units[i]); none())
+            why = HealerWhy::Reach;
+        else if (input.Levels = state.Memory.Levels(units[i]->GetGUID().GetRawValue(), nowMs); none())
+            why = HealerWhy::Diminished;
+        else if (input.ReadyMask = rows; !rows || CcImmuneAll(units[i]) || none())
+            why = HealerWhy::Immune;
+        else if (!Steering::SeesToAct(bot, units[i]))
+            why = HealerWhy::Sight;
+        else if (enemies[i].claimed)
+            why = HealerWhy::Claimed;
+        if (best == HealerWhy::Count || why > best)
+            best = why;
+    }
+    if (best == HealerWhy::Count)
+        return;
+    ++counts[static_cast<std::size_t>(best)];
+    if (++asked % 500 == 0)
+        LOG_INFO("playerbots", "healer why: no row {} breakable {} reach {} diminished {} immune {} sight {} claimed {} "
+                 "lands {}", counts[0].load(), counts[1].load(), counts[2].load(), counts[3].load(), counts[4].load(),
+                 counts[5].load(), counts[6].load(), counts[7].load());
+}
+
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
 // bot's own is kept CC_TARGET_KEEP_MS
 CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params,
@@ -450,6 +516,7 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemies.push_back(held);
     }
 
+    CcHealerWhy(botAI, bot, state, params, comboMask, nowMs, units, enemies);
     auto const lands = [&](std::size_t index, ControlChoice::Use use)
     {
         Unit* const unit = units[index];
@@ -1059,7 +1126,7 @@ bool CcReadyTrigger::IsActive()
         params.MinExpectedMs = std::min(params.MinExpectedMs, Tune::Value(botAI, Tune::Key::Try9, CC_WORTH_MS));
     bool const chains = params.Chains && config.CcChainEnable != 0;
     CcTargetPick pick;
-    if (ready && !CcMoonTarget(botAI, bot, pick))
+    if ((ready || chosen) && !CcMoonTarget(botAI, bot, pick))
     {
         if (chosen)
             pick = CcChooseTarget(botAI, bot, state, params, comboMask, nowMs);
