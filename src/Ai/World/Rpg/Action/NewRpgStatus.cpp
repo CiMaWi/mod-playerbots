@@ -223,7 +223,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // questing group's member plays as a bot alone (WS13a)
             std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
             step.purpose = purpose && !GroupPurposeRules::MembersPlayFree(purpose->kind);
-            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
+            bool const picked = RandomChangeStatus(Planner::IdleStatuses(step, botAI), step.reason, step.note);
             if (probeIdle)
                 ProbeIdle(botAI, picked ? "picked" : "pick_none", answer, step.reason);
             return picked;

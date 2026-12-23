@@ -263,7 +263,7 @@ struct IdleStep
 };
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
-std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step);
+std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step, PlayerbotAI const* botAI);
 // Any thread: the bot (raw guid) pursues an external goal (bridge or group) or its plan is paused: the manager leaves
 // it alone
 bool HasExternalGoal(std::uint64_t bot);
@@ -380,9 +380,6 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
-// World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic
-// spots)
-bool RunGoalsHarness(ChatHandler* handler);
 // The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
 // ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs
 // list for the need factor (upkeep WU16) The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are

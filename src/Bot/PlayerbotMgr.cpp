@@ -204,11 +204,11 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
                             mgr->HandlePlayerBotLoginCallback(holder, botSession);
                             return;
                         }
-
-                        // Master lost its manager while the holder was in flight
-                        AbandonPendingLogin(holder.GetGuid());
-                        return;
                     }
+
+                    // The master left, or lost its manager, while the holder was in flight
+                    AbandonPendingLogin(holder.GetGuid());
+                    return;
                 }
 
                 RandomPlayerbotMgr::instance().HandlePlayerBotLoginCallback(holder, botSession);
@@ -220,6 +220,22 @@ void PlayerbotHolder::AbandonPendingLogin(ObjectGuid guid)
     auto itr = botLoading.find(guid);
     if (itr != botLoading.end())
         itr->second.failed = true;
+}
+
+bool PlayerbotHolder::FinishPendingLogin(ObjectGuid guid)
+{
+    auto itr = botLoading.find(guid);
+    if (itr == botLoading.end())
+        return true;
+
+    bool const wanted = !itr->second.failed;
+    botLoading.erase(itr);
+    return wanted;
+}
+
+bool PlayerbotHolder::AnyLoginInFlight()
+{
+    return std::any_of(botLoading.begin(), botLoading.end(), [](auto const& entry) { return !entry.second.loaded; });
 }
 
 void PlayerbotHolder::UpdatePendingLogins()
@@ -236,12 +252,12 @@ void PlayerbotHolder::UpdatePendingLogins()
     for (ObjectGuid const& guid : guids)
     {
         auto itr = botLoading.find(guid);
-        if (itr == botLoading.end())
+        if (itr == botLoading.end() || itr->second.loaded)
             continue;
 
         WorldSession* session = itr->second.session;
         if (!itr->second.failed)
-            session->ProcessQueryCallbacks();  // may complete the login (entry erased) or flag it failed
+            session->ProcessQueryCallbacks();  // may load the character or flag the login failed
 
         itr = botLoading.find(guid);
         if (itr == botLoading.end() || !itr->second.failed)
@@ -301,9 +317,16 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder con
 
     sRandomPlayerbotMgr.OnPlayerLogin(bot);
     auto op = std::make_unique<OnBotLoginOperation>(bot->GetGUID(), masterAccountId);
-    PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(op));
+    if (!PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(op)))
+    {
+        AbandonPendingLogin(holder.GetGuid());
+        return;
+    }
 
-    PlayerbotHolder::botLoading.erase(holder.GetGuid());
+    // Until the operation runs no holder has the bot, so the entry stays: AbandonPendingLogin must find it
+    auto itr = botLoading.find(holder.GetGuid());
+    if (itr != botLoading.end())
+        itr->second.loaded = true;
 }
 
 void PlayerbotHolder::UpdateSessions()
@@ -1185,21 +1208,6 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
     {
         messages.push_back(ListBots(master));
         return messages;
-    }
-
-    if (!strcmp(cmd, "reload"))
-    {
-        if (master->CanBeGameMaster())
-        {
-            sPlayerbotAIConfig.Initialize();
-            messages.push_back("Config reloaded.");
-            return messages;
-        }
-        else
-        {
-            messages.push_back("ERROR: Only GM can use this command.");
-            return messages;
-        }
     }
 
     if (!strcmp(cmd, "tweak"))

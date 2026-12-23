@@ -16,6 +16,7 @@
 #include "CombatTarget.h"
 #include "CombatTrace.h"
 #include "ControlRules.h"
+#include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupClaimsBot.h"
@@ -260,7 +261,7 @@ private:
         if (!trapRead)
         {
             trapRead = true;
-            for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+            for (ObjectGuid const guid : FightListValue::Fighters(botAI))
             {
                 Unit* const other = botAI->GetUnit(guid);
                 if (!other || !other->IsAlive())
@@ -360,7 +361,7 @@ Unit* CcTargetValue::Calculate()
     FindTargetForCcStrategy strategy(botAI, qualifier);
     if (!strategy.Begin())
         return nullptr;
-    FindTarget(&strategy);
+    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
     return strategy.Finish();
 }
 
@@ -438,10 +439,13 @@ public:
     }
 
 private:
-    // The attacker's victim when it is the bot or a player of its group on its map (CF.151 (1)), else none
+    // The attacker's victim when it is the bot or a player of its group on its map (CF.151 (1)), else none. A player in
+    // the open world fights whom its hostile acts show: a caster need not swing at anyone
     Player* VictimOf(Unit* unit) const
     {
-        Unit* const victim = unit->GetVictim();
+        Unit* const victim = unit->IsPlayer() && !bot->GetMap()->Instanceable()
+                                 ? botAI->GetUnit(ObjectGuid(Awareness::FightsWhom(bot, unit)))
+                                 : unit->GetVictim();
         Player* const player = victim ? victim->ToPlayer() : nullptr;
         if (!player)
             return nullptr;
@@ -530,7 +534,7 @@ private:
         if (casterRead)
             return caster;
         casterRead = true;
-        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->RefGet())
+        for (ObjectGuid const guid : FightListValue::Fighters(botAI))
         {
             Unit* const unit = botAI->GetUnit(guid);
             if (unit && unit->IsAlive() && bot->IsWithinCombatRange(unit, reach) && unit->GetPower(POWER_MANA) > 0)
@@ -571,7 +575,7 @@ Unit* RelieveTargetValue::Calculate()
     FindTargetForRelieveStrategy strategy(botAI, qualifier, keepForCasts);
     if (!strategy.Begin())
         return nullptr;
-    FindTarget(&strategy);
+    FindTargetAmong(FightListValue::Fighters(botAI), &strategy);
     return strategy.Finish();
 }
 

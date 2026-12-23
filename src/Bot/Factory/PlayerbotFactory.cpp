@@ -1940,7 +1940,7 @@ void PlayerbotFactory::LearnCapLinkInto(Player* bot, uint8 group, uint32 specNo)
     }
 }
 
-bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
+bool PlayerbotFactory::InitSecondTalentGroup(bool setup, bool fixture)
 {
     if (!sRandomPlayerbotMgr.IsRandomBot(bot))
         return false;
@@ -1964,7 +1964,7 @@ bool PlayerbotFactory::InitSecondTalentGroup(bool setup)
     bot->ActivateSpec(1);
     bot->resetTalents(true);
     LearnCapLink(bot, specNo);
-    InitGlyphs(false);
+    InitGlyphs(false, fixture);
     bot->ActivateSpec(0);
     LearnTalentSpellRanks();
     bot->SendTalentsInfoData(false);
@@ -4971,9 +4971,12 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
 }
 
-void PlayerbotFactory::InitGlyphs(bool increment)
+void PlayerbotFactory::InitGlyphs(bool increment, bool fixture)
 {
     bot->InitGlyphsForLevel();
+    if (!fixture && !Upkeep::Granted(bot, UpkeepKind::Glyph))
+        return;
+
     if (!increment && botAI &&
         botAI->GetAiObjectContext()->GetValue<bool>("custom_glyphs")->Get())
         return;   // // Added for custom Glyphs - custom glyphs flag test

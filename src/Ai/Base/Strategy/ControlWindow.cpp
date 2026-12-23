@@ -14,7 +14,6 @@
 #include "ArenaCcSpells.h"
 #include "BotTactics.h"
 #include "EnemyPicture.h"
-#include "FocusState.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
 #include "Player.h"

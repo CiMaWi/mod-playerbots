@@ -99,10 +99,10 @@ struct CcOption
     uint32 CreatureTypeMask;      // the creature types it works on (CcCreatureTypeBit), 0 = any; a player is none
 };
 
-// The CC rows (G4d, DT.4: every class has one now, so a warrior, shaman or death knight team gets the moon mark too).
+// The CC rows (G4d, DT.4: every class has one now).
 // The talent CC (shadowfury, psychic horror, scatter shot, wyvern sting, concussion blow, hungering cold) is a row of
 // a bot only when it knows the spell (BuildCcBotTable); bash and maim only in their form (CcReadyRows).
-constexpr std::array<CcOption, 30> CC_OPTIONS = {{
+constexpr std::array<CcOption, 32> CC_OPTIONS = {{
     {"polymorph", CLASS_MAGE, 118, CcKind::Incapacitate, 0, true, true, false, false, 0},
     {"cyclone on cc", CLASS_DRUID, 33786, CcKind::Cyclone, 0, false, true, false, false, 0},
     {"hibernate on cc", CLASS_DRUID, 2637, CcKind::Sleep, 0, true, false, false, false, CC_BEAST_DRAGONKIN},
@@ -134,6 +134,8 @@ constexpr std::array<CcOption, 30> CC_OPTIONS = {{
      0},
     {"bash", CLASS_DRUID, 5211, CcKind::Stun, 0, false, true, false, false, 0},
     {"maim", CLASS_DRUID, 22570, CcKind::Stun, 0, false, true, false, false, 0},
+    {"dragon's breath", CLASS_MAGE, 31661, CcKind::Disorient, CC_COLD_REACH_YARDS, true, true, false, false, 0},
+    {"deep freeze", CLASS_MAGE, 44572, CcKind::Stun, 0, false, true, false, false, 0},
 }};
 
 // The rows as bits (the known, ready and failed masks): room for 64 rows (G4d widened it; G5c/G4e add rows freely)
@@ -176,7 +178,7 @@ constexpr CcRowMask CcClassMask(uint8 playerClass)
     return mask;
 }
 
-// A class with a CC it can use on players: the arena team plan's moon mark needs one (FocusStrategy's FocusCanControl)
+// A class with a CC it can use on players
 constexpr bool CcClassHasOption(uint8 playerClass)
 {
     for (CcOption const& option : CC_OPTIONS)

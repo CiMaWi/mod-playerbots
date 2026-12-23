@@ -113,6 +113,7 @@ constexpr float CHASER_YARDS = 25.0f;         // VP4: an attacker farther than t
 constexpr double HARD_FIGHT_SHARE = 0.5;      // AU.22: a fight the bot expects to end below this health is hard
 constexpr float CAST_SECONDS = 1.5f;          // AU60c: the bot's next cast until one was seen (the global cooldown)
 constexpr std::uint32_t TOO_CLOSE_MS = 1000;  // AU60a: an interrupt refused for its least range needs distance
+constexpr float HELD_YARDS = 12.0f;           // VW.22: a step from a held enemy player begins within this
 constexpr float OUTER_RING = 0.95f;           // the outer samples of the reach region, inside its edge
 constexpr std::array<std::size_t, 3> RING_SAMPLES{6, 12, 18};
 constexpr std::size_t REACH_SAMPLES = 1 + 6 + 12 + 18;
@@ -328,6 +329,7 @@ struct BackStep
     std::uint32_t beganMs = 0;
     bool ended = false;
     std::uint32_t endedMs = 0;
+    float heldYards = 0.0f;  // how far from an enemy that could not move the last step ended; 0 once he moves
 };
 
 // VP2: harmful areas while the approach is a path: since when they hold it up (the exit and the wait); the way the
@@ -866,9 +868,11 @@ inline void EndBack(BackStep& step, std::uint32_t nowMs)
 {
     if (step.yards <= 0.0f)
         return;
+    float const heldYards = step.heldYards;
     step = BackStep{};
     step.ended = true;
     step.endedMs = nowMs;
+    step.heldYards = heldYards;
 }
 
 // The step's distance while one is under way, 0 for none, the memory moved on
@@ -877,6 +881,9 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
     float const apart = SteeringRules::Length(SteeringRules::Sub(Point{f.x, f.y}, Point{enemy.x, enemy.y}));
     bool const can = enemy.targetsBot && !f.casting && FollowSpeed(f) < f.speed;
     auto const within = [apart](float yards) { return apart + SteeringRules::KEPT_YARDS < yards; };
+    bool const held = FollowSpeed(f) <= 0.0f;
+    if (!held)
+        step.heldYards = 0.0f;
     if (step.yards > 0.0f)
     {
         bool arrived = !within(step.yards);
@@ -893,23 +900,34 @@ inline float KeepBack(Facts const& f, Unit const& target, Unit const& enemy, Bac
         if (on > 0.0f)
             step.yards = on;
         else
+        {
+            if (held)
+                step.heldYards = apart;
             EndBack(step, f.nowMs);
+        }
         return step.yards;
     }
     bool rested = !step.ended || static_cast<float>(f.nowMs - step.endedMs) >= f.nextCastSeconds * 1000.0f;
 #ifdef FIGHT_PLACE_RULES_MUTANTS
     rested = rested || mutant == Mutant::BackNoPause;
 #endif
-    if (!can || !rested || !within(f.enemyReach + BACK_MARGIN_YARDS))
+    // A held enemy player is worth the whole way, not only the way out of his reach: he comes back with a run or a jump
+    // (mages one against one, 2026-12-23: 34 % won against 31 %). Not when the bot came nearer again by itself since the
+    // last such step, as to its place near cover: the two would take turns while the hold lasts
+    float least = f.enemyReach + BACK_MARGIN_YARDS;
+    if (f.enemyIsPlayers && f.hardFight && held && !within(step.heldYards))
+        least = std::max(least, HELD_YARDS);
+    if (!can || !rested || !within(least))
         return 0.0f;
     float const yards = BackYards(f, target, enemy, apart);
-    if (yards > 0.0f)
-    {
-        step = BackStep{};
-        step.enemyId = f.enemyId;
-        step.yards = yards;
-        step.beganMs = f.nowMs;
-    }
+    if (!within(yards))
+        return 0.0f;
+    float const heldYards = step.heldYards;
+    step = BackStep{};
+    step.heldYards = heldYards;
+    step.enemyId = f.enemyId;
+    step.yards = yards;
+    step.beganMs = f.nowMs;
     return yards;
 }
 

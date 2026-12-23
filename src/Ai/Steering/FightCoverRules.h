@@ -45,6 +45,9 @@
 // - How far a stand may lie is a value of the request (Wish::walk); the walk searched, the floor's radius, its cells
 //   and the parts it is asked in follow from it (SearchYards to PartOf). STAND_WALK_YARDS and the three beside it are
 //   what a bot without a longer walk has.
+// - A stand may cost by its distance to enemies (Wish::threats, KeepOffCost). With `budget` EXIT_FAR_YARDS
+//   its exit costs nothing: then a place is judged by its distance alone, asks no ray for cover and knows no exit, also
+//   when there is a sweep, which a hide keeps (AsksCover).
 namespace FightCoverRules
 {
 using SteeringRules::Point;
@@ -81,9 +84,19 @@ constexpr std::size_t SOLVE_STEPS = 4;   // BestOver: at most so many steps a so
 constexpr float WALK_WEIGHT = 0.35f;
 constexpr float EXIT_WEIGHT = 1.5f;
 constexpr float DEPTH_WEIGHT = 2.0f;
-constexpr float START_YARDS = 1.5f;   // the bot stands on the floor when a cell is this near ...
-constexpr float START_HEIGHT = 2.0f;  // ... and this near in height
-constexpr float SAMPLE_YARDS = 0.5f;  // the way's sight is read this far apart
+// [E] What an enemy player near a stand costs. Most spells that control, silence or interrupt reach 20 or 30 yd, so one
+// that fights from afar costs by the yard within KEEP_OFF_YARDS, a yard more than 30, and a step more where the short
+// ones reach too. A melee one costs less and only near by. One that stands 5 yd inside the 31 is worth the walk out
+constexpr float KEEP_OFF_YARDS = 31.0f;
+constexpr float KEEP_OFF_NEAR_YARDS = 21.0f;
+constexpr float KEEP_OFF_WEIGHT = 1.0f;
+constexpr float KEEP_OFF_NEAR_COST = 4.0f;
+constexpr float KEEP_OFF_MELEE_YARDS = 12.0f;
+constexpr float KEEP_OFF_MELEE_WEIGHT = 0.8f;
+constexpr float START_YARDS = 1.5f;    // the bot stands on the floor when a cell is this near ...
+constexpr float START_HEIGHT = 2.0f;   // ... and this near in height
+constexpr float BARRED_YARDS = 0.05f;  // a cell is barred from a place, not from ground farther off than this
+constexpr float SAMPLE_YARDS = 0.5f;   // the way's sight is read this far apart
 constexpr float NO_WAY = 1.0e9f;
 constexpr std::uint16_t NO_CELL = 0xFFFF;
 
@@ -117,7 +130,11 @@ enum class Mutant : std::uint8_t
     ForgetsSides,      // WIDE: a stand that loses its anchor within a few yards costs no more
     ForgetsAnswers,    // WIDE: a solve begins anew in each of its steps
     SolvesAtOnce,      // WIDE: a solve asks all its rays in one step
-    TrustsOldRays      // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
+    ForgetsThreats,    // OFF: a stand near an enemy costs no more
+    FearsMelee,        // OFF: a melee enemy costs as much as a caster
+    ReadsSweep,        // OFF: exits that count for nothing are asked all the same
+    TrustsOldRays,     // WIDE: a covered place the sweep asked is not asked again, though its enemy may have moved
+    GivesUpAtFirst     // a way whose first cell the bot cannot walk to is given up, though another is open
 };
 inline Mutant mutant = Mutant::None;
 inline bool Wrong(Mutant which) { return mutant == which; }
@@ -151,6 +168,9 @@ struct Floor  // floor points a yard apart, the lattice fixed in the world, each
     std::int32_t up = 0;
     std::vector<std::uint16_t> heads;
     std::vector<std::uint16_t> storeys;
+    // The cells no straight walk leads to from `barredFrom`, by a ground question (Bar)
+    Point barredFrom;
+    std::vector<std::uint16_t> barred;
 };
 
 struct Walks  // from the bot, by joins, up to `most` yards
@@ -204,12 +224,19 @@ struct Place
     Point from;                                // where the way begins
 };
 
+struct Threat  // an enemy player a stand keeps off
+{
+    Point at;
+    bool melee = false;
+};
+
 struct Stand
 {
     Place place;
     float exitYards = EXIT_FAR_YARDS;
     bool healerSees = true;
     std::size_t unseen = 0;  // of the places beside its anchor (SidesOf)
+    float off = 0.0f;        // what of the cost is its nearness to enemies (Wish::threats)
     float cost = 0.0f;
     float farther = NO_WAY;  // the least cost of a place with an exit beyond Wish::walk but within Wish::longest, by
                              // the sweep alone: it says why there is none, and nobody goes there
@@ -230,10 +257,21 @@ struct Wish  // what a stand must have and what it costs
     Point healer;
     float healerMost = 0.0f;
     float healerCost = 0.0f;
-    float walk = STAND_WALK_YARDS;  // no stand farther than this
-    float longest = 0.0f;           // what it may be at another moment (Stand::farther)
-    float sideCost = 0.0f;          // for each place beside the anchor a stand does not see; 0: not asked
+    float walk = STAND_WALK_YARDS;    // no stand farther than this
+    float longest = 0.0f;             // what it may be at another moment (Stand::farther)
+    float sideCost = 0.0f;            // for each place beside the anchor a stand does not see; 0: not asked
+    std::span<Threat const> threats;  // the enemies a stand keeps off; the caller's, for the call
 };
+
+// Whether the exit counts for a stand at all; where not, a sweep is not read either
+inline bool AsksCover(Wish const& wish)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::ReadsSweep))
+        return true;
+#endif
+    return wish.budget < EXIT_FAR_YARDS;
+}
 
 // ---- What a stand's walk brings with it ----
 
@@ -417,6 +455,7 @@ inline void Build(Floor& floor, std::span<Cell const> cells, Point centre, float
 {
     floor.centre = centre;
     floor.z = z;
+    floor.barred.clear();
     floor.cells.assign(cells.begin(), cells.end());
     if (floor.cells.size() > most)
     {
@@ -492,6 +531,21 @@ inline void Close(Floor& floor, std::uint16_t a, std::uint16_t b)
     std::replace(floor.joins[b].begin(), floor.joins[b].end(), a, NO_CELL);
 }
 
+// A ground question found no straight walk from the bot to the cell its way begins with
+inline void Bar(Floor& floor, Point bot, std::uint16_t cell)
+{
+    if (Apart(floor.barredFrom, bot) >= BARRED_YARDS)
+        floor.barred.clear();
+    floor.barredFrom = bot;
+    floor.barred.push_back(cell);
+}
+
+inline bool Barred(Floor const& floor, Point bot, std::uint16_t cell)
+{
+    return !floor.barred.empty() && Apart(floor.barredFrom, bot) < BARRED_YARDS &&
+           std::find(floor.barred.begin(), floor.barred.end(), cell) != floor.barred.end();
+}
+
 // ---- Walks ----
 
 // The shortest walks outward from the cells whose yards are below NO_WAY, up to `most`; may(a, b): the step is open
@@ -563,12 +617,18 @@ inline void WalkFrom(Floor const& floor, Cell bot, std::span<Circle const> shut,
 
     auto const begin = [&](std::uint16_t c)
     {
-        if (c != NO_CELL && ground[c] != CLOSED && PieceFree(Flat(bot), Flat(floor.cells[c]), shut))
+        if (c != NO_CELL && ground[c] != CLOSED && !Barred(floor, Flat(bot), c) &&
+            PieceFree(Flat(bot), Flat(floor.cells[c]), shut))
             walks.yards[c] = Apart(floor.cells[c], bot);
     };
     begin(start);
     for (std::uint16_t const next : floor.joins[start])
         begin(next);
+    // Something stands between the bot and the nearest cell, so that one's joins say nothing about the bot's side of it
+    if (Barred(floor, Flat(bot), start))
+        for (auto const& [dx, dy] : STEPS)
+            begin(
+                CellAt(floor, Index(floor.cells[start].x) + dx, Index(floor.cells[start].y) + dy, bot.z, START_HEIGHT));
     Spread(floor, walks.yards, walks.from, most,
            [&](std::uint16_t a, std::uint16_t b)
            {
@@ -870,8 +930,8 @@ inline bool LatticeStraight(Floor const& floor, std::uint16_t a, std::uint16_t b
 enum class Drawn : std::uint8_t
 {
     Yes,
-    No,     // too many corners, or the bot does not reach the first cell
-    Closed  // a join was closed: the walks changed
+    No,     // too many corners or questions
+    Closed  // a join was closed or a first cell barred: the walks changed
 };
 
 // The way to `cell` drawn tight into place.corners. `ground` counts the questions, GROUND_MAX in all
@@ -910,9 +970,14 @@ Drawn Draw(Floor& floor, Walks const& walks, std::uint16_t cell, std::span<Circl
                 break;
             if (to == next)
             {
-                if (!next)
+#ifndef FIGHT_COVER_RIGHT
+                if (!next && Wrong(Mutant::GivesUpAtFirst))
                     return Drawn::No;
-                Close(floor, way[next - 1], way[next]);
+#endif
+                if (next)
+                    Close(floor, way[next - 1], way[next]);
+                else
+                    Bar(floor, Flat(walks.bot), way[0]);
                 return Drawn::Closed;
             }
             to = ahead(next + (to - next) / 2);
@@ -1091,6 +1156,52 @@ inline float Cost(float walk, float exitYards, bool healerSees, Wish const& wish
            (healerSees ? 0.0f : wish.healerCost) + wish.sideCost * static_cast<float>(unseen);
 }
 
+// What the enemies near `at` make it cost more: distances only
+inline float KeepOffCost(Point at, std::span<Threat const> threats)
+{
+#ifndef FIGHT_COVER_RIGHT
+    if (Wrong(Mutant::ForgetsThreats))
+        return 0.0f;
+#endif
+    float cost = 0.0f;
+    for (Threat const& threat : threats)
+    {
+        float const yards = Apart(at, threat.at);
+        bool melee = threat.melee;
+#ifndef FIGHT_COVER_RIGHT
+        melee = melee && !Wrong(Mutant::FearsMelee);
+#endif
+        if (melee)
+            cost += KEEP_OFF_MELEE_WEIGHT * std::max(0.0f, KEEP_OFF_MELEE_YARDS - yards);
+        else if (yards < KEEP_OFF_YARDS)
+            cost += KEEP_OFF_WEIGHT * (KEEP_OFF_YARDS - std::max(yards, KEEP_OFF_NEAR_YARDS)) +
+                    (yards < KEEP_OFF_NEAR_YARDS ? KEEP_OFF_NEAR_COST : 0.0f);
+    }
+    return cost;
+}
+
+// The same for each cell within `walk`; empty without a threat
+inline std::vector<float> KeepOffCosts(Floor const& floor, Walks const& walks, float walk,
+                                       std::span<Threat const> threats)
+{
+    std::vector<float> costs;
+    if (threats.empty())
+        return costs;
+    costs.assign(floor.cells.size(), 0.0f);
+    for (std::size_t c = 0; c < costs.size(); ++c)
+        if (walks.yards[c] <= walk)
+            costs[c] = KeepOffCost(Flat(floor.cells[c]), threats);
+    return costs;
+}
+
+// The enemies have moved since a stand was judged: its cost by where they are now
+inline void KeepOffAnew(Stand& stand, std::span<Threat const> threats)
+{
+    float const off = KeepOffCost(stand.place.at, threats);
+    stand.cost += off - stand.off;
+    stand.off = off;
+}
+
 inline bool InReach(Point at, Wish const& wish)
 {
     float const yards = Apart(at, wish.anchor);
@@ -1108,6 +1219,8 @@ inline bool HealerReaches(Point at, Wish const& wish)
 inline Stand Judge(Floor const& floor, Sweep const* sweep, Cell at, bool healerSees, Wish const& wish,
                    std::span<Circle const> shut = {}, std::size_t unseen = 0)
 {
+    if (!AsksCover(wish))
+        sweep = nullptr;
     Stand stand;
     stand.place.found = CellNear(floor, at) != NO_CELL;
     stand.place.at = stand.place.from = Flat(at);
@@ -1127,7 +1240,8 @@ inline Stand Judge(Floor const& floor, Sweep const* sweep, Cell at, bool healerS
             }
     }
     stand.unseen = unseen;
-    stand.cost = Cost(0.0f, stand.exitYards, stand.healerSees, wish, unseen);
+    stand.off = KeepOffCost(Flat(at), wish.threats);
+    stand.cost = Cost(0.0f, stand.exitYards, stand.healerSees, wish, unseen) + stand.off;
     return stand;
 }
 
@@ -1185,9 +1299,10 @@ inline float FartherCost(Floor const& floor, Walks const& walks, std::span<float
 {
     float least = NO_WAY;
     for (std::size_t c = 0; wish.longest > wish.walk && c < floor.cells.size(); ++c)
-        if (walks.yards[c] > wish.walk && walks.yards[c] <= wish.longest && exits[c] < EXIT_FAR_YARDS && !closed[c] &&
-            InReach(Flat(floor.cells[c]), wish))
-            least = std::min(least, Cost(walks.yards[c], exits[c], true, wish));
+        if (walks.yards[c] > wish.walk && walks.yards[c] <= wish.longest && !closed[c] &&
+            (exits[c] < EXIT_FAR_YARDS || !wish.threats.empty()) && InReach(Flat(floor.cells[c]), wish))
+            least = std::min(
+                least, Cost(walks.yards[c], exits[c], true, wish) + KeepOffCost(Flat(floor.cells[c]), wish.threats));
     return least;
 }
 
@@ -1198,6 +1313,8 @@ template <class Asks>
 Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle const> shut, Wish const& wish,
            Asks const& asks)
 {
+    if (!AsksCover(wish))
+        sweep = nullptr;
     std::size_t const n = floor.cells.size();
     Walks redrawn;
     Walks const* from = &walks;
@@ -1207,6 +1324,8 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
     std::vector<std::uint8_t> closed(n, 0);
     for (std::size_t c = 0; c < n; ++c)
         closed[c] = Shut(Flat(floor.cells[c]), shut);
+    std::vector<float> const offs = KeepOffCosts(floor, walks, wish.walk, wish.threats);
+    auto const offOf = [&offs](std::size_t cell) { return offs.empty() ? 0.0f : offs[cell]; };
 
     // The walk from each cell to the nearest covered one: outward from all of them at once
     auto const flood = [&]
@@ -1239,7 +1358,7 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
             if (from->yards[c] > wish.walk || out[c] || closed[c])
                 continue;
             Point const at = Flat(floor.cells[c]);
-            float const cost = Cost(from->yards[c], exits[c], HealerReaches(at, wish) && !dark[c], wish);
+            float const cost = Cost(from->yards[c], exits[c], HealerReaches(at, wish) && !dark[c], wish) + offOf(c);
             if (cost >= least || !InReach(at, wish) || (wish.hasLeft && Apart(at, wish.left) < LEFT_YARDS))
                 continue;
             best = static_cast<std::uint16_t>(c);
@@ -1355,7 +1474,8 @@ Stand Best(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle cons
             end = toward[end];
         stand.exit = floor.cells[end];
         stand.healerSees = healerSees;
-        stand.cost = Cost(stand.place.walk, stand.exitYards, healerSees, wish);
+        stand.off = offOf(best);
+        stand.cost = Cost(stand.place.walk, stand.exitYards, healerSees, wish) + stand.off;
         if (sweep)
             stand.place.edge = EdgeOf(floor, stand.place, walks.bot.z, std::span<Sweep* const>(&sweep, 1));
         if (stand.cost < kept.cost)
@@ -1394,6 +1514,8 @@ template <class Asks>
 bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle const> shut, Wish const& wish,
               Asks const& asks, Solve& solve, Stand& answer)
 {
+    if (!AsksCover(wish))
+        sweep = nullptr;
     std::size_t const n = floor.cells.size();
     std::size_t most = RAYS_STEP;
 #ifndef FIGHT_COVER_RIGHT
@@ -1409,6 +1531,8 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
     std::vector<std::uint8_t> closed(n, 0);
     for (std::size_t c = 0; c < n; ++c)
         closed[c] = Shut(Flat(floor.cells[c]), shut);
+    std::vector<float> const offs = KeepOffCosts(floor, walks, wish.walk, wish.threats);
+    auto const offOf = [&offs](std::size_t cell) { return offs.empty() ? 0.0f : offs[cell]; };
     auto const flood = [&]
     {
         toward.assign(n, NO_CELL);
@@ -1457,7 +1581,8 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
             bool const asked = tried && tried->cell == c;
             Point const at = Flat(floor.cells[c]);
             float const cost = Cost(from->yards[c], exits[c], HealerReaches(at, wish) && (!tried || tried->healerSees),
-                                    wish, tried ? tried->unseen : 0);
+                                    wish, tried ? tried->unseen : 0) +
+                               offOf(c);
             if (cost >= least || (last && !asked) || !InReach(at, wish) ||
                 (wish.hasLeft && Apart(at, wish.left) < LEFT_YARDS))
                 continue;
@@ -1572,7 +1697,8 @@ bool BestOver(Floor& floor, Walks const& walks, Sweep* sweep, std::span<Circle c
         stand.exit = floor.cells[end];
         stand.healerSees = tried.healerSees && HealerReaches(Flat(floor.cells[best]), wish);
         stand.unseen = tried.unseen;
-        stand.cost = Cost(stand.place.walk, stand.exitYards, stand.healerSees, wish, stand.unseen);
+        stand.off = offOf(best);
+        stand.cost = Cost(stand.place.walk, stand.exitYards, stand.healerSees, wish, stand.unseen) + stand.off;
         if (sweep)
             stand.place.edge = EdgeOf(floor, stand.place, walks.bot.z, std::span<Sweep* const>(&sweep, 1));
         answer = stand;

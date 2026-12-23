@@ -25,6 +25,7 @@ struct PendingBotLogin
     uint32 masterAccountId = 0;
     WorldSession* session = nullptr;
     bool failed = false;  // torn down by UpdatePendingLogins(), never inside the session's own callback
+    bool loaded = false;  // the character is loaded and waits for OnBotLoginOperation, which ends the entry
 };
 
 class PlayerbotHolder : public PlayerbotAIBase
@@ -50,6 +51,10 @@ public:
     void HandleBotPackets(WorldSession* session);
     static void UpdatePendingLogins();  // world thread, once per tick
     static void ClearPendingLogins();   // shutdown, outside any callback
+    // World thread. A login still in flight does not complete; a loaded character is logged out right after its login
+    static void AbandonPendingLogin(ObjectGuid guid);
+    // World thread, OnBotLoginOperation only: ends the entry of a loaded character; false when it was abandoned
+    static bool FinishPendingLogin(ObjectGuid guid);
 
     void LogoutAllBots();
     void OnBotLogin(Player* const bot);
@@ -67,8 +72,9 @@ public:
 protected:
     virtual void OnBotLoginInternal(Player* const bot) = 0;
 
+    static bool AnyLoginInFlight();
+
     PlayerBotMap playerBots;
-    static void AbandonPendingLogin(ObjectGuid guid);
     static std::unordered_map<ObjectGuid, PendingBotLogin> botLoading;
 };
 

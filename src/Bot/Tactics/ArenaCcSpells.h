@@ -307,8 +307,8 @@ inline bool CcTeamControlAura(Unit const* unit, Player const* bot, uint32& remai
     return found;
 }
 
-// A teammate's cast bar shows a CC (a CC DR group) aimed at the target: pending, so nobody casts over it (DT.1, as
-// FocusStrategy's FocusTeamCastingCcAt for the moon). The bot itself is not asked.
+// A teammate's cast bar shows a CC (a CC DR group) aimed at the target: pending, so nobody casts over it (DT.1).
+// The bot itself is not asked.
 inline bool CcTeamCastingCcAt(Player const* bot, ObjectGuid target)
 {
     Group const* const group = bot->GetGroup();

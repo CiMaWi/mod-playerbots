@@ -51,16 +51,10 @@ struct PvpTestCcCounters
 // X(enumerator, record name). Adding a counter: one entry at the end of the list.
 // clang-format off
 #define PVPTEST_TACTIC_COUNTERS(X) \
-    /* G1b: per plan-interval sample, the bot's target is the skull (or, without marks, a partner's) */ \
+    /* G1b: per sample (FocusSample.h), the bot's target is the skull (or, without one, a partner's) */ \
     X(FocusSame, "focusSame") \
     /* G1b: the same sample, another target */ \
     X(FocusDiff, "focusDiff") \
-    /* G1b: a new skull after the match's first marks */ \
-    X(PlanSwitch, "planSwitch") \
-    /* G1b: ms from the skull seen immune to the new skull (summed) */ \
-    X(ImmuneSwapMs, "immuneSwapMs") \
-    /* G1b: switches the hold allowed (any verdict, G1b-c) and the bot took */ \
-    X(HoldSwitch, "holdSwitch") \
     /* G4b: CC casts (a CC DR group) that went on the planned CC target (arena: moon; else the kept one) */ \
     X(CcOnTarget, "ccOnTarget") \
     /* G4c: |landing - end of the team's previous loss-of-control CC| of a CC the bot picked as a chain */ \
@@ -111,9 +105,6 @@ struct PvpTestCcCounters
     /* G5b: enemy heals the bot saw finish (the opponent memory's casts seen to their end), counted once per heal \
        by the lowest-guid bot of the group alive in the map */ \
     X(IntHealDone, "intHealDone") \
-    /* G1b-d: ms the bot's target was the skull and out of its reach (melee range for a melee bot, spell range \
-       else) or out of sight, while Hold is active */ \
-    X(SkullOutOfReachMs, "skullOutOfReachMs") \
     /* G5c-c: damage casts the bot let go for an expected cast heal (HoldPolicy 1) */ \
     X(IntHold, "intHold") \
     /* G5c-c: hold episodes (from the first held cast to its reset, a heal kick or the match end) */ \

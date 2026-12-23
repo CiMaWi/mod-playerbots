@@ -124,6 +124,13 @@
             "success": "bg-watch selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -200,7 +207,9 @@
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "counterexamples: 0\\b[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -208,7 +217,9 @@
             "file": "bridge-own-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -216,7 +227,9 @@
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -925,6 +938,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "free-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "totem-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "totem-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "dispel-rules-selftest.cpp",
@@ -1832,10 +1852,14 @@
                 "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
-                "{core}/src/common"
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
             ],
             "flags": [
-                "/O2"
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },
@@ -2301,6 +2325,13 @@
                 "src/Ai/Base/Survival"
             ],
             "success": "shelter-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "ward-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "ward-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "regroup-rules-selftest.cpp",
