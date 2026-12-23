@@ -319,6 +319,33 @@ struct CcTargetPick
     bool onMoon = false;
 };
 
+// Trial x1 = 2: what everybody sees keeps the enemy from its interrupt now: no power for it, silenced, its school
+// locked, or not in sight
+bool CcCannotStop(PlayerbotAI* botAI, Player* bot, Unit* unit)
+{
+    bool const silenced = unit->HasUnitFlag(UNIT_FLAG_SILENCED);
+    uint8 const locked = EnemyPicture::LockedSchools(botAI, unit);
+    if (!bot->IsWithinLOSInMap(unit))
+        return true;
+    switch (unit->getClass())
+    {
+        case CLASS_ROGUE:
+            return unit->GetPower(POWER_ENERGY) < 10;
+        case CLASS_WARRIOR:
+            return unit->GetPower(POWER_RAGE) < 100;
+        case CLASS_DEATH_KNIGHT:
+            return silenced || (locked & SPELL_SCHOOL_MASK_FROST) || unit->GetPower(POWER_RUNIC_POWER) < 200;
+        case CLASS_SHAMAN:
+            return silenced || (locked & SPELL_SCHOOL_MASK_NATURE);
+        case CLASS_MAGE:
+            return silenced || (locked & SPELL_SCHOOL_MASK_ARCANE);
+        case CLASS_PRIEST:
+            return silenced || (locked & SPELL_SCHOOL_MASK_SHADOW);
+        default:
+            return false;
+    }
+}
+
 // An enemy player that is not held and may have an interrupt ready, as far as the bot knows, is near enough for it
 bool CcCastStopped(PlayerbotAI* botAI, Player* bot)
 {
@@ -328,7 +355,8 @@ bool CcCastStopped(PlayerbotAI* botAI, Player* bot)
         if (unit && unit->IsPlayer() && unit->IsInMap(bot) && unit->IsAlive() &&
             bot->GetDistance(unit) <= ControlChoice::InterruptYards(unit->getClass()) && !CcUnitControlled(unit) &&
             EnemyPicture::Foresee(botAI, unit, {EnemyPictureRules::Interrupt, 0}).chance >=
-                EnemyPictureRules::Chance::Expected)
+                EnemyPictureRules::Chance::Expected &&
+            !(Tune::Value(botAI, Tune::Key::Try1, 1.0f) >= 2.0f && CcCannotStop(botAI, bot, unit)))
             return true;
     }
     return false;
@@ -389,6 +417,14 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         enemy.claimed = GroupClaims::SeenControl(botAI, unit).claimed || CcTeamCastingCcAt(bot, guid);
         enemy.leftAlone = enemy.ownTarget ? !stunsOwn : guid == skull;
         enemy.healthPct = static_cast<uint8>(unit->GetHealthPct());
+        enemy.attacked = enemy.ownTarget || std::any_of(mates.begin(), mates.end(), [&](Player* mate)
+                                                        { return mate != bot && mate->GetTarget() == guid; });
+        if (Tune::Value(botAI, Tune::Key::Try3, 0.0f) > 0.0f)
+        {
+            EnemyPictureRules::Back const back =
+                EnemyPicture::BackOf(botAI, unit, EnemyPictureRules::BreakControl);
+            enemy.spent = back.known && back.earliestMs > 10000;
+        }
         // Trial x10: an enemy worth less is left alone
         if (!enemy.ownTarget && ControlChoice::WorthOf(enemy, false) < Tune::Value(botAI, Tune::Key::Try10, 0.0f))
             enemy.leftAlone = true;
@@ -426,7 +462,10 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
         input.TeamDotOn = use == ControlChoice::Use::Solid;
         return PickCc(input, state.Spells, params) != CC_NO_ROW && Steering::SeesToAct(bot, unit);
     };
-    ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
+    ControlChoice::Weights weights;
+    weights.spent = Tune::Value(botAI, Tune::Key::Try3, 0.0f);
+    weights.healerFirstPct = Tune::Value(botAI, Tune::Key::Try2, 0.0f);
+    ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands, weights);
     if (choice.job == ControlChoice::Job::Kill)
     {
         if (state.CcTarget == units[choice.index]->GetGUID())
@@ -1009,14 +1048,7 @@ bool CcReadyTrigger::IsActive()
     // Under an enemy's interrupt only what goes at once: a stopped cast locks the school out
     if (ready && Tune::Value(botAI, Tune::Key::Try1, 1.0f) > 0.0f && CcCastStopped(botAI, bot))
         ready = CcInstantRows(bot, state, ready);
-    // Trial: x2 no control with a cast time, x3 no instant one that damage ends, x7 below 0 none at all
-    if (Tune::Value(botAI, Tune::Key::Try2, 0.0f) > 0.0f)
-        ready = CcInstantRows(bot, state, ready);
-    if (Tune::Value(botAI, Tune::Key::Try3, 0.0f) > 0.0f)
-        for (uint8 row = 0; row < CC_OPTION_COUNT; ++row)
-            if ((ready & CcOptionBit(row)) && !CcCastMsNow(bot, state, static_cast<int8>(row)) &&
-                (CC_OPTIONS[row].BreaksOnDamage || state.Spells[row].DamageInterrupts))
-                ready &= ~CcOptionBit(row);
+    // Trial: x7 below 0 no control at all
     if (Tune::Value(botAI, Tune::Key::Try7, 0.0f) < 0.0f)
         ready = 0;
     state.ReadyMask = ready;

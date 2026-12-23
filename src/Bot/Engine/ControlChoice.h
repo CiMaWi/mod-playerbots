@@ -30,6 +30,8 @@ struct Enemy
     bool claimed = false;    // a mate casts a control at it or has just pressed one
     bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
+    bool attacked = false;  // the bot or a mate has it as target
+    bool spent = false;     // its way out of a control was seen used and is not back
     float petWorth = 0.0f;  // above 0: an enemy's pet, worth so much; it comes after every player
 };
 
@@ -58,6 +60,8 @@ struct Weights
     float healerInKill = 2.0f;  // more for a healer while another enemy is about to die
     float ranged = 1.0f;
     float casting = 1.0f;
+    float spent = 0.0f;
+    float healerFirstPct = 0.0f;  // with an attacked enemy at or below it a free healer goes before all
 };
 inline constexpr Weights WEIGHTS{};
 
@@ -116,6 +120,8 @@ constexpr float WorthOf(Enemy const& enemy, bool killOpen, Weights const& weight
     if (enemy.petWorth > 0.0f)
         return enemy.petWorth - 10.0f;
     float worth = enemy.casting ? weights.casting : 0.0f;
+    if (enemy.spent)
+        worth += weights.spent;
     if (enemy.healer)
         worth += weights.healer + (killOpen ? weights.healerInKill : 0.0f);
     else if (enemy.ranged)
@@ -130,6 +136,11 @@ template <typename Lands>
 Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, Weights const& weights = WEIGHTS)
 {
     auto const open = [&](std::size_t i) { return UseOf(enemies[i]) != Use::None && lands(i, UseOf(enemies[i])); };
+    for (std::size_t victim = 0; victim < enemies.size(); ++victim)
+        if (enemies[victim].attacked && !enemies[victim].healer && enemies[victim].healthPct <= weights.healerFirstPct)
+            for (std::size_t i = 0; i < enemies.size(); ++i)
+                if (enemies[i].healer && open(i))
+                    return Choice{i, Job::Healer};
     for (std::size_t i = 0; i < enemies.size(); ++i)
         if (enemies[i].ownTarget && open(i))
             return Choice{i, Job::Kill};
