@@ -40,10 +40,10 @@ BgSide::Team AssaultOf(uint8 state)
                                                        : TEAM_NEUTRAL;
 }
 
-class ArathiSide : public MapSide
+class ArathiSide : public BattlegroundSide
 {
 public:
-    ArathiSide() : MapSide(ArathiRules()) {}
+    ArathiSide() : BattlegroundSide(ArathiRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {

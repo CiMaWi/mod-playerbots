@@ -54,10 +54,10 @@ MapRules WarsongRules()
     return rules;
 }
 
-class WarsongSide : public MapSide
+class WarsongSide : public BattlegroundSide
 {
 public:
-    WarsongSide() : MapSide(WarsongRules()) {}
+    WarsongSide() : BattlegroundSide(WarsongRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {

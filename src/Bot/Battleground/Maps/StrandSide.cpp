@@ -55,10 +55,10 @@ Strand::Gate GateOf(Battleground& bg, int number)
     return gate;
 }
 
-class StrandSide : public MapSide
+class StrandSide : public BattlegroundSide
 {
 public:
-    StrandSide() : MapSide(MapRules()) {}
+    StrandSide() : BattlegroundSide(MapRules()) {}
 
     bool Watch(Battleground const& bg, uint32 /*nowMs*/) override
     {

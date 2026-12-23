@@ -9,6 +9,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -16,6 +17,21 @@
 #include "SideTasks.h"
 
 class Battleground;
+class Player;
+
+// The match a side plan is for: a battleground, or a war in the open world. World thread only.
+class SideMatch
+{
+public:
+    virtual ~SideMatch() = default;
+
+    virtual uint32 Id() const = 0;
+    virtual std::vector<Player*> Players() const = 0;
+    virtual std::optional<BgSide::Point> GraveyardOf(Player* dead) const = 0;
+    // Milliseconds since the last wave stood up
+    virtual uint32 SinceLastWaveMs() const = 0;
+    virtual Battleground* Bg() const { return nullptr; }
+};
 
 // What the side plan needs of one map: its numbers, and its flags and places as every player is shown them
 class MapSide
@@ -25,9 +41,9 @@ public:
     virtual ~MapSide() = default;
 
     // Once a second; true when a flag, a place or the score changed
-    virtual bool Watch(Battleground const& bg, uint32 nowMs) = 0;
+    virtual bool Watch(SideMatch const& match, uint32 nowMs) = 0;
     // Fills Places, Flags, Home and Extra for this team, and says what the score asks of it
-    virtual BgSide::Aim Read(Battleground& bg, TeamId team, BgSide::SideState& state) const = 0;
+    virtual BgSide::Aim Read(SideMatch const& match, TeamId team, BgSide::SideState& state) const = 0;
     // The numbers for this pass, and what the state's flags still need; after Read
     virtual BgSide::MapRules Decide(TeamId team, BgSide::Aim const& /*aim*/, BgSide::SideState& /*state*/)
     {
@@ -59,6 +75,22 @@ protected:
     }
 
     std::array<BgSide::MapRules, PVP_TEAMS_COUNT> _rules;
+};
+
+class BattlegroundSide : public MapSide
+{
+public:
+    using MapSide::MapSide;
+
+    bool Watch(SideMatch const& match, uint32 nowMs) final { return Watch(*match.Bg(), nowMs); }
+    BgSide::Aim Read(SideMatch const& match, TeamId team, BgSide::SideState& state) const final
+    {
+        return Read(*match.Bg(), team, state);
+    }
+
+protected:
+    virtual bool Watch(Battleground const& bg, uint32 nowMs) = 0;
+    virtual BgSide::Aim Read(Battleground& bg, TeamId team, BgSide::SideState& state) const = 0;
 };
 
 std::unique_ptr<MapSide> MakeWarsongSide();

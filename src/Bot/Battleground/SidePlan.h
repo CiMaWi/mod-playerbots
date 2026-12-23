@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -28,7 +29,8 @@ class Player;
 
 // The plans of both sides of one match. A pass every few seconds, or after something happened, reads the match and
 // gives every member its task. The pass runs on the world thread after all maps, so it needs no lock: a member writes
-// its own slot and reads its own task on the match's map thread. Only the pass adds and removes members.
+// its own slot and reads its own task on its map's threads. Only the pass adds and removes members. What members see
+// goes into one board, under a lock: an open world map runs on several threads.
 class SidePlan
 {
 public:
@@ -37,9 +39,9 @@ public:
     uint32 Match() const { return _match; }
 
     // World thread, once a second
-    void Update(Battleground& bg);
+    void Update(SideMatch const& match);
 
-    // The match's map thread
+    // The match's map threads
     void See(Player* member, GuidVector const& enemies);
     void Fell(Player const* killer, Player const* killed);
     std::optional<BgSide::Task> TaskOf(Player const* member) const;
@@ -71,6 +73,7 @@ private:
 
     struct OneSide
     {
+        std::mutex SightingLock;  // for members; the pass runs while no map does
         BgSide::SightingBoard Sightings;
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
@@ -81,15 +84,15 @@ private:
     };
 
     // True when somebody came, left, died or stood up
-    bool TakeMembers(Battleground const& bg, uint32 nowMs);
-    BgSide::SideState StateOf(Battleground& bg, TeamId team, uint32 nowMs) const;
-    void Pass(Battleground& bg, TeamId team, uint32 nowMs);
+    bool TakeMembers(SideMatch const& match, uint32 nowMs);
+    BgSide::SideState StateOf(SideMatch const& match, TeamId team, uint32 nowMs) const;
+    void Pass(SideMatch const& match, TeamId team, uint32 nowMs);
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
     void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
     void CloseUp(OneSide& side, BgSide::SideState const& state) const;
     // In battleground chat when a person on the side can read it; into the world log always
-    void Tell(Battleground const& bg, TeamId team, std::vector<BgSide::Call> const& calls) const;
-    void NoteArrivals(Battleground const& bg, uint32 nowMs);
+    void Tell(SideMatch const& match, TeamId team, std::vector<BgSide::Call> const& calls) const;
+    void NoteArrivals(SideMatch const& match, uint32 nowMs);
     void NotePlaces(BgSide::SideState const& state) const;
 
     uint32 const _match;

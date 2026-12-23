@@ -41,10 +41,10 @@ MapRules EyeRules()
     return rules;
 }
 
-class EyeSide : public MapSide
+class EyeSide : public BattlegroundSide
 {
 public:
-    EyeSide() : MapSide(EyeRules()) {}
+    EyeSide() : BattlegroundSide(EyeRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {

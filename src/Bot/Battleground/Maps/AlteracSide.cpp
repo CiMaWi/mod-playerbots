@@ -34,10 +34,10 @@ constexpr std::array<std::array<BG_AV_Nodes, 7>, PVP_TEAMS_COUNT> BUILT = {
      {BG_AV_NODES_ICEBLOOD_GRAVE, BG_AV_NODES_ICEBLOOD_TOWER, BG_AV_NODES_TOWER_POINT, BG_AV_NODES_FROSTWOLF_GRAVE,
       BG_AV_NODES_FROSTWOLF_ETOWER, BG_AV_NODES_FROSTWOLF_WTOWER, BG_AV_NODES_FROSTWOLF_HUT}}};
 
-class AlteracSide : public MapSide
+class AlteracSide : public BattlegroundSide
 {
 public:
-    AlteracSide() : MapSide(MapRules()) {}
+    AlteracSide() : BattlegroundSide(MapRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
