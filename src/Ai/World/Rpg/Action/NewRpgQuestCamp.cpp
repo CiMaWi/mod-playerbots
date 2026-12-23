@@ -503,8 +503,10 @@ bool NewRpgDoQuestAction::StepToSpot(NewRpgInfo::DoQuest& data)
 Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
 {
     // Questing-2 QS28: nor is a critter nobody fights, which cannot fight back (awareness's picture leaves it out, so
-    // its answer would be unknown and the critter of a quest never held)
-    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()))
+    // its answer would be unknown and the critter of a quest never held). The same for a trigger and an unattackable
+    // unit, which a quest's item, spell or talk is meant for
+    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()) || creature->IsTrigger() ||
+        creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) || creature->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2))
         return Planner::TargetJudgement::Unasked;
     uint64 const guid = creature->GetGUID().GetRawValue();
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
