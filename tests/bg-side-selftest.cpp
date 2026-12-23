@@ -531,6 +531,20 @@ void TestFlags()
         Check(Text(board.Tasks()).find("Reserve") == std::string::npos, "or beside ours");
     }
     {
+        Board board;
+        eye(board);
+        board.Rules.PlacesForFlag = 4;
+        board.Rules.QuietGuards = 1;
+        board.Rules.GoesOn = true;
+        board.Rules.RestForFlag = true;
+        board.Own({ST, BS, FA, LM}).Put(15, AT[BS]);
+        board.State.Flags[0] = {Side::Nobody, FlagState::Carried, EYE_FLAG, Side::Them};
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 11", "without a limit all go");
+        board.Rules.MostForFlag = 5;
+        CheckState(board, "Guard ST 1, Guard BS 1, Guard FA 1, Guard LM 1, Recover flag 9, Reserve 2",
+                   "with one the others stay near the towers");
+    }
+    {
         // Eleven bots and four persons who stand idle at the base
         Board board;
         eye(board);

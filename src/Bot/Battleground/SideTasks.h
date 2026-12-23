@@ -69,6 +69,7 @@ struct MapRules
     bool Presses = false;          // Task::Presses of the tasks at a place
     uint8_t PlacesForFlag = 0;     // held before a flag is worth the trip
     bool RestForFlag = false;      // who has nothing else to do goes for a flag that belongs to nobody, also before that
+    uint8_t MostForFlag = 0;       // of those: the others stay near the places. 0: all go
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
@@ -527,11 +528,12 @@ private:
             if (_rules.MiddleHands && (GiveRest(TaskKind::Recover, left) || GiveRest(TaskKind::Take, left, true)))
                 return;
             // A person who has no task cannot be sent: counted for the flag it would cost a place its bots
-            int const persons = std::min(IdlePersons(), left);
-            if (_rules.RestForFlag && SendForFlag(left - persons))
+            int const bots = std::max(left - IdlePersons(), 0);
+            int const goers = _rules.MostForFlag ? std::min<int>(bots, _rules.MostForFlag) : bots;
+            if (_rules.RestForFlag && SendForFlag(goers))
             {
-                if (persons)
-                    AddReserve(Centre(), persons);
+                if (left > goers)
+                    AddReserve(Centre(), left - goers);
                 return;
             }
 
