@@ -55,7 +55,7 @@ struct CcBotState
     CcRowMask ReadyMask = 0;
     CcRowMask FailedMask = 0;
     uint32 FailedUntilMs = 0;
-    // The CC target outside a moon (battleground, world, an arena without one): the strongest other enemy
+    // The CC target outside a moon (battleground, world, an arena without one): another than the own target
     ObjectGuid CcTarget;
     uint32 CcTargetUntilMs = 0;
     // cc ready's answer until PickUntilMs: the row, the unit it goes on and the planned CC target (they differ on a

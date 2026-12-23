@@ -28,6 +28,7 @@ struct Enemy
     bool teamDot = false;    // periodic damage of the bot's team is on it
     bool held = false;       // it is under a control now
     bool claimed = false;    // a mate casts a control at it or has just pressed one
+    bool leftAlone = false;  // no control for another reason; it still counts as the one about to die
     std::uint8_t healthPct = 100;
 };
 
@@ -64,7 +65,7 @@ constexpr std::uint8_t KILL_PCT = 60;
 
 constexpr Use UseOf(Enemy const& enemy)
 {
-    if (enemy.held || enemy.claimed)
+    if (enemy.held || enemy.claimed || enemy.leftAlone)
         return Use::None;
     if (enemy.ownTarget)
         return Use::Stay;
@@ -111,7 +112,7 @@ Choice Choose(std::span<Enemy const> enemies, std::size_t kept, Lands&& lands, W
     for (std::size_t i = 0; i < enemies.size(); ++i)
         if (enemies[i].ownTarget && open(i))
             return Choice{i, Job::Kill};
-    if (kept < enemies.size() && !enemies[kept].ownTarget && open(kept))
+    if (kept < enemies.size() && open(kept))
         return Choice{kept, JobOf(enemies[kept])};
 
     Choice best;

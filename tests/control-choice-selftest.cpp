@@ -126,6 +126,10 @@ void Kill()
           "no kill near: the plain worth decides");
     fight[2].healthPct = KILL_PCT;
     Check(Choose(std::span<Enemy const>(fight), Choice::NONE, EVERY, narrow).index == 0, "a kill near: its healer");
+    fight[2].leftAlone = true;
+    Check(Choose(std::span<Enemy const>(fight), Choice::NONE, EVERY, narrow).index == 0,
+          "one that is left alone counts for the kill");
+    fight[2].leftAlone = false;
     fight[2].healthPct = KILL_PCT + 1;
     Check(Choose(std::span<Enemy const>(fight), Choice::NONE, EVERY, narrow).index == 1,
           "just above the bar no kill is near");
@@ -155,6 +159,7 @@ void Search()
             enemy.teamDot = flip(20);
             enemy.held = flip(20);
             enemy.claimed = flip(15);
+            enemy.leftAlone = flip(15);
             enemy.healthPct = static_cast<std::uint8_t>(random() % 101);
             reach[i] = static_cast<std::uint8_t>(random() % 8);  // a bit for each of Stay, Solid, Any
         }
@@ -173,7 +178,7 @@ void Search()
         }
         Enemy const& chosen = enemies[choice.index];
         Use const use = UseOf(chosen);
-        bad += chosen.held || chosen.claimed || use == Use::None || !lands(choice.index, use);
+        bad += chosen.held || chosen.claimed || chosen.leftAlone || use == Use::None || !lands(choice.index, use);
         bad += (chosen.mateOn || chosen.teamDot || chosen.ownTarget) && use == Use::Any;
         bad += choice.job != JobOf(chosen);
 
