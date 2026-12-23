@@ -332,6 +332,14 @@ struct Store
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
 AwarenessRules::Picture const& Look(PlayerbotAI* botAI);
 
+// The bot's stored picture on an open-world map while it is fresh by its own age, for the target searches (AU62b, VW3):
+// nullptr when there is none, it is stale or the map is an instance, and the caller's own search answers. In a fight with
+// players it is rebuilt first when stale (at most once a second): several rules ask then, and nothing else fills it
+AwarenessRules::Picture const* OpenWorldPicture(PlayerbotAI* botAI);
+
+// Whom the unit fights as the bot can tell (FightLinkRules.h), asked of the unit now; 0 for nobody
+std::uint64_t FightsWhom(Player* bot, Unit* unit);
+
 // The scene's picture (awareness-3 AT3a, PLAN §3.6): a fresh fill of what is around `subject` into `into` (its
 // picture), through the same visit, reach, band and sight as Look, but never the subject's own store, its age or its
 // counters, so a watched bot knows nothing more than an unwatched one. botAI may be null (a player, AT3b): the self's
@@ -510,6 +518,8 @@ void LoadGraveSides();
 void ChooseHealer(PlayerbotAI* botAI);
 // The deaths in a row of the bot's last death (INTERFACE.md §3.5), 1 at least
 std::uint32_t DeathsInRow(PlayerbotAI* botAI);
+// GC6: the seconds since the death the bot lies dead from; 0 for a bot without a store or a death stamp
+std::uint32_t SecondsSinceDeath(PlayerbotAI* botAI);
 // AW9, AS15 (INTERFACE.md §3.6, §19.5): the facts a trigger may read in constant time: the recovery runs (after a
 // flight's end or a rise), the sickness aura of a bot that rose since its login; false for a bot without a store, dead,
 // in a battleground or led by a real player

@@ -9,11 +9,13 @@
 #include "AiObjectContext.h"
 #include "ChatHelper.h"
 #include "Event.h"
+#include "GlyphReader.h"
 #include "LoadoutSwap.h"
 #include "Log.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
+#include "Upkeep.h"
 
 bool ChangeTalentsAction::Execute(Event event)
 {
@@ -155,8 +157,12 @@ std::string ChangeTalentsAction::SpecPick(std::string param)
         {
             PlayerbotFactory::InitTalentsBySpecNo(bot, specNo, true);
 
-            PlayerbotFactory factory(bot, bot->GetLevel());
-            factory.InitGlyphs(false);
+            if (Upkeep::Granted(bot, UpkeepKind::Glyph))
+            {
+                PlayerbotFactory factory(bot, bot->GetLevel());
+                factory.InitGlyphs(false);
+            }
+            GlyphReader::RefreshSoon(bot);
 
             std::ostringstream out;
             out << "Picking " << sPlayerbotAIConfig.PremadeSpecName[cls][specNo];

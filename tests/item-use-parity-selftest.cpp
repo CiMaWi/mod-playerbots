@@ -587,6 +587,20 @@ int main(int argc, char** argv)
     Check(spotBytes.size() == 20 + 4 + 1 + 12 && spotBytes[24] == 0 && spotBytes[28] == 0x3f,
           "a spot: mask, empty packed guid, three floats");
 
+    // a glyph (economy EC62b): the slot in the glyph index, every other byte as without one
+    PacketFields glyph;
+    glyph.bag = 255;
+    glyph.slot = 23;
+    glyph.spellId = 58276;
+    glyph.itemGuid = 0x4000000000000102ull;
+    std::vector<std::uint8_t> const slotNone = UsePacketBytes(glyph);
+    glyph.glyphSlot = 3;
+    std::vector<std::uint8_t> slotThree = UsePacketBytes(glyph);
+    constexpr std::size_t GLYPH_INDEX = 1 + 1 + 1 + 4 + 8;
+    Check(slotNone[GLYPH_INDEX] == 0 && slotThree[GLYPH_INDEX] == 3, "a glyph: its slot is the glyph index");
+    slotThree[GLYPH_INDEX] = 0;
+    Check(slotThree == slotNone, "a glyph: no other byte differs");
+
     // the socket packet (WI22d): four full little-endian guids, an empty socket's 0 kept as 8 zero bytes
     std::vector<std::uint8_t> const socketBytes =
         SocketPacketBytes(0x4000000000000102ull, {0x0000000000000203ull, 0, 0x0000000000000304ull});

@@ -14,6 +14,7 @@
 
 #include "Awareness.h"
 #include "AwarenessInternal.h"
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CombatRecord.h"
@@ -389,7 +390,7 @@ void JudgeLeave(PlayerbotAI* botAI)
     facts.ground = GroundAt(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), level,
                             bot->GetTeamId(), facts.sick ? DangerRules::SICK : DangerRules::HEALTHY);
     facts.deathsInRow = DeathsInRow(botAI);
-    facts.ownedByPlayer = botAI->HasGameClientMaster();
+    facts.ownedByPlayer = BotKind::StandsWithPerson(botAI);  // GC5: a company member stays where it was raised
     facts.inBattleground = bot->InBattleground();
     AwarenessRules::LeaveCause const cause = AwarenessRules::LeaveAtRise(facts);
     if (cause == AwarenessRules::LeaveCause::Stay)

@@ -45,7 +45,7 @@ DrinkParams const& BotDrinkParams(PlayerbotAI* botAI, Player* bot, DrinkBotState
 
     DrinkGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Effort = botAI->GetTactics().GetSkillEffort();
     state.Params = ComputeDrinkParams(sPlayerbotAIConfig.TacticDrink, in);

@@ -28,6 +28,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PvpThreat.h"
 #include "SpecTableStrategy.h"
 #include "SpellAuraEffects.h"
 #include "Steering.h"
@@ -79,6 +80,8 @@ Rank RankOf(Creature const* creature);
 bool CastsByClass(std::uint8_t playerClass);
 Motion MotionOf(Unit const* unit, bool byGenerator, MovementGeneratorType generator);
 void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, AwarenessRules::Seen& seen);
+Unit* CastsAt(Player* bot, Unit* unit);
+std::uint64_t FightsGuidOf(Player* bot, Unit* unit);
 Pet* SidePet(Player* bot);
 float PetShareOf(Player* bot, Pet const* pet);
 float FightPetPct(Player* bot, Store const& store);
@@ -205,6 +208,7 @@ struct Worker
         {
             seen.type = UnitType::Player;
             seen.playerClass = player->getClass();
+            seen.pvpFlagged = WorldPvp::ShowsEnemyFlag(bot, player);
         }
         else if (pet)
         {
@@ -275,7 +279,7 @@ struct Worker
         seen.motion = MotionOf(unit, creature && !pet, generator);
         if (creature && creature->IsInEvadeMode())
             seen.busy = Busy::Evading;
-        else if (unit->IsInCombat())
+        else if (unit->IsInCombat() || CastsAt(bot, unit))
             seen.busy = Busy::Fighting;
         else if (creature && generator == WAYPOINT_MOTION_TYPE)
         {
@@ -296,7 +300,7 @@ struct Worker
             }
             RouteAhead(creature, spline, seen);
         }
-        seen.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
+        seen.fightsGuid = FightsGuidOf(bot, unit);
         seen.taggedByOther = creature && creature->hasLootRecipient() && !creature->isTappedBy(bot);
         return seen;
     }

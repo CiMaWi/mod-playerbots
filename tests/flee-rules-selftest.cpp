@@ -82,16 +82,18 @@ void TestEscaped()
     Flight flight = Begun(8.0f, 1000);
     Check(Judge(flight, 0, 0.0f, true, 1200, LIMITS) == Outcome::Escaped, "escaped: out of PvP combat");
     flight = Begun(8.0f, 1000);
-    Check(Judge(flight, 2, 39.9f, true, 1200, LIMITS) == Outcome::None &&
-              Judge(flight, 2, 40.0f, true, 1400, LIMITS) == Outcome::Escaped,
-          "escaped: the nearest attacker the escape distance away");
-    // An attacker that stands still: 7 yd a second gained, escaped in under 5 s
+    Check(Judge(flight, 2, 59.9f, true, 1200, LIMITS) == Outcome::None &&
+              Judge(flight, 2, 60.0f, true, 1400, LIMITS) == Outcome::Escaped,
+          "escaped: the nearest attacker well past the escape distance");
+    flight = Begun(8.0f, 1000);
+    Check(Judge(flight, 1, 40.0f, true, 31000, LIMITS) == Outcome::Escaped, "escaped: past it at the bound");
+    // An attacker that stands still: 7 yd a second gained, escaped in under 8 s
     flight = Begun(8.0f, 1000);
     std::uint32_t now = 1000;
     Check(Run(
               flight, now, 30000, [](std::uint32_t ms) { return 8.0f + 7.0f * ms / 1000.0f; }, Always) ==
                   Outcome::Escaped &&
-              now - 1000 < 5000,
+              now - 1000 < 8000,
           "escaped: a bot that gains on its attacker");
     End(flight, Outcome::Escaped);
     Check(!flight.active && !flight.stood && Begins(flight, 1, 8.0f, LIMITS), "escaped: it may flee again");
@@ -119,6 +121,18 @@ void TestCornered()
         "gain: a yard farther than the best starts the time again");
     Check(Judge(flight, 1, 5.0f, true, 4000, LIMITS) == Outcome::None && flight.bestYards == 9.0f,
           "gain: the best distance stays when the attacker closes in");
+
+    // Who follows as fast, but not close behind, corners nobody: the flight goes on to its bound. Once he is on the
+    // bot the time runs
+    flight = Begun(8.0f, 1000);
+    now = 1000;
+    Check(Run(
+              flight, now, 60000, [](std::uint32_t) { return CORNERED_YARDS + 1.0f; }, Always) == Outcome::Bound,
+          "far behind: no corner, the bound ends it");
+    flight = Begun(8.0f, 1000);
+    Judge(flight, 1, 20.0f, true, 2000, LIMITS);
+    Check(Judge(flight, 1, 5.0f, true, 3000, LIMITS) == Outcome::None && flight.noGainMs == 1000,
+          "far behind: back on the bot the time runs from there");
 
     // A pause of the AI (a stun in which no turn runs) counts as one turn, not as its length
     flight = Begun(8.0f, 1000);

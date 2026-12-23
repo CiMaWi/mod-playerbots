@@ -40,7 +40,7 @@
 //
 // WI16 (PLAN 3.8, the chain): among the consumed answers of one need a non-potion is weighed before a potion (a
 // healthstone or a rune before the fight's one potion), each class strongest first. Two rules of usable (EntryUsable):
-// in an arena a consumed heal is the PvP tactics' (CcTacticStrategy's potion gate holds the healthstone and the
+// in an arena a consumed heal is the PvP tactics' (DefensiveTacticStrategy's potion gate holds the healthstone and the
 // healing potion), never the offer's; a channelled use (a bandage) only while no enemy hits the bot and it stands, and
 // a channelled heal not while the engine's Recently Bandaged is on the bot.
 //
@@ -217,7 +217,7 @@ inline bool Alive(NearUnit const& unit) { return unit.healthPct > 0.0f; }
 
 inline bool FightEnemy(NearUnit const& unit) { return !unit.friendly && unit.inFight && Alive(unit); }
 
-inline bool Hittable(NearUnit const& unit) { return FightEnemy(unit) && !unit.controlled; }
+inline bool Hittable(NearUnit const& unit) { return FightEnemy(unit) && !unit.controlled && !unit.recalled; }
 
 inline bool Fighting(Situation const& situation) { return situation.inFight && !situation.fightEnded; }
 
@@ -451,7 +451,7 @@ inline bool DecoyTarget(Situation const& situation, UsableEntry const& entry, Ta
     for (std::size_t i = 0; i < UnitCount(situation); ++i)
     {
         NearUnit const& unit = situation.units[i];
-        if (!FightEnemy(unit))
+        if (!FightEnemy(unit) || unit.recalled)
             continue;
         float const distance = BotDistance(situation, unit);
         if (InRange(distance, entry.minRangeYards, entry.rangeYards) && (best < 0 || distance < bestDistance))
@@ -1007,10 +1007,18 @@ inline bool EntryAnswers(UsableEntry const& entry, Need need)
     }
 }
 
-// WI16: a consumed heal in an arena is the PvP tactics' (the potion gate), never the offer's
+// WI16: a potion or a bandage in an arena is the PvP tactics' (the potion gate), never the offer's. A healthstone is
+// the offer's (VR4), but not while a heal lands before the bot would die
 inline bool ArenaHeld(Situation const& situation, UsableEntry const& entry)
 {
-    return situation.inArena && entry.consumed && entry.kind == Kind::Heal;
+    if (!situation.inArena || !entry.consumed || entry.kind != Kind::Heal)
+        return false;
+    if (entry.potion || entry.channeled)
+        return true;
+    if (!situation.heals.count)
+        return false;
+    FightDanger const danger = FightDangerOf(situation);
+    return danger.liveS > danger.burstS;
 }
 
 // WI16: a channel (a bandage) breaks on a hit or a step: none while an enemy hits the bot, a held one stands within
@@ -1138,7 +1146,8 @@ inline AimSpots AimCandidates(Situation const& situation, AimItem const& item)
         for (std::size_t i = 0; i < UnitCount(situation); ++i)
         {
             NearUnit const& unit = situation.units[i];
-            if (unit.friendly || !Alive(unit) || Distance(spot.x, spot.y, spot.z, unit.x, unit.y, unit.z) > item.radius)
+            if (unit.friendly || unit.recalled || !Alive(unit) ||
+                Distance(spot.x, spot.y, spot.z, unit.x, unit.y, unit.z) > item.radius)
                 continue;
             if (!unit.inFight || unit.controlled)
                 forbidden = true;

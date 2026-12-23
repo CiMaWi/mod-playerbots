@@ -41,6 +41,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -48,6 +49,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SaleInputRules.h"
 #include "SellAction.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
@@ -396,6 +398,7 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         {
             ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
             PvpAtVendor(botAI, vendor);
+            ObjectiveTokens::BuyAt(botAI, vendor);
             // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
             // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
             std::shared_ptr<Planner::UpkeepIndex const> const index =
@@ -578,6 +581,17 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (StartStopVisit(botAI, bot, WorldTravel::ErrandKind::Auction))
             data->visited = true;
         return true;
+    }
+
+    // Economy EC40b: inputs bought to make for sale: their mail, their crafts and the post of what those made belong to
+    // this stop whatever the trip planned here; once per trip
+    SaleInputs::Run& sale = botAI->bankMail.saleRun;
+    if (!sale.placed && SaleInputs::HasCrafts(sale))
+    {
+        sale.placed = true;
+        stop.mail = stop.craft = run.postDue = true;
+        stop.craftsTried = 0;
+        run.began = false;
     }
 
     // The mail errand: what waits, the purchases above among it (the core mails them at once)

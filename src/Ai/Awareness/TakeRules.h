@@ -239,10 +239,11 @@ inline bool WanderArrives(Seen const& unit, Approach const& approach)
 //   (WanderArrives; the two discs are tested apart, which counts the wanderer wherever it can be and maybe more).
 // A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. Speed enters only the
 // wander's pace. AT1b: `endSees` stands for the unit's own, the end's sight being the judged target's. AT2a: the clause
-// that matched first, None when it does not join
+// that matched first, None when it does not join. WP66: a creature only; a player joins by its own choice, not by
+// proximity, and a target in its reach is another rule's question (WP67b)
 inline JoinClause ApproachClause(Seen const& unit, Approach const& approach, bool endSees)
 {
-    if (!CountsForPoint(unit) || (!unit.inSight && !endSees))
+    if (unit.type != UnitType::Creature || !CountsForPoint(unit) || (!unit.inSight && !endSees))
         return JoinClause::None;
     if (ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
         return JoinClause::Reach;

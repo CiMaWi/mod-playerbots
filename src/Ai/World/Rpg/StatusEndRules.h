@@ -110,7 +110,7 @@ inline constexpr StatusRow STATUS_ROWS[] = {
     {NO_OUTCOME, false},     // do quest
     {NO_OUTCOME, false},     // travel flight
     {NO_OUTCOME, true},      // rest
-    {NO_OUTCOME, true},      // outdoor PvP
+    {EVERY_OUTCOME, true},   // outdoor PvP: the area's memory at every end
     {NO_OUTCOME, false},     // do gather
     {EVERY_OUTCOME, false},  // travel
     {EVERY_OUTCOME, false},  // errands
@@ -129,6 +129,13 @@ constexpr bool CleansUp(std::uint32_t status, Outcome outcome)
 constexpr bool DurationIsNormalEnd(std::uint32_t status)
 {
     return status < STATUS_COUNT && STATUS_ROWS[status].durationIsNormalEnd;
+}
+
+// Whether a bot that takes `status` sets out on work or a trip: every status but idle and a rest (the bot's own, a sick
+// one's, the leaving of awareness)
+constexpr bool SetsOut(std::uint32_t status)
+{
+    return status < STATUS_COUNT && status != STATUS_IDLE && status != STATUS_REST;
 }
 
 // The reset rule: a reset ends the status as Interrupted, except that a held trip keeps its holder's status across a
@@ -160,6 +167,12 @@ constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
 {
     return {KeepsStatus(farTeleport, holdsTrip) ? ResetEffect::Kept : ResetEffect::Fresh, ResetEffect::Fresh,
             ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept};
+}
+
+// Whether a reset that ends `status` runs the status's own clean-up, as every other end that interrupts it does
+constexpr bool ResetCleansUp(std::uint32_t status, ResetList const& list)
+{
+    return list.status == ResetEffect::Fresh && CleansUp(status, Outcome::Interrupted);
 }
 
 // The errand status's deadline clock (WT64c): its age without the time its trips ran, the ended ones' (endedMs) and

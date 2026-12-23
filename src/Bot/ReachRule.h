@@ -24,6 +24,10 @@ constexpr bool Decide(bool inWorld, bool sameMap, bool inChunkTask, bool beyond)
     return inWorld && sameMap && (!inChunkTask || !beyond);
 }
 
+// Whether a unit is an enemy player's (the player or its pet) that the bot does not perceive (stealth, invisibility):
+// the bot may use none of its true place. A wall hides nobody here: line of sight is another question
+constexpr bool Hidden(bool ofPlayer, bool friendly, bool perceived) { return ofPlayer && !friendly && !perceived; }
+
 // The object as the bot may read it (PlayerbotAI.cpp)
 bool InReach(Player const* bot, WorldObject const* object);
 // The bot's group members within reach, the bot included; without a group the bot alone

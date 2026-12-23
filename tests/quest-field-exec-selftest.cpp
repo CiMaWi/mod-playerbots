@@ -419,8 +419,12 @@ World Generate(Gen& gen)
         spawns[at].guid = static_cast<std::uint32_t>(at + 1);
     std::vector<std::tuple<std::uint32_t, float, float>> nodes = {{NODE_A, w.x, w.y}};
     for (std::uint32_t n = 1; n <= OTHER_NODES; ++n)
-        nodes.emplace_back(NODE_A + n, w.x + gen.Real(-NODE_SPREAD, NODE_SPREAD),
-                           w.y + gen.Real(-NODE_SPREAD, NODE_SPREAD));
+    {
+        // y before x: the order MSVC evaluates two draws in one call, so that every compiler makes the same orders
+        float const y = w.y + gen.Real(-NODE_SPREAD, NODE_SPREAD);
+        float const x = w.x + gen.Real(-NODE_SPREAD, NODE_SPREAD);
+        nodes.emplace_back(NODE_A + n, x, y);
+    }
     for (FieldSpawn const& spawn : spawns)
     {
         if (spawn.mapId != MAP_A)

@@ -83,6 +83,7 @@ UseSpell Spell(std::uint32_t id, std::uint8_t targets, std::vector<UseEntry> nam
 // The census shapes of part 1 as one synthetic gather
 constexpr std::uint32_t Q_DEAD = 9600;      // Symbol of Life on the dead furbolg shaman: the kill objective's target
 constexpr std::uint32_t Q_CREDIT = 9303;    // the crystal on owlkin: credit 16534, which no creature spawns as
+constexpr std::uint32_t Q_BOTH = 5056;      // the meat at the stone: its script summons the foe and gives the event
 constexpr std::uint32_t Q_EVENT = 6082;     // the taming rod: a use completes the quest, by its event flag
 constexpr std::uint32_t Q_OBJECT = 90010;   // an item on a named object: places at the object, not a creature twin
 constexpr std::uint32_t Q_NOSPAWN = 90011;  // the rule's creature has no spawn: the objective keeps its places
@@ -104,6 +105,11 @@ constexpr std::uint32_t Q_TAIL = 6001;     // the moondust at the stone summons 
 constexpr std::uint32_t LUNACLAW = 12138;  // gives the quest's event
 constexpr std::uint32_t SPIRIT = 12144;
 constexpr std::uint32_t MOONKIN_STONE = 177644;
+constexpr std::uint32_t Q_TOLD = 8304;     // questing-coverage WQC1: another creature's talk gives the kill credit
+constexpr std::uint32_t LISTENER = 15221;  // the credit, spawned elsewhere
+constexpr std::uint32_t TALKER = 15171;
+constexpr std::uint32_t Q_TOLD_EVENT = 4022;  // a talk gives the event
+constexpr std::uint32_t Q_TOLD_SCENE = 2954;  // the same by a creature without a spawn
 
 QuestGather Gather()
 {
@@ -158,6 +164,18 @@ QuestGather Gather()
     in.uses.items.push_back({Q_SUMMON, 22675, 28226, {}});
     in.targets.push_back({ALTAR, true, MAP, 7938.0f, -7637.0f, 112.0f});
 
+    QuestRecord both = Quest(Q_BOTH);
+    both.event = QuestEvent::Script;
+    both.objectives.push_back(Objective(ObjectiveKind::Kill, AQUANTION + 1, 1, 0));
+    in.quests.push_back(both);
+    UseSpell meat = Spell(16796, UseTarget::SELF);
+    meat.focusId = 50;
+    meat.focusObjects = {ALTAR};
+    meat.focusYards = 10.0f;
+    meat.explores = Q_BOTH;
+    in.uses.spells.push_back(meat);
+    in.uses.items.push_back({Q_BOTH, 12733, 16796, {}});
+
     QuestRecord kills = Quest(Q_KILL_CREDIT);
     kills.objectives.push_back(Objective(ObjectiveKind::Kill, SOUL_CREDIT, 20, 0));
     kills.objectives.push_back(Objective(ObjectiveKind::Kill, RAIDER, 5, 1));
@@ -181,6 +199,20 @@ QuestGather Gather()
     in.uses.spells.push_back(moondust);
     in.uses.items.push_back({Q_TAIL, 15208, 18974, {}});
     in.targets.push_back({MOONKIN_STONE, true, 1, 6471.0f, 137.0f, 41.0f});
+
+    QuestRecord told = Quest(Q_TOLD);
+    told.objectives.push_back(Objective(ObjectiveKind::Kill, LISTENER, 1, 0));
+    told.objectives.back().talk = {TalkHow::Select, 6540, 0, 3, TALKER};
+    in.quests.push_back(told);
+    in.targets.push_back({LISTENER, false, MAP, 900.0f, 900.0f, 5.0f});
+    in.targets.push_back({TALKER, false, MAP, 100.0f, 200.0f, 5.0f});
+    for (auto const& [quest, talker] : {std::pair{Q_TOLD_EVENT, TALKER}, std::pair{Q_TOLD_SCENE, TALKER + 1}})
+    {
+        QuestRecord event = Quest(quest);
+        event.event = QuestEvent::Script;
+        event.eventUse.talk = {TalkHow::Select, 57018, 0, 3, talker, {{1323, 0}}};
+        in.quests.push_back(event);
+    }
     return in;
 }
 
@@ -322,6 +354,22 @@ void Credits(Impl const& impl)
     Check(StepOf(bare, [](std::int32_t slot) { return slot == 0; }, {}).act == Act::NoPlace,
           "a credit no spawned creature gives ends no_place");
 
+    // Questing-coverage WQC1: a credit another creature's talk gives is worked where that creature stands
+    QuestRecord const* told = idx.Find(Q_TOLD);
+    QuestRecord const* toldEvent = idx.Find(Q_TOLD_EVENT);
+    QuestRecord const* toldScene = idx.Find(Q_TOLD_SCENE);
+    if (!Check(told && toldEvent && toldScene, "the told quests are indexed"))
+        return;
+    auto const atTalker = [](QuestObjective const& objective)
+    { return objective.areas.size() == 1 && objective.areas[0].x == 100.0f && objective.areas[0].y == 200.0f; };
+    Check(atTalker(told->objectives[0]) && impl.work(told->objectives[0]) == Work::Talk,
+          "a kill credit another creature's talk gives is a talk at that creature, not at the credit's spawn");
+    Check(atTalker(toldEvent->eventUse) && impl.work(toldEvent->eventUse) == Work::Talk &&
+              ObjectiveCount(*toldEvent) == 1 && toldEvent->refused[0] == 0,
+          "an event a talk gives is worked at the talker");
+    Check(toldScene->eventUse.talk.how == TalkHow::None && ObjectiveCount(*toldScene) == 0,
+          "an event told by a creature without a spawn has no work");
+
     QuestObjective const& event = tail->eventUse;
     Check(event.use == UseHow::Item && event.brings == UseBrings::Summon &&
               event.seek == std::vector<std::uint32_t>{LUNACLAW} && event.placeFrom == PlaceFrom::UseRule,
@@ -417,6 +465,11 @@ void IndexPlaces(Impl const& impl)
     Check(event->objectives[0].use == UseHow::None, "the rod's own counter gets no rule");
     Check(ObjectiveCount(*event) == event->objectives.size() + 1, "the event counts as an objective");
 
+    QuestRecord const* both = idx.Find(Q_BOTH);
+    Check(both && both->event == QuestEvent::None && both->objectives[0].use == UseHow::Item &&
+              both->objectives[0].brings == UseBrings::Summon,
+          "an event the use of an objective gives too needs no work of its own");
+
     QuestObjective const& pillar = object->objectives[0];
     Check(pillar.use == UseHow::Item && pillar.useKind == UseKind::Object && pillar.placeFrom == PlaceFrom::UseRule &&
               pillar.areas.size() == 1 && std::fabs(pillar.areas[0].x + 4395.0f) < 0.01f,
@@ -487,6 +540,29 @@ void Verdicts(Impl const& impl)
     Check(impl.verdict(pending) == UseAct::Wait, "a pending use waits, no second request");
     pending.present = false;
     Check(impl.verdict(pending) == UseAct::Wait, "a pending use waits even when its target is out of sight");
+    // Questing-coverage: what the bot must fight before the use
+    UseSeen prey = wantDead;
+    prey.foe = true;
+    Check(impl.verdict(prey) == UseAct::Fight, "a living foe for a dead rule is fought");
+    prey.inReach = false;
+    Check(impl.verdict(prey) == UseAct::Walk, "a living foe for a dead rule is walked to");
+    prey.taken = true;
+    Check(impl.verdict(prey) == UseAct::Skip, "a foe another player works on is not fought");
+    UseSeen strong = living;
+    strong.strong = true;
+    Check(impl.verdict(strong) == UseAct::Skip, "a target too strong that may not be fought is skipped");
+    strong.foe = true;
+    Check(impl.verdict(strong) == UseAct::Fight, "a target too strong for the use is fought down");
+    strong.strong = false;
+    Check(impl.verdict(strong) == UseAct::Use, "a weak target is used, not fought");
+    UseSeen blocked = living;
+    blocked.blocked = true;
+    Check(impl.verdict(blocked) == UseAct::Fight, "a creature in the way of the use is fought first");
+    blocked.inReach = false;
+    Check(impl.verdict(blocked) == UseAct::Walk, "what blocks the use is looked for at the target");
+    UseSeen close = living;
+    close.close = true;
+    Check(impl.verdict(close) == UseAct::Skip, "a target nearer than the spell takes is left for another");
 }
 
 // (d) the cause table and its end words
@@ -537,6 +613,12 @@ void Causes(Impl const& impl)
     Check(UseReach(30.0f) == USE_REACH_MAX_YARDS && UseReach(5.0f) == USE_REACH_MIN_YARDS &&
               std::fabs(UseReach(10.0f) - 8.0f) < 0.01f,
           "the walk-in distance stays inside the range");
+    // A target over the floor (q10078's marker, 18 yd up)
+    Check(UseReach(30.0f, 1.0f) == USE_REACH_MAX_YARDS && UseReach(24.0f, 18.0f) == 22.0f &&
+              UseReach(30.0f, 18.0f) == 18.0f + USE_REACH_RISE_YARDS && UseReach(10.0f, 18.0f) == 8.0f,
+          "a target that hangs over the floor is used from farther, inside the range");
+    Check(UseReach(200.0f, 0.0f, 30.0f) == 30.0f + USE_REACH_RISE_YARDS && UseReach(32.0f, 0.0f, 30.0f) == 30.0f,
+          "a spell with a nearest distance is used from beyond it");
 }
 
 // One quest_use row per request, at the request: a timed use's row is written when it is asked (its end is the
@@ -624,6 +706,19 @@ void Picks()
     Check(rank.rule && rank.rule->spellId == 21, "the known rank of a class spell");
     UsePick const unknown = pick(1, UseKind::UnitAlive, {}, {});
     Check(!unknown.rule && std::string(unknown.word) == NO_ITEM, "the completing item rule's absence is no_item");
+    // Questing-coverage: two uses in order at one target
+    std::vector<QuestUseRule> steps = {rule(0, 0, 2052, UseKind::UnitAlive), rule(0, 0, 1243, UseKind::UnitAlive)};
+    steps[1].step = 1;
+    auto const any = [](std::uint32_t) { return true; };
+    for (std::uint8_t step = 0; step < 2; ++step)
+    {
+        UsePick const now = PickRule(steps.begin(), steps.end(), 0, UseKind::UnitAlive, any, any, step);
+        Check(now.rule == &steps[step], "the step's own spell");
+    }
+    Check(HasNextStep(steps.begin(), steps.end(), 0, 0) && !HasNextStep(steps.begin(), steps.end(), 0, 1) &&
+              !HasNextStep(steps.begin(), steps.end(), 1, 0),
+          "the heal has a step after it, the blessing none");
+    Check(HoldMs(0) == USE_HOLD_MS && HoldMs(15000) == 15000, "the script's own time holds the used target longer");
     std::vector<QuestUseRule> const spells = {rule(0, 0, 20, UseKind::UnitAlive)};
     UsePick const noSpell = PickRule(
         spells.begin(), spells.end(), 0, UseKind::UnitAlive, [](std::uint32_t) { return true; },
@@ -791,6 +886,13 @@ void Mutants()
         free.taken = false;
         return UseVerdict(free);
     };
+    Impl peaceful = REAL;
+    peaceful.verdict = [](UseSeen const& seen)
+    {
+        UseSeen calm = seen;
+        calm.strong = calm.blocked = false;
+        return UseVerdict(calm);
+    };
     Impl unbounded = REAL;
     unbounded.after = [](ItemUse::Cause cause, std::uint8_t) { return RefusalOf(cause); };
     Impl cooldownTries = REAL;
@@ -836,6 +938,7 @@ void Mutants()
         {"a dead rule accepting a living target", anyLife, [](Impl const& i) { Verdicts(i); }},
         {"no pending wait", noWait, [](Impl const& i) { Verdicts(i); }},
         {"another player's target used", shared, [](Impl const& i) { Verdicts(i); }},
+        {"a use before its fight", peaceful, [](Impl const& i) { Verdicts(i); }},
         {"unbounded retries", unbounded, [](Impl const& i) { Causes(i); }},
         {"a cooldown counted as a try", cooldownTries, [](Impl const& i) { Causes(i); }},
         {"a timed use's row at its end", rowAtEnd, [](Impl const& i) { Rows(i); }},

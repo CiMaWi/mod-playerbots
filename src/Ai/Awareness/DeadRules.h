@@ -228,10 +228,11 @@ constexpr char const* Word(DeadReason reason)
 inline std::uint32_t RiseLine(double worth) { return StrengthKept(worth, 0, RISE_HEALTH_PCT, RESERVE); }
 
 // In view, at least one unit reaches the point and their weight is within the rise's line: what the ghost rises
-// beside after the wait (line 8), on an open or a closed way, a player's bot alike
+// beside after the wait (line 8), on an open or a closed way, a player's bot alike. WP66: never beside a player the bot
+// keeps away from, however weak
 inline bool TakeableAtRise(PointAnswer const& answer, double worth)
 {
-    return answer.inView && answer.reaching > 0 && answer.weight <= RiseLine(worth);
+    return answer.inView && answer.reaching > 0 && !answer.players && answer.weight <= RiseLine(worth);
 }
 
 // AS.64: at the danger wait's end the body is the less bad of two deadly places where the bot, rising at half health,
@@ -429,9 +430,11 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
         DeadReason healer = DeadReason::None;
         if (!facts.corpseHere)
             healer = DeadReason::CorpseAway;
-        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer)
+        // GC6 (GR.24): deaths in a row send no ghost to the healer while a living leader stands at its body
+        else if (facts.deathsInRow >= ROW_HEALER_AT && !facts.ownedByPlayer && !facts.leaderAtCorpse)
             healer = DeadReason::CorpseRunsExhausted;
-        else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer)
+        else if (facts.deathsInRow >= ROW_DEADLY_AT && facts.corpseGround == Ground::Deadly && !facts.ownedByPlayer &&
+                 !facts.leaderAtCorpse)
             healer = DeadReason::DeadlyGround;
         else if (facts.playerHold == PlayerHold::Healer)
             healer = DeadReason::CorpseCamped;

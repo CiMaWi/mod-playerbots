@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "SteeringRaw.h"
 #include "SteeringRules.h"
 
 // The steering layer's one rank table (INTERFACE.md §5). A plan that adds a source adds its rows here and says in its
@@ -25,6 +26,7 @@ enum class Source : std::uint8_t
     Recover,  // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
     Fight,    // a fight's place, computed at each of the layer's steps (CF13c, PHASES-D-E.md FP1; FightPlaceRules.h)
     Shift,    // movement in a fight because of a creature not in it (AU11, awareness-4 INTERFACE.md §1)
+    Stand,    // where the bot stands against enemy players (positioning VP14a, INTERFACE.md §1; FightStandRules.h)
     Count
 };
 
@@ -48,14 +50,20 @@ enum class Rank : std::uint8_t
     // Below the default keep-out, the flight and recovery: it walks into no creature's reach to leave another's;
     // above the fight's reach, which would buy a lead's step back
     FightShift,
+    // Source::Stand, Behind: out of one enemy's sight until its cast is over. Above the reach, which it gives up for
+    // that long; below the default keep-out, so no creature is woken for it (positioning INTERFACE.md §1.7)
+    StandHide,
     // The fight's goals, below the default, the flight's rows and recovery, so a fight wakes no fresh creature:
     FightReach,    // within the role's reach of the target (a healer's: the patient), also while in it (I-FP5)
     FightKeepLow,  // keep-outs that together cover the reach region, re-ranked under it: the target stays reachable
     FightPlace,    // behind the target, or the enemy turned from the group (tank): never bought by leaving the reach
     FightBack,     // out of the enemy's reach while that gains: the lowest of the fight's, place and reach come first
-    TestBand,      // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
-    TestPlace,     // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
-    Walk,          // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
+    // Source::Stand, Near: a place with the anchor in sight and an exit close by. Below all of the fight's rows: the
+    // place is chosen so that it breaks none of them, and a step back wins
+    StandNear,
+    TestBand,   // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
+    TestPlace,  // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    Walk,       // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
     Count
 };
 
@@ -68,11 +76,40 @@ constexpr Rank WAKE_RANK = Rank::DefaultKeepOut;
 constexpr std::uint8_t RankValue(Rank rank) { return static_cast<std::uint8_t>(rank); }
 constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint8_t>(source); }
 
-// Whether only the fight's own sources hold entries, Fight and Shift, or none does (FP3): then the bot's own move, turn
-// or stop goes through and both sources wait for it; beside any other source it is refused
+constexpr std::uint32_t SourceBit(Source source) { return 1u << SourceValue(source); }
+constexpr std::uint32_t FIGHT_SOURCES = SourceBit(Source::Fight) | SourceBit(Source::Shift) | SourceBit(Source::Stand);
+
+// Whether only the fight's own sources hold entries, Fight, Shift and Stand, or none does (FP3): then the bot's own
+// move, turn or stop goes through and the sources wait for it; beside any other source it is refused. A bot behind
+// cover (StandHide) refuses it too: that walk would lead it out into the cast
 inline bool OnlyFightSources(SteeringRules::List const& list)
 {
-    return SteeringRules::OnlySources(list, SourceValue(Source::Fight), SourceValue(Source::Shift));
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.entries[i].rank == RankValue(Rank::StandHide))
+            return false;
+    return SteeringRules::OnlySources(list, FIGHT_SOURCES);
+}
+
+inline bool IsWalk(Raw raw)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (SteeringRules::mutant == SteeringRules::Mutant::OrderIsNoWalk)
+        return raw == Raw::Move;
+#endif
+    return raw != Raw::Turn;
+}
+
+// The refusal by kind: SteeringRules::RefusesRaw, but an order goes before a hide. `hides`: the bot is behind cover,
+// also in a step in which its place was shut and no entry says so
+inline bool RefusesRaw(SteeringRules::List const& list, bool watching, Raw raw, bool hides = false)
+{
+    bool fightOnly = OnlyFightSources(list) && !hides;
+    bool order = raw == Raw::Order;
+#ifdef STEERING_RULES_MUTANTS
+    order = order && SteeringRules::mutant != SteeringRules::Mutant::OrderRefused;
+#endif
+    fightOnly = fightOnly || (order && SteeringRules::OnlySources(list, FIGHT_SOURCES));
+    return SteeringRules::RefusesRaw(SteeringRules::Active(list) || hides, watching, fightOnly);
 }
 }  // namespace Steering
 

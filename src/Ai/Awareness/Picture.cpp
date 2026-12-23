@@ -17,12 +17,17 @@
 #include "Awareness.h"
 #include "AwarenessInternal.h"
 #include "CellImpl.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "Creature.h"
+#include "FightLinkRules.h"
 #include "GearLevelRules.h"
+#include "Group.h"
+#include "HiddenMemory.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Pet.h"
@@ -30,7 +35,10 @@
 #include "PlannerIndexes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PvpThreat.h"
+#include "ReachRule.h"
 #include "SmartScriptMgr.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -301,6 +309,81 @@ void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, Awarenes
     AwarenessRules::SetRouteAhead(seen, xs, ys, count, AwarenessRules::PATH_AHEAD_SECONDS * speed);
 }
 
+namespace
+{
+// The unit is the bot, a member of its group or a unit one of them owns: the bot knows whom it is in PvP combat with
+bool OfBotsSide(Player* bot, Unit const* unit)
+{
+    Player const* const owner = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    Group const* const group = bot->GetGroup();
+    return owner && (owner == bot || (group && group->IsMember(owner->GetGUID())));
+}
+
+// A player or a player's unit within the bot's reach that lives and that the unit may attack
+bool IsFoeOf(Player* bot, Unit* unit, Unit* other)
+{
+    return other && ReachRule::InReach(bot, other) && other->IsControlledByPlayer() && other->IsAlive() &&
+           unit->IsValidAttackTarget(other);
+}
+}  // namespace
+
+// The foe a player's harmful cast (or its wand or automatic shots) is aimed at, nullptr for none. The spell's own
+// target, not the selection: the two differ when the caster selects somebody else during the cast
+Unit* CastsAt(Player* bot, Unit* unit)
+{
+    if (!unit->IsPlayer())
+        return nullptr;
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+    {
+        Spell const* const spell = unit->GetCurrentSpell(type);
+        if (!spell || spell->IsTriggered() || !spell->GetSpellInfo() || spell->GetSpellInfo()->IsPositive())
+            continue;
+        ObjectGuid const guid = spell->m_targets.GetUnitTargetGUID();
+        Unit* const target = guid ? ObjectAccessor::GetUnit(*unit, guid) : nullptr;
+        if (IsFoeOf(bot, unit, target))
+            return target;
+    }
+    return nullptr;
+}
+
+namespace
+{
+// Whether the bot can know that the two are in PvP combat: one of them is of its side. A fight with the bot's pet is
+// one with the bot, and the other way round
+bool KnownReference(Player* bot, Unit* unit, Unit* other)
+{
+    if (!OfBotsSide(bot, unit) && !OfBotsSide(bot, other))
+        return false;
+    if (unit->IsInCombatWith(other))
+        return true;
+    return other->GetCharmerOrOwnerPlayerOrPlayerItself() == bot &&
+           (unit->IsInCombatWith(bot) || (bot->GetPet() && unit->IsInCombatWith(bot->GetPet())));
+}
+}  // namespace
+
+// Whom the unit fights (FightLinkRules::FightsWhom), 0 for nobody
+std::uint64_t FightsGuidOf(Player* bot, Unit* unit)
+{
+    Unit const* const victim = unit->GetVictim();
+    FightLinkRules::LinkFacts facts;
+    facts.victim = victim ? victim->GetGUID().GetRawValue() : 0;
+    facts.player = unit->IsPlayer();
+    if (!facts.player)
+        return FightLinkRules::FightsWhom(facts);
+    facts.inCombat = unit->IsInCombat();
+    if (Unit const* const target = CastsAt(bot, unit))
+        facts.castsAt = target->GetGUID().GetRawValue();
+    ObjectGuid const selected = unit->GetTarget();
+    if (!facts.castsAt && facts.inCombat && selected && selected.GetRawValue() != facts.victim)
+    {
+        Unit* const other = ObjectAccessor::GetUnit(*unit, selected);
+        facts.selected = selected.GetRawValue();
+        facts.selectedIsFoe = IsFoeOf(bot, unit, other);
+        facts.reference = facts.selectedIsFoe && KnownReference(bot, unit, other);
+    }
+    return FightLinkRules::FightsWhom(facts);
+}
+
 // AS.59: the side's pet, the bot's living pet that stays (a hunter's pet, a warlock's demon, a lasting ghoul or water
 // elemental); a timed summon, a guardian, a totem or a charmed unit is not. O(1)
 Pet* SidePet(Player* bot)
@@ -399,8 +482,7 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     GearLevelRules::Worn const worn = botAI ? WornBy(bot) : GearLevelRules::Worn{};
     self.avgItemLevel = static_cast<float>(GearLevelRules::AverageItemLevel(worn));
     self.speed = bot->GetSpeed(MOVE_RUN);  // AT1b: a bot runs to its target, mounted or not
-    Unit* victim = bot->GetVictim();
-    self.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
+    self.fightsGuid = FightsGuidOf(bot, bot);
     Store const* const own = botAI ? botAI->awareness.get() : nullptr;
     self.worth = GearedWorth(own, GearFactorOf(bot, worn));
     FillSide(bot, own, self.petShare, self.petPct);
@@ -422,6 +504,8 @@ void Build(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, s
     {
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(picture.units[i].guid));
         picture.units[i].inSight = unit && bot->IsWithinLOSInMap(unit);
+        if (botAI && unit && picture.units[i].type == UnitType::Player)
+            HiddenMemory::Meet(botAI, unit);
     }
     picture.builtMs = nowMs;
     store.built = true;
@@ -435,6 +519,7 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs, st
     auto const started = std::chrono::steady_clock::now();
 
     Build(botAI, bot, store, nowMs, dead);
+    WorldPvp::MarkThreats(botAI, bot, store.picture, nowMs);
     Picture const& picture = store.picture;
 
     bool full = false;
@@ -477,6 +562,24 @@ Picture const& Read(PlayerbotAI* botAI, bool strict)
     if (!store.built || !AwarenessRules::IsFresh(getMSTimeDiff(store.picture.builtMs, nowMs), inFight))
         Fill(botAI, bot, store, nowMs);
     return store.picture;
+}
+
+std::uint64_t FightsWhom(Player* bot, Unit* unit) { return FightsGuidOf(bot, unit); }
+
+Picture const* OpenWorldPicture(PlayerbotAI* botAI)
+{
+    Player* const fighter = botAI->GetBot();
+    if (fighter && fighter->IsInWorld() && !fighter->GetMap()->Instanceable() &&
+        fighter->GetCombatManager().HasPvPCombat())
+        return &Read(botAI, false);
+
+    Store const* const store = botAI->awareness.get();
+    Player const* const bot = botAI->GetBot();
+    if (!store || !store->built || !bot || !bot->IsInWorld() || bot->GetMap()->Instanceable() ||
+        !AwarenessRules::IsFresh(getMSTimeDiff(store->picture.builtMs, getMSTime()),
+                                 bot->IsInCombat() || !bot->IsAlive()))
+        return nullptr;
+    return &store->picture;
 }
 
 Picture const& Look(PlayerbotAI* botAI) { return Read(botAI, false); }

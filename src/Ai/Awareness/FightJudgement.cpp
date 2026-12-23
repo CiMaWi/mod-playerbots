@@ -18,6 +18,7 @@
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "CastPayNow.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "Creature.h"
@@ -26,6 +27,7 @@
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "HeldTrip.h"
+#include "HiddenMemory.h"
 #include "ItemUsable.h"
 #include "MotionMaster.h"
 #include "PerfMonitor.h"
@@ -189,9 +191,10 @@ AwarenessRules::Reason ReasonOf(Player* bot, Store const& store, Seen const& now
     facts.lastBusy = was ? was->busy : Busy::Idle;
     facts.chosen = chosen;
     facts.struckFirst = struckFirst;
-    // An evading creature's reach is the one it has at home (AW7): it would not attack now
+    // An evading creature's reach is the one it has at home (AW7): it would not attack now. A player attacks by its own
+    // choice, never because the bot came within its reach (WP66)
     Seen const& used = was ? *was : now;
-    facts.reached = used.busy != Busy::Evading &&
+    facts.reached = used.type == UnitType::Creature && used.busy != Busy::Evading &&
                     AwarenessRules::Covers(used, bot->GetPositionX(), bot->GetPositionY(), REACH_BOUND_YARDS);
     bool const free = !was || was->busy == Busy::Idle || was->busy == Busy::OnPath;
     if (now.type != UnitType::Creature || !free)
@@ -387,12 +390,21 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
         else
             unweighed = true;
     };
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     auto add = [&](auto const& refs)
     {
         for (auto const& [guid, ref] : refs)
         {
             Unit* unit = ref->GetOther(bot);
-            if (!unit || !unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
+            if (!unit)
+                continue;
+            // A hidden player or pet: only that a player is in the fight, and that scope needs no record
+            if (HiddenMemory::Judge(botAI, unit).by != HiddenRules::Answer::Live)
+            {
+                fight.player = true;
+                continue;
+            }
+            if (!unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
                 continue;
             Creature const* creature = unit->ToCreature();
             if (creature && creature->IsInEvadeMode())
@@ -449,7 +461,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.target = victim ? victim->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
     fight.waitTarget = store.finishWait.target;
     fight.waitedMs = getMSTime() - store.finishWait.sinceMs;
-    FillCooldowns(bot, fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr, fight);
+    Unit* const target = fight.target ? ObjectAccessor::GetUnit(*bot, ObjectGuid(fight.target)) : nullptr;
+    FillCooldowns(bot, HiddenMemory::Shown(botAI, target) ? target : nullptr, fight);
     return fight;
 }
 
@@ -462,7 +475,8 @@ bool ActsAgain(Player* bot, Store const& store)
         if (!((answer.still >> i) & 1u))
             continue;
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(answer.chasers[i]));
-        if (unit && unit->IsAlive() && AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
+        if (HiddenMemory::Shown(GET_PLAYERBOT_AI(bot), unit) && unit->IsAlive() &&
+            AwarenessRules::ActingOf(StatesOf(bot, unit)) == AwarenessRules::Acting::Acts)
             return true;
     }
     return false;
@@ -792,6 +806,9 @@ void OnFightTick(PlayerbotAI* botAI)
         entered(combat.GetPvECombatRefs());
         entered(combat.GetPvPCombatRefs());
     }
+    if (!(botAI->GetWork() & BotWork::Hidden))
+        for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
+            HiddenMemory::Meet(botAI, ref->GetOther(bot));
     // A dead bot's fight is not judged (its references drop at the death)
     AwarenessRules::FightWhy why = AwarenessRules::UnitsChanged(lastRefs, refs, newcomer);
     // AT5a: an enemy that could not act acts again: judged again, as at a join

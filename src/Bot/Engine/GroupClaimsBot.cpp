@@ -16,8 +16,11 @@
 #include "BotTactics.h"
 #include "ControlRules.h"
 #include "DispelRules.h"
+#include "FightListValue.h"
 #include "GameTime.h"
 #include "Group.h"
+#include "MatchTrace.h"
+#include "MatchTraceRules.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "PetCast.h"
@@ -407,7 +410,11 @@ void Write(PlayerbotAI* owner, Press const& press, uint32 spellId, uint32 castMs
 
     if (!owner->groupClaims)
         owner->groupClaims = std::make_unique<Store>();
-    owner->groupClaims->Write(key, spellId, getMSTime(), castMs);
+    uint32 const nowMs = getMSTime();
+    // A traced arena keeps a new claim, not the renewal of a live one
+    if (MatchTrace::Runs(owner->GetBot()) && !owner->groupClaims->Find(key, nowMs))
+        MatchTrace::OnClaim(owner->GetBot(), MatchTraceRules::ClaimIndex(key.kind), ObjectGuid(key.unit), spellId);
+    owner->groupClaims->Write(key, spellId, nowMs, castMs);
 }
 
 bool SeenKey(PlayerbotAI* botAI, Key const& key)
@@ -471,7 +478,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
 
     AiObjectContext* const context = botAI->GetAiObjectContext();
     Unit* const target = context->GetValue<Unit*>("current target")->Get();
-    GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
+    GuidVector const attackers = FightListValue::Fighters(botAI);
     float const range = std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE);
 
     // the group's claims are read at the first cast the tool stops, not on every check (CF.125, what it costs)

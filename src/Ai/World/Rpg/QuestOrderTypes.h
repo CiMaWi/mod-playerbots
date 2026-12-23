@@ -356,6 +356,7 @@ struct QuestOrderRun
     bool replaced{false};               // a newer order asks for the bot: the next tick ends this one
     std::uint8_t plans{0};              // QT13: ORDER_KEPT_FIRST, ORDER_KEPT_WORKING as plans kept it (MarkOrderKept)
     std::vector<QuestOrderOpen> open;   // the log's open needs at the last count
+    std::uint32_t fetchMark{0};         // those needs' fetches then (FetchMark)
     std::vector<QuestOrderSeek> seeks;  // what the looks seek, for those needs
     std::vector<QuestOrderMark> marks;  // per quest of the log: the credits are the rises of its progress
     std::uint32_t placeCredits{0};      // credits after the arrival

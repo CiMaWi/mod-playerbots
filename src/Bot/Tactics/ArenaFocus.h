@@ -95,6 +95,7 @@ struct TeamParams
     uint32 LosLostMs = 0;
     bool CcCapable = false;
     bool PhysicalTeam = false;
+    int32 HealerWeight = FocusWeight::Healer;  // a test may set it (Tune.h focus.healer)
 
     bool operator==(TeamParams const&) const = default;
 };
@@ -320,10 +321,10 @@ inline bool FocusKillCandidate(EnemyInfo const& enemy)
     return FocusAlive(enemy) && !enemy.ImmuneAll && !enemy.CcBreakable;
 }
 
-inline int32 FocusKillScore(EnemyInfo const& enemy, bool physicalTeam)
+inline int32 FocusKillScore(EnemyInfo const& enemy, bool physicalTeam, int32 healerWeight = FocusWeight::Healer)
 {
     int32 score = FOCUS_FULL_HEALTH - std::min<int32>(enemy.HpPct, FOCUS_FULL_HEALTH);
-    score += enemy.Healer ? FocusWeight::Healer : 0;
+    score += enemy.Healer ? healerWeight : 0;
     score += FocusWeight::PerInRange * enemy.InRangeCount + FocusWeight::PerLos * enemy.LosCount;
     score += enemy.TrinketUsed ? FocusWeight::TrinketUsed : 0;
     score += enemy.DefensiveUp ? FocusWeight::DefensiveUp : 0;
@@ -413,7 +414,7 @@ inline PlanState Decide(EnemyInfo const* enemies, uint8 count, PlanState const& 
     uint8 const size = std::min(count, FOCUS_MAX_ENEMIES);
     FocusScores scores{};
     for (uint8 index = 0; index < size; ++index)
-        scores[index] = FocusKillScore(enemies[index], params.PhysicalTeam);
+        scores[index] = FocusKillScore(enemies[index], params.PhysicalTeam, params.HealerWeight);
 
     PlanState next = prev;
     auto const switchTo = [&](int8 kill, PlanReason reason)

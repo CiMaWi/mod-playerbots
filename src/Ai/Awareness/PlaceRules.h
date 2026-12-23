@@ -58,20 +58,21 @@ struct PointAnswer
     bool inView = false;               // the picture can vouch for the point
     std::uint32_t weight = 0;          // AW12: the strength of the units that reach it
     std::uint32_t support = 0;         // AW12: the strength of the allies that stand by it (StandsBy)
+    std::uint8_t players = 0;          // WP66: of `reaching`, the players
 };
 
 inline bool operator==(PointAnswer const& a, PointAnswer const& b)
 {
     return a.clear == b.clear && a.reaching == b.reaching && a.nearest == b.nearest && a.clearance == b.clearance &&
            a.topLevelDiff == b.topLevelDiff && a.topRank == b.topRank && a.inView == b.inView && a.weight == b.weight &&
-           a.support == b.support;
+           a.support == b.support && a.players == b.players;
 }
 
-// It counts for a point: a living hostile creature that would attack this bot on sight, whatever it is busy with
+// It counts for a point: a living hostile creature that would attack this bot on sight, whatever it is busy with, and
+// (WP66, HasReach) a player the bot keeps away from, as dangerous while it fights a creature as before
 constexpr bool CountsForPoint(Seen const& unit)
 {
-    return unit.side == Side::Enemy && unit.type == UnitType::Creature && unit.reachYards > 0.0f &&
-           unit.busy != Busy::Dead;
+    return unit.side == Side::Enemy && unit.type != UnitType::Pet && HasReach(unit) && unit.busy != Busy::Dead;
 }
 
 // AW50 (§3.2): a creature's route ahead, from its place through the `nodes` points (`xs`, `ys`) in the order it walks
@@ -164,7 +165,7 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
             farthestEnemy = std::max(farthestEnemy, DistanceToDisc(unit, picture.self.x, picture.self.y));
         if (StandsBy(unit, x, y))
             answer.support += StrengthOf(unit);
-        if (!CountsForPoint(unit))
+        if (!CountsForPoint(unit) || !InPlayersBand(unit, picture.self.z))
             continue;
         unseenReach = std::max(unseenReach, unit.reachYards);
         if (skip && (*skip)[i])
@@ -182,6 +183,7 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask
         answer.topRank = answer.reaching ? std::max(answer.topRank, unit.rank) : unit.rank;
         answer.weight += StrengthOf(unit);
         ++answer.reaching;
+        answer.players = static_cast<std::uint8_t>(answer.players + (unit.type == UnitType::Player ? 1 : 0));
     }
     answer.clear = answer.reaching == 0;
     // The enemies left out are no nearer than the farthest kept one (Admit keeps each side's nearest)

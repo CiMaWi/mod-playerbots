@@ -14,6 +14,10 @@
 
 #include "Creature.h"
 #include "GatherMemoryState.h"
+#include "GatherPassBy.h"
+#include "LastMovementValue.h"
+#include "MotionMaster.h"
+#include "NewRpgAction.h"
 #include "NewRpgDoGather.h"
 #include "NewRpgInfo.h"
 #include "NewRpgSoughtTarget.h"
@@ -22,7 +26,9 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
+#include "Steering.h"
 #include "Timer.h"
+#include "WayKillRules.h"
 #include "WorldLog.h"
 
 namespace
@@ -182,4 +188,40 @@ void NewRpgDoGatherAction::ResolveFarmStop(NewRpgInfo::DoGather& data, bool kill
     data.killedMs = 0;
     data.skinSeenMs = 0;
     data.harvestCast = false;
+}
+
+bool KillOnTheWayAction::Execute(Event /*event*/)
+{
+    Creature* creature = nullptr;
+    switch (GatherPassBy::NextWayStep(botAI, creature))
+    {
+        case Gather::WayStep::Walk:
+            break;
+        case Gather::WayStep::Attack:
+            if (GatherPassBy::AttackWayTarget(botAI))
+                return true;
+            GatherPassBy::NoteWayRefusal(botAI);
+            return false;
+        case Gather::WayStep::Loot:
+            return true;  // the walk waits for the loot actions, which run before this one
+        default:
+            _halted.Clear();
+            return false;
+    }
+    if (Steering::Refuses(botAI))
+        return false;
+    if (_halted != creature->GetGUID())
+    {
+        // The status's walk ends here, else the move below waits for its end
+        _halted = creature->GetGUID();
+        AI_VALUE(LastMovement&, "last movement").clear();
+        bot->GetMotionMaster()->Clear(false);
+        bot->StopMoving();
+    }
+    else if (bot->isMoving())
+        return true;
+    if (MoveTo(creature->GetMapId(), creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ()))
+        return true;
+    GatherPassBy::NoteWayRefusal(botAI);
+    return false;
 }

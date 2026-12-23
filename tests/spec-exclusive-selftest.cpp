@@ -236,6 +236,7 @@ struct World
     std::set<std::string_view> known;
     std::set<std::string_view> options;
     std::vector<Effect> effects;
+    std::set<std::string_view> triggers;  // the class triggers that hold
 };
 
 // The rows as SpecRowTrigger reads them: standing, the Renewal rule with (b), the family's turn, then the terms
@@ -278,6 +279,8 @@ public:
                 holds = Has(term.name, Place::Self, false) == (term.atom == spec::Atom::Has);
             else if (term.atom == spec::Atom::Grouped)
                 holds = world.grouped;
+            else if (term.atom == spec::Atom::Trigger)
+                holds = world.triggers.count(term.name) != 0;
             else if (term.atom == spec::Atom::TargetHas || term.atom == spec::Atom::TargetLacks)
                 holds = Has(term.name, Place::Target, term.owner == spec::Owner::Mine) ==
                         (term.atom == spec::Atom::TargetHas);
@@ -611,6 +614,9 @@ void Debuffs()
     spec::TableView const fire = mage::FireTable.View();
     World mage;
     mage.known = {"scorch"};
+    Check(Model(fire, mage).DueWith("scorch").empty(), "scorch: never due without the talent that leaves the debuff");
+    mage.triggers = {"improved scorch talent"};
+    Check(Model(fire, mage).DueWith("scorch") == Due{"scorch"}, "scorch: due on a clean target with the talent");
     mage.effects = {{"winter's chill", Place::Target, false, 15000, One(MOD_ATTACKER_SPELL_CRIT, 5)}};
     Check(Model(fire, mage).DueWith("scorch").empty(), "scorch: not due beside a full winter's chill");
     mage.effects = {{"winter's chill", Place::Target, false, 15000, One(MOD_ATTACKER_SPELL_CRIT, 1)}};
@@ -742,10 +748,10 @@ void Tables()
               size(hunter::MarksmanshipTable.View(), "aspect of the hawk") == 8 &&
               size(hunter::SurvivalTable.View(), "aspect of the pack") == 8,
           "families: each hunter table's aspect family holds 8 rows");
-    Check(size(warlock::AfflictionTable.View(), "curse of agony") == 6 &&
-              size(warlock::DemonologyTable.View(), "curse of doom") == 6 &&
-              size(warlock::DestructionTable.View(), "curse of the elements") == 6,
-          "families: each warlock table's curse family holds 6 rows (Target and TargetMine one unit)");
+    Check(size(warlock::AfflictionTable.View(), "curse of agony") == 9 &&
+              size(warlock::DemonologyTable.View(), "curse of doom") == 9 &&
+              size(warlock::DestructionTable.View(), "curse of the elements") == 9,
+          "families: each warlock table's curse family holds 9 rows (Target and TargetMine one unit)");
     Check(size(mage::ArcaneTable.View(), "molten armor") == 2 && size(mage::FrostTable.View(), "mage armor") == 2,
           "families: the mage armor family holds 2 rows");
     Check(size(warlock::AfflictionTable.View(), "corruption on attacker") == 0 &&
