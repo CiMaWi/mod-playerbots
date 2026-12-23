@@ -54,6 +54,7 @@
 #include "Common.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
+#include "DruidAiObjectContext.h"
 #include "EmoteAction.h"
 #include "Engine.h"
 #include "EventLog.h"
@@ -3258,7 +3259,7 @@ bool PlayerbotAI::IsTank(Player* player, bool bySpec)
             break;
         case CLASS_DRUID:
             if (tab == DRUID_TAB_FERAL && (player->GetShapeshiftForm() == FORM_BEAR ||
-                                           player->GetShapeshiftForm() == FORM_DIREBEAR || player->HasAura(16931)))
+                                           player->GetShapeshiftForm() == FORM_DIREBEAR || !druid::PlaysCat(player)))
             {
                 return true;
             }
