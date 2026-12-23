@@ -93,6 +93,9 @@ inline bool Takes(std::vector<Lack> const& lacks, std::uint64_t budget, std::uin
     return lacks.empty() ||
            (waiting < WAITING_MAX && CostOf(lacks) <= static_cast<double>(std::min<std::uint64_t>(budget, purse)));
 }
+
+// Whether the bot takes a quest whose items vendors sell for this much together: it keeps at least what it pays
+inline bool PaysVendors(std::uint64_t cost, std::uint64_t purse) { return cost <= purse / 2; }
 }  // namespace QuestTrade
 }  // namespace Planner
 

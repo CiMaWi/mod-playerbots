@@ -50,6 +50,22 @@ std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestReco
     return lacks;
 }
 
+// What the vendors ask for the quest's items the bot lacks, copper
+uint64 VendorCostOf(Player* bot, QuestRecord const& record)
+{
+    uint64 cost = 0;
+    for (QuestObjective const& objective : record.objectives)
+        if (ItemTemplate const* const item =
+                objective.bring.how == BringHow::Buy ? sObjectMgr->GetItemTemplate(objective.target) : nullptr)
+        {
+            uint32 const lot = std::max<uint32>(item->BuyCount, 1);
+            uint32 const held = bot->GetItemCount(item->ItemId);
+            uint32 const lacking = objective.count > held ? objective.count - held : 0;
+            cost += static_cast<uint64>((lacking + lot - 1) / lot) * static_cast<uint64>(item->BuyPrice);
+        }
+    return cost;
+}
+
 uint64 BudgetOf(Player* bot, PlayerbotAI* botAI, Quest const& quest)
 {
     WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
@@ -92,6 +108,8 @@ std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
 
 bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest)
 {
+    if (!QuestTrade::PaysVendors(VendorCostOf(bot, record), bot->GetMoney()))
+        return false;
     if (!QuestTrade::HasTrade(record))
         return true;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);

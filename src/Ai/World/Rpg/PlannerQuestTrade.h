@@ -20,8 +20,8 @@ namespace Planner
 // The bot's map thread, or the world thread while the map threads wait: the traded items the quests of the bot's log
 // still lack, each with what a unit is worth to it (BuyListOf's quest lines)
 std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI);
-// The same threads: whether the bot takes the quest as far as its traded items go (QuestTrade::Takes); true for a
-// quest without one
+// The same threads: whether the bot takes the quest as far as its bought items go, a vendor's
+// (QuestTrade::PaysVendors) and other players' (QuestTrade::Takes); true for a quest without one
 bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest);
 }  // namespace Planner
 

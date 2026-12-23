@@ -115,6 +115,8 @@ void Taking()
     Check(Takes(lacks, 500, 500, 0), "one that it can pay too");
     Check(!Takes(lacks, 499, 500, 0) && !Takes(lacks, 500, 499, 0), "not one above its worth or the purse");
     Check(Takes(lacks, 500, 500, WAITING_MAX - 1) && !Takes(lacks, 500, 500, WAITING_MAX), "only a few wait at once");
+    Check(PaysVendors(0, 0) && PaysVendors(50, 100) && !PaysVendors(51, 100),
+          "a vendor's items cost half the purse at most");
 }
 }  // namespace
 
