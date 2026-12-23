@@ -136,11 +136,10 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
         }
     }
 
+    // The attack goes on in the same call: a melee bot some 25 yards from a target that stands still would mount again
+    // before the next one (CheckMountStateAction's mount distance)
     if (bot->IsMounted())
-    {
         bot->Dismount();
-        return true;
-    }
 
     bool result = Attack(target);
     // Awareness AS18c: a refused attack names the door's first test that refused it
@@ -394,11 +393,10 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         return true;
     }
     ResetWalk(data);
-    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     if (attacked)
         StandWorked(data);
-    if (attacked && !dismounts && data.attackCalls < ATTACK_ROWS)
+    if (attacked && data.attackCalls < ATTACK_ROWS)
     {
         if (!data.attackedAt)
             data.attackedAt = std::max<uint32>(getMSTime(), 1);

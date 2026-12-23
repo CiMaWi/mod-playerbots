@@ -319,7 +319,7 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     }
 
     // An act done on the way to the place: what it brings out comes here, not at the place
-    if (!data.lastReachPOI && brings && StaysForBrought(data))
+    if (!data.lastReachPOI && brings && (StaysForBrought(data) || LootsBrought(data)))
         return false;
 
     if (!data.lastReachPOI)

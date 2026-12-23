@@ -12,9 +12,11 @@
 #include <string_view>
 #include <vector>
 
+#include "BotTravel.h"
 #include "Creature.h"
 #include "Item.h"
 #include "ItemUse.h"
+#include "ItemUseIndex.h"
 #include "Log.h"
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
@@ -79,12 +81,30 @@ Turn TurnNow(NewRpgInfo::DoQuest const& data, BringHow how)
                                         data.broughtAt ? GetMSTimeDiffToNow(data.broughtAt) : 0);
 }
 
+// The item used at the bot, or on the ground before it where the item's spell wants a spot
+ItemUse::Request RequestFor(Player* bot, Item* item)
+{
+    for (ItemUse::Record const& record : ItemUseIndex::Get().OfItem(item->GetEntry()))
+        if (Planner::QuestExec::AimOf(record.shape) == Planner::QuestExec::UseAim::Spot)
+        {
+            ItemUse::Request request = ItemUse::AtSpot(item, *bot, ItemUse::Caller::Quest);
+            request.spellId = record.spellId;
+            return request;
+        }
+    return ItemUse::OnSelf(item, ItemUse::Caller::Quest);
+}
+
 void NoteBrought(Player* bot, NewRpgInfo::DoQuest& data, BringHow how, uint32 entry)
 {
     data.broughtAt = std::max<uint32>(getMSTime(), 1);
     Trace(bot, "brought", Planner::BringHowName(how), 0.0f, data.questId, {{"entry", static_cast<float>(entry)}});
 }
 }  // namespace
+
+bool NewRpgDoQuestAction::LootsBrought(NewRpgInfo::DoQuest const& data)
+{
+    return data.broughtAt && (botAI->GetTravel().HasLootInteraction() || AI_VALUE(bool, "has available loot"));
+}
 
 bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only)
 {
@@ -99,7 +119,7 @@ bool NewRpgDoQuestAction::SeekBring(NewRpgInfo::DoQuest& data, float maxYards, u
         return true;
 
     // A look on an order names the target it picked; one of a source that is out of the seek's rules is no act
-    if (!Planner::BringsAtTarget(bring.how) || (only && !picksAct))
+    if (!Planner::BringsAtTarget(bring.how) || (only && !picksAct) || LootsBrought(data))
         return false;
     Turn const turn = TurnNow(data, bring.how);
     if (turn == Turn::Wait)
@@ -209,7 +229,7 @@ bool NewRpgDoQuestAction::EngageBring(NewRpgInfo::DoQuest& data)
 
 bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place)
 {
-    if (bot->IsInCombat() || ItemUse::Pending(bot))
+    if (bot->IsInCombat() || ItemUse::Pending(bot) || LootsBrought(data))
         return false;
     std::shared_ptr<Planner::QuestIndex const> index;
     Planner::QuestObjective const* const objective = WorkedObjective(data, index);
@@ -260,7 +280,7 @@ bool NewRpgDoQuestAction::BringHere(NewRpgInfo::DoQuest& data, WorldPosition con
             bot->StopMoving();
         if (bot->IsMounted())
             bot->Dismount();
-        ItemUse::UseResult const result = ItemUse::Use(bot, ItemUse::OnSelf(item, ItemUse::Caller::Quest));
+        ItemUse::UseResult const result = ItemUse::Use(bot, RequestFor(bot, item));
         if (result.outcome != ItemUse::Outcome::Used && result.outcome != ItemUse::Outcome::Pending)
         {
             LOG_DEBUG("playerbots", "[New RPG] {} quest {}: item {} refused, cause {}", bot->GetName(), data.questId,

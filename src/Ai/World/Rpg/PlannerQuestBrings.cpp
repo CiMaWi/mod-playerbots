@@ -12,8 +12,10 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <set>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -164,10 +166,10 @@ void OfAction(int32 entry, SmartScriptType type, SmartAction const& action, Sour
     }
 }
 
-// The sources that a script's rows bring out: the rows that `starts` takes, the rows they link and their action lists
-Sources OfScript(uint32 entry, SmartScriptType type, std::function<bool(SmartEvent const&)> const& starts)
+// The actions of a script's rows: the rows that `starts` takes, the rows they link and their action lists
+void ForSteps(uint32 entry, SmartScriptType type, std::function<bool(SmartEvent const&)> const& starts,
+              std::function<void(SmartScriptHolder const&)> const& visit)
 {
-    Sources sources;
     SmartAIEventList const script = sSmartScriptMgr->GetScript(static_cast<int32>(entry), type);
     for (SmartScriptHolder const& start : script)
     {
@@ -176,7 +178,7 @@ Sources OfScript(uint32 entry, SmartScriptType type, std::function<bool(SmartEve
         SmartScriptHolder const* row = &start;
         for (uint32 depth = 0; row && depth < LINK_DEPTH; ++depth)
         {
-            OfAction(static_cast<int32>(entry), type, row->action, sources);
+            visit(*row);
             std::vector<uint32> lists;
             if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
                 lists.push_back(row->action.timedActionList.id);
@@ -187,13 +189,59 @@ Sources OfScript(uint32 entry, SmartScriptType type, std::function<bool(SmartEve
                 if (list)
                     for (SmartScriptHolder const& step :
                          sSmartScriptMgr->GetScript(static_cast<int32>(list), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
-                        OfAction(static_cast<int32>(entry), type, step.action, sources);
+                        visit(step);
             auto const next = std::find_if(script.begin(), script.end(), [link = row->link](SmartScriptHolder const& to)
                                            { return link && to.event_id == link; });
             row = next == script.end() ? nullptr : &*next;
         }
     }
+}
+
+// The sources that a script's rows bring out
+Sources OfScript(uint32 entry, SmartScriptType type, std::function<bool(SmartEvent const&)> const& starts)
+{
+    Sources sources;
+    ForSteps(entry, type, starts, [entry, type, &sources](SmartScriptHolder const& step)
+             { OfAction(static_cast<int32>(entry), type, step.action, sources); });
     return sources;
+}
+
+bool IsDeath(SmartEvent const& event) { return event.type == SMART_EVENT_DEATH; }
+
+// Whether the creature comes out as one that a player cannot attack, until another event of its script
+bool SpawnsClosed(uint32 entry)
+{
+    bool closed = false;
+    ForSteps(
+        entry, SMART_SCRIPT_TYPE_CREATURE,
+        [](SmartEvent const& event) { return event.type == SMART_EVENT_RESPAWN || event.type == SMART_EVENT_AI_INIT; },
+        [&closed](SmartScriptHolder const& step)
+        {
+            closed = closed || (step.action.type == SMART_ACTION_SET_UNIT_FLAG &&
+                                (step.action.unitFlag.flag &
+                                 (UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE)));
+        });
+    return closed;
+}
+
+// The creature a step of a script sends data to; 0: none
+uint32 DataSentTo(SmartScriptHolder const& step)
+{
+    if (step.action.type != SMART_ACTION_SET_DATA)
+        return 0;
+    switch (step.target.type)
+    {
+        case SMART_TARGET_CREATURE_GUID:
+            return step.target.unitGUID.entry;
+        case SMART_TARGET_CREATURE_RANGE:
+            return step.target.unitRange.creature;
+        case SMART_TARGET_CREATURE_DISTANCE:
+            return step.target.unitDistance.creature;
+        case SMART_TARGET_CLOSEST_CREATURE:
+            return step.target.unitClosest.entry;
+        default:
+            return 0;
+    }
 }
 
 // The owners of the loot that holds an item of a quest's objective, by its own row or a reference's
@@ -302,15 +350,32 @@ void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const&
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherBrings");
     std::unordered_set<uint64> const wanted = WantedOwners(input);
 
+    // A creature that comes out closed to players opens at the death of others; without them its own death is no act
+    std::unordered_map<uint32, Sources> closed;
     for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
         if (info.AIName == "SmartAI")
         {
-            Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE,
-                                       [](SmartEvent const& event) { return event.type == SMART_EVENT_DEATH; });
-            if (!sources.empty())
+            Sources sources = OfScript(entry, SMART_SCRIPT_TYPE_CREATURE, IsDeath);
+            if (sources.empty())
+                continue;
+            if (SpawnsClosed(entry))
+                closed.emplace(entry, std::move(sources));
+            else
                 Add(input, wanted, {.how = BringHow::Kill, .via = entry, .friendlyTo = friendlyTo(entry)},
                     std::move(sources));
         }
+    std::set<std::pair<uint32, uint32>> opens;  // the closed creature, the creature whose death opens it
+    for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
+        if (info.AIName == "SmartAI")
+            ForSteps(entry, SMART_SCRIPT_TYPE_CREATURE, IsDeath,
+                     [&closed, &opens, opener = entry](SmartScriptHolder const& step)
+                     {
+                         if (uint32 const to = DataSentTo(step); to != opener && closed.count(to))
+                             opens.emplace(to, opener);
+                     });
+    for (auto const& [entry, opener] : opens)
+        for (uint32 const via : {entry, opener})
+            Add(input, wanted, {.how = BringHow::Kill, .via = via, .friendlyTo = friendlyTo(via)}, closed.at(entry));
 
     for (auto const& [entry, info] : *sObjectMgr->GetGameObjectTemplates())
     {

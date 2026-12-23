@@ -202,6 +202,8 @@ protected:
     bool EngageBring(NewRpgInfo::DoQuest& data);
     bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
     bool WorkBring(NewRpgInfo::DoQuest& data);
+    // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
+    bool LootsBrought(NewRpgInfo::DoQuest const& data);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
