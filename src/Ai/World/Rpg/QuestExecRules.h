@@ -136,6 +136,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
     switch (objective.kind)
     {
         case ObjectiveKind::Kill:
+            if (objective.talk.how == TalkHow::Guard && objective.talk.creature)
+                return Work::Escort;  // WQC1: the giver brings the creature out at the accept
             return objective.talk.how != TalkHow::None && (objective.talk.friendlyTo & sides) ? Work::Talk : Work::Kill;
         case ObjectiveKind::Item:
             if (objective.sourceKinds & (SourceBit(SourceKind::Corpse) | SourceBit(SourceKind::Skin)))

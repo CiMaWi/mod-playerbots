@@ -1164,19 +1164,26 @@ private:
             for (QuestObjective& objective : quest.objectives)
                 placeTalk(objective);
             placeTalk(quest.eventUse);
-            // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
-            if (quest.event == QuestEvent::Script && AtGiver(quest.eventUse.talk.how) && quest.eventUse.areas.empty())
+            // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each; WQC1:
+            // so is a giver's scene, and the creature to kill it brings out (whose POI may lie elsewhere)
+            auto const placeAtGiver = [&](QuestObjective& objective)
             {
+                std::vector<AreaPoint> areas;
                 for (std::uint32_t const giver : quest.givers)
                 {
                     QuestPlace const& place = places[giver];
-                    if (!place.otherPhase && !place.isObject && place.entry == quest.eventUse.talk.creature)
-                        quest.eventUse.areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0,
-                                                        place.hostileTo, place.entry, place.isObject});
+                    if (!place.otherPhase && !place.isObject && place.entry == objective.talk.creature)
+                        areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0, place.hostileTo,
+                                         place.entry, place.isObject});
                 }
-                if (!quest.eventUse.areas.empty())
-                    quest.eventUse.placeFrom = PlaceFrom::Target;
-            }
+                if (!areas.empty())
+                    std::tie(objective.areas, objective.placeFrom) = std::make_pair(areas, PlaceFrom::Target);
+            };
+            for (QuestObjective& objective : quest.objectives)
+                if (AtGiver(objective.talk.how) && objective.use == UseHow::None)
+                    placeAtGiver(objective);
+            if (quest.event == QuestEvent::Script && AtGiver(quest.eventUse.talk.how) && quest.eventUse.areas.empty())
+                placeAtGiver(quest.eventUse);
             // WT33b: the turn-in is at its enders' spawns, one area each (an ender stands where it is: no centroid);
             // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1). WT35h: a spawn
             // outside the default phase is no ender; an area keeps its ender and the sides it is hostile to

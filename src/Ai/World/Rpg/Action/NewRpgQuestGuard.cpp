@@ -6,8 +6,11 @@
 
 #include "NewRpgQuestGuard.h"
 
-#include <algorithm>
+#include <list>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "AttackersValue.h"
 #include "Creature.h"
@@ -31,6 +34,7 @@
 namespace
 {
 constexpr float MOVED_YARDS = 1.0f;  // the giver's step between two looks
+constexpr float FOE_YARDS = 50.0f;
 constexpr float REST_HEALTH = 55.0f;
 constexpr float REST_MANA = 30.0f;
 constexpr float RESTED = 90.0f;                   // a meal begun goes on to here
@@ -56,14 +60,25 @@ void QuestGuard::Begin(PlayerbotAI* botAI, Quest const* quest, ObjectGuid giver)
     Player* const bot = botAI->GetBot();
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     Planner::QuestRecord const* const record = index ? index->Find(quest->GetQuestId()) : nullptr;
-    if (!record || !giver.IsCreature() ||
-        Planner::QuestExec::WorkOf(record->eventUse, static_cast<uint8>(bot->GetTeamId())) !=
-            Planner::QuestExec::Work::Escort ||
-        bot->GetQuestStatus(quest->GetQuestId()) != QUEST_STATUS_INCOMPLETE)
+    if (!record || !giver.IsCreature() || bot->GetQuestStatus(quest->GetQuestId()) != QUEST_STATUS_INCOMPLETE)
+        return;
+    bool plays = false;
+    std::vector<uint32> foes;
+    for (uint32 at = 0; at < Planner::QuestExec::ObjectiveCount(*record); ++at)
+    {
+        Planner::QuestObjective const& objective = Planner::QuestExec::ObjectiveAt(*record, at);
+        if (Planner::QuestExec::WorkOf(objective, static_cast<uint8>(bot->GetTeamId())) !=
+            Planner::QuestExec::Work::Escort)
+            continue;
+        plays = true;
+        if (objective.kind == Planner::ObjectiveKind::Kill)
+            foes.push_back(objective.target);
+    }
+    if (!plays)
         return;
     uint32 const now = getMSTime();
     QuestSceneMemo& scene = botAI->rpgMemos.scene;
-    scene = {quest->GetQuestId(), giver, {now, now, now}};
+    scene = {quest->GetQuestId(), giver, std::move(foes), {now, now, now}};
     Trace(bot, "scene", "begin", 0.0f, scene.quest, {{"entry", static_cast<float>(giver.GetEntry())}});
 }
 
@@ -77,11 +92,16 @@ float QuestSceneMultiplier::GetValue(Action* action)
     return name.starts_with("new rpg ") || name == "attack anything" ? 0.0f : 1.0f;
 }
 
-Unit* GuardQuestSceneAction::AttackerOf(Creature* giver) const
+Unit* GuardQuestSceneAction::FoeOf(Creature* giver) const
 {
     Unit* nearest = nullptr;
     float nearestYards = 0.0f;
-    for (Unit* unit : giver->getAttackers())
+    std::list<Creature*> summoned;
+    if (std::vector<uint32> const& foes = botAI->rpgMemos.scene.foes; !foes.empty())
+        bot->GetCreatureListWithEntryInGrid(summoned, foes, FOE_YARDS);
+    std::vector<Unit*> units(giver->getAttackers().begin(), giver->getAttackers().end());
+    units.insert(units.end(), summoned.begin(), summoned.end());
+    for (Unit* unit : units)
     {
         if (!unit->IsInWorld() || !unit->IsAlive() || bot->IsFriendlyTo(unit) || !bot->IsValidAttackTarget(unit) ||
             !AttackersValue::IsPossibleTarget(unit, bot))
@@ -134,7 +154,7 @@ bool GuardQuestSceneAction::Execute(Event /*event*/)
     {
         seen.yards = bot->GetDistance(giver);
         seen.moving = giver->IsInCombat() || giver->GetExactDist2d(scene.x, scene.y) > MOVED_YARDS;
-        attacker = AttackerOf(giver);
+        attacker = FoeOf(giver);
         seen.attacked = attacker != nullptr;
         seen.needsRest = NeedsRest(bot);
         scene.x = giver->GetPositionX();

@@ -335,6 +335,11 @@ void Dispatch(Maker const& make)
     scene.quest.eventUse.talk.creature = 0;
     Check(step(scene).act == Act::Refused, "a scene without its giver stays refused");
 
+    // Questing-coverage WQC1: a creature to kill its giver brings out at the accept is the giver's scene too
+    Situation brought = OneQuest({Objective(ObjectiveKind::Kill, 0, 1, {Area(MAP_A, 5, 0)})});
+    brought.quest.objectives[0].talk = {TalkHow::Guard, 0, 0, 0, 6546};
+    Check(IsWork(step(brought), Work::Escort, 0, 0), "a creature the giver brings out is worked by escort");
+
     // Questing-coverage WQC1: an event a talk gives is worked by talk at the talker, for a side it is no foe of
     Situation told = OneQuest({Objective(ObjectiveKind::Kill, 0, 10, {Area(MAP_A, 50, 0)})});
     told.quest.event = QuestEvent::Script;

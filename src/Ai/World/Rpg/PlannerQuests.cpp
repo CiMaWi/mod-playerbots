@@ -480,9 +480,16 @@ bool LeadsTo(SmartAIEventList const& script, SmartScriptHolder const& start, Lea
     {
         if (leads(*row))
             return true;
+        std::vector<uint32> lists;
         if (row->action.type == SMART_ACTION_CALL_TIMED_ACTIONLIST)
-            for (SmartScriptHolder const& step : sSmartScriptMgr->GetScript(
-                     static_cast<int32>(row->action.timedActionList.id), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
+            lists.push_back(row->action.timedActionList.id);
+        else if (row->action.type == SMART_ACTION_CALL_RANDOM_TIMED_ACTIONLIST)
+            for (uint32 const list : row->action.randTimedActionList.actionLists)
+                if (list)
+                    lists.push_back(list);
+        for (uint32 const list : lists)
+            for (SmartScriptHolder const& step :
+                 sSmartScriptMgr->GetScript(static_cast<int32>(list), SMART_SCRIPT_TYPE_TIMED_ACTIONLIST))
                 if (leads(step))
                     return true;
         uint32 const link = row->link;
@@ -552,6 +559,33 @@ bool StartsScene(uint32 creature, uint32 questId)
             (!row.event.quest.quest || row.event.quest.quest == questId))
             return true;
     return false;
+}
+
+// World thread, in GatherQuests (WQC1): whether the giver's SmartAI brings the creature out when the quest is accepted,
+// by its own action or by a spell
+bool SummonsAtAccept(uint32 giver, uint32 questId, uint32 creature)
+{
+    SmartAIEventList const script = sSmartScriptMgr->GetScript(static_cast<int32>(giver), SMART_SCRIPT_TYPE_CREATURE);
+    auto const summons = [creature](SmartScriptHolder const& row)
+    {
+        if (row.action.type == SMART_ACTION_SUMMON_CREATURE)
+            return row.action.summonCreature.creature == creature;
+        if (row.action.type != SMART_ACTION_CAST && row.action.type != SMART_ACTION_SELF_CAST)
+            return false;
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(row.action.cast.spell);
+        return spell && std::any_of(spell->GetEffects().begin(), spell->GetEffects().end(),
+                                    [creature](SpellEffectInfo const& effect) {
+                                        return effect.Effect == SPELL_EFFECT_SUMMON &&
+                                               effect.MiscValue == static_cast<int32>(creature);
+                                    });
+    };
+    return std::any_of(script.begin(), script.end(),
+                       [&](SmartScriptHolder const& accept)
+                       {
+                           return accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                                  (!accept.event.quest.quest || accept.event.quest.quest == questId) &&
+                                  LeadsTo(script, accept, summons);
+                       });
 }
 
 // The choices that lead through a creature's gossip pages to its menu `goal` (QuestTalkWay.h): the talk opens with the
@@ -666,6 +700,7 @@ struct TalkCredits
     std::unordered_map<uint32, TalkCredit>
         kills;  // credited entry -> the creature that gives it (a spawned one, the lowest)
     std::unordered_map<uint32, TalkCredit> events;  // quest -> the creature that gives its event
+    std::unordered_set<uint32> spawned;             // every creature the world spawns
 };
 
 // World thread, in GatherQuests (WT35f, WT35g, questing-coverage WQC1): how the SmartAI creatures give credits by
@@ -681,7 +716,7 @@ TalkCredits GatherTalkCredits()
         if (info.npcflag && info.AIName == "SmartAI")
             entries.push_back(entry);
     std::sort(entries.begin(), entries.end());
-    std::unordered_set<uint32> spawned;
+    std::unordered_set<uint32>& spawned = found.spawned;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         spawned.insert(data.id);
     // A creature with a spawn before one a scene brings, then a hello before a select a page leads to
@@ -953,6 +988,21 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 }
                 objective.talk = cached->second;
             }
+    // WQC1: a creature to kill that no spawn holds and the giver brings out at the accept: the giver's scene
+    std::unordered_map<uint32, QuestRecord*> summoned;
+    for (QuestRecord& record : input.quests)
+        for (QuestObjective& objective : record.objectives)
+            if (objective.kind == ObjectiveKind::Kill && objective.talk.how == TalkHow::None &&
+                !talkCredits.spawned.count(objective.target))
+                summoned.emplace(record.id, &record);
+    if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
+        for (auto const& [entry, questId] : *starters)
+            if (auto const found = summoned.find(questId); found != summoned.end())
+                for (QuestObjective& objective : found->second->objectives)
+                    if (objective.kind == ObjectiveKind::Kill && objective.talk.how == TalkHow::None &&
+                        !talkCredits.spawned.count(objective.target) &&
+                        SummonsAtAccept(entry, questId, objective.target))
+                        objective.talk = {TalkHow::Guard, 0, 0, factsOf(entry).second, entry};
     // WT35g: an event quest's talker, the chain's last link after its use; WQC1: or the event's own work
     for (QuestRecord& record : input.quests)
         if (auto const scene = scenes.find(record.id); record.event == QuestEvent::Escort && scene != scenes.end())

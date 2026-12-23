@@ -23,6 +23,7 @@ struct QuestSceneMemo
 {
     uint32 quest{0};
     ObjectGuid giver;
+    std::vector<uint32> foes;  // the creatures to kill the giver brings out
     Planner::QuestGuard::Run run;
     float x{0.0f};  // where the giver stood at the last look
     float y{0.0f};

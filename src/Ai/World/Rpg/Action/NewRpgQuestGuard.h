@@ -37,7 +37,7 @@ public:
     bool Execute(Event event) override;
 
 private:
-    Unit* AttackerOf(Creature* giver) const;
+    Unit* FoeOf(Creature* giver) const;
     void Beside(Creature* giver);
     void End(char const* reason, float yards);
 };
