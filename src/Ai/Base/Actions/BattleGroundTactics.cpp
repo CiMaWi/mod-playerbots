@@ -3955,7 +3955,7 @@ bool BGTactics::resetObjective()
     if (PlaceHold::Keeps(botAI))
     {
         FlagRules::Hold const& hold = AI_VALUE_REF(FlagRules::Hold, "place hold");
-        AI_VALUE_REF(PositionMap, "position")["bg objective"].Set(hold.X, hold.Y, hold.Z, bot->GetMapId());
+        AI_VALUE(PositionMap&, "position")["bg objective"].Set(hold.X, hold.Y, hold.Z, bot->GetMapId());
         return true;
     }
 
