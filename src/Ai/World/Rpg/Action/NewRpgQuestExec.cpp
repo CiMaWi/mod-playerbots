@@ -1299,34 +1299,6 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     return away.value_or(true);
 }
 
-// Planner-3 PV4: a walk to a target that gains nothing, once per walk: which branch of Approach answers for it, and
-// whether that branch is this target's (`same`) and the status's own trip (`held`; `end_yd` bot to its end, `tgt_yd`
-// its end to the target, -1 none)
-void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry)
-{
-    ApproachView const walk = ApproachState();
-    BotTravel& travel = botAI->GetTravel();
-    HeldTrip const* const trip = travel.Trip();
-    bool const held = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
-    WorldObject const* const object = botAI->GetWorldObject(data.targetGuid);
-    char const* branch = "local";
-    if (there)
-        branch = "there";
-    else if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
-        branch = "ride";
-    else if (!walk.awaited.IsEmpty())
-        branch = "await";
-    else if (walk.byTrip)
-        branch = "trip";
-    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.targetGuid;
-    Trace(bot, "going", branch, yards, data.questId,
-          {{"same", same ? 1.0f : 0.0f},
-           {"held", held ? 1.0f : 0.0f},
-           {"end_yd", held ? bot->GetExactDist(trip->dest) : -1.0f},
-           {"tgt_yd", held && object ? trip->dest.GetExactDist2d(object) : -1.0f},
-           {"entry", static_cast<float>(entry)}});
-}
-
 void NewRpgDoQuestAction::ResetWalk(NewRpgInfo::DoQuest& data)
 {
     data.walkDest = WorldPosition();
@@ -1505,14 +1477,6 @@ void NewRpgDoQuestAction::StandWorked(NewRpgInfo::DoQuest& data)
     std::size_t const need = WorkedNeed(data);
     if (need < data.order->open.size())
         Planner::QuestFieldExec::StandWorked(data.order->open[need].refusals);
-}
-
-void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
-{
-    ClearTarget(data);
-    data.lastReachPOI = 0;
-    data.pos = WorldPosition();
-    data.objectiveIdx = 0;
 }
 
 bool NewRpgInternal::EndQuestAtStart(PlayerbotAI* botAI, Player* bot)

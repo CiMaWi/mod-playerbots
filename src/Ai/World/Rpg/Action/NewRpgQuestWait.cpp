@@ -9,17 +9,40 @@
 // questing's stamps: run.arrivedAt, run.lastLeft (QuestFieldExec::NoteJudged on a Left judgement) and data.lastScan
 // (set before LookOrder); a change to any of them is a change to this seam
 
+#include <string_view>
+
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "BotTravel.h"
 #include "NewRpgAction.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
+#include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "Object.h"
+#include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "Position.h"
 #include "QuestFieldExec.h"
 #include "QuestOrderTypes.h"
+#include "UnitDefines.h"
+#include "WorldLog.h"
+#include "WorldLogFormat.h"
+
+namespace
+{
+// A quest_exec decision row (world-log.md): ref is the quest
+void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
+           WorldLogFormat::Alternatives const& alternatives = {})
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, choice, reason, value, alternatives, questId);
+    // A transition of the executor: its next step in the same check when this one took no time (questing WQ55)
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->ChainOn();
+}
+}  // namespace
 
 // An arrived order whose latest look left a creature and holds none waits at awareness's clear point on the grind's
 // wait clock (Awareness::HoldOff; the wait is this order's, the grind never walks to it): it walks there and looks on
@@ -52,4 +75,40 @@ bool NewRpgDoQuestAction::WaitAside(NewRpgInfo::DoQuest& data)
         default:
             return false;
     }
+}
+
+// Planner-3 PV4: a walk to a target that gains nothing, once per walk: which branch of Approach answers for it, and
+// whether that branch is this target's (`same`) and the status's own trip (`held`; `end_yd` bot to its end, `tgt_yd`
+// its end to the target, -1 none)
+void NewRpgDoQuestAction::TraceGoing(NewRpgInfo::DoQuest& data, bool there, float yards, uint32 entry)
+{
+    ApproachView const walk = ApproachState();
+    BotTravel& travel = botAI->GetTravel();
+    HeldTrip const* const trip = travel.Trip();
+    bool const held = trip && travel.TripHolder() == static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    WorldObject const* const object = botAI->GetWorldObject(data.targetGuid);
+    char const* branch = "local";
+    if (there)
+        branch = "there";
+    else if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
+        branch = "ride";
+    else if (!walk.awaited.IsEmpty())
+        branch = "await";
+    else if (walk.byTrip)
+        branch = "trip";
+    bool const same = (walk.awaited.IsEmpty() ? walk.object : walk.awaited) == data.targetGuid;
+    Trace(bot, "going", branch, yards, data.questId,
+          {{"same", same ? 1.0f : 0.0f},
+           {"held", held ? 1.0f : 0.0f},
+           {"end_yd", held ? bot->GetExactDist(trip->dest) : -1.0f},
+           {"tgt_yd", held && object ? trip->dest.GetExactDist2d(object) : -1.0f},
+           {"entry", static_cast<float>(entry)}});
+}
+
+void NewRpgDoQuestAction::LeavePlace(NewRpgInfo::DoQuest& data)
+{
+    ClearTarget(data);
+    data.lastReachPOI = 0;
+    data.pos = WorldPosition();
+    data.objectiveIdx = 0;
 }
