@@ -33,6 +33,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "TotemsShamanStrategy.h"
 
 // The hidden enemy is never looked up here, and a unit is read only after HiddenMemory::Perceives said yes
 // (tests/hidden-search-selftest.cpp searches this file for both)
@@ -40,6 +41,7 @@ namespace
 {
 constexpr float STEP_UP_YARDS = 5.0f;  // a spot's ground may lie so far above or below the last seen place
 constexpr float RANGE_SPARE_YARDS = 0.5f;
+constexpr float TOTEM_KEEP_YARDS = 30.0f;
 
 // The rank that costs least; of equal ones the highest
 SpellInfo const* CheapestRank(Player* bot, std::uint32_t highest)
@@ -95,6 +97,17 @@ bool AreaOf(Player* bot, SpellInfo const* info, HiddenSearch::Reveal const& reve
     else if (info->Speed > 0.0f)
         area.hitMs += static_cast<std::uint32_t>(area.radius / info->Speed * 1000.0f);
     return true;
+}
+
+// A shaman's one fire area would take the place of its Fire Elemental Totem, as SetTotemTrigger's exception
+bool FireElementalStands(Player* bot)
+{
+    if (bot->getClass() != CLASS_SHAMAN)
+        return false;
+    Creature* const totem = bot->GetMap()->GetCreature(bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE]);
+    return totem && totem->GetDistance(bot) <= TOTEM_KEEP_YARDS &&
+           std::ranges::find(FIRE_ELEMENTAL_TOTEM, totem->GetUInt32Value(UNIT_CREATED_BY_SPELL)) !=
+               std::end(FIRE_ELEMENTAL_TOTEM);
 }
 
 // The area would break its control, or begin a fight with it: an attackable unit that nobody of the bot's side fights
@@ -170,14 +183,15 @@ bool SearchHiddenAction::Execute(Event /*event*/)
     std::array<HiddenSearch::Area, HiddenSearch::AREAS_MAX> areas;
     std::size_t count = 0;
     bool knows = false;
+    bool const elemental = FireElementalStands(bot);
     for (HiddenSearch::Reveal const& reveal : HiddenSearch::REVEALS)
     {
         std::uint32_t const id = reveal.playerClass == bot->getClass() && count < areas.size()
                                      ? AI_VALUE2(uint32, "spell id", std::string(reveal.spell))
                                      : 0;
         SpellInfo const* const info = id ? CheapestRank(bot, id) : nullptr;
-        // One that its form or the enemy's hiding rules out is none
-        if (!info || info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK ||
+        // One that its form, its totem or the enemy's hiding rules out is none
+        if (!info || elemental || info->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK ||
             !HiddenSearch::Works(*record, reveal.by == HiddenSearch::By::Tick, getMSTime()))
             continue;
         knows = true;

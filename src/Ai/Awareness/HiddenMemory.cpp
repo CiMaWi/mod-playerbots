@@ -34,6 +34,7 @@
 #include "Playerbots.h"
 #include "ReachRule.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Steering.h"
@@ -677,6 +678,18 @@ void NoteCast(Player* caster, Spell const* spell)
         CheckSample(seer, caster, store.memory, key, nowMs);
         store.nextStepMs = nowMs;  // the next update sees it gone
     }
+}
+
+void NoteAura(Unit* unit, Aura const* aura)
+{
+    if (aura->GetSpellInfo()->Mechanic != MECHANIC_SAPPED)
+        return;
+    Player* const sapped = unit->ToPlayer();
+    if (!sapped || !sapped->IsInWorld() || !InPvp(sapped))
+        return;
+    for (Player* const mate : Allies(sapped))
+        if (PlayerbotAI* const mateAI = mate == sapped ? nullptr : GET_PLAYERBOT_AI(mate))
+            NoteSapped(mateAI, mate, sapped);
 }
 
 std::optional<HiddenRules::Recalled> Recall(PlayerbotAI const* botAI, ObjectGuid enemy)

@@ -238,6 +238,30 @@ void Guesses()
     dot[0].radius = 0.2f;
     Check(8, HS::Choose(*HR::Latest(old), full, With(dot), LOST + 3000, Anywhere).answer == HS::Answer::Over,
           "a spot without a share is still cast at");
+    // The bot has kited it off: an area round itself holds no place yet, and those that come back do later
+    std::array const burst{Burst()};
+    HR::Memory kited = Lost(24.0f, 0.0f);
+    Pass(kited, {}, LOST + 1500);
+    HR::Record const& off = *HR::Latest(kited);
+    Check(8,
+          HR::ShareAt(off, {0.0f, 0.0f}, 10.0f, 4) < HS::SHARE_LEAST &&
+              HS::Choose(off, full, With(burst), LOST + 1500, Anywhere).answer == HS::Answer::Wait,
+          "the search ends though the enemy may yet come near");
+    bool comes = false;
+    for (std::uint32_t ms = LOST + 2000; ms < LOST + HS::SEARCH_MS; ms += 500)
+    {
+        Pass(kited, {}, ms);
+        comes |= HS::Choose(off, full, With(burst), ms, Anywhere).answer == HS::Answer::Cast;
+    }
+    Check(8, comes, "the wait for a kited enemy ends without a cast");
+    HR::Memory distant = Lost(55.0f, 0.0f);
+    Pass(distant, {}, LOST + 1500);
+    HR::Memory melded = Lost(24.0f, 0.0f);
+    melded.records[0].hide = HR::Hide::Meld;
+    Check(8,
+          HS::Choose(*HR::Latest(distant), full, With(burst), LOST + 1500, Anywhere).answer == HS::Answer::Over &&
+              HS::Choose(melded.records[0], full, With(burst), LOST + 1500, Anywhere).answer == HS::Answer::Over,
+          "a wait for one that cannot come in time, or stands still");
     Check(8,
           HS::Choose(*HR::Latest(old), full, With({}), LOST + 3000, Anywhere).answer == HS::Answer::Wait &&
               !HS::Wanted(*HR::Latest(old), With({}), LOST + 3000),
@@ -756,7 +780,7 @@ struct MutantRow
     int rule;
 };
 
-constexpr std::array<MutantRow, 34> MUTANTS{{
+constexpr std::array<MutantRow, 36> MUTANTS{{
     {HS::Mutant::LateIsAtOnce, "LateIsAtOnce", 1},
     {HS::Mutant::GapForgotten, "GapForgotten", 2},
     {HS::Mutant::ToldIsSeen, "ToldIsSeen", 3},
@@ -766,6 +790,8 @@ constexpr std::array<MutantRow, 34> MUTANTS{{
     {HS::Mutant::ReachIgnored, "ReachIgnored", 6},
     {HS::Mutant::BusyGuesses, "BusyGuesses", 7},
     {HS::Mutant::ThinGoesOn, "ThinGoesOn", 8},
+    {HS::Mutant::GivesUpEarly, "GivesUpEarly", 8},
+    {HS::Mutant::WaitsForFar, "WaitsForFar", 8},
     {HS::Mutant::AllIntents, "AllIntents", 9},
     {HS::Mutant::LastAreaFirst, "LastAreaFirst", 10},
     {HS::Mutant::NoTimeLimit, "NoTimeLimit", 11},

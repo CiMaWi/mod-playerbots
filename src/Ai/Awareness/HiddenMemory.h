@@ -13,6 +13,7 @@
 #include "HiddenRules.h"
 #include "HiddenSearchRules.h"
 
+class Aura;
 class ObjectGuid;
 class Player;
 class PlayerbotAI;
@@ -34,6 +35,8 @@ void Meet(PlayerbotAI* botAI, Unit* unit);
 void Update(PlayerbotAI* botAI, Player* bot);
 // The caster's map thread, before the cast takes effect: a cast that hides, for every bot that sees it
 void NoteCast(Player* caster, Spell const* spell);
+// The unit's map thread, any aura put on: a Sap on a player is evidence for the bots of its group, in a fight or not
+void NoteAura(Unit* unit, Aura const* aura);
 
 // Readers: what the bot knows, never where the enemy is
 std::optional<HiddenRules::Recalled> Recall(PlayerbotAI const* botAI, ObjectGuid enemy);

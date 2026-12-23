@@ -62,6 +62,8 @@ enum class Mutant : std::uint8_t
     BusyGuesses,
     BusyThin,
     ThinGoesOn,
+    GivesUpEarly,
+    WaitsForFar,
     NoTimeLimit,
     NoCastLimit,
     AllIntents,
@@ -189,8 +191,8 @@ struct Facts
 enum class Answer : std::uint8_t
 {
     Cast,
-    Wait,  // nothing fits now
-    Over   // no spot is worth a cast
+    Wait,  // nothing fits now, or the enemy may yet come near
+    Over   // no spot is worth a cast, nor will one be
 };
 
 struct Order
@@ -283,6 +285,18 @@ inline bool HoldsLast(HiddenRules::Record const& record, Area const& area, Hidde
     return HiddenRules::YardsBetween(spot.x, spot.y, record.last.x, record.last.y) + gone <= area.radius;
 }
 
+// An area round the bot holds too few of the places now, but enough of them can still come into it before the search
+// ends
+inline bool MayCome(HiddenRules::Record const& record, Area const& area, std::uint8_t intents, HiddenRules::Point bot,
+                    std::uint32_t nowMs)
+{
+    std::uint32_t const passed = nowMs - record.lostMs;
+    if (!area.self || passed >= SEARCH_MS || Wrong(Mutant::GivesUpEarly))
+        return false;
+    float const comes = PaceOf(record.hide) * static_cast<float>(SEARCH_MS - passed) / 1000.0f;
+    return Wrong(Mutant::WaitsForFar) || HiddenRules::ShareAt(record, bot, area.radius + comes, intents) >= SHARE_LEAST;
+}
+
 // False: Choose would answer Wait whatever stands around, so the caller need not look
 inline bool Wanted(HiddenRules::Record const& record, Facts const& facts, std::uint32_t nowMs)
 {
@@ -339,7 +353,10 @@ Order Choose(HiddenRules::Record const& record, Skill const& skill, Facts const&
     if (facts.busy && order.share < SHARE_BUSY && !Wrong(Mutant::BusyThin))
         return {};
     if (order.answer == Answer::Cast && order.share < SHARE_LEAST && !Wrong(Mutant::ThinGoesOn))
-        order.answer = Answer::Over;
+        order.answer = std::any_of(facts.areas.begin(), facts.areas.end(),
+                                   [&](Area const& area) { return MayCome(record, area, intents, facts.bot, nowMs); })
+                           ? Answer::Wait
+                           : Answer::Over;
     return order;
 }
 

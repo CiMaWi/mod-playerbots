@@ -109,6 +109,7 @@
 #include "TestOrders.h"
 #include "TestPlayer.h"
 #include "TravelGraph.h"
+#include "UnitScript.h"
 #include "UnreachedSpawns.h"
 #include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
@@ -422,6 +423,15 @@ public:
 
         revisions["Playerbots"] = revision;
     }
+};
+
+class PlayerbotsUnitScript : public UnitScript
+{
+public:
+    PlayerbotsUnitScript() : UnitScript("PlayerbotsUnitScript", true, {UNITHOOK_ON_AURA_APPLY}) {}
+
+    // The unit's map thread, every aura of every unit: the callee filters first
+    void OnAuraApply(Unit* unit, Aura* aura) override { HiddenMemory::NoteAura(unit, aura); }
 };
 
 class PlayerbotsPlayerScript : public PlayerScript
@@ -1307,6 +1317,7 @@ void AddPlayerbotsScripts()
     new PlayerbotsBattlefieldScript();
     new PlayerbotsDatabaseScript();
     new PlayerbotsPlayerScript();
+    new PlayerbotsUnitScript();
     new PlayerbotsMiscScript();
     new PlayerbotsServerScript();
     new PlayerbotsSessionScript();
