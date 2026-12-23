@@ -259,12 +259,21 @@ bool NewRpgTravelAction::TalkFlightMaster(HeldTrip& data)
             master = &info;
         }
     }
-    if (!master)
+    // Ebon Hold's master (KD4a) is kept out of the startup cache: 280 yd above the plaguelands it would be the nearest
+    // one for every bot below. The leg starts beside it, so the bot sees it or fails as without a master
+    constexpr uint32 GRIMWING = 29480;
+    constexpr uint32 EBON_HOLD_TAXI_NODE = 315;
+    Creature* grimwing = !master && leg.taxiNodes.front() == EBON_HOLD_TAXI_NODE
+                             ? bot->FindNearestCreature(GRIMWING, TravelLegs::FLIGHT_MASTER_YARDS * 2.0f)
+                             : nullptr;
+    if (!master && !grimwing)
         return LegFailed(data, TravelLegs::FailReason::Taxi);
 
+    uint32 const masterEntry = master ? master->templateEntry : GRIMWING;
+    WorldPosition const masterPos = master ? master->pos : WorldPosition(grimwing);
     auto const approach = [this](WorldPosition const& to)
     { return MoveFarTo(to) ? TaxiStart::Moving : TaxiStart::Stalled; };
-    switch (StartTaxi(master->templateEntry, master->pos, leg.taxiNodes, approach))
+    switch (StartTaxi(masterEntry, masterPos, leg.taxiNodes, approach))
     {
         case TaxiStart::Moving:
             return true;
