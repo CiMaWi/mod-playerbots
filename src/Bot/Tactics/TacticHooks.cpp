@@ -55,6 +55,9 @@ bool InterruptSpellUsable(PlayerbotAI* botAI, Unit* target, std::string const& s
         info->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
         return true;
 
+    if (GroupClaims::SilencesByTalent(info, botAI->GetBot()))
+        return true;
+
     for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
     {
         if (info->Effects[i].Effect == SPELL_EFFECT_INTERRUPT_CAST && !target->IsImmunedToSpellEffect(info, i))

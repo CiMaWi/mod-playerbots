@@ -24,7 +24,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Defensive("last stand", spec::HealthTier::Critical).When(spec::Has("shield wall"), spec::HealthBelow(15)),
     ShoutRows, BerserkerRageEnrage,
     // Interrupt: the taunts (Mocking Blow while Taunt cools, KC.245), then the interrupts; Heroic Throw stops a
-    // player's cast with the talent's silence, and leaves Shield Bash for the next (class matchups VM10)
+    // player's cast by Gag Order's silence (GroupClaims::SilencesByTalent; without it the row stays silent) and leaves
+    // Shield Bash for the next (class matchups VM10)
     spec::Taunt("taunt"), spec::Taunt("mocking blow"), spec::Taunt("heroic throw"), spec::Taunt("shield slam"),
     spec::Interrupt("heroic throw").When(spec::TargetIsPlayer()), spec::Interrupt("shield bash"),
     spec::Interrupt("shield bash on enemy healer", spec::Who::EnemyHealer),

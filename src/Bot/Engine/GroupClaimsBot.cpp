@@ -45,6 +45,10 @@ static_assert(AURA_MOD_CONFUSE == SPELL_AURA_MOD_CONFUSE && AURA_MOD_CHARM == SP
 
 namespace
 {
+constexpr uint32 HEROIC_THROW = 57755;
+constexpr uint32 GAG_ORDER_RANK_2 = 12958;
+constexpr uint32 GAG_ORDER_SILENCE = 18498;
+
 // At most this many casts weighed by one pick (the bot's target and its attackers in the tool's range)
 constexpr std::size_t PICK_MAX = 16;
 
@@ -97,9 +101,11 @@ bool Aims(SpellEffectInfo const& effect)
            effect.TargetA.GetObjectType() == TARGET_OBJECT_TYPE_UNIT;
 }
 
-// A spell any of whose effects can make a claim: an interrupt, a dispel, a taunt, a control
+// A spell any of whose effects can make a claim: an interrupt, a dispel, a taunt, a control; or a talent's silence
 bool Claims(SpellInfo const* info)
 {
+    if (info->Id == HEROIC_THROW)
+        return true;
     for (uint8 i = EFFECT_0; i <= EFFECT_2; ++i)
     {
         SpellEffectInfo const& effect = info->Effects[i];
@@ -264,7 +270,18 @@ Effects ToolEffects(SpellInfo const* tool, Unit* unit, Unit const* caster)
             Effect{static_cast<std::uint32_t>(effect.Effect), static_cast<std::uint32_t>(effect.ApplyAuraName),
                    effect.MiscValue, !spellImmune && Aims(effect) && !unit->IsImmunedToSpellEffect(tool, i, caster)};
     }
+    if (SilencesByTalent(tool, caster))
+    {
+        SpellInfo const* const silence = sSpellMgr->GetSpellInfo(GAG_ORDER_SILENCE);
+        effects[EFFECT_2] = Effect{EFFECT_APPLY_AURA, AURA_MOD_SILENCE, 0,
+                                   !spellImmune && silence && !unit->IsImmunedToSpell(silence, caster)};
+    }
     return effects;
+}
+
+bool SilencesByTalent(SpellInfo const* tool, Unit const* caster)
+{
+    return tool && tool->Id == HEROIC_THROW && caster && caster->HasAura(GAG_ORDER_RANK_2);
 }
 
 bool ControlLands(SpellInfo const* tool, Unit* unit, Unit const* caster)
