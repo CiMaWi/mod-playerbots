@@ -269,12 +269,12 @@ constexpr std::size_t RECORDS_MAX = 16;
 constexpr std::size_t SCHOOLS = 7;              // the core's schools, physical first
 constexpr std::uint8_t SCHOOL_COUNT_MAX = 200;  // at this count all of them halve, so that the newer casts weigh more
 
-// What became of a use since: only a running one still says when the tool is back
+// What became of a use since
 enum class UseState : std::uint8_t
 {
-    Running,
+    Running,     // its clock says when the tool is back
     Reset,       // the enemy cleared the tool's clock: it is back
-    MayBeReset,  // it cleared it if it has a glyph for that
+    MayBeReset,  // it cleared it if it has a glyph for that: back now, or by its clock
     Forgotten    // more than the bot can keep in mind (EnemyForesightRules.h)
 };
 
@@ -299,10 +299,9 @@ struct Enemy
 
 // An aura everybody sees that forbids its owner some of its tools
 constexpr std::uint32_t FORBEARANCE = 25771;
-constexpr std::uint32_t WRATH_MARK = 61987;   // of Avenging Wrath and of the paladin's immunities, each against the
-constexpr std::uint32_t SHIELD_MARK = 61988;  // other: it may outlast Forbearance
+constexpr std::uint32_t WRATH_MARK = 61987;  // left by Avenging Wrath and by the paladin's immunities alike
 constexpr std::uint32_t HYPOTHERMIA = 41425;
-constexpr std::array SHUTTERS = {FORBEARANCE, WRATH_MARK, SHIELD_MARK, HYPOTHERMIA};
+constexpr std::array SHUTTERS = {FORBEARANCE, WRATH_MARK, HYPOTHERMIA};
 
 constexpr std::size_t ShutterOf(std::uint32_t aura)
 {
@@ -312,18 +311,16 @@ constexpr std::size_t ShutterOf(std::uint32_t aura)
     return i;
 }
 
-// As the core has it: Spell::CheckCast by the excluded aura, and the scripts of the two that also go to a mate
+// As the core has it: spell_pal_immunities, spell_pal_lay_on_hands, and Spell::CheckCast by the excluded aura
 constexpr bool Shuts(std::uint32_t aura, std::uint32_t spell)
 {
     switch (spell)
     {
         case 642:  // Divine Shield
         case 498:  // Divine Protection
-            return aura == FORBEARANCE || aura == SHIELD_MARK;
         case 1022:  // Hand of Protection
-            return aura == FORBEARANCE || aura == WRATH_MARK;
         case 633:  // Lay on Hands
-            return aura == FORBEARANCE || aura == WRATH_MARK || aura == SHIELD_MARK;
+            return aura == FORBEARANCE || aura == WRATH_MARK;
         case 31884:  // Avenging Wrath
             return aura == WRATH_MARK;
         case 45438:  // Ice Block
@@ -444,8 +441,14 @@ inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std
     record.known.set(tool);
     if (TOOLS[tool].kinds & Reset)
         for (Use& use : record.uses)
-            if (use.tool != NO_TOOL && Clears(TOOLS[tool], TOOLS[use.tool]))
-                use.state = ClearsByGlyph(TOOLS[use.tool]) ? UseState::MayBeReset : UseState::Reset;
+        {
+            if (use.tool == NO_TOOL || !Clears(TOOLS[tool], TOOLS[use.tool]))
+                continue;
+            if (!ClearsByGlyph(TOOLS[use.tool]))
+                use.state = UseState::Reset;
+            else if (use.state == UseState::Running)
+                use.state = UseState::MayBeReset;
+        }
 }
 
 // The clock of these starts when what they gave is used up or ends (SPELL_ATTR0_COOLDOWN_ON_EVENT)

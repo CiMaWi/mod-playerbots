@@ -168,18 +168,20 @@ public:
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
-        if (!unit || !aurApp || mode == AURA_REMOVE_BY_DEATH)
+        if (!unit || !aurApp)
             return;
-        if (Player* const player = unit->ToPlayer())
-        {
+        Player* const player = unit->ToPlayer();
+        if (player)
             EnemyPicture::OnAuraShown(player, aurApp->GetBase(), true);
+        if (mode == AURA_REMOVE_BY_DEATH)
+            return;
+        if (player)
             if (PlayerbotAI* const botAI = BotOf(unit))
             {
                 botAI->Notify(BotEvents::AuraOff);
                 RestToFullAction::NoteCut(botAI, player, aurApp, mode);
                 Loadout::OnAuraEnded(player, aurApp->GetBase());  // a context swap waiting for its gear
             }
-        }
 
         // An aura a player had put on another unit: its caster on this map hears of its end
         Aura const* const aura = aurApp->GetBase();

@@ -160,7 +160,9 @@ void Table(std::string const& folder)
         owner.arena = true;
         Check(row.playerClass == AnyClass || row.race != AnyRace || Fits(row, owner) != refused,
               "table: " + name + " in an arena");
-        Check(ShutterOf(spell.forbidding) == SHUTTERS.size() || Shuts(spell.forbidding, row.spell),
+        // the mark 61988 stands only beside Forbearance or the other mark
+        std::uint32_t const forbidding = spell.forbidding == 61988 ? WRATH_MARK : spell.forbidding;
+        Check(ShutterOf(forbidding) == SHUTTERS.size() || Shuts(forbidding, row.spell),
               "table: " + name + " is forbidden by " + std::to_string(spell.forbidding));
         SharedClock const* const shared = SharedOf(row.spell);
         Check(!shared || shared->group == 1 || shared->longestS * MS == spell.categoryMs,
@@ -404,6 +406,11 @@ void Examples()
           "Forbearance: Lay on Hands on a mate alone");
     Check(!LeftOf(&holy, ToolOf(31884), false, start).latestMs, "Forbearance alone leaves Avenging Wrath");
     Check(!LeftOf(&holy, shield, false, start + 120 * MS).latestMs, "Forbearance runs out");
+    NoteShut(holy, WRATH_MARK, 30 * MS, start + 200 * MS);
+    Check(LeftOf(&holy, shield, false, start + 201 * MS).latestMs == 29 * MS &&
+              LeftOf(&holy, ToolOf(31884), false, start + 201 * MS).latestMs == 29 * MS,
+          "Avenging Wrath's mark forbids the immunities and itself");
+    NoteShut(holy, WRATH_MARK, 0, start + 201 * MS);
     NoteTool(holy, shield, start);
     Check(LeftOf(&holy, shield, false, start + MS).earliestMs == 239 * MS, "and shortens no running clock");
     NoteShut(holy, FORBEARANCE, 0, start + 2 * MS);
@@ -430,6 +437,10 @@ void Examples()
     NoteTool(thief, ToolOf(14185), start + MS);
     Left const kick = LeftOf(&thief, ToolOf(1766), true, start + 2 * MS);
     Check(!kick.earliestMs && kick.latestMs == 8 * MS, "Preparation may give Kick back");
+    for (Use& use : thief.uses)
+        use.state = use.tool == ToolOf(1766) ? UseState::Forgotten : use.state;
+    NoteTool(thief, ToolOf(14185), start + 3 * MS);
+    Check(!LeftOf(&thief, ToolOf(1766), true, start + 4 * MS).latestMs, "and recalls no forgotten one");
 
     NoteLock(record, 32, 4 * MS, start);
     Check(LockedSchools(record, start + 3 * MS) == 32 && LockedSchools(record, start + 4 * MS) == 0, "a lock ends");
