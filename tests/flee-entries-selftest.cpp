@@ -203,9 +203,10 @@ Walked Walk(World world, float seconds, int checkEvery = 5, std::function<void(i
                 foes.push_back({one.id, one.at});
             float const away = AwayAngle(world.bot, world.facing, foes.data(), foes.size());
             way = !world.looks ? away
-                               : WayOut({world.bot.x, world.bot.y, 0.0f}, away, way,
-                                        [&](Place const& from, float angle, float yards)
-                                        { return GroundOf(world, {from.x, from.y}, angle, yards); });
+                               : LookOut({world.bot.x, world.bot.y, 0.0f}, away, way,
+                                         [&](Place const& from, float angle, float yards)
+                                         { return GroundOf(world, {from.x, from.y}, angle, yards); })
+                                     .way;
             count = EntriesOf(world.bot, *way, foes.data(), foes.size(), world.threats.data(), world.threats.size(),
                               entries);
         }
@@ -387,32 +388,31 @@ void TestLook()
         ++asked;
         return GroundOf(world, {from.x, from.y}, angle, yards);
     };
-    Check(WayOut({}, 0.0f, std::nullopt, ground) == 0.0f && asked == 2 * LOOK_SIDES + 1,
+    Look look = LookOut({}, 0.0f, std::nullopt, ground);
+    Check(look.way == 0.0f && look.open && asked == 2 * LOOK_SIDES + 1,
           "look: over open ground straight out, one line in each direction");
+    // Bays are the search's (FleeWay.h): a line that ends near, or leads far to the side, is no way out by itself
     world.walls = {{{5.0f, -60.0f}, {5.0f, 6.0f}}};
-    asked = 0;
-    float const left = WayOut({}, 0.0f, std::nullopt, ground);
-    Check(left > 0.5f && left < 1.6f, "look: past a wall on the side where it ends");
-    Check(asked <= (2 * LOOK_SIDES + 1) * (2 * LOOK_SIDES + 2), "look: one turn, so the lines are bounded");
-    // Every line ends near, and only the steep one on the left leads on after a turn: a passage behind the corner
-    world.walls = {{{6.0f, -60.0f}, {6.0f, 6.5f}}, {{-20.0f, 9.0f}, {4.0f, 9.0f}}, {{4.0f, 9.0f}, {4.0f, 60.0f}}};
-    Check(std::fabs(WayOut({}, 0.0f, std::nullopt, ground) - 3.0f * LOOK_STEP) < 1e-3f,
-          "look: round a corner into the passage that leads on");
+    look = LookOut({}, 0.0f, std::nullopt, ground);
+    Check(look.way > 0.5f && look.way < 1.6f && !look.open, "look: past a wall on the side where it ends");
+    world.walls = {{{5.0f, -3.0f}, {5.0f, 1.0f}}};
+    look = LookOut({}, 0.0f, std::nullopt, ground);
+    Check(std::fabs(look.way) <= LOOK_STEP + 1e-3f && look.open, "look: past a tree a little to the side");
     // Before a wall both sides are alike: the one taken stays taken, unless it turns out closed
     world.walls = {{{5.0f, -30.0f}, {5.0f, 30.0f}}};
-    float const up = WayOut({}, 0.0f, 1.18f, ground);
-    float const down = WayOut({}, 0.0f, -1.18f, ground);
+    float const up = LookOut({}, 0.0f, 1.18f, ground).way;
+    float const down = LookOut({}, 0.0f, -1.18f, ground).way;
     Check(up > 0.0f && std::fabs(up + down) < 1e-3f, "look: before a wall the side taken stays taken");
     world.walls.push_back({{-9.0f, 4.0f}, {5.0f, 4.0f}});
-    Check(WayOut({}, 0.0f, 1.18f, ground) < 0.0f, "look: a side that turns out closed is given up");
-    Check(WayOut({}, 0.7f, std::nullopt,
-                 [](Place const&, float, float)
-                 {
-                     SteeringRules::GroundAnswer none;
-                     none.status = SteeringRules::Ground::NoFloor;
-                     return none;
-                 }) == 0.7f,
-          "look: without a floor straight away");
+    Check(LookOut({}, 0.0f, 1.18f, ground).way < 0.0f, "look: a side that turns out closed is given up");
+    look = LookOut({}, 0.7f, std::nullopt,
+                   [](Place const&, float, float)
+                   {
+                       SteeringRules::GroundAnswer none;
+                       none.status = SteeringRules::Ground::NoFloor;
+                       return none;
+                   });
+    Check(look.way == 0.7f && !look.open, "look: without a floor straight away");
 
     // A bay in the way out, 14 yd deep: the bot does not run into it. Without the look it does and stays there
     World bay;

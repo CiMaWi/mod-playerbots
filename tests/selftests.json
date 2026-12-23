@@ -674,6 +674,22 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "flee-way-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Actions",
+                "src/Ai/Steering",
+                "{core}/src/common/Navigation",
+                "{core}/src/common",
+                "{core}/src/server/game/Movement/MovementGenerators",
+                "{core}/deps/recastnavigation/Detour/Include",
+                "{core}/deps/recastnavigation/Detour/Source"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "flee-way: \\d+ passed, 0 failed"
+        },
+        {
             "file": "threat-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value",

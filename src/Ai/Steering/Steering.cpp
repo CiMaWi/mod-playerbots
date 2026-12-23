@@ -278,6 +278,7 @@ Store& StoreOf(PlayerbotAI* botAI)
 void Empty(Store& store)
 {
     SteeringRules::Empty(store.list);
+    store.flightWay = FlightWay{};
     store.testCount = 0;
     store.testRenew = false;
     store.memory = SteeringRules::Memory{};
@@ -1478,6 +1479,14 @@ SteeringRules::GroundAnswer GroundAt(Player* bot, G3D::Vector3 const& from, floa
     answer.endY = line.end.y;
     answer.endZ = line.end.z;
     return answer;
+}
+
+// The same for the flight from enemy players: past the stops of the mesh's straight line that are no wall
+SteeringRules::GroundAnswer FlightGroundAt(Player* bot, G3D::Vector3 const& from, float angle, float yards)
+{
+    return GroundPast(from.x, from.y, from.z, angle, yards,
+                      [bot](float x, float y, float z, float lineAngle, float lineYards)
+                      { return GroundAt(bot, G3D::Vector3(x, y, z), lineAngle, lineYards); });
 }
 
 // The bot for the attention rule: its place, and its velocity toward its spline's next point
@@ -3432,7 +3441,7 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
         if (FightStandRules::OnFarWay(r.state, f.walk))
             botAI->GetTactics().NoteTacticUse(f.walk > FightStandRules::FAR_YARDS ? TacticId::Far20 : TacticId::Far14);
         ++store.standTaken;
-        botAI->GetTactics().NoteTacticUse(circling                                    ? TacticId::NoChase
+        botAI->GetTactics().NoteTacticUse(circling                                  ? TacticId::NoChase
                                           : f.role == FightPlaceRules::Role::Healer ? TacticId::Stand
                                                                                     : TacticId::StandRanged);
         if (healerCounts)
@@ -3579,6 +3588,30 @@ void KeepShift(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now,
                        static_cast<std::int64_t>(result.count));
 }
 
+// WP63: the flight's way round, before each step of its entries: the points passed go, and the entries lead to the next
+// one. The AI is woken where the way ends or the bot lost it, and looks anew; until then the bot runs on. A bot held
+// where it stands loses no way
+void KeepFlightWay(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
+{
+    FlightWay& way = store.flightWay;
+    if (!way.count)
+        return;
+    if (!CanMove(bot))
+    {
+        way.gainMs = 0;
+        return;
+    }
+    SteeringRules::Point const at{bot->GetPositionX(), bot->GetPositionY()};
+    if (way.Runs())
+    {
+        G3D::Vector3 const from(at.x, at.y, bot->GetPositionZ());
+        if (!FollowWay(way, at, now,
+                       [bot, &from](float angle, float yards) { return FlightGroundAt(bot, from, angle, yards); }))
+            WakeAI(botAI, store);
+    }
+    StateLeg(store.list.entries.data(), store.list.count, at, LegEnd(way, at));
+}
+
 void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.due = false;
@@ -3630,6 +3663,9 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     stepsAll.fetch_add(1, std::memory_order_relaxed);
     if (!filled)
         FillNear(botAI, bot, store, ROW_NEAR);
+    bool const fleesPlayers = SteeringRules::Holds(store.list, SourceValue(Source::PvpFlight));
+    if (fleesPlayers)
+        KeepFlightWay(botAI, bot, store, now);
     if (!KeepWalk(botAI, bot, store, now) || !KeepRecover(botAI, bot, store, now))
         return;
 
@@ -3646,9 +3682,10 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
     // The ground's refusals, for the wobble row: the directions that did not pass, with the yards the floor reached
     store.refusedNow = 0;
-    auto ground = [bot, &from, &store](float angle, float yards)
+    auto ground = [bot, &from, &store, fleesPlayers](float angle, float yards)
     {
-        SteeringRules::GroundAnswer const answer = GroundAt(bot, from, angle, yards);
+        SteeringRules::GroundAnswer const answer =
+            fleesPlayers ? FlightGroundAt(bot, from, angle, yards) : GroundAt(bot, from, angle, yards);
         if (!SteeringRules::Passes(answer, yards))
         {
             long const index = std::lround(angle / (SteeringRules::TWO_PI / SteeringRules::DIRECTIONS));
@@ -4226,6 +4263,8 @@ void Clear(PlayerbotAI* botAI, Source source)
     if (!botAI->steering)
         return;
     SteeringRules::Clear(botAI->steering->list, SourceValue(source));
+    if (source == Source::PvpFlight)
+        botAI->steering->flightWay = FlightWay{};
     botAI->steering->cleared = !SteeringRules::Active(botAI->steering->list);
     botAI->steering->due = true;
 }
@@ -4513,8 +4552,12 @@ bool FightMoves(PlayerbotAI* botAI)
 
 SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards)
 {
-    return GroundAt(bot, G3D::Vector3(x, y, z), angle, yards);
+    return FlightGroundAt(bot, G3D::Vector3(x, y, z), angle, yards);
 }
+
+void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way) { StoreOf(botAI).flightWay = way; }
+
+bool RunsFlightWay(PlayerbotAI const* botAI) { return botAI && botAI->steering && botAI->steering->flightWay.Runs(); }
 
 bool FleesPlayers(PlayerbotAI const* botAI)
 {
