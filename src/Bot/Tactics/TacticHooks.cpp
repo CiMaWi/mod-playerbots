@@ -66,21 +66,6 @@ void TacticHooks::ForgetControlAnswers(BotTactics& tactics)
     tactics.ccState->ExcludedUntilMs = 0;
 }
 
-bool TacticHooks::TakesControl(PlayerbotAI* botAI, Unit const* target, std::string const& spell)
-{
-    // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;
-    // the life time is for damage over time, roots, silences and PvE crowd control. G4d-c: only where the Cc tactic
-    // acts (every arena, CF.338; elsewhere by the mask and Tactics.Cc.Scope); elsewhere the life time applies to every
-    // debuff as before G4d
-    if (!botAI->TacticEnabledHere(TacticId::Cc) || !target->GetCharmerOrOwnerPlayerOrPlayerItself())
-        return false;
-
-    SpellInfo const* const info =
-        sSpellMgr->GetSpellInfo(botAI->GetAiObjectContext()->GetValue<uint32>("spell id", spell)->Get());
-    return info &&
-           CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false)));
-}
-
 bool TacticHooks::IsFocus(BotTactics const& tactics, Unit const* target)
 {
     return tactics.focusTarget->Is(target->GetGUID());

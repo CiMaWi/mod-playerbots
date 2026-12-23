@@ -426,9 +426,6 @@ bool CastDebuffSpellAction::isUseful()
     if (target->IsPlayer())
         return true;
 
-    if (TacticHooks::ControlIgnoresLifeTime(botAI, target, spell))
-        return true;
-
     // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
     // chaser, not the debuff's damage, so the life time does not apply
     if (Awareness::Fleeing(botAI))
