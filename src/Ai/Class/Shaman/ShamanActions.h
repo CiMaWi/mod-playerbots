@@ -11,6 +11,7 @@
 #include "Playerbots.h"
 #include "SharedDefines.h"
 #include "TotemsShamanStrategy.h"
+#include "Ward.h"
 
 class PlayerbotAI;
 
@@ -418,11 +419,11 @@ public:
         BuffOnPartyAction(botAI, "earth shield") {}
 };
 
-class CastEarthShieldOnMainTankAction : public BuffOnMainTankAction
+class CastEarthShieldOnMainTankAction : public BuffOnWardAction
 {
 public:
     CastEarthShieldOnMainTankAction(PlayerbotAI* botAI) :
-        BuffOnMainTankAction(botAI, "earth shield", false) {}
+        BuffOnWardAction(botAI, "earth shield", false, WardOf::Mate) {}
 };
 
 // Totem Spells

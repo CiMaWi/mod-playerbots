@@ -2296,6 +2296,13 @@
             "success": "shelter-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "ward-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "ward-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "regroup-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"

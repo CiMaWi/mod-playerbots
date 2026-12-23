@@ -9,6 +9,7 @@
 
 #include "AiObject.h"
 #include "GenericSpellActions.h"
+#include "Ward.h"
 
 // seals
 BUFF_ACTION(CastSealOfRighteousnessAction, "seal of righteousness");
@@ -378,16 +379,16 @@ public:
     ShieldOfRighteousnessAction(PlayerbotAI* botAI) : CastMeleeSpellAction(botAI, "shield of righteousness") {}
 };
 
-class CastBeaconOfLightOnMainTankAction : public BuffOnMainTankAction
+class CastBeaconOfLightOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastBeaconOfLightOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "beacon of light", true) {}
+    CastBeaconOfLightOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "beacon of light", true) {}
 };
 
-class CastSacredShieldOnMainTankAction : public BuffOnMainTankAction
+class CastSacredShieldOnMainTankAction : public BuffOnWardAction
 {
 public:
-    CastSacredShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnMainTankAction(botAI, "sacred shield", false) {}
+    CastSacredShieldOnMainTankAction(PlayerbotAI* botAI) : BuffOnWardAction(botAI, "sacred shield", false) {}
 };
 
 class CastAvengingWrathAction : public CastBuffSpellAction

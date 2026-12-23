@@ -408,7 +408,8 @@ public:
             stackSpell = context->GetValue<uint32>("spell id", effect);
     }
 
-    // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due
+    // An Attacker row's unit (KC.20): the row action's own target value; without one the row is never due. A Tank row's
+    // too (VR15): against players its protection goes to the member they go for
     void ActOn(Value<Unit*>* value) { unit = value; }
 
     bool IsBuffTrigger() override
@@ -1301,6 +1302,9 @@ void SpecRowTrigger::Resolve()
         renewal && action && row->subject == spec::Subject::Attacker)
         renewal->ActOn(AttackerRowRules::UnitValue(
             action->GetTargetValue(), [&]() { return context->GetValue<Unit*>("attacker without aura", spell); }));
+    if (RenewalTrigger* const renewal = dynamic_cast<RenewalTrigger*>(rule.owned.get());
+        renewal && row->subject == spec::Subject::Tank && dynamic_cast<BuffOnMainTankAction*>(action))
+        renewal->ActOn(action->GetTargetValue());
     // KC.21: the effect's exclusive facts and siblings, the table's Renewal effects on the same unit and the row's
     // family among them (the earlier members asked through their own row objects, as the relieve rows are)
     familyBefore.clear();
