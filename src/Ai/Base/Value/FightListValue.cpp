@@ -45,6 +45,12 @@ std::string NameWord(std::string name)
     std::replace(name.begin(), name.end(), ' ', '_');
     return name;
 }
+
+// The list has more than "attackers" to say: an open-world fight with players, the bot's or a member's
+bool InPlayerFight(Player* bot)
+{
+    return !bot->GetMap()->Instanceable() && (bot->GetCombatManager().HasPvPCombat() || bot->GetGroup());
+}
 }  // namespace
 
 List FightListValue::Calculate()
@@ -110,6 +116,32 @@ List FightListValue::Calculate()
     }
     Order(list);
     return list;
+}
+
+GuidVector const& FightListValue::Fighters(PlayerbotAI* botAI, GuidVector& joined)
+{
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
+    if (!InPlayerFight(botAI->GetBot()))
+        return attackers;
+    joined = attackers;
+    for (Entry const& entry : context->GetValue<List>("fight list")->Get())
+        if (Fights(entry))
+            joined.push_back(ObjectGuid(entry.guid));
+    return joined;
+}
+
+uint32 FightListValue::OnBotWithoutSwing(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    if (!InPlayerFight(bot))
+        return 0;
+    uint32 count = 0;
+    for (Entry const& entry : botAI->GetAiObjectContext()->GetValue<List>("fight list")->Get())
+        if (entry.kind != UnitKind::Creature && (entry.why & WHY_ON_BOT))
+            if (Unit* const unit = botAI->GetUnit(ObjectGuid(entry.guid)))
+                count += unit->IsAlive() && unit->GetVictim() != bot;
+    return count;
 }
 
 bool FightListValue::HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)

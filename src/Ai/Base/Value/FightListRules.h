@@ -118,6 +118,13 @@ inline std::vector<std::uint64_t> TacticView(List const& ordered, std::size_t ca
     return view;
 }
 
+// A player or pet that fights the bot or its group and is not on "attackers"; the bot's own pick alone does not fight
+constexpr bool Fights(Entry const& entry)
+{
+    return entry.kind != UnitKind::Creature && !(entry.why & WHY_THREAT) &&
+           (entry.why & (WHY_REF | WHY_ON_BOT | WHY_ON_MATE)) != 0;
+}
+
 // "ref+onbot"
 inline std::string WhyText(std::uint8_t why)
 {

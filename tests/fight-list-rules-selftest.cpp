@@ -114,6 +114,13 @@ void TestViews()
     std::vector<std::uint64_t> const view = TacticView(crowd, 8);
     Check(view.size() == 8 && view.front() == 9 && view.back() == 16, "the cap keeps the nearest; a tie goes by guid");
     Check(TacticView(List{}, 8).empty(), "an empty list gives an empty view");
+
+    Check(Fights({1, 5.0f, UnitKind::Player, WHY_ON_BOT}) && Fights({1, 5.0f, UnitKind::Pet, WHY_ON_MATE}) &&
+              Fights({1, 5.0f, UnitKind::Player, WHY_REF | WHY_MINE}),
+          "a second enemy is one who fights the bot or its group");
+    Check(!Fights({1, 5.0f, UnitKind::Player, WHY_MINE}), "the bot's own pick alone does not fight");
+    Check(!Fights({1, 5.0f, UnitKind::Player, WHY_REF | WHY_THREAT}), "one on the attackers is there already");
+    Check(!Fights({1, 5.0f, UnitKind::Creature, WHY_ON_BOT}), "creatures come from the attackers");
 }
 
 void TestWords()
