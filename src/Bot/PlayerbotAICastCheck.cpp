@@ -20,6 +20,7 @@
 #include "CcState.h"
 #include "CharmInfo.h"
 #include "CombatRecord.h"
+#include "CombatTarget.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "Log.h"
@@ -476,6 +477,13 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                 return false;
             }
             // Otherwise, allow Deep Freeze even if immune
+        }
+
+        // A spell with no unit aim still reaches the others around it
+        if (spellInfo->NeedsExplicitUnitTarget() && CombatTarget::EvadesSpell(bot, target, spellInfo))
+        {
+            castRefusal = CombatTally::CastRefusal::Target;
+            return false;
         }
 
         if (bot != target && ServerFacade::instance().GetDistance2d(bot, target) > sPlayerbotAIConfig.SightDistance)
