@@ -583,7 +583,8 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
 // bot, the fight runs until it credits the event and makes peace; a bot holding the quest unfinished (a death, a
 // flight, an evade, a restart) starts it again by taking it again at the giver, as a player does. What an engagement
 // sees: alive and in the world, passed over in this run, hostile to the bot (the fight's), in a fight or its evade, in
-// the take's reach and in sight, the bot in a fight, and the restarts at this hold
+// the take's reach and in sight, the bot in a fight, the restarts at this hold, and whether the hold's start or the
+// last restart is so recent that the giver's script has yet to turn it hostile (planner-5 PY26)
 struct BeatSeen
 {
     bool present{false};
@@ -593,6 +594,7 @@ struct BeatSeen
     bool inReach{false};
     bool inCombat{false};
     std::uint8_t restarts{0};
+    bool settling{false};
 };
 
 enum class BeatAct : std::uint8_t
@@ -605,12 +607,13 @@ enum class BeatAct : std::uint8_t
 };
 
 constexpr std::uint8_t BEAT_RESTARTS = 3;
+constexpr std::uint32_t BEAT_SETTLE_MS = 5000;  // longer than the 3 s a giver's script takes to turn hostile
 
 inline BeatAct BeatVerdict(BeatSeen const& seen)
 {
     if (!seen.present || seen.passed)
         return BeatAct::Skip;
-    if (seen.inCombat || seen.hostile || seen.busy)
+    if (seen.inCombat || seen.hostile || seen.busy || seen.settling)
         return BeatAct::Hold;
     if (!seen.inReach)
         return BeatAct::Walk;

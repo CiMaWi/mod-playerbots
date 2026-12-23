@@ -1170,6 +1170,15 @@ void TalkVerdicts()
     giver.present = true;
     giver.inReach = true;
     Check(BeatVerdict(giver) == BeatAct::Restart, "a friendly idle giver in reach: the quest dropped and taken again");
+    BeatSeen settling = giver;
+    settling.settling = true;
+    BeatSeen settlingSpent = settling;
+    settlingSpent.restarts = BEAT_RESTARTS;
+    BeatSeen settlingGone = settling;
+    settlingGone.present = false;
+    Check(BeatVerdict(settling) == BeatAct::Hold && BeatVerdict(settlingSpent) == BeatAct::Hold &&
+              BeatVerdict(settlingGone) == BeatAct::Skip,
+          "PY26: just after the hold's start or a restart the giver is not taken again, and not yet passed over");
     BeatSeen far = giver;
     far.inReach = false;
     Check(BeatVerdict(far) == BeatAct::Walk, "out of reach: walked to");

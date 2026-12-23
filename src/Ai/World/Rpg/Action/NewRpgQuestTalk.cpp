@@ -132,6 +132,7 @@ Planner::QuestExec::BeatSeen SeeBeat(Player* bot, NewRpgInfo::DoQuest const& dat
     Planner::QuestExec::BeatSeen seen;
     seen.inCombat = bot->IsInCombat();
     seen.restarts = data.useTries;
+    seen.settling = data.actedAt && GetMSTimeDiffToNow(data.actedAt) < Planner::QuestExec::BEAT_SETTLE_MS;
     if (!creature || !creature->IsInWorld() || !creature->IsAlive())
         return seen;
     seen.present = true;
@@ -335,6 +336,7 @@ bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
     data.engagedMs = 0;
     data.ticking = false;
     data.useTries = 0;
+    data.actedAt = getMSTime();
     Trace(bot, "hold", "beat", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())},
            {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
@@ -391,6 +393,7 @@ bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
     Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);
     bool const taken = quest && RestartQuest(quest, data.targetGuid);
     ++data.useTries;
+    data.actedAt = getMSTime();
     bool const held = bot->GetQuestStatus(data.questId) != QUEST_STATUS_NONE;
     Trace(bot, "beat", taken ? "restart" : (held ? "refused" : "lost"), yards, data.questId,
           {{"entry", entry}, {"restarts", static_cast<float>(data.useTries)}});
