@@ -498,9 +498,9 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         // Unused block. Useful only for timed logout.
 /*
         // check for instant logout
-        bool logout = botWorldSessionPtr->ShouldLogOut(time(nullptr));
+        bool logout = botWorldSessionPtr->ShouldLogOut(GetEpochTime().count());
 
-        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(time(nullptr)))
+        if (masterWorldSessionPtr && masterWorldSessionPtr->ShouldLogOut(GetEpochTime().count()))
             logout = true;
 
         if (masterWorldSessionPtr && !masterWorldSessionPtr->GetPlayer())
