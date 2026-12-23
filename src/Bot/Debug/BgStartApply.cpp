@@ -6,6 +6,7 @@
 
 #include "BgStartApply.h"
 
+#include <cmath>
 #include <fstream>
 
 #include "BattlegroundAB.h"
@@ -19,6 +20,7 @@
 namespace
 {
 constexpr float LANDED_YARDS = 15.0f;
+constexpr float GROUND_YARDS = 12.0f;
 
 static_assert(BgStart::NODE_NAMES.size() == BG_AB_DYNAMIC_NODES_COUNT);
 
@@ -99,8 +101,14 @@ void BgStart::SendBots(State const& state, Rosters const& rosters)
 {
     for (Place const& place : state.Places)
     {
-        if (Player* const bot = Member(rosters, place.Side, place.Index))
-            bot->TeleportTo(bot->GetMapId(), place.X, place.Y, place.Z, place.O);
+        Player* const bot = Member(rosters, place.Side, place.Index);
+        if (!bot)
+            continue;
+
+        // The file's height is where to look for the ground
+        float const ground = bot->GetMapHeight(place.X, place.Y, place.Z + GROUND_YARDS);
+        float const z = std::abs(ground - place.Z) < GROUND_YARDS ? ground : place.Z;
+        bot->TeleportTo(bot->GetMapId(), place.X, place.Y, z, place.O);
     }
 }
 
@@ -109,7 +117,7 @@ bool BgStart::HaveLanded(State const& state, Rosters const& rosters)
     for (Place const& place : state.Places)
     {
         Player* const bot = Member(rosters, place.Side, place.Index);
-        if (bot && (bot->IsBeingTeleported() || bot->GetExactDist(place.X, place.Y, place.Z) > LANDED_YARDS))
+        if (bot && (bot->IsBeingTeleported() || bot->GetExactDist2d(place.X, place.Y) > LANDED_YARDS))
             return false;
     }
 
