@@ -25,6 +25,8 @@
 #include "FarTaste.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInternal.h"
@@ -253,10 +255,11 @@ uint32 VendorSlotOf(VendorItemData const* items, uint32 item)
     return slot;
 }
 
-// The units the bot holds of an item: its bags and bank, and what waits for it in the mail
+// The units the bot holds of an item for itself: its bags and bank, and what waits for it in the mail
 uint64 HeldUnits(PlayerbotAI* botAI, Player* bot, uint32 item)
 {
-    return uint64(bot->GetItemCount(item, true)) + BankMail::UnitsOf(botAI->bankMail.mail.units, item);
+    return GuildOrderRules::OwnOf(bot->GetItemCount(item, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, item),
+                                  Guilds::HeldForOrders(bot->GetGUID().GetCounter(), item));
 }
 }  // namespace
 
@@ -365,9 +368,8 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
         WorldTravel::CraftReagent& unit = line.Reagents.emplace_back();
         unit.Item = reagent.item;
         unit.PerCast = reagent.count;
-        unit.Bags = bot->GetItemCount(reagent.item, false);
-        uint32 const all = bot->GetItemCount(reagent.item, true);
-        unit.Bank = all > unit.Bags ? all - unit.Bags : 0;
+        unit.Bags = Guilds::OwnInBags(bot, reagent.item);
+        unit.Bank = bot->GetItemCount(reagent.item, true) - bot->GetItemCount(reagent.item, false);
         unit.Mail = BankMail::UnitsOf(botAI->bankMail.mail.units, reagent.item);
         if (static_cast<double>(unit.Bags) + unit.Bank + unit.Mail < casts * reagent.count)
             lacking.push_back(reagent.item);

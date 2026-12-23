@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "GuildRules.h"
 #include "ObjectGuid.h"
@@ -103,6 +104,10 @@ public:
         int32 joinedPlayed = 0;            // seconds of its played time
         int32 judgedPlayed = 0;            // when it last weighed another guild
         GuildRules::RunningSpan absent{};  // offline without a break, 0 while online
+        // Memory only: the profession spells it knew when it was last looked at online, sorted, and when that was (game
+        // time). A restart forgets them until the member is seen again
+        std::vector<uint32> recipes{};
+        uint32 recipesAt = 0;
     };
 
     struct Entry
@@ -164,6 +169,10 @@ public:
     // World thread. An order of `asker` to `crafter`, both members of one guild of the book; the guild, the id and the
     // state are set here. Ask::Ask: it stands, else why not. The caller judged the rest (GuildOrderRules::JudgeAsk)
     GuildOrderRules::Ask AskOrder(GuildOrderRules::Order order);
+    // Any thread (the asker's own): what it wants made; queue only, and the next Update asks for it
+    void PushWish(GuildOrderRules::Wish wish);
+    // World thread. Finds the crafters of a wish and asks for its first order that is worth it
+    GuildOrderRules::Chosen AskFor(GuildOrderRules::Wish const& wish);
     // Any thread (the bot's own): GuildOrderBoard::Push
     void TellOrder(uint32 order, uint32 bot, GuildOrderRules::Event event) { _orders.Push(order, bot, event); }
 
@@ -260,6 +269,11 @@ private:
     void TallyAbsence(uint32 id, Entry& entry, Guild const& guild, uint32 now);
     std::vector<GuildRules::MemberFacts> MembersOf(Entry const& entry, Guild const& guild, uint32 now) const;
     void TakeArrivals();
+    void TakeWishes();
+    // Looks at the recipes of the online member that was looked at longest ago
+    void LearnRecipes(Entry& entry, uint32 now);
+    // The members that can cast the recipe: read from who is online, remembered of the others
+    std::vector<GuildOrderRules::Crafter> CraftersOf(Entry const& entry, uint32 spell) const;
     // Plans the next meeting when none stands, forms the standing one's parties in time, and keeps its announcement
     void Meet(uint32 id, uint32 now);
     // The meeting after `last`, at a place near its members that are online; empty when planned, else the reason
@@ -321,6 +335,9 @@ private:
     std::mutex _arrivalsLock;
     std::vector<std::pair<uint32, uint32>> _arrivals;  // under the lock: the guild and the bot
     std::atomic<bool> _arrivalsQueued{false};
+    std::mutex _wishesLock;
+    std::vector<GuildOrderRules::Wish> _wishes;  // under the lock
+    std::atomic<bool> _wishesQueued{false};
     uint32 _cursor = 0;
     GuildOrderBoard _orders;
     std::map<uint32, Charter> _charters;  // by the founder's guid counter; ordered as _entries

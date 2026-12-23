@@ -133,6 +133,7 @@ struct MailSendOrder
     std::vector<uint32_t> items;  // the bag items' low guids, at most SEND_ITEMS_MAX
     uint32_t money = 0;           // copper, the postage not included
     std::string subject;          // empty: the bot's default text
+    uint32_t order = 0;           // guilds WGU4c: the guild order it is for; then only that order's units may go
 };
 
 // How a send order ended, the reason of its decision row (world log kind `mail`, choice `send`)
@@ -144,7 +145,7 @@ enum class SendWord : uint8_t
     TooMany,     // more than SEND_ITEMS_MAX items
     Gone,        // an item is not in the bags
     Bound,       // an item that may not be mailed: soulbound, conjured, with a duration, a bag that is not empty
-    Marked,      // more than the units that did not come from the guild bank
+    Marked,      // more units than may go: the guild bank's, a guild order's, or beyond the order the mail is for
     NoGold,      // the purse does not hold the money and the postage
     Core,        // queued, and the core sent nothing
     Unanswered,  // queued, and the visit ended before the core's answer: the mail may still go

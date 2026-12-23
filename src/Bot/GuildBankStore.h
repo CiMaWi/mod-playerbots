@@ -37,7 +37,9 @@ void NoteReturned(Player* bot, uint32 entry, uint32 units);
 // of the world: only its load brings all of these
 void Shrink(Player* bot);
 
-// The units of the item in the bags that the bot may sell or break down; all of them when nothing of it is marked
+// The units of the item in the bags; a worn piece is not in them
+uint32 InBags(Player const* bot, uint32 entry);
+// Of them, the units the bot may sell, give away or break down: neither marked nor held for a guild order
 uint32 FreeInBags(Player const* bot, uint32 entry);
 }  // namespace GuildBankStore
 

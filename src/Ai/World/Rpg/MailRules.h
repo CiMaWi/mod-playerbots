@@ -168,7 +168,7 @@ struct SendItemIn
 {
     uint32_t entry = 0;
     uint32_t count = 1;
-    uint32_t free = 0;  // units of the entry in the bags that carry no guild bank mark
+    uint32_t free = 0;  // units of the entry in the bags that may go into this mail
     bool held = true;   // it is in the bags
     bool bound = false;
 };

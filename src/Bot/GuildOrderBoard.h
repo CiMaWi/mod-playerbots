@@ -18,6 +18,7 @@
 #include "Define.h"
 #include "GuildOrderLedger.h"
 
+class Player;
 class PlayerbotsDatabaseConnection;
 
 namespace Guilds
@@ -25,6 +26,16 @@ namespace Guilds
 // Any thread: the bot's open orders as the world thread published them last; never null. Their states may be a tick
 // old, their running time is that of the last change. A mail's order is looked up here, so a bot sees only its own
 std::shared_ptr<GuildOrderRules::BotOrders const> OrdersOf(uint32 bot);
+
+// Any thread: the units the bot holds for its orders (GuildOrderAsk.h HeldUnits), wherever they lie. They are not its
+// own: it neither sells, gives, uses nor crafts with them
+uint32 HeldForOrders(uint32 bot, uint32 entry);
+// The bot's own thread or the world thread. The units of an item in the bags that are the bot's own, to use as it likes
+uint32 OwnInBags(Player const* bot, uint32 entry);
+// Every unit of the item in the bags is an order's
+bool AllForOrders(Player const* bot, uint32 entry);
+// The units of an item in the bags that may go into the mail of the bot's order to `receiver` (its other end)
+uint32 MailUnitsFor(Player const* bot, uint32 order, uint32 receiver, uint32 entry);
 }  // namespace Guilds
 
 // The guild book's part that holds the guild orders (rules GuildOrderRules.h, memory GuildOrderLedger.h):

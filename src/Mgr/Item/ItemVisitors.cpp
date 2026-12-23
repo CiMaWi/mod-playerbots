@@ -5,11 +5,14 @@
  */
 
 #include "ItemVisitors.h"
+
+#include "GuildOrderBoard.h"
 #include "Playerbots.h"
 
 bool FindUsableItemVisitor::Visit(Item* item)
 {
-    if (bot->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK)
+    // What the bot holds for a guild order is not its food (guilds WGU4c)
+    if (bot->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK && !Guilds::AllForOrders(bot, item->GetEntry()))
         return FindItemVisitor::Visit(item);
 
     return true;

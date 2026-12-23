@@ -25,6 +25,8 @@
 #include "DBCStores.h"
 #include "GameTime.h"
 #include "GuildBankStore.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "ItemDemand.h"
 #include "ItemUsageValue.h"
 #include "ItemWorthRules.h"
@@ -269,7 +271,8 @@ public:
           _fees(AuctionReference::HouseFees(botAI->GetBot()->GetTeamId() == TEAM_ALLIANCE ? AuctionRules::HOUSE_ALLIANCE
                                                                                           : AuctionRules::HOUSE_HORDE)),
           _marks(asUnmarked ? std::vector<GuildBankRules::Mark>()
-                            : GuildBankStore::Marks(botAI->GetBot()->GetGUID().GetCounter()))
+                            : GuildBankStore::Marks(botAI->GetBot()->GetGUID().GetCounter())),
+          _orders(Guilds::OrdersOf(botAI->GetBot()->GetGUID().GetCounter()))
     {
     }
 
@@ -299,6 +302,7 @@ public:
         if (GuildBankRules::MarkedUnits(_marks, proto->ItemId))
             keep.marked = ClaimOf(_markClaims, &KeepItemIn::marked, keep.itemGuid,
                                   [this](uint32 entry) { return GuildBankRules::MarkedUnits(_marks, entry); });
+        ReadOrdered(proto->ItemId, keep, Player::IsBankPos(bag, slot));
         ReadAuction(item, proto, keep, Player::IsBankPos(bag, slot));
         uint32 const dueLevel = std::max<uint32>(proto->RequiredLevel, bot->GetLevel());
         WornSlots const slots = SlotsFor(bot, proto, dueLevel);
@@ -447,6 +451,23 @@ private:
         return 0;
     }
 
+    // Guilds WGU4c: what the stack holds for the guild orders
+    void ReadOrdered(uint32 entry, KeepItemIn& keep, bool inBank)
+    {
+        if (!GuildOrderRules::HeldUnits(*_orders, entry))
+            return;
+        // The bank lends only what the bags lack for the bot's own order
+        if (inBank && _botAI->GetBot()->GetItemCount(entry, false) >= GuildOrderRules::AskedUnits(*_orders, entry))
+            return;
+        keep.ordered = ClaimOf(
+            _orderClaims, &KeepItemIn::ordered, keep.itemGuid,
+            [this](uint32 each)
+            {
+                SkillPath::Material const* used = _path ? SkillPath::MaterialOf(*_path, each) : nullptr;
+                return GuildOrderRules::OrderKeep(GuildOrderRules::HeldUnits(*_orders, each), used ? used->used : 0);
+            });
+    }
+
     // Professions WR12: the path's material of the item, and a recipe item's profession, rank and whether it is known
     void ReadProfession(ItemTemplate const* proto, KeepItemIn& keep)
     {
@@ -477,7 +498,7 @@ private:
     void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep, bool inBank) const
     {
         uint32 const units = StockUnits(keep);
-        if (!_reference || !units || !MaybeAuctionStock(proto, *_reference) || item->IsSoulBound() ||
+        if (!_reference || !units || keep.ordered || !MaybeAuctionStock(proto, *_reference) || item->IsSoulBound() ||
             AuctionMemory::UnsoldToVendor(_botAI, item))
             return;
         keep.stockCandidate = true;
@@ -518,6 +539,8 @@ private:
     std::vector<GuildBankRules::Mark> _marks;            // what came from the guild bank (guilds WGU2b)
     std::optional<std::vector<BankItemIn>> _pathClaims;  // the materials' stacks with their claims (ClaimOf)
     std::optional<std::vector<BankItemIn>> _markClaims;  // the marked entries' stacks with theirs
+    std::shared_ptr<GuildOrderRules::BotOrders const> _orders;
+    std::optional<std::vector<BankItemIn>> _orderClaims;  // the stacks of what the orders hold with theirs
 };
 
 // The bank's item slots and its bags (professions WR17: the bank bags count; a deposit fills them, CanBankItem)

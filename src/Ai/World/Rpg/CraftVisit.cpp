@@ -25,6 +25,7 @@
 #include "GoalInterface.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
@@ -812,7 +813,7 @@ uint32 ProcessableItem(Player* bot, uint32 spell, uint32 entry, uint32& casts)
                        return false;
                    });
     if (found)
-        casts = bot->GetItemCount(found, false) / consumed;
-    return found;
+        casts = Guilds::OwnInBags(bot, found) / consumed;  // not what it holds for a guild order
+    return casts ? found : 0;
 }
 }  // namespace BankMail

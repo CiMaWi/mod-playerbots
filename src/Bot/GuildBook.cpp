@@ -737,6 +737,8 @@ void GuildBook::Update()
     uint32 const now = Now();
     if (_arrivalsQueued.load(std::memory_order_relaxed))
         TakeArrivals();
+    if (_wishesQueued.load(std::memory_order_relaxed))
+        TakeWishes();
     if (!_entries.empty())
     {
         auto next = _entries.upper_bound(_cursor);
@@ -747,6 +749,8 @@ void GuildBook::Update()
         Govern(_cursor, now);
         Meet(_cursor, now);
         Recruit(_cursor, now);
+        if (auto const entry = _entries.find(_cursor); entry != _entries.end())
+            LearnRecipes(entry->second, now);
     }
 
     if (!_charters.empty())
@@ -814,6 +818,76 @@ GuildOrderRules::Ask GuildBook::AskOrder(GuildOrderRules::Order order)
         sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(order.crafter)) != order.guild)
         return GuildOrderRules::Ask::Nobody;
     return _orders.Ask(order, Now());
+}
+
+void GuildBook::PushWish(GuildOrderRules::Wish wish)
+{
+    std::lock_guard<std::mutex> const lock(_wishesLock);
+    _wishes.push_back(std::move(wish));
+    _wishesQueued.store(true, std::memory_order_relaxed);
+}
+
+void GuildBook::TakeWishes()
+{
+    std::vector<GuildOrderRules::Wish> taken;
+    {
+        std::lock_guard<std::mutex> const lock(_wishesLock);
+        taken.swap(_wishes);
+        _wishesQueued.store(false, std::memory_order_relaxed);
+    }
+
+    for (GuildOrderRules::Wish const& wish : taken)
+        AskFor(wish);
+}
+
+GuildOrderRules::Chosen GuildBook::AskFor(GuildOrderRules::Wish const& wish)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GuildBook::AskFor");
+    auto const found = _entries.find(sCharacterCache->GetCharacterGuildIdByGuid(PlayerGuid(wish.asker)));
+    if (found == _entries.end())
+        return {};
+
+    GuildOrderRules::Chosen chosen = GuildOrderRules::ChooseWish(
+        wish, *Guilds::OrdersOf(wish.asker), [&](uint32 spell) { return CraftersOf(found->second, spell); }, Now());
+    if (chosen.answer == GuildOrderRules::Ask::Ask)
+        chosen.answer = AskOrder(chosen.order);
+    return chosen;
+}
+
+std::vector<GuildOrderRules::Crafter> GuildBook::CraftersOf(Entry const& entry, uint32 spell) const
+{
+    std::vector<GuildOrderRules::Crafter> crafters;
+    for (auto const& [guid, member] : entry.members)
+    {
+        Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+        if (bot ? !bot->HasSpell(spell) : !std::binary_search(member.recipes.begin(), member.recipes.end(), spell))
+            continue;
+
+        auto const away = _away.find(guid);
+        uint32 const offline = away != _away.end() ? away->second
+                               : bot               ? 0
+                                                   : std::max<uint32>(member.absent.seconds, 1);
+        crafters.push_back({guid, offline, static_cast<uint32>(Guilds::OrdersOf(guid)->toMake.size())});
+    }
+    return crafters;
+}
+
+void GuildBook::LearnRecipes(Entry& entry, uint32 now)
+{
+    Member* oldest = nullptr;
+    Player* online = nullptr;
+    for (auto& [guid, member] : entry.members)
+        if (!oldest || member.recipesAt < oldest->recipesAt)
+            if (Player* bot = ObjectAccessor::FindPlayer(PlayerGuid(guid)))
+            {
+                oldest = &member;
+                online = bot;
+            }
+    if (!oldest || oldest->recipesAt == now)
+        return;
+
+    oldest->recipes = Planner::KnownRecipes(online);
+    oldest->recipesAt = now;
 }
 
 bool GuildBook::IsOpen(uint32 bot) const

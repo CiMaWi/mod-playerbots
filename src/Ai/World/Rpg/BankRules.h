@@ -136,6 +136,10 @@ struct KeepItemIn
     // Guilds WGU2b: the units of this stack that came from the guild bank (GuildBankRules.h Mark; shared out as
     // materialUsed, ClaimMarkedUnits): never auction stock
     uint32_t marked = 0;
+    // Guilds WGU4c: the units of this stack held for a guild order, the bot's own use of the entry on top (OrderKeep;
+    // shared out as materialUsed). The stack is no stock and stays in the bags; one in the bank is due when the bags
+    // lack units for the bot's own order
+    uint32_t ordered = 0;
     // A recipe item: the profession it teaches (0: none), the skill it needs, and whether the bot knows its recipe
     uint16_t recipeSkill = 0;
     uint16_t recipeRank = 0;
@@ -286,7 +290,7 @@ inline uint32_t StockUnits(KeepItemIn const& item)
     if (item.countUsed || item.stockCarried || item.stockLater)
         return 0;
     uint32_t const count = std::max<uint32_t>(item.count, 1);
-    uint32_t const kept = std::max(item.materialUsed, item.marked);
+    uint32_t const kept = std::max({item.materialUsed, item.marked, item.ordered});
     return count > kept ? count - kept : 0;
 }
 
@@ -341,9 +345,12 @@ inline bool Keeps(KeepAnswer const& answer, uint32_t sellNow)
     return answer.keeps && (answer.unsold || answer.laterWorth > sellNow);
 }
 
-// The best answer that passes the rule: the highest later worth, the first provider on a tie; else the default
+// The best answer that passes the rule: the highest later worth, the first provider on a tie; else the default. A stack
+// held for a guild order is due now, whatever the providers would do with it
 inline KeepAnswer DecideKeep(KeepItemIn const& item, KeepBotIn const& bot, std::span<KeepProvider const> providers)
 {
+    if (item.ordered)
+        return {true, item.useWorth, std::max(bot.level, uint8_t{1}), "guild_order", true};
     KeepAnswer best;
     for (KeepProvider provider : providers)
     {

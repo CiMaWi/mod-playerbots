@@ -1093,10 +1093,11 @@ inline double BeliefFactor(std::uint32_t sizePercent, std::uint64_t bot, std::ui
 // A buyer's line at its drawn worth: the worth carries the draw, the getting cost and the need factor do not. A skill
 // path's line carries none (profession coverage WPC35, WPC.27): its worth is the path's own number (another way's
 // cost, or the price its climb counted where the auction is the only source), not a belief, so no draw takes a bot
-// under the lot its own path was priced on; nor does an input to make for sale, whose worth is the margin's bound
+// under the lot its own path was priced on; nor does an input to make for sale, whose worth is the margin's bound, nor
+// a guild order's material, whose worth is what the ordered item costs
 inline BuyLine DrawnLine(BuyLine line, double factor)
 {
-    if (line.owner != LineOwner::Path && line.owner != LineOwner::SaleInput)
+    if (line.owner != LineOwner::Path && line.owner != LineOwner::SaleInput && line.owner != LineOwner::Order)
         line.ceiling.worthValue *= std::max(factor, 0.0);
     return line;
 }

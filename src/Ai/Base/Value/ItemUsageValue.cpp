@@ -22,6 +22,7 @@
 #include "GemReader.h"
 #include "GlyphReader.h"
 #include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "ItemDemand.h"
@@ -89,6 +90,12 @@ ItemUsage ItemUsageValue::Calculate()
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
     if (!proto)
         return ITEM_USAGE_NONE;
+
+    // What the bot holds for a guild order is neither used, worn, sold nor broken down (guilds WGU4c); the units beyond
+    // are as any other
+    if (uint32 const ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), itemId);
+        ordered && bot->GetItemCount(itemId, parsed.countBank) <= ordered)
+        return ITEM_USAGE_KEEP;
 
     bool const realMaster = IsRealPlayer(botAI->GetMaster());
     if (realMaster)
@@ -1349,6 +1356,10 @@ ItemUsage ItemUpgradeValue::Calculate()
 
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
     if (!proto)
+        return ITEM_USAGE_NONE;
+
+    // Made for a guildmate: not to wear (guilds WGU4c)
+    if (Guilds::AllForOrders(bot, itemId))
         return ITEM_USAGE_NONE;
 
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);

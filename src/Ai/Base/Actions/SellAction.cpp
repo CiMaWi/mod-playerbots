@@ -15,6 +15,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "InventorySlots.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -224,6 +225,7 @@ WorldTravel::SaleKeeps SellAction::KeepsOf(ItemTemplate const* proto)
     if (Planner::StockDecision const stock = Planner::StockFor(bot, botAI, proto); stock.decided)
         keeps.Stock = stock.keep;
     keeps.Marked = GuildBankStore::Marked(bot->GetGUID().GetCounter(), proto->ItemId);
+    keeps.Ordered = Guilds::HeldForOrders(bot->GetGUID().GetCounter(), proto->ItemId);
 
     return keeps;
 }

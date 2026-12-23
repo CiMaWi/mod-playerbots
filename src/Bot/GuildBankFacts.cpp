@@ -13,12 +13,14 @@
 #include <string>
 
 #include "AuctionLineTypes.h"
+#include "BankMailService.h"
 #include "BankMailState.h"
 #include "BankRules.h"
 #include "BankRulesInput.h"
 #include "CharacterCache.h"
 #include "Guild.h"
 #include "GuildBankStore.h"
+#include "GuildOrderAsk.h"
 #include "GuildOrderBoard.h"
 #include "ItemDemand.h"
 #include "ItemDemandRules.h"
@@ -76,6 +78,8 @@ std::map<uint32, uint32> WantedOf(PlayerbotAI* botAI)
     SkillPath::Path const* const path = Planner::KeptPath(botAI);
     for (AuctionRules::BuyLine const& line : Planner::BuyListOf(botAI))
     {
+        if (line.owner == AuctionRules::LineOwner::Order)
+            continue;  // below: the bank gives them for a wish at any price
         if (line.owner == AuctionRules::LineOwner::Path && path)
             if (SkillPath::Material const* material = SkillPath::MaterialOf(*path, line.item);
                 material && material->dueSkill)
@@ -96,14 +100,16 @@ std::map<uint32, uint32> WantedOf(PlayerbotAI* botAI)
 
     Player* bot = botAI->GetBot();
     std::shared_ptr<GuildOrderRules::BotOrders const> const orders = Guilds::OrdersOf(bot->GetGUID().GetCounter());
-    std::map<uint32, uint32> materials;
+    std::set<uint32> materials;
     for (GuildOrderRules::Order const& order : orders->asked)
-        if (order.state == GuildOrderRules::State::Asked)
-            for (GuildOrderRules::Material const& material : order.materials)
-                materials[material.entry] += material.units;
-    for (auto const& [entry, units] : materials)
-        if (uint32 const carried = bot->GetItemCount(entry); carried < units)
-            wanted[entry] += units - carried;
+        for (GuildOrderRules::Material const& material : order.materials)
+            materials.insert(material.entry);
+    for (uint32 const entry : materials)
+    {
+        uint32 const held = bot->GetItemCount(entry, true) + BankMail::UnitsOf(botAI->bankMail.mail.units, entry);
+        if (uint32 const lacking = GuildOrderRules::OwnOf(GuildOrderRules::AskedUnits(*orders, entry), held))
+            wanted[entry] += lacking;
+    }
     return wanted;
 }
 

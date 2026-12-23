@@ -724,8 +724,13 @@ void CheckSaleKeeps()
     stock.Stock = 40;
     SaleKeeps marked;
     marked.Marked = 40;
-    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {
-        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}, {marked, SaleKeep::Marked}};
+    SaleKeeps ordered;
+    ordered.Ordered = 40;
+    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {{quest, SaleKeep::Quest},
+                                                               {reagent, SaleKeep::Reagent},
+                                                               {stock, SaleKeep::Stock},
+                                                               {marked, SaleKeep::Marked},
+                                                               {ordered, SaleKeep::Ordered}};
     for (auto const& [keeps, why] : kinds)
     {
         std::string const name = WorldTravel::SaleKeepWord(why);
@@ -745,6 +750,10 @@ void CheckSaleKeeps()
     most.Marked = 60;
     Check(is(run(most, {20, 20, 20}), 0, 0, SaleKeep::Marked),
           "sale: what came from the guild bank is first what the bot keeps anyway, then kept beyond it");
+    most.Marked = 0;
+    most.Ordered = 10;
+    Check(is(run(most, {20, 20, 20}), 0, 10, SaleKeep::Ordered),
+          "sale: what is held for a guild order is kept on top of the bot's own");
 }
 
 // Planner PN49 (PN.53): the kept stock is what a full bag gives up last; the units beyond it are ordinary items

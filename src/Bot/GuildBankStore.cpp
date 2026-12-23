@@ -13,6 +13,8 @@
 #include "BotRowStore.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "GuildOrderAsk.h"
+#include "GuildOrderBoard.h"
 #include "Item.h"
 #include "Log.h"
 #include "Player.h"
@@ -127,11 +129,17 @@ void GuildBankStore::Shrink(Player* bot)
         Rows().Update(guid, [&marks](Ledger& row) { row.marks = std::move(marks); });
 }
 
-uint32 GuildBankStore::FreeInBags(Player const* bot, uint32 entry)
+uint32 GuildBankStore::InBags(Player const* bot, uint32 entry)
 {
     uint32 carried = bot->GetItemCount(entry, false);
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
         if (Item const* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot); worn && worn->GetEntry() == entry)
             carried -= worn->GetCount();
-    return GuildBankRules::FreeUnits(carried, Marked(bot->GetGUID().GetCounter(), entry));
+    return carried;
+}
+
+uint32 GuildBankStore::FreeInBags(Player const* bot, uint32 entry)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    return GuildOrderRules::MayLeave(InBags(bot, entry), Marked(guid, entry), Guilds::HeldForOrders(guid, entry));
 }

@@ -12,9 +12,12 @@
 #include "CharacterCache.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "GuildBankStore.h"
+#include "GuildOrderAsk.h"
 #include "Log.h"
 #include "ObjectGuid.h"
 #include "PlannerIndexes.h"
+#include "Player.h"
 #include "PlayerbotsDatabase.h"
 #include "WorldLog.h"
 
@@ -43,6 +46,31 @@ std::shared_ptr<GuildOrderRules::BotOrders const> Guilds::OrdersOf(uint32 bot)
     auto const found = view->find(bot);
     // It shares the whole view's life
     return found == view->end() ? none : std::shared_ptr<BotOrders const>(view, &found->second);
+}
+
+uint32 Guilds::HeldForOrders(uint32 bot, uint32 entry) { return HeldUnits(*OrdersOf(bot), entry); }
+
+uint32 Guilds::OwnInBags(Player const* bot, uint32 entry)
+{
+    return OwnOf(GuildBankStore::InBags(bot, entry), HeldForOrders(bot->GetGUID().GetCounter(), entry));
+}
+
+bool Guilds::AllForOrders(Player const* bot, uint32 entry)
+{
+    uint32 const held = HeldForOrders(bot->GetGUID().GetCounter(), entry);
+    return held && !OwnOf(GuildBankStore::InBags(bot, entry), held);
+}
+
+uint32 Guilds::MailUnitsFor(Player const* bot, uint32 order, uint32 receiver, uint32 entry)
+{
+    uint32 const guid = bot->GetGUID().GetCounter();
+    std::shared_ptr<BotOrders const> const orders = OrdersOf(guid);
+    for (std::vector<Order> const* side : {&orders->asked, &orders->toMake})
+        for (Order const& each : *side)
+            if (each.id == order && receiver == (guid == each.asker ? each.crafter : each.asker))
+                return MailUnits(GuildBankStore::InBags(bot, entry), HeldUnits(*orders, entry),
+                                 UnitsFor(each, guid, entry));
+    return 0;
 }
 
 void GuildOrderBoard::Load()

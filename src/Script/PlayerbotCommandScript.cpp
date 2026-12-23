@@ -42,6 +42,7 @@
 #include "GuildBankCommands.h"
 #include "GuildBankReport.h"
 #include "GuildBook.h"
+#include "GuildOrderWish.h"
 #include "GuildTaskMgr.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
@@ -285,12 +286,19 @@ public:
             {"", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Guilds WGU4c: the members' orders; ask makes one, list reads
+        static ChatCommandTable playerbotsGuildOrderCommandTable = {
+            {"ask", Guilds::HandleOrderAskCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", Guilds::HandleOrderListCommand, SEC_PLAYER, Console::Yes},
+        };
+
         // Guilds WGU1b: the guild book. list, show and check read; the others are fixtures that change the world
         static ChatCommandTable playerbotsGuildCommandTable = {
             {"list", GuildBook::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"show", GuildBook::HandleShowCommand, SEC_PLAYER, Console::Yes},
             {"check", GuildBook::HandleCheckCommand, SEC_PLAYER, Console::Yes},
             {"bank", playerbotsGuildBankCommandTable},
+            {"order", playerbotsGuildOrderCommandTable},
             {"found", GuildBook::HandleFoundCommand, SEC_GAMEMASTER, Console::Yes},
             {"join", GuildBook::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
             {"leave", GuildBook::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},

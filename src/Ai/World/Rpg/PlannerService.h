@@ -305,6 +305,9 @@ void StartUpkeepIndex();
 // pass over the bags and one HasSpell per trainer spell of the class and riding lists (the class-and-race fit and the
 // off-list abilities are precomputed in the index)
 void FillUpkeep(Player* bot, Snapshot& snapshot);
+// The bot's thread or the world thread: the spells of its profession skill lines it knows, sorted, without the rank
+// spells; one pass over its spell map
+std::vector<std::uint32_t> KnownRecipes(Player* bot);
 // The bot's thread: a weapon of a skill line the bot lacks and would learn at a weapon master (upkeep §3.7, WU15a): its
 // class may wield it, and the index's weapon skill fits its class, race and level. Item usage keeps such a weapon
 // instead of selling it; one binary search in the index

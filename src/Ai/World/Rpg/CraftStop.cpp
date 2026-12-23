@@ -5,7 +5,8 @@
  */
 
 // A craft errand's stop: which crafts it starts (the skill path's queue, then the disenchant outlet) and the disenchant
-// row. The visit itself, its casts and its record are CraftVisit.cpp's
+// row. A craft for the bot itself leaves what it holds for a guild order (Guilds::OwnInBags). The visit itself, its
+// casts and its record are CraftVisit.cpp's
 
 #include <algorithm>
 #include <memory>
@@ -20,6 +21,7 @@
 #include "ErrandRules.h"
 #include "GoalInterface.h"
 #include "GuildBankStore.h"
+#include "GuildOrderBoard.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
 #include "ObjectMgr.h"
@@ -83,7 +85,7 @@ std::optional<CraftOrder> TownRunCraft(PlayerbotAI* botAI, Player* bot, TownRun 
     uint32 casts = std::max<uint32>(run.casts, 1);
     for (Recipes::ItemCount const& reagent : recipe->reagents)
         if (reagent.count)
-            casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
+            casts = std::min(casts, Guilds::OwnInBags(bot, reagent.item) / reagent.count);
     why = !casts                                                                          ? "no_materials"
           : RecordRefuses(botAI, bot, run.recipe, 0, recipe)                              ? "tried"
           : recipe->effect == Recipes::Effect::Enchant && !EnchantTarget(bot, run.recipe) ? "no_piece"
@@ -103,7 +105,7 @@ std::optional<CraftOrder> SaleOrderCraft(PlayerbotAI* botAI, Player* bot, SaleIn
         return std::nullopt;
     uint32 casts = SaleInputs::CastsOf(order);
     for (SaleInputs::OrderInput const& input : order.inputs)
-        casts = std::min(casts, bot->GetItemCount(input.item, false) / input.perCast);
+        casts = std::min(casts, Guilds::OwnInBags(bot, input.item) / input.perCast);
     if (!casts || RecordRefuses(botAI, bot, order.spell, 0, recipe))
         return std::nullopt;
     return CraftOrder{order.spell, 0, recipe->focus, casts, 0, SaleInputs::MadeCopperEach(order, casts)};
@@ -156,7 +158,7 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
             continue;
         for (Recipes::ItemCount const& reagent : recipe->reagents)
             if (reagent.count)
-                casts = std::min(casts, bot->GetItemCount(reagent.item, false) / reagent.count);
+                casts = std::min(casts, Guilds::OwnInBags(bot, reagent.item) / reagent.count);
         if (!casts || RecordRefuses(botAI, bot, craft.spell, 0, recipe))
             continue;
         // WPC34: an enchant goes on a worn piece of the bot's own that takes it (the bags first: the worn read and

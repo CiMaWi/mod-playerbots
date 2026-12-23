@@ -31,6 +31,7 @@
 #include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
 #include "GuildBankVisit.h"
+#include "GuildOrderWish.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -111,6 +112,7 @@ struct WantedRead
 {
     uint32 worth{0};
     uint64 spendable{0};  // what the market may spend: the unspent record's purse (UnspentRules.h)
+    std::vector<AuctionRules::BuyLine> lines;
 };
 
 WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
@@ -126,10 +128,12 @@ WantedRead WantedWorthOf(PlayerbotAI* botAI, Player* bot)
     if (!spendable)
         return {};
     uint64 worth = 0;
-    for (AuctionRules::BuyLine const& line : Planner::BuyListOf(botAI))
+    std::vector<AuctionRules::BuyLine> lines = Planner::BuyListOf(botAI);
+    for (AuctionRules::BuyLine const& line : lines)
         if (AuctionIndex::ItemEntry const* entry = market->Find(line.item))
             worth += AuctionRules::WantedWorth(line, entry->typical.unitPrice, spendable);
-    return {static_cast<uint32>(std::min<uint64>(worth, std::numeric_limits<uint32>::max())), spendable};
+    return {static_cast<uint32>(std::min<uint64>(worth, std::numeric_limits<uint32>::max())), spendable,
+            std::move(lines)};
 }
 
 // The bank and mail part of the trip planner's view (WB8): only a bot the bank rule governs (keeps its possessions).
@@ -153,6 +157,7 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     // The bag stock's gain over a vendor, as SellableSlots' refresh just decided it at this level (WA3b)
     bool const gainKnown = known.bank.carried.level == bot->GetLevel();
     WantedRead const wanted = WantedWorthOf(botAI, bot);
+    Guilds::LookForOrder(botAI, wanted.lines, wanted.spendable);
     // PW12: a visit that left worth unspent (mail for want of room, lots held back, wanted lines no lot satisfied)
     // leaves that worth out of the offers until the record changes
     BankMail::UnspentNow const now{bot->GetLevel(),    WorldTravel::FreeGeneralSlots(bot),
