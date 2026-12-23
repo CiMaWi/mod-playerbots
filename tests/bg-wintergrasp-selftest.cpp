@@ -128,6 +128,12 @@ void TestCrews()
     Check(Find(tasks, TaskKind::Crew, 0)->Wanted == 1 && AssignTasks(state, tasks)[10] != NO_TASK &&
               tasks[AssignTasks(state, tasks)[10]].Key.Kind == TaskKind::Crew,
           "a driver keeps the engine");
+    SideState visited = state;
+    visited.Members[20].Human = true;
+    visited.Members[20].At = Find(tasks, TaskKind::Crew, 0)->At;
+    std::vector<int> const beside = AssignTasks(visited, tasks);
+    Check(beside[10] != NO_TASK && tasks[beside[10]].Key.Kind == TaskKind::Crew,
+          "a driver keeps the engine when a person stands beside the builder");
     Check(company && company->At.X < 5080 && company->At.X > 5030 && company->Wanted >= 15,
           "the rest goes behind the engines");
     for (Wintergrasp::Workshop& workshop : field.Workshops)

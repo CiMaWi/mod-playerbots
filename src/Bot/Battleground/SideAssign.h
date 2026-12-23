@@ -61,8 +61,9 @@ public:
     std::vector<int> Run()
     {
         PlaceCarriers();
-        PlaceHumans();
+        // Before the people: one who stands beside an engine does not take it from its driver
         PlaceDrivers();
+        PlaceHumans();
         KeepHolders();
         FillOpen();
         SwapFresh();

@@ -245,8 +245,11 @@ private:
     {
         constexpr uint32_t patience = 75000;
         constexpr uint32_t underWay = 20000;  // to pass the point of no return
-        if (std::exchange(_memory.Line, static_cast<int>(_line)) != static_cast<int>(_line))
-            _memory = {static_cast<int>(_line), 0, {}};
+        if (_memory.Line != static_cast<int>(_line))
+        {
+            _memory = {};
+            _memory.Line = static_cast<int>(_line);
+        }
 
         if (_memory.SetOutMs && _state.NowMs - *_memory.SetOutMs < underWay)
             return false;
