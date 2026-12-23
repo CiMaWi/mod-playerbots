@@ -84,7 +84,7 @@ constexpr std::array TOOLS = {
     ToolRow{Warrior, AnyRace, 20230, 20, Has::Trained, Defence, 240, 300},            // Retaliation
     ToolRow{Warrior, AnyRace, 871, 28, Has::Trained, Defence, 120, 300},              // Shield Wall
     ToolRow{Warrior, AnyRace, 12975, 20, Has::Chosen, Defence, 120, 180},             // Last Stand
-    ToolRow{Warrior, AnyRace, 55694, 75, Has::Trained, Defence, 180, 180},            // Enraged Regeneration
+    ToolRow{Warrior, AnyRace, 55694, 75, Has::Trained, Defence | BigHeal, 180, 180},  // Enraged Regeneration
     ToolRow{Warrior, AnyRace, 18499, 32, Has::Trained, BreakControl, 20, 30},         // Berserker Rage
     ToolRow{Warrior, AnyRace, 23920, 64, Has::Trained, StopSpell, 9, 10},             // Spell Reflection
     ToolRow{Warrior, AnyRace, 1719, 50, Has::Trained, Burst, 160, 300},               // Recklessness
@@ -95,11 +95,13 @@ constexpr std::array TOOLS = {
     ToolRow{Paladin, AnyRace, 20066, 40, Has::Chosen, Disorient, 60, 60},                 // Repentance
     ToolRow{Paladin, AnyRace, 1044, 18, Has::Trained, Escape, 25, 25},                    // Hand of Freedom
     ToolRow{Paladin, AnyRace, 1022, 10, Has::Trained, Defence, 180, 300},                 // Hand of Protection
+    ToolRow{Paladin, AnyRace, 6940, 46, Has::Trained, Defence, 120, 120},                 // Hand of Sacrifice
     ToolRow{Paladin, AnyRace, 498, 6, Has::Trained, Defence, 120, 180},                   // Divine Protection
     ToolRow{Paladin, AnyRace, 642, 34, Has::Trained, Immunity | BreakControl, 240, 300},  // Divine Shield
     ToolRow{Paladin, AnyRace, 31884, 70, Has::Trained, Burst, 120, 180},                  // Avenging Wrath
-    ToolRow{Paladin, AnyRace, 633, 10, Has::Trained, Defence, 660, 1200},                 // Lay on Hands
+    ToolRow{Paladin, AnyRace, 633, 10, Has::Trained, Defence | BigHeal, 660, 1200},       // Lay on Hands
     ToolRow{Paladin, AnyRace, 31935, 50, Has::Chosen, Snare, 30, 30},                     // Avenger's Shield
+    ToolRow{Paladin, AnyRace, 20216, 30, Has::Chosen, BigHeal, 120, 120},                 // Divine Favor
 
     ToolRow{Hunter, AnyRace, 5116, 8, Has::Trained, Snare, 12, 12},                   // Concussive Shot
     ToolRow{Hunter, AnyRace, 2974, 12, Has::Trained, Snare, 0, 0},                    // Wing Clip
@@ -153,6 +155,9 @@ constexpr std::array TOOLS = {
     ToolRow{Priest, AnyRace, 10060, 40, Has::Chosen, Burst, 96, 120},               // Power Infusion
     ToolRow{Priest, AnyRace, 6346, 20, Has::Trained, BreakControl, 120, 180},       // Fear Ward
     ToolRow{Priest, AnyRace, 8129, 24, Has::Trained, ManaAttack, 0, 0},             // Mana Burn
+    ToolRow{Priest, AnyRace, 47540, 60, Has::Chosen, BigHeal, 8, 12},               // Penance
+    ToolRow{Priest, AnyRace, 19236, 20, Has::Chosen, BigHeal, 120, 120},            // Desperate Prayer
+    ToolRow{Priest, AnyRace, 64843, 80, Has::Trained, BigHeal, 480, 480},           // Divine Hymn
 
     ToolRow{DeathKnight, AnyRace, 49576, 55, Has::Trained, Closer, 25, 35},                    // Death Grip
     ToolRow{DeathKnight, AnyRace, 47528, 57, Has::Trained, Interrupt, 10, 10},                 // Mind Freeze
@@ -165,6 +170,8 @@ constexpr std::array TOOLS = {
     ToolRow{DeathKnight, AnyRace, 49206, 60, Has::Chosen, Burst, 180, 180},                    // Summon Gargoyle
     ToolRow{DeathKnight, AnyRace, 49028, 60, Has::Chosen, Burst, 90, 90},                      // Dancing Rune Weapon
     ToolRow{DeathKnight, AnyRace, 47481, 56, Has::Chosen, Stun | Interrupt, 60, 60},           // Gnaw, the ghoul's
+    ToolRow{DeathKnight, AnyRace, 48743, 66, Has::Trained, BigHeal, 120, 120},                 // Death Pact
+    ToolRow{DeathKnight, AnyRace, 55233, 55, Has::Chosen, Defence, 60, 60},                    // Vampiric Blood
 
     ToolRow{Shaman, AnyRace, 57994, 16, Has::Trained, Interrupt, 5, 6},        // Wind Shear
     ToolRow{Shaman, AnyRace, 8177, 30, Has::Trained, StopSpell, 13, 15},       // Grounding Totem
@@ -178,6 +185,7 @@ constexpr std::array TOOLS = {
     ToolRow{Shaman, AnyRace, 8143, 18, Has::Trained, BreakControl, 0, 0},      // Tremor Totem
     ToolRow{Shaman, AnyRace, 2484, 6, Has::Trained, Snare, 13, 15},            // Earthbind Totem
     ToolRow{Shaman, AnyRace, 8056, 20, Has::Trained, Snare, 5, 6},             // Frost Shock
+    ToolRow{Shaman, AnyRace, 16188, 30, Has::Chosen, BigHeal, 96, 120},        // Nature's Swiftness
 
     ToolRow{Mage, AnyRace, 118, 8, Has::Trained, Disorient, 0, 0},                       // Polymorph
     ToolRow{Mage, AnyRace, 122, 10, Has::Trained, Root, 20, 25},                         // Frost Nova
@@ -225,6 +233,10 @@ constexpr std::array TOOLS = {
     ToolRow{Druid, AnyRace, 50334, 60, Has::Chosen, Burst | BreakControl, 180, 180},  // Berserk
     ToolRow{Druid, AnyRace, 48505, 60, Has::Chosen, Burst, 60, 90},                   // Starfall
     ToolRow{Druid, AnyRace, 33831, 50, Has::Chosen, Burst, 180, 180},                 // Force of Nature
+    ToolRow{Druid, AnyRace, 17116, 30, Has::Chosen, BigHeal, 144, 180},               // Nature's Swiftness
+    ToolRow{Druid, AnyRace, 18562, 40, Has::Chosen, BigHeal, 13, 15},                 // Swiftmend
+    ToolRow{Druid, AnyRace, 740, 30, Has::Trained, BigHeal, 192, 480},                // Tranquility
+    ToolRow{Druid, AnyRace, 22842, 36, Has::Trained, BigHeal, 180, 180},              // Frenzied Regeneration
 
     ToolRow{AnyClass, Undead, 7744, 1, Has::Trained, BreakControl, 120, 120},           // Will of the Forsaken
     ToolRow{AnyClass, Human, 59752, 1, Has::Trained, BreakControl | Escape, 120, 120},  // Every Man for Himself
@@ -252,14 +264,25 @@ constexpr std::uint8_t ToolOf(std::uint32_t firstRank)
 constexpr std::uint32_t MS = 1000;
 constexpr std::uint32_t FORGET_MS = 600 * MS;     // an enemy not seen for longer is a new one
 constexpr std::uint32_t KEEP_USE_MS = 1200 * MS;  // the longest clock of the table
-constexpr std::size_t USES_MAX = 12;
+constexpr std::size_t USES_MAX = 16;
 constexpr std::size_t RECORDS_MAX = 16;
 constexpr std::size_t SCHOOLS = 7;              // the core's schools, physical first
 constexpr std::uint8_t SCHOOL_COUNT_MAX = 200;  // at this count all of them halve, so that the newer casts weigh more
 
+// What became of a use since: only a running one still says when the tool is back
+enum class UseState : std::uint8_t
+{
+    Running,
+    Reset,     // the enemy cleared the tool's clock: it is back
+    Forgotten  // more than the bot can keep in mind (EnemyForesightRules.h)
+};
+
 struct Use
 {
     std::uint8_t tool = NO_TOOL;
+    UseState state = UseState::Running;
+    std::int8_t offPct = 0;  // how wrong the bot has its clock, in percent (EnemyForesightRules.h); above 0: it is
+                             // expected back too early
     std::uint32_t atMs = 0;
 };
 
@@ -280,6 +303,7 @@ struct Record
     std::bitset<TOOLS.size()> known;   // every tool seen used, kept when its use gave way
     std::array<std::uint8_t, SCHOOLS> damageCasts{};
     std::array<std::uint8_t, SCHOOLS> healCasts{};
+    std::uint8_t tree = 0;  // the talents it plays by, 1 to 3, by what was seen (EnemyForesightRules.h); 0: not known
     bool healedFriend = false;  // kept once seen
     std::uint32_t healMs = 0;   // the last heal seen, and whom it was for; no receiver: none seen
     std::uint64_t healReceiver = 0;
@@ -353,7 +377,7 @@ constexpr bool Clears(ToolRow const& reset, ToolRow const& tool)
     }
 }
 
-inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs)
+inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs, std::int8_t offPct = 0)
 {
     if (tool >= TOOLS.size())
         return;
@@ -368,12 +392,12 @@ inline void NoteTool(Record& record, std::uint8_t tool, std::uint32_t nowMs)
         if (place->tool != NO_TOOL && (use.tool == NO_TOOL || Since(use.atMs, nowMs) > Since(place->atMs, nowMs)))
             place = &use;
     }
-    *place = Use{tool, nowMs};
+    *place = Use{tool, UseState::Running, offPct, nowMs};
     record.known.set(tool);
     if (TOOLS[tool].kinds & Reset)
         for (Use& use : record.uses)
             if (use.tool != NO_TOOL && Clears(TOOLS[tool], TOOLS[use.tool]))
-                use.atMs = nowMs - KEEP_USE_MS;  // it stays seen, and is back
+                use.state = UseState::Reset;
 }
 
 inline void NoteSchools(std::array<std::uint8_t, SCHOOLS>& counts, std::uint32_t schoolMask)
@@ -440,10 +464,16 @@ constexpr bool Fits(ToolRow const& row, Enemy const& enemy)
            row.level <= enemy.level;
 }
 
+// A clock of the table as the bot has it in mind for this use
+constexpr std::uint32_t ClockMs(std::uint16_t clockS, Use const& use)
+{
+    return clockS * MS / 100 * static_cast<std::uint32_t>(100 - use.offPct);
+}
+
 // Whether it is on its cooldown for sure: seen within its shortest clock
 constexpr bool OnCooldown(ToolRow const& row, Use const* use, std::uint32_t nowMs)
 {
-    return use && Since(use->atMs, nowMs) < row.shortestS * MS;
+    return use && use->state == UseState::Running && Since(use->atMs, nowMs) < ClockMs(row.shortestS, *use);
 }
 
 // What the enemy has, may have ready, and has spent, a mask of kinds each. No record: nothing was seen yet
@@ -490,10 +520,12 @@ inline Back BackOf(Record const& record, std::uint32_t kind, std::uint32_t nowMs
     Back back;
     for (Use const& use : record.uses)
     {
-        if (use.tool == NO_TOOL || !(TOOLS[use.tool].kinds & kind))
+        if (use.tool == NO_TOOL || use.state == UseState::Forgotten || !(TOOLS[use.tool].kinds & kind))
             continue;
+        bool const reset = use.state == UseState::Reset;
         std::uint32_t const since = Since(use.atMs, nowMs);
-        auto const left = [since](std::uint16_t clockS) { return clockS * MS > since ? clockS * MS - since : 0; };
+        auto const left = [since, reset, &use](std::uint16_t clockS)
+        { return !reset && ClockMs(clockS, use) > since ? ClockMs(clockS, use) - since : 0; };
         std::uint32_t const earliest = left(TOOLS[use.tool].shortestS);
         std::uint32_t const latest = left(TOOLS[use.tool].longestS);
         back.earliestMs = back.known ? std::min(back.earliestMs, earliest) : earliest;
@@ -524,10 +556,19 @@ enum class Weapon : std::uint8_t
     OneHand
 };
 
+constexpr float DEEP_MANA = 3.5f;  // [E] as the targets plan's first guess (TargetRules::HEALER_MANA)
+
+// A mana bar this much larger than what class and level give without gear: the enemy wears a caster's gear
+constexpr bool DeepMana(std::uint32_t mana, std::uint32_t ungeared)
+{
+    return ungeared && static_cast<float>(mana) >= DEEP_MANA * static_cast<float>(ungeared);
+}
+
 struct Look
 {
     Form form = Form::None;
     Weapon weapon = Weapon::Unknown;
+    bool deepMana = false;
 };
 
 constexpr std::uint32_t Sum(std::array<std::uint8_t, SCHOOLS> const& counts)
@@ -567,13 +608,20 @@ inline Style StyleOf(Enemy const& enemy, Look const& look, Record const* record)
     std::uint32_t const damages = record ? Sum(record->damageCasts) : 0;
     if (heals > 0 && damages <= DAMAGE_OVER_HEAL * heals)
         return Style::Healer;
+    // Before the first cast the mana bar tells: a priest that deals damage and a druid that casts wear their form
     if (enemy.playerClass == Priest)
-        return damages > 0 ? Style::Ranged : Style::Unknown;
-    if (look.weapon == Weapon::TwoWeapons || look.weapon == Weapon::TwoHand)
-        return enemy.playerClass == Druid ? Style::Unknown : Style::Melee;
+        return damages > 0 ? Style::Ranged : look.deepMana ? Style::Healer : Style::Unknown;
+    if (enemy.playerClass != Druid && (look.weapon == Weapon::TwoWeapons || look.weapon == Weapon::TwoHand))
+        return Style::Melee;
+    if (enemy.playerClass == Druid && damages == 0 && look.deepMana)
+        return Style::Healer;
+    // a druid with a cat's or bear's two-hander casts a little between two forms: it stays open
+    if (enemy.playerClass == Druid && look.weapon == Weapon::TwoHand)
+        return Style::Unknown;
     if (enemy.playerClass == Shaman || enemy.playerClass == Druid)
         return damages > 0 ? Style::Ranged : Style::Unknown;
-    return Style::Unknown;  // a paladin with a shield: a healer or a protector
+    // a paladin with a shield: a healer or a protector
+    return look.deepMana ? Style::Healer : Style::Unknown;
 }
 
 constexpr std::uint8_t PHYSICAL = 1;
@@ -648,6 +696,42 @@ constexpr bool ToDrain(Style style, float healthPct, float manaPct)
 constexpr bool LivesByCasts(Style style, std::uint8_t hurts)
 {
     return style == Style::Healer || (style == Style::Ranged && (hurts & MAGIC));
+}
+
+// What a shield an enemy shows does to what is cast at it, a mask
+enum Shield : std::uint8_t
+{
+    Deflects = 1 << 0,  // from the front: spells and shots
+    Reflects = 1 << 1,  // spells at it alone go back to their caster
+    Repels = 1 << 2,    // spells miss it
+    Soaks = 1 << 3      // takes up most of a spell, lets no lasting effect through
+};
+
+// A spell or a shot of the bot
+struct Shot
+{
+    bool magic = false;     // else a shot; blows are another matter
+    bool straight = false;  // no reflection takes it: an area, an ability
+    bool behind = false;    // the enemy cannot see the bot, or it is stunned
+    bool sure = false;      // it cannot miss
+    bool strips = false;    // it removes a buff or stops a cast: no shell takes that up
+};
+
+constexpr std::int32_t SHIELD_SHARE_PCT = 60;  // [E] a weaker one is no reason to hold a spell
+
+// Whether the shot is wasted on the shields
+constexpr bool TurnsAway(std::uint8_t shields, Shot const& shot)
+{
+    std::uint8_t stops = 0;
+    if (!shot.behind && !shot.sure)
+        stops |= Deflects;
+    if (shot.magic && !shot.straight)
+        stops |= Reflects;
+    if (shot.magic && !shot.sure)
+        stops |= Repels;
+    if (shot.magic && !shot.strips)
+        stops |= Soaks;
+    return (shields & stops) != 0;
 }
 }  // namespace EnemyPictureRules
 

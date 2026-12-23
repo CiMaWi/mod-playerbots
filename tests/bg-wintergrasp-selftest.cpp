@@ -37,7 +37,7 @@ Wintergrasp::Field War(bool attack)
 
     std::array<float, Wintergrasp::LINES> const x = {5163, 5279, 5397};
     for (int i = 0; i < Wintergrasp::LINES; ++i)
-        field.Lines[i] = {{x[i], 2841},      {x[i] - 45, 2841}, {x[i] - 260, 2900},
+        field.Lines[i] = {{x[i], 2841},      {x[i] - 45, 2841}, {4903, 2900},
                           {x[i] + 25, 2841}, {x[i], 2820},      i < 2 ? 2 : 0};
 
     field.Towers = {{{{4557, 3624}}, {{4398, 2822}}, {{4459, 1944}}}};
@@ -204,14 +204,19 @@ void TestMuster()
     Check(!waits(), "nobody waits for an engine that cannot be built");
 }
 
-// Plays the attack without a fight, second by second; the second in which the first engine stands before the gate
-int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int enginesLeft)
+// Plays the attack without a fight, second by second; the second in which the first engine stands before the line that
+// is next
+int SecondsToLine(int line, int bots, int rankedBots, int persons, int rankedPersons, int enginesLeft)
 {
     constexpr int longest = 900;
     constexpr float rides = 14.0f;
+    constexpr float drives = 7.0f;  // the slowest engines
     constexpr float stands = 12.0f;
     Wintergrasp::Field field = War(true);
     field.EnginesLeft = enginesLeft;
+    for (int broken = 0; broken < line; ++broken)
+        field.Lines[broken].Broken = true;
+
     SideState state = Army(bots + persons, {5101, 2186});
     for (int i = 0; i < bots + persons; ++i)
     {
@@ -252,7 +257,7 @@ int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int 
             float const yards = Straight(member.At, to);
             if (yards > stands)
             {
-                float const part = std::min(1.0f, rides / yards);
+                float const part = std::min(1.0f, (member.Drives ? drives : rides) / yards);
                 member.At = {member.At.X + (to.X - member.At.X) * part, member.At.Y + (to.Y - member.At.Y) * part};
             }
             else if (member.Drives && !holds)
@@ -298,23 +303,30 @@ void TestThreeWorkshopsAreEnough()
                                    [](Task const& task) { return task.Key.Kind == TaskKind::Take; });
     };
     Check(takes(), "a siege from two workshops wins a third");
+    std::vector<Task> const start = Wintergrasp::Tasks(state, field);
+    int const hands = Find(start, TaskKind::Take, 0)->Wanted;
+    Check(hands > 20 && !Find(start, TaskKind::Take, 1) && !Find(start, TaskKind::Escort, Wintergrasp::LINE),
+          "until an engine drives they win it together");
     field.Workshops[0].Owner = Side::Us;
     Check(!takes(), "with three all go to the gate");
 }
 
 void TestNobodyWaitsForEver()
 {
-    constexpr int soon = 420;
-    bool allCome = true;
-    for (int const bots : {1, 2, 3, 5, 8, 12, 20, 40})
-        for (int const ranked : {1, 2, 4, 40})
-            for (int const engines : {1, 3, 8})
-                allCome &= SecondsToGate(bots, std::min(bots, ranked), 0, 0, engines) < soon;
+    constexpr int soon = 600;
+    for (int line = 0; line < Wintergrasp::LINES; ++line)
+    {
+        bool allCome = true;
+        for (int const bots : {1, 2, 3, 5, 8, 12, 20, 30, 40})
+            for (int const ranked : {1, 2, 4, 40})
+                for (int const engines : {1, 2, 3, 8})
+                    allCome &= SecondsToLine(line, bots, std::min(bots, ranked), 0, 0, engines) < soon;
 
-    Check(allCome, "a side of any size comes to the gate");
-    Check(SecondsToGate(10, 1, 1, 1, 8) < soon && SecondsToGate(20, 4, 20, 0, 8) < soon &&
-              SecondsToGate(10, 10, 30, 0, 4) < soon,
-          "nobody waits for persons who do something else");
+        Check(allCome, "a side of any size comes to every line");
+        Check(SecondsToLine(line, 10, 1, 1, 1, 8) < soon && SecondsToLine(line, 20, 4, 20, 0, 8) < soon &&
+                  SecondsToLine(line, 30, 2, 20, 0, 8) < soon && SecondsToLine(line, 10, 10, 30, 0, 4) < soon,
+              "nobody waits for persons who do something else");
+    }
 }
 
 // A lone engine at a southern tower is hunted
@@ -323,20 +335,19 @@ void TestTowers()
     Wintergrasp::Field field = War(true);
     SideState state = Army(40, {4949, 2432});
     constexpr int middle = Wintergrasp::TOWER + 1;
-    auto const find = [&](TaskKind kind)
+    auto const find = [&](TaskKind kind, int place = middle)
     {
         static std::vector<Task> tasks;
         tasks = Wintergrasp::Tasks(state, field);
-        return Find(tasks, kind, middle);
+        return Find(tasks, kind, place);
     };
-    Check(!find(TaskKind::Guard) && !find(TaskKind::HuntEngine), "a whole tower needs nobody");
-    field.Towers[1].Damaged = true;
-    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 6, "some ride to a tower that is shot at");
-    state.Members[5].At = {4400, 2800};
-    Check(find(TaskKind::Guard)->Wanted == 1, "one stays while no engine is there");
+    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 4, "the tower they come to first is watched");
+    Check(!find(TaskKind::Guard, middle + 1), "the others are not");
+    field.Towers[2].Damaged = true;
+    Check(find(TaskKind::Guard, middle + 1) && !find(TaskKind::Guard), "unless they shoot at another one");
+    field.Towers[2].Damaged = false;
     field.TheirEngines = {{4420, 2780}};
     Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 6, "the engine there is hunted");
-    field.Towers[1].Damaged = false;
     field.TheirEngines = {{4850, 2850}};
     Check(find(TaskKind::HuntEngine) && Straight(find(TaskKind::HuntEngine)->At, field.Towers[1].At) < 1.0f,
           "one on its way is met at the tower");

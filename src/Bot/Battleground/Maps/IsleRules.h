@@ -17,8 +17,8 @@ namespace BgSide::Isle
 // The core's ICNodePointType come first
 constexpr PlaceId NODES = 7;
 constexpr PlaceId BOSS = 7;
-constexpr PlaceId GATE = 8;      // before their gate, where our engines stand
-constexpr PlaceId OUR_KEEP = 9;  // before our commander
+constexpr PlaceId GATE = 8;       // before their gate, where our engines stand
+constexpr PlaceId OUR_KEEP = 9;   // before our commander
 constexpr PlaceId OUR_WALL = 10;  // the guns that look at their engines
 
 struct Node
@@ -52,11 +52,11 @@ struct Rules
 {
     int SupplyHands = 2;
     int AirHands = 5;
-    int SecondHands = 10;    // for the other place with engines, until the first is ours
+    int SecondHands = 10;     // for the other place with engines, until the first is ours
     float SecondFoes = 0.0f;  // so many enemies there for one of them and they leave it; 0: never
-    int HoldHands = 8;       // until a place turns
-    int QuietGuards = 2;     // at an engine place of ours
-    int CrewHands = 4;       // sent to waiting engines of one place at a time
+    int HoldHands = 8;        // until a place turns
+    int QuietGuards = 2;      // at an engine place of ours
+    int CrewHands = 4;        // sent to waiting engines of one place at a time
     int Gunners = 3;
     int WatchHands = 4;      // at our keep, once a gate is broken
     int Healers = 4;         // with those who go for the commander
@@ -185,24 +185,30 @@ private:
             return;
         }
 
+        int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
+        int const most = std::max(_hands - small, 1);
         if (isOurs)
         {
             int const hands = std::max(Share(_rules.HoldHands), Foes(node.At) + 1);
-            if (hands <= std::max(_hands / 3, 1))
-                Add(TaskKind::Relieve, node.Id, node.At, hands, 1, WORTH_BACK).EndsAtMs = node.TurnsAtMs;
+            if (hands <= std::max(haveEngines ? _hands / 3 : most, 1))
+            {
+                // The only one is worth what the first was
+                int const wanted = isFirst && !haveEngines ? most : hands;
+                Add(TaskKind::Relieve, node.Id, node.At, wanted, 1, WORTH_BACK).EndsAtMs = node.TurnsAtMs;
+            }
+            else
+                _isFirstLost = isFirst;
 
             return;
         }
 
-        bool const takesMost = isFirst && !haveEngines;
+        bool const takesMost = (isFirst || _isFirstLost) && !haveEngines;
         if (!takesMost && _rules.SecondFoes > 0.0f &&
             static_cast<float>(Foes(node.At)) > _rules.SecondFoes * static_cast<float>(Share(_rules.SecondHands)))
             return;
 
-        int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
-        Task& task =
-            Add(TaskKind::Take, node.Id, node.At, takesMost ? std::max(_hands - small, 1) : Share(_rules.SecondHands),
-                1, takesMost ? WORTH_FIRST : WORTH_SECOND);
+        Task& task = Add(TaskKind::Take, node.Id, node.At, takesMost ? most : Share(_rules.SecondHands), 1,
+                         takesMost ? WORTH_FIRST : WORTH_SECOND);
         task.End = TaskEnd::Assaulted;
         task.Together = true;
     }
@@ -297,6 +303,7 @@ private:
     Field const& _field;
     Rules const& _rules;
     int const _hands;
+    bool _isFirstLost = false;  // to more than we can send back
     std::vector<Task> _tasks;
 };
 }  // namespace Detail

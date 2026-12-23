@@ -51,6 +51,14 @@ public:
     bool IsActive() override;
 };
 
+// Against players: Mana Shield is up, Ice Block is ready and the mana goes to its end
+class ManaForIceBlockTrigger : public Trigger
+{
+public:
+    ManaForIceBlockTrigger(PlayerbotAI* botAI) : Trigger(botAI, "mana for ice block") {}
+    bool IsActive() override;
+};
+
 class NoManaGemTrigger : public Trigger
 {
 public:

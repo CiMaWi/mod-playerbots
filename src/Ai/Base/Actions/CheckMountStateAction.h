@@ -101,6 +101,7 @@ private:
     Player* master;
     ShapeshiftForm masterInShapeshiftForm;
     ShapeshiftForm botInShapeshiftForm;
+    uint32 failedAt = 0;  // the last mount try that failed (MountRules::RetryDue)
     static std::unordered_map<uint32, PreferredMountCache> mountCache;
     float CalculateDismountDistance() const;
     float CalculateMountDistance() const;
@@ -110,8 +111,14 @@ private:
     int32 CalculateMasterMountSpeed(Player* master) const;
     bool CheckForSwiftMount() const;
     std::map<uint32, std::map<int32, std::vector<uint32>>> GetAllMountSpells() const;
+    // Each try answers whether its cast began
     bool TryForms(Player* master, int32 masterMountType, int32 masterSpeed) const;
     bool TryPreferredMount(Player* master) const;
+    bool CastMount(uint32 spellId) const;
+    // Before a mount's cast: off the follow and still, unless something else steers the bot
+    void StopForCast() const;
+    // The bot's own moves wait for the cast (MountRules::HoldMs); a move of a higher priority goes on
+    void HoldForCast(uint32 spellId) const;
     uint32 GetMountType(Player* master) const;
     bool TryRandomMountFiltered(std::map<int32, std::vector<uint32>> const& spells, int32 masterSpeed) const;
 };

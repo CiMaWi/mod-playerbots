@@ -17,6 +17,8 @@
         {
             "file": "auction-market-selftest.cpp",
             "includes": [
+                "src/Ai/Base/Survival",
+                "src/Ai/Item",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel",
@@ -31,7 +33,10 @@
             "needs": [
                 "{repo}/tests/fixtures/auction-market-night.txt",
                 "{repo}/tests/fixtures/recipe-index-dump.txt",
-                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+                "{repo}/tests/fixtures/auction-reference-inputs.txt",
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/conf/playerbots.conf.dist"
             ],
             "success": "auction-market: \\d+ passed, 0 failed"
         },
@@ -124,6 +129,13 @@
             "success": "bg-watch selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-circle-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-circle selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-events-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -200,7 +212,9 @@
             "file": "bridge-knowledge-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "counterexamples: 0\\b[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -208,7 +222,9 @@
             "file": "bridge-own-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -216,7 +232,9 @@
             "file": "bridge-lookup-selftest.cpp",
             "includes": [
                 "src/Bot",
-                "src/Ai/World/Rpg"
+                "src/Ai/World/Rpg",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -439,6 +457,14 @@
                 "src/Bot",
                 "src/Mgr/Travel",
                 "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "class-reagents-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Ai/Base/Value"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -774,6 +800,30 @@
             "success": "GATHER rules selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
+            "file": "glyph-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival",
+                "src/Ai/Item",
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}"
+            ],
+            "needs": [
+                "{repo}/conf/playerbots.conf.dist",
+                "{repo}/tests/fixtures/glyph-dump.tsv",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
+            ],
+            "success": "glyph-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "equip-pass-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -876,6 +926,13 @@
             "success": "control-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "control-choice-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "control-choice: \\d+ passed, 0 failed"
+        },
+        {
             "file": "heal-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival",
@@ -918,6 +975,13 @@
                 "src/Bot/Engine/Table"
             ],
             "success": "free-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "totem-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table"
+            ],
+            "success": "totem-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "dispel-rules-selftest.cpp",
@@ -1000,7 +1064,9 @@
                 "{repo}"
             ],
             "needs": [
-                "{repo}/tests/fixtures/item-use-dump.txt"
+                "{repo}/tests/fixtures/item-use-dump.txt",
+                "{repo}/tests/fixtures/recipe-index-dump.txt",
+                "{repo}/tests/fixtures/auction-reference-inputs.txt"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -1825,10 +1891,14 @@
                 "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
-                "{core}/src/common"
+                "{core}/src/common",
+                "{core}/src/common/Utilities",
+                "{core}/deps/fmt/include"
             ],
             "flags": [
-                "/O2"
+                "/O2",
+                "/utf-8",
+                "/DFMT_HEADER_ONLY"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },
@@ -2296,11 +2366,32 @@
             "success": "shelter-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "ward-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Survival"
+            ],
+            "success": "ward-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "regroup-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Survival"
             ],
             "success": "regroup-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "team-read-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Team"
+            ],
+            "success": "team-read: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "team-window-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Team"
+            ],
+            "success": "team-window: \\d+ passed, 0 failed"
         },
         {
             "file": "live-rules-selftest.cpp",
@@ -2339,11 +2430,26 @@
             "success": "enemy-picture: \\d+ passed, 0 failed"
         },
         {
+            "file": "enemy-foresight-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness",
+                "src/Bot/Engine/Table"
+            ],
+            "success": "enemy-foresight: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enemy-habit-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness"
             ],
             "success": "enemy-habit: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "rogue-opening-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Rogue"
+            ],
+            "success": "rogue-opening: \\d+ passed, 0 failed"
         }
     ]
 }

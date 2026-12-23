@@ -56,14 +56,22 @@ struct Rules
     int GraveyardHands = 4;
     int RecallHands = 5;  // the fewest that ride back to a place of ours
     int CaptainHands = 13;
-    int CaptainLeast = 8;    // gathered before his house, then they go in: he kills fewer one by one
-    int CaptainGuards = 0;   // ride back when ours calls and nobody has seen how many are there; 0: never
-    int Healers = 3;         // with those who go for a captain or a boss
-    int TowersForBoss = 2;   // burnt before the boss is worth a try: each takes strength from him
-    size_t Window = 2;       // so many of their places are attacked at a time
-    float FirmYards = 0.0f;  // while the time of one runs, the next is no farther from it; 0: anywhere
-    float BossShare = 0.5f;  // of the side, gathered before it goes in
+    int CaptainLeast = 8;             // gathered before his house, then they go in: he kills fewer one by one
+    int CaptainGuards = 0;            // ride back when ours calls and nobody has seen how many are there; 0: never
+    int Healers = 3;                  // with those who go for a captain or a boss
+    int TowersForBoss = 2;            // burnt before the boss is worth a try: each takes strength from him
+    size_t Window = 2;                // so many of their places are attacked at a time
+    float FirmYards = 0.0f;           // while the time of one runs, the next is no farther from it; 0: anywhere
+    float BossShare = 0.5f;           // of the side, gathered before it goes in
+    uint32_t CaptainWaitsMs = 90000;  // of the group for the rest of it, three waves
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
+};
+
+// The captain's group before his house, from one look at the match to the next
+struct Gathering
+{
+    std::optional<uint32_t> FirstMs;  // the first one came
+    uint32_t NotBeforeMs = 0;         // too few came: until then nobody goes for him
 };
 
 namespace Detail
@@ -85,10 +93,11 @@ constexpr float AT_BOSS = 20.0f;        // nearer than any rally point
 class Planner
 {
 public:
-    Planner(SideState const& state, Field const& field, Rules const& rules)
+    Planner(SideState const& state, Field const& field, Rules const& rules, Gathering& gathering)
         : _state(state),
           _field(field),
           _rules(rules),
+          _gathering(gathering),
           _hands(static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(),
                                                 [](Member const& member) { return !member.Led; })))
     {
@@ -142,8 +151,6 @@ private:
         task.Least = static_cast<uint8_t>(std::clamp<int>(least, 1, task.Wanted));
         task.Worth = worth;
         task.End = TaskEnd::Turned;
-        // Where they stand up again a banner is never quiet
-        task.Presses = place < NODES;
         _tasks.push_back(std::move(task));
         return _tasks.back();
     }
@@ -307,26 +314,49 @@ private:
         return newest;
     }
 
-    void Attack()
+    void GoForCaptain()
     {
+        if (!_field.Captain || _state.NowMs < _gathering.NotBeforeMs)
+            return;
+
         int const hands = Share(_rules.CaptainHands);
+        // The group may be no more than half of whom it wants
+        int const half = std::max(hands / 2, 1);
+        int const needed = std::min(Share(_rules.CaptainLeast), half);
         int const bots = static_cast<int>(
             std::ranges::count_if(_state.Members, [](Member const& member) { return !member.Led && !member.Human; }));
-        // Persons go where they like: without enough others the group would wait for good
-        if (_field.Captain && bots >= hands)
+        // Persons go where they like: without enough others the group would wait for them
+        if (bots < std::min(hands, 2 * needed + 1))
+            return;
+
+        TaskKey key;
+        key.Kind = TaskKind::BossGroup;
+        key.Place = CAPTAIN;
+        // The tower beside his house has its own group
+        auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
+        bool goesIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, needed, isOfGroup);
+        if (goesIn || !GoesIn(*_field.Captain, NEAR_CAPTAIN, 1, isOfGroup))
+            _gathering.FirstMs.reset();
+        else if (!_gathering.FirstMs)
+            _gathering.FirstMs = _state.NowMs;
+        else if (_state.NowMs - *_gathering.FirstMs >= _rules.CaptainWaitsMs)
         {
-            // The group may be no more than half of whom it wants, and nobody else comes
-            int const half = std::max(hands / 2, 1);
-            TaskKey key;
-            key.Kind = TaskKind::BossGroup;
-            key.Place = CAPTAIN;
-            // The tower beside his house has its own group
-            auto const isOfGroup = [&](Member const& member) { return member.Human || member.Holds == key; };
-            bool const goesIn =
-                GoesIn(*_field.Captain, NEAR_CAPTAIN, std::min(Share(_rules.CaptainLeast), half), isOfGroup);
-            AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
+            // Worthier tasks have taken the others
+            if (!GoesIn(*_field.Captain, NEAR_CAPTAIN, (needed + 1) / 2, isOfGroup))
+            {
+                _gathering = {.FirstMs = std::nullopt, .NotBeforeMs = _state.NowMs + 2 * _rules.CaptainWaitsMs};
+                return;
+            }
+
+            goesIn = true;
         }
 
+        AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, half, WORTH_CAPTAIN);
+    }
+
+    void Attack()
+    {
+        GoForCaptain();
         std::vector<Node> goals = Goals();
         int free = _hands;
         for (Task const& task : _tasks)
@@ -354,14 +384,15 @@ private:
     SideState const& _state;
     Field const& _field;
     Rules const& _rules;
+    Gathering& _gathering;
     int const _hands;
     std::vector<Task> _tasks;
 };
 }  // namespace Detail
 
-inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules = {})
+inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules, Gathering& gathering)
 {
-    return Detail::Planner(state, field, rules).Run();
+    return Detail::Planner(state, field, rules, gathering).Run();
 }
 }  // namespace BgSide::Alterac
 

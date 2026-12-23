@@ -63,8 +63,9 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy);
 bool IsEnteredTarget(PlayerbotAI* botAI, Unit* unit);
 // PlayerbotAI::UpdateAI, every bot tick while in PvP combat or engaged: the engaged edge (a PvpEnthusiasm engaged
 // row on the rising one), while engaged the balance, the group hold and who attacks the bot (at the balance's
-// cadence), then the leave check (WP24, WP38a): an engaged bot below its flee threshold drops its target, sets its pet
-// passive until the disengaged edge, dismisses its guardians and writes its fight_leave row, once per engaged episode
+// cadence), then the leave check (WP24, WP38a): an engaged bot below its flee threshold that gets away from who attacks
+// it (or waited LEAVE_WAIT_MS for that) drops its target, sets its pet passive until the disengaged edge, dismisses its
+// guardians and writes its fight_leave row, once per engaged episode
 void NoteEngaged(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // PlayerbotAI::UpdateAI, every bot tick: NoteEngaged while in PvP combat or engaged, then the fight episode's end
 // (WP38b): the flight's stand is over

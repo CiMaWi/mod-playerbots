@@ -113,18 +113,19 @@ float SpeedOf(Player const* player)
     return riding >= RIDES_FAST ? FAST_RIDE_SPEED : riding >= RIDES ? RIDE_SPEED : RUN_SPEED;
 }
 
-bool FollowsItsPlayer(SideMatch const& match, Player* player)
+// The person whose own bot this is, while both are in the match; nullptr for everyone else
+Player* ItsPlayer(SideMatch const& match, Player* player)
 {
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player);
     Player* const master = botAI ? botAI->GetMaster() : nullptr;
-    if (!master || master == player || !IsPersonPlayer(master))
-        return false;
+    if (!master || master == player || !IsPersonPlayer(master) || master->GetBgTeamId() != player->GetBgTeamId())
+        return nullptr;
 
     if (match.Bg())
-        return master->GetBattlegroundId() == player->GetBattlegroundId();
+        return master->GetBattlegroundId() == player->GetBattlegroundId() ? master : nullptr;
 
     Battlefield const* const war = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
-    return war && war->IsPlayerInBattlefield(master->GetGUID());
+    return war && war->IsPlayerInBattlefield(master->GetGUID()) ? master : nullptr;
 }
 
 MemberId IdOf(Player const* player) { return player->GetGUID().GetCounter(); }
@@ -136,7 +137,11 @@ Member MemberOf(SideMatch const& match, Player* player, uint32 nowMs)
     member.At = {player->GetPositionX(), player->GetPositionY()};
     member.Alive = player->IsAlive();
     member.Human = IsPersonPlayer(player);
-    member.Led = FollowsItsPlayer(match, player);
+    if (Player const* const leader = ItsPlayer(match, player))
+    {
+        member.Led = true;
+        member.Leader = IdOf(leader);
+    }
     member.Drives = player->GetVehicle() && player->GetVehicleBase()->GetEntry() != NPC_KEEP_CANNON;
     member.Fights = player->IsInCombat();
     member.Speed = SpeedOf(player);
@@ -337,8 +342,20 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
     side.Orders.Write(state, side.Tasks);
     std::vector<int> const given = AssignTasks(state, side.Tasks);
     for (size_t i = 0; i < state.Members.size(); ++i)
-        Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],
+    {
+        Member const& member = state.Members[i];
+        std::optional<Task> own;
+        if (given[i] == NO_TASK && member.Led)
+            if (auto const player = std::ranges::find(state.Members, member.Leader, &Member::Id);
+                player != state.Members.end())
+                own = WithItsPlayer(*player);
+
+        Give(member, side.Holders[member.Id],
+             own                   ? &*own
+             : given[i] == NO_TASK ? nullptr
+                                   : &side.Tasks[given[i]],
              nowMs);
+    }
 
     std::vector<std::optional<TaskKey>> next;
     next.reserve(state.Members.size());

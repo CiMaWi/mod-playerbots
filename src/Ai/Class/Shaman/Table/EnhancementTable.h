@@ -20,7 +20,7 @@ namespace shaman
 inline constexpr auto EnhancementRows = spec::Rows(
     // Survive
     spec::Defensive("shamanistic rage", spec::HealthTier::Low),
-    spec::Defensive("stoneclaw totem", spec::HealthTier::Low),
+    spec::Defensive("stoneclaw totem", spec::HealthTier::Low), StoneclawShieldRow,
     // Dispel
     spec::Dispel("purge", spec::DispelOn::Enemy, spec::DispelType::Magic), CureRows,
     // Interrupt

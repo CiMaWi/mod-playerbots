@@ -47,6 +47,15 @@ constexpr std::string_view Phrase(uint8_t classId, uint8_t tree)
     return PHRASES[classId].Phrase[tree];
 }
 
+// LC20f: the game's name of a class, by class id, as the bridge's `who.class` words it; empty for no class
+constexpr std::array<std::string_view, CLASS_SLOTS> CLASS_WORDS = {
+    "", "Warrior", "Paladin", "Hunter", "Rogue", "Priest", "Death Knight", "Shaman", "Mage", "Warlock", "", "Druid"};
+
+constexpr std::string_view ClassWord(uint8_t classId)
+{
+    return classId < CLASS_SLOTS ? CLASS_WORDS[classId] : std::string_view();
+}
+
 // A craft rank in a word: apprentice below 75, journeyman below 150, expert below 225, artisan below 300, master below
 // 375, grand master from there
 constexpr uint32_t BAND_WIDTH = 75;

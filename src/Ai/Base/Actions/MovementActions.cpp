@@ -215,7 +215,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
     if (type != PATHFIND_NORMAL && type != PATHFIND_INCOMPLETE)
     {
         // WT71: the order the mesh refused (the moves made are counted where they are ordered, as Combat)
-        botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Combat, type, 0.0f);
+        botAI->GetTravel().NoteMeshMove(MeshMove::Kind::Combat, type);
         refusal = Refusal::Mesh;
         refusalDetail = type;
         return false;
@@ -578,7 +578,7 @@ void TraceOtherMiss(Player* bot, BotTravel const& travel, std::string const& cal
     if (kind != MeshMove::Kind::Other || !sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
         return;
     HeldTrip const* const trip = travel.Trip();
-    if (!trip || MeshMove::Classify(pathType, lastStep) == MeshMove::Class::Carried)
+    if (!trip || MeshMove::Classify(pathType) == MeshMove::Class::Carried)
         return;
     LOG_DEBUG("playerbots",
               "[Route] {} mesh miss other by {} in trip {}: from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f}) "
@@ -697,7 +697,7 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
             {
                 uint32 const pathType = way->GetPathType();
                 float const lastStep = MeshMove::LastStep(way->GetPath());
-                botAI->GetTravel().NoteMeshMove(meshKind, pathType, lastStep);
+                botAI->GetTravel().NoteMeshMove(meshKind, pathType);
                 TraceOtherMiss(bot, botAI->GetTravel(), getName(), meshKind, pathType, lastStep, x, y, modifiedZ);
             }
             if (bot->IsSitState())
@@ -737,24 +737,23 @@ bool MovementAction::MoveKeepingPath(uint32 mapId, float x, float y, float z, Mo
 }
 
 bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind, uint32 pathType,
-                                 float lastStep, bool counted, MovementPriority priority)
+                                 float lastStep, MovementPriority priority)
 {
     bool const moved = MoveTo(mapId, x, y, z, false, false, false, true, priority);
     if (moved)
     {
-        botAI->GetTravel().NoteMeshMove(kind, pathType, lastStep, counted);
-        if (!counted)
-            TraceOtherMiss(bot, botAI->GetTravel(), getName(), kind, pathType, lastStep, x, y, z);
+        botAI->GetTravel().NoteMeshMove(kind, pathType);
+        TraceOtherMiss(bot, botAI->GetTravel(), getName(), kind, pathType, lastStep, x, y, z);
     }
     return moved;
 }
 
 bool MovementAction::MoveCounted(uint32 mapId, float x, float y, float z, MeshMove::Kind kind,
-                                 PathGenerator const& path, bool counted, MovementPriority priority)
+                                 PathGenerator const& path, MovementPriority priority)
 {
     ownWay = &path;
     bool const moved =
-        MoveCounted(mapId, x, y, z, kind, path.GetPathType(), MeshMove::LastStep(path.GetPath()), counted, priority);
+        MoveCounted(mapId, x, y, z, kind, path.GetPathType(), MeshMove::LastStep(path.GetPath()), priority);
     ownWay = nullptr;
     return moved;
 }
@@ -919,7 +918,6 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
 
     // WT71: the path as the mesh answered it, before it is shortened (a shortcut is a straight line, accepted still)
     uint32 const meshType = type;
-    float const meshLastStep = MeshMove::LastStep(path.GetPath());
     path.ShortenPathUntilDist(G3D::Vector3(reachX, reachY, reachZ), shortenTo);
     G3D::Vector3 endPos = path.GetPath().back();
     // G2b (13e-decide, Natural.Track.RefreshMs): a tracked chase may set a new point while the bot still waits for its
@@ -949,8 +947,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
     ownWay = nullptr;
     meshSkip = skipWas;
     if (moved)
-        botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType,
-                                        meshLastStep);
+        botAI->GetTravel().NoteMeshMove(meshKind == MeshMove::Kind::Other ? MeshMove::Kind::Follow : meshKind, meshType);
     // The refresh issued nothing: the old tracked move keeps its hold (the last movement is still that move)
     if (refreshed && !moved)
     {
@@ -1807,7 +1804,7 @@ bool FleeAction::isUseful()
         return false;
 
     Unit* enemy = FleeEnemy(botAI);
-    return !enemy || bot->IsWithinMeleeRange(enemy);
+    return !enemy || bot->IsWithinMeleeRange(enemy) || Steering::HeldNear(bot, enemy);
 }
 
 namespace
@@ -2382,12 +2379,16 @@ bool MoveToLootAction::Execute(Event /*event*/)
         lootWatch = MoveToLootRules::Watch{};
         availableLoot->DeferLoot(loot.guid, "walk");
         if (WorldLog::Active())
-            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, 0,
+            EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, why, static_cast<uint32>(refusal),
                            static_cast<int64>(loot.guid.GetRawValue()));
         if (AI_VALUE(LootObject, "loot target").guid == loot.guid)
             context->GetValue<LootObject>("loot target")->Set(LootObject());
         return false;
     };
+
+    // Economy EC57: the last refused move to this target goes with its drop (None: every move was ordered)
+    if (lootWatch.target != loot.guid.GetRawValue())
+        refusal = Refusal::None;
 
     // A target beyond its reach (the bot carried or walked away from it) is dropped before any path search (PN41)
     float const distance = bot->GetDistance(target);
@@ -2399,6 +2400,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
                                 sPlayerbotAIConfig.ContactDistance, loot.chest))
         return drop("no_progress");
 
+    // EC57: the last refused move to this target stays noted for its drop when this look orders one
+    Refusal const earlier = refusal;
     // Loot is worth no longer a way than an approach (PC.4)
     struct BoundScope
     {
@@ -2420,6 +2423,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
     refusal = Refusal::None;
     MoveToLootRules::Next next = MoveToLootRules::AfterNear(
         ended(MoveNear(target, sPlayerbotAIConfig.ContactDistance, MovementPriority::MOVEMENT_NORMAL, 1)), reach);
+    // A target passed by (GatherPassBy) is fetched from afar, where no point round it need be in sight (the way rounded
+    // a rise): the path then goes to the target itself, which the bot saw when it was admitted (WR30)
     if (next == MoveToLootRules::Next::AskTarget)
     {
         refusal = Refusal::None;
@@ -2428,6 +2433,8 @@ bool MoveToLootAction::Execute(Event /*event*/)
     }
     if (next == MoveToLootRules::Next::Drop)
         return drop("no_way");
+    if (refusal == Refusal::None)
+        refusal = earlier;
     return next == MoveToLootRules::Next::Walk;
 }
 

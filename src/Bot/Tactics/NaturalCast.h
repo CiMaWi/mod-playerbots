@@ -381,7 +381,7 @@ struct FakeBotState
     }
 };
 
-// tactics selftest fake (also the offline harness): the pure policy over many hashes
+// tests/tactics-selftest, suite fake: the pure policy over many hashes
 template <typename Check>
 void RunFakeChecks(Check&& check)
 {

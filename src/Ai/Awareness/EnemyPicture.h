@@ -8,6 +8,7 @@
 #define PLAYERBOTS_ENEMYPICTURE_H
 
 #include "Define.h"
+#include "EnemyForesightRules.h"
 #include "EnemyHabitRules.h"
 #include "EnemyPictureRules.h"
 #include "ObjectGuid.h"
@@ -48,6 +49,7 @@ struct Store
 {
     Place place;
     EnemyPictureRules::Memory memory;
+    uint32 forgotMs = 0;  // when what the bot's skill cannot keep was last dropped from it
     // The answers the tables ask every tick, kept for a moment: of the last enemy asked about, and of all of them
     ObjectGuid kindsOf;
     uint32 kindsMs = 0;
@@ -76,6 +78,19 @@ bool Shown(Player* bot, Unit* enemy);
 EnemyPictureRules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy);
 // When a tool of the kind seen used is back
 EnemyPictureRules::Back BackOf(PlayerbotAI* botAI, Unit* enemy, uint32 kind);
+// Whether the enemy can answer with a tool of the kinds now, by what the bot saw, still remembers and expects of its
+// class and talents: all of it by the bot's skill (EnemyForesightRules.h). For a choice with a purpose: is its way out
+// spent, for how long, can it press it under this control, can it protect another one
+EnemyPictureRules::Foresight Foresee(PlayerbotAI* botAI, Unit* enemy, EnemyPictureRules::Ask const& ask);
+// Per tool, the controls under which its owner can still press it
+EnemyPictureRules::UnderMasks const& UnderMasks();
+// The kinds of control that what the enemy shows now keeps off; it says nothing of diminishing returns
+uint32 ImmuneTo(PlayerbotAI* botAI, Unit* enemy);
+// Whether a shield that the enemy player shows, and that the bot has had the time to see, wastes this spell of the
+// bot's
+bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info);
+// How many clocks the bot can watch, for how long and how exactly
+EnemyPictureRules::Mind MindOf(PlayerbotAI* botAI);
 EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
 // EnemyPictureRules::PHYSICAL, MAGIC or both; 0 for a creature
 uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);

@@ -20,7 +20,7 @@
 // log-normal with a median and a spread lerped over skill, at least MinMs, drawn from a hash through the inverse normal
 // CDF (no generator state). An event behind the bot (outside its view cone) costs a penalty, and so does a change of
 // focus from another category. What an event is, when it is due and whether its answer may go: Reaction.h.
-// Pure functions: no bots, no config singleton, so .playerbots tactics selftest reaction drives them with synthetic
+// Pure functions: no bots, no config singleton, so tests/tactics-selftest (suite reaction) drives them with synthetic
 // hashes, skills and times. PlayerbotAI::SetPvpSkill caches a ReactionState per bot. Hidden like the skill: only GM
 // commands show them.
 // Reaction types: a choice costs a Hick's-law price per doubling of the real options (Wisdom), a predicted event (the
@@ -440,7 +440,6 @@ struct OpponentMemorySlot
     // first held its burst for this enemy's defensive believed ready since its last use (0: no hold)
     uint32 StopPhysicalMs = 0;
     uint32 StopMagicMs = 0;
-    uint32 BurstHoldSinceMs = 0;
     // G5e: the last kick the enemy was seen to use (its spell and when; 0: none)
     uint32 KickSpellId = 0;
     uint32 KickSeenMs = 0;

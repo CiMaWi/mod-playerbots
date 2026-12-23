@@ -22,6 +22,7 @@
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
+#include "PlaceFeed.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -232,6 +233,7 @@ bool MoveItem(PlayerbotAI* botAI, Player* bot, BankVisitData& visit, BankPlan co
     {
         ++visit.deposited;
         Planner::NoteNonUse(botAI, nonUse, units);
+        PlaceFeed::NoteSale(bot, next.entry, units, 0);  // economy EC36b: a banked unit fetches nothing
     }
     BankVerdict const* planned = VerdictOf(plan.verdicts, next.itemGuid);
     if (!verdict)

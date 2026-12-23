@@ -164,6 +164,7 @@ struct Task
     uint32_t EndsAtMs = 0;  // never 0 for TaskEnd::Time
     std::vector<Fit> Fits;
     uint16_t Needs = 0;  // no use to one without all of these
+    MemberId Asker = NO_MEMBER;  // a person who ordered it: bots alone fill it, that person's own too
 };
 
 struct Member
@@ -173,6 +174,7 @@ struct Member
     bool Alive = true;
     bool Human = false;
     bool Led = false;           // a bot that follows its own player
+    MemberId Leader = NO_MEMBER;  // that player
     bool Drives = false;        // an engine
     bool Fights = false;        // is in combat
     uint32_t StandsUpAtMs = 0;  // while dead

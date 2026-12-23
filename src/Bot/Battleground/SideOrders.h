@@ -53,7 +53,10 @@ public:
     void Write(SideState const& state, std::vector<Task>& tasks)
     {
         for (Standing& standing : _standing)
+        {
             NamePlace(state, standing.What);
+            Watch(state, standing);
+        }
 
         std::erase_if(_standing, [&](Standing const& standing) { return IsOver(state, standing); });
         // Between two people the raid's leader wins, else who is nearer to where the bots are wanted
@@ -66,13 +69,16 @@ public:
         for (Standing const& standing : _standing)
         {
             Order const& order = standing.What;
-            int const number = std::min({order.Number, free, order.Kind == OrderKind::WithMe ? MOST_WITH_ONE : free});
+            // Their own bots besides: those are nobody else's
+            int const most = free + OwnBots(state, order.From);
+            int const number = std::min({order.Number, most, order.Kind == OrderKind::WithMe ? MOST_WITH_ONE : most});
             if (number < 1)
                 continue;
 
-            free -= number;
+            free = std::min(free, most - number);
             Task& task = TaskFor(state, order, number, tasks);
-            task.Wanted = static_cast<uint8_t>(number + (StandsThere(state, order) ? 1 : 0));
+            task.Wanted = static_cast<uint8_t>(number);
+            task.Asker = order.From;
             task.Least = 1;
             task.Worth = worth;
             worth -= 1.0f;
@@ -92,6 +98,8 @@ private:
     {
         Order What;
         uint32_t SinceMs = 0;
+        bool IsSeen = false;
+        bool WasOurs = false;  // the place, since the order
     };
 
     static Member const* PersonOf(SideState const& state, MemberId id)
@@ -142,6 +150,18 @@ private:
         return nullptr;
     }
 
+    // What was asked for is there already: then it is to stay so
+    static void Watch(SideState const& state, Standing& standing)
+    {
+        Place const* const place = PlaceOf(state, standing.What.Place);
+        bool const isOurs = place && place->Owner == Side::Us && place->Assault != Side::Them;
+        if (!standing.IsSeen && isOurs && standing.What.Kind == OrderKind::Take)
+            standing.What.Kind = OrderKind::Guard;
+
+        standing.IsSeen = true;
+        standing.WasOurs |= isOurs;
+    }
+
     static bool IsOver(SideState const& state, Standing const& standing)
     {
         uint32_t const age = state.NowMs - standing.SinceMs;
@@ -155,9 +175,17 @@ private:
                 return place && place->Owner == Side::Us && place->Assault != Side::Them;
             case OrderKind::Help:
                 return age >= HELPS_MS && !state.Enemies(standing.What.At).Number;
+            case OrderKind::Guard:
+                return standing.WasOurs && place && place->Owner == Side::Them;
             default:
                 return false;
         }
+    }
+
+    static int OwnBots(SideState const& state, MemberId person)
+    {
+        return static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(), [&](Member const& member)
+                                              { return member.Led && member.Leader == person; }));
     }
 
     // A carrier never drops the flag for an order
@@ -186,14 +214,6 @@ private:
             default:
                 return TaskKind::Guard;
         }
-    }
-
-    // The person fills a slot at the place themselves
-    static bool StandsThere(SideState const& state, Order const& order)
-    {
-        Member const* const person = PersonOf(state, order.From);
-        return person && person->Human && person->Alive && !person->Passing && order.Kind != OrderKind::WithMe &&
-               Straight(person->At, order.At) <= AT_PLACE;
     }
 
     // A task of the order's own: what the plan itself wanted there beyond it keeps its worth
@@ -226,6 +246,18 @@ private:
 
     std::vector<Standing> _standing;
 };
+
+// What a player's own bot does while nobody orders it: it goes with that player, as if asked to come
+inline Task WithItsPlayer(Member const& player)
+{
+    Task task;
+    task.Key.Kind = TaskKind::Escort;
+    task.Key.OrderedBy = task.Asker = player.Id;
+    task.At = player.At;
+    task.Wanted = task.Least = 1;
+    task.End = TaskEnd::Turned;
+    return task;
+}
 }  // namespace BgSide
 
 #endif

@@ -228,14 +228,14 @@ void NoteShareTaken(Player* bot, GoalApply::BotGoals const& goals)
     if (!took.version)
         return;
     // WS13b: the first plan of a wait (id its stop, amount the members waited for) and the plan that moved on
-    // WS17c: the group's held stop over since its last take (id the stop, amount StopEnd's code)
-    if (took.stopOverCode)
-        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop_over", took.stopOverNode,
-                       static_cast<int64>(took.stopOverCode));
-    if (took.wait)
-        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "wait", took.waitNode, static_cast<int64>(took.wait));
+    // WS17c: each of the group's held stops over since its last take (id the stop, amount StopEnd's code)
+    for (auto const& [stop, why] : took.events.stopsOver)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop_over", stop, static_cast<int64>(why));
+    if (took.events.wait)
+        EventLog::Emit(bot, EventLog::EventType::QuestGroup, "wait", took.events.waitNode,
+                       static_cast<int64>(took.events.wait));
     EventLog::Emit(bot, EventLog::EventType::QuestGroup, "stop", took.node, static_cast<int64>(took.version));
-    if (took.moved)
+    if (took.events.moved)
         EventLog::Emit(bot, EventLog::EventType::QuestGroup, "moved", took.node, static_cast<int64>(took.version));
 }
 

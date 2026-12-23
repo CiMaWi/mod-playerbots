@@ -107,7 +107,7 @@ public:
         field.Mine = PointOf(bg, MINE_CAPTAINS[team]).value_or(MINES[team]);
         field.MineIsOurs = match.GetMineOwner(MINE_NUMBERS[team]) == team;
         field.Left = match.GetReinforcements(team);
-        state.Extra = Alterac::Tasks(state, field, NumbersOf(_rules[team].Variant));
+        state.Extra = Alterac::Tasks(state, field, NumbersOf(_rules[team].Variant), _gatherings[team]);
         return {};
     }
 
@@ -211,6 +211,7 @@ private:
     }
 
     std::array<PlaceWatch, BG_AV_NODES_MAX> _nodes;
+    mutable std::array<Alterac::Gathering, PVP_TEAMS_COUNT> _gatherings;
     std::array<bool, PVP_TEAMS_COUNT> _captainLives = {true, true};
 };
 }  // namespace

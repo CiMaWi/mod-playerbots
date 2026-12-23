@@ -14,6 +14,7 @@
 #include "AiObjectContext.h"
 #include "ArenaInterruptSpells.h"
 #include "Battleground.h"
+#include "BotSkill.h"
 #include "CellImpl.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -21,6 +22,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Pace.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -32,6 +34,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "WorldLog.h"
 
 namespace EnemyPicture
 {
@@ -57,7 +60,16 @@ constexpr uint32 THIS_FIGHT_MS = 60000;
 constexpr uint32 MEDALLION = 42292;
 constexpr uint32 LAY_ON_HANDS = 633;
 constexpr uint32 LAST_STAND = 12975;
+constexpr uint32 FORGET_EVERY_MS = 1000;
 constexpr char const* CLOCK_KEY = "EnemyPicture";
+
+// What a player of some skill notices and expects (class matchups VM19) [E]
+constexpr Choice NOTICES_OWN{"notices own enemy's cooldown", TACTIC_SCOPE_ALL, 0, 70, 100};
+constexpr Choice NOTICES_OTHERS{"notices another enemy's cooldown", TACTIC_SCOPE_ALL, 0, 30, 95};
+constexpr Choice NOTICES_LOADED{"notices a cooldown under load", TACTIC_SCOPE_ALL, 0, 70, 98};  // asked per burden
+constexpr uint32 MAX_BURDENS = 3;
+constexpr Choice EXPECTS_MEDALLION{"expects the medallion", TACTIC_SCOPE_ALL, 20, 100, 100};
+constexpr Choice EXPECTS_TALENTS{"expects the usual talents", TACTIC_SCOPE_ALL, 40, 100, 100};
 
 // On the enemy itself, for all who watch it: when a cast that only teaches how it fights was last noted, and the lock
 // that runs, so that an interrupt that stopped nothing is not taken for a new one
@@ -81,6 +93,12 @@ Place PlaceOf(Player const* bot)
     return Place{bot->GetMapId(), bot->GetInstanceId(), !match || match->GetStatus() == STATUS_IN_PROGRESS};
 }
 
+// One use of one tool, the key of what the bot makes of it
+uint64 OccasionOf(Player const* enemy, uint8 tool, uint32 nowMs)
+{
+    return enemy->GetGUID().GetRawValue() ^ (static_cast<uint64>(tool) << 56) ^ (static_cast<uint64>(nowMs) << 24);
+}
+
 Player* PlayerOf(Unit* enemy) { return enemy ? enemy->ToPlayer() : nullptr; }
 
 // The bot's store, made at need, empty in a new place
@@ -100,9 +118,20 @@ Store& StoreOf(PlayerbotAI* botAI)
     return *store;
 }
 
+// What the bot's skill lets it keep; a bot of full ability forgets nothing
+void Forget(PlayerbotAI* botAI, Store& store, uint32 nowMs)
+{
+    store.forgotMs = nowMs;
+    if (!botAI->GetBotSkill().Full())
+        Rules::Forget(store.memory, MindOf(botAI), nowMs);
+}
+
 Rules::Record const* RecordOf(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
 {
-    return Rules::Find(StoreOf(botAI).memory, enemy->GetGUID().GetRawValue(), nowMs);
+    Store& store = StoreOf(botAI);
+    if (getMSTimeDiff(store.forgotMs, nowMs) >= FORGET_EVERY_MS)
+        Forget(botAI, store, nowMs);
+    return Rules::Find(store.memory, enemy->GetGUID().GetRawValue(), nowMs);
 }
 
 Rules::Record& Note(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs)
@@ -156,14 +185,63 @@ void ForSeerBots(Unit* seen, Player* enemy, SeerFn const& each)
     }
 }
 
-// Calls note(record) for each of them
+// What else asks for the bot's attention: further attackers, low health, a lost control
+uint32 BurdensOf(Player const* bot)
+{
+    SkillReaction::Load load;
+    load.Enemies = static_cast<uint8>(std::min<std::size_t>(bot->getAttackers().size(), 255));
+    load.HealthPct = static_cast<uint8>(bot->GetHealthPct());
+    load.LostControl = bot->HasUnitState(UNIT_STATE_CONTROLLED);
+    return std::min(Pace::BurdensOf(load), MAX_BURDENS);
+}
+
+// Whether the bot notices that an enemy spent a tool: always what hits itself, mostly that of one it fights, less of
+// the others, and less of all under load. One draw per use, so what it missed stays missed
+bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, bool hitsBot, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    if (!Rules::TOOLS[tool].longestS || hitsBot)
+        return true;  // without a clock there is nothing to watch: it only learns that the enemy has it
+    BotSkill const& skill = botAI->GetBotSkill();
+    uint64 const occasion = OccasionOf(enemy, tool, nowMs);
+    bool const mine = bot->GetTarget() == enemy->GetGUID() || enemy->GetTarget() == bot->GetGUID();
+    if (!skill.Uses(mine ? NOTICES_OWN : NOTICES_OTHERS, occasion))
+        return false;
+    for (uint32 burden = BurdensOf(bot); burden; --burden)
+        if (!skill.Uses(NOTICES_LOADED, SplitMix64(occasion + burden)))
+            return false;
+    return true;
+}
+
+void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, uint8 tool, bool hitsBot, uint32 nowMs)
+{
+    bool const notices = Notices(botAI, enemy, tool, hitsBot, nowMs);
+    if (float const weight = Rules::WeightOf(Rules::TOOLS[tool]); weight >= Rules::WEIGHT_LOGGED)
+    {
+        bool const spent = Rules::OnCooldown(Rules::TOOLS[tool], Rules::UseOf(&record, tool), nowMs);
+        bool const seen = Rules::TOOLS[tool].has == Rules::Has::Trained || record.known.test(tool);
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Picture, notices ? "noticed" : "missed",
+                           spent  ? "spent"
+                           : seen ? "ready"
+                                  : "unseen",
+                           weight, {}, Rules::TOOLS[tool].spell);
+    }
+    if (!notices)
+        return;
+    uint32 const draw = static_cast<uint32>(
+        SplitMix64(botAI->GetBot()->GetGUID().GetRawValue() ^ SplitMix64(OccasionOf(enemy, tool, nowMs))) >> 32);
+    Rules::NoteTool(record, tool, nowMs, Rules::OffPct(MindOf(botAI), draw));
+}
+
+// Calls note(botAI, record) for each of them
 template <class NoteFn>
 void ForSeers(Unit* seen, Player* enemy, uint32 nowMs, uint32 spellId, NoteFn const& note)
 {
     ForSeerBots(seen, enemy,
                 [&](PlayerbotAI* botAI)
                 {
-                    note(Note(botAI, enemy, nowMs));
+                    note(botAI, Note(botAI, enemy, nowMs));
+                    Forget(botAI, StoreOf(botAI), nowMs);
                     LOG_DEBUG("playerbots.picture", "Picture: {} saw {} of {} ({}) at {} ms",
                               botAI->GetBot()->GetName(), spellId, enemy->GetName(),
                               seen->IsPlayer() ? "itself" : "its pet", nowMs);
@@ -217,7 +295,7 @@ void NoteLock(Unit* caster, Unit* target, SpellInfo const* info, uint32 nowMs)
     if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(locked); botAI && actor && Shown(locked, caster))
         Habits::Note(HabitsOf(botAI, actor, nowMs), Habit::Interrupts, true);
     ForSeers(locked, locked, nowMs, info->Id,
-             [&](Rules::Record& record) { Rules::NoteLock(record, schools, forMs, nowMs); });
+             [&](PlayerbotAI*, Rules::Record& record) { Rules::NoteLock(record, schools, forMs, nowMs); });
 }
 
 Rules::Form FormOf(Player const* enemy)
@@ -266,7 +344,31 @@ Rules::Weapon WeaponOf(Player const* enemy)
 // An enemy out of sight shows nothing: its style stands on what was seen
 Rules::Look LookOf(Player* bot, Player* enemy)
 {
-    return Shown(bot, enemy) ? Rules::Look{FormOf(enemy), WeaponOf(enemy)} : Rules::Look{};
+    if (!Shown(bot, enemy))
+        return {};
+    return Rules::Look{FormOf(enemy), WeaponOf(enemy),
+                       Rules::DeepMana(enemy->GetMaxPower(POWER_MANA), enemy->GetCreateMana())};
+}
+
+// The controls under which a player can still press a tool
+uint32 UnderOf(uint32 spellId)
+{
+    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return 0;
+    Rules::Press press;
+    press.spell = spellId;
+    press.silenced = info->PreventionType != SPELL_PREVENTION_TYPE_SILENCE;
+    press.stunned = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED);
+    press.fleeing = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING);
+    press.confused = info->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED);
+    press.purges = info->HasAttribute(SPELL_ATTR1_IMMUNITY_PURGES_EFFECT);
+    for (SpellEffectInfo const& effect : info->GetEffects())
+        if (effect.ApplyAuraName == SPELL_AURA_MECHANIC_IMMUNITY)
+            press.immuneKinds |= Rules::KindOfMechanic(effect.MiscValue);
+        else if (effect.ApplyAuraName == SPELL_AURA_SCHOOL_IMMUNITY)
+            press.immuneSchools |= effect.MiscValue & SPELL_SCHOOL_MASK_ALL;
+    return Rules::UnderOf(press);
 }
 
 // The enemy players of the fight that are shown near the bot
@@ -364,7 +466,6 @@ bool EndsStun(uint32 toolSpell)
         case 59752:  // Every Man for Himself
         case 45438:  // Ice Block
         case 642:    // Divine Shield
-        case 48792:  // Icebound Fortitude
         case 1953:   // Blink
             return true;
         default:
@@ -372,7 +473,8 @@ bool EndsStun(uint32 toolSpell)
     }
 }
 
-// Whether the enemy may have a tool ready, by what the bot saw of it; `wanted` picks among the rows
+// Whether the enemy may have a tool ready, by all the bot saw of it, with what its skill let it forget: for what it
+// learns of the enemy's habits, not for a choice in the fight. `wanted` picks among the rows
 template <class RowFn>
 bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn const& wanted)
 {
@@ -385,7 +487,7 @@ bool MayHaveReady(PlayerbotAI* botAI, Player const* enemy, uint32 nowMs, RowFn c
         if (row.has == Rules::Has::Chosen && (!record || !record->known.test(i)))
             continue;
         Rules::Use const* const use = Rules::UseOf(record, static_cast<uint8>(i));
-        if (!use || Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
+        if (!use || use->state == Rules::UseState::Reset || Rules::Since(use->atMs, nowMs) >= row.shortestS * Rules::MS)
             return true;
     }
     return false;
@@ -474,7 +576,7 @@ void OnSpellGo(Player* caster, Spell const* spell)
 
     PerfMonitorScope scope(PerfRow());
     ForSeers(caster, caster, nowMs, spell->GetSpellInfo()->Id,
-             [&](Rules::Record& record) { Rules::NoteTool(record, tool, nowMs); });
+             [&](PlayerbotAI* botAI, Rules::Record& record) { NoteTool(botAI, record, caster, tool, false, nowMs); });
 }
 
 void OnSpellCast(Spell const* spell, Unit* caster)
@@ -522,24 +624,38 @@ void OnSpellCast(Spell const* spell, Unit* caster)
         heals = facts.Heals && info->IsPositive();
         damages = facts.Damages && !info->IsPositive();
     }
-    if (tool == Rules::NO_TOOL)
+    // The spells of a talent tree tell the rest of it
+    uint8 const tree = caster == actor ? Rules::TreeOf(sSpellMgr->GetFirstSpellInChain(info->Id)) : 0;
+    if (tool == Rules::NO_TOOL && !heals && !damages && !tree)
+        return;
+    if (tool == Rules::NO_TOOL && (heals || damages))
     {
-        if (!heals && !damages)
-            return;
         Clock& clock = *actor->CustomData.GetDefault<Clock>(CLOCK_KEY);
         uint32& lastMs = heals ? clock.healMs : clock.damageMs;
         if (getMSTimeDiff(lastMs, nowMs) < TEACH_EVERY_MS)
-            return;
-        lastMs = nowMs;
+        {
+            heals = damages = false;
+            if (!tree)
+                return;
+        }
+        else
+            lastMs = nowMs;
     }
 
     uint64 const receiver = (target ? target : caster)->GetGUID().GetRawValue();
     PerfMonitorScope scope(PerfRow());
     ForSeers(caster, actor, nowMs, info->Id,
-             [&](Rules::Record& record)
+             [&](PlayerbotAI* botAI, Rules::Record& record)
              {
                  if (tool != Rules::NO_TOOL)
-                     Rules::NoteTool(record, tool, nowMs);
+                 {
+                     // The cast is done: what an area spell put on the bot is there
+                     Player const* const bot = botAI->GetBot();
+                     bool const hitsBot = target == bot || bot->HasAura(info->Id, caster->GetGUID());
+                     NoteTool(botAI, record, actor, tool, hitsBot, nowMs);
+                 }
+                 if (tree)
+                     record.tree = tree;
                  if (heals)
                      Rules::NoteHeal(record, info->GetSchoolMask(), receiver, nowMs);
                  if (damages)
@@ -642,6 +758,63 @@ Rules::Back BackOf(PlayerbotAI* botAI, Unit* enemy, uint32 kind)
     return record ? Rules::BackOf(*record, kind, nowMs) : Rules::Back{};
 }
 
+Rules::Mind MindOf(PlayerbotAI* botAI)
+{
+    BotSkill const& skill = botAI->GetBotSkill();
+    return Rules::MindOf(skill.Full() ? 0 : skill.GetAttribute(BotAttribute::Focus));
+}
+
+Rules::UnderMasks const& UnderMasks()
+{
+    static Rules::UnderMasks const masks = []
+    {
+        Rules::UnderMasks made{};
+        for (std::size_t i = 0; i < made.size(); ++i)
+            made[i] = UnderOf(Rules::TOOLS[i].spell);
+        return made;
+    }();
+    return masks;
+}
+
+uint32 ImmuneTo(PlayerbotAI* botAI, Unit* enemy)
+{
+    if (!Shown(botAI->GetBot(), enemy))
+        return 0;
+    uint32 kinds = enemy->HasAura(FEAR_WARD) ? Rules::Fear : 0;
+    for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
+        if (!effect->GetBase()->IsPassive())
+            kinds |= Rules::KindOfMechanic(effect->GetMiscValue());
+    // a mask: every loss of control and movement
+    for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY_MASK))
+        if (!effect->GetBase()->IsPassive())
+            kinds |= Rules::LOSS_OF_CONTROL | Rules::Root | Rules::Snare;
+    // Ice Block keeps off the schools by two effects
+    uint32 schools = 0;
+    for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_SCHOOL_IMMUNITY))
+        if (!effect->GetBase()->IsPassive())
+            schools |= effect->GetMiscValue() & SPELL_SCHOOL_MASK_ALL;
+    if (schools == SPELL_SCHOOL_MASK_ALL)
+        kinds |=
+            Rules::LOSS_OF_CONTROL | Rules::Silence | Rules::Interrupt | Rules::Root | Rules::Snare | Rules::Disarm;
+    else if ((schools & SPELL_SCHOOL_MASK_MAGIC) == SPELL_SCHOOL_MASK_MAGIC || enemy->HasAura(CLOAK_OF_SHADOWS) ||
+             enemy->HasAura(ANTI_MAGIC_SHELL))
+        kinds |= Rules::Fear;  // those of players are spells
+    return kinds;
+}
+
+Rules::Foresight Foresee(PlayerbotAI* botAI, Unit* enemy, Rules::Ask const& ask)
+{
+    Player* const player = PlayerOf(enemy);
+    if (!player)
+        return {};
+    uint32 const nowMs = getMSTime();
+    BotSkill const& skill = botAI->GetBotSkill();
+    uint64 const occasion = player->GetGUID().GetRawValue();
+    Rules::Expects const expects{skill.Uses(EXPECTS_MEDALLION, occasion), skill.Uses(EXPECTS_TALENTS, occasion)};
+    return Rules::Foresee(EnemyOf(player), LookOf(botAI->GetBot(), player), RecordOf(botAI, player, nowMs), ask,
+                          UnderMasks(), expects, nowMs);
+}
+
 Rules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy)
 {
     Player* const player = PlayerOf(enemy);
@@ -682,6 +855,62 @@ Cast RunningCast(PlayerbotAI* botAI, Unit* enemy)
     if (!Shown(botAI->GetBot(), enemy) || !ReadInterruptBar(enemy, bar))
         return {};
     return Cast{bar.Info, bar.CastMs, bar.ElapsedMs, bar.Cast->m_targets.GetUnitTargetGUID()};
+}
+
+bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info)
+{
+    constexpr uint32 ANTI_MAGIC_SHELL = 48707;
+
+    Player* const bot = botAI->GetBot();
+    Player* const player = PlayerOf(enemy);
+    bool const magic = info && info->DmgClass == SPELL_DAMAGE_CLASS_MAGIC;
+    if (!player || (!magic && (!info || info->DmgClass != SPELL_DAMAGE_CLASS_RANGED)) || info->IsPositive() ||
+        info->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || bot->IsFriendlyTo(player) || !Shown(bot, player))
+        return false;
+
+    // The reaction is drawn by the second the shield went up, so that every check gets the same one
+    auto const seen = [&](Aura const* aura)
+    {
+        if (!aura || aura->IsPassive() || aura->GetMaxDuration() <= 0)
+            return false;
+        BotSkill& skill = botAI->GetBotSkill();
+        uint32 const ageMs = static_cast<uint32>(std::max(aura->GetMaxDuration() - aura->GetDuration(), 0));
+        return skill.Full() || ageMs >= skill.Reactions().DrawMs(
+                                            {SkillReaction::Kind::Aura, player->GetGUID().GetRawValue(),
+                                             aura->GetSpellInfo()->Id, static_cast<uint32>(aura->GetApplyTime()), 0});
+    };
+    uint32 const schools = info->GetSchoolMask();
+    auto const shows = [&](AuraType type, bool bySchool, int32 sign)
+    {
+        for (AuraEffect const* effect : player->GetAuraEffectsByType(type))
+            if (sign * effect->GetAmount() >= Rules::SHIELD_SHARE_PCT &&
+                (!bySchool || (static_cast<uint32>(effect->GetMiscValue()) & schools)) && seen(effect->GetBase()))
+                return true;
+        return false;
+    };
+
+    uint8 shields = 0;
+    if (shows(SPELL_AURA_DEFLECT_SPELLS, false, 1))
+        shields |= Rules::Deflects;
+    if (magic)
+    {
+        if (shows(SPELL_AURA_REFLECT_SPELLS, false, 1) || shows(SPELL_AURA_REFLECT_SPELLS_SCHOOL, true, 1))
+            shields |= Rules::Reflects;
+        if (shows(SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE, true, -1))
+            shields |= Rules::Repels;
+        if (seen(player->GetAura(ANTI_MAGIC_SHELL)))
+            shields |= Rules::Soaks;
+    }
+    if (!shields)
+        return false;
+    bool const behind = !player->HasInArc(static_cast<float>(M_PI), bot) || player->HasUnitState(UNIT_STATE_STUNNED);
+    // as Spell::m_canReflect
+    bool const straight = info->IsAffectingArea() || info->HasAttribute(SPELL_ATTR0_IS_ABILITY) ||
+                          info->HasAttribute(SPELL_ATTR1_NO_REFLECTION);
+    bool const sure = info->HasAttribute(SPELL_ATTR3_ALWAYS_HIT) || info->HasAttribute(SPELL_ATTR7_NO_ATTACK_MISS);
+    bool const strips = info->HasEffect(SPELL_EFFECT_DISPEL) || info->HasEffect(SPELL_EFFECT_STEAL_BENEFICIAL_BUFF) ||
+                        info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
+    return Rules::TurnsAway(shields, {magic, straight, behind, sure, strips});
 }
 
 bool ShownBurst(PlayerbotAI* botAI, Unit* enemy) { return Shown(botAI->GetBot(), enemy) && ShowsBurst(enemy); }

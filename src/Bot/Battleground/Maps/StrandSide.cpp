@@ -147,9 +147,18 @@ private:
         if (attack == 1 || attack == 2)
             rules.GraveyardHands = (attack - 1) * 2;
         else if (attack == 3)
-            rules.SecondLaneHands = 4;
-        else if (attack == 4 || attack == 5)
-            rules.CompanyHands = attack == 4 ? 10 : 0;
+            rules.SecondLaneHands = 0;
+        else if (attack == 4)
+            rules.CompanyHands = 10;
+        // As it was before: each goes at once, and all on one lane
+        else if (attack == 5)
+        {
+            rules.CompanyHands = 0;
+            rules.SecondLaneHands = 0;
+        }
+        // Bombs alone
+        else if (attack == 6)
+            rules.CrewHands = 0;
 
         return rules;
     }

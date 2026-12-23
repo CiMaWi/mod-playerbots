@@ -74,7 +74,7 @@ struct Rules
     float LaneStick = 8.0f;  // and the gate the company is at already
     float OnFootSeconds = 45.0f;
     int CompanyHands = 6;     // at most so many gather before they go to a gate with the engines; 0: each goes at once
-    int SecondLaneHands = 0;  // so many keep the other lane busy; 0: nobody
+    int SecondLaneHands = 4;  // so many keep the other lane busy; 0: nobody
     int HunterShare = 3;      // one in so many of the defenders goes for an engine near a gate
     int SallyHands = 9;       // at most so many gather behind the gate before they go out; 0: each goes at once
     bool SalliesOut = true;   // the guards of a gate meet who shoots at it instead of waiting behind it
@@ -268,8 +268,8 @@ private:
         if (!most || !hands)
             return std::nullopt;
 
-        float const near = Straight(from, goal) - passed;
-        int const onTheWay = Group(gate, [&](Member const& member) { return Straight(member.At, goal) < near; });
+        float const closer = Straight(from, goal) - passed;
+        int const onTheWay = Group(gate, [&](Member const& member) { return Straight(member.At, goal) < closer; });
         Gathering& gathering = _gatherings[gate];
         if (onTheWay >= (gathering.LeftMs ? gathering.Fewest : std::min(few, hands)) ||
             (gathering.LeftMs && _state.NowMs - *gathering.LeftMs < setsOut))

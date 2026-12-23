@@ -107,6 +107,14 @@ inline std::uint32_t AsksPriceEach(AuctionIndex::ItemEntry const* entry)
     return entry && OpenAskedUnits(*entry) && !entry->typical.sample ? AskedEach(entry->unmet) : 0;
 }
 
+// The least a seller believes a unit of an item is worth under economy EC53's rule (EC.21; AuctionRules::AskInput::
+// askedEach), read by the market simulation alone: the asks' median limit while asks stand that no offer answers, sold
+// before or not; 0 otherwise
+inline std::uint32_t OpenAsksEach(AuctionIndex::ItemEntry const* entry)
+{
+    return entry && OpenAskedUnits(*entry) ? AskedEach(entry->unmet) : 0;
+}
+
 struct View
 {
     std::shared_ptr<AuctionIndex::Snapshot const> snapshot;  // null: no market
@@ -117,6 +125,9 @@ struct View
     // Profession coverage WPC18: per disenchant group (an item's DisenchantID), the lowest typical unit price of a
     // green of the group in the snapshot (SkillPathLive.cpp GreenPrices, once per snapshot); null: none
     std::shared_ptr<std::unordered_map<std::uint32_t, std::uint32_t> const> greens{};
+    // Economy EC53: what a unit is expected to fetch follows the asks no offer answers (ProceedsOf). Only
+    // the market simulation sets it
+    bool sellersSeeAsks{false};
 
     [[nodiscard]] bool Empty() const { return !snapshot || snapshot->items.empty(); }
 
@@ -160,13 +171,15 @@ struct View
 
     // The sale side (PLAN 3.7): what one unit of an item is expected to fetch listed (ProceedsEach) in a lot of its
     // stack, at most MAX_LOT; 0 without a market or a typical price, when the vendor pays as much, or for an item never
-    // listed. Yields carry it as Gather::Yield::otherCopper, the disenchant outlet as its other buyer's price
+    // listed. Yields carry it as Gather::Yield::otherCopper, the disenchant outlet as its other buyer's price. With
+    // sellersSeeAsks at least what a lot for the open asks fetches at their price (AskedOf), as the seller believes it
     [[nodiscard]] double ProceedsOf(std::uint32_t item, std::uint32_t sellPrice) const
     {
         AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
         if (!entry || (vendorOnly && vendorOnly(item)))
             return 0.0;
-        return ProceedsEach(entry->typical, entry->record, sellPrice, LotOf(item), fees, config);
+        double const typical = ProceedsEach(entry->typical, entry->record, sellPrice, LotOf(item), fees, config);
+        return sellersSeeAsks ? std::max(typical, AskedOf(item, sellPrice)) : typical;
     }
 
     // A product without a typical price (AH11g): what one unit fetches as a crafter's first lot of it (FirstLotEach,

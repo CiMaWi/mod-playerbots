@@ -1949,6 +1949,10 @@ bool BGTactics::moveToStart(bool force)
 bool BGTactics::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
+    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
+    if (bg && bg->GetBgTypeID(true) == BATTLEGROUND_AV && getName() == "check flag")
+        return PlaceHold::CapturedBy(bot) || PressesFlag();
+
     return !(bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && getName() == "move to objective");
 }
 
@@ -1991,7 +1995,7 @@ bool WsgObjectiveRouteAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
-                  bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
+                  bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false, false, true) &&
                   !PlayerHasFlag::Stays(botAI) &&
                   (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
@@ -2105,7 +2109,7 @@ bool WsgEscortFollowAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bg->GetStatus() != STATUS_IN_PROGRESS || !bot->IsAlive() ||
-        bot->IsImmobilizedState() || bot->IsNonMeleeSpellCast(false))
+        bot->IsImmobilizedState() || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     if (!context->GetValue<ObjectGuid>("wsg follow carrier")->Get().IsEmpty())
         return true;
@@ -2164,7 +2168,7 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
     Battleground* bg = player->GetBattleground();
     if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS)
         return false;
-    if (player->IsNonMeleeSpellCast(false))
+    if (player->IsNonMeleeSpellCast(false, false, true))
         return true;
     if (!botAI->IsHeal(player))
         return false;
@@ -4897,12 +4901,6 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     if (bgType == BATTLEGROUND_RB)
         bgType = bg->GetBgTypeID(true);
 
-    // In Alterac the walk to the objective captures; this action is for one who presses the banner while others fight
-    constexpr uint32 captureTime = 11000;
-    bool const isPressing = _pressedMs && GetMSTimeDiffToNow(_pressedMs) < captureTime;
-    if (bgType == BATTLEGROUND_AV && getName() == "check flag" && !isPressing && !PressesFlag())
-        return false;
-
     // Initialize vectors for nearby objects and players
     GuidVector closeObjects;
     GuidVector closePlayers;
@@ -5378,7 +5376,7 @@ bool BGTactics::teamFlagTaken()
 bool BGTactics::ClearObsoleteWsgFollow()
 {
     Battleground* bg = bot->GetBattleground();
-    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bot->IsNonMeleeSpellCast(false))
+    if (!bg || bg->GetBgTypeID(true) != BATTLEGROUND_WS || bot->IsNonMeleeSpellCast(false, false, true))
         return false;
     Value<ObjectGuid>* ownership = context->GetValue<ObjectGuid>("wsg follow carrier");
     ObjectGuid guid = ownership->Get();
@@ -5413,7 +5411,7 @@ bool BGTactics::ClearObsoleteWsgFollow()
 
 bool BGTactics::protectFC()
 {
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return false;
 
     Battleground* bg = bot->GetBattleground();

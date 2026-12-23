@@ -631,12 +631,15 @@ inline void StandWorked(std::uint8_t& refusals)
         refusals = 0;
 }
 
-// A refusal on an order: true when it closes the need and no other need of its quest closed before (the failure row
-// is the quest's, once per order)
-inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
+// Closes a need for its order, which goes on with its other needs: one whose targets give no stand point
+// (StandRefused), whose use cannot be done (no item, refused) or whose trigger gave nothing
+// (QuestExec::ExploreAct::Tried). True when no other need of its quest closed before (a quest given up for it has one
+// failure row per order). A closed need is worked no more, so the finds stop and every order still ends (End)
+inline bool CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
 {
-    if (need >= open.size() || !StandRefused(open[need].refusals))
+    if (need >= open.size())
         return false;
+    open[need].refusals = STAND_REFUSALS;
     for (std::size_t at = 0; at < open.size(); ++at)
         if (at != need && open[at].quest == open[need].quest && StandClosed(open[at].refusals))
             return false;
@@ -695,16 +698,6 @@ inline std::optional<std::size_t> PickTrigger(std::span<TriggerSpot const> spots
         }
     }
     return best;
-}
-
-// A trigger entered and sent whose quest stayed unexplored (QuestExec::ExploreAct::Tried) closes its need for the
-// order, which goes on with its other needs; no quest is given up for it (the one-quest executor tries its next
-// place). The walk's stalls count as a target's do (StandRefused). A closed need is worked no more, so the walk's
-// finds stop and every order still ends (End)
-inline void CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
-{
-    if (need < open.size())
-        open[need].refusals = STAND_REFUSALS;
 }
 
 // Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), of

@@ -29,6 +29,9 @@ static bool StepMayGain(PlayerbotAI* botAI, Player* bot, Unit* enemy)
 bool EnemyTooCloseForSpellTrigger::IsActive()
 {
     Unit* enemy = Steering::BackEnemy(botAI);
+    if (Steering::HeldNear(bot, enemy))
+        return true;
+
     return enemy && StepMayGain(botAI, bot, enemy) && enemy->GetObjectSize() <= 10.0f &&
            enemy->IsWithinCombatRange(bot, MIN_MELEE_REACH);
     //     Unit* target = AI_VALUE(Unit*, "current target");
@@ -88,7 +91,8 @@ bool EnemyTooCloseForAutoShotTrigger::IsActive()
     if (!enemy)
         return false;
 
-    return !TrapToCast(botAI, bot, enemy) && StepMayGain(botAI, bot, enemy) && bot->IsWithinMeleeRange(enemy);
+    return !TrapToCast(botAI, bot, enemy) &&
+           (Steering::HeldNear(bot, enemy) || (StepMayGain(botAI, bot, enemy) && bot->IsWithinMeleeRange(enemy)));
 
     // if (target->GetTarget() == bot->GetGUID() && !bot->GetGroup() && !target->HasUnitState(UNIT_STATE_ROOT) &&
     // GetSpeedInMotion(target) > GetSpeedInMotion(bot) * 0.65f)

@@ -12,6 +12,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -46,6 +47,7 @@ Player* AtHand(Player* bot)
 bool AttackerAtHandTrigger::IsActive()
 {
     return bot->GetCombatManager().HasPvPCombat() &&
+           Tune::Value(botAI, Tune::Key::HoldOff, !bot->InBattleground()) &&
            WorldPvp::SinceHeldOff(botAI, getMSTime()) >= HinderRules::AGAIN_MS && AtHand(bot) &&
            PlayerbotAI::IsRanged(bot, true);
 }

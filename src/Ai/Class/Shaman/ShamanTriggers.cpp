@@ -16,10 +16,12 @@
 #include "EnemyPicture.h"
 #include "InstanceScript.h"
 #include "ItemTemplate.h"
+#include "Live.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ReachRule.h"
+#include "ShamanActions.h"
 #include "Timer.h"
 #include "TotemRecallRules.h"
 #include "TotemsShamanStrategy.h"
@@ -439,6 +441,11 @@ bool EarthSlotFreeTrigger::IsActive()
 {
     Creature* const totem = bot->GetMap()->GetCreature(bot->m_SummonSlot[SUMMON_SLOT_TOTEM_EARTH]);
     return !totem || !totem->IsAlive() || !IsOneOf(STONECLAW_TOTEM, totem->GetUInt32Value(UNIT_CREATED_BY_SPELL));
+}
+
+bool StoneclawShieldTrigger::Shields(Player* bot)
+{
+    return bot->HasAura(SPELL_GLYPH_OF_STONECLAW_TOTEM) && Live::FightsPlayers(bot);
 }
 
 bool CastToGroundTrigger::IsActive() { return EnemyPicture::CastToGround(botAI); }

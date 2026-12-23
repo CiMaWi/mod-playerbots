@@ -102,6 +102,12 @@ void TestEngines()
     tasks = Isle::Tasks(Army(40, {500, 0}), field);
     Check(Find(tasks, TaskKind::Relieve, WORKSHOP) && !Find(tasks, TaskKind::Escort, Isle::GATE),
           "an engine place under assault is won back first");
+    Check(Find(tasks, TaskKind::Relieve, WORKSHOP)->Wanted > 15, "most win back the only one with engines");
+    SideState outnumbered = Army(40, {500, 0});
+    outnumbered.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y < 1 ? 30 : 0), 0, 0, 0}; };
+    tasks = Isle::Tasks(outnumbered, field);
+    Check(!Find(tasks, TaskKind::Relieve, WORKSHOP) && Find(tasks, TaskKind::Take, DOCKS)->Wanted > 15,
+          "against too many most go for the other one");
 }
 
 void TestKeeps()

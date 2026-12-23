@@ -55,8 +55,7 @@ public:
 };
 
 // "cc ready" -> "team cc": the bot's CC (PickCc over its known, ready rows) on the team's CC target: the moon in an
-// arena; elsewhere, or in an arena without a moon, the strongest enemy of "fight enemies" other than the bot's own
-// target and the skull
+// arena; elsewhere, or in an arena without a moon, the enemy player that ControlChoice.h picks
 class TacticCcStrategy : public Strategy
 {
 public:

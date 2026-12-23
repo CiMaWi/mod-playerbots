@@ -807,7 +807,7 @@ bool PlayerbotAIConfig::Initialize()
             "server.loading",
             "Playerbots.BotActiveAlone / Playerbots.botActiveAloneSmartScale: ignored: every bot is always active");
     {
-        // The attribute model (BotAttributes.h); factorised here, so also at .playerbots rndbot reload. Loading and
+        // The attribute model (BotAttributes.h); factorised here, once at startup. Loading and
         // Spread are config table rows (SkillConfig.cpp); the correlations stay code.
         std::string const prefix = "Playerbots.Skill.Attributes.";
         BotAttributeParams& attributes = SkillAttributes;

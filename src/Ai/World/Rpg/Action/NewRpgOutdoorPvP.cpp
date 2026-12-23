@@ -675,7 +675,7 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
     // The click's answer is the aura, seen by the next tick; the cast may be broken by a hit, so it tries again
     if (data.actedMs)
     {
-        if (bot->IsNonMeleeSpellCast(false) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
+        if (bot->IsNonMeleeSpellCast(false, false, true) || getMSTimeDiff(data.actedMs, now) < ACT_AGAIN_MS)
             return true;
         data.actedMs = 0;
         return ++data.tries < TAKE_TRIES || passOver();
@@ -1030,7 +1030,7 @@ bool NewRpgOutdoorPvpAction::ThrowBomb(Visit& data, Objectives::AreaRow const& r
     if (!bomb || bot->GetAreaId() != row.garrison.area)
         return ForceToWait(LOOK_MS);
     // The last one is not off its hand yet
-    if (bot->IsNonMeleeSpellCast(false))
+    if (bot->IsNonMeleeSpellCast(false, false, true))
         return ForceToWait(BOMB_MS / 2);
     // The bombs have a cooldown (2 s); a try within it is refused and costs the tick
     if (uint32 const left =
