@@ -166,16 +166,28 @@ private:
     static Alterac::Rules NumbersOf(uint8 variant)
     {
         Alterac::Rules rules;
-        // Whoever has nothing better goes for their captain first
-        if (variant == 1)
-            rules.CaptainHands = 40;
-        // Whoever rides back goes in one strong group
-        else if (variant >= 2)
+        switch (variant)
         {
-            rules.RecallHands = 20;
-            rules.RecallMost = 0.6f;
-            rules.RecallsAsOne = true;
-            rules.TowersFirst = variant == 3;
+            case 1:  // whoever has nothing better goes for their captain first
+                rules.CaptainHands = 40;
+                break;
+            case 2:  // whoever rides back goes in one strong group
+                rules.RecallHands = 20;
+                rules.RecallMost = 0.6f;
+                rules.RecallsAsOne = true;
+                break;
+            case 3:
+                rules.TowersFirst = true;
+                break;
+            case 4:  // the numbers before the tuning rounds, with company:0
+                rules.MiddleHands = 5;
+                rules.CaptainHands = 13;
+                rules.CaptainGuards = 0;
+                rules.Window = 2;
+                rules.FirmYards = 0.0f;
+                break;
+            default:
+                break;
         }
 
         return rules;
