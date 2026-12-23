@@ -83,7 +83,7 @@ public:
         field.Mine = PointOf(bg, MINE_CAPTAINS[team]).value_or(MINES[team]);
         field.MineIsOurs = match.GetMineOwner(MINE_NUMBERS[team]) == team;
         field.Left = match.GetReinforcements(team);
-        state.Extra = Alterac::Tasks(state, field);
+        state.Extra = Alterac::Tasks(state, field, NumbersOf(_rules[team].Variant));
         return {};
     }
 
@@ -118,6 +118,20 @@ public:
     }
 
 private:
+    static Alterac::Rules NumbersOf(uint8 variant)
+    {
+        Alterac::Rules rules;
+        // One place after the other, with all who are free
+        if (variant == 1)
+        {
+            rules.Window = 1;
+            rules.MiddleHands = 2;
+            rules.CaptainHands = 20;
+        }
+
+        return rules;
+    }
+
     Alterac::Node NodeOf(BattlegroundAV const& match, BG_AV_Nodes number, TeamId team) const
     {
         PlaceWatch const& watch = _nodes[number];

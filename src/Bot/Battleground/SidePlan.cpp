@@ -451,7 +451,7 @@ void SidePlan::SetOutTogether(OneSide& side, SideState const& state, int least) 
         if (!task || !member.Alive || member.Human || member.Drives)
             continue;
 
-        if ((task->Key.Kind == TaskKind::Escort && task->Key.Place != NO_PLACE) ||
+        if ((task->Key.Kind == TaskKind::Escort && task->Key.Place != NO_PLACE) || task->Key.Kind == TaskKind::Take ||
             task->Key.Kind == TaskKind::BossGroup)
             goers.push_back({member.Id, member.At, task->At});
     }

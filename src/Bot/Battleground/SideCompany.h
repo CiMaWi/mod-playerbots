@@ -13,8 +13,8 @@
 
 #include "SideTypes.h"
 
-// Those who go with engines or for a commander fall one by one when each of them walks back alone. So who stands up far
-// from the group waits where they stand for the others who do, and they set out together
+// Those who go for a far place, with engines or for a commander fall one by one when each of them walks back alone. So
+// who stands up far from the group waits where they stand for the others who do, and they set out together
 namespace BgSide
 {
 constexpr float COMPANY_RADIUS = 40.0f;
