@@ -72,9 +72,8 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
 // spell
 struct Answers
 {
-    bool selfTool = false;      // one that works inside the hold
-    bool selfToolFree = false;  // one that works once the bot is free
-    bool selfAnswer = false;    // the same, or the bot heals
+    bool selfTool = false;      // an instant one that works inside the hold
+    bool selfAnswer = false;    // one that works once the bot is free, or the bot heals
     bool mateAnswer = false;    // a heal, a protection, a control or an interrupt for a mate
     bool mateTool = false;      // a protection
     uint32 selfSpell = 0;       // the first of selfTool

@@ -43,6 +43,7 @@ constexpr float HELD_DEATH_S = 2.0f;   // what was left of a control at a death 
 constexpr float IDLE_SECONDS = 6.0f;   // a group that lives longer needs no break
 constexpr float HEALER_RANGE = 35.0f;  // the reach of a heal, a step less
 constexpr float LIVE_MOST_S = 30.0f;   // a longer reading counts as this
+constexpr uint32 HIT_BEFORE_MS = 1500;
 constexpr uint32 BIG_WATCH_MS = 3000;  // the time after a big press
 constexpr uint32 SPELL_PVP_TRINKET = 42292;
 
@@ -251,7 +252,7 @@ void SurvivalWatch::Tick(PlayerbotAI* botAI)
     }
     Survival::Answers const ready = Survival::ReadyAnswers(botAI, held.type, held.spellId);
     // a healer's own heals are no answer that waits: only the tools of the table
-    bool const due = liveS < DUE_SECONDS && (held.spellId ? ready.selfTool : ready.selfToolFree);
+    bool const due = liveS < DUE_SECONDS && ready.selfTool;
     state.readySpell = ready.selfSpell;
     if (!due)
         state.readySince = 0;
@@ -298,7 +299,10 @@ void SurvivalWatch::Cast(PlayerbotAI* botAI, uint32 spellId)
                            {{"health", botAI->GetBot()->GetHealthPct()}}, spellId);
         state.bigMs = std::max<uint32>(getMSTime(), 1);
         state.bigSpell = spellId;
-        state.bigNeeded = false;
+        // the enemies leave an immune bot alone, so who was at it at the press counts
+        ItemUse::BotUsable const* const usable = botAI->botUsable.get();
+        state.bigNeeded = Survival::PlayersOn(botAI->GetBot()) ||
+                          (usable && usable->loss.HitSince(state.bigMs - std::min(state.bigMs, HIT_BEFORE_MS)));
     }
     else if (!PlayerbotAI::IsHeal(botAI->GetBot()))
         botAI->CountTactic(TacticCounter::SvSmall);

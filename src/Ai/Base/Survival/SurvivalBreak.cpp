@@ -222,8 +222,8 @@ Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold, uint32 holdSpellId)
         AnswerRules::Tool const tool = ToolOf(spellId);
         if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare) || Barred(bot, spellId))
             continue;
-        held.selfAnswer = held.selfToolFree = true;
-        if (!held.selfTool && WorksIn(bot, spellId, hold, holdSpellId))
+        held.selfAnswer = true;
+        if (!held.selfTool && tool.instant && WorksIn(bot, spellId, hold, holdSpellId))
         {
             held.selfTool = true;
             held.selfSpell = spellId;
