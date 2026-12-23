@@ -260,7 +260,7 @@ struct Reader
         { return EnemyPicture::Foresee(botAI, player, {kinds, 0, EnemyPictureRules::Whom::Itself}).chance; };
         foe.noBreaker = chance(BreakControl) == Chance::Spent;
         foe.spent = foe.noBreaker || chance(Defence | Immunity) == Chance::Spent;
-        foe.answers = chance(Defence | Immunity | Escape) >= Chance::Expected;
+        foe.answers = chance(Defence | Immunity | Escape) >= Chance::MayBe;
     }
 
     Rules::Member Read(Store const& store, std::size_t index, bool mate) const
@@ -284,8 +284,9 @@ struct Reader
         {
             member.heldS = HeldS(player, true);
             // An interrupt keeps it from its heals as well
-            if (!mate &&
-                (EnemyPicture::LockedSchools(botAI, player) & (SPELL_SCHOOL_MASK_HOLY | SPELL_SCHOOL_MASK_NATURE)))
+            constexpr SpellSchoolMask HEALS = SpellSchoolMask(SPELL_SCHOOL_MASK_HOLY | SPELL_SCHOOL_MASK_NATURE);
+            if (mate ? player->GetSpellHistory()->IsSchoolLocked(HEALS)
+                     : (EnemyPicture::LockedSchools(botAI, player) & HEALS) != 0)
                 member.heldS = std::max(member.heldS, LOCKED_S);
         }
         bool const signs = form == Rules::Form::Signs;
