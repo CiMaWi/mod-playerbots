@@ -98,11 +98,20 @@ void OfEvent(uint32 event, Sources& sources)
             sources.emplace_back(step.TempSummonCreature.CreatureEntry, false);
 }
 
+// The spells of quest items whose only effect a core script replaces by casting the summon (spell_item.cpp): the data
+// names no summon there. Spell of the item, spell its script casts
+constexpr std::array<std::pair<uint32, uint32>, 1> SCRIPTED_SUMMONS = {{
+    {61122, 55038},  // item 40971
+}};
+
 void OfSpell(uint32 spellId, Sources& sources, uint32 depth = SPELL_DEPTH)
 {
     SpellInfo const* const info = spellId && depth ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
     if (!info)
         return;
+    for (auto const& [spell, cast] : SCRIPTED_SUMMONS)
+        if (spell == spellId)
+            OfSpell(cast, sources, depth - 1);
     for (SpellEffectInfo const& effect : info->GetEffects())
     {
         uint32 const value = effect.MiscValue > 0 ? static_cast<uint32>(effect.MiscValue) : 0;
