@@ -228,8 +228,9 @@ void RecordCalculatePath(PathGenerator::PathCall const& call)
 // By the caller (PathGenerator::SetCaller; pathing PA158, the words of SearchBound.h): "CornerPath::FindPath cut
 // <caller>" (a search cut at the node limit), "CornerPath::FindPath bound <caller>" (a bounded caller's search that
 // found no way within the search bound) and "CornerPath::FindPath range <caller>" (a bounded caller over the range:
-// no search ran, and it counts in no other row). Every search also counts in "CornerPath::FindPath by <caller>"
-// (its time) and "CornerPath::FindPath nodes by <caller>".
+// no search ran, and it counts in no other row; a creature's first refused chase, which ends it, counts in
+// "CornerPath::FindPath range answer chase" instead, pathing-2 PB47a). Every search also counts in
+// "CornerPath::FindPath by <caller>" (its time) and "CornerPath::FindPath nodes by <caller>".
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
     namespace CP = Acore::CornerPath;
@@ -277,7 +278,10 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     std::size_t const caller = std::size_t(search.caller);
     if (search.refused)
     {
-        if (PerformanceData* data = KeptCallerRow(rangeRows[caller], "range", search.caller))
+        static std::atomic<PerformanceData*> answerRows[CP::CALLER_COUNT]{};
+        PerformanceData* const data = search.answer ? KeptCallerRow(answerRows[caller], "range answer", search.caller)
+                                                    : KeptCallerRow(rangeRows[caller], "range", search.caller);
+        if (data)
             data->Record(0);
 
         return;
