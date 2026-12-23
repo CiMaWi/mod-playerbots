@@ -1000,18 +1000,11 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
                 currentSpell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
         }
     }
-    else if (NewRpgErrandsAction::HoldTameChannel(this))
+    else if (bool tame = NewRpgErrandsAction::HoldTameChannel(this); tame || NewRpgDoQuestAction::UseInFight(this))
     {
-        // Tame Beast cast again in the fight of the beast that broke its channel (its stun or knockback, WU21b-2)
+        // Tame Beast cast again after the beast broke its channel (WU21b-2), or a quest item on the foe made weak
         YieldThread(bot, GetReactDelay());
-        NoteReturn(this, "tame_recast");
-        return true;
-    }
-    else if (NewRpgDoQuestAction::UseInFight(this))
-    {
-        // A quest item used on the foe the fight made weak
-        YieldThread(bot, GetReactDelay());
-        NoteReturn(this, "quest_use_in_fight");
+        NoteReturn(this, tame ? "tame_recast" : "quest_use_in_fight");
         return true;
     }
 
