@@ -3986,7 +3986,10 @@ void KeepStand(PlayerbotAI* botAI, Player* bot, Store& store, FightPlaceRules::W
                 ? FightStandRules::ThreatsOf({foes.data(), foeCount}, f.idle ? 0 : f.anchorId, threats)
                 : 0;
         for (std::size_t i = 0; i < threatCount; ++i)
+        {
             threats[i].meleeYards = Tune::Value(botAI, Tune::Key::KeepOffMelee, threats[i].meleeYards);
+            threats[i].spellYards = Tune::Value(botAI, Tune::Key::KeepOffSpell, threats[i].spellYards);
+        }
         // The whole of the decision to give the own cast up: what comes takes control, and nobody needs the bot (§1.5)
         f.mayBreakOwn = f.cast.control && !f.needed;
         shut = StandShut(botAI, bot, store, me, now);
