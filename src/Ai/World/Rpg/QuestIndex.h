@@ -279,6 +279,7 @@ struct QuestObjective
     // WT36a: an item objective met when the quest is taken: the quest's start item, or a reward of a quest that must be
     // rewarded first (a delivery, a chain's carried item); the feed's capability refusal does not count it open
     bool given{false};
+    bool trade{false};  // an item objective whose item only other players have (QuestTradeRules.h): no place of its own
     // An item objective's whose sources no spawn holds: the act that brings them out; its `seek` and `seekObjects` are
     // those sources, its areas the act's places
     QuestBring bring{};
@@ -446,8 +447,9 @@ struct QuestGather
     std::uint32_t unresolved{0};  // places without a zone
     // the acts that bring a hidden source of a quest item out
     std::vector<BringFact> brings;
-    std::vector<SellFact> sells;  // the vendors of the quests' items
-    std::vector<MakeFact> makes;  // the quests' items made in the bags
+    std::vector<SellFact> sells;               // the vendors of the quests' items
+    std::vector<MakeFact> makes;               // the quests' items made in the bags
+    std::unordered_set<std::uint32_t> traded;  // the quests' items that players can sell each other
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -669,7 +671,7 @@ inline std::optional<std::uint32_t> ObjectivesMap(QuestRecord const& quest)
     std::optional<std::uint32_t> map;
     for (QuestObjective const& objective : quest.objectives)
     {
-        if (objective.kind == ObjectiveKind::Turnin || objective.given)
+        if (objective.kind == ObjectiveKind::Turnin || objective.given || objective.trade)
             continue;
         if (objective.areas.empty())
             return std::nullopt;
@@ -716,7 +718,7 @@ public:
         index.BuildPlaces(std::move(input.places), input.relations);
         index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
         index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings,
-                              input.sells, input.makes);
+                              input.sells, input.makes, input.traded);
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
@@ -916,7 +918,8 @@ private:
     // their POIs; area triggers make Explore objectives and the turn-in POI a Turnin objective
     void BuildObjectives(std::vector<TargetSpawn> targets, std::vector<PoiInput> pois,
                          std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings,
-                         std::vector<SellFact> const& sells, std::vector<MakeFact> const& makes)
+                         std::vector<SellFact> const& sells, std::vector<MakeFact> const& makes,
+                         std::unordered_set<std::uint32_t> const& traded)
     {
         auto const targetLess = [](TargetSpawn const& a, TargetSpawn const& b)
         {
@@ -1376,11 +1379,15 @@ private:
                     if (UseSpell const* spell = uses.Spell(rule->spellId);
                         spell && spell->explores == quest.id && rule->objective < quest.objectives.size())
                         quest.event = QuestEvent::None;
-            // An item that nothing above gives a place, or only a point of interest: bought
+            // An item that nothing above gives a place, or only a point of interest: bought from a vendor, else from
+            // other players
             for (QuestObjective& objective : quest.objectives)
                 if (objective.kind == ObjectiveKind::Item && !objective.given && !objective.sourceKinds &&
                     objective.use == UseHow::None && objective.bring.how == BringHow::None)
+                {
                     placeBuy(quest, objective);
+                    objective.trade = objective.bring.how == BringHow::None && traded.count(objective.target) != 0;
+                }
             addFetches(quest, std::move(parts));
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
             // scene's creature) there is no talk to go to, and an event stays refused

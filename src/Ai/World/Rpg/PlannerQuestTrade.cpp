@@ -1,0 +1,114 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// The traded items of the bot's quests (QuestTradeRules.h): what it lacks, read from its log, bags and mail
+
+#include "PlannerQuestTrade.h"
+
+#include <algorithm>
+#include <memory>
+#include <vector>
+
+#include "AiObjectContext.h"
+#include "AuctionIndex.h"
+#include "BankMailService.h"
+#include "ItemTemplate.h"
+#include "ItemWorthRules.h"
+#include "ObjectMgr.h"
+#include "PlannerIndexViews.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
+#include "QuestDef.h"
+#include "QuestIndex.h"
+#include "QuestTradeRules.h"
+#include "WorldTravelConfig.h"
+
+namespace Planner
+{
+namespace
+{
+std::vector<QuestTrade::Lack> LacksOf(Player* bot, PlayerbotAI* botAI, QuestRecord const& record)
+{
+    std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+    std::vector<QuestTrade::Lack> lacks;
+    for (QuestObjective const& objective : record.objectives)
+    {
+        ItemTemplate const* const item = objective.trade ? sObjectMgr->GetItemTemplate(objective.target) : nullptr;
+        uint32 const held =
+            item ? bot->GetItemCount(item->ItemId) + BankMail::UnitsOf(botAI->bankMail.mail.units, item->ItemId) : 0;
+        if (!item || held >= objective.count)
+            continue;
+        AuctionIndex::ItemEntry const* const entry = market ? market->Find(item->ItemId) : nullptr;
+        lacks.push_back({item->ItemId, objective.count - held, entry ? entry->typical.unitPrice : 0u,
+                         static_cast<uint32>(item->SellPrice)});
+    }
+    return lacks;
+}
+
+uint64 BudgetOf(Player* bot, PlayerbotAI* botAI, Quest const& quest)
+{
+    WorldTravel::SlotRates const rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
+    return QuestTrade::Budget(rates.EarnCopperPerMinute, quest.GetRewOrReqMoney(bot->GetLevel()));
+}
+}  // namespace
+
+std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI)
+{
+    std::vector<QuestTrade::Want> wants;
+    Player* const bot = botAI->GetBot();
+    std::shared_ptr<QuestIndex const> const index = QuestsReady() ? Quests() : nullptr;
+    if (!index)
+        return wants;
+    for (auto const& [id, progress] : bot->getQuestStatusMap())
+    {
+        QuestRecord const* const record = progress.Status == QUEST_STATUS_INCOMPLETE ? index->Find(id) : nullptr;
+        Quest const* const quest = record ? sObjectMgr->GetQuestTemplate(id) : nullptr;
+        if (!quest || !QuestTrade::HasTrade(*record))
+            continue;
+        for (QuestTrade::Want const& want :
+             QuestTrade::WantsOf(LacksOf(bot, botAI, *record), BudgetOf(bot, botAI, *quest)))
+        {
+            // Two quests that want one item: their units together, at the higher worth
+            auto const known = std::find_if(wants.begin(), wants.end(),
+                                            [&want](QuestTrade::Want const& other) { return other.item == want.item; });
+            if (known == wants.end())
+            {
+                wants.push_back(want);
+                continue;
+            }
+            known->units += want.units;
+            known->worthEach = std::max(known->worthEach, want.worthEach);
+        }
+    }
+    return wants;
+}
+
+bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest)
+{
+    if (!QuestTrade::HasTrade(record))
+        return true;
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    if (!botAI || !index)
+        return false;
+    std::vector<QuestTrade::Lack> const lacks = LacksOf(bot, botAI, record);
+    if (lacks.empty())
+        return true;
+    // A bot whose possessions are not its own buys nothing at the auction house
+    if (!botAI->KeepsPossessions())
+        return false;
+    std::size_t waiting = 0;
+    for (auto const& [id, progress] : bot->getQuestStatusMap())
+        if (progress.Status == QUEST_STATUS_INCOMPLETE)
+            if (QuestRecord const* const held = index->Find(id); held && QuestTrade::HasTrade(*held))
+                ++waiting;
+    return QuestTrade::Takes(lacks, BudgetOf(bot, botAI, quest), bot->GetMoney(), waiting);
+}
+}  // namespace Planner

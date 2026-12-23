@@ -24,6 +24,7 @@
 #include "ObjectMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
+#include "PlannerQuestTrade.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -171,7 +172,9 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
             .repeats = quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable(),
             .holidayEnded = HolidayEnded(quest),
             // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
-            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || record->AllowsRaces(bot->getRaceMask())),
+            .gameAllows = bot->CanTakeQuest(quest, false) &&
+                          (!record ||
+                           (record->AllowsRaces(bot->getRaceMask()) && Planner::TakesTradeQuest(bot, *record, *quest))),
             .listed = record && Planner::Listed(*record),
             .greenWork = greenWork};
 }

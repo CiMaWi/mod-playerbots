@@ -5,7 +5,8 @@
  */
 
 // How a quest's item is got that no creature or container of the world has (QuestBringRules.h): the vendors that sell
-// it, and the items that the bot makes in its bags, by putting parts together or by opening a container item
+// it, the items that the bot makes in its bags, by putting parts together or by opening a container item, and those
+// that players can sell each other
 
 #include <algorithm>
 #include <functional>
@@ -151,6 +152,10 @@ void GatherQuestItems(QuestGather& input, std::function<std::uint8_t(uint32)> co
             if (!quest || objective.kind != ObjectiveKind::Item || objective.given)
                 continue;
             wanted.insert(objective.target);
+            if (ItemTemplate const* item = sObjectMgr->GetItemTemplate(objective.target);
+                item && item->Class != ITEM_CLASS_QUEST &&
+                (item->Bonding == NO_BIND || item->Bonding == BIND_WHEN_EQUIPPED || item->Bonding == BIND_WHEN_USE))
+                input.traded.insert(objective.target);
             MakeFact fact{.quest = record.id, .item = objective.target};
             if (PutTogether(input.uses, usesOf[record.id], *quest, fact) || TakenOut(packed, *quest, fact))
                 input.makes.push_back(std::move(fact));

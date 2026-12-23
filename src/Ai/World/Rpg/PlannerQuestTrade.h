@@ -1,0 +1,28 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_PLANNERQUESTTRADE_H
+#define _PLAYERBOT_PLANNERQUESTTRADE_H
+
+#include <vector>
+
+#include "QuestTradeRules.h"
+
+class Player;
+class PlayerbotAI;
+class Quest;
+
+namespace Planner
+{
+// The bot's map thread, or the world thread while the map threads wait: the traded items the quests of the bot's log
+// still lack, each with what a unit is worth to it (BuyListOf's quest lines)
+std::vector<QuestTrade::Want> QuestTradeWants(PlayerbotAI* botAI);
+// The same threads: whether the bot takes the quest as far as its traded items go (QuestTrade::Takes); true for a
+// quest without one
+bool TakesTradeQuest(Player* bot, QuestRecord const& record, Quest const& quest);
+}  // namespace Planner
+
+#endif

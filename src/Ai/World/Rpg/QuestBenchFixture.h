@@ -73,7 +73,7 @@ template <typename Io, Is<QuestObjective> S>
 void Fields(Io& io, S& s)
 {
     io(s.kind, s.target, s.count, s.poiIndex, s.areas, s.placeFrom, s.polygon, s.sourceKinds, s.seek, s.seekObjects,
-       s.talk, s.use, s.useKind, s.brings, s.given, s.bring, s.needs);
+       s.talk, s.use, s.useKind, s.brings, s.given, s.trade, s.bring, s.needs);
 }
 
 template <typename Io, Is<QuestRecord> S>
