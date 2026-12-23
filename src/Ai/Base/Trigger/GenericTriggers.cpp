@@ -364,7 +364,7 @@ bool HealerShouldAttackTrigger::IsActive()
     if (bot->GetAura(33891)) // Tree of Life
     {
         LastSpellCast& lastSpell = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
-        if (lastSpell.timer + 5 > time(nullptr))
+        if (lastSpell.timer + 5 > GetEpochTime().count())
             return false;
     }
 
@@ -542,7 +542,7 @@ bool HasAuraStackTrigger::IsActive()
 
 bool TimerTrigger::IsActive()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if (now != lastCheck)
     {
@@ -555,7 +555,7 @@ bool TimerTrigger::IsActive()
 
 bool TimerBGTrigger::IsActive()
 {
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
 
     if (now - lastCheck >= 60)
     {
@@ -583,7 +583,7 @@ bool TankAssistTrigger::IsActive()
         return false;
 
     // Among enemy players the pick has weighed the change already (PvP targets VG3): the aggro below is for creatures
-    if (tankTarget->IsPlayer())
+    if (tankTarget->IsPlayer() && botAI->TacticEnabledHere(TacticId::TargetRule))
         return true;
 
     return AI_VALUE2(bool, "has aggro", "current target");
@@ -642,6 +642,9 @@ bool NotDpsTargetActiveTrigger::IsActive()
         return false;
     // The player the bot fights, a flag's carrier too, is a candidate of "dps target" itself (PvP targets VG3)
     Unit* target = AI_VALUE(Unit*, "current target");
+    if (target && target->IsAlive() && !botAI->TacticEnabledHere(TacticId::TargetRule) &&
+        target == AI_VALUE(Unit*, "enemy player target"))
+        return false;
     Unit* dps = AI_VALUE(Unit*, "dps target");
     return dps && target != dps;
 }
@@ -725,7 +728,7 @@ bool RelieveTargetTrigger::IsActive() { return GetTargetValue()->Get() != nullpt
 bool StayTimeTrigger::IsActive()
 {
     time_t stayTime = AI_VALUE(time_t, "stay time");
-    time_t now = time(nullptr);
+    time_t now = GetEpochTime().count();
     return delay && stayTime && now > stayTime + 2 * delay / 1000;
 }
 

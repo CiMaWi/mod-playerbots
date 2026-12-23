@@ -2574,6 +2574,32 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
             StopLeft(bot, store, fight, shift, why, now);
         }
     }
+    static bool const debugTargets = std::getenv("TARGET_DEBUG") != nullptr;
+    if (debugTargets && bot->InArena() && store.fightArmed)
+    {
+        Unit* anchorUnit = ObjectAccessor::GetUnit(*bot, ObjectGuid(FightAnchor(bot, store)));
+        LOG_INFO("playerbots",
+                 "[TD] step {} sel {} latch {} at {} why {} allow {} active {} foreign {} gen {} casting {} raw {} path {} cannot {} "
+                 "latched reach {} dist {} last state {} move {} refused {:x} ground {}",
+                 bot->GetName(), bot->GetTarget().GetCounter(), ObjectGuid(store.fightLatchTarget).GetCounter(), now,
+                 static_cast<int>(store.fightWhy), store.fightAllow,
+                 SteeringRules::Active(store.list), store.fightForeign,
+                 static_cast<int>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), store.fightSawCast,
+                 store.fightRaw ? static_cast<int>(getMSTimeDiff(store.fightRawMs, now)) : -1, store.fightPath,
+                 CannotOrder(bot), store.fightReach, anchorUnit ? bot->GetExactDist2d(anchorUnit) : -1.0f,
+                 StateWord(store.last.report.state), static_cast<int>(store.last.decision.move), store.refusedNow,
+                 store.groundTests);
+        if (store.last.decision.move == SteeringRules::Move::Stand)
+            for (std::size_t i = 0; i < store.list.count; ++i)
+            {
+                Entry const& e = store.list.entries[i];
+                LOG_INFO("playerbots",
+                         "[TE] {} at {} entry {} source {} rank {} kind {} anchor {} unit {} range {} xy {} {} bot {} {}",
+                         bot->GetName(), now, i, e.source, e.rank, static_cast<int>(e.kind),
+                         static_cast<int>(e.anchor), ObjectGuid(e.unitId).ToString(), e.range, e.x, e.y,
+                         bot->GetPositionX(), bot->GetPositionY());
+            }
+    }
     if (!SteeringRules::Active(store.list))
     {
         if (!store.fightArmed)

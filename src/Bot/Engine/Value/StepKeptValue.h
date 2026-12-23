@@ -20,7 +20,7 @@ namespace StepStamp
 {
 inline Moment Now(PlayerbotAI const* botAI)
 {
-    return Moment{Of(botAI), getMSTime(), static_cast<std::int64_t>(time(nullptr))};
+    return Moment{Of(botAI), getMSTime(), static_cast<std::int64_t>(GetEpochTime().count())};
 }
 }  // namespace StepStamp
 

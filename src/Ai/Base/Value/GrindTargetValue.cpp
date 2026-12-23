@@ -106,7 +106,7 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked, 
         return nullptr;
 
     uint32 const ms = getMSTime();
-    std::time_t const second = std::time(nullptr);
+    std::time_t const second = GetEpochTime().count();
     if (!listed.read || listed.ms != ms || listed.second != second)
     {
         listed.targets = *context->GetValue<GuidVector>("possible targets");
@@ -266,7 +266,7 @@ void GrindTargetValue::NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const&
     if (answer.take || answer.reason == AwarenessRules::TargetReason::Unknown)
         return;
 
-    std::time_t const now = std::time(nullptr);
+    std::time_t const now = GetEpochTime().count();
     auto const last = _leftRows.find(guid);
     if (!AwarenessRules::RowDue(last == _leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
         return;

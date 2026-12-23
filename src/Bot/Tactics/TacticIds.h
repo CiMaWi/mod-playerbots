@@ -38,6 +38,16 @@ enum class TacticId : uint8
     Natural,
     Jump,
     FocusTarget,
+    // Trials of the plan pvp/targets, a switch per side until the test bench has its keys; not for a landing
+    TargetRule,
+    TargetLean,
+    TargetSpend,
+    TargetLust,
+    TargetV1,
+    TargetV2,
+    TargetV4,
+    TargetV8,
+    TargetV16,
     Count
 };
 
@@ -104,6 +114,15 @@ constexpr std::array<TacticDefinition, TACTIC_COUNT> TACTIC_DEFINITIONS = {{
     {"natural", "Natural", TACTIC_SCOPE_ALL, 0},
     {"jump", "Jump", TACTIC_SCOPE_ARENA, 0},
     {"focustarget", "FocusTarget", TACTIC_SCOPE_ARENA | TACTIC_SCOPE_BATTLEGROUND | TACTIC_SCOPE_WORLD, 0},
+    {"trule", "TargetRule", TACTIC_SCOPE_ALL, 0},
+    {"tlean", "TargetLean", TACTIC_SCOPE_ALL, 0},
+    {"tspend", "TargetSpend", TACTIC_SCOPE_ALL, 0},
+    {"tlust", "TargetLust", TACTIC_SCOPE_ALL, 0},
+    {"tv1", "TargetV1", TACTIC_SCOPE_ALL, 0},
+    {"tv2", "TargetV2", TACTIC_SCOPE_ALL, 0},
+    {"tv4", "TargetV4", TACTIC_SCOPE_ALL, 0},
+    {"tv8", "TargetV8", TACTIC_SCOPE_ALL, 0},
+    {"tv16", "TargetV16", TACTIC_SCOPE_ALL, 0},
 }};
 
 // Playerbots.Tactics.<ConfigName>.*: one config table family per tactic (TacticsConfig.cpp, prefix from

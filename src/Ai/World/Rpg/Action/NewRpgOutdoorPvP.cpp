@@ -49,6 +49,7 @@
 #include "WorldLog.h"
 #include "WorldLogTypes.h"
 #include "WorldPacket.h"
+#include "WorldPvp.h"
 #include "WorldPvpConfig.h"
 #include "WorldSession.h"
 
@@ -91,10 +92,12 @@ uint32 Now() { return std::max<uint32>(getMSTime(), 1); }
 bool IsOn(Objectives::Area area) { return sPlayerbotAIConfig.WorldPvp.Enable && ObjectiveCatalog::Usable(area); }
 
 // What a visit holds from its start to its end (EndVisit): the wish for the PvP flag, without which the core counts no
-// one at a point, and a seat among the area's visitors. Free to repeat
+// one at a point, the wish to hold what it came for, which makes it readier to fight, and a seat among the area's
+// visitors. Free to repeat
 void Attend(PlayerbotAI* botAI, Visit& data)
 {
     WorldPvp::Raise(botAI, WorldPvp::FlagReason::Objective);
+    WorldPvp::NoteObjective(botAI, true);
     data.seat.Take(data.area, static_cast<uint8>(botAI->GetBot()->GetTeamId()));
 }
 
@@ -1105,6 +1108,7 @@ void NewRpgOutdoorPvpAction::EndVisit(PlayerbotAI* botAI, Visit const& data, Sta
                                       char const* word)
 {
     WorldPvp::Drop(botAI, WorldPvp::FlagReason::Objective);
+    WorldPvp::NoteObjective(botAI, false);
     if (data.area >= Objectives::Area::Count)
         return;
     std::string_view const end = word ? word : StatusEnd::Word(outcome);

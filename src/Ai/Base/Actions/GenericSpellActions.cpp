@@ -26,6 +26,7 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "SpellMgr.h"
+#include "TargetTrial.h"
 #include "WorldPacket.h"
 
 using ai::buff::BuffBelowRefreshTarget;
@@ -399,6 +400,9 @@ bool CastDebuffSpellAction::isUseful()
         return false;
 
     if (!CastAuraSpellAction::isUseful())
+        return false;
+
+    if (spell == "hunter's mark" && TargetTrial::Quiet(botAI) && !TargetTrial::MayMark(botAI, target))
         return false;
 
     // G4d: a CC that takes control (freezing trap, wyvern sting) on a player's unit controls it whatever its health;

@@ -99,7 +99,7 @@ void NoteLeftRow(Player* bot, std::unordered_map<uint64, std::time_t>& rows, Cre
                  AwarenessRules::TargetAnswer const& answer)
 {
     uint64 const guid = creature->GetGUID().GetRawValue();
-    std::time_t const now = std::time(nullptr);
+    std::time_t const now = GetEpochTime().count();
     auto const last = rows.find(guid);
     if (!AwarenessRules::RowDue(last == rows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
         return;
