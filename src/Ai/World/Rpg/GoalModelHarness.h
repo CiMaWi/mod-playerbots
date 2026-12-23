@@ -441,6 +441,12 @@ inline void FirstZone(std::vector<Check>& checks)
         "Stormwind it gets the one home to Elwynn",
         !farOf(stays) && farOf(returns) && farOf(returns)->target == 9204, Summary(stays) + " | " + Summary(returns));
 
+    // Events WHE3d: the constraint nofar keeps the near option alone, where the same bot had a far one
+    away.noFar = true;
+    Ranked const held = Rank(displaced, away);
+    Add(checks, "nofar: the bot that had a far option keeps its near route alone", !farOf(held) && Top(held),
+        Summary(held));
+
     // Planner-4 PW5: the ranking that keeps no far option says why in its option rows: three candidates with worth,
     // each to a zone a human at 3 may not move to
     RoutePlan refused = homeRoute;
@@ -1383,6 +1389,21 @@ inline void WantedAtStop(std::vector<Check>& checks)
             grocer->reason == STOCK_REASON && trainer && trainer->level == NeedLevel::Wanted &&
             trainer->reason == TRAINING_REASON && trainer->trainerEntry == TRAINER,
         Summary(notWanted) + " | " + Summary(stock) + " | " + Summary(training));
+    // planner-5 PY14: a due recipe's kind is Tool; the vendor at hand is a stop only if it sells the recipe itself
+    Situation recipe = field;
+    recipe.wantedServices = {at(15.0f, WorldTravel::ErrandKind::Shop, GROCER)};
+    recipe.servicePlaces = recipe.wantedServices;
+    recipe.stockWanted = StockBit(UpkeepStock::Tool);
+    Situation other = recipe;
+    NeedBridge::DropUncoveredShops(other, {});
+    NeedBridge::DropUncoveredShops(recipe, {{GROCER, StockBit(UpkeepStock::Tool)}});
+    Ranked const noRecipe = Rank(whole, other);
+    Ranked const sells = Rank(whole, recipe);
+    Option const* const seller = Find(sells, GoalKind::Errand, GROCER);
+    Add(checks,
+        "a due recipe (PY14): a vendor at hand with another tool is no errand; one with the recipe is the errand stock",
+        !Has(noRecipe, GoalKind::Errand) && seller && seller->reason == STOCK_REASON,
+        Summary(noRecipe) + " | " + Summary(sells));
 }
 
 // The next-zone world (WT20-b): quest camps east of the bot's Goldshire spot, each with two quests and a services hub

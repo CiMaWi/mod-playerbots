@@ -13,6 +13,7 @@
 #include "Group.h"
 #include "LastMovementValue.h"
 #include "ObjectGuid.h"
+#include "ObjectUse.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -1004,13 +1005,12 @@ bool RazorscaleHarpoonAction::Execute(Event /*event*/)
 
     SetNextMovementDelay(1000);
 
-    // Interact with the harpoon
-    {
-        WorldPacket usePacket(CMSG_GAMEOBJ_USE);
-        usePacket << closestHarpoon->GetGUID();
-        bot->GetSession()->HandleGameObjectUseOpcode(usePacket);
-    }
+    // Interact with the harpoon by its lock, as a client does (planner-5 PY23); one not opened is asked again
+    ObjectUse::Result const used = ObjectUse::Use(bot, closestHarpoon, ItemUse::Caller::Script);
+    if (used.state == ObjectUse::State::Locked || used.state == ObjectUse::State::Refused)
+        return false;
 
+    if (used.way == Planner::QuestExec::ObjectWay::Use)
     {
         WorldPacket reportPacket(CMSG_GAMEOBJ_REPORT_USE);
         reportPacket << closestHarpoon->GetGUID();

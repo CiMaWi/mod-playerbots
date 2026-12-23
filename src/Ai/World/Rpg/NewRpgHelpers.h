@@ -57,9 +57,12 @@ bool KeepsLogRule(PlayerbotAI* botAI);
 // A holiday's quest (the game's seasonal relation of a game event) whose event is not running. The active events
 // change mostly on the world thread (World::Update), but SmartScript actions and Sun's Reach's states start and stop
 // some from map threads, so this read can meet such a change, as every map-thread caller of IsActiveEvent can (the
-// game's own quest checks among them); a holiday ends or starts days apart, so a stale answer costs one early or late
-// drop at most. O(log events)
+// game's own quest checks among them); a holiday starts and ends at a server start, so a stale answer costs one early
+// or late drop at most. O(log events)
 bool HolidayEnded(Quest const* quest);
+// A holiday's quest whose holiday the event calendar runs now: it does so until the next server start (a command
+// aside), so what the quest index says of it holds for the session. O(log events)
+bool HolidayRuns(Quest const* quest);
 // The quest of the bot's log as the one drop reads it (QuestLogRules' Abandon). Map thread
 Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // The log's slots one pass over the log reads for its green quests (logic-cost LG7): filled at the first quest that

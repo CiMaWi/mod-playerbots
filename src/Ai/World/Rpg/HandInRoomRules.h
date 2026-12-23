@@ -22,7 +22,7 @@ namespace Planner
 {
 namespace HandInRoom
 {
-// One stack in the bot's general slots: its vendor value (sell price times count) and whether it is kept
+// One stack in the bot's general slots: its worth when given up (LootRoom::WorthOf) and whether it is kept
 struct Stack
 {
     std::uint64_t value{0};

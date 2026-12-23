@@ -243,7 +243,6 @@ struct DungeonCandidate
     Place place;             // the meeting place (DungeonCatalog::MeetingOf, WD.26)
     bool firstVisit{false};  // no run of it finished yet (DungeonVisits)
     bool blocked{false};     // assembly's memory of a failed request (dungeons WD5e-ii)
-    bool capped{false};      // the running parties are at the limit (dungeons WE4): the option drops as `cap`
     // The dungeon quests the bot holds or can take there (DungeonWish::QuestsOn), pointing into the job's quest index
     std::vector<DungeonWish::DungeonQuest> quests;
 };
@@ -368,6 +367,7 @@ struct Situation
     std::optional<GatherNode> earn;
     bool noDraw{false};      // questing-4 QU49: the constraint nodraw, the route draws nothing of its own
     bool noZoneDraw{false};  // the constraint nozonedraw: the far taste reads no zone balance draws
+    bool noFar{false};       // the constraint nofar: no option of a far route
     bool nearSpent{false};   // groups and guilds WS18h-c: the constraint nearspent, the group's near route reads spent
     // Groups and guilds WS3a: the route's elite offers (RoutePlan::eliteOffers) and the expected wait for the members
     // they lack (Playerbots.QuestGroup.EliteFillSeconds); the live planner job hands in none until WS3b's executor

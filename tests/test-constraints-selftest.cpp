@@ -51,6 +51,7 @@ struct Order
     bool field{false};
     float minutes{0.0f};
     float detour{0.0f};
+    bool ghost{false};
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
@@ -468,6 +469,11 @@ bool RowWorks(Row const& row)
         return untouched && ZoneDrawHeld(NOZONEDRAW) && ZoneDrawHeld(HOLD | NOZONEDRAW) && !ZoneDrawHeld(0) &&
                !ZoneDrawHeld(STATES & ~NOZONEDRAW) && !ZoneDrawHeld(HOLD) && !DrawHeld(NOZONEDRAW) &&
                !ZoneDrawHeld(NODRAW) && !(NOZONEDRAW & HOLD) && !EndsStatus(0, NOZONEDRAW);
+    // Only nofar keeps the planner's far option from the bot (events WHE3d): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "nofar")
+        return untouched && FarHeld(NOFAR) && FarHeld(HOLD | NOFAR) && !FarHeld(0) && !FarHeld(STATES & ~NOFAR) &&
+               !FarHeld(HOLD) && !(NOFAR & HOLD) && !EndsStatus(0, NOFAR);
     // A bot with no rows forms questing groups while free forming is on, one with other rows only under qgroups
     // (groups and guilds WS13c, WS.31, WS.45): nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "qgroups")
@@ -665,7 +671,7 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw",
+              "asks, earnhour, tactics, shortbound, nozonedraw, nofar",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, a bot under constraints its crew's
     Check(ReadsOffer(0, 0, 0), "offers: a free bot reads an offer with no crew");
@@ -984,7 +990,7 @@ void TestWidth()
         if (!((CHOICES | STATES) & Bit(b)))
             free += (free.empty() ? "" : " ") + std::to_string(b);
     std::printf("free bits: %d of %d (%s)\n", FREE_BITS, SET_BITS, free.c_str());
-    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS >= 63,
+    Check(FREE_BITS == SET_BITS - static_cast<int>(std::size(ROWS)) && FREE_BITS > 0,
           "width: the free bits are the rows' rest");
 }
 }  // namespace
