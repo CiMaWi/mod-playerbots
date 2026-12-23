@@ -1165,6 +1165,7 @@ std::int8_t CloseWay(Prepared const& p, std::size_t pick, BreakAt& breakAt)
     {
         Entry const& entry = p.entries[p.byRank[i]];
         if (entry.close && entry.kind == Kind::Within && entry.anchor == Anchor::Point &&
+            !p.neutral[p.byRank[i]] &&  // a fleeing bot's point behind it (AS.47)
             Length(Sub(Point{entry.x, entry.y}, Point{p.bot.x, p.bot.y})) > entry.range + KEPT_YARDS)
             close = static_cast<std::int8_t>(p.byRank[i]);
     }
@@ -1357,7 +1358,9 @@ Output Decide(Input const& in, GroundTest&& ground)
 
     Decision& d = out.decision;
     std::int8_t close = NO_UNIT;
-    if (p.canMove && !noGround && !noWay && !p.flees && out.groundTests < GROUND_TESTS_MAX)
+    // A fleeing bot goes it too (WP63: the next point of its way round), also where no direction has its whole stretch:
+    // one test more
+    if (p.canMove && !noGround && (p.flees || out.groundTests < GROUND_TESTS_MAX))
         close = CloseWay(p, pick, breakAt);
     if (close != NO_UNIT)
     {
@@ -1378,6 +1381,7 @@ Output Decide(Input const& in, GroundTest&& ground)
             d.endY = answer.endY;
             d.endZ = answer.endZ;
             d.last = last;
+            noWay = false;
         }
         else
             close = NO_UNIT;

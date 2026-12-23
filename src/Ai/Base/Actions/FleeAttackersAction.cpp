@@ -16,11 +16,13 @@
 #include "EventLog.h"
 #include "FleeConfig.h"
 #include "FleeEntries.h"
+#include "FleeWay.h"
 #include "HinderPress.h"
 #include "HinderRules.h"
 #include "ItemUsable.h"
 #include "Log.h"
 #include "Map.h"
+#include "MapCollisionData.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -29,6 +31,7 @@
 #include "PvpValues.h"
 #include "Steering.h"
 #include "Timer.h"
+#include "TravelWalkTypes.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -38,6 +41,14 @@ namespace
 // second, one after a hold much later (awareness found most of its flights' checks more than 2 s apart), and the
 // entries follow the attackers meanwhile
 constexpr uint32 ENTRIES_LAPSE_MS = SteeringRules::LAPSE_CAP_MS;
+
+// Rooted, out of control or much slowed: such an attacker can be passed close by
+constexpr float SLOWED_RATE = 0.8f;
+
+bool Held(Unit const* unit)
+{
+    return unit->HasUnitState(UNIT_STATE_CONTROLLED | UNIT_STATE_ROOT) || unit->GetSpeedRate(MOVE_RUN) < SLOWED_RATE;
+}
 }  // namespace
 
 bool FleeAttackersAction::Due(PlayerbotAI* botAI, FleeRules::Flight const& flight, bool wants)
@@ -210,12 +221,38 @@ void FleeAttackersAction::End(FleeRules::Flight& flight, FleeRules::Outcome outc
     Steering::Clear(botAI, Steering::Source::PvpFlight);
 }
 
+void FleeAttackersAction::WayRound(FleeRules::Foe const* foes, std::size_t count, Steering::FlightWay& way) const
+{
+    // Aboard a ship or a lift the bot stands on none of the map's floor
+    dtNavMeshQuery const* const query = bot->GetMap()->GetMapCollisionData().GetMMapData().GetNavMeshQuery();
+    if (!query || bot->GetTransport())
+        return;
+    dtQueryFilter floor;
+    floor.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    floor.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
+    bool const found = FleeRules::FindWay(
+        *query, floor, {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, foes, count, way);
+    if (!sLog->ShouldLog("playerbots", LogLevel::LOG_LEVEL_DEBUG))
+        return;
+    LOG_DEBUG(
+        "playerbots", "[Flee] {} at ({:.1f}, {:.1f}, {:.1f}) {}: {} points{}", bot->GetName(), bot->GetPositionX(),
+        bot->GetPositionY(), bot->GetPositionZ(),
+        !found     ? "finds no way round"
+        : way.open ? "finds a way out"
+                   : "finds a way to the bay's end",
+        way.count,
+        found ? Acore::StringFormat(", to ({:.1f}, {:.1f})", way.points[way.count - 1].x, way.points[way.count - 1].y)
+              : "");
+}
+
 bool FleeAttackersAction::Run(FleeRules::Flight& flight, std::vector<Unit*> const& pursuers, bool canMove, uint32 nowMs)
 {
     std::array<FleeRules::Foe, FleeRules::FOES_MAX> foes{};
     std::size_t const foeCount = std::min(pursuers.size(), foes.size());
     for (std::size_t i = 0; i < foeCount; ++i)
-        foes[i] = {pursuers[i]->GetGUID().GetRawValue(), {pursuers[i]->GetPositionX(), pursuers[i]->GetPositionY()}};
+        foes[i] = {pursuers[i]->GetGUID().GetRawValue(),
+                   {pursuers[i]->GetPositionX(), pursuers[i]->GetPositionY()},
+                   Held(pursuers[i])};
 
     // The other enemy players it keeps away from: a bot that left its fight looks for them again
     WorldPvp::NearThreats const near = WorldPvp::LookForThreats(botAI);
@@ -227,15 +264,25 @@ bool FleeAttackersAction::Run(FleeRules::Flight& flight, std::vector<Unit*> cons
             threats[threatCount++] = {near.each[i].player->GetGUID().GetRawValue(), reachYards};
 
     SteeringRules::Point const at{bot->GetPositionX(), bot->GetPositionY()};
-    if (!flight.way || nowMs - flight.lookMs >= FleeRules::LOOK_AGAIN_MS)
+    // A way round under way is run to its end (Steering::SetFlightWay); else the bot looks for its way anew
+    if (!Steering::RunsFlightWay(botAI) && (!flight.way || nowMs - flight.lookMs >= FleeRules::LOOK_AGAIN_MS))
     {
         PerfMonitorScope const scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Flee attackers")
                                                               : nullptr);
         flight.lookMs = nowMs;
-        flight.way = FleeRules::WayOut({at.x, at.y, bot->GetPositionZ()},
-                                       FleeRules::AwayAngle(at, bot->GetOrientation(), foes.data(), foeCount),
-                                       flight.way, [this](FleeRules::Place const& from, float angle, float yards)
-                                       { return Steering::GroundFrom(bot, from.x, from.y, from.z, angle, yards); });
+        FleeRules::Look const look = FleeRules::LookOut(
+            {at.x, at.y, bot->GetPositionZ()}, FleeRules::AwayAngle(at, bot->GetOrientation(), foes.data(), foeCount),
+            flight.way, [this](FleeRules::Place const& from, float angle, float yards)
+            { return Steering::GroundFrom(bot, from.x, from.y, from.z, angle, yards); });
+        flight.way = look.way;
+        Steering::FlightWay round;
+        if (canMove && !look.open && (!flight.searchMs || nowMs - *flight.searchMs >= FleeRules::SEARCH_AGAIN_MS))
+        {
+            flight.searchMs = nowMs;
+            WayRound(foes.data(), foeCount, round);
+        }
+        // Without one the last one's end goes too: the bot runs the straight way again
+        Steering::SetFlightWay(botAI, round);
     }
     std::array<SteeringRules::Entry, FleeRules::FLEE_ENTRIES_MAX> entries{};
     std::size_t const count =

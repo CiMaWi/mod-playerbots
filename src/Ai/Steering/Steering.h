@@ -17,6 +17,7 @@
 
 #include "FightCoverRules.h"
 #include "FightPlaceRules.h"
+#include "FlightWayRules.h"
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
 #include "SteeringRules.h"
@@ -69,6 +70,7 @@ struct Store
 
     SteeringRules::List list;
     SteeringRules::Memory memory;
+    FlightWay flightWay;  // WP63: the way round Source::PvpFlight runs now
     std::array<SteeringRules::Unit, SteeringRules::UNITS_MAX> units{};
     std::size_t unitCount = 0;
     // AT1b: what the near fill knows of the sight of each unit of `units`, in their order (SteeringRules::SightMemo)
@@ -505,8 +507,12 @@ bool MoveBreaks(SpellInfo const* info, std::int32_t castMs);
 bool FightMoves(PlayerbotAI* botAI);
 // WP63: the flight from enemy players (FleeAttackersAction) has its entries on the layer. O(list)
 bool FleesPlayers(PlayerbotAI const* botAI);
-// The step's own ground test from any place: how far a straight walk stays on the bot's floor (one ray on the mesh, no
-// path search)
+// WP63: that flight's way round, which the layer walks to its end or until the bot lost it (its AI is woken then);
+// beside the flight's entries, whose homes and trail it puts on the leg under way. A clear of the source ends it
+void SetFlightWay(PlayerbotAI* botAI, FlightWay const& way);
+bool RunsFlightWay(PlayerbotAI const* botAI);
+// That flight's ground test from any place: how far a straight walk stays on the bot's floor (GroundPast: rays on the
+// mesh, no path search)
 SteeringRules::GroundAnswer GroundFrom(Player* bot, float x, float y, float z, float angle, float yards);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);

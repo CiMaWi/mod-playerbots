@@ -81,6 +81,7 @@ struct Flight
     // The way out taken last, and when it was looked for (FleeEntries.h)
     std::optional<float> way;
     std::uint32_t lookMs = 0;
+    std::optional<std::uint32_t> searchMs;  // ... and the way round (FleeWay.h)
     // The tools pressed at pursuers (HinderRules.h), the last one's time, and whether the start's row is written
     std::uint32_t hinders = 0;
     std::uint32_t hinderMs = 0;
