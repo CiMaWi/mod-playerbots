@@ -556,10 +556,19 @@ enum class Weapon : std::uint8_t
     OneHand
 };
 
+constexpr float DEEP_MANA = 3.5f;  // [E] as the targets plan's first guess (TargetRules::HEALER_MANA)
+
+// A mana bar this much larger than what class and level give without gear: the enemy wears a caster's gear
+constexpr bool DeepMana(std::uint32_t mana, std::uint32_t ungeared)
+{
+    return ungeared && static_cast<float>(mana) >= DEEP_MANA * static_cast<float>(ungeared);
+}
+
 struct Look
 {
     Form form = Form::None;
     Weapon weapon = Weapon::Unknown;
+    bool deepMana = false;
 };
 
 constexpr std::uint32_t Sum(std::array<std::uint8_t, SCHOOLS> const& counts)
@@ -599,13 +608,17 @@ inline Style StyleOf(Enemy const& enemy, Look const& look, Record const* record)
     std::uint32_t const damages = record ? Sum(record->damageCasts) : 0;
     if (heals > 0 && damages <= DAMAGE_OVER_HEAL * heals)
         return Style::Healer;
+    // Before the first cast the mana bar tells: a priest that deals damage and a druid that casts wear their form
     if (enemy.playerClass == Priest)
-        return damages > 0 ? Style::Ranged : Style::Unknown;
-    if (look.weapon == Weapon::TwoWeapons || look.weapon == Weapon::TwoHand)
-        return enemy.playerClass == Druid ? Style::Unknown : Style::Melee;
+        return damages > 0 ? Style::Ranged : look.deepMana ? Style::Healer : Style::Unknown;
+    if (enemy.playerClass != Druid && (look.weapon == Weapon::TwoWeapons || look.weapon == Weapon::TwoHand))
+        return Style::Melee;
+    if (enemy.playerClass == Druid && damages == 0 && look.deepMana)
+        return Style::Healer;
     if (enemy.playerClass == Shaman || enemy.playerClass == Druid)
         return damages > 0 ? Style::Ranged : Style::Unknown;
-    return Style::Unknown;  // a paladin with a shield: a healer or a protector
+    // a paladin with a shield: a healer or a protector
+    return look.deepMana ? Style::Healer : Style::Unknown;
 }
 
 constexpr std::uint8_t PHYSICAL = 1;

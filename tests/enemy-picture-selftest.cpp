@@ -358,6 +358,10 @@ void Styles()
     Check(StyleOf(paladin, {Form::None, Weapon::Shield}, nullptr) == Style::Unknown,
           "style: a shield says nothing yet");
     Check(StyleOf(paladin, {Form::None, Weapon::TwoHand}, nullptr) == Style::Melee, "style: a two-hander is a fighter");
+    Check(!DeepMana(5000, 0) && !DeepMana(349, 100) && DeepMana(350, 100), "style: a caster's mana bar");
+    Check(StyleOf(paladin, {Form::None, Weapon::Shield, true}, nullptr) == Style::Healer &&
+              StyleOf(paladin, {Form::None, Weapon::TwoHand, true}, nullptr) == Style::Melee,
+          "style: a caster's mana behind a shield is a healer's");
     NoteHeal(record, 2, 1, 5);
     Check(StyleOf(paladin, {Form::None, Weapon::Shield}, &record) == Style::Unknown,
           "style: a heal on itself is no tell");
@@ -380,6 +384,13 @@ void Styles()
               StyleOf(druid, {Form::Tree, Weapon::Staff}, nullptr) == Style::Healer &&
               StyleOf(druid, {Form::Travel, Weapon::Staff}, nullptr) == Style::Unknown,
           "style: a druid by its form");
+    Check(StyleOf(priest, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
+              StyleOf(priest, {Form::Shadow, Weapon::Staff, true}, nullptr) == Style::Ranged &&
+              StyleOf(priest, {Form::None, Weapon::Staff, true}, &caster) == Style::Ranged &&
+              StyleOf(druid, {Form::None, Weapon::Staff, true}, nullptr) == Style::Healer &&
+              StyleOf(druid, {Form::Moonkin, Weapon::Staff, true}, nullptr) == Style::Ranged &&
+              StyleOf(shaman, {Form::None, Weapon::Shield, true}, nullptr) == Style::Unknown,
+          "style: before the first cast by form and mana bar, a shaman's tells nothing");
     Check(HurtsOf(shaman, {Form::None, Weapon::TwoWeapons}, nullptr) == (PHYSICAL | MAGIC) &&
               HurtsOf(druid, {Form::Animal, Weapon::Staff}, nullptr) == PHYSICAL &&
               HurtsOf({1, Warlock, Orc, 60}, {}, nullptr) == MAGIC,

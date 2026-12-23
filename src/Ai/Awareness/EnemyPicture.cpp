@@ -344,7 +344,10 @@ Rules::Weapon WeaponOf(Player const* enemy)
 // An enemy out of sight shows nothing: its style stands on what was seen
 Rules::Look LookOf(Player* bot, Player* enemy)
 {
-    return Shown(bot, enemy) ? Rules::Look{FormOf(enemy), WeaponOf(enemy)} : Rules::Look{};
+    if (!Shown(bot, enemy))
+        return {};
+    return Rules::Look{FormOf(enemy), WeaponOf(enemy),
+                       Rules::DeepMana(enemy->GetMaxPower(POWER_MANA), enemy->GetCreateMana())};
 }
 
 // The controls under which a player can still press a tool
