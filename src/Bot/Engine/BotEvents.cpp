@@ -13,6 +13,7 @@
 #include "ItemUsable.h"
 #include "ItemUse.h"
 #include "LoadoutSwap.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -169,7 +170,7 @@ public:
             return;
         }
 
-        Unit* const target = spell->m_targets.GetUnitTarget();
+        Unit* const target = ObjectAccessor::GetUnit(*caster, spell->m_targets.GetUnitTargetGUID());
         if (!target || target == caster || !target->IsPlayer() || !caster->IsHostileTo(target))
             return;
         if (PlayerbotAI* const botAI = BotOf(target))

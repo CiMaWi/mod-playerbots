@@ -2709,8 +2709,8 @@ bool BarOf(Player const* foe, FightStandRules::Cast& cast)
     return true;
 }
 
-// How long this bot takes from seeing a bar to answering it: its notice delay, and where bots react like people the
-// reaction the interrupt tactic counts with. VS7's one delay replaces it
+// How long this bot takes from seeing a bar to answering it: its notice delay or the reaction the interrupt tactic
+// counts with, the longer of the two. VS7's one delay replaces it
 std::uint32_t NoticeMs(PlayerbotAI* botAI)
 {
     BotTactics& tactics = botAI->GetTactics();
@@ -2718,8 +2718,6 @@ std::uint32_t NoticeMs(PlayerbotAI* botAI)
         return 0;
     std::uint32_t const noticeMs = tactics.GetSkillNoticeDelayMs();
     ReactionParams const& reaction = sPlayerbotAIConfig.NaturalReaction;
-    if (!ScopeAllows(reaction.Contexts, tactics.GetCheckProbe()))
-        return noticeMs;
     return std::max(noticeMs, ArenaInterrupt::HoldReactionMs(tactics.GetReactionState(), tactics.GetReactionTypes(),
                                                              ReactionEase::Common, reaction.PingMs + reaction.DisplayMs,
                                                              reaction.MinMs));

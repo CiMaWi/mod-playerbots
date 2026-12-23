@@ -6,6 +6,7 @@
 
 #include "GenericTriggers.h"
 
+#include <algorithm>
 #include <string>
 
 #include "Awareness.h"
@@ -71,8 +72,7 @@ bool HasPetTrigger::IsActive()
 bool PetAttackTrigger::IsActive()
 {
     Guardian* pet = bot->GetGuardianPet();
-    CharmInfo* charmInfo = pet ? pet->GetCharmInfo() : nullptr;
-    if (!charmInfo || !pet->IsAlive())
+    if (!pet)
         return false;
 
     Unit* target = AI_VALUE(Unit*, "current target");
@@ -81,24 +81,30 @@ bool PetAttackTrigger::IsActive()
 
     PetRules::OrderFacts facts;
     facts.botAttacksTarget = bot->GetVictim() == target && target->IsAlive();
-    facts.petOnTarget = pet->GetVictim() == target;
-    facts.passive = pet->GetReactState() == REACT_PASSIVE;
-    facts.stay = charmInfo->HasCommandState(COMMAND_STAY);
-    facts.returning = charmInfo->IsReturning();
-    facts.commandFollow = charmInfo->IsCommandFollow();
-    facts.channelling = pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
     facts.dungeonOutOfCombat = bot->GetMap()->IsDungeon() && bot->GetGroup() && !target->IsInCombat();
-    // The unit's own state first: the control reading (an aura, then the group's claims) only when it decides
-    if (!PetRules::Orders(facts))
-        return false;
 
-    facts.targetHeld = CombatTarget::BreakableControl(botAI, target);
-    return PetRules::Orders(facts);
+    // One unit of the pet's kind that the order is due for is enough (Feral Spirit's second wolf)
+    auto const due = [&](Unit* unit)
+    {
+        CharmInfo* charmInfo = unit->GetCharmInfo();
+        if (!TakesPetOrders(pet, unit) || !charmInfo || !unit->IsAlive())
+            return false;
+        facts.petOnTarget = unit->GetVictim() == target;
+        facts.passive = unit->ToCreature()->GetReactState() == REACT_PASSIVE;
+        facts.stay = charmInfo->HasCommandState(COMMAND_STAY);
+        facts.returning = charmInfo->IsReturning();
+        facts.commandFollow = charmInfo->IsCommandFollow();
+        facts.channelling = unit->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+        return PetRules::Orders(facts);
+    };
+    // The units' own state first: the control reading (an aura, then the group's claims) only when it decides
+    return std::any_of(bot->m_Controlled.begin(), bot->m_Controlled.end(), due) &&
+           !CombatTarget::BreakableControl(botAI, target);
 }
 
 bool PetAutocastTrigger::IsActive()
 {
-    return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint8, "pet autocast inputs");
+    return bot->GetGuardianPet() && PetAutocastInputs(botAI) != AI_VALUE(uint64, "pet autocast inputs");
 }
 
 bool HighManaTrigger::IsActive()
@@ -193,11 +199,6 @@ bool ProtectPartyMemberTrigger::IsActive() { return AI_VALUE(Unit*, "party membe
 Value<Unit*>* DebuffOnAttackerTrigger::GetTargetValue()
 {
     return context->GetValue<Unit*>("attacker without aura", spell);
-}
-
-Value<Unit*>* DebuffOnMeleeAttackerTrigger::GetTargetValue()
-{
-    return context->GetValue<Unit*>("melee attacker without aura", spell);
 }
 
 bool NoAttackersTrigger::IsActive()

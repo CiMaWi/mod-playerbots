@@ -69,6 +69,9 @@ Trap TrapSpellOf(SpellInfo const* spell);
 // the spell its trap casts (TrapSpellOf)
 bool BreaksByDamage(SpellInfo const* spell);
 
+// A hold the core ends by a damage cap (Hex; ControlRules::CappedHold, KC.74), read on the spell
+bool CappedHold(SpellInfo const* spell);
+
 // What a relieve tool puts on its unit (CF.151 (2)), read on the spell's effects: a stun, a root, a slow (decreased
 // speed) aura, aimed or not
 struct ReliefEffects

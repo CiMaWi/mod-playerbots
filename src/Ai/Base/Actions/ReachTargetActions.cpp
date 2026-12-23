@@ -7,6 +7,8 @@
 #include "ReachTargetActions.h"
 #include "CombatRecord.h"
 #include "Event.h"
+#include "HealRules.h"
+#include "LastMovementValue.h"
 #include "MoveSpline.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -282,6 +284,21 @@ ReachPartyMemberToHealAction::ReachPartyMemberToHealAction(PlayerbotAI* botAI)
     : ReachTargetAction(botAI, "reach party member to heal", botAI->GetRange("heal"))
 {
     traceBranches = true;
+}
+
+bool ReachPartyMemberToHealAction::Execute(Event event)
+{
+    bool const done = ReachTargetAction::Execute(event);
+    if (done && !granted)
+        _orderedMs = AI_VALUE(LastMovement&, "last movement").msTime;
+    return done;
+}
+
+bool ReachPartyMemberToHealAction::Walks() const
+{
+    bool const heldByLastMove = refusal == Refusal::Duplicate || refusal == Refusal::Waiting;
+    return heldByLastMove && HealRules::ReachWalks(heldByLastMove, _orderedMs,
+                                                   AI_VALUE(LastMovement&, "last movement").msTime, bot->isMoving());
 }
 
 // CF.324: the pick's draw, else its patient

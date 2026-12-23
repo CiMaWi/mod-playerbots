@@ -177,6 +177,9 @@ private:
     uint32 _tickMs = 0;
     uint32 _totalMs = 0;
     uint32 _fightStartMs = 0;
+    // VT6: the world ticks of the running fight and their length
+    uint32 _fightTicks = 0;
+    uint32 _fightTickSumMs = 0;
     uint32 _challengeMs = 0;
     bool _statsBegun = false;
     bool _duelSeen = false;

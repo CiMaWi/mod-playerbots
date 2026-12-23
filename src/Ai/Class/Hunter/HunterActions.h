@@ -131,11 +131,10 @@ public:
     Value<Unit*>* GetTargetValue() override;
 };
 
-class CastWyvernStingAction : public CastDebuffSpellAction
+class CastWyvernStingAction : public CastCrowdControlSpellAction
 {
 public:
-    CastWyvernStingAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "wyvern sting", true) {}
+    CastWyvernStingAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "wyvern sting") {}
 };
 
 class CastSilencingShotAction : public CastSpellAction
@@ -203,6 +202,7 @@ class CastCallPetAction : public CastBuffSpellAction
 {
 public:
     CastCallPetAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "call pet") {}
+    bool isUseful() override;
 };
 
 class CastMendPetAction : public CastAuraSpellAction
@@ -292,16 +292,25 @@ public:
 
 // DoT/Debuff Spells
 
-class CastHuntersMarkAction : public CastDebuffSpellAction
+// The life gate holds against creatures only (KC.85): the expected damage says little about a player's life, who heals
+// and gets out of reach; a mark also keeps a stealthy one visible
+template <class DebuffAction>
+class CreatureLifeGate : public DebuffAction
 {
 public:
-    CastHuntersMarkAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "hunter's mark") {}
+    using DebuffAction::DebuffAction;
     bool isUseful() override
     {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
+        Unit* target = this->GetTarget();
+        return target && target->IsPlayer() ? this->CastAuraSpellAction::isUseful() : DebuffAction::isUseful();
     }
+};
+
+// Its attack power pays for the global cooldown only on a target that lives this long (KC.80)
+class CastHuntersMarkAction : public CreatureLifeGate<CastDebuffSpellAction>
+{
+public:
+    CastHuntersMarkAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "hunter's mark", false, 20.0f) {}
 };
 
 class CastTranquilizingShotAction : public CastSpellAction
@@ -319,40 +328,22 @@ public:
     bool isUseful() override;
 };
 
-class CastSerpentStingAction : public CastDebuffSpellAction
+class CastSerpentStingAction : public CreatureLifeGate<CastDebuffSpellAction>
 {
 public:
-    CastSerpentStingAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "serpent sting", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
+    CastSerpentStingAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "serpent sting", true) {}
 };
 
-class CastScorpidStingAction : public CastDebuffSpellAction
+class CastScorpidStingAction : public CreatureLifeGate<CastDebuffSpellAction>
 {
 public:
-    CastScorpidStingAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "scorpid sting", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
+    CastScorpidStingAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "scorpid sting", true) {}
 };
 
-class CastSerpentStingOnAttackerAction : public CastDebuffSpellOnAttackerAction
+class CastSerpentStingOnAttackerAction : public CreatureLifeGate<CastDebuffSpellOnAttackerAction>
 {
 public:
-    CastSerpentStingOnAttackerAction(PlayerbotAI* botAI)
-        : CastDebuffSpellOnAttackerAction(botAI, "serpent sting", true) {}
-    bool isUseful() override
-    {
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
-    }
+    CastSerpentStingOnAttackerAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "serpent sting", true) {}
 };
 
 class CastImmolationTrapAction : public CastSpellAction
@@ -360,7 +351,6 @@ class CastImmolationTrapAction : public CastSpellAction
 public:
     CastImmolationTrapAction(PlayerbotAI* botAI) :
         CastSpellAction(botAI, "immolation trap") {}
-    bool isUseful() override;
 };
 
 class CastExplosiveTrapAction : public CastSpellAction
@@ -370,105 +360,24 @@ public:
         CastSpellAction(botAI, "explosive trap") {}
 };
 
-class CastBlackArrowAction : public CastDebuffSpellAction
+class CastBlackArrowAction : public CreatureLifeGate<CastDebuffSpellAction>
 {
 public:
-    CastBlackArrowAction(PlayerbotAI* botAI) :
-        CastDebuffSpellAction(botAI, "black arrow", true) {}
+    CastBlackArrowAction(PlayerbotAI* botAI) : CreatureLifeGate(botAI, "black arrow", true) {}
     bool isUseful() override
     {
         if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
             return false;
-        // Bypass TTL check
-        return CastAuraSpellAction::isUseful();
+        return CreatureLifeGate::isUseful();
     }
 };
 
+// Its own aura test keeps a second shot from cutting the first one's ticks
 class CastExplosiveShotBaseAction : public CastDebuffSpellAction
 {
 public:
     CastExplosiveShotBaseAction(PlayerbotAI* botAI)
         : CastDebuffSpellAction(botAI, "explosive shot", true, 0.0f) {}
-};
-
-// Rank 4
-class CastExplosiveShotRank4Action : public CastExplosiveShotBaseAction
-{
-public:
-    CastExplosiveShotRank4Action(PlayerbotAI* botAI) :
-        CastExplosiveShotBaseAction(botAI) {}
-    bool Execute(Event /*event*/) override
-    {
-        return botAI->CastSpell(60053, GetTarget());
-    }
-    bool isUseful() override
-    {
-        Unit* target = GetTarget();
-        if (!target)
-            return false;
-
-        return !target->HasAura(60053);
-    }
-};
-
-// Rank 3
-class CastExplosiveShotRank3Action : public CastExplosiveShotBaseAction
-{
-public:
-    CastExplosiveShotRank3Action(PlayerbotAI* botAI) :
-        CastExplosiveShotBaseAction(botAI) {}
-    bool Execute(Event /*event*/) override
-    {
-        return botAI->CastSpell(60052, GetTarget());
-    }
-    bool isUseful() override
-    {
-        Unit* target = GetTarget();
-        if (!target)
-            return false;
-
-        return !target->HasAura(60052);
-    }
-};
-
-// Rank 2
-class CastExplosiveShotRank2Action : public CastExplosiveShotBaseAction
-{
-public:
-    CastExplosiveShotRank2Action(PlayerbotAI* botAI) :
-        CastExplosiveShotBaseAction(botAI) {}
-    bool Execute(Event /*event*/) override
-    {
-        return botAI->CastSpell(60051, GetTarget());
-    }
-    bool isUseful() override
-    {
-        Unit* target = GetTarget();
-        if (!target)
-            return false;
-
-        return !target->HasAura(60051);
-    }
-};
-
-// Rank 1
-class CastExplosiveShotRank1Action : public CastExplosiveShotBaseAction
-{
-public:
-    CastExplosiveShotRank1Action(PlayerbotAI* botAI) :
-        CastExplosiveShotBaseAction(botAI) {}
-    bool Execute(Event /*event*/) override
-    {
-        return botAI->CastSpell(53301, GetTarget());
-    }
-    bool isUseful() override
-    {
-        Unit* target = GetTarget();
-        if (!target)
-            return false;
-
-        return !target->HasAura(53301);
-    }
 };
 
 // Melee Spells
