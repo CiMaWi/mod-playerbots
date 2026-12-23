@@ -95,23 +95,38 @@ struct UseSeen
     bool inReach{false};
     bool pending{false};
     bool taken{false};  // another player's use of the quest item runs on it (its aura): the credit is theirs
+    // Questing-coverage: the bot may fight the target; it is not weak enough yet for the use; a creature the use
+    // does not take nearby is there and may be fought
+    bool foe{false};
+    bool strong{false};
+    bool blocked{false};
 };
 
 enum class UseAct : std::uint8_t
 {
-    Skip,  // gone, passed over, or not in the life state the rule wants: the next target
-    Wait,  // a timed use runs: no second request
-    Walk,  // walk into reach
-    Use    // ask the framework
+    Skip,   // gone, passed over, or not in the life state the rule wants: the next target
+    Wait,   // a timed use runs: no second request
+    Walk,   // walk into reach
+    Fight,  // fight first: the target down or weak, or the creature in the way of the use
+    Use     // ask the framework
 };
+
+// Whether the target itself is still to be fought: alive where the use wants a corpse, or too strong for it
+inline bool NeedsFight(UseSeen const& seen) { return (seen.wantDead && !seen.dead) || seen.strong; }
 
 inline UseAct UseVerdict(UseSeen const& seen)
 {
     if (seen.pending)
         return UseAct::Wait;
-    if (!seen.present || seen.passed || seen.taken || seen.dead != seen.wantDead)
+    if (!seen.present || seen.passed || seen.taken || (seen.dead && !seen.wantDead))
         return UseAct::Skip;
-    return seen.inReach ? UseAct::Use : UseAct::Walk;
+    // A target the use wants dead or weak is fought first, when the bot may
+    bool const fights = NeedsFight(seen);
+    if (fights && !seen.foe)
+        return UseAct::Skip;
+    if (!seen.inReach)
+        return UseAct::Walk;
+    return fights || seen.blocked ? UseAct::Fight : UseAct::Use;
 }
 
 // What a refusal of the framework means here: wait and ask again (bounded, then the target is passed over), pass the

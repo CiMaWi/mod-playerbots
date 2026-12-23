@@ -1004,6 +1004,13 @@ bool PlayerbotAI::CastWait(UpdateFrame& frame)
         NoteReturn(this, "tame_recast");
         return true;
     }
+    else if (NewRpgDoQuestAction::UseInFight(this))
+    {
+        // A quest item used on the foe the fight made weak
+        YieldThread(bot, GetReactDelay());
+        NoteReturn(this, "quest_use_in_fight");
+        return true;
+    }
 
     // An own cast gone before its predicted end (interrupted by the enemy, or for a full-health target) ended by this
     // check at the latest, so its overlap with a later event is not overstated

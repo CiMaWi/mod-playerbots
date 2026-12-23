@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 12;          // 12: a use that fetches its item, the acts that bring a source out
+constexpr std::uint32_t FORMAT = 14;  // 14: a use that fetches its item or fights first, the acts for a hidden source
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -119,7 +119,8 @@ template <typename Io, Is<UseSpell> S>
 void Fields(Io& io, S& s)
 {
     io(s.spellId, s.targets, s.requiresDead, s.classFamily, s.focusId, s.rangeYards, s.focusYards, s.named,
-       s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes);
+       s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes, s.explores, s.nearYards,
+       s.weakOnly, s.blockers);
 }
 
 template <typename Io, Is<UseItem> S>

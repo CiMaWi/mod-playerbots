@@ -267,6 +267,20 @@ void AddNamed(UseSpell& spell, Condition const* condition)
                                condition->ConditionValue3 != 0 || LooksDead(condition->ConditionValue1)});
 }
 
+// What a spell asks of the creatures near its caster (condition 29 of source type 17): a named one within some yards,
+// or none of a living kind
+void AddNear(UseSpell& spell, Condition const* condition)
+{
+    if (!condition || condition->ConditionType != CONDITION_NEAR_CREATURE || !condition->ConditionValue1 ||
+        !condition->ConditionValue2)
+        return;
+    float const yards = static_cast<float>(condition->ConditionValue2);
+    if (!condition->NegativeCondition)
+        spell.nearYards = spell.nearYards > 0.0f ? std::min(spell.nearYards, yards) : yards;
+    else if (!condition->ConditionValue3)
+        spell.blockers.emplace_back(condition->ConditionValue1, yards);
+}
+
 // World thread only (GatherQuests): every quest's source items with an on-use spell; each spell's targets, the
 // creatures and objects its conditions name (source types 17 and 13), its focus objects; the objects a key item
 // unlocks; the spell-hit reactions (event 8) of kill targets and the gameobjects whose scripts, directly or through
@@ -327,13 +341,19 @@ void GatherUses(QuestGather& input)
             }
         for (Condition const* condition :
              sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_SPELL, spellId))
+        {
             AddNamed(spell, condition);
+            AddNear(spell, condition);
+        }
+        std::sort(spell.blockers.begin(), spell.blockers.end());
+        spell.weakOnly = info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT;
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.ImplicitTargetConditions)
                 for (Condition const* condition : *effect.ImplicitTargetConditions)
                     AddNamed(spell, condition);
+        // Of a creature named twice the row that wants it dead is kept: the other only names it
         std::sort(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
-                  { return std::tie(a.entry, a.isObject, a.dead) < std::tie(b.entry, b.isObject, b.dead); });
+                  { return std::tie(a.entry, a.isObject, b.dead) < std::tie(b.entry, b.isObject, a.dead); });
         spell.named.erase(std::unique(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
                                       { return a.entry == b.entry && a.isObject == b.isObject; }),
                           spell.named.end());
@@ -347,10 +367,16 @@ void GatherUses(QuestGather& input)
                 // An event script's summon (q6001's Cenarion Moondust: event 5991 summons Lunaclaw)
                 auto const script = sEventScripts.find(static_cast<uint32>(effect.MiscValue));
                 if (script != sEventScripts.end())
+                {
                     for (auto const& [delay, step] : script->second)
                         if (step.command == SCRIPT_COMMAND_TEMP_SUMMON_CREATURE &&
                             step.TempSummonCreature.CreatureEntry)
                             spell.summons.push_back(step.TempSummonCreature.CreatureEntry);
+                        else if (step.command == SCRIPT_COMMAND_QUEST_EXPLORED)
+                            spell.explores = step.QuestExplored.QuestID;
+                        else if (step.command == SCRIPT_COMMAND_KILL_CREDIT && step.KillCredit.CreatureEntry)
+                            spell.credits.push_back(step.KillCredit.CreatureEntry);
+                }
             }
             else if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
                      effect.MiscValue > 0)
@@ -1074,9 +1100,17 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         for (uint32 const object : spell.focusObjects)
             targets.insert(Detail::EntryKey(object, true));
     }
+    std::unordered_set<uint32> itemQuests;
     for (UseItem const& item : input.uses.items)
+    {
+        itemQuests.insert(item.questId);
         for (uint32 const object : item.lockObjects)
             targets.insert(Detail::EntryKey(object, true));
+    }
+    // An item that needs no place is used at the quest's giver (QuestUseTable::AnywhereRule)
+    for (QuestRelation const& relation : input.relations)
+        if (!relation.ender && itemQuests.count(relation.questId))
+            targets.insert(Detail::EntryKey(relation.entry, relation.isObject));
     for (SpellHit const& hit : input.uses.hits)
         targets.insert(Detail::EntryKey(hit.creature, false));
     for (CreatorObject const& creator : input.uses.creators)

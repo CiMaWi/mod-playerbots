@@ -445,11 +445,19 @@ void Credits()
     quests.push_back(Quest(9539, {}));
     giver(17232);
     // q9666: the banner on the slain lord completes the quest; his kill goal stays a kill
-    UseSpell banner = Spell(30988, UseTarget::SELF | UseTarget::UNIT, {{17701, false, true}});
+    // (the spell takes no unit: it asks for his corpse within 5 yd)
+    UseSpell banner = Spell(30988, UseTarget::SELF, {{17701, false, true}});
     banner.completes = 9666;
+    banner.nearYards = 5.0f;
     in.spells.push_back(banner);
     in.items.push_back({9666, 24084, 30988, {}});
     quests.push_back(Quest(9666, {{UseGoalKind::Kill, 17701}}));
+    // A creature nearby is the last resort: the spell's focus keeps the rule
+    UseSpell brazier = Spell(39999, UseTarget::SELF, {{17702, false, false}}, 1451, {185296});
+    brazier.nearYards = 5.0f;
+    in.spells.push_back(brazier);
+    in.items.push_back({9999, 24085, 39999, {}});
+    quests.push_back(Quest(9999, {{UseGoalKind::Kill, 17703}}));
     // A focus whose spell credits a kill goal, with an item goal before it
     UseSpell totem = Spell(39161, UseTarget::SELF, {}, 1450, {185295});
     totem.credits = {22434};
@@ -492,8 +500,12 @@ void Credits()
           "q9538: the primer is read beside the giver");
     Check(RulesOf(table, 9539).empty(), "a spell that completes another quest gives this one no rule");
     rule = only(9666);
-    Check(rule.objective == USE_COMPLETES_QUEST && rule.kind == UseKind::UnitDead && rule.mustBeDead,
-          "q9666: the banner is the event's use, on the dead lord");
+    Check(rule.objective == USE_COMPLETES_QUEST && rule.kind == UseKind::UnitDead && rule.mustBeDead &&
+              rule.entries == std::vector<std::uint32_t>{17701} && rule.rangeYards == 5.0f,
+          "q9666: the banner is the event's use, beside the dead lord");
+    rule = only(9999);
+    Check(rule.kind == UseKind::Focus,
+          "a spell with a focus is used at its focus, not at a creature it asks for nearby");
     rule = only(10723);
     Check(rule.objective == 1 && rule.kind == UseKind::Focus && rule.credits,
           "a focus use goes to the goal its spell credits, not to the first item goal");

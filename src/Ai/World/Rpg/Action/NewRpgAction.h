@@ -204,6 +204,9 @@ protected:
     bool WorkBring(NewRpgInfo::DoQuest& data);
     // Whether what an act brought out is still to be looted: no act before it, which could take the quest again
     bool LootsBrought(NewRpgInfo::DoQuest const& data);
+    // The fight a use needs first: the target down or weak (useInFight: UseInFight then uses the item in the fight),
+    // or the creature that stands in the way of the use
+    bool FightBeforeUse(NewRpgInfo::DoQuest& data, Creature* foe, bool useInFight);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
@@ -238,6 +241,9 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+    // The use of a quest item that takes a weak target only, in the fight that brought the target down (as
+    // HoldTameChannel's recast). True while the bot uses it and waits for the credit instead of fighting. O(1)
+    static bool UseInFight(PlayerbotAI* botAI);
     // Planner-5 PY23: the engine's spell hook (AllSpellScript, the caster's map thread): the opening spell the bot cast
     // at its held quest object went off, so the hold after the use starts
     static void NoteOpened(Spell const* spell, Unit* caster);

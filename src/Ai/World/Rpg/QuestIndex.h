@@ -1250,6 +1250,13 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            // Questing-coverage: the use of an objective whose event script gives the quest's event too (q5056): the
+            // event needs no work of its own
+            if (quest.event == QuestEvent::Script && quest.eventUse.use == UseHow::None)
+                for (auto [rule, last] = uses.RulesFor(quest.id); rule != last; ++rule)
+                    if (UseSpell const* spell = uses.Spell(rule->spellId);
+                        spell && spell->explores == quest.id && rule->objective < quest.objectives.size())
+                        quest.event = QuestEvent::None;
             addFetches(quest);
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
             // scene's creature) there is no talk to go to, and an event stays refused
