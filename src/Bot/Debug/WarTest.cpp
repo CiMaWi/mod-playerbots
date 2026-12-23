@@ -83,6 +83,33 @@ std::string WhereTheyAre(Battlefield const& war)
     return text;
 }
 
+// Each engine with a driver: whose, which, where, how high above the ground the walking map knows, its health and
+// how it moves
+std::string EnginesOf(Battlefield const& war)
+{
+    std::string text;
+    for (TeamId const team : {TEAM_ALLIANCE, TEAM_HORDE})
+    {
+        for (ObjectGuid const& guid : war.GetPlayersInWarSet(team))
+        {
+            Player const* const player = ObjectAccessor::FindPlayer(guid);
+            Unit* const engine = player ? player->GetVehicleBase() : nullptr;
+            if (!BgSide::Wintergrasp::IsEngine(engine) || BgSide::Wintergrasp::DriverOf(engine) != player)
+                continue;
+
+            float const floor = BgSide::Wintergrasp::FloorAt(*engine->GetMap(),
+                                                             {engine->GetPositionX(), engine->GetPositionY()});
+            text += Acore::StringFormat(
+                " {} {} {:.0f},{:.0f},{:.0f} {:.1f} hp {:.0f} {}{};", team == TEAM_ALLIANCE ? 'A' : 'H',
+                engine->GetEntry(), engine->GetPositionX(), engine->GetPositionY(), engine->GetPositionZ(),
+                engine->GetPositionZ() - floor, engine->GetHealthPct(), engine->isMoving() ? "moves" : "stands",
+                engine->HasUnitState(UNIT_STATE_NOT_MOVE) ? " held" : "");
+        }
+    }
+
+    return text;
+}
+
 // Random bots of the level cap that do nothing else
 std::vector<Player*> Fighters(TeamId team, size_t number)
 {
@@ -228,6 +255,9 @@ bool WarTest::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)
         sign(VehNumWorldState[TEAM_HORDE]), sign(MaxVehNumWorldState[TEAM_ALLIANCE]),
         sign(MaxVehNumWorldState[TEAM_HORDE]), workshops, buildings(Wintergrasp::LINE_OBJECTS),
         buildings(Wintergrasp::TOWER_OBJECTS), WhereTheyAre(*war));
+    if (std::string const engines = EnginesOf(*war); !engines.empty())
+        handler->PSendSysMessage("PVPTEST engines:{}", engines);
+
     return true;
 }
 
