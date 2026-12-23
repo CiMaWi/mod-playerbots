@@ -1,0 +1,120 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "AlteracRules.h"
+#include "BattlegroundAV.h"
+#include "Creature.h"
+#include "MapSide.h"
+#include "MatchWatch.h"
+
+namespace
+{
+using namespace BgSide;
+
+static_assert(NO_TEAM == TEAM_NEUTRAL && TEAMS == PVP_TEAMS_COUNT);
+static_assert(Alterac::NODES == BG_AV_NODES_MAX);
+
+constexpr std::array<Point, PVP_TEAMS_COUNT> STARTS = {Point{793.6f, -493.8f}, Point{-1381.9f, -544.9f}};
+// Before the other side's boss
+constexpr std::array<Point, PVP_TEAMS_COUNT> RALLIES = {Point{-1361.8f, -249.0f}, Point{689.2f, -20.2f}};
+constexpr std::array<Point, PVP_TEAMS_COUNT> MINES = {Point{822.5f, -456.8f}, Point{-860.2f, -12.8f}};
+constexpr std::array<uint8, PVP_TEAMS_COUNT> MINE_NUMBERS = {AV_NORTH_MINE, AV_SOUTH_MINE};
+constexpr std::array<uint32, PVP_TEAMS_COUNT> CAPTAINS = {AV_CPLACE_TRIGGER16, AV_CPLACE_TRIGGER18};
+constexpr std::array<uint32, PVP_TEAMS_COUNT> BOSSES = {AV_CPLACE_A_BOSS, AV_CPLACE_H_BOSS};
+
+// Built by each side, in the order the other one comes by them
+constexpr std::array<std::array<BG_AV_Nodes, 7>, PVP_TEAMS_COUNT> BUILT = {
+    {{BG_AV_NODES_STONEHEART_GRAVE, BG_AV_NODES_STONEHEART_BUNKER, BG_AV_NODES_ICEWING_BUNKER,
+      BG_AV_NODES_STORMPIKE_GRAVE, BG_AV_NODES_DUNBALDAR_SOUTH, BG_AV_NODES_DUNBALDAR_NORTH,
+      BG_AV_NODES_FIRSTAID_STATION},
+     {BG_AV_NODES_ICEBLOOD_GRAVE, BG_AV_NODES_ICEBLOOD_TOWER, BG_AV_NODES_TOWER_POINT, BG_AV_NODES_FROSTWOLF_GRAVE,
+      BG_AV_NODES_FROSTWOLF_ETOWER, BG_AV_NODES_FROSTWOLF_WTOWER, BG_AV_NODES_FROSTWOLF_HUT}}};
+
+class AlteracSide : public MapSide
+{
+public:
+    AlteracSide() : MapSide(MapRules()) {}
+
+    bool Watch(Battleground const& bg, uint32 nowMs) override
+    {
+        BattlegroundAV const& match = *bg.ToBattlegroundAV();
+        bool isNew = false;
+        for (uint32 number = 0; number < BG_AV_NODES_MAX; ++number)
+        {
+            BG_AV_NodeInfo const& node = match.GetAVNodeInfo(number);
+            bool const isAssaulted = node.State == POINT_ASSAULTED;
+            uint32 const lasts = node.TotalOwnerId == TEAM_NEUTRAL ? BG_AV_SNOWFALL_FIRSTCAP : BG_AV_CAPTIME;
+            isNew |= _nodes[number].See(node.TotalOwnerId, isAssaulted ? node.OwnerId : TEAM_NEUTRAL, nowMs, lasts);
+        }
+
+        return isNew;
+    }
+
+    Aim Read(Battleground& bg, TeamId team, SideState& state) const override
+    {
+        BattlegroundAV const& match = *bg.ToBattlegroundAV();
+        TeamId const other = Battleground::GetOtherTeamId(team);
+        state.Home = STARTS[team];
+
+        Alterac::Field field;
+        for (BG_AV_Nodes const number : BUILT[team])
+            field.Ours.push_back(NodeOf(match, number, team));
+
+        for (BG_AV_Nodes const number : BUILT[other])
+            field.Theirs.push_back(NodeOf(match, number, team));
+
+        field.Middle = NodeOf(match, BG_AV_NODES_SNOWFALL_GRAVE, team);
+        if (match.IsCaptainAlive(other))
+            field.Captain = PointOf(bg, CAPTAINS[other]);
+
+        field.Boss = PointOf(bg, BOSSES[other]);
+        field.Rally = RALLIES[team];
+        field.Mine = MINES[team];
+        field.MineIsOurs = match.GetMineOwner(MINE_NUMBERS[team]) == team;
+        field.Left = match.GetReinforcements(team);
+        field.TheirLeft = match.GetReinforcements(other);
+        state.Extra = Alterac::Tasks(state, field);
+        return {};
+    }
+
+    MapRules Decide(TeamId team, Aim const& aim, SideState& state) override
+    {
+        MapRules rules = MapSide::Decide(team, aim, state);
+        rules.Middle = {BG_AV_ObjectPos[BG_AV_NODES_SNOWFALL_GRAVE][0], BG_AV_ObjectPos[BG_AV_NODES_SNOWFALL_GRAVE][1]};
+        return rules;
+    }
+
+private:
+    Alterac::Node NodeOf(BattlegroundAV const& match, BG_AV_Nodes number, TeamId team) const
+    {
+        PlaceWatch const& watch = _nodes[number];
+        BG_AV_NodeInfo const& info = match.GetAVNodeInfo(number);
+        Alterac::Node node;
+        node.Id = static_cast<PlaceId>(number);
+        node.At = {BG_AV_ObjectPos[number][0], BG_AV_ObjectPos[number][1]};
+        node.Tower = info.Tower;
+        node.Burnt = info.State == POINT_DESTROYED;
+        node.Owner = SideOf(watch.Owner(), team);
+        node.Assault = SideOf(watch.Assault(), team);
+        node.TurnsAtMs = watch.TurnsAtMs();
+        return node;
+    }
+
+    static std::optional<Point> PointOf(Battleground& bg, uint32 number)
+    {
+        Creature const* const creature = bg.GetBGCreature(number);
+        if (!creature || !creature->IsAlive())
+            return std::nullopt;
+
+        Position const& at = creature->GetHomePosition();
+        return Point{at.GetPositionX(), at.GetPositionY()};
+    }
+
+    std::array<PlaceWatch, BG_AV_NODES_MAX> _nodes;
+};
+}  // namespace
+
+std::unique_ptr<MapSide> MakeAlteracSide() { return std::make_unique<AlteracSide>(); }

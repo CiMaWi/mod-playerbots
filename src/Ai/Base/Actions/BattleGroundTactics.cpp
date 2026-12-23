@@ -5,6 +5,14 @@
  */
 
 #include "BattleGroundTactics.h"
+
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <optional>
+#include <span>
+
+#include "AlteracRules.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "BattleGroundJoinAction.h"
@@ -42,11 +50,6 @@
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Vehicle.h"
-#include <algorithm>
-#include <array>
-#include <mutex>
-#include <optional>
-#include <span>
 
 // common bg positions
 Position const WS_WAITING_POS_HORDE_1 = {944.981f, 1423.478f, 345.434f, 6.18f};
@@ -2183,6 +2186,59 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
     return goal;
 }
 
+bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
+{
+    namespace Alterac = BgSide::Alterac;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return false;
+
+    TeamId const team = bot->GetBgTeamId();
+    BgSide::PlaceId const place = task->Key.Place;
+    if (place < Alterac::NODES)
+    {
+        // The banner of whoever has the node now
+        for (auto const* const nodes : {&AV_AttackObjectives_Horde, &AV_AttackObjectives_Alliance})
+        {
+            for (auto const& [node, banner] : *nodes)
+            {
+                if (node == place)
+                    objective = av->GetBGObject(banner);
+            }
+        }
+
+        if (place == BG_AV_NODES_SNOWFALL_GRAVE)
+            objective = av->GetBGObject(BG_AV_OBJECT_FLAG_N_SNOWFALL_GRAVE);
+    }
+    else if (place == Alterac::CAPTAIN)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CREATURE_A_CAPTAIN : AV_CREATURE_H_CAPTAIN);
+    else if (place == Alterac::BOSS)
+    {
+        Creature* const boss = av->GetBGCreature(team == TEAM_HORDE ? AV_CREATURE_A_BOSS : AV_CREATURE_H_BOSS);
+        // Before the side has gathered its task is at the rally
+        if (boss && boss->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
+            objective = boss;
+    }
+    else if (place == Alterac::MINE)
+        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_MINE_S_3 : AV_CPLACE_MINE_N_3);
+
+    if (objective)
+        return true;
+
+    constexpr float spread = 5.0f;
+    Position goal(task->At.X, task->At.Y);
+    if (place == Alterac::BOSS)
+        goal = team == TEAM_HORDE ? AV_BOSS_WAIT_H : AV_BOSS_WAIT_A;
+    else
+        goal.m_positionZ = bot->GetMap()->GetHeight(goal.GetPositionX(), goal.GetPositionY(), MAX_HEIGHT);
+
+    goal = bot->GetRandomPoint(goal, spread);
+    PositionInfo pos;
+    pos.Set(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ(), bot->GetMapId());
+    context->GetValue<PositionMap&>("position")->Get()["bg objective"] = pos;
+    return true;
+}
+
 std::optional<Position> BGTactics::ArathiTaskGoal()
 {
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
@@ -2254,6 +2310,10 @@ bool BGTactics::selectObjective(bool reset)
         case BATTLEGROUND_AV:
         {
             BattlegroundAV* av = static_cast<BattlegroundAV*>(bg);
+            // With an objective nothing below picks another
+            if (TakeAlteracTask(av, BgObjective) && !BgObjective)
+                return true;
+
             TeamId team = bot->GetTeamId();
             uint8 role = context->GetValue<uint32>("bg role")->Get();
             AVBotStrategy strategy = static_cast<AVBotStrategy>(OwnStrategy(bot));

@@ -62,10 +62,24 @@ void TestEye()
           "another map's facts are faults");
 }
 
+void TestBigMaps()
+{
+    State state = Read("map av\nscore A 250\nnode icebloodtower A\nnode icewing B 90\n");
+    Check(state.Faults.empty() && state.Score[0] == 250u, "reinforcements are the score");
+    Check(state.NodeSide[11] == std::size_t(0) && !state.NodeSeconds[11] && state.NodeSeconds[9] == 90,
+          "a burnt tower, and one whose time runs");
+    state = Read("map ic\nnode docks A\ngate hordewest\n");
+    Check(state.Faults.empty() && state.Gates == std::vector<std::size_t>{5}, "a broken gate");
+    Check(!Read("map av\ngate hordewest\n").Faults.empty() && !Read("map ab\nnode farm A 30\n").Faults.empty() &&
+              !Read("map av\nnode iceblood A soon\n").Faults.empty() && !Read("map av\nscore B 0\n").Faults.empty() &&
+              !Read("map av\nnode iceblood A 30 2\n").Faults.empty(),
+          "faults of the big maps");
+}
+
 void TestFaults()
 {
     Check(Read("").Faults.size() == 1, "no map is a fault");
-    Check(!Read("map av\n").Faults.empty(), "a map without a row is a fault");
+    Check(!Read("map sa\n").Faults.empty(), "a map without a row is a fault");
     Check(!Read("map ws\nnode farm A\n").Faults.empty(), "no nodes in Warsong");
     Check(!Read("map ab\ncarrier A 1\n").Faults.empty(), "no flags in Arathi");
     Check(!Read("map ab\nnode docks A\n").Faults.empty(), "an unknown node is a fault");
@@ -88,6 +102,7 @@ int main()
     TestWarsong();
     TestArathi();
     TestEye();
+    TestBigMaps();
     TestFaults();
     std::printf("bg-start selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

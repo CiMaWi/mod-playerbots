@@ -1,0 +1,272 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_ALTERACRULES_H
+#define PLAYERBOTS_ALTERACRULES_H
+
+#include "SideTasks.h"
+
+// What a side of Alterac Valley does, from what every player's map shows. Free of game types
+// (tests/bg-alterac-selftest.cpp). Nothing here is guarded for its own sake: a tower takes four minutes to burn, which
+// is time to ride back and win it again.
+namespace BgSide::Alterac
+{
+// The core's BG_AV_Nodes come first
+constexpr PlaceId NODES = 15;
+constexpr PlaceId CAPTAIN = 15;
+constexpr PlaceId BOSS = 16;
+constexpr PlaceId MINE = 17;
+
+struct Node
+{
+    PlaceId Id = NO_PLACE;
+    Point At;
+    bool Tower = false;
+    bool Burnt = false;
+    Side Owner = Side::Nobody;    // who had it before the assault that runs
+    Side Assault = Side::Nobody;  // whose time is running here
+    uint32_t TurnsAtMs = 0;
+};
+
+struct Field
+{
+    std::vector<Node> Ours;        // built by us
+    std::vector<Node> Theirs;      // in the order we come by them
+    Node Middle;                   // the graveyard nobody has at the start
+    std::optional<Point> Captain;  // theirs, while alive
+    std::optional<Point> Boss;
+    Point Rally;  // where the side gathers before their boss
+    Point Mine;   // our side's
+    bool MineIsOurs = false;
+    uint32_t Left = 0;  // reinforcements
+    uint32_t TheirLeft = 0;
+};
+
+struct Rules
+{
+    int MineHands = 2;
+    int MiddleHands = 5;
+    int TowerHands = 6;  // stay at a tower of theirs until it burns
+    int GraveyardHands = 4;
+    int RecallHands = 5;  // the fewest that ride back to a place of ours
+    int CaptainHands = 13;
+    int Healers = 3;         // with those who go for a captain or a boss
+    int TowersForBoss = 2;   // burnt before the boss is worth a try: each takes strength from him
+    size_t Window = 2;       // so many of their places are attacked at a time
+    float BossShare = 0.5f;  // of the side, gathered before it goes in
+};
+
+namespace Detail
+{
+constexpr float WORTH_BOSS = 75.0f;
+constexpr float WORTH_TOWER_BACK = 72.0f;
+constexpr float WORTH_HOLD_TOWER = 70.0f;
+constexpr float WORTH_GRAVEYARD_BACK = 62.0f;
+constexpr float WORTH_HOLD_GRAVEYARD = 60.0f;
+constexpr float WORTH_MINE = 55.0f;
+constexpr float WORTH_MIDDLE = 52.0f;
+constexpr float WORTH_CAPTAIN = 48.0f;
+constexpr float WORTH_ATTACK = 40.0f;
+constexpr float NEAR_BOSS = 200.0f;
+
+class Planner
+{
+public:
+    Planner(SideState const& state, Field const& field, Rules const& rules)
+        : _state(state),
+          _field(field),
+          _rules(rules),
+          _hands(static_cast<int>(std::count_if(state.Members.begin(), state.Members.end(),
+                                                [](Member const& member) { return !member.Led; })))
+    {
+    }
+
+    std::vector<Task> Run()
+    {
+        if (!_hands)
+            return {};
+
+        for (Node const& node : _field.Ours)
+            WinBack(node);
+
+        if (!_field.MineIsOurs)
+            Add(TaskKind::Take, MINE, _field.Mine, Share(_rules.MineHands), 1, WORTH_MINE);
+
+        if (_field.Middle.Owner == Side::Nobody && _field.Middle.Assault == Side::Nobody)
+            Add(TaskKind::Take, _field.Middle.Id, _field.Middle.At, Share(_rules.MiddleHands), 1, WORTH_MIDDLE);
+        else
+            Hold(_field.Middle);
+
+        for (Node const& node : _field.Theirs)
+            Hold(node);
+
+        if (GoesForBoss())
+            AddBoss();
+        else
+            Attack();
+
+        return std::move(_tasks);
+    }
+
+private:
+    // Numbers are for forty a side
+    int Share(int hands) const
+    {
+        constexpr int full = 40;
+        return std::max(1, (hands * _hands + full / 2) / full);
+    }
+
+    Task& Add(TaskKind kind, PlaceId place, Point const& at, int wanted, int least, float worth)
+    {
+        Task task;
+        task.Key.Kind = kind;
+        task.Key.Place = place;
+        task.At = at;
+        task.Wanted = static_cast<uint8_t>(std::clamp(wanted, 1, _hands));
+        task.Least = static_cast<uint8_t>(std::clamp<int>(least, 1, task.Wanted));
+        task.Worth = worth;
+        task.End = TaskEnd::Turned;
+        _tasks.push_back(std::move(task));
+        return _tasks.back();
+    }
+
+    int Foes(Point const& at) const { return _state.Enemies(at).Number; }
+
+    // How long until so many of ours can be there
+    float SecondsFor(Point const& at, int hands) const
+    {
+        std::vector<float> ways;
+        for (Member const& member : _state.Members)
+        {
+            if (!member.Led)
+                ways.push_back(SecondsTo(_state, member, at));
+        }
+
+        std::sort(ways.begin(), ways.end());
+        return ways[std::clamp<int>(hands, 1, static_cast<int>(ways.size())) - 1];
+    }
+
+    void WinBack(Node const& node)
+    {
+        if (node.Burnt || (node.Owner == Side::Us && node.Assault != Side::Them))
+            return;
+
+        if (node.Assault == Side::Us)
+        {
+            Hold(node);
+            return;
+        }
+
+        int const hands = std::max(Share(_rules.RecallHands), Foes(node.At) + 1);
+        // More than a third of the side for one place loses more than the place
+        if (hands > std::max(_hands / 3, Share(_rules.RecallHands)))
+            return;
+
+        constexpr float toTurnIt = 12.0f;
+        float const left = node.TurnsAtMs > _state.NowMs ? (node.TurnsAtMs - _state.NowMs) / SECOND_MS
+                                                         : std::numeric_limits<float>::max();
+        if (node.Tower && SecondsFor(node.At, hands) + toTurnIt > left)
+            return;
+
+        Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, hands,
+                         node.Tower ? WORTH_TOWER_BACK : WORTH_GRAVEYARD_BACK);
+        task.EndsAtMs = node.TurnsAtMs;
+        task.End = TaskEnd::Relieved;
+    }
+
+    void Hold(Node const& node)
+    {
+        if (node.Assault != Side::Us)
+            return;
+
+        int const usual = Share(node.Tower ? _rules.TowerHands : _rules.GraveyardHands);
+        Task& task = Add(TaskKind::HoldAssault, node.Id, node.At,
+                         std::clamp(Foes(node.At) + 1, usual, std::max(usual, 2 * usual)), 1,
+                         node.Tower ? WORTH_HOLD_TOWER : WORTH_HOLD_GRAVEYARD);
+        task.EndsAtMs = node.TurnsAtMs;
+    }
+
+    bool GoesForBoss() const
+    {
+        if (!_field.Boss)
+            return false;
+
+        int const burnt = static_cast<int>(
+            std::count_if(_field.Theirs.begin(), _field.Theirs.end(), [](Node const& node) { return node.Burnt; }));
+        return burnt >= _rules.TowersForBoss || Goals().empty();
+    }
+
+    // Their places that still stand and that nobody of ours works on
+    std::vector<Node> Goals() const
+    {
+        std::vector<Node> goals;
+        for (Node const& node : _field.Theirs)
+        {
+            if (!node.Burnt && node.Owner != Side::Us && node.Assault != Side::Us)
+                goals.push_back(node);
+        }
+
+        return goals;
+    }
+
+    void AddGroup(PlaceId place, Point const& at, int wanted, int least, float worth)
+    {
+        Task& task = Add(TaskKind::BossGroup, place, at, wanted, least, worth);
+        task.Together = true;
+        task.Fits.push_back({ABILITY_STURDY, ABILITY_HEALER});
+        task.Fits.insert(task.Fits.end(), std::max(Share(_rules.Healers), 1), Fit{ABILITY_HEALER, 0});
+    }
+
+    void AddBoss()
+    {
+        int const needed = std::max(1, static_cast<int>(static_cast<float>(_hands) * _rules.BossShare));
+        int const near =
+            static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
+                                           { return member.Alive && Straight(member.At, *_field.Boss) <= NEAR_BOSS; }));
+        // All who have nothing better go; they fight on when some of them have fallen
+        bool const fights = std::any_of(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
+                                        { return member.Alive && Straight(member.At, *_field.Boss) <= AT_PLACE; });
+        bool const goesIn = near >= needed || (fights && 2 * near >= needed);
+        AddGroup(BOSS, goesIn ? *_field.Boss : _field.Rally, _hands, needed, WORTH_BOSS);
+    }
+
+    void Attack()
+    {
+        if (_field.Captain)
+            AddGroup(CAPTAIN, *_field.Captain, Share(_rules.CaptainHands), Share(_rules.CaptainHands) / 2,
+                     WORTH_CAPTAIN);
+
+        std::vector<Node> const goals = Goals();
+        size_t const count = std::min(_rules.Window, goals.size());
+        int free = _hands;
+        for (Task const& task : _tasks)
+            free -= task.Wanted;
+
+        for (size_t i = 0; i < count && free > 0; ++i)
+        {
+            int const size = (free + static_cast<int>(count - i) - 1) / static_cast<int>(count - i);
+            Task& task = Add(TaskKind::Take, goals[i].Id, goals[i].At, size, 1, WORTH_ATTACK - static_cast<float>(i));
+            task.End = TaskEnd::Assaulted;
+            task.Together = true;
+            free -= size;
+        }
+    }
+
+    SideState const& _state;
+    Field const& _field;
+    Rules const& _rules;
+    int const _hands;
+    std::vector<Task> _tasks;
+};
+}  // namespace Detail
+
+inline std::vector<Task> Tasks(SideState const& state, Field const& field, Rules const& rules = {})
+{
+    return Detail::Planner(state, field, rules).Run();
+}
+}  // namespace BgSide::Alterac
+
+#endif

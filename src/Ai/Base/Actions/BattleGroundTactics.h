@@ -169,6 +169,8 @@ private:
     std::optional<Position> WsgTaskGoal(BgSide::Task const& task);
     // Where the side's task leads in Arathi Basin
     std::optional<Position> ArathiTaskGoal();
+    // Sets the objective from the side's task in Alterac Valley; false without one
+    bool TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective);
     // Where it leads in Eye of the Storm; the carrier has its own way
     std::optional<Position> EyeTaskGoal();
     // Whether a better carrier stands beside it

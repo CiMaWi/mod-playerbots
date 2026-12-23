@@ -46,7 +46,8 @@ constexpr char const* PlanUsage =
 
 constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names, a "
-    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|random] (ws, ab, ey: "
+    "full side in a battleground, sets the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|ab|ey|av|ic|random] (ws to "
+    "ic: "
     "Warsong Gulch, Arathi Basin, Eye of the Storm) [rated=0|1] "
     "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
     "[planA=off|<rule>:<n>,..] [planB=..] (battlegrounds: the side plays without the side plan, or with other numbers) "
@@ -241,7 +242,7 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
         ForcedGround const* const ground = FindForcedGround(options.MapKey);
         if (size != 2 && size != 3 && size != 5 && (!ground || size != ground->Roster))
             return CommandFail(handler, Acore::StringFormat("A roster of {} names: a match is 2v2, 3v3 or 5v5, or "
-                                                            "a full side with map=ws|ab|ey",
+                                                            "a full side with map=ws|ab|ey|av|ic",
                                                             size));
 
         params.ArenaType = static_cast<uint8>(size);
@@ -273,7 +274,7 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
         return CommandFail(handler, "a battleground plays unrated");
 
     if ((params.PlanA || params.PlanB) && !IsForcedGround(params.Map))
-        return CommandFail(handler, "planA / planB only with map=ws|ab|ey");
+        return CommandFail(handler, "planA / planB only with map=ws|ab|ey|av|ic");
 
     std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
@@ -423,7 +424,7 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
         return CommandFail(handler, error);
 
     if (IsForcedGround(scratch.Map))
-        return CommandFail(handler, "map=ws|ab|ey is for single matches (.playerbots pvptest arena)");
+        return CommandFail(handler, "map=ws|ab|ey|av|ic is for single matches (.playerbots pvptest arena)");
 
     // The pool: "random", "teams:<team>;<team>;..." or "bots:<name>,<name>,..."
     size_t const colon = poolSpec.find(':');

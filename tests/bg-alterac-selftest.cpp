@@ -1,0 +1,157 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// What a side of Alterac Valley does (src/Bot/Battleground/Maps/AlteracRules.h).
+// g++ -std=c++20 -I src/Bot/Battleground -I src/Bot/Battleground/Maps tests/bg-alterac-selftest.cpp -o /tmp/bg-alterac
+
+#include <cstdio>
+
+#include "AlteracRules.h"
+
+using namespace BgSide;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, char const* what)
+{
+    ok ? ++passed : ++failed;
+    if (!ok)
+        std::printf("FAIL %s\n", what);
+}
+
+constexpr PlaceId OUR_TOWER = 7;
+constexpr PlaceId OUR_GRAVEYARD = 1;
+constexpr PlaceId MIDDLE = 3;
+constexpr PlaceId FIRST_TOWER = 11;
+
+// Ours along x from 0, theirs from 1000 on
+Alterac::Field Opening()
+{
+    Alterac::Field field;
+    field.Ours = {{OUR_TOWER, {0, 0}, true, false, Side::Us}, {OUR_GRAVEYARD, {200, 0}, false, false, Side::Us}};
+    field.Middle = {MIDDLE, {600, 0}};
+    for (PlaceId id = FIRST_TOWER; id < Alterac::NODES; ++id)
+        field.Theirs.push_back(
+            {id, {1000.0f + 100.0f * static_cast<float>(id - FIRST_TOWER), 0}, true, false, Side::Them});
+
+    field.Captain = Point{1050, 50};
+    field.Boss = Point{2000, 0};
+    field.Rally = {1900, 0};
+    field.Mine = {100, 300};
+    return field;
+}
+
+SideState Army(int count, Point const& at)
+{
+    SideState state;
+    state.NowMs = 1000;
+    for (int i = 0; i < count; ++i)
+    {
+        Member member;
+        member.Id = static_cast<MemberId>(i + 1);
+        member.At = at;
+        member.Abilities = i % 5 ? ABILITY_BURST : ABILITY_HEALER;
+        state.Members.push_back(member);
+    }
+
+    return state;
+}
+
+Task const* Find(std::vector<Task> const& tasks, TaskKind kind, PlaceId place)
+{
+    for (Task const& task : tasks)
+    {
+        if (task.Key.Kind == kind && task.Key.Place == place)
+            return &task;
+    }
+
+    return nullptr;
+}
+
+int Hands(std::vector<Task> const& tasks)
+{
+    int hands = 0;
+    for (Task const& task : tasks)
+        hands += task.Wanted;
+
+    return hands;
+}
+
+void TestOpening()
+{
+    std::vector<Task> const tasks = Alterac::Tasks(Army(40, {0, 0}), Opening());
+    Check(Hands(tasks) == 40, "everybody has something to do at the start");
+    Check(Find(tasks, TaskKind::Take, Alterac::MINE) && Find(tasks, TaskKind::Take, MIDDLE), "mine and middle");
+    Task const* const captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
+    Check(captain && captain->Wanted == 13 && captain->Fits.size() == 4, "a third goes for the captain, with healers");
+    Check(Find(tasks, TaskKind::Take, FIRST_TOWER) && Find(tasks, TaskKind::Take, FIRST_TOWER + 1) &&
+              !Find(tasks, TaskKind::Take, FIRST_TOWER + 2),
+          "two of their places at a time");
+    Check(!Find(tasks, TaskKind::BossGroup, Alterac::BOSS), "their boss is for later");
+    Check(Hands(Alterac::Tasks(Army(10, {0, 0}), Opening())) == 10, "a small side splits the same way");
+    Check(Alterac::Tasks(Army(0, {0, 0}), Opening()).empty(), "nobody, nothing");
+}
+
+void TestTowers()
+{
+    Alterac::Field field = Opening();
+    field.Theirs[0].Assault = Side::Us;
+    field.Theirs[0].TurnsAtMs = 200000;
+    std::vector<Task> tasks = Alterac::Tasks(Army(40, {900, 0}), field);
+    Task const* const hold = Find(tasks, TaskKind::HoldAssault, FIRST_TOWER);
+    Check(hold && hold->Wanted == 6 && hold->EndsAtMs == 200000, "a taken tower is held until it burns");
+    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 2), "the attack goes on behind it");
+
+    field = Opening();
+    field.Ours[0].Assault = Side::Them;
+    field.Ours[0].TurnsAtMs = 200000;
+    tasks = Alterac::Tasks(Army(40, {900, 0}), field);
+    Task const* const back = Find(tasks, TaskKind::Relieve, OUR_TOWER);
+    Check(back && back->Wanted == 5, "five ride back for a tower");
+    field.Ours[0].TurnsAtMs = 60000;
+    Check(!Find(Alterac::Tasks(Army(40, {900, 0}), field), TaskKind::Relieve, OUR_TOWER), "not when it burns first");
+    field.Ours[0].TurnsAtMs = 200000;
+    SideState state = Army(40, {900, 0});
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X < 50 ? 20 : 0), 0, 0, 0}; };
+    Check(!Find(Alterac::Tasks(state, field), TaskKind::Relieve, OUR_TOWER), "not against half their side");
+    field.Ours[0].Burnt = true;
+    field.Ours[0].Assault = Side::Nobody;
+    field.Ours[0].Owner = Side::Them;
+    Check(!Find(Alterac::Tasks(Army(40, {900, 0}), field), TaskKind::Relieve, OUR_TOWER), "nor for a burnt one");
+    field.Ours[1].Owner = Side::Them;
+    Check(Find(Alterac::Tasks(Army(40, {900, 0}), field), TaskKind::Relieve, OUR_GRAVEYARD),
+          "a lost graveyard is taken back");
+}
+
+void TestBoss()
+{
+    Alterac::Field field = Opening();
+    field.Middle.Owner = Side::Us;
+    field.MineIsOurs = true;
+    field.Theirs[0].Burnt = field.Theirs[1].Burnt = true;
+    std::vector<Task> tasks = Alterac::Tasks(Army(40, {1200, 0}), field);
+    Task const* boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
+    Check(boss && Straight(boss->At, field.Rally) < 1, "with two towers burnt the side gathers before him");
+    Check(boss && boss->Wanted == 40 && !Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN), "all of it");
+    tasks = Alterac::Tasks(Army(20, {1900, 0}), field);
+    boss = Find(tasks, TaskKind::BossGroup, Alterac::BOSS);
+    Check(boss && Straight(boss->At, *field.Boss) < 1, "gathered, it goes in");
+    field.Boss.reset();
+    Check(!Find(Alterac::Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS), "he is dead");
+}
+}  // namespace
+
+int main()
+{
+    TestOpening();
+    TestTowers();
+    TestBoss();
+    std::printf("bg-alterac selftest: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}
