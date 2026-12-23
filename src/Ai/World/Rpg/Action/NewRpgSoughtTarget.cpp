@@ -28,6 +28,16 @@ bool Open(Player* bot, Creature* creature)
     return !bot->IsFriendlyTo(creature);
 }
 
+bool Turned(Player* bot, Unit const* unit)
+{
+    constexpr uint32 CLOSED_FLAGS = UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE;
+    if (bot->IsHostileTo(unit))
+        return true;
+    Creature const* const creature = unit->ToCreature();
+    return creature && (creature->GetCreatureTemplate()->unit_flags & CLOSED_FLAGS) &&
+           bot->IsValidAttackTarget(creature);
+}
+
 Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
                   std::function<bool(Creature*)> const& valid, std::size_t& candidates)
 {

@@ -52,6 +52,12 @@ struct RpgMemos
     uint32 questGiverLastTry{0};
     // Givers skipped -> when: until their time ran out (QuestExec::GiverSkipped) or the next IDLE
     std::unordered_map<ObjectGuid, uint32> skippedQuestGivers;
+    // The last look for a giver or an ender to call (NewRpgQuestCall.cpp), and the last call: when, whom
+    uint32 callLookAt{0};
+    uint32 calledAt{0};
+    uint32 calledQuest{0};
+    bool callRefused{false};    // the last call was refused for good: no one is on the way
+    ObjectGuid calledAtObject;  // the object clicked, until the bot picked an option of its talk
     // END QUEST GIVER
 
     QuestSceneMemo scene;

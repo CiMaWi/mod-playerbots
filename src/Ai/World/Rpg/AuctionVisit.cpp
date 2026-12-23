@@ -996,6 +996,10 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             MarkBoughtToDisenchant(botAI->bankMail, visit.awaitingEntry);
         if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::SaleInput))
             NoteSaleInput(botAI, bot, paid);
+        // A quest item's lots are often single pieces: its line opens again for what the quest still lacks (the units
+        // just bought wait in the mail, which the buy list counts), until the house has none within the limit
+        if (buyout && visit.awaitOwner == static_cast<uint8>(AuctionRules::LineOwner::Quest))
+            std::erase(visit.decided, visit.awaitKey);
         if (buyout)
             ++visit.bought;
         else
@@ -1129,14 +1133,14 @@ BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
 }
 
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
-// refused auctions): the units of the lots the bot leads are on their way, the line's worth carries the bot's estimate
-// and its price limit is drawn for the visit; the bot bids as its kind of bidder (AH.32, AH.34,
-// AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid goes out as the core's bid packet and
-// the step awaits its answer (true); a skip writes its rows (false). One bag, one gear and one resale purchase per
-// visit, and the upgrade line's one (WPC36b, WI22d: a gear line of a scroll or gem, not capped by the gear purchase);
-// the purse is read at every line, so the gold spent counts
+// refused auctions) or a quest's item still lacks units (AwaitPurchase): the units of the lots the bot leads are on
+// their way, the line's worth carries the bot's estimate and its price limit is drawn for the visit; the bot bids as
+// its kind of bidder (AH.32, AH.34, AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid
+// goes out as the core's bid packet and the step awaits its answer (true); a skip writes its rows (false). One bag, one
+// gear and one resale purchase per visit, and the upgrade line's one (WPC36b, WI22d: a gear line of a scroll or gem,
+// not capped by the gear purchase); the purse is read at every line, so the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
-                AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine const& line)
+                AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine line)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
     uint64 const key = AuctionRules::DecidedKey(line);
