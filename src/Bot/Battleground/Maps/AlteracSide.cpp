@@ -66,6 +66,12 @@ public:
         for (BG_AV_Nodes const number : BUILT[other])
             field.Theirs.push_back(NodeOf(match, number, team));
 
+        for (Alterac::Node const& node : field.Ours)
+        {
+            if (!node.Burnt)
+                state.Named.push_back({.Id = node.Id, .At = node.At, .Owner = node.Owner, .Assault = node.Assault});
+        }
+
         field.Middle = NodeOf(match, BG_AV_NODES_SNOWFALL_GRAVE, team);
         if (match.IsCaptainAlive(other))
             field.Captain = PointOf(bg, CAPTAINS[other]);
@@ -85,6 +91,29 @@ public:
         MapRules rules = MapSide::Decide(team, aim, state);
         rules.Middle = {BG_AV_ObjectPos[BG_AV_NODES_SNOWFALL_GRAVE][0], BG_AV_ObjectPos[BG_AV_NODES_SNOWFALL_GRAVE][1]};
         return rules;
+    }
+
+    std::vector<Landmark> Landmarks(TeamId /*team*/) const override
+    {
+        std::vector<Landmark> marks = {{"bg_place_aid_station", "the aid station", {}},
+                                       {"bg_place_stormpike_graveyard", "Stormpike graveyard", {}},
+                                       {"bg_place_stonehearth_graveyard", "Stonehearth graveyard", {}},
+                                       {"bg_place_snowfall_graveyard", "Snowfall graveyard", {}},
+                                       {"bg_place_iceblood_graveyard", "Iceblood graveyard", {}},
+                                       {"bg_place_frostwolf_graveyard", "Frostwolf graveyard", {}},
+                                       {"bg_place_relief_hut", "the relief hut", {}},
+                                       {"bg_place_dun_baldar_south", "the south bunker", {}},
+                                       {"bg_place_dun_baldar_north", "the north bunker", {}},
+                                       {"bg_place_icewing_bunker", "Icewing bunker", {}},
+                                       {"bg_place_stonehearth_bunker", "Stonehearth bunker", {}},
+                                       {"bg_place_iceblood_tower", "Iceblood tower", {}},
+                                       {"bg_place_tower_point", "Tower Point", {}},
+                                       {"bg_place_frostwolf_east", "the east tower", {}},
+                                       {"bg_place_frostwolf_west", "the west tower", {}}};
+        for (size_t node = 0; node < marks.size(); ++node)
+            marks[node].At = {BG_AV_ObjectPos[node][0], BG_AV_ObjectPos[node][1]};
+
+        return marks;
     }
 
 private:

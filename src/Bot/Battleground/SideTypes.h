@@ -193,6 +193,7 @@ struct SideState
     std::function<Crowd(Point const&)> EnemiesClose = [](Point const&) { return Crowd(); };  // within CLOSE
     std::function<float(Point const&, Point const&)> Way = Straight;                         // yards
     Point Home;                                                                              // our start
+    std::vector<Place> Named;  // for calls only: those of a map that lists its tasks itself
     std::vector<Task> Extra;                                                                 // the map's own tasks
 };
 

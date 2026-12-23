@@ -21,6 +21,7 @@
 
 #include "SideAim.h"
 #include "SideAssign.h"
+#include "SideCalls.h"
 #include "SideGroups.h"
 #include "SideMuster.h"
 #include "SideTasks.h"
@@ -905,6 +906,68 @@ void TestMuster()
 
 }  // namespace
 
+// ---------------------------------------------------------------- calls
+
+std::string Said(std::vector<Call> const& calls)
+{
+    constexpr std::array<char const*, static_cast<size_t>(CallKind::Count)> names = {"coming", "help", "clear",
+                                                                                     "carrier", "leaving"};
+    std::string said;
+    for (Call const& call : calls)
+        said += (said.empty() ? "" : ", ") + std::string(names[static_cast<size_t>(call.Kind)]) + " " +
+                std::to_string(call.Number) + " by " + std::to_string(call.By);
+
+    return said;
+}
+
+void TestCalls()
+{
+    TaskKey guard;
+    guard.Kind = TaskKind::Guard;
+    guard.Place = FA;
+    {
+        Board board;
+        board.Own({FA, ST}).Put(2, AT[FA]).Put(3, BASE);
+        CallBook book;
+        std::vector<std::optional<TaskKey>> next(5);
+        next[0] = next[1] = board.State.Members[0].Holds = board.State.Members[1].Holds = guard;
+        auto const listen = [&](uint32_t seconds)
+        {
+            board.State.NowMs = NOW + seconds * SECOND;
+            return Said(book.Listen(board.State, next));
+        };
+        Check(listen(0).empty(), "nothing to tell");
+        board.Foe(1, AT[FA]);
+        board.Foe(3, AT[ST]);
+        Check(listen(1) == "coming 1 by 1", "the nearest tells of one, nobody of the place where nobody is");
+        Check(listen(5).empty() && listen(20).empty(), "once for one event");
+        board.Foe(3, AT[FA]);
+        Check(listen(21) == "help 4 by 1", "they are too many");
+        board.Foes.clear();
+        Check(listen(24).empty() && listen(40) == "clear 0 by 1", "and gone, after a while");
+        next[0] = next[1] = TaskKey();
+        Check(listen(60) == "leaving 0 by 2", "the last guard tells that it leaves");
+    }
+    {
+        Board board;
+        board.Own({FA}).Put(1, AT[FA]).Foe(2, AT[FA]);
+        board.State.Members[0].Human = true;
+        CallBook book;
+        Check(book.Listen(board.State, {std::nullopt}).empty(), "nobody speaks for a person");
+    }
+    {
+        Board board(false);
+        board.Put(1, MIDDLE);
+        board.State.Flags[0] = {Side::Us, FlagState::Carried, MIDDLE, Side::Them};
+        CallBook book;
+        Check(book.Listen(board.State, {std::nullopt}).empty(), "a carrier nobody saw is not called");
+        board.Foe(1, MIDDLE);
+        Check(Said(book.Listen(board.State, {std::nullopt})) == "carrier 1 by 1", "one that is seen is");
+        board.State.NowMs += 20 * SECOND;
+        Check(book.Listen(board.State, {std::nullopt}).empty(), "not twice in half a minute");
+    }
+}
+
 int main()
 {
     TestBoard();
@@ -920,6 +983,7 @@ int main()
     TestVerdict();
     TestAim();
     TestMuster();
+    TestCalls();
     std::printf("bg-side selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

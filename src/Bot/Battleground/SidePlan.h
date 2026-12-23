@@ -17,6 +17,7 @@
 #include "MapSide.h"
 #include "ObjectGuid.h"
 #include "SideAssign.h"
+#include "SideCalls.h"
 #include "SideMuster.h"
 #include "SightingBoard.h"
 
@@ -59,7 +60,6 @@ private:
         uint16 Abilities = 0;
         uint32 AbilitiesMs = 0;
         std::optional<BgSide::Task> Task;
-        // Where and since when it waits for the rest of its group before a place
         // Closing up before a place: which, since when within the distance, and where it stopped for the others
         BgSide::PlaceId ClosesUpAt = BgSide::NO_PLACE;
         uint32 ClosesUpSinceMs = 0;
@@ -72,6 +72,7 @@ private:
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
         BgSide::Muster Muster;
+        BgSide::CallBook Calls;
         bool Off = false;
     };
 
@@ -82,6 +83,8 @@ private:
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
     void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
     void CloseUp(OneSide& side, BgSide::SideState const& state) const;
+    // In battleground chat when a person on the side can read it; into the world log always
+    void Tell(Battleground const& bg, TeamId team, std::vector<BgSide::Call> const& calls) const;
     void NoteArrivals(Battleground const& bg, uint32 nowMs);
     void NotePlaces(BgSide::SideState const& state) const;
 

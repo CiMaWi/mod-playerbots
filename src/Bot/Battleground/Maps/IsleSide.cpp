@@ -61,6 +61,12 @@ public:
         field.Engines = {NodeOf(NODE_TYPE_WORKSHOP, team), NodeOf(NODE_TYPE_DOCKS, team)};
         field.Supply = NodeOf(SUPPLIES[team], team);
         field.Air = NodeOf(NODE_TYPE_HANGAR, team);
+        for (uint8 number = 0; number < MAX_NODE_TYPES; ++number)
+        {
+            Isle::Node const node = NodeOf(static_cast<ICNodePointType>(number), team);
+            state.Named.push_back({.Id = node.Id, .At = node.At, .Owner = node.Owner, .Assault = node.Assault});
+        }
+
         field.OurKeep = NodeOf(KEEPS[team], team);
         field.TheirKeep = NodeOf(KEEPS[other], team);
         field.OurBoss = BossOf(bg, team);
@@ -86,6 +92,20 @@ public:
         MapRules rules = MapSide::Decide(team, aim, state);
         rules.Middle = NODES[NODE_TYPE_WORKSHOP];
         return rules;
+    }
+
+    std::vector<Landmark> Landmarks(TeamId team) const override
+    {
+        bool const isAlliance = team == TEAM_ALLIANCE;
+        return {{"bg_place_refinery", "the refinery", NODES[NODE_TYPE_REFINERY]},
+                {"bg_place_quarry", "the quarry", NODES[NODE_TYPE_QUARRY]},
+                {"bg_place_docks", "the docks", NODES[NODE_TYPE_DOCKS]},
+                {"bg_place_hangar", "the hangar", NODES[NODE_TYPE_HANGAR]},
+                {"bg_place_workshop", "the workshop", NODES[NODE_TYPE_WORKSHOP]},
+                {isAlliance ? "bg_place_our_keep" : "bg_place_their_keep", isAlliance ? "our keep" : "their keep",
+                 NODES[NODE_TYPE_GRAVEYARD_A]},
+                {isAlliance ? "bg_place_their_keep" : "bg_place_our_keep", isAlliance ? "their keep" : "our keep",
+                 NODES[NODE_TYPE_GRAVEYARD_H]}};
     }
 
 private:

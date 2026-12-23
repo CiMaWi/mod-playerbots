@@ -8,10 +8,12 @@
 #include <mutex>
 
 #include "Battleground.h"
+#include "Chat.h"
 #include "GameGraveyard.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
+#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "SideGroups.h"
 #include "Timer.h"
@@ -242,11 +244,69 @@ void SidePlan::Pass(Battleground& bg, TeamId team, uint32 nowMs)
     for (size_t i = 0; i < state.Members.size(); ++i)
         Give(state.Members[i], side.Holders[state.Members[i].Id], given[i] == NO_TASK ? nullptr : &side.Tasks[given[i]],
              nowMs);
+
+    std::vector<std::optional<TaskKey>> next;
+    next.reserve(state.Members.size());
+    for (Member const& member : state.Members)
+    {
+        std::optional<Task> const& task = side.Holders[member.Id].Task;
+        next.push_back(task ? std::optional(task->Key) : std::nullopt);
+    }
+
+    Tell(bg, team, side.Calls.Listen(state, next));
     if (rules.WaitForRest)
         CloseUp(side, state);
     if (!rules.Muster || !rules.MusterAt)
         return;
     Gather(side, state, rules);
+}
+
+void SidePlan::Tell(Battleground const& bg, TeamId team, std::vector<Call> const& calls) const
+{
+    struct Words
+    {
+        std::string_view Log;
+        char const* Text;
+        char const* Default;
+    };
+    static constexpr std::array<Words, static_cast<size_t>(CallKind::Count)> WORDS = {
+        {{"coming", "bg_call_coming", "%number inc %place"},
+         {"help", "bg_call_help", "need help at %place, %number of them"},
+         {"clear", "bg_call_clear", "%place is clear"},
+         {"carrier", "bg_call_carrier", "their carrier is near %place"},
+         {"leaving", "bg_call_leaving", "leaving %place"}}};
+
+    if (calls.empty())
+        return;
+
+    std::vector<Player*> readers;
+    for (auto const& [guid, player] : bg.GetPlayers())
+    {
+        if (player->GetBgTeamId() == team && IsPersonPlayer(player))
+            readers.push_back(player);
+    }
+
+    std::vector<MapSide::Landmark> const marks = _map->Landmarks(team);
+    for (Call const& call : calls)
+    {
+        Words const& words = WORDS[static_cast<size_t>(call.Kind)];
+        WorldLog::Decision(call.By, WorldLogFormat::DecisionKind::SideCall, words.Log, readers.empty() ? "log" : "chat",
+                           static_cast<float>(call.Number), {{"x", call.At.X}, {"y", call.At.Y}}, _match);
+        auto const speaker = bg.GetPlayers().find(ObjectGuid::Create<HighGuid::Player>(call.By));
+        if (readers.empty() || speaker == bg.GetPlayers().end())
+            continue;
+
+        auto const mark = std::min_element(marks.begin(), marks.end(), [&](auto const& a, auto const& b)
+                                           { return Straight(a.At, call.At) < Straight(b.At, call.At); });
+        std::string const place = PlayerbotTextMgr::instance().GetBotTextOrDefault(mark->Text, mark->Name, {});
+        std::string const text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
+            words.Text, words.Default, {{"%place", place}, {"%number", std::to_string(call.Number)}});
+        WorldPacket packet;
+        ChatHandler::BuildChatPacket(packet, CHAT_MSG_BATTLEGROUND, LANG_UNIVERSAL, speaker->first, {}, text,
+                                     CHAT_TAG_NONE, speaker->second->GetName());
+        for (Player* const reader : readers)
+            reader->SendDirectMessage(&packet);
+    }
 }
 
 void SidePlan::CloseUp(OneSide& side, SideState const& state) const

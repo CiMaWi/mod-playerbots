@@ -10,6 +10,7 @@
 #include <array>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include "SharedDefines.h"
 #include "SideTasks.h"
@@ -32,6 +33,15 @@ public:
     {
         return _rules[team];
     }
+
+    // A spot as players call it: the bot text's name and its English
+    struct Landmark
+    {
+        char const* Text;
+        char const* Name;
+        BgSide::Point At;
+    };
+    virtual std::vector<Landmark> Landmarks(TeamId team) const = 0;
 
     // For a test match: rule:number pairs with commas between them; false when one names no rule or no fit number
     static bool SetRules(BgSide::MapRules& rules, std::string_view order);

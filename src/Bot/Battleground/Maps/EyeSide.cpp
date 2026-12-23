@@ -80,6 +80,15 @@ public:
         return _rules[team];
     }
 
+    std::vector<Landmark> Landmarks(TeamId /*team*/) const override
+    {
+        return {{"bg_place_fel_reaver", "Fel Reaver", TOWERS[POINT_FEL_REAVER]},
+                {"bg_place_blood_elf", "Blood Elf", TOWERS[POINT_BLOOD_ELF]},
+                {"bg_place_draenei_ruins", "Draenei Ruins", TOWERS[POINT_DRAENEI_RUINS]},
+                {"bg_place_mage_tower", "Mage Tower", TOWERS[POINT_MAGE_TOWER]},
+                {"bg_place_middle", "the middle", STAND}};
+    }
+
 private:
     // A held tower, near and with few enemies known at it; without one the way home until there is
     static Point SafestTower(SideState const& state, Point const& carrier)

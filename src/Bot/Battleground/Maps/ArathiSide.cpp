@@ -78,6 +78,19 @@ public:
                             static_cast<float>(BG_AB_MAX_TEAM_SCORE), INCOME, held);
     }
 
+    std::vector<Landmark> Landmarks(TeamId /*team*/) const override
+    {
+        std::vector<Landmark> marks = {{"bg_place_stables", "the stables", {}},
+                                       {"bg_place_blacksmith", "the blacksmith", {}},
+                                       {"bg_place_farm", "the farm", {}},
+                                       {"bg_place_lumber_mill", "the lumber mill", {}},
+                                       {"bg_place_gold_mine", "the mine", {}}};
+        for (size_t node = 0; node < marks.size(); ++node)
+            marks[node].At = {BG_AB_NodePositions[node][0], BG_AB_NodePositions[node][1]};
+
+        return marks;
+    }
+
 private:
     std::array<PlaceWatch, BG_AB_DYNAMIC_NODES_COUNT> _places;
 };

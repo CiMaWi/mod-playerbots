@@ -118,6 +118,13 @@ public:
                                aim, state.Members.size());
     }
 
+    std::vector<Landmark> Landmarks(TeamId team) const override
+    {
+        return {{"bg_place_our_base", "our base", STANDS[team]},
+                {"bg_place_their_base", "their base", STANDS[Battleground::GetOtherTeamId(team)]},
+                {"bg_place_middle", "the middle", MIDDLE}};
+    }
+
 private:
     // The way with the fewest known enemies; dice among equals
     static uint8 QuietLane(SideState const& state)
