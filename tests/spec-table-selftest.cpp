@@ -2134,6 +2134,7 @@ void TestFreeRows()
         {"heroic fury", spec::MechanicMask(Mechanic::Root)},
         {"blink back", spec::MechanicMask(Mechanic::Stun, Mechanic::Root)},
         {"hand of freedom", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
+        {"master's call", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"lichborne", spec::MechanicMask(Mechanic::Charm, Mechanic::Fear, Mechanic::Sleep)},
         {"reshift cat form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
         {"reshift bear form", spec::MechanicMask(Mechanic::Root, Mechanic::Snare)},
@@ -3889,6 +3890,11 @@ bool HunterShotsHolds(std::vector<spec::Row> const& rows, bool survival)
                 return false;
         return true;
     };
+    // Auto Shot starts beside the other shots: right after Kill Shot, and as the filler in reach
+    auto const next = spender + 1;
+    if (next == rows.end() || next->action != "auto shot" || next->kind != spec::Kind::Spender || next->whenCount ||
+        next->needCount)
+        return false;
     size_t explosive = 0, arcane = 0, steady = 0, killShots = 0, arcaneAt = 0, steadyAt = 0;
     for (size_t i = 0; i < rows.size(); ++i)
     {
@@ -3929,7 +3935,7 @@ void TestHunterShots()
         bool const survival = name == "surv";
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterShotsHolds(rows, survival),
-              name + ": Kill Shot first, Arcane Shot without Explosive Shot, no twins");
+              name + ": Kill Shot first, then Auto Shot, Arcane Shot without Explosive Shot, no twins");
 
         auto const at = [](std::vector<spec::Row>& list, std::string_view action)
         { return std::find_if(list.begin(), list.end(), [&](spec::Row const& row) { return row.action == action; }); };
@@ -3946,6 +3952,9 @@ void TestHunterShots()
         std::iter_swap(at(mutant, "arcane shot"), at(mutant, "steady shot"));
         Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Arcane Shot below Steady Shot fails the rule");
         mutant = rows;
+        std::iter_swap(at(mutant, "auto shot"), at(mutant, "steady shot"));
+        Check(!HunterShotsHolds(mutant, survival), name + ": mutant: Auto Shot below the other shots fails the rule");
+        mutant = rows;
         mutant.push_back(spec::Spender("steady shot"));
         Check(!HunterShotsHolds(mutant, survival), name + ": mutant: a second equal row fails the rule");
         if (!survival)
@@ -3957,7 +3966,8 @@ void TestHunterShots()
 }
 
 // KC15d-1 (KC.81): Intimidation is a Threat Cooldown that waits for its trigger and an attacker; Readiness a Reset
-// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows are the only Instead rows
+// Cooldown that waits for Rapid Fire to cool with its effect over; the two flight rows and Master's Call on a member
+// are the only Instead rows
 bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
 {
     size_t intimidations = 0, readiness = 0, instead = 0;
@@ -3965,7 +3975,8 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
     {
         if (!row.instead.empty())
         {
-            if (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control)
+            bool const call = row.action == "master's call on party" && row.instead == row.action;
+            if (!call && (row.instead != "fleeing in reach" || row.kind != spec::Kind::Control))
                 return false;
             ++instead;
         }
@@ -3985,7 +3996,7 @@ bool HunterOwnHolds(std::vector<spec::Row> const& rows, bool beastMastery)
             ++readiness;
         }
     }
-    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 2;
+    return intimidations == (beastMastery ? 1u : 0u) && readiness == 1 && instead == 3;
 }
 
 // KC15e-1 (KC.82): Survival holds the second enemy with Wyvern Sting, above Freezing Trap; the other specs have no row
@@ -4027,7 +4038,7 @@ void TestHunterOwn()
         bool const beastMastery = name == "bm";
         std::vector<spec::Row> const rows = RowsOf(table);
         Check(HunterOwnHolds(rows, beastMastery),
-              name + ": Intimidation and Readiness by their terms, two Instead rows");
+              name + ": Intimidation and Readiness by their terms, three Instead rows");
         if (!beastMastery)
             continue;
         std::vector<spec::Row> mutant = rows;

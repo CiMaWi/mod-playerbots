@@ -285,7 +285,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     Unit* const anchor = UnitOf(bot, wants.anchor);
     Unit* const healer = UnitOf(bot, wants.healer);
 
-    bool const far = FightCoverRules::Far(wants.walk);
+    bool const farWalk = FightCoverRules::Far(wants.walk);
     store.searchYards = FightCoverRules::SearchYards(wants.walk);
 
     // What the bot no longer perceives goes with its answers
@@ -295,7 +295,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     // The main enemy's own cast is judged by its sweep. With a longer walk that takes seconds: unless it is done, or
     // when the place it gave is bad, the cast gets one of its own, as short as ever
     bool const swept = store.main.live && store.main.sweep.halved && store.main.sweep.enemy == wants.caster;
-    bool const own = caster && (caster != enemy || (far && (store.caster.live || !swept || wants.casterAgain)));
+    bool const own = caster && (caster != enemy || (farWalk && (store.caster.live || !swept || wants.casterAgain)));
     if (!own)
         store.caster.live = false;
     if (!caster || store.exitFrom != wants.caster)
@@ -337,9 +337,9 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
     if (enemy && ((!holds && Worn(bot, store.main, enemy, nowMs)) || againMain))
     {
         // Until a larger floor is whole the last answers stand
-        if (!far)
+        if (!farWalk)
             KeepFloor(bot, store, nowMs);
-        if (!far || GrowFloor(bot, store, wants.walk, nowMs))
+        if (!farWalk || GrowFloor(bot, store, wants.walk, nowMs))
         {
             BeginLook(bot, store, store.main, enemy, shut, store.searchYards, nowMs);
             store.hereDue = store.bestDue = true;
@@ -372,7 +372,7 @@ std::size_t Step(Player* bot, Store& store, Wants const& wants, FightCoverRules:
         store.hereDue = store.bestDue = true;
     if (enemy && (!store.main.live || !store.main.sweep.done))
         return rays;
-    if (!enemy && !far)
+    if (!enemy && !farWalk)
         KeepFloor(bot, store, nowMs);
     else if (!enemy && (store.hereDue || store.bestDue) && !GrowFloor(bot, store, wants.walk, nowMs))
         return rays;

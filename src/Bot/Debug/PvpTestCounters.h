@@ -14,6 +14,8 @@
 #include "Occasion.h"
 #include "PvpTestRecordRules.h"
 
+class PlayerbotAI;
+
 // Counters of a bot while a harness match runs (PlayerbotAI::SetPvpTestCounting). The bot fills them, the record
 // writer (PvpTestRecord) reads them; both include this header.
 
@@ -359,5 +361,8 @@ struct PvpTestCounterBlock
     // VT7: the chances a tactic had, by kind (Occasion.h)
     Occasion::State Occasions;
 };
+
+// Every bot tick of a counted match: the watchers that count by themselves
+void PvpTestTick(PlayerbotAI* botAI);
 
 #endif

@@ -100,8 +100,8 @@ inline bool Heals(Side const& side, Member const& member)
 // How well an enemy serves as the victim, before anything opens
 inline float TasteOf(Member const& enemy, std::uint64_t last, Numbers const& numbers)
 {
-    float const near = 0.5f * static_cast<float>(std::min<std::uint8_t>(enemy.reachedBy, 4));
-    return 3.0f * (1.0f - std::clamp(enemy.health, 0.0f, 1.0f)) + near + (enemy.spent ? 1.0f : 0.0f) +
+    float const reached = 0.5f * static_cast<float>(std::min<std::uint8_t>(enemy.reachedBy, 4));
+    return 3.0f * (1.0f - std::clamp(enemy.health, 0.0f, 1.0f)) + reached + (enemy.spent ? 1.0f : 0.0f) +
            (last && enemy.unit == last ? numbers.keepVictim : 0.0f);
 }
 

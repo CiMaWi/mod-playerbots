@@ -86,6 +86,9 @@ EnemyPictureRules::Foresight Foresee(PlayerbotAI* botAI, Unit* enemy, EnemyPictu
 EnemyPictureRules::UnderMasks const& UnderMasks();
 // The kinds of control that what the enemy shows now keeps off; it says nothing of diminishing returns
 uint32 ImmuneTo(PlayerbotAI* botAI, Unit* enemy);
+// Whether a shield that the enemy player shows, and that the bot has had the time to see, wastes this spell of the
+// bot's
+bool TurnsAway(PlayerbotAI* botAI, Unit* enemy, SpellInfo const* info);
 // How many clocks the bot can watch, for how long and how exactly
 EnemyPictureRules::Mind MindOf(PlayerbotAI* botAI);
 EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);

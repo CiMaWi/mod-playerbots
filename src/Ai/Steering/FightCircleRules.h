@@ -293,9 +293,9 @@ inline void Follow(Ring const& ring, Guess& guess, Chaser const& chaser, float b
     guess.atMs = nowMs;
     if (chaser.inSight || CIRCLE_WRONG(ReadsHidden))
     {
-        std::size_t const near = ring.Nearest(chaser.at);
-        guess.along = ring.along[near];
-        guess.off = Yards(chaser.at, FightCoverRules::Flat(ring.at[near]));
+        std::size_t const nearest = ring.Nearest(chaser.at);
+        guess.along = ring.along[nearest];
+        guess.off = Yards(chaser.at, FightCoverRules::Flat(ring.at[nearest]));
         Ways const ways = WaysOf(ring, guess, bot);
         guess.way = ways.up <= ways.down ? 1.0f : -1.0f;
         Point const went = SteeringRules::Sub(chaser.at, guess.at);
@@ -303,8 +303,8 @@ inline void Follow(Ring const& ring, Guess& guess, Chaser const& chaser, float b
         if (guess.seenMs && nowMs - guess.seenMs <= LOOK_GAP_MS && guess.off <= NEAR_RING_YARDS &&
             length >= MOVED_LEAST_YARDS)
         {
-            Cell const& next = ring.at[(near + 1) % ring.at.size()];
-            Point const up = SteeringRules::Sub(FightCoverRules::Flat(next), FightCoverRules::Flat(ring.at[near]));
+            Cell const& next = ring.at[(nearest + 1) % ring.at.size()];
+            Point const up = SteeringRules::Sub(FightCoverRules::Flat(next), FightCoverRules::Flat(ring.at[nearest]));
             float const share =
                 (went.x * up.x + went.y * up.y) / (length * std::max(0.001f, SteeringRules::Length(up)));
             if (std::fabs(share) >= 0.5f)

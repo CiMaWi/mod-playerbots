@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AmmoFit.h"
 #include "AoeValues.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
@@ -133,7 +134,6 @@
 #include "ReachCounter.h"
 #include "ReachRule.h"
 #include "ReactionEngine.h"
-#include "RogueOpeningRules.h"
 #include "SayAction.h"
 #include "Scene.h"
 #include "ScriptMgr.h"
@@ -147,7 +147,6 @@
 #include "SpellMgr.h"
 #include "StallLog.h"
 #include "Steering.h"
-#include "SurvivalWatch.h"
 #include "TacticHooks.h"
 #include "TeamRead.h"
 #include "TestCaster.h"
@@ -165,7 +164,6 @@
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
 #include "WalkState.h"
-#include "Without.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -779,12 +777,9 @@ void PlayerbotAI::Observe(uint32 elapsed, UpdateFrame& frame)
     if (fightTally.IsOpen())
         CombatTally::OnUpdate(this);
 
-    // PvP survival VR8: how the bot lives and dies in a counted match
+    // A counted match: how the bot lives and dies (VR8) and how it reads its team's fight (VA3)
     if (pvpTestCounting)
-        SurvivalWatch::Tick(this);
-    // Arena team play VA3: how it reads its team's fight in a counted match
-    if (pvpTestCounting)
-        TeamRead::Tick(this);
+        PvpTestTick(this);
 
     // casttrace: the combat record's sample rows once a second of an open fight, also through a cast (one relaxed
     // load while nothing is traced)
@@ -843,7 +838,7 @@ bool PlayerbotAI::Gates(uint32 elapsed, bool minimal, UpdateFrame& frame)
 
     // The scheduler's events (BotEvents.h): what the server's hooks noted since the last update and the edges this
     // update sees wake the bot. A combat edge ends a wait an action asked for too (unless the bot casts)
-    bool isCasting = bot->IsNonMeleeSpellCast(true);
+    bool isCasting = bot->IsNonMeleeSpellCast(true, false, true);
     TakeEvents(isCasting);
 
     // The engine rule (EngineRules.h, CF9e): an attacked bot enters its combat engine, waits or leaves, before the
@@ -4321,33 +4316,6 @@ bool PlayerbotAI::CastSpell(std::string const name, Unit* target, Item* itemTarg
     return result;
 }
 
-bool PlayerbotAI::OpenerFirst(uint32 spellId) const
-{
-    if (!bot->IsClass(CLASS_ROGUE) || !bot->HasStealthAura())
-        return false;
-    Unit* const target = aiObjectContext->GetValue<Unit*>("current target")->Get();
-    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!target || !target->IsPlayer() || !target->IsAlive() || !bot->IsValidAttackTarget(target) || !info ||
-        info->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) || info->HasAttribute(SPELL_ATTR1_ALLOW_WHILE_STEALTHED))
-        return false;
-    return aiObjectContext->GetValue<rogue::OpeningHold>("opening hold")
-        ->RefGet()
-        .Waits(bot->IsWithinMeleeRange(target), bot->GetPower(POWER_ENERGY), getMSTime());
-}
-
-bool PlayerbotAI::LeftOutSpell(uint32 spellId) const
-{
-    uint32 const kinds = Without::Kinds(this);
-    if (!kinds)
-        return false;
-    SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
-    if (!info)
-        return false;
-    uint32 const spellKinds =
-        CombatRecord::KnownOf(bot, info).kinds | (Without::BreakerSpell(spellId) ? Without::TRINKET : 0u);
-    return (spellKinds & kinds) != 0;
-}
-
 bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
 {
     lastPrepareResult = -1;
@@ -5266,7 +5234,7 @@ bool PlayerbotAI::IsInterruptableSpellCasting(Unit* target, std::string const sp
         return false;
 
     uint32 spellid = aiObjectContext->GetValue<uint32>("spell id", spell)->Get();
-    if (!spellid || !target->IsNonMeleeSpellCast(true))
+    if (!spellid || !target->IsNonMeleeSpellCast(true, false, true))
         return false;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellid);
@@ -6224,22 +6192,9 @@ Item* PlayerbotAI::FindAmmo() const
     // Get equipped ranged weapon
     if (Item* rangedWeapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED))
     {
-        uint32 weaponSubClass = rangedWeapon->GetTemplate()->SubClass;
-        uint32 requiredAmmoType = 0;
-
-        // Determine the correct ammo type based on the weapon
-        switch (weaponSubClass)
-        {
-            case ITEM_SUBCLASS_WEAPON_GUN:
-                requiredAmmoType = ITEM_SUBCLASS_BULLET;
-                break;
-            case ITEM_SUBCLASS_WEAPON_BOW:
-            case ITEM_SUBCLASS_WEAPON_CROSSBOW:
-                requiredAmmoType = ITEM_SUBCLASS_ARROW;
-                break;
-            default:
-                return nullptr;  // Not a ranged weapon that requires ammo
-        }
+        uint32 const requiredAmmoType = AmmoFit::KindOf(rangedWeapon->GetTemplate());
+        if (!requiredAmmoType)
+            return nullptr;  // Not a ranged weapon that requires ammo
 
         // Search inventory for the correct ammo type
         return FindItemInInventory(

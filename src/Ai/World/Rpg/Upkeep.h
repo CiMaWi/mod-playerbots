@@ -27,7 +27,7 @@ bool FoodCheat(PlayerbotAI* botAI);
 // SickLeavesLoot (UpkeepRules.h) of the bot now: the status first, so a healthy bot at work pays one compare
 bool LeavesLoot(PlayerbotAI* botAI);
 // The equipped ammo while the bot still holds some of it, else 0: the core never clears PLAYER_AMMO_ID when the
-// quiver runs empty
+// quiver runs empty, and keeps the arrows selected when a gun replaces a bow (0 then too)
 uint32 EquippedAmmoId(Player const* bot);
 
 // Runs the handouts of one kind when the bot is granted it and writes the kind's row once

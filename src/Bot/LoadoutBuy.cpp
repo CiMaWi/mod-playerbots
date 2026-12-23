@@ -14,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "AmmoFit.h"
 #include "Bag.h"
 #include "BuyPriceRules.h"
 #include "Creature.h"
@@ -318,7 +319,7 @@ void RefreshBuyPick(Player* bot)
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
             if (Item* item = setItems[slot])
                 state.set[slot] = {item->GetEntry(), uint8(item->GetTemplate()->InventoryType),
-                                   calc.CalculatePiece(item, slot)};
+                                   AmmoFit::Disarms(bot, item->GetTemplate()) ? 0.0f : calc.CalculatePiece(item, slot)};
 
         // The vendors: the spawns that trade with the bot; without the index (before its build) the pick names none
         std::vector<LoadoutRules::VendorSpawn> spawns;
@@ -353,7 +354,8 @@ void RefreshBuyPick(Player* bot)
                     continue;
 
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
-                if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item))
+                if (!proto || proto->RequiredLevel > state.level || !mgr.CanWear(bot, item) ||
+                    AmmoFit::Disarms(bot, proto))
                     continue;
 
                 // The nearest vendor that sells it at this price and trades with the bot; none: not offered
