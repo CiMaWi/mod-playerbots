@@ -233,6 +233,10 @@ Recipes::Gather GatherRecipes()
         row.name = info->SpellName[0] ? info->SpellName[0] : "";
         row.castMs = info->CalcCastTime();
         row.focus = info->RequiresSpellFocus;
+        row.cooldownSeconds = info->RecoveryTime / IN_MILLISECONDS;
+        row.cooldownCategory = info->GetCategory();
+        row.categorySeconds = info->CategoryRecoveryTime / IN_MILLISECONDS;
+        row.discovery = info->Mechanic == MECHANIC_DISCOVERY;
         for (std::size_t i = 0; i < info->Reagent.size(); ++i)
             if (info->Reagent[i] > 0)
             {
@@ -301,15 +305,31 @@ Recipes::Gather GatherRecipes()
         gather.spells.push_back(std::move(row));
     }
 
-    // Economy EC63: what each research spell can find; the pools of recipes with a product (a transmute's chance) and
-    // of spells off the profession lines (the core's test copy 61756) have no reader (RecipeIndex::Build)
-    if (QueryResult result = WorldDatabase.Query(
-            "SELECT reqSpell, spellId, reqSkillValue FROM skill_discovery_template WHERE reqSpell > 0 AND chance > 0"))
+    // Economy EC63, WPC40: what a cast can find. A row without a casting spell belongs to the pool of the found
+    // recipe's skill line; the pools of spells off the profession lines (the core's test copy 61756) have no reader
+    // (RecipeIndex::Build)
+    std::unordered_map<uint32, uint32> skillOf;
+    for (Recipes::AbilityRow const& ability : gather.abilities)
+        skillOf.emplace(ability.spell, ability.skill);
+    if (QueryResult result =
+            WorldDatabase.Query("SELECT reqSpell, spellId, reqSkillValue, chance FROM "
+                                "skill_discovery_template WHERE chance > 0 ORDER BY reqSpell, spellId"))
         do
         {
             Field* fields = result->Fetch();
-            gather.discoveries.push_back(
-                {fields[0].Get<uint32>(), fields[1].Get<uint32>(), uint32(fields[2].Get<uint16>())});
+            Recipes::DiscoveryRow row;
+            row.research = fields[0].Get<uint32>();
+            row.taught = fields[1].Get<uint32>();
+            row.reqSkill = fields[2].Get<uint16>();
+            row.chance = fields[3].Get<float>();
+            if (!row.research)
+            {
+                auto const skill = skillOf.find(row.taught);
+                if (skill == skillOf.end())
+                    continue;
+                row.skill = skill->second;
+            }
+            gather.discoveries.push_back(row);
         } while (result->NextRow());
 
     // Trainers: one object per trainer id; only rows that teach a gathered spell
@@ -371,6 +391,8 @@ Recipes::Gather GatherRecipes()
                 row.item = proto->ItemId;
                 row.taught = static_cast<uint32>(use.SpellId);
                 row.buyCopper = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
+                row.standingFaction = proto->RequiredReputationFaction;
+                row.standingRank = proto->RequiredReputationRank;
                 gather.recipeItems.push_back(row);
                 recipeItems.insert(proto->ItemId);
                 items.insert(proto->ItemId);
@@ -388,6 +410,8 @@ Recipes::Gather GatherRecipes()
                     row.item = proto->ItemId;
                     row.taught = effect.TriggerSpell;
                     row.buyCopper = static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0));
+                    row.standingFaction = proto->RequiredReputationFaction;
+                    row.standingRank = proto->RequiredReputationRank;
                     gather.recipeItems.push_back(row);
                     recipeItems.insert(proto->ItemId);
                     items.insert(proto->ItemId);
@@ -458,7 +482,7 @@ Recipes::Gather GatherRecipes()
             for (uint32 const id : {data.id, data.id2, data.id3})
                 if (id)
                     spawned.insert(id);
-    std::unordered_map<uint32, uint32> vendors;
+    std::unordered_map<uint32, Recipes::RecipeItemRow> sales;  // per recipe item: the vendor counts alone
     std::map<uint32, Recipes::VendorRow> materialVendors;
     for (uint32 const entry : entries)
     {
@@ -475,7 +499,18 @@ Recipes::Gather GatherRecipes()
             if (!spawned.count(entry))
                 continue;
             if (recipeItems.count(sold->item))
-                ++vendors[sold->item];
+            {
+                Recipes::RecipeItemRow& sale = sales[sold->item];
+                ++sale.vendors;
+                if (sold->ExtendedCost)
+                    ++sale.tokenVendors;
+                else
+                {
+                    ++sale.goldVendors;
+                    if (sold->maxcount)
+                        ++sale.goldLimited;
+                }
+            }
             if (sold->ExtendedCost || !materials.count(sold->item))
                 continue;
             Recipes::VendorRow& row = materialVendors[sold->item];
@@ -484,7 +519,13 @@ Recipes::Gather GatherRecipes()
         }
     }
     for (Recipes::RecipeItemRow& row : gather.recipeItems)
-        row.vendors = vendors[row.item];
+    {
+        Recipes::RecipeItemRow const& sale = sales[row.item];
+        row.vendors = sale.vendors;
+        row.goldVendors = sale.goldVendors;
+        row.goldLimited = sale.goldLimited;
+        row.tokenVendors = sale.tokenVendors;
+    }
     for (auto& [id, row] : materialVendors)
         if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(id))
         {

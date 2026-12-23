@@ -137,6 +137,11 @@ struct SpellRow
     std::uint32_t scroll{0};
     std::uint32_t vellumClass{0};
     std::uint32_t vellumLevel{0};
+    // WPC40: the spell's wait (RecoveryTime), its category and the category's wait, in seconds
+    std::uint32_t cooldownSeconds{0};
+    std::uint32_t cooldownCategory{0};
+    std::uint32_t categorySeconds{0};
+    bool discovery{false};  // its mechanic is discovery: a cast may find a recipe (SkillDiscovery)
 };
 
 struct TrainerRow
@@ -157,14 +162,23 @@ struct RecipeItemRow  // an item whose use teaches a spell
     std::uint32_t taught{0};
     std::uint32_t vendors{0};  // creature entries that sell it
     std::uint32_t buyCopper{0};
+    // WPC40: of those, the ones that ask gold alone (no extended cost), how many of them with a limited stock, and the
+    // ones that ask tokens
+    std::uint32_t goldVendors{0};
+    std::uint32_t goldLimited{0};
+    std::uint32_t tokenVendors{0};
+    std::uint32_t standingFaction{0};  // the standing the item's use asks (its template); 0: none
+    std::uint32_t standingRank{0};
 };
 
-// Economy EC63: a recipe a research spell can teach (skill_discovery_template), from the caster's skill on
+// Economy EC63: a recipe a cast can find (skill_discovery_template), from the caster's skill on
 struct DiscoveryRow
 {
-    std::uint32_t research{0};
+    std::uint32_t research{0};  // the casting spell; 0: any discovery craft of the skill line without a pool of its own
     std::uint32_t taught{0};
     std::uint32_t reqSkill{0};
+    float chance{0.0f};      // percent
+    std::uint32_t skill{0};  // research 0: the skill line of the found recipe
 };
 
 struct ProcessRow
@@ -639,12 +653,19 @@ struct RecipeSource
     std::uint32_t item{0};
     std::uint32_t vendors{0};
     std::uint32_t buyCopper{0};
+    // WPC40: how it is sold and what that asks (RecipeItemRow); a dump before v9 counts its vendors as gold alone
+    std::uint32_t goldVendors{0};
+    std::uint32_t goldLimited{0};
+    std::uint32_t tokenVendors{0};
+    std::uint32_t standingFaction{0};
+    std::uint32_t standingRank{0};
 };
 
 struct Discovery
 {
     std::uint32_t spell{0};
     std::uint32_t skill{0};  // the caster's skill it is found from
+    float chance{0.0f};      // percent
 };
 
 struct Recipe
@@ -684,8 +705,15 @@ struct Recipe
     // A derived scroll row (IsScrollKey(spell)): the vellum it takes, also one of its reagents; never dumped
     std::uint32_t vellum{0};
     // Economy EC63, a research spell (a recipe without a product): the recipes one cast finds one of, each unknown one
-    // the skill allows as likely; never dumped
+    // the skill allows as likely
     std::vector<Discovery> discovers;
+    // WPC40: the spell's wait (SpellRow)
+    std::uint32_t cooldownSeconds{0};
+    std::uint32_t cooldownCategory{0};
+    std::uint32_t categorySeconds{0};
+    // WPC40: what a cast of a recipe with a product may find besides: its own pool, or its skill's
+    std::vector<Discovery> chanceFinds;
+    bool discoversBySkill{false};  // its mechanic is discovery and it has no pool of its own
 
     [[nodiscard]] std::uint32_t Green() const { return (yellow + grey) / 2; }
 };
@@ -867,12 +895,15 @@ public:
 
         std::unordered_map<std::uint32_t, std::vector<RecipeSource>> items;
         for (RecipeItemRow const& row : gather.recipeItems)
-            items[row.taught].push_back({row.item, row.vendors, row.buyCopper});
+            items[row.taught].push_back({row.item, row.vendors, row.buyCopper, row.goldVendors, row.goldLimited,
+                                         row.tokenVendors, row.standingFaction, row.standingRank});
 
         // A recipe the index leaves out (a locked one) stays in its pool: the core's cast can find it
         std::unordered_map<std::uint32_t, std::vector<Discovery>> pools;
+        std::unordered_map<std::uint32_t, std::vector<Discovery>> skillPools;
         for (DiscoveryRow const& row : gather.discoveries)
-            pools[row.research].push_back({row.taught, row.reqSkill});
+            (row.research ? pools[row.research] : skillPools[row.skill])
+                .push_back({row.taught, row.reqSkill, row.chance});
 
         for (AbilityRow const& ability : gather.abilities)
         {
@@ -901,6 +932,9 @@ public:
             recipe.scroll = spell.scroll;
             recipe.vellumClass = spell.vellumClass;
             recipe.vellumLevel = spell.vellumLevel;
+            recipe.cooldownSeconds = spell.cooldownSeconds;
+            recipe.cooldownCategory = spell.cooldownCategory;
+            recipe.categorySeconds = spell.categorySeconds;
             if (auto const trainer = trainers.find(recipe.spell); trainer != trainers.end())
             {
                 recipe.trainers = trainer->second.count;
@@ -911,8 +945,15 @@ public:
             }
             if (auto const source = items.find(recipe.spell); source != items.end())
                 recipe.items = source->second;
-            if (auto const pool = pools.find(recipe.spell); pool != pools.end() && !recipe.product)
-                recipe.discovers = pool->second;
+            // The core takes the spell's own pool, else its skill's (GetSkillDiscoverySpell)
+            if (auto const pool = pools.find(recipe.spell); pool != pools.end())
+                (recipe.product ? recipe.chanceFinds : recipe.discovers) = pool->second;
+            else if (spell.discovery)
+            {
+                recipe.discoversBySkill = true;
+                if (auto const skillPool = skillPools.find(ability.skill); skillPool != skillPools.end())
+                    recipe.chanceFinds = skillPool->second;
+            }
             index._recipes.push_back(std::move(recipe));
         }
 
@@ -1102,11 +1143,12 @@ public:
     [[nodiscard]] std::string Dump(std::string const& moduleRev, std::string const& coreRev) const
     {
         std::ostringstream out;
-        out << "# recipe-index-dump v8 module " << moduleRev << " core " << coreRev << " records " << Records() << '\n';
+        out << "# recipe-index-dump v9 module " << moduleRev << " core " << coreRev << " records " << Records() << '\n';
         out << "# rates " << RatesText(_rates) << '\n';  // v7: the server's rates the yields are at (WR29)
         out << "#R\tskill\tspell\tname\tminRank\tyellow\tgrey\traceMask\tclassMask\tacquire\teffect\tproduct\t"
                "productCount\tcastMs\tfocus\treagents\ttools\ttoolCategories\ttrainers\ttrainerCopper\ttrainerRank\t"
-               "trainerLevel\titems\ttrainerAbilities\tscroll\tvellumClass\tvellumLevel\n";  // v8: the last three
+               "trainerLevel\titems\ttrainerAbilities\tscroll\tvellumClass\tvellumLevel\t"  // v8: these three
+               "cooldownSeconds\tcooldownCategory\tcategorySeconds\tdiscovers\tchanceFinds\tdiscoversBySkill\n";  // v9
         out << "#L\tskill\tspell\tname\tcap\tstep\ttrainers\tcopper\treqSkill\treqRank\treqLevel\n";
         out << "#P\tkind\tsource\tskill\trank\tminLevel\tmaxLevel\tqualityMask\tconsumed\tyields\tsaleCopper\n";
         out << "#I\tid\tknown\tname\titemClass\tsubClass\tinventoryType\tquality\titemLevel\trequiredLevel\t"
@@ -1135,11 +1177,24 @@ public:
                       [](RecipeSource const& s)
                       {
                           return std::to_string(s.item) + ":" + std::to_string(s.vendors) + ":" +
-                                 std::to_string(s.buyCopper);
+                                 std::to_string(s.buyCopper) + ":" + std::to_string(s.goldVendors) + ":" +
+                                 std::to_string(s.goldLimited) + ":" + std::to_string(s.tokenVendors) + ":" +
+                                 std::to_string(s.standingFaction) + ":" + std::to_string(s.standingRank);
                       });
             out << '\t';
             WriteList(out, r.trainerAbilities, [](std::uint32_t id) { return std::to_string(id); });
-            out << '\t' << r.scroll << '\t' << r.vellumClass << '\t' << r.vellumLevel << '\n';
+            out << '\t' << r.scroll << '\t' << r.vellumClass << '\t' << r.vellumLevel << '\t' << r.cooldownSeconds
+                << '\t' << r.cooldownCategory << '\t' << r.categorySeconds << '\t';
+            auto const found = [](Discovery const& d)
+            {
+                std::ostringstream one;
+                one << d.spell << ':' << d.skill << ':' << d.chance;
+                return one.str();
+            };
+            WriteList(out, r.discovers, found);
+            out << '\t';
+            WriteList(out, r.chanceFinds, found);
+            out << '\t' << (r.discoversBySkill ? 1 : 0) << '\n';
         }
         for (Rung const& l : _rungs)
             out << "L\t" << l.skill << '\t' << l.spell << '\t' << Clean(l.name) << '\t' << l.cap << '\t' << l.step
@@ -1211,7 +1266,7 @@ public:
                 if (line.rfind("# recipe-index-dump v2", 0) == 0 || line.rfind("# recipe-index-dump v3", 0) == 0 ||
                     line.rfind("# recipe-index-dump v4", 0) == 0 || line.rfind("# recipe-index-dump v5", 0) == 0 ||
                     line.rfind("# recipe-index-dump v6", 0) == 0 || line.rfind("# recipe-index-dump v7", 0) == 0 ||
-                    line.rfind("# recipe-index-dump v8", 0) == 0)
+                    line.rfind("# recipe-index-dump v8", 0) == 0 || line.rfind("# recipe-index-dump v9", 0) == 0)
                 {
                     header = true;
                     std::size_t const at = line.rfind("records ");
@@ -1227,8 +1282,9 @@ public:
             std::vector<std::string> const f = Split(line, '\t');
             try
             {
-                // v6 adds the trainer's abilities, v8 the scroll, the vellum class and level (WPC35)
-                if (f[0] == "R" && (f.size() == 23 || f.size() == 24 || f.size() == 27))
+                // v6 adds the trainer's abilities, v8 the scroll, the vellum class and level (WPC35), v9 the waits and
+                // the pools (WPC40)
+                if (f[0] == "R" && (f.size() == 23 || f.size() == 24 || f.size() == 27 || f.size() == 33))
                 {
                     Recipe r;
                     r.skill = static_cast<std::uint16_t>(U(f[1]));
@@ -1265,17 +1321,46 @@ public:
                         if (!part.empty())
                         {
                             std::vector<std::string> const c = Split(part, ':');
-                            r.items.push_back({U(c.at(0)), U(c.at(1)), U(c.at(2))});
+                            RecipeSource s{U(c.at(0)), U(c.at(1)), U(c.at(2))};
+                            if (c.size() == 3)  // before v9: every vendor counts as gold alone
+                                s.goldVendors = s.vendors;
+                            else
+                            {
+                                s.goldVendors = U(c.at(3));
+                                s.goldLimited = U(c.at(4));
+                                s.tokenVendors = U(c.at(5));
+                                s.standingFaction = U(c.at(6));
+                                s.standingRank = U(c.at(7));
+                            }
+                            r.items.push_back(s);
                         }
                     if (f.size() >= 24)
                         for (std::string const& part : Split(f[23], ','))
                             if (!part.empty())
                                 r.trainerAbilities.push_back(U(part));
-                    if (f.size() == 27)
+                    if (f.size() >= 27)
                     {
                         r.scroll = U(f[24]);
                         r.vellumClass = U(f[25]);
                         r.vellumLevel = U(f[26]);
+                    }
+                    if (f.size() == 33)
+                    {
+                        r.cooldownSeconds = U(f[27]);
+                        r.cooldownCategory = U(f[28]);
+                        r.categorySeconds = U(f[29]);
+                        auto const read = [](std::string const& list, std::vector<Discovery>& pool)
+                        {
+                            for (std::string const& part : Split(list, ','))
+                                if (!part.empty())
+                                {
+                                    std::vector<std::string> const c = Split(part, ':');
+                                    pool.push_back({U(c.at(0)), U(c.at(1)), std::stof(c.at(2))});
+                                }
+                        };
+                        read(f[30], r.discovers);
+                        read(f[31], r.chanceFinds);
+                        r.discoversBySkill = U(f[32]) != 0;
                     }
                     recipes.push_back(std::move(r));
                 }
@@ -1372,7 +1457,7 @@ public:
         {
             error = header ? "record count " + std::to_string(total) + " differs from the header's " +
                                  std::to_string(declared)
-                           : "no recipe-index-dump v2 to v8 header";
+                           : "no recipe-index-dump v2 to v9 header";
             return false;
         }
         index = FromRecords(std::move(recipes), std::move(rungs), std::move(processes), std::move(items),
@@ -1440,7 +1525,8 @@ private:
             _recipes.push_back(std::move(scroll));
         // a spell can have a row for each group of classes: the greater class mask first, so that "the first of a
         // spell" below is the same row with every standard library (std::sort leaves equal keys in any order)
-        std::sort(_recipes.begin(), _recipes.end(), [](Recipe const& a, Recipe const& b)
+        std::sort(_recipes.begin(), _recipes.end(),
+                  [](Recipe const& a, Recipe const& b)
                   {
                       return std::tie(a.skill, a.minRank, a.spell, b.classMask) <
                              std::tie(b.skill, b.minRank, b.spell, a.classMask);
