@@ -8,6 +8,7 @@
 #define _PLAYERBOT_WORLDPVP_H
 
 #include <cstdint>
+#include <functional>
 #include <string_view>
 
 #include "OpenedOnRules.h"
@@ -57,8 +58,14 @@ bool ScanSkipped(PlayerbotAI* botAI);
 bool MayEnter(PlayerbotAI* botAI, Unit* unit, char const* refusal);
 // AttackEnemyPlayerAction, after every refusal of the attack, on an enemy the bot is not in combat with: a new pick
 // writes its fight_start or fight_join row, a start charges its cost, and the pick holds for
-// PICK_MS; false when the bot may not enter on it (any more): no attack
-bool NoteEntering(PlayerbotAI* botAI, Player* enemy);
+// PICK_MS; false when the bot may not enter on it (any more): no attack. `findsWay` searches the approach's path; it is
+// asked once, when a new pick is about to open and the bot has to walk to the enemy (NoWay::AsksWay): without a way the
+// bot leaves him alone for a while (NoWay::ALONE_MS)
+bool NoteEntering(PlayerbotAI* botAI, Player* enemy, std::function<bool()> const& findsWay);
+// ReachTargetAction, when the approach to `target` found no way (rare; O(1)): an enemy player a bot by the rules finds
+// no way to for NoWay::GIVE_UP_MS and who does not attack it is left alone for a while. A ranged bot in its range and
+// in sight asks for no way
+void NoteNoWay(PlayerbotAI* botAI, Unit* target);
 // PossibleTargetsValue::AcceptUnit: whether `unit` is the enemy this bot entered on (its pick)
 bool IsEnteredTarget(PlayerbotAI* botAI, Unit* unit);
 // PlayerbotAI::UpdateAI, every bot tick while in PvP combat or engaged: the engaged edge (a PvpEnthusiasm engaged
@@ -82,9 +89,12 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
 // combat references), and where it is kept, InvalidTargetValue ("current target"): whether this bot, starting by the
 // rules, leaves `unit` alone (neither picks nor keeps it as its target): it left its fight by its enthusiasm (WP24) and
 // neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet) from nearer than
-// a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. O(1) for a bot that has not
-// left
+// a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. The same for an enemy it has
+// no way to (NoteEntering, NoteNoWay). O(1) for a bot that leaves nobody alone
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
+// PetsAction, before a stance is set on the bot's pet that nobody ordered: true while the bot has left its fight, the
+// pet then stays passive and gets `react` (a ReactStates value) when the fight is over (HoldsPetBack)
+bool HoldsPetBack(PlayerbotAI* botAI, uint8_t react);
 // The "world pvp retreat" trigger (O(1), cached): the bot left its fight by its enthusiasm and an enemy player attacks
 // it, so it flees (FleeAttackersAction runs from its attackers)
 bool LeavesFlee(PlayerbotAI* botAI);

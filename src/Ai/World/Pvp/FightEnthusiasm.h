@@ -16,6 +16,7 @@
 
 #include "Enthusiasm.h"
 #include "GhostWait.h"
+#include "NoWayRules.h"
 #include "OpenedOnRules.h"
 #include "PvpKeepRules.h"
 
@@ -228,6 +229,8 @@ struct BotEnthusiasm
     uint8_t petReact = NO_PET_REACT;
     // The moment the bot is opened on (open-world fights VW12)
     OpenedOnRules::State opened;
+    // The enemy players the bot has no way to (NoWayRules.h)
+    NoWay::State noWay;
 };
 
 // Engaged (PLAN 3.2): on an open-world map, in PvP combat or holding an enemy player (or its pet) as its victim; a
@@ -495,6 +498,18 @@ inline void SavePetReact(BotEnthusiasm& bot, uint8_t react)
 {
     if (bot.petReact == NO_PET_REACT)
         bot.petReact = react;
+}
+
+// A stance about to be set on the bot's pet (`react`: a new pet's default) waits while the bot has left its fight: the
+// pet stays passive and the stance is the one given back on the disengaged edge, unless the leave saved one. The leave
+// itself sets the bot off to its everyday engine, whose new-pet trigger would undo the passive in the same tick
+// (wp-leave stalemate-b70: the pet fought on and held both sides in PvP combat)
+inline bool HoldsPetBack(BotEnthusiasm& bot, uint8_t react)
+{
+    if (!bot.left)
+        return false;
+    SavePetReact(bot, react);
+    return true;
 }
 
 // The units the leave dismisses (WP38a-5): the bot's guardians (unit-type mask) other than its pet, which goes passive

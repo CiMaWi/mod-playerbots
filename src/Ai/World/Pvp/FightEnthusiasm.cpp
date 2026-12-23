@@ -80,6 +80,9 @@ constexpr char const* REASON_GROUP = "group_attacked";
 constexpr char const* CHOICE_LEAVE = "leave";
 constexpr char const* REASON_FLED = "fled";
 constexpr char const* REASON_RESUMED = "resumed";
+// The row of an enemy player left alone for want of a way (target; world-log.md)
+constexpr char const* CHOICE_PVP_LEFT = "pvp_left";
+constexpr char const* REASON_NO_WAY = "no_way";
 // The distinct enemy players counted as attacking the bot (the leaving row's attackers)
 constexpr size_t ATTACKERS_COUNTED = 8;
 // Where the bot is now; its persistence read uncached (one atomic load), no master term; PvpTest's fighters carry
@@ -401,8 +404,8 @@ void DismissGuardians(Player* bot)
 }
 
 // On the disengaged edge: the bot's pet gets its react state back if it is still passive. Not by guid: a pet that was
-// unsummoned and summoned again meanwhile comes back passive under a new guid (Pet saves its react state); a pet the
-// stance action set on its summon is not passive and stays as it is
+// unsummoned and summoned again meanwhile comes back passive under a new guid (Pet saves its react state), and a new
+// one is held passive (HoldsPetBack); a pet whose stance somebody ordered meanwhile stays as it is
 void RestorePet(Player* bot, uint8_t react)
 {
     Pet* const pet = react != NO_PET_REACT ? bot->GetPet() : nullptr;
@@ -512,6 +515,9 @@ Entering Evaluate(PlayerbotAI* botAI, Player* bot, BotEnthusiasm const& state, P
     // references
     if (botAI->GetState() == BOT_STATE_COMBAT)
         return entering;
+    // One it has no way to is left alone for a while
+    if (NoWay::IsLeft(state.noWay, enemy->GetGUID().GetRawValue(), nowMs))
+        return entering;
     Colour const colour = ColourOf(bot->GetLevel(), enemy->GetLevel());
     Player* const victimPlayer = AttackedBy(enemy);
     bool const faction = victimPlayer && victimPlayer->GetTeamId() == bot->GetTeamId();
@@ -572,6 +578,31 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 a
     alternatives.Add({"attackers", static_cast<float>(attackers)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::FightLeave, CHOICE_LEAVE,
                        attackers ? REASON_FLED : REASON_RESUMED, static_cast<float>(value), alternatives, 0);
+}
+
+// Whether `unit` of the player `side` attacks the bot from where it can harm it. One that is as far away as a flight
+// goes and does not shoot attacks nobody: the bot would walk back to it and flee again
+bool Attacks(Unit* unit, Player* side, Player* bot)
+{
+    bool const close =
+        bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) || ShootsAt(unit, bot);
+    return close && (Threatens(unit, bot) || (side != unit && Threatens(side, bot)));
+}
+
+// The bot leaves the enemy alone for want of a way: its pick on him ends, and the row. `stoodMs`: how long it tried
+void LeaveNoWay(Player* bot, BotEnthusiasm& state, Player* enemy, uint32 stoodMs, uint32 nowMs)
+{
+    uint64 const guid = enemy->GetGUID().GetRawValue();
+    NoWay::Leave(state.noWay, guid, nowMs);
+    if (state.pickGuid == guid)
+        state.pickGuid = 0;
+    if (!WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives alternatives{
+        WorldLogFormat::Alternative{"tried", static_cast<float>(stoodMs) / IN_MILLISECONDS}};
+    alternatives.Add({"height", enemy->GetPositionZ() - bot->GetPositionZ()});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, CHOICE_PVP_LEFT, REASON_NO_WAY,
+                       bot->GetExactDist2d(enemy), alternatives, enemy->GetGUID().GetCounter());
 }
 
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
@@ -823,14 +854,29 @@ bool WouldJoin(PlayerbotAI* botAI, Player* enemy)
     return entering.enters && FightOngoing(entering.facts);
 }
 
-bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
+bool NoteEntering(PlayerbotAI* botAI, Player* enemy, std::function<bool()> const& findsWay)
 {
     uint32 const nowMs = getMSTime();
     EnthusiasmValues const& values = Values();
     BotEnthusiasm& state = Fresh(botAI, nowMs, values);
     Player* const bot = botAI->GetBot();
-    PickNote const note = NotePick(state, enemy->GetGUID().GetRawValue(), nowMs, values,
-                                   [&]() { return Evaluate(botAI, bot, state, enemy, nowMs, values); });
+    PickNote const note = NotePick(
+        state, enemy->GetGUID().GetRawValue(), nowMs, values,
+        [&]()
+        {
+            Entering entering = Evaluate(botAI, bot, state, enemy, nowMs, values);
+            // The one path search, last: a refusal keeps the enemy out of the next checks (Evaluate)
+            bool const aloft =
+                bot->IsFlying() || bot->IsFalling() || bot->IsInWater() || bot->GetTransport() || enemy->IsFalling();
+            if (entering.enters &&
+                NoWay::AsksWay(!PlayerbotAI::IsRanged(bot), bot->GetDistance(enemy), botAI->GetRange("spell"), aloft) &&
+                !findsWay())
+            {
+                LeaveNoWay(bot, state, enemy, 0, nowMs);
+                entering.enters = false;
+            }
+            return entering;
+        });
     if (note.opened)
         RecordEntering(bot, note.entering, values, enemy->GetGUID().GetCounter());
     // The start's cost (WP34), with its row: the value before and after
@@ -842,6 +888,21 @@ bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
         SaveKept(botAI);
     }
     return note.enters;
+}
+
+void NoteNoWay(PlayerbotAI* botAI, Unit* target)
+{
+    Player* const bot = botAI->GetBot();
+    Player* const enemy = target->ToPlayer();
+    if (!enemy || enemy->GetTeamId() == bot->GetTeamId() || !StartsByRules(botAI))
+        return;
+    uint32 const nowMs = getMSTime();
+    BotEnthusiasm& state = Of(botAI, nowMs, Values());
+    // Whoever attacks the bot is its business still: it answers or leaves by its enthusiasm
+    if (!NoWay::Refused(state.noWay, enemy->GetGUID().GetRawValue(), nowMs) || Attacks(enemy, enemy, bot))
+        return;
+    LeaveNoWay(bot, state, enemy, NoWay::GIVE_UP_MS, nowMs);
+    botAI->PetFollow();
 }
 
 bool IsEnteredTarget(PlayerbotAI* botAI, Unit* unit)
@@ -966,19 +1027,23 @@ BotEnthusiasm const& ReadEnthusiasm(PlayerbotAI* botAI, uint32_t nowMs)
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
 {
     BotEnthusiasm const* const state = botAI && unit ? botAI->enthusiasm.get() : nullptr;
-    // Cheap first: most bots have not left; a battleground, arena or PvpTest fight keeps today's targets
-    if (!state || !state->left)
+    // Cheap first: most bots leave nobody alone; a battleground, arena or PvpTest fight keeps today's targets
+    if (!state)
         return false;
     // A pet is on its owner's side; a unit that belongs to no player (a creature) is never left alone
     Player* const side = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
-    if (!side || !StartsByRules(botAI))
+    if (!side)
         return false;
-    Player* const bot = botAI->GetBot();
-    // One that is as far away as a flight goes and does not shoot attacks nobody: the bot would walk back to it and
-    // flee again
-    bool const close =
-        bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) || ShootsAt(unit, bot);
-    return LeftAloneBy(*state, close && (Threatens(unit, bot) || (side != unit && Threatens(side, bot))));
+    bool const noWay = NoWay::IsLeft(state->noWay, side->GetGUID().GetRawValue(), getMSTime());
+    if ((!state->left && !noWay) || !StartsByRules(botAI))
+        return false;
+    bool const attacks = Attacks(unit, side, botAI->GetBot());
+    return LeftAloneBy(*state, attacks) || (noWay && !attacks);
+}
+
+bool HoldsPetBack(PlayerbotAI* botAI, uint8_t react)
+{
+    return botAI && botAI->enthusiasm && HoldsPetBack(*botAI->enthusiasm, react);
 }
 
 bool LeavesFlee(PlayerbotAI* botAI)

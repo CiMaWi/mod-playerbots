@@ -312,6 +312,18 @@ FleeAttackersAction::Step FleeAttackersAction::StepTo(FleeRules::Flight& flight,
     // that ends right in front (a ledge, the mesh's end) or winds to its end is an edge
     PathGenerator path(bot);
     path.CalculatePath(botX, botY, botZ, x, y, z, false);
+    // The point is at the bot's height. On a hillside that is more than the search's reach over or under the ground:
+    // every way down and up read as a wall, and the bot stood until its bound (wp-leave chase-b35). Then the ground
+    // there is asked, as high up as the step is long
+    if (path.GetPathType() & PATHFIND_FARFROMPOLY_END)
+    {
+        float const groundZ = bot->GetMapHeight(x, y, botZ + STEP_YARDS);
+        if (FleeRules::AsksGround(botZ, groundZ, STEP_YARDS))
+        {
+            z = groundZ;
+            path.CalculatePath(botX, botY, botZ, x, y, z, false);
+        }
+    }
     Movement::PointsArray const& points = path.GetPath();
     endYards = 0.0f;
     bool const offMesh = path.GetPathType() & PATHFIND_NOT_USING_PATH;
