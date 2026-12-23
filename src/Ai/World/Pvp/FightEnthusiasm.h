@@ -509,8 +509,8 @@ inline float LeaveThreshold(BotEnthusiasm const& bot, float losing, EnthusiasmVa
 
 // Whether the bot wants to leave (PLAN 3.5), once per engaged episode: an engaged bot that starts by the rules, alive,
 // with no real master and no person of its group fighting near (VW.9: it may leave once the person is dead, away or
-// done), whose value fell below its flee threshold as it holds now (LeaveThreshold). A threshold of 0 or below never fires (the
-// value stops at 0 and MustLeave is strict)
+// done), whose value fell below its flee threshold as it holds now (LeaveThreshold). A threshold of 0 or below never
+// fires (the value stops at 0 and MustLeave is strict)
 inline bool Leaves(BotEnthusiasm const& bot, double value, bool alive, bool byRules, float leaveThreshold)
 {
     return alive && byRules && bot.engaged && !bot.left && !bot.realMaster && !bot.personEngaged &&

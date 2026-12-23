@@ -686,8 +686,8 @@ bool GetsAway(Player* bot)
 }
 
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
-// that has a chance to get away, or has waited LEAVE_WAIT_MS for one, leaves in one act (it stops its attack, clears its
-// selection and current target, ends its pick, sets its pet passive until the disengaged edge and dismisses its
+// that has a chance to get away, or has waited LEAVE_WAIT_MS for one, leaves in one act (it stops its attack, clears
+// its selection and current target, ends its pick, sets its pet passive until the disengaged edge and dismisses its
 // guardians) and writes its row; the flight follows by the trigger when it is attacked. Until then it fights on
 void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 nowMs, EnthusiasmValues const& values)
 {

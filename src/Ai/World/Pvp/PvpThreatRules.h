@@ -184,7 +184,7 @@ struct HeldThreat
     float yards = 0.0f;   // in the last picture that showed it
     ThreatWhy why = ThreatWhy::None;
     bool shown = false;  // by the picture that is read now
-    bool taken = false;   // in the look before (NearBy)
+    bool taken = false;  // in the look before (NearBy)
 };
 
 // Whether the look takes this threat at this distance. One it took stays a little longer: a way round planned where it

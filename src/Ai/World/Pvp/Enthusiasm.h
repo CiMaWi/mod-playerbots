@@ -432,8 +432,8 @@ inline bool StandsWith(Colour colour, float yards, bool flagged, bool grouped, E
 // How surely the bot is losing a fight that it had better leave: 0 while it goes on, 1 when it is as good as lost. From
 // staged fights (PLAN 3.5): behind by losingFull one on one a bot wins one of six. Running then saves two of three that
 // would have died when it has a chance to get away, and no more than it costs in wins when it has none. Alone against
-// two nobody wins, so anybody runs. Beside an ally that matches the attackers it fights on: running cost as many kills as it saved
-// deaths, and left a living ally alone
+// two nobody wins, so anybody runs. Beside an ally that matches the attackers it fights on: running cost as many kills
+// as it saved deaths, and left a living ally alone
 inline float LosingShare(FightCourse const& course, EnthusiasmValues const& values)
 {
     if (course.attackers < 1 || course.ownHealth < values.losingLeastHealth ||
