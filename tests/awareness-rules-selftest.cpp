@@ -11484,6 +11484,11 @@ void TestLeavePlayerStep()
             LeaveAnswer const clear = LeaveStep(facts);
             check(clear.act == LeaveAct::Done && clear.end == LeaveEnd::Clear, "player: clear lets go" + at);
             facts.clear = false;
+            facts.otherMap = true;
+            LeaveAnswer const elsewhere = LeaveStep(facts);
+            check(elsewhere.act == LeaveAct::Done && elsewhere.end == LeaveEnd::Away,
+                  "player: another map lets go" + at);
+            facts.otherMap = false;
             ++facts.sinceRiseSeconds;
             LeaveAnswer const bound = LeaveStep(facts);
             check(bound.act == LeaveAct::Done && bound.end == LeaveEnd::Bound, "player: the bound" + at);

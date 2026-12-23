@@ -158,6 +158,14 @@ void Record(Player* bot, char const* row, HeldThreat const& threat, ThreatEnd en
 
 bool KeepsAway(PlayerbotAI* botAI) { return ThreatsApply(GateOf(botAI, getMSTime())); }
 
+bool PicksItsPlaces(PlayerbotAI* botAI)
+{
+    if (!Enabled())
+        return false;
+    BotEnthusiasm const& state = ReadEnthusiasm(botAI, getMSTime());
+    return !InCompany(state) && !state.realMaster;
+}
+
 bool ShowsEnemyFlag(Player const* bot, Player* player)
 {
     // On a flight path and in a sanctuary nobody attacks a player nor is attacked by one, whichever side stands there

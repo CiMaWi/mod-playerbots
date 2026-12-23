@@ -135,11 +135,11 @@ void NoteFightOver(PlayerbotAI* botAI, bool left)
 
 bool PlaceDue(PlayerbotAI* botAI)
 {
-    bool const left = botAI->pvpPlace && botAI->pvpPlace->leftMs;
+    uint32 const nowMs = getMSTime();
+    bool const left = botAI->pvpPlace && LeftFight(*botAI->pvpPlace, nowMs);
     if (!left && !(botAI->pvpThreats && botAI->pvpThreats->count))
         return false;
     Player* const bot = botAI->GetBot();
-    uint32 const nowMs = getMSTime();
     PlaceMemo& memo = MemoOf(botAI);
     return bot && PlaceLookDue(memo, nowMs) && LookAtPlace(botAI, bot, memo, nowMs).why != PlaceWhy::None;
 }

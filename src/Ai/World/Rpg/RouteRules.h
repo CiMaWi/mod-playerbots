@@ -265,7 +265,8 @@ struct Request
     // links with its ride, so a crossing is the cheapest way between its two ends, also where the direct walk is
     // shorter (WT70g: a lift's wait point stands up to 85 yd from its stop). Its leg keeps the links' own seconds
     bool freeRides{false};
-    // A test's straight (TestConstraints::WalksStraight): the direct walk the mesh found is the route, at any distance
+    // A test's straight (TestConstraints::WalksStraight): the direct walk the mesh found is the route, at any distance;
+    // neither the graph's nodes nor own flying lead from the start
     bool straight{false};
 };
 
@@ -1001,7 +1002,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     // the map threads' checks: priced, never flown). Without a goal no fly edges, and indoors reads the start's map's
     FlightRules::FlightMapSet const* maps = params.flightMaps.get();
     FlightRules::HeightMap const* flyMap = maps ? maps->Find(costs ? start.mapId : goal.mapId) : nullptr;
-    bool const flying = !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!maps || flyMap);
+    bool const flying =
+        !costs && !refusals.flying && !(straight && direct) && bot.MayFlyOn(goal.mapId) && (!maps || flyMap);
     FlightRules::FlightParams const hop = maps ? maps->params : FlightRules::FlightParams{};
     // No takeoff at the point: the bot's own spot when it may not take off there, or a spot refused for a takeoff
     auto const noTakeoffAt = [&](Point const& point)

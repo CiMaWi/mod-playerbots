@@ -237,7 +237,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     TravelRoute::Request request = TravelLegs::NextRequest(
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
-    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
+    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);     // a test's case that must ride
     request.straight = TestConstraints::WalksStraight(botAI->testConstraints);  // and one that must pass a place
     EndsByWalk(bot, request);
     DirectWalkOf(bot, request);

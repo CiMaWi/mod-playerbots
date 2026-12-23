@@ -5063,15 +5063,17 @@ constexpr char const* LeaveActWord(LeaveAct act)
     }
 }
 
-// A leaving because of a player (world PvP WP68) asks nothing of the ground: it lets go once the bot is clear, else at
-// its bound, wherever the bot is. Its walk goes on from place to place (LeaveDangerAction::NextWalk); the wait is for
-// a bot with no place to walk to
+// A leaving because of a player (world PvP WP68) asks nothing of the ground: it lets go once the bot is clear, or on
+// another map (its places are searched on the origin's alone), else at its bound, wherever the bot is. Its walk goes on
+// from place to place (LeaveDangerAction::NextWalk); the wait is for a bot with no place to walk to
 constexpr LeaveAnswer LeavePlayerStep(LeaveStepFacts const& facts)
 {
     if (facts.taken)
         return {LeaveAct::Done, LeaveEnd::Taken};
     if (facts.clear)
         return {LeaveAct::Done, LeaveEnd::Clear};
+    if (facts.otherMap)
+        return {LeaveAct::Done, LeaveEnd::Away};
     if (facts.sinceRiseSeconds >= LEAVE_PLAYER_BOUND_SECONDS / (facts.shortened ? LEAVE_PLAYER_SHORT : 1))
         return {LeaveAct::Done, LeaveEnd::Bound};
     if (facts.recovering && !facts.cannotHold)

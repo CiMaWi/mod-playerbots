@@ -865,7 +865,8 @@ std::uint32_t FreeRideSelftest(std::vector<std::string>& failures)
     TravelRoute::Result const walked = TravelRoute::Search(graph, plain, TravelRoute::StuckEdges{}, {});
     check(error.empty() && walked.ok && rides(walked) == 0 && walked.totalSeconds < RIDE_SECONDS,
           "case 18: without freeride the walk (40 s) beats the ride (60 s): " + error);
-    // A test's straight: the walk the mesh found is the route at any distance; without the mesh's word it changes nothing
+    // A test's straight: the walk the mesh found is the route at any distance; without the mesh's word it changes
+    // nothing
     TravelRoute::Request straight = riding;
     straight.straight = true;
     check(rides(TravelRoute::Search(graph, straight, TravelRoute::StuckEdges{}, {})) == 1,
@@ -874,6 +875,39 @@ std::uint32_t FreeRideSelftest(std::vector<std::string>& failures)
     TravelRoute::Result const direct = TravelRoute::Search(graph, straight, TravelRoute::StuckEdges{}, {});
     check(WALK_YARDS > TravelRoute::DIRECT_YARDS && direct.ok && direct.legs.size() == 1 && rides(direct) == 0,
           "case 18: with straight the bot walks the mesh's way past the lift");
+    // ... also a bot that would rather fly
+    constexpr std::uint32_t OUTLAND = 530;
+    constexpr float FLOWN_YARDS = 2000.0f;
+    TravelGraph open;
+    TravelGraphBuilder two;
+    two.AddNode(LOW, "from", OUTLAND, 0.0f, 0.0f, 0.0f);
+    two.AddNode(HIGH, "to", OUTLAND, FLOWN_YARDS, 0.0f, 0.0f);
+    TravelGraphBuilder::LinkRow road;
+    road.fromId = LOW;
+    road.toId = HIGH;
+    road.type = 1;
+    road.distance = FLOWN_YARDS;
+    two.AddLink(road);
+    two.EndLinks(error);
+    two.AddPoint(LOW, HIGH, 0, OUTLAND, 0.0f, 0.0f, 0.0f);
+    two.Finish(open, error);
+    open.Publish(0, 0);
+    TravelRoute::Request flyer = plain;
+    flyer.snapshot.position = {OUTLAND, -20.0f, 0.0f, 0.0f};
+    flyer.goal = {OUTLAND, FLOWN_YARDS + 20.0f, 0.0f, 0.0f};
+    flyer.snapshot.flyOutland = true;
+    flyer.snapshot.flySpeed = 19.0f;
+    flyer.direct = {true, FLOWN_YARDS + 60.0f};
+    auto const flies = [](TravelRoute::Result const& route)
+    {
+        return std::any_of(route.legs.begin(), route.legs.end(),
+                           [](TravelRoute::Leg const& leg) { return leg.type == TravelRoute::LegType::Fly; });
+    };
+    bool const flown = flies(TravelRoute::Search(open, flyer, TravelRoute::StuckEdges{}, {}));
+    flyer.straight = true;
+    TravelRoute::Result const onFoot = TravelRoute::Search(open, flyer, TravelRoute::StuckEdges{}, {});
+    check(flown && onFoot.ok && onFoot.legs.size() == 1 && !flies(onFoot),
+          "case 18: with straight a bot that would fly walks the mesh's way");
     TravelRoute::Result const ridden = TravelRoute::Search(graph, riding, TravelRoute::StuckEdges{}, {});
     auto const lift = std::find_if(ridden.legs.begin(), ridden.legs.end(), [](TravelRoute::Leg const& leg)
                                    { return leg.type == TravelRoute::LegType::Transport; });

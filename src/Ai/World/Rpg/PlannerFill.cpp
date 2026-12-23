@@ -465,7 +465,7 @@ void FillLeftAreas(Player* bot, Snapshot& snapshot)
     if (!botAI)
         return;
     snapshot.leftAreas = FailedAttempts::LiveAreas(botAI->GetTravel().Failures(), getMSTime());
-    if (!snapshot.leftAreas.empty() && !WorldPvp::KeepsAway(botAI))
+    if (!snapshot.leftAreas.empty() && !WorldPvp::PicksItsPlaces(botAI))
         snapshot.leftAreas.clear();
 }
 
