@@ -482,18 +482,6 @@ inline std::vector<Take> TakeList(Planner::QuestIndex const& index, std::span<Ta
                      { return a.yards < b.yards || (a.yards == b.yards && a.quest < b.quest); });
     return takes;
 }
-
-// Dungeons WE4: the most dungeon parties running at once: the larger of the configured count and a share of the online
-// bots (`perHundred` parties per hundred bots, integer, 64-bit product). A safety bound on instances, not a throttle
-constexpr std::uint32_t PartyLimit(std::uint32_t configured, std::uint32_t onlineBots, std::uint32_t perHundred)
-{
-    std::uint64_t const share = static_cast<std::uint64_t>(onlineBots) * perHundred / 100;
-    std::uint64_t const limit = share > configured ? share : configured;
-    return limit > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(limit);
-}
-
-// The ask is refused when the running parties have reached the limit (only the ask tests it, never the hand-over)
-constexpr bool AtLimit(std::uint32_t live, std::uint32_t limit) { return live >= limit; }
 }  // namespace DungeonWish
 
 #endif

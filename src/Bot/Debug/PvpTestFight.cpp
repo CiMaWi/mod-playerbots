@@ -986,6 +986,7 @@ void PvpTestFightJob::UpdateArrive()
         }
 
         bot.Entered = true;
+        PvpTestUtil::Restock(player);
         Restore(player);
         if (!IsDuel())
             player->UpdatePvP(true, true);
@@ -1730,6 +1731,7 @@ bool PvpTestMgr::HandleFightCommand(ChatHandler* handler, PvpTestFightParams& pa
         std::make_unique<PvpTestFightJob>(params, std::move(sideA), std::move(sideB), issuer);
     handler->PSendSysMessage("{} (the result follows in the log as PVPTEST and in .playerbots pvptest status)",
                              job->Describe());
+    HoldFighters(job->AllMembers(), true);
     manager._fightJobs.push_back(std::move(job));
     return true;
 }

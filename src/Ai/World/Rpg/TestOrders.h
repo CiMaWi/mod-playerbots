@@ -53,6 +53,7 @@ struct TravelOrder
     bool field{false};    // `route field` (questing WQ19a): a field order at dest on the bot's map
     float minutes{0.0f};  // and its stay
     float detour{0.0f};   // and the way's allowance in yards (planner PN48; a way's rides in minutes)
+    bool ghost{false};    // `route go <bot> ghost <place>` (pathing-instances PI8): the trip of a released bot's ghost
     std::string status;   // `route start` (WT64e, TestOrderStatus.h): the status word to start at dest; empty = none
     uint32 entry{0};      // what it needs besides the place (quest, vendor, trainer, flight master, node, point)
     bool flush{false};    // `route flush` (WT64e): the bot's MeshMiss rows written now, not at the travel block's flush

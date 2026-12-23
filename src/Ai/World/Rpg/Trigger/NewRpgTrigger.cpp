@@ -40,6 +40,8 @@ bool TripHeldTrigger::IsActive()
            StatusEnd::FirstActor::Follower;
 }
 
+bool GhostTripHeldTrigger::IsActive() { return botAI->GetTravel().HoldsGhostTrip(); }
+
 bool FollowAboardTrigger::IsActive()
 {
     return NewRpgInternal::FollowAboardDue(botAI, bot, botAI->GetTravel().FollowState());
