@@ -288,8 +288,18 @@ private:
                 nodes, [](Node const* node) { return node->Owner == Side::Us && node->Assault != Side::Them; }))
             return;
 
+        auto const holders = [&](Node const* node)
+        {
+            return std::ranges::count_if(
+                _state.Members, [&](Member const& member)
+                { return member.Alive && !member.Led && member.Holds && member.Holds->Place == node->Id; });
+        };
+        // Nobody sees the watch of a place far off, so the first enemy at theirs must not send them to the next one
+        constexpr int clearlyFewer = 5;
+        Node const* const held = *std::ranges::max_element(nodes, {}, holders);
         Task* best = nullptr;
         int bestFoes = 0;
+        Point at;
         for (Node const* node : nodes)
         {
             auto const task =
@@ -298,11 +308,14 @@ private:
                 continue;
 
             // One whose time runs for us needs only to be held
-            int const foes = ComesToUs(*node) ? -1 : Foes(node->At);
+            int const foes = ComesToUs(*node)                ? -1 - clearlyFewer
+                             : node == held && holders(node) ? Foes(node->At) - clearlyFewer
+                                                             : Foes(node->At);
             if (!best || foes < bestFoes)
             {
                 best = &*task;
                 bestFoes = foes;
+                at = node->At;
             }
         }
 
@@ -310,7 +323,7 @@ private:
             return;
 
         int const usual = Share(_rules.SecondHands);
-        best->Wanted = static_cast<uint8_t>(std::clamp(bestFoes + 2, usual, std::max(usual, _hands / 2)));
+        best->Wanted = static_cast<uint8_t>(std::clamp(Foes(at) + 2, usual, std::max(usual, _hands / 2)));
         best->Worth = WORTH_PLACE_ON_THE_WAY;
     }
 

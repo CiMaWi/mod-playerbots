@@ -71,7 +71,7 @@ struct Rules
     bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
-    bool LastAll = true;     // then that half goes at once, for our captain too, and before their boss
+    bool LastAll = true;     // then that half goes at once, shared by all that is in danger, and before their boss
 };
 
 // The captain's group before his house, from one look at the match to the next
@@ -230,6 +230,21 @@ private:
         _tasks.erase(first + 1, _tasks.end());
     }
 
+    static bool InDanger(Node const& node)
+    {
+        return node.Tower && !node.Burnt && node.Assault != Side::Us &&
+               (node.Owner != Side::Us || node.Assault == Side::Them);
+    }
+
+    // Near the end half the side saves what would cost most of what is left; the other half goes on
+    int LastShare() const
+    {
+        auto const towers = std::ranges::count_if(
+            _field.Ours, [&](Node const& node) { return InDanger(node) && node.TurnsAtMs > _state.NowMs; });
+        int const inDanger = static_cast<int>(towers) + (_field.OurCaptain && _field.CaptainCalls ? 1 : 0);
+        return std::max(_hands / 2 / std::max(inDanger, 1), 1);
+    }
+
     void WinBack(Node const& node)
     {
         if (node.Burnt || (node.Owner == Side::Us && node.Assault != Side::Them))
@@ -257,8 +272,9 @@ private:
 
         // Nobody may have seen how many hold it, and there is no second try
         int const least = hands;
-        if (isLast && _rules.LastAll && most > hands && inTime(most))
-            hands = most;
+        int const share = LastShare();
+        if (isLast && _rules.LastAll && share > hands && inTime(share))
+            hands = share;
 
         Task& task = Add(TaskKind::Relieve, node.Id, node.At, hands, least,
                          isLast && _rules.LastAll ? WORTH_LAST_TOWER
@@ -270,7 +286,7 @@ private:
 
     void SaveCaptain()
     {
-        // His death would end the match
+        // Near the end his death costs most of what is left, or all of it
         bool const isLast = _rules.LastAll && _field.Left <= _rules.FewLeft;
         if ((!_rules.CaptainGuards && !isLast) || !_field.OurCaptain || !_field.CaptainCalls)
             return;
@@ -285,8 +301,10 @@ private:
         if (hands > most || SecondsFor(at, hands) > holdsOut)
             return;
 
-        if (isLast && SecondsFor(at, most) <= holdsOut)
-            hands = most;
+        // One enemy alone can make him call: until somebody sees how many they are, a quarter of the side at the most
+        int const share = std::min(LastShare(), std::max(_hands / 4, 1));
+        if (isLast && !foes && share > hands && SecondsFor(at, share) <= holdsOut)
+            hands = share;
 
         Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2,
                          isLast ? WORTH_LAST_TOWER : WORTH_OUR_CAPTAIN);

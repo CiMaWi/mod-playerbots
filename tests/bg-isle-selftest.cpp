@@ -181,6 +181,20 @@ void TestPlaceOnTheWay()
           "some take the place with the fewest foes");
     Check(Find(tasks, TaskKind::Take, WORKSHOP)->Worth < group->Worth, "and only that one");
 
+    // The group on its way sees the first enemy there, and nobody sees the other places
+    int seen = 1;
+    SideState going = Army(36, {0, 0});
+    for (size_t i = 0; i < 9; ++i)
+        going.Members[i].Holds = {.Kind = TaskKind::Take, .Place = DOCKS};
+
+    going.Enemies = [&](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 1 ? seen : 0), 0, 0, 0}; };
+    tasks = Isle::Tasks(going, field);
+    Check(Find(tasks, TaskKind::Take, DOCKS)->Worth > Find(tasks, TaskKind::Take, AIR)->Worth,
+          "one enemy at the place they go for does not turn them back");
+    seen = 12;
+    tasks = Isle::Tasks(going, field);
+    Check(Find(tasks, TaskKind::Take, AIR)->Worth > Find(tasks, TaskKind::Take, DOCKS)->Worth, "many do");
+
     field.Engines[1].Assault = Side::Us;
     tasks = Isle::Tasks(state, field);
     place = Find(tasks, TaskKind::HoldAssault, DOCKS);
