@@ -2043,6 +2043,10 @@ bool BGTactics::ExecuteWsgRoute()
         return moved;
     }
 
+    // Nor does it jump down from the level it is to wait on
+    if (IsNearWsgMuster())
+        return false;
+
     WsgJumpResult jumpResult = WsJumpDown();
     if (jumpResult == WsgJumpResult::Blocked)
         _wsgState._wsgRouteBlocked = true;
@@ -2051,7 +2055,7 @@ bool BGTactics::ExecuteWsgRoute()
 
 bool BGTactics::IsNearWsgMuster()
 {
-    constexpr float walksStraight = 60.0f;
+    constexpr float walksStraight = 150.0f;
     constexpr float sameLevel = 12.0f;
     std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
     if (!task || !task->WaitsAt || bot->GetExactDist2d(task->WaitsAt->X, task->WaitsAt->Y) > walksStraight)
