@@ -3045,6 +3045,7 @@ Playerbots.ArenaOnly.SpreadContinents = 1
 # You may need to first delete all arena teams, then reinitialize bots.
 # Warning: Reinitializing bots completely resets them (command in game: .playerbots rndbot init)
 # Bots only join one arena team to avoid queueing issues. Take that into account when increasing count.
+# In a living world only bots that like fighting join or found one, so a high count means as many as they give.
 # Default: 2v2: 10 (20 Bots), 3v3: 10 (30 bots), 5v5: 5 (25 bots)
 Playerbots.RandomBotArenaTeam2v2Count = 10
 Playerbots.RandomBotArenaTeam3v3Count = 10
@@ -3109,6 +3110,12 @@ Playerbots.ArenaTeam.LeaveChanceBottom = 20
 Playerbots.ArenaTeam.LeaveChanceTop = 50
 Playerbots.ArenaTeam.MinTeamStaySeconds = 600
 Playerbots.ArenaTeam.RecruitAboveMinChance = 0
+
+# Rated matches an hour that a living world's teams play among themselves (0-120), where no ladder answers players
+# (Playerbots.Ladder.Role = 0): a free team of bots at the level cap queues, and the matchmaker answers it with another
+# one, by the settings of Playerbots.Ladder.Matchmaker.*. Only members in no group play, and nobody is moved for it. A
+# team with too few members at the cap (it was raised) waits for them. Default: 0 (no such matches)
+Playerbots.ArenaTeam.WorldMatchesPerHour = 0
 
 # Line-up strengths: the partner score above also holds how strong the line-up is. The hub's tools/comp-fit.js learns it
 # from fast test matches and writes comp-strength.json: one number for each spec, and one for each two specs together.

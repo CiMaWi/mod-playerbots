@@ -21,6 +21,7 @@ class ArenaTeam;
 class ChatHandler;
 class Group;
 class Player;
+struct PvPDifficultyEntry;
 
 // One resident team the pick may draw
 struct MatchmakerCandidate
@@ -52,6 +53,8 @@ struct MatchmakerPick
 // group's MMR. The OnAddGroup hook only
 // records the request; the pick, the group formation, the queue and the leftovers run in Update on the world thread.
 // Nothing is persisted.
+// In a living world without it (Playerbots.ArenaTeam.WorldMatchesPerHour), now and then a free world team queues and is
+// answered in the same way.
 class Matchmaker
 {
 public:
@@ -95,6 +98,17 @@ private:
         uint8 ArenaType = 0;
         bool Rated = false;
         uint32 Mmr = 0;
+        bool World = false;  // a world team asks, no player
+    };
+
+    // A world team that looks for a match
+    struct Challenge
+    {
+        uint32 TeamId = 0;
+        uint8 ArenaType = 0;
+        std::vector<ObjectGuid> Members;  // the captain first
+        uint32 SinceMs = 0;
+        bool Asked = false;  // in the queue, its request pending or playing
     };
 
     struct Request
@@ -147,8 +161,10 @@ private:
                                     std::vector<MatchmakerCandidate> const& candidates,
                                     std::vector<uint32> const& recent, MatchmakerSettings const& settings, float roll,
                                     bool world);
-    static void BuildCandidates(Player* leader, uint8 arenaType, std::vector<MatchmakerCandidate>& candidates,
-                                std::vector<CandidateTeam>& teams, std::vector<std::string>* reasons);
+    // bracket (optional): the members' level bracket; ungrouped: only members in no group
+    static void BuildCandidates(PvPDifficultyEntry const* bracket, bool ungrouped, uint8 arenaType,
+                                std::vector<MatchmakerCandidate>& candidates, std::vector<CandidateTeam>& teams,
+                                std::vector<std::string>* reasons);
 
     void TakeIncoming(uint32 now);
     bool Step(Request& request, uint32 now);
@@ -157,6 +173,12 @@ private:
     bool WaitsForLogin(Request& request, Player* leader, std::vector<MatchmakerCandidate> const& candidates,
                        MatchmakerPick const& pick, uint32 now);
     void Release(Request& request, bool dequeue);
+    // Takes the members out of the queue, dissolves the group formed for the match and frees the team
+    static void ReleaseTeam(uint32 teamId, std::vector<ObjectGuid> const& members, bool dequeue);
+    static bool WorldMatchesOn();
+    void StartWorldMatch(uint32 now);
+    // False when the challenge is over
+    bool StepChallenge(Challenge& challenge, uint32 now);
     void SetOutcome(uint32 serial, std::string const& outcome);
     std::vector<uint32> RecentFor(Request const& request) const;
 
@@ -165,6 +187,8 @@ private:
     std::atomic<bool> _hasIncoming{false};
     // World thread only
     std::vector<Request> _requests;
+    std::vector<Challenge> _challenges;
+    uint32 _worldTimer = 0;
     std::unordered_map<ObjectGuid, std::vector<uint32>> _recent;  // per real player, oldest first
     std::deque<PickRecord> _picks;
     uint32 _pickSerial = 0;

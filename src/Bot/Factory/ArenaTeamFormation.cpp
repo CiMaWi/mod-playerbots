@@ -314,7 +314,8 @@ void ArenaTeamFormation::BuildPool(std::vector<Candidate>& pool) const
         if (bot->InBattleground() || bot->InBattlegroundQueue() || bot->IsInCombat())
             continue;
 
-        if (BotArenaTeams::IsTeamless(bot->GetGUID()) && !LadderTeams::Instance().Wants(bot))
+        if (BotArenaTeams::IsTeamless(bot->GetGUID()) && !LadderTeams::Instance().Wants(bot) &&
+            RandomPlayerbotFactory::WantsArenaTeam(bot))
             pool.push_back(Candidate{bot->GetGUID(), {}, LeftTeamOf(bot->GetGUID()), false});
     }
 

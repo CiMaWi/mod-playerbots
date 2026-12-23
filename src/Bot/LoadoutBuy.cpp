@@ -399,6 +399,9 @@ void RefreshBuyPick(Player* bot)
     PvpCatalogue const& mgr = PvpCatalogue::Instance();
     std::array<Item*, LoadoutStoreRules::SLOTS> setItems{};
     bool hasSet = false;
+    // A member of an arena team buys its first piece too
+    bool const wantsSet = bot->GetArenaTeamId(ARENA_SLOT_2v2) || bot->GetArenaTeamId(ARENA_SLOT_3v3) ||
+                          bot->GetArenaTeamId(ARENA_SLOT_5v5);
     // Loadouts WLO7: where the ladder grants, a ladder bot's PvP set is the ladder's: no vendor pick
     bool const vendorBuys =
         LoadoutGrantRules::BuysAtVendor(PvpTestShop::Instance().GrantsPvpSet(), PvpCatalogue::IsLadderBot(bot));
@@ -406,7 +409,7 @@ void RefreshBuyPick(Player* bot)
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
         {
             setItems[slot] = SetItemOf(bot, slot);
-            hasSet = hasSet || setItems[slot];
+            hasSet = hasSet || setItems[slot] || wantsSet;
         }
 
     std::vector<SetPiece> pieces;
@@ -422,7 +425,8 @@ void RefreshBuyPick(Player* bot)
         purse.gold = uint32(std::min<uint64>(bot->GetMoney(), UINT32_MAX));
         std::array<SetEntry, LoadoutStoreRules::SLOTS> set{};
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
-            if (Item* item = setItems[slot])
+            // What the bot wears there until the set has a piece for the slot
+            if (Item* item = setItems[slot] ? setItems[slot] : bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
                 set[slot] = {item->GetEntry(), item->GetItemRandomPropertyId()};
 
         chosen = PicksFor(bot, set, purse, true);

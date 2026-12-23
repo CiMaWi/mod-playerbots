@@ -18,11 +18,13 @@
 #include "AllBattlegroundScript.h"
 #include "ArenaJoins.h"
 #include "ArenaTeam.h"
+#include "ArenaTeamConfig.h"
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
 #include "BotArenaTeams.h"
+#include "BotKind.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -212,7 +214,8 @@ void Matchmaker::OnAddGroup(Player* leader, Group* group, uint8 arenaType, bool 
 
 void Matchmaker::Update(uint32 diff)
 {
-    if (_requests.empty() && !_hasIncoming.load(std::memory_order_relaxed))
+    bool const world = WorldMatchesOn();
+    if (!world && _requests.empty() && _challenges.empty() && !_hasIncoming.load(std::memory_order_relaxed))
         return;
 
     PLAYERBOT_CHECK_WORLD_THREAD("Matchmaker::Update");
@@ -220,10 +223,111 @@ void Matchmaker::Update(uint32 diff)
     if (_checkTimer < CheckIntervalMs)
         return;
 
-    _checkTimer = 0;
     uint32 const now = getMSTime();
+    _worldTimer += _checkTimer;
+    _checkTimer = 0;
+    if (world && _worldTimer >= HOUR * IN_MILLISECONDS / sPlayerbotAIConfig.ArenaTeamOptions.WorldMatchesPerHour)
+    {
+        _worldTimer = 0;
+        StartWorldMatch(now);
+    }
+
     TakeIncoming(now);
     std::erase_if(_requests, [this, now](Request& request) { return !Step(request, now); });
+    std::erase_if(_challenges, [this, now](Challenge& challenge) { return !StepChallenge(challenge, now); });
+}
+
+bool Matchmaker::WorldMatchesOn()
+{
+    return sPlayerbotAIConfig.ArenaTeamOptions.WorldMatchesPerHour && !sPlayerbotAIConfig.Ladder.Matchmaker.Enable &&
+           BotKind::LivingWorld();
+}
+
+void Matchmaker::StartWorldMatch(uint32 now)
+{
+    std::vector<uint8> sizes{ARENA_TYPE_2v2, ARENA_TYPE_3v3, ARENA_TYPE_5v5};
+    PvPDifficultyEntry const* bracket = ArenaBracket(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+    while (bracket && !sizes.empty())
+    {
+        auto const size = sizes.begin() + urand(0, sizes.size() - 1);
+        uint8 const arenaType = *size;
+        sizes.erase(size);
+        std::vector<MatchmakerCandidate> candidates;
+        std::vector<CandidateTeam> teams;
+        BuildCandidates(bracket, true, arenaType, candidates, teams, nullptr);
+        std::vector<size_t> free;
+        for (size_t i = 0; i < candidates.size(); ++i)
+            if (!candidates[i].Busy && !candidates[i].Pinned)
+                free.push_back(i);
+
+        if (free.size() < 2)
+            continue;
+
+        CandidateTeam const& team = teams[free[urand(0, free.size() - 1)]];
+        Challenge challenge;
+        challenge.TeamId = team.Team->GetId();
+        challenge.ArenaType = arenaType;
+        challenge.Members = team.Members;
+        challenge.SinceMs = now;
+        if (!TeamActivity::Instance().Reserve(challenge.TeamId))
+            return;
+
+        std::vector<ObjectGuid> const others(team.Members.begin() + 1, team.Members.end());
+        PlayerbotWorldThreadProcessor::instance().QueueOperation(std::make_unique<ArenaGroupFormationOperation>(
+            team.Members.front(), others, static_cast<uint32>(arenaType), challenge.TeamId, team.Team->GetName()));
+        LOG_INFO("playerbots", "Matchmaker: world team #{} <{}> looks for a {}v{} match among {}", challenge.TeamId,
+                 team.Team->GetName(), arenaType, arenaType, free.size() - 1);
+        _challenges.push_back(std::move(challenge));
+        return;
+    }
+}
+
+bool Matchmaker::StepChallenge(Challenge& challenge, uint32 now)
+{
+    ObjectGuid const captainGuid = challenge.Members.front();
+    Player* captain = ObjectAccessor::FindConnectedPlayer(captainGuid);
+    if (challenge.Asked)
+    {
+        if (_hasIncoming.load(std::memory_order_relaxed) ||
+            std::any_of(_requests.begin(), _requests.end(),
+                        [captainGuid](Request const& request) { return request.Source.Leader == captainGuid; }))
+            return true;
+
+        BattlegroundQueueTypeId const queueTypeId = ArenaQueueType(challenge.ArenaType);
+        for (ObjectGuid const guid : challenge.Members)
+            if (Player* member = ObjectAccessor::FindConnectedPlayer(guid))
+                if (InvitedOrPlaying(member, queueTypeId))
+                    return true;
+
+        ReleaseTeam(challenge.TeamId, challenge.Members, true);
+        return false;
+    }
+
+    ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(challenge.TeamId);
+    if (captain && team && LeadsCompleteArenaTeamGroup(captain, team, challenge.ArenaType) &&
+        ArenaJoins::Instance().Join(captain, challenge.ArenaType, true).empty())
+    {
+        Incoming incoming;
+        incoming.Leader = captainGuid;
+        incoming.RealMembers.push_back(captainGuid);
+        incoming.ArenaType = challenge.ArenaType;
+        incoming.Rated = true;
+        incoming.Mmr = AverageMmr(team);
+        incoming.World = true;
+        challenge.Asked = true;
+        std::lock_guard<std::mutex> guard(_incomingLock);
+        _incoming.push_back(std::move(incoming));
+        _hasIncoming.store(true, std::memory_order_relaxed);
+        return true;
+    }
+
+    if (captain && team &&
+        getMSTimeDiff(challenge.SinceMs, now) < sPlayerbotAIConfig.Ladder.Matchmaker.TimeoutSeconds * IN_MILLISECONDS)
+        return true;
+
+    LOG_INFO("playerbots", "Matchmaker: world team #{} gives up: no group or no queue", challenge.TeamId);
+    ReleaseTeam(challenge.TeamId, challenge.Members, true);
+    return false;
 }
 
 void Matchmaker::TakeIncoming(uint32 now)
@@ -284,7 +388,10 @@ bool Matchmaker::Step(Request& request, uint32 now)
         if (request.Picks >= sPlayerbotAIConfig.Ladder.Matchmaker.MaxPicks)
         {
             LOG_INFO("playerbots", "Matchmaker: {} gets no answer after {} picks", request.LeaderName, request.Picks);
-            WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "no_answer", {}, request.Source.ArenaType);
+            if (!request.Source.World)
+                WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "no_answer", {},
+                                         request.Source.ArenaType);
+
             return false;
         }
 
@@ -300,12 +407,14 @@ bool Matchmaker::Step(Request& request, uint32 now)
             if (!playerWaits)
             {
                 LOG_INFO("playerbots", "Matchmaker: {} left the queue before a pick", request.LeaderName);
-                WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "left",
-                                         playerMatched          ? "matched"
-                                         : request.Note.empty() ? "early"
-                                                                : "no_team",
-                                         getMSTimeDiff(request.QueuedAtMs, now) / IN_MILLISECONDS,
-                                         {{"size", static_cast<float>(request.Source.ArenaType)}});
+                if (!request.Source.World)
+                    WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "left",
+                                             playerMatched          ? "matched"
+                                             : request.Note.empty() ? "early"
+                                                                    : "no_team",
+                                             getMSTimeDiff(request.QueuedAtMs, now) / IN_MILLISECONDS,
+                                             {{"size", static_cast<float>(request.Source.ArenaType)}});
+
                 return false;
             }
 
@@ -357,8 +466,9 @@ bool Matchmaker::Step(Request& request, uint32 now)
                 SetOutcome(request.PickSerial, Acore::StringFormat("match {} s after the player's queue", waited));
                 LOG_INFO("playerbots", "Matchmaker: {} meets team #{} {} s after queuing", request.LeaderName,
                          request.TeamId, waited);
-                WorldLog::Decision(request.Captain.GetCounter(), WorldLogFormat::DecisionKind::Arena, "meet", {},
-                                   waited, {{"size", static_cast<float>(request.Source.ArenaType)}}, request.TeamId);
+                WorldLog::Decision(request.Captain.GetCounter(), WorldLogFormat::DecisionKind::Arena, "meet",
+                                   request.Source.World ? "world" : "player", waited,
+                                   {{"size", static_cast<float>(request.Source.ArenaType)}}, request.TeamId);
                 return true;
             }
 
@@ -403,7 +513,8 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
 {
     std::vector<MatchmakerCandidate> candidates;
     std::vector<CandidateTeam> teams;
-    BuildCandidates(leader, request.Source.ArenaType, candidates, teams, nullptr);
+    BuildCandidates(ArenaBracket(leader->GetLevel()), request.Source.World, request.Source.ArenaType, candidates, teams,
+                    nullptr);
     uint32 const waitSeconds = getMSTimeDiff(request.QueuedAtMs, now) / IN_MILLISECONDS;
     MatchmakerPick const pick = Pick(request.Source.Mmr, request.Source.Rated, waitSeconds, candidates,
                                      RecentFor(request), Settings(), frand(0.0f, 1.0f));
@@ -415,8 +526,9 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
         {
             LOG_INFO("playerbots", "Matchmaker: {} for {} ({} bot teams of {}v{}); retrying", reason,
                      request.LeaderName, candidates.size(), request.Source.ArenaType, request.Source.ArenaType);
-            WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "no_team",
-                                     pick.Index < 0 ? "none" : "distant", request.Source.ArenaType);
+            if (!request.Source.World)
+                WorldLog::ServerDecision(WorldLogFormat::DecisionKind::Arena, "no_team",
+                                         pick.Index < 0 ? "none" : "distant", request.Source.ArenaType);
         }
 
         request.Note = reason;
@@ -471,11 +583,12 @@ void Matchmaker::TryPick(Request& request, Player* leader, uint32 now)
              "Matchmaker: picked team #{} <{}> for {} ({}, mmr distance {}, window {}, {} eligible, waited {} s)",
              request.TeamId, team->GetName(), request.LeaderName, request.Source.Rated ? "rated" : "skirmish",
              request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0, pick.Window, pick.Eligible, waitSeconds);
-    WorldLog::Decision(request.Captain.GetCounter(), WorldLogFormat::DecisionKind::Arena, "answer",
-                       candidates[pick.Index].World ? "world" : "ladder", waitSeconds,
-                       {{"size", static_cast<float>(request.Source.ArenaType)},
-                        {"distance", request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0.0f}},
-                       request.TeamId);
+    if (!request.Source.World)
+        WorldLog::Decision(request.Captain.GetCounter(), WorldLogFormat::DecisionKind::Arena, "answer",
+                           candidates[pick.Index].World ? "world" : "ladder", waitSeconds,
+                           {{"size", static_cast<float>(request.Source.ArenaType)},
+                            {"distance", request.Source.Rated ? Distance(request.Source.Mmr, teamMmr) : 0.0f}},
+                           request.TeamId);
 }
 
 bool Matchmaker::WaitsForLogin(Request& request, Player* leader, std::vector<MatchmakerCandidate> const& candidates,
@@ -518,24 +631,29 @@ void Matchmaker::Release(Request& request, bool dequeue)
     if (!request.TeamId)
         return;
 
+    ReleaseTeam(request.TeamId, request.Members, dequeue);
+    request.TeamId = 0;
+    request.Captain.Clear();
+    request.Members.clear();
+}
+
+void Matchmaker::ReleaseTeam(uint32 teamId, std::vector<ObjectGuid> const& members, bool dequeue)
+{
     if (dequeue)
-        for (ObjectGuid const& guid : request.Members)
+        for (ObjectGuid const& guid : members)
             if (Player* member = ObjectAccessor::FindConnectedPlayer(guid))
                 TeamActivity::LeaveBattlegroundQueues(member, "the matchmaker withdrew its team");
 
     // Dissolve the group the matchmaker formed, if it still stands as formed
-    Player* captain = ObjectAccessor::FindConnectedPlayer(request.Captain);
+    Player* captain = ObjectAccessor::FindConnectedPlayer(members.front());
     Group* group = captain && !captain->InBattleground() ? captain->GetGroup() : nullptr;
-    if (group && group->GetLeaderGUID() == request.Captain &&
-        std::all_of(
-            group->GetMemberSlots().begin(), group->GetMemberSlots().end(), [&request](Group::MemberSlot const& slot)
-            { return std::find(request.Members.begin(), request.Members.end(), slot.guid) != request.Members.end(); }))
+    if (group && group->GetLeaderGUID() == members.front() &&
+        std::all_of(group->GetMemberSlots().begin(), group->GetMemberSlots().end(),
+                    [&members](Group::MemberSlot const& slot)
+                    { return std::find(members.begin(), members.end(), slot.guid) != members.end(); }))
         group->Disband();
 
-    TeamActivity::Instance().Unreserve(request.TeamId);
-    request.TeamId = 0;
-    request.Captain.Clear();
-    request.Members.clear();
+    TeamActivity::Instance().Unreserve(teamId);
 }
 
 void Matchmaker::SetOutcome(uint32 serial, std::string const& outcome)
@@ -591,10 +709,10 @@ char const* Matchmaker::PhaseName(Phase phase)
     return "?";
 }
 
-void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<MatchmakerCandidate>& candidates,
-                                 std::vector<CandidateTeam>& teams, std::vector<std::string>* reasons)
+void Matchmaker::BuildCandidates(PvPDifficultyEntry const* bracket, bool ungrouped, uint8 arenaType,
+                                 std::vector<MatchmakerCandidate>& candidates, std::vector<CandidateTeam>& teams,
+                                 std::vector<std::string>* reasons)
 {
-    PvPDifficultyEntry const* leaderBracket = leader ? ArenaBracket(leader->GetLevel()) : nullptr;
     TeamActivity const& activity = TeamActivity::Instance();
     for (auto const& [id, team] : sArenaTeamMgr->GetArenaTeams())
     {
@@ -632,8 +750,10 @@ void Matchmaker::BuildCandidates(Player* leader, uint8 arenaType, std::vector<Ma
                 Player* player = ObjectAccessor::FindConnectedPlayer(member->Guid);
                 char const* busy =
                     !player || !player->IsInWorld() ? "is offline" : TeamActivity::MemberBusyReason(player);
-                if (!busy && leaderBracket && ArenaBracket(player->GetLevel()) != leaderBracket)
+                if (!busy && bracket && ArenaBracket(player->GetLevel()) != bracket)
                     busy = "is in another level bracket";
+                if (!busy && ungrouped && player->GetGroup())
+                    busy = "is in a group";
 
                 if (busy)
                 {
@@ -756,7 +876,7 @@ bool Matchmaker::HandleCandidatesCommand(ChatHandler* handler, char const* args)
     std::vector<MatchmakerCandidate> candidates;
     std::vector<CandidateTeam> teams;
     std::vector<std::string> reasons;
-    BuildCandidates(nullptr, type, candidates, teams, &reasons);
+    BuildCandidates(nullptr, false, type, candidates, teams, &reasons);
     std::vector<size_t> order(candidates.size());
     for (size_t i = 0; i < order.size(); ++i)
         order[i] = i;

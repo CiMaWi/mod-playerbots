@@ -13,6 +13,7 @@
 #include "ArenaTeamFormation.h"
 #include "ArenaTeamMgr.h"
 #include "BotArenaTeams.h"
+#include "BotKind.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "GuildMgr.h"
@@ -508,7 +509,7 @@ public:
             return false;
         }
 
-        // Step 5: Teleport members to leader and reset AI
+        // Step 5: Reset the members' AI; on a test server they come to the leader
         for (ObjectGuid const& memberGuid : m_memberGuids)
         {
             Player* member = ObjectAccessor::FindPlayer(memberGuid);
@@ -518,6 +519,10 @@ public:
             PlayerbotAI* memberBotAI = PlayerbotsMgr::instance().GetPlayerbotAI(member);
             if (memberBotAI)
                 memberBotAI->Reset();
+
+            // A group queues for an arena from wherever its members are; in a living world nobody is moved for it
+            if (BotKind::LivingWorld())
+                continue;
 
             member->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
             member->TeleportTo(leader->GetMapId(), leader->GetPositionX(), leader->GetPositionY(),
@@ -810,43 +815,6 @@ public:
 private:
     ObjectGuid m_botGuid;
     ObjectGuid m_inviterGuid;
-};
-
-// Drop a bot that has left its captain's arena bracket: the team can't queue with it
-class ArenaTeamDropMemberOperation : public PlayerbotOperation
-{
-public:
-    ArenaTeamDropMemberOperation(uint32 arenaTeamId, ObjectGuid botGuid)
-        : m_arenaTeamId(arenaTeamId), m_botGuid(botGuid)
-    {
-    }
-
-    bool Execute() override
-    {
-        ArenaTeam* team = sArenaTeamMgr->GetArenaTeamById(m_arenaTeamId);
-        Player* bot = ObjectAccessor::FindPlayer(m_botGuid);
-        Player* captain = team ? ObjectAccessor::FindPlayer(team->GetCaptain()) : nullptr;
-        if (!bot || !captain || captain == bot || !team->IsMember(m_botGuid))
-            return false;
-
-        // levels can change before this runs
-        if (RandomPlayerbotFactory::SameArenaBracket(bot->GetLevel(), captain->GetLevel()))
-            return false;
-
-        team->DelMember(m_botGuid, true);
-        RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
-        return true;
-    }
-
-    ObjectGuid GetBotGuid() const override { return m_botGuid; }
-
-    std::string GetName() const override { return "ArenaTeamDropMember"; }
-
-    bool IsValid() const override { return ObjectAccessor::FindPlayer(m_botGuid) != nullptr; }
-
-private:
-    uint32 m_arenaTeamId;
-    ObjectGuid m_botGuid;
 };
 
 #endif

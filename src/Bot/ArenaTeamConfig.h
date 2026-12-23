@@ -38,6 +38,7 @@ struct ArenaTeamConfig
     uint32 ToleranceTop = 8;           // 1-98
     float SynergyWeight = 0.4f;        // 0-1: the share of class synergy in the score without line-up strengths
     uint32 RecruitsPerPass = 4;        // 0-100: the most recruits per pass, over all teams
+    uint32 WorldMatchesPerHour = 0;    // 0-120: a living world's teams play each other (Matchmaker)
     uint32 RecruitAboveMinChance = 0;  // 0-100 percent per pass: a team above MinMembers takes one more member
     // CompLearning.*: the partner score holds the line-up's strength from comp-strength.json (CompStrength.h)
     bool CompLearningEnable = true;

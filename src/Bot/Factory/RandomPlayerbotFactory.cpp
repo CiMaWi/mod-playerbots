@@ -17,6 +17,7 @@
 #include "BotKind.h"
 #include "BotProfileMgr.h"
 #include "BotStores.h"
+#include "BotTraitMgr.h"
 #include "ContentLocks.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
@@ -42,9 +43,11 @@
 #include "SocialMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
+#include "TraitRules.h"
 #include "World.h"
 
 #include <cmath>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1142,6 +1145,15 @@ bool RandomPlayerbotFactory::SameArenaBracket(uint8 level, uint8 otherLevel)
     return a && b && a->GetBracketId() == b->GetBracketId();
 }
 
+bool RandomPlayerbotFactory::WantsArenaTeam(Player* bot)
+{
+    if (!BotKind::LivingWorld())
+        return true;
+
+    std::optional<TraitRules::BotTraits> const traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+    return traits && TraitRules::LikesArena(*traits);
+}
+
 void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
 {
     if (!IsEligibleForBotArenaTeam(bot))
@@ -1171,7 +1183,7 @@ void RandomPlayerbotFactory::AssignBotToArenaTeamInternal(Player* bot, uint32 ex
     }
 
     // Main's ladder takes the free bots at the maximum level while it is short of them
-    if (LadderTeams::Instance().Wants(bot))
+    if (LadderTeams::Instance().Wants(bot) || !WantsArenaTeam(bot))
         return;
 
     TeamId const botTeam = bot->GetTeamId();

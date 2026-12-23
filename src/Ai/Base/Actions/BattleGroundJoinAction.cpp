@@ -144,13 +144,9 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
             if (member->InBattlegroundQueue())
                 continue;
 
-            // a member outside the captain's bracket keeps the team from queuing: it leaves the team (world thread)
+            // A member below the others' bracket (the level cap rose) stays of the team, which waits for it
             if (!RandomPlayerbotFactory::SameArenaBracket(member->GetLevel(), bot->GetLevel()))
-            {
-                PlayerbotWorldThreadProcessor::instance().QueueOperation(
-                    std::make_unique<ArenaTeamDropMemberOperation>(arenateam->GetId(), member->GetGUID()));
                 continue;
-            }
 
             // ArenaGroupFormationOperation removes the member from its group and resets its AI on the world thread
         }

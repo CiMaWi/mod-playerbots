@@ -69,6 +69,8 @@ public:
 
     // Arena team management
     static void AssignBotToArenaTeam(Player* bot);
+    // Whether the bot joins or founds a world team: in a living world only one that likes it (TraitRules::LikesArena)
+    static bool WantsArenaTeam(Player* bot);
     // Both levels are in the same arena bracket (a team can only queue when all its members are in the captain's)
     static bool SameArenaBracket(uint8 level, uint8 otherLevel);
     static void DeleteBotArenaTeams();
