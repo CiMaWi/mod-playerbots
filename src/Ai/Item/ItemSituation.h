@@ -117,6 +117,9 @@ struct NearUnit
     bool party{false};             // in the bot's party (its subgroup in a raid)
     // WI21f (WI.20): a member's body with a resurrection offered and not yet taken (isResurrectRequested)
     bool rezPending{false};
+    // A hidden enemy as the bot remembers it: the last look's health, a guessed place, a guid that no unit has. It
+    // counts for the danger; no item aims at it
+    bool recalled{false};
 };
 
 constexpr std::size_t MAX_NEAR = 16;

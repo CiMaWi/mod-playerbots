@@ -45,6 +45,24 @@ inline uint8 SkillGrowthPotential(uint8 firstRoll, uint64 guid, SkillGrowthParam
     return static_cast<uint8>(std::min<uint32>(SKILL_GROWTH_MAX_SKILL, firstRoll + SkillGrowthGap(guid, params)));
 }
 
+// What the load makes of a saved skill
+struct SkillAtLoad
+{
+    uint8 Skill = 0;     // the skill the bot starts with
+    bool Grown = false;  // it is the saved skill, above the first roll
+};
+
+// The skill at load: with growth on, a saved skill above the first roll and at most the potential stays. Every other
+// skill becomes the first roll. With growth off it is always the first roll: a row does not show if its skill has
+// grown or comes from an older distribution.
+inline SkillAtLoad ChooseSkillAtLoad(uint8 saved, uint8 firstRoll, uint8 potential, bool growthOn)
+{
+    if (growthOn && saved > firstRoll && saved <= potential)
+        return {saved, true};
+
+    return {firstRoll, false};
+}
+
 // The expected gain of one match: the match's gain shrunk by the progress toward the potential
 inline double SkillGrowthExpectedGain(uint8 skill, uint8 firstRoll, uint8 potential, double gain)
 {

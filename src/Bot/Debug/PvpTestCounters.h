@@ -8,8 +8,10 @@
 #define _PLAYERBOT_PVPTESTCOUNTERS_H
 
 #include <array>
+#include <vector>
 
 #include "Common.h"
+#include "PvpTestRecordRules.h"
 
 // Counters of a bot while a harness match runs (PlayerbotAI::SetPvpTestCounting). The bot fills them, the record
 // writer (PvpTestRecord) reads them; both include this header.
@@ -331,6 +333,11 @@ struct PvpTestCounterBlock
     PvpTestCcCounters Cc;
     std::array<uint32, PVPTEST_TACTIC_COUNT> Tactics{};
     PvpTestSurvivalState Survival;
+    // VT6: each death, and the health and mana the arena's end read before it refilled the living
+    std::vector<PvpTestRecordRules::DeathStamp> Died;
+    PvpTestRecordRules::EndState End;
+    // A priest in Spirit of Redemption: the death is noted, the one at the form's end is not a second death
+    bool SpiritForm = false;
 };
 
 #endif

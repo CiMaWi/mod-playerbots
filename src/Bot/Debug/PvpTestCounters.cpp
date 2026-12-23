@@ -50,6 +50,42 @@ void PlayerbotAI::AddPvpTestTactic(TacticCounter counter, uint32 amount)
         pvpTestCounters->Tactics[static_cast<uint32>(counter)] += amount;
 }
 
+// VT6: the order of the deaths, across the map threads
+static std::atomic<uint32> pvpTestDeathSequence{0};
+
+void PlayerbotAI::AddPvpTestDeath(bool spiritForm)
+{
+    if (!pvpTestCounting || !pvpTestCounters)
+        return;
+
+    if (!spiritForm && pvpTestCounters->SpiritForm)
+    {
+        pvpTestCounters->SpiritForm = false;
+        return;
+    }
+
+    pvpTestCounters->SpiritForm = spiritForm;
+    pvpTestCounters->Died.push_back({getMSTime(), ++pvpTestDeathSequence});
+}
+
+// OnPlayerJustDied comes from the victim's next update (Player::KillPlayer). The arena's end revives the dead first, so
+// the death that ends a match never gets it
+void PlayerbotAI::AddPvpTestMissedDeath(uint32 deaths)
+{
+    if (pvpTestCounting && pvpTestCounters && pvpTestCounters->Died.size() < deaths)
+        pvpTestCounters->Died.push_back({getMSTime(), ++pvpTestDeathSequence});
+}
+
+void PlayerbotAI::ReadPvpTestEndState()
+{
+    if (!pvpTestCounting || !pvpTestCounters)
+        return;
+
+    pvpTestCounters->End = PvpTestRecordRules::MakeEndState(bot->GetHealth(), bot->GetMaxHealth(),
+                                                            bot->GetPower(POWER_MANA), bot->GetMaxPower(POWER_MANA),
+                                                            !pvpTestCounters->Died.empty() || !bot->IsAlive());
+}
+
 // The DR group a cast counts under. A trap is cast as a summon spell without a group of its own (the spell only puts
 // the trap down); its crowd control is the spell the trap's game object casts when it springs (ArenaCcSpells.h).
 uint32 GetPvpTestCastGroup(SpellInfo const* spellInfo)

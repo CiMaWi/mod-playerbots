@@ -183,7 +183,7 @@ uint32 PlayerbotAI::NextTimerMs()
         if (!PartyMemberToHeal::WatchedPatient(spell))
             return left;
         // CF.292, CF.295: a watched heal is looked at every notice delay (at least the react delay) from its start
-        uint32 const noticeMs = tactics->HasFullSkillAbility() ? 0 : tactics->GetSkillNoticeDelayMs();
+        uint32 const noticeMs = botSkill->Full() ? 0 : tactics->GetSkillNoticeDelayMs();
         return std::min(left, std::max<uint32>(noticeMs, sPlayerbotAIConfig.ReactDelay));
     }
 

@@ -40,6 +40,7 @@
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
+#include "WorldPvp.h"
 #include "WorldTravelConfig.h"
 
 static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND) == StatusEnd::STATUS_GO_GRIND &&
@@ -265,6 +266,8 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         Planner::NoteGatherSpan(gather->span, gather->spanStartMs);
     RpgStatusCore::Replace(botAI, info, std::move(next), {outcome, endWord});
+    if (StatusEnd::SetsOut(oldStatus))
+        info.lastEnd = outcome;
     info.picked = word && std::string_view(word) == "pick";
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), word);
     // A status ended or began: what follows runs in the same check (questing WQ55)
@@ -284,6 +287,9 @@ void RpgStatus::Start(PlayerbotAI* botAI, NewRpgInfo::RpgData next, char const* 
     // nothing)
     Loadout::EndDisplay(botAI->GetBot());
     Change(botAI, std::move(next), why, note, word);
+    // World PvP (WP59): the bot chooses whether to raise its PvP flag when it sets out on something
+    NewRpgInfo& info = botAI->rpgInfo;
+    WorldPvp::NoteSetOut(botAI, StatusEnd::SetsOut(info.GetStatus()), info.lastEnd == Outcome::Danger);
 }
 
 void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)

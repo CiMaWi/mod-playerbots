@@ -535,7 +535,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(SkillGrowthFamily, 5, "Skill growth");
         visit(SkillAttributeLoadingFamily, 12, "Skill attribute loadings");
         visit(SkillAttributeSpreadFamily, 12, "Skill attribute spreads");
-        visit(ReactionFamily, 16, "Reaction");
+        visit(ReactionFamily, 15, "Reaction");
         visit(ReactionChoiceFamily, 3, "Reaction choice");
         visit(ReactionLoadFamily, 7, "Reaction load");
         visit(ReactionEaseFamily, 9, "Reaction ease");
@@ -555,8 +555,8 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(PopulationRetireFamily, 4, "Population retire");
         visit(PopulationStreamFamily, 4, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
-        visit(WorldPvpFamily, 5, "World PvP");
-        visit(WorldPvpEnthusiasmFamily, 34, "World PvP enthusiasm");
+        visit(WorldPvpFamily, 7, "World PvP");
+        visit(WorldPvpEnthusiasmFamily, 32, "World PvP enthusiasm");
         visit(WorldTravelFamily, 19, "World travel");
         visit(PvpGearFamily, 7, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
@@ -871,11 +871,8 @@ void TestReactionFamilies()
     FakeReader empty;
     LoadConfigFamily(ReactionFamily, reaction, empty, warn);
     LoadConfigFamily(ReactionEaseFamily, ease, empty, warn);
-    Check(reaction.MedianMsAtSkill1 == 690.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400 &&
-              reaction.ContextsText == "Arena,Battleground" &&
-              reaction.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "reaction: the defaults, the contexts mask from the text");
+    Check(reaction.MedianMsAtSkill1 == 1000.0f && reaction.ServerTickMs == -1 && reaction.BehindMaxMs == 400,
+          "reaction: the defaults");
     Check(ease.MsAt1[3] == 450 && ease.MsAt99[1] == 80 && ease.FocusDexterity == 40, "reaction: the ease defaults");
     Check(std::count(empty.missingWarnings.begin(), empty.missingWarnings.end(), "Playerbots.Natural.Reaction.MinMs") ==
                   1 &&
@@ -887,20 +884,11 @@ void TestReactionFamilies()
     reader.values = {{"Playerbots.Natural.Reaction.BehindPenaltyMinMs", "500"},
                      {"Playerbots.Natural.Reaction.BehindPenaltyMaxMs", "300"},
                      {"Playerbots.Natural.Reaction.ServerTickMs", "-5"},
-                     {"Playerbots.Natural.Reaction.MinMs", "20000"},
-                     {"Playerbots.Natural.Reaction.Contexts", "World, Pve"}};
+                     {"Playerbots.Natural.Reaction.MinMs", "20000"}};
     uint32 const warned = LoadConfigFamily(ReactionFamily, reaction, reader, warn);
-    Check(
-        warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
-            reaction.MinMs == 10000 &&
-            reaction.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
-        "reaction: Max raised to Min, two values clamped with a warning, the contexts parsed");
-    reader.values = {{"Playerbots.Natural.Reaction.Contexts", "Arena,Moon"}};
-    Check(LoadConfigFamily(ReactionFamily, reaction, reader, warn) == 1 &&
-              reaction.ContextsText == "Arena,Battleground" &&
-              reaction.Contexts ==
-                  (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
-          "reaction: a bad contexts text keeps the default text and mask with a warning");
+    Check(warned == 2 && reaction.BehindMinMs == 500 && reaction.BehindMaxMs == 500 && reaction.ServerTickMs == -1 &&
+              reaction.MinMs == 10000,
+          "reaction: Max raised to Min, two values clamped with a warning");
 
     reader.values = {{"Playerbots.Natural.Reaction.Ease.CommonMsAtSkill1", "500"},
                      {"Playerbots.Natural.Reaction.Ease.RareMsAtSkill99", "5"},
@@ -934,6 +922,11 @@ void TestReactionFamilies()
               cadence.Contexts ==
                   (TacticContextBit(TacticContext::Arena) | TacticContextBit(TacticContext::Battleground)),
           "cadence: two values clamped, a bad contexts text keeps the default");
+    cadenceReader.values = {{"Playerbots.Natural.Cadence.Contexts", "World, Pve"}};
+    Check(
+        LoadConfigFamily(CadenceFamily, cadence, cadenceReader, warn) == 0 &&
+            cadence.Contexts == (TacticContextBit(TacticContext::OpenWorldPvp) | TacticContextBit(TacticContext::Pve)),
+        "cadence: the contexts parsed");
 }
 
 // CS22g: the natural facing, track, path and trace
@@ -1095,24 +1088,28 @@ void TestWorldFamilies()
     FakeReader pvpEmpty;
     LoadConfigFamily(WorldPvpFamily, pvp, pvpEmpty, warn);
     LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpEmpty, warn);
-    Check(pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
-              pvp.Enthusiasm.StartCost == 15.0f && pvp.Enthusiasm.StartCostShare == 100 &&
-              pvp.Enthusiasm.BalanceBehind == 0.25f && pvpEmpty.missingWarnings.size() == 4,
-          "world pvp: the defaults; the two hub-set ghost keys, StartCostShare (scenario overlays set it) and "
-          "RecoveryPerHour (the reload test edits it) are listed");
+    Check(pvp.Enable && pvp.ScanYards == 40 && pvp.GhostSpiritHealerSeconds == 300 && pvp.Enthusiasm.Max == 100.0f &&
+              pvp.Enthusiasm.StartCost == 5.0f && pvp.Enthusiasm.BalanceBehind == 0.25f && pvp.FlagMargin == 0.0f &&
+              pvpEmpty.missingWarnings.size() == 5,
+          "world pvp: the defaults; Enable, Flag.Margin, the two hub-set ghost keys and RecoveryPerHour (the reload "
+          "test edits it) are listed");
     FakeReader pvpReader;
     pvpReader.values = {{"Playerbots.WorldPvp.ScanYards", "5000"},
                         {"Playerbots.WorldPvp.GhostRecheckSeconds", "0"},
                         {"Playerbots.WorldPvp.Enthusiasm.Max", "5000"},
                         {"Playerbots.WorldPvp.Enthusiasm.JoinBase", "80"},
                         {"Playerbots.WorldPvp.Enthusiasm.BalanceLead", "0.2"},
-                        {"Playerbots.WorldPvp.Enthusiasm.StartCostShare", "250"}};
+                        {"Playerbots.WorldPvp.Flag.Margin", "12.5"}};
     uint32_t const pvpWarnings = LoadConfigFamily(WorldPvpFamily, pvp, pvpReader, warn) +
                                  LoadConfigFamily(WorldPvpEnthusiasmFamily, pvp.Enthusiasm, pvpReader, warn);
-    Check(pvpWarnings == 5 && pvp.ScanYards == 200 && pvp.GhostRecheckSeconds == 1 && pvp.Enthusiasm.Max == 100.0f &&
-              pvp.Enthusiasm.JoinBase == 80.0f && pvp.Enthusiasm.BalanceLead == 0.75f &&
-              pvp.Enthusiasm.StartCostShare == 100,
+    Check(pvpWarnings == 4 && pvp.ScanYards == 200 && pvp.GhostRecheckSeconds == 1 && pvp.Enthusiasm.Max == 100.0f &&
+              pvp.Enthusiasm.JoinBase == 80.0f && pvp.Enthusiasm.BalanceLead == 0.75f && pvp.FlagMargin == 12.5f,
           "world pvp: whole numbers clamp; a float out of range keeps its default (as pvpRange did); each warns");
+    WorldPvpConfig badMargin;
+    FakeReader marginReader;
+    marginReader.values = {{"Playerbots.WorldPvp.Flag.Margin", "-1"}};
+    Check(LoadConfigFamily(WorldPvpFamily, badMargin, marginReader, warn) == 1 && badMargin.FlagMargin == 0.0f,
+          "world pvp: a margin below 0 keeps the default");
 
     WorldLogOptions log;
     FakeReader logEmpty;

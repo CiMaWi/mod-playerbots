@@ -16,6 +16,7 @@ class AttackAction : public MovementAction
 public:
     AttackAction(PlayerbotAI* botAI, std::string const name) : MovementAction(botAI, name) {}
 
+    Steering::Raw WalkKind() const override { return Steering::Raw::Own; }
     bool Execute(Event event) override;
     bool ExecuteExactTarget(Unit* target);
     // The engine rule's way into the combat engine (EngineRules.h, CF9e): Attack with its wait for attack honoured

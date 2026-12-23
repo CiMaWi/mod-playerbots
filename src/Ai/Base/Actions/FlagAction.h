@@ -20,6 +20,8 @@ public:
 
 private:
     bool TellUsage();
+    // False when it has answered
+    bool OrderPvpFlag(bool raise);
 };
 
 #endif
