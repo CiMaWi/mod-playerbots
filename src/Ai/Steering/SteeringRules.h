@@ -94,6 +94,8 @@ enum class Mutant : std::uint8_t
     AwayAboveKeepOuts,
     TrailBehind,
     WatchRefuses,
+    WatchEndsAtStop,
+    WatchLooksAtStop,
     AttentionNearOnly,
     AttentionStill,
     AttentionAnySide,
@@ -1608,10 +1610,13 @@ constexpr std::uint32_t WATCH_MS = 500;
 
 // What arms the watch at a raw order and keeps it armed at its step. AS15 (AS.56): a recovering bot is watched standing
 // or not; through the combat flag while its recovery runs (a reset's end can come before the core's last reference
-// ends; a fight that begins ends the recovery), while the flag is down when only its sickness keeps it recovering
+// ends; a fight that begins ends the recovery), while the flag is down when only its sickness keeps it recovering.
+// AV4d: a stop does not end a walk whose order stands: the core starts it again by itself and asks no one (a mount's
+// cast, a stun)
 struct WatchIn
 {
     bool moves = false;     // the order moves the bot (a turn only while a spline runs); at a step: a spline runs
+    bool ordered = false;   // at a step: the walk's order stands, also while no spline runs
     bool inFight = false;   // the bot is in combat
     bool ghost = false;     // dead or a ghost
     bool aboard = false;    // on a transport or a vehicle
@@ -1624,7 +1629,22 @@ inline bool Watches(WatchIn const& in)
 {
     if (in.ghost || in.aboard || in.inFlight)
         return false;
-    return in.resting || (!in.inFight && (in.moves || in.sick));
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WatchEndsAtStop)
+        return in.resting || (!in.inFight && (in.moves || in.sick));
+#endif
+    return in.resting || (!in.inFight && (in.moves || in.ordered || in.sick));
+}
+
+// Whether the armed watch looks at its step: not while the bot only stands with its walk's order. A look there would
+// end the walk at the bot's own place
+inline bool Looks(WatchIn const& in)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WatchLooksAtStop)
+        return Watches(in);
+#endif
+    return Watches(in) && (in.moves || in.resting || in.sick);
 }
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does. Nor do the

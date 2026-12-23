@@ -2471,7 +2471,7 @@ void CaseWatchQuiet()
                       "a raw order refused by the fight's own entries, or let through beside another source's");
             }
     }
-    for (int bits = 0; bits < 128; ++bits)
+    for (int bits = 0; bits < 256; ++bits)
     {
         WatchIn in;
         in.moves = (bits & 1) != 0;
@@ -2481,12 +2481,15 @@ void CaseWatchQuiet()
         in.inFlight = (bits & 16) != 0;
         in.resting = (bits & 32) != 0;
         in.sick = (bits & 64) != 0;
+        in.ordered = (bits & 128) != 0;
         bool const afoot = (bits & 28) == 0;
         // AS15 (AS.56): a resting bot is watched standing and through the combat flag; a sick one with the flag down
-        bool const expected = afoot && (in.resting || (!in.inFight && (in.moves || in.sick)));
+        // AV4d: so is one that only stands with its walk's order (a mount's cast), and its watch does not look
+        bool const expected = afoot && (in.resting || (!in.inFight && (in.moves || in.ordered || in.sick)));
         Check(20, Watches(in) == expected,
               "the watch arms other than on a move outside a fight or for a recovering bot, alive, afoot");
-        if ((bits & 96) == 0)
+        Check(20, Looks(in) == (expected && (bits & 97) != 0), "the watch looks while its bot only stands on its walk");
+        if ((bits & 224) == 0)
             Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
     }
 }
@@ -5950,7 +5953,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 71> MUTANTS{{
+constexpr std::array<MutantRow, 73> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -5969,6 +5972,8 @@ constexpr std::array<MutantRow, 71> MUTANTS{{
     {Mutant::AwayAboveKeepOuts, "ranks the way away above the keep-outs", 14},
     {Mutant::TrailBehind, "lets the trail draw a fleeing bot towards a point behind it", 18},
     {Mutant::WatchRefuses, "refuses raw orders while watching", 20},
+    {Mutant::WatchEndsAtStop, "ends the watch at a stop of the walk", 20},
+    {Mutant::WatchLooksAtStop, "looks while the bot stands on its walk", 20},
     {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},
     {Mutant::AttentionStill, "takes the creatures as standing", 21},
     {Mutant::AttentionAnySide, "gives every unit attention", 22},

@@ -2972,18 +2972,22 @@ void Arm(PlayerbotAI* botAI, Raw raw)
 }
 
 // The watch's step (AS16, §19.6): every WATCH_MS while armed and no source has entries, the near picture and the
-// attention rule, nothing else; a creature newly with attention wakes the AI. It disarms once the bot stands, fights,
-// dies, boards or flies. Its whole step goes to a row by the units seen
+// attention rule, nothing else; a creature newly with attention wakes the AI. It disarms once the bot stands with no
+// walk's order left, fights, dies, boards or flies. Its whole step goes to a row by the units seen
 void Watch(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.nextWatchMs = now + SteeringRules::WATCH_MS;
-    SteeringRules::WatchIn const in = WatchOf(botAI, bot, !bot->movespline->Finalized());
+    SteeringRules::WatchIn in = WatchOf(botAI, bot, !bot->movespline->Finalized());
+    // The one order the core walks on after a stop (PointMovementGenerator::DoUpdate)
+    in.ordered = bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE;
     if (!SteeringRules::Watches(in))
     {
         LeaveWay(bot, store);
         Disarm(store);
         return;
     }
+    if (!SteeringRules::Looks(in))
+        return;
     std::uint32_t const armedMs = getMSTimeDiff(store.lastWatchMs, now);
     store.watchMs += armedMs;
     store.lastWatchMs = now;
