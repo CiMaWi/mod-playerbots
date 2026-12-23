@@ -42,7 +42,9 @@
     X(CcLead, "cc.lead", "ms", 0.0f, 1500.0f)               \
     X(DefHp, "def.hp", "%", 10.0f, 90.0f)                   \
     X(FocusHealer, "focus.healer", "points", -40.0f, 50.0f) \
-    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)
+    X(FocusHold, "focus.hold", "ms", 0.0f, 20000.0f)        \
+    X(HoldOff, "hold.off", Tune::ON_OFF, 0.0f, 1.0f)        \
+    X(KeepNear, "keep.near", Tune::ON_OFF, 0.0f, 1.0f)
 
 namespace Tune
 {

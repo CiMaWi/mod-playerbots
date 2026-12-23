@@ -320,7 +320,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         AddBoost(facade, engine);
     }
 
-    engine->addStrategy("formation", false);
+    engine->addStrategiesNoInit("formation", "distance", nullptr);
 
     switch (player->getClass())
     {
@@ -626,7 +626,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
     }
 
     // As in the combat engine: a healer beside its friends' fight, or a bot in combat with no target, runs this one
-    nonCombatEngine->addStrategy("skill", false);
+    nonCombatEngine->addStrategiesNoInit("skill", "distance", nullptr);
 
     if (!player->InBattleground())
     {

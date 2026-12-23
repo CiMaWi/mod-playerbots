@@ -83,6 +83,34 @@ constexpr std::array TOOLS{
 };
 static_assert(TOOLS.size() <= 32);  // the bits of `tried`
 
+// What brings a bot that fights at hand to a player who fights from a distance, or keeps him there (VW14): the jumps
+// and pulls first, each only from out of reach, then the slows
+struct Closer
+{
+    std::uint8_t playerClass;
+    char const* spell;
+    float fromYards;
+    float yards;
+    bool slows;
+    bool around;
+};
+constexpr std::array CLOSERS{
+    Closer{4, "shadowstep", 8.0f, 25.0f, false, false},
+    Closer{6, "death grip", 8.0f, 30.0f, false, false},
+    Closer{11, "feral charge - cat", 8.0f, 25.0f, false, false},
+    Closer{1, "hamstring", 0.0f, 5.0f, true, false},
+    Closer{1, "piercing howl", 0.0f, 9.0f, true, true},
+    Closer{6, "chains of ice", 0.0f, 20.0f, true, false},
+    Closer{7, "frost shock", 0.0f, 25.0f, true, false},
+};
+
+// `slowed`: something slows him already; `rested`: the last slow is AGAIN_MS old
+constexpr bool Fits(Closer const& closer, std::uint8_t playerClass, float yards, bool slowed, bool rested)
+{
+    return closer.playerClass == playerClass && yards >= closer.fromYards && yards <= closer.yards &&
+           (!closer.slows || (!slowed && rested));
+}
+
 constexpr int NONE = -1;
 constexpr int NO_HELP = 0;
 

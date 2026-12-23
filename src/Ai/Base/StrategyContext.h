@@ -19,6 +19,7 @@
 #include "DeadStrategy.h"
 #include "DebugStrategy.h"
 #include "DefensiveTacticStrategy.h"
+#include "DistanceStrategy.h"
 #include "DpsAssistStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "DuelStrategy.h"
@@ -100,6 +101,7 @@ public:
         creators["tactic kite"] = &StrategyContext::tactic_kite;
         creators["tactic drink"] = &StrategyContext::tactic_drink;
         creators["world pvp"] = &StrategyContext::world_pvp;
+        creators["distance"] = &StrategyContext::distance;
         creators["retreat"] = &StrategyContext::retreat;
         creators["pvp trinket"] = &StrategyContext::pvp_trinket;
         creators["tactic dispel"] = &StrategyContext::tactic_dispel;
@@ -177,6 +179,7 @@ private:
     static Strategy* tactic_kite(PlayerbotAI* botAI) { return new TacticKiteStrategy(botAI); }
     static Strategy* tactic_drink(PlayerbotAI* botAI) { return new TacticDrinkStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
+    static Strategy* distance(PlayerbotAI* botAI) { return new DistanceStrategy(botAI); }
     static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }
     static Strategy* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketStrategy(botAI); }
     static Strategy* tactic_dispel(PlayerbotAI* botAI) { return new TacticDispelStrategy(botAI); }
