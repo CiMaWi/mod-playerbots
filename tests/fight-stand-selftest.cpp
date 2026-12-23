@@ -1451,6 +1451,7 @@ void RunJoint(std::uint32_t seed, JointSum& sum, bool tracing, bool keyed = true
         ff.enemyId = lastBack = pick.Enemy();
         ff.enemyReach = 5.0f;
         ff.hardFight = true;
+        ff.enemyIsPlayers = true;
         for (Actor const& actor : actors)
             if (actor.id == ff.enemyId)
             {
