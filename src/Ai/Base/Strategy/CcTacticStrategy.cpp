@@ -43,6 +43,7 @@
 #include "PvpGearMgr.h"
 #include "PvpTestCounters.h"
 #include "PvpTestUtil.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraDefines.h"
@@ -237,7 +238,8 @@ bool CcHealerNeeded(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member->IsInMap(bot) && member->IsAlive() && member->GetHealthPct() < critical)
+        if (ReachRule::InReach(bot, member) && member->IsInMap(bot) && member->IsAlive() &&
+            member->GetHealthPct() < critical)
             return true;
     }
 
@@ -373,14 +375,14 @@ bool CcFeedOn(Unit const* unit)
 }
 
 // The bots that see a CC land on or leave the unit (DT.12: the combat log of their own fight): the caster and the
-// bots of its group on the unit's map (the same map thread: their state is safe to write, C3) with the Cc tactic
-// enabled here
+// bots of its group within the caster's reach on the unit's map (this thread's: their state is safe to write, C3)
+// with the Cc tactic enabled here
 template <typename Fn>
 void CcForEachTeamBot(Unit* unit, Player* caster, Fn const& fn)
 {
     auto const visit = [&](Player* member)
     {
-        if (!member || !member->IsInMap(unit))
+        if (!ReachRule::InReach(caster, member) || !member->IsInMap(unit))
             return;
 
         PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
@@ -642,7 +644,7 @@ bool CcDispelCountWorth(Aura const* aura);
 // CC_DISPEL_CONFIRM_MS: that bot logs it (tactics show's dispels). CF.340: a loss of control or a root that left a
 // party member other than the dispeller within that window of a counting bot's dispel at it, whoever decided the
 // dispel, counts there (cc.partnerDispel, tactics.partnerDispelMs). The unit's own bot first (a root on itself), then
-// its group's bots on its map (the same map thread)
+// its group's bots on its map within its reach
 void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
 {
     Player* const player = unit->ToPlayer();
@@ -701,7 +703,7 @@ void CcNoteDispelRemoval(Unit* unit, Aura const* aura)
     for (GroupReference* ref = group->GetFirstMember(); ref && !(logged && counted); ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != player && member->IsInMap(player))
+        if (member && member != player && ReachRule::InReach(player, member) && member->IsInMap(player))
             visit(member);
     }
 }
@@ -1791,7 +1793,7 @@ bool CcPartnerLow(Player* bot, uint8 lowHealthPct)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsAlive() && member->IsInMap(bot) &&
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInMap(bot) &&
             member->GetHealthPct() <= lowHealthPct && bot->IsWithinDistInMap(member, CcPartnerRangeYards))
             return true;
     }
@@ -1899,7 +1901,7 @@ void CcRefreshDispelPick(PlayerbotAI* botAI, CcBotState& state, uint32 nowMs)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsAlive() && member->IsInMap(bot))
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInMap(bot))
             offer(member, false);
     }
 }
@@ -2308,7 +2310,7 @@ bool SelfDefensiveHeldForPartner(PlayerbotAI* botAI, Player* bot, uint32 spellId
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (member && member != bot && member->IsAlive() && member->IsInMap(bot))
+        if (member && member != bot && ReachRule::InReach(bot, member) && member->IsAlive() && member->IsInMap(bot))
             return true;
     }
 

@@ -27,6 +27,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "SpellAuraDefines.h"
 #include "SplitMix64.h"
 #include "Timer.h"
@@ -277,8 +278,7 @@ bool KiteHealHoldNow(Player* bot)
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() ||
-                member->GetMap() != bot->GetMap())
+            if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member))
                 continue;
 
             lowest = std::min<uint32>(lowest, static_cast<uint32>(member->GetHealthPct()));
@@ -299,7 +299,7 @@ Player* KitePartnerOf(Player* bot, float minYards)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member))
             continue;
 
         float const yards = bot->GetExactDist2d(member);

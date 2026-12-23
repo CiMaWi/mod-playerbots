@@ -26,6 +26,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpTestCounters.h"
+#include "ReachRule.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "TacticIds.h"
@@ -134,7 +135,7 @@ void DecideFakeCast(PlayerbotAI* botAI, Player* bot, uint32 spellId, uint32 nowM
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* const member = ref->GetSource();
-                if (!member || !member->IsInMap(bot) || !member->IsAlive())
+                if (!ReachRule::InReach(bot, member) || !member->IsInMap(bot) || !member->IsAlive())
                     continue;
 
                 healers += PlayerbotAI::IsHeal(member) ? 1 : 0;

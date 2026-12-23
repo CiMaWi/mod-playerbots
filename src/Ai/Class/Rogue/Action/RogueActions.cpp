@@ -11,6 +11,7 @@
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "RogueFinishingActions.h"
 
 namespace
@@ -110,9 +111,8 @@ Unit* TricksDpsTargetValue::Calculate()
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* const member = ref->GetSource();
-        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() ||
-            member->GetMapId() != bot->GetMapId() || !PlayerbotAI::IsDps(member) || bot->GetDistance(member) >= 20.0f ||
-            !bot->IsWithinLOSInMap(member))
+        if (!member || member == bot || !member->IsAlive() || !ReachRule::InReach(bot, member) ||
+            !PlayerbotAI::IsDps(member) || bot->GetDistance(member) >= 20.0f || !bot->IsWithinLOSInMap(member))
             continue;
         return member;
     }

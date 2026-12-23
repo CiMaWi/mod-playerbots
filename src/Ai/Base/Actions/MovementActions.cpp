@@ -1486,7 +1486,6 @@ bool MovementAction::MoveFromGroup(float distance)
 {
     if (Group* group = bot->GetGroup())
     {
-        uint32 mapId = bot->GetMapId();
         float closestDist = FLT_MAX;
         float x = 0.0f;
         float y = 0.0f;
@@ -1495,7 +1494,7 @@ bool MovementAction::MoveFromGroup(float distance)
         for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
         {
             Player* player = gref->GetSource();
-            if (!player || player == bot || !player->IsAlive() || player->GetMapId() != mapId)
+            if (!player || player == bot || !ReachRule::InReach(bot, player) || !player->IsAlive())
                 continue;
             float dist = bot->GetDistance2d(player);
             if (closestDist > dist)

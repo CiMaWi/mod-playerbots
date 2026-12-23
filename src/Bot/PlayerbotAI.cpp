@@ -6573,10 +6573,7 @@ int32 PlayerbotAI::GetNearGroupMemberCount(float dis)
             if (member == bot)  // calculated
                 continue;
 
-            if (!member || !member->IsInWorld())
-                continue;
-
-            if (member->GetMapId() != bot->GetMapId())
+            if (!ReachRule::InReach(bot, member))
                 continue;
 
             if (member->GetExactDist(bot) > dis)

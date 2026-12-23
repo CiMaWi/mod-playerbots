@@ -51,6 +51,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "ReachRule.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
@@ -357,8 +358,8 @@ bool HealerRezReady(Player* bot, Group* group)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && member->IsInWorld() && member->GetMap() == bot->GetMap() &&
-            (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) && RezReady(member))
+        if (ReachRule::InReach(bot, member) && (member == bot || bot->IsWithinDistInMap(member, FRIEND_YARDS)) &&
+            RezReady(member))
             return true;
     }
     return false;
@@ -376,7 +377,7 @@ void SampleGroup(Situation& situation, Player* bot, bool withDead, std::uint8_t 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+        if (!member || member == bot || !ReachRule::InReach(bot, member))
             continue;
         if (!member->IsAlive())
             ++situation.groupDead;
@@ -442,8 +443,8 @@ std::uint8_t MatesWorn(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member == bot || !member->IsInWorld() || !member->IsAlive() ||
-            member->GetMap() != bot->GetMap() || !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
+        if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+            !bot->IsWithinDistInMap(member, GROUP_OBJECT_WALK_YARDS))
             continue;
         if (GearWantsRepair(member) && worn < 255)
             ++worn;
@@ -1024,8 +1025,7 @@ public:
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->GetSource();
-                if (member && member != bot_ && member->IsInWorld() && member->GetMap() == bot_->GetMap() &&
-                    member->HasAura(spellId_, caster))
+                if (member && member != bot_ && ReachRule::InReach(bot_, member) && member->HasAura(spellId_, caster))
                     ++reached;
             }
         WorldLog::Decision(bot_, WorldLogFormat::DecisionKind::ItemGroup, "reached",
@@ -1057,8 +1057,8 @@ GroupReach GroupReachNow(Player* bot, UsableEntry const& entry)
         for (GroupReference* ref = group->GetFirstMember(); ref && situation.unitCount < MAX_NEAR; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == bot || !member->IsInWorld() || member->GetMap() != bot->GetMap() ||
-                !member->IsAlive() || (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
+            if (!member || member == bot || !ReachRule::InReach(bot, member) || !member->IsAlive() ||
+                (entry.radiusYards > 0.0f && !bot->IsWithinDistInMap(member, entry.radiusYards)))
                 continue;
             NearUnit& unit = situation.units[situation.unitCount++];
             unit.guid = member->GetGUID().GetRawValue();

@@ -35,6 +35,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReachRule.h"
 #include "RoomCandidates.h"
 #include "SellAction.h"
 #include "ServerFacade.h"
@@ -933,8 +934,8 @@ void StoreLootAction::HandOffKeyClaim(Creature* creature)
     for (GroupReference* ref = group->GetFirstMember(); ref && !newLooter; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && member->IsAtLootRewardDistance(creature) &&
-            CanTakeKey(member, keyId))
+        if (member && (IsRealPlayer(member) || IsSelfBot(member)) && ReachRule::InReach(holder, member) &&
+            member->IsAtLootRewardDistance(creature) && CanTakeKey(member, keyId))
             newLooter = member;
     }
 
