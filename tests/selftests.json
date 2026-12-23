@@ -129,6 +129,45 @@
             "success": "bg-watch selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bg-alterac-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-alterac selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-isle-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-isle selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-queue-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground"
+            ],
+            "success": "bg-queue selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-strand-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-strand selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "bg-wintergrasp-selftest.cpp",
+            "includes": [
+                "src/Bot/Battleground",
+                "src/Bot/Battleground/Maps"
+            ],
+            "success": "bg-wintergrasp selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "bot-circle-selftest.cpp",
             "includes": [
                 "src/Bot"
