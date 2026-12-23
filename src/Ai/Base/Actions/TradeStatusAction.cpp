@@ -400,7 +400,7 @@ int32 TradeStatusAction::CalculateCost(Player* player, bool sell)
             continue;
 
         if (proto->Quality < ITEM_QUALITY_NORMAL)
-            return 0;
+            continue;
 
         CraftData& craftData = AI_VALUE(CraftData&, "craft");
         if (!craftData.IsEmpty())
