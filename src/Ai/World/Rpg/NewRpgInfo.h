@@ -221,6 +221,7 @@ struct NewRpgInfo
         uint8 town{0};         // the TownStep of the last tick
         uint8 site{NO_POINT};  // the roost it goes to
         uint8 sitesTried{0};   // a bit per roost it could not use
+        uint32 siteMs{0};      // since it came to this roost
         uint32 guards{0};      // left, at the last tick
         uint32 guardMs{0};     // since a guard last fell, or it came to its first roost
         std::array<std::pair<ObjectGuid, uint32>, 6> bombed{};  // the last guards it threw a bomb at, and when

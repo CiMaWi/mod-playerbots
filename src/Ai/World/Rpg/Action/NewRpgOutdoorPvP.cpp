@@ -41,6 +41,7 @@
 #include "Playerbots.h"
 #include "PvpFlag.h"
 #include "Spell.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StatusEndRules.h"
@@ -74,6 +75,7 @@ constexpr uint32 GIVER_GAP_MS = 10 * IN_MILLISECONDS;  // longer between two tic
 constexpr float DEPOT_REACH_YARDS = 2.0f;              // the depots' triggers have a radius of 4
 constexpr uint32 ACT_AGAIN_MS = 3 * IN_MILLISECONDS;   // after a click or a hand-in the server has answered by then
 constexpr uint8 TAKE_TRIES = 3;
+constexpr uint32 AT_SITE_MS = 60 * IN_MILLISECONDS;   // at a roost, for one click and its cast
 constexpr float SITE_REACH_YARDS = 12.0f;             // the walk to a roost ends this near its place
 constexpr float SITE_SEARCH_YARDS = 40.0f;            // its wagon and its ruin stand beside it
 constexpr uint32 BOMB_MS = 1000;                      // between two bombs
@@ -909,6 +911,7 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
             data.guardMs = 0;
         data.town = static_cast<uint8>(verdict.step);
         data.site = site;
+        data.siteMs = 0;
         data.setOutMs = now;
         data.load.Clear();
         data.passed = {};
@@ -948,6 +951,15 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
     data.setOutMs = now;
     if (verdict.step == TownStep::Near)
         return ForceToWait(LOOK_MS);
+    // A roost that keeps the bot without a flight is given up
+    if (!data.siteMs)
+        data.siteMs = now;
+    if (getMSTimeDiff(data.siteMs, now) >= AT_SITE_MS)
+    {
+        data.sitesTried |= static_cast<uint8>(1u << verdict.site);
+        Note(bot, data, "refused", "roost", static_cast<float>(verdict.site));
+        return true;
+    }
     if (data.load.IsEmpty())
     {
         uint8 const side = static_cast<uint8>(bot->GetTeamId());
@@ -987,6 +999,10 @@ bool NewRpgOutdoorPvpAction::ThrowBomb(Visit& data, Objectives::AreaRow const& r
     // The last one is not off its hand yet
     if (bot->IsNonMeleeSpellCast(false))
         return ForceToWait(BOMB_MS / 2);
+    // The bombs have a cooldown (2 s); a try within it is refused and costs the tick
+    if (uint32 const left =
+            bot->GetSpellHistory()->GetRemainingCooldown(static_cast<uint32>(bomb->GetTemplate()->Spells[0].SpellId)))
+        return ForceToWait(std::min(left, 2 * BOMB_MS));
     std::list<Creature*> guards;
     bot->GetCreatureListWithEntryInGrid(guards, row.garrison.guards[1 - bot->GetTeamId()],
                                         Objectives::TownTuning().reachYards);
