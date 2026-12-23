@@ -38,7 +38,7 @@ struct BagSeen
     float yards{0.0f};
     std::uint32_t price{0};
     std::uint32_t slots{0};
-    Place place;  // its vendor's
+    Place place{};  // its vendor's
 };
 
 // The first vendor and the first that repairs; each bag larger than the smallest the bot carries (0: a bag slot is
