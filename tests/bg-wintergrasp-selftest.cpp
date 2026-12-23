@@ -128,7 +128,7 @@ void TestCrews()
     Check(Find(tasks, TaskKind::Crew, 0)->Wanted == 1 && AssignTasks(state, tasks)[10] != NO_TASK &&
               tasks[AssignTasks(state, tasks)[10]].Key.Kind == TaskKind::Crew,
           "a driver keeps the engine");
-    Check(company && company->At.X < 5050 && company->At.X > 5000 && company->Wanted >= 20,
+    Check(company && company->At.X < 5050 && company->At.X > 5000 && company->Wanted >= 15,
           "the rest goes behind the engines");
     for (Wintergrasp::Workshop& workshop : field.Workshops)
         workshop.Owner = Side::Them;
@@ -175,6 +175,15 @@ void TestMuster()
     Check(!waits(), "three go with their company");
     state.Members[10].At = state.Home;
     Check(waits(), "not without it");
+    for (int i = 3; i < 6; ++i)
+        drive(i);
+    Check(!waits(), "but many engines need no company");
+    for (int i = 3; i < 6; ++i)
+    {
+        state.Members[i].Drives = false;
+        state.Members[i].Holds.reset();
+        state.Members[i].At = state.Home;
+    }
     field.Lead = {muster.X + 60, muster.Y};
     Check(!waits(), "the others follow the first");
     state.Members[10].At = muster;
@@ -222,7 +231,7 @@ void TestRank()
     state.Members[3].Abilities = ABILITY_BUILDS;
     tasks = Wintergrasp::Tasks(state, field);
     company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
-    Check(company && company->At.Y == field.Workshops[0].Builder.Y, "they wait for the engine that is built");
+    Check(company && company->At.X == field.Lines[0].Muster.X, "they ride ahead to where the engines will gather");
 }
 
 void TestDefence()

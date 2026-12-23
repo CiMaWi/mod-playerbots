@@ -219,7 +219,11 @@ private:
 
         int const together =
             _field.EnginesLeft && Builders() ? _rules.EnginesTogether : std::min(_rules.EnginesTogether, drivers);
-        return engines < together || company < Share(_rules.Company);
+        if (engines < together)
+            return true;
+
+        // Many are strong enough alone, and none stands still to be broken
+        return company < Share(_rules.Company) && engines < 2 * _rules.EnginesTogether && Foes(line.Muster) <= company;
     }
 
     // Drivers keep theirs; the next engines are built at one place. The number of those that drive
@@ -286,6 +290,7 @@ private:
         };
         int const buildsAt = ours.empty() ? NOWHERE : *std::ranges::min_element(ours, {}, wayOver);
         int const engines = AddCrews(buildsAt, _hands, line.Before);
+        bool const isSiege = engines || (_field.EnginesLeft && Builders() && buildsAt != NOWHERE);
         for (int const number : ours)
             Add(TaskKind::Guard, number, _field.Workshops[number].At,
                 std::max(Share(_rules.QuietGuards), Foes(_field.Workshops[number].At)), WORTH_GUARD);
@@ -296,22 +301,22 @@ private:
         {
             Workshop const& workshop = _field.Workshops[theirs[i]];
             int const hands = std::max(Share(_rules.FarHands), Foes(workshop.At) + 1);
-            if (i && !engines)
+            if (i && !isSiege)
                 Add(TaskKind::Take, theirs[i], workshop.At, hands, WORTH_FAR);
             else if (!i)
-                Add(TaskKind::Take, theirs[i], workshop.At, engines ? hands : Free() * 2 / 3, WORTH_TAKE).Together =
-                    true;
+                Add(TaskKind::Take, theirs[i], workshop.At, isSiege ? std::max(hands, Free() / 2) : Free() * 2 / 3,
+                    WORTH_TAKE)
+                    .Together = true;
         }
 
         // Without an engine a closed line is no goal: the rest waits for the next one, or goes to earn the rank
-        if (!engines && !theirs.empty())
+        if (!isSiege && !theirs.empty())
             return;
 
         // Behind the engines: who stands before them stops their shots
         constexpr float behind = 15.0f;
-        Point const at = engines && Gathers(engines) ? line.Muster
+        Point const at = isSiege && Gathers(engines) ? line.Muster
                          : engines && _field.Lead    ? Point{_field.Lead->X - behind, _field.Lead->Y}
-                         : !engines && Builders()    ? _field.Workshops[buildsAt].Builder
                                                      : line.Before;
         Task& company = Add(TaskKind::Escort, LINE + static_cast<int>(_line), at, Free(), WORTH_LINE);
         company.Fits.assign(_rules.Healers, {ABILITY_HEALER, 0});
