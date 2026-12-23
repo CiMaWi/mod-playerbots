@@ -28,7 +28,7 @@ inline constexpr auto SubtletyRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hold rows (Blind, Gouge: KC.203), the hinders
     FleeMoveRows, race::RaceRows, HoldRows, FleeHinderRows,
     // Rotation: the relieve stun first
-    ReliefRow, TricksRow, TricksDpsRow,
+    DisarmRow, ReliefRow, TricksRow, TricksDpsRow,
     // Shadow Dance (KC.207): the stealth abilities under the dance's aura, which gives no stealth aura, so they are
     // Rotation rows stated on it (Premeditation with no points held, Ambush by its own weapon and position gates); the
     // dance itself once the energy for them is prepared

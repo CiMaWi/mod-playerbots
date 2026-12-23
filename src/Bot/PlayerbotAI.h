@@ -887,6 +887,9 @@ public:
     std::shared_ptr<Without::Set const> testWithout;
     // Whether the spell is of a kind a test leaves out (the cast gate of CanCastSpell and CastSpell)
     bool LeftOutSpell(uint32 spellId) const;
+    // A stealthed rogue at an enemy player: what would end its stealth waits while an opener can still land
+    // (RogueOpeningRules.h)
+    bool OpenerFirst(uint32 spellId) const;
     // A test's crew (`playerbots route crew`, TestConstraints::ReadsOffer): the console writes it on the world thread,
     // the bot's map thread and assembly read it; 0 outside a case; a reset keeps it; not saved
     std::atomic<uint32> testCrew{0};

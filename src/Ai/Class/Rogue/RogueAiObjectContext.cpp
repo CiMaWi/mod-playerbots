@@ -18,6 +18,7 @@
 #include "RogueComboActions.h"
 #include "RogueFinishingActions.h"
 #include "RogueOpeningActions.h"
+#include "RogueOpeningRules.h"
 #include "RogueSubtletyTable.h"
 #include "RogueTriggers.h"
 #include "SpecTableStrategy.h"
@@ -67,6 +68,10 @@ public:
     {
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
+        creators["opening stun"] = &RogueTriggerFactoryInternal::opening_stun;
+        creators["second opening"] = &RogueTriggerFactoryInternal::second_opening;
+        creators["weapon to take"] = &RogueTriggerFactoryInternal::weapon_to_take;
+        creators["gates open soon"] = &RogueTriggerFactoryInternal::gates_open_soon;
         creators["target dies before next point"] = &RogueTriggerFactoryInternal::target_dies_before_next_point;
         creators["rupture for hunger"] = &RogueTriggerFactoryInternal::rupture_for_hunger;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
@@ -76,6 +81,10 @@ public:
 private:
     static Trigger* kick(PlayerbotAI* botAI) { return new KickInterruptSpellTrigger(botAI); }
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
+    static Trigger* opening_stun(PlayerbotAI* botAI) { return new OpeningStunTrigger(botAI); }
+    static Trigger* second_opening(PlayerbotAI* botAI) { return new SecondOpeningTrigger(botAI); }
+    static Trigger* weapon_to_take(PlayerbotAI* botAI) { return new WeaponToTakeTrigger(botAI); }
+    static Trigger* gates_open_soon(PlayerbotAI* botAI) { return new GatesOpenSoonTrigger(botAI); }
     static Trigger* target_dies_before_next_point(PlayerbotAI* botAI)
     {
         return new ComboFinishTrigger(botAI, {"mutilate", "hemorrhage", "sinister strike"});
@@ -187,11 +196,16 @@ public:
     RogueValueContextInternal()
     {
         creators["sap target"] = &RogueValueContextInternal::sap_target;
+        creators["opening hold"] = &RogueValueContextInternal::opening_hold;
         creators["tricks dps target"] = &RogueValueContextInternal::tricks_dps_target;
     }
 
 private:
     static UntypedValue* sap_target(PlayerbotAI* botAI) { return new SapTargetValue(botAI); }
+    static UntypedValue* opening_hold(PlayerbotAI* botAI)
+    {
+        return new ManualSetValue<rogue::OpeningHold>(botAI, rogue::OpeningHold{}, "opening hold");
+    }
     static UntypedValue* tricks_dps_target(PlayerbotAI* botAI) { return new TricksDpsTargetValue(botAI); }
 };
 

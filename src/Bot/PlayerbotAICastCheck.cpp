@@ -316,7 +316,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
     }
 
     // VT17: a test's side plays without this kind of spell; the engine then takes the action's alternatives
-    if (LeftOutSpell(spellid))
+    if (LeftOutSpell(spellid) || OpenerFirst(spellid))
     {
         castRefusal = CombatTally::CastRefusal::Impossible;
         return false;
@@ -629,7 +629,7 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
 
 bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool checkHasSpell, Item* itemTarget)
 {
-    if (!spellid || LeftOutSpell(spellid))
+    if (!spellid || LeftOutSpell(spellid) || OpenerFirst(spellid))
         return false;
 
     Pet* pet = bot->GetPet();
