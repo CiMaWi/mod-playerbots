@@ -379,6 +379,8 @@ void CcReadPurposes(PlayerbotAI* botAI, Player* bot, Unit* unit, std::vector<Pla
     }
 }
 
+constexpr uint32 CC_CANNOT_MS = 700;  // a row that cannot be cast now waits this long
+
 // The time before the end of the team's control at which a bot turns to the next one
 constexpr uint32 CC_CHAIN_LOOK_MS = 3000;
 
@@ -435,9 +437,10 @@ bool CcShutOut(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams cons
         return no(CcWhy::Immune);
 
     std::vector<Player*> const mates = ReachRule::MembersInReach(bot);
+    // Trial x4: the mates turn away from it in the window, so only what runs on it counts
     bool const hit = CcTeamDotOn(unit, bot) ||
-                     std::any_of(mates.begin(), mates.end(),
-                                 [&](Player* mate) { return mate != bot && mate->GetTarget() == window.ShutOut; });
+                     (Tune::Value(botAI, Tune::Key::Try4, 0.0f) <= 0.0f && std::any_of(mates.begin(), mates.end(),
+                                 [&](Player* mate) { return mate != bot && mate->GetTarget() == window.ShutOut; }));
     CcRowMask rows = state.ReadyMask & ~comboMask;
     if (!rows)
         return no(CcWhy::NoneReady);
@@ -453,8 +456,20 @@ bool CcShutOut(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams cons
         input.TeamDotOn = false;
         if (PickCc(input, state.Spells, params) != CC_NO_ROW)
             return no(CcWhy::Hit);
+        float const yards = input.DistanceYards;
         input.DistanceYards = 0.0f;
-        return no(PickCc(input, state.Spells, params) != CC_NO_ROW ? CcWhy::Far : CcWhy::Short);
+        int8 const row = PickCc(input, state.Spells, params);
+        if (row == CC_NO_ROW)
+            return no(CcWhy::Short);
+        // A few steps for it
+        float const reach = CC_OPTIONS[row].ReachYards ? static_cast<float>(CC_OPTIONS[row].ReachYards)
+                                                       : state.Spells[row].RangeYards;
+        if (!PlayerbotAI::IsHeal(bot) && yards - reach <= Tune::Value(botAI, Tune::Key::CcWalk, 0.0f))
+        {
+            state.WalkTarget = unit->GetGUID();
+            state.WalkReach = std::max(reach - 2.0f, 1.0f);
+        }
+        return no(CcWhy::Far);
     }
 
     pick.unit = unit;
@@ -1509,7 +1524,21 @@ bool TeamCcAction::isPossible()
     // Trial x3: a druid leaves its form for the control (Execute)
     if (target && spellId && CcFormBlocks(bot, spellId))
         return true;
-    return target && spellId && botAI->CanCastSpell(spellId, target, true);
+    if (!target || !spellId)
+        return false;
+    if (botAI->CanCastSpell(spellId, target, true))
+        return true;
+
+    // What cannot be cast now must not stand in the way of the bot's other controls
+    if (!botAI->GetBot()->IsNonMeleeSpellCast(false) &&
+        !botAI->GetBot()->GetSpellHistory()->HasGlobalCooldown(sSpellMgr->GetSpellInfo(spellId)))
+    {
+        state.FailedMask |= CcOptionBit(static_cast<uint8>(state.PickRow));
+        state.FailedUntilMs = getMSTime() + CC_CANNOT_MS;
+        state.PickRow = CC_NO_ROW;
+        state.PickUntilMs = 0;
+    }
+    return false;
 }
 
 bool TeamCcAction::Execute(Event /*event*/)
