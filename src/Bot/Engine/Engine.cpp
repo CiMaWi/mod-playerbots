@@ -882,13 +882,14 @@ ActionResult Engine::ExecuteAction(std::string const name, Event event, std::str
 
 void Engine::addStrategy(std::string const name, bool init)
 {
-    removeStrategy(name, init);
+    // One Init at the end: one per removed sibling would show other threads the bot without a role (HasStrategyType)
+    removeStrategy(name, false);
 
     if (Strategy* strategy = aiObjectContext->GetStrategy(name))
     {
         std::set<std::string> siblings = aiObjectContext->GetSiblingStrategy(name);
         for (std::set<std::string>::iterator i = siblings.begin(); i != siblings.end(); i++)
-            removeStrategy(*i, init);
+            removeStrategy(*i, false);
 
         LogAction("S:+%s", strategy->getName().c_str());
         strategies[strategy->getName()] = strategy;
