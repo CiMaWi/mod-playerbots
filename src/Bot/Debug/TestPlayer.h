@@ -83,6 +83,10 @@ public:
     // the group's join rule (PlayerbotBridge::PersonJoinWord) refuses with its word, else the group's leader invites
     // the test player and it accepts
     static bool HandleJoinCommand(ChatHandler* handler, char const* args);
+    // Groups-3 GC9: `enter [as=<test player>] <dungeon>` (a catalogue row's id): the person stands in the dungeon's
+    // entrance and its client reports the area trigger (CMSG_AREATRIGGER); the core's own checks decide, no teleport by
+    // command. The arrival is acknowledged on a later update; `status` shows the map and the instance
+    static bool HandleEnterCommand(ChatHandler* handler, char const* args);
     // .playerbots testplayer take [as=<test player>] <bot>: take_seat's stand-in (groups-2 GR19b, lab tests have no
     // bridge): the test player's yes to the seat the bot's request offered it (AssemblyMgr::TakeSeat); the answer
     // (seated, full, over, no_offer) is the verb's result
@@ -136,6 +140,7 @@ private:
         bool Decline(ChatHandler* handler);
         bool Wish(ChatHandler* handler, std::string const& botName, std::string const& word);
         bool Join(ChatHandler* handler, std::string const& botName);
+        bool Enter(ChatHandler* handler, uint32 dungeon);
         bool Take(ChatHandler* handler, std::string const& botName);
         bool Aim(ChatHandler* handler, std::string const& botName, uint32 questId);
         bool Follow(ChatHandler* handler, std::string const& botName);

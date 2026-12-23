@@ -27,6 +27,7 @@
 #include "CompanyWishes.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "Group.h"
 #include "GroupMgr.h"
@@ -421,6 +422,24 @@ bool TestPlayerMgr::HandleJoinCommand(ChatHandler* handler, char const* args)
     return character->Join(handler, botName);
 }
 
+bool TestPlayerMgr::HandleEnterCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::string rest(args ? args : "");
+    Character* character = Instance().Pick(handler, rest);
+    if (!character)
+        return false;
+
+    std::istringstream in(rest);
+    uint32 dungeon = 0;
+    if (!(in >> dungeon) || !dungeon)
+        return Fail(handler, "Usage: .playerbots testplayer enter [as=<test player>] <dungeon id>");
+
+    return character->Enter(handler, dungeon);
+}
+
 bool TestPlayerMgr::HandleTakeCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -793,6 +812,46 @@ bool TestPlayerMgr::Character::Wish(ChatHandler* handler, std::string const& bot
 }
 
 // take_seat's stand-in (groups-2 GR19b): every answer is the verb's result, said with its word
+bool TestPlayerMgr::Character::Enter(ChatHandler* handler, uint32 dungeon)
+{
+    Player* player = OnlinePlayer();
+    if (!player)
+        return Fail(handler, "No test player is online");
+
+    if (!player->IsInWorld() || player->IsBeingTeleported())
+        return Fail(handler, Acore::StringFormat("Test player {} is being teleported; try again", _name));
+
+    std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+    DungeonCatalog::Entry const* entry = catalogue ? catalogue->Find(dungeon) : nullptr;
+    AreaTrigger const* trigger = entry ? sObjectMgr->GetAreaTrigger(entry->row.trigger) : nullptr;
+    if (!trigger)
+        return Fail(handler, Acore::StringFormat("No dungeon {} in the catalogue", dungeon));
+
+    // A client reports a trigger only from inside it, and the core drops any other report without a word
+    if (!player->IsInAreaTriggerRadius(trigger))
+        return Fail(handler, Acore::StringFormat("Test player {} does not stand in the entrance of {} (map {} {:.1f} "
+                                                 "{:.1f} {:.1f}), but on map {} at {:.1f} {:.1f} {:.1f}",
+                                                 _name, entry->name, trigger->map, trigger->x, trigger->y, trigger->z,
+                                                 player->GetMapId(), player->GetPositionX(), player->GetPositionY(),
+                                                 player->GetPositionZ()));
+
+    // A walk or route in progress ends here: its next point lies on the map left behind
+    _route = nullptr;
+    _routeName.clear();
+    player->GetMotionMaster()->Clear(true);
+    player->StopMoving();
+
+    WorldPacket report(CMSG_AREATRIGGER, 4);
+    report << uint32(entry->row.trigger);
+    _session->HandleAreaTriggerOpcode(report);
+    if (!player->IsBeingTeleportedFar() || player->GetTeleportDest().GetMapId() != entry->mapId)
+        return Fail(handler, Acore::StringFormat("Test player {} was not let into {}", _name, entry->name));
+
+    handler->PSendSysMessage("Test player {} enters {} (map {})", _name, entry->name, entry->mapId);
+    LOG_INFO("playerbots", "TestPlayer: {} enters {} (map {})", _name, entry->name, entry->mapId);
+    return true;
+}
+
 bool TestPlayerMgr::Character::Take(ChatHandler* handler, std::string const& botName)
 {
     Player* player = OnlinePlayer();
@@ -1932,10 +1991,11 @@ void TestPlayerMgr::Character::Status(ChatHandler* handler)
     std::string const route =
         _route ? Acore::StringFormat("{} waypoint {}/{}", _routeName, _waypoint + 1, _route->size()) : "none";
     handler->PSendSysMessage(
-        "Test player {} ({}) level {} map {} zone {} area {} pos {:.1f} {:.1f} {:.1f} moving {}", _name,
+        "Test player {} ({}) level {} map {} zone {} area {} pos {:.1f} {:.1f} {:.1f} moving {} instance {}", _name,
         _guid.ToString(), player->GetLevel(), player->GetMapId(), player->GetZoneId(), player->GetAreaId(),
         player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(),
-        player->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE ? "yes" : "no");
+        player->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE ? "yes" : "no",
+        player->GetInstanceId());
     handler->PSendSysMessage("  route {}; real player {}; in real-player list {}; gm {}", route,
                              IsRealPlayer(player) ? "yes" : "no", registered ? "yes" : "no",
                              player->IsGameMaster() ? "on" : "off");
