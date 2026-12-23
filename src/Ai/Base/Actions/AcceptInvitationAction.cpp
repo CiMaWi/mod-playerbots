@@ -24,6 +24,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "QuestLogWalk.h"
 #include "RandomPlayerbotMgr.h"
 #include "StarterMgr.h"
 #include "ThreadCheck.h"
@@ -85,10 +86,12 @@ void AcceptInvitationAction::NotePersonInvite(Player* inviter, bool grouped)
             if (Player* member = ref->GetSource())
                 note.party.push_back(DungeonAsk::SeatOf(member));
     }
-    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-        if (uint32 const quest = inviter->GetQuestSlotQuestId(slot))
-            if (inviter->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
-                note.quests.push_back(quest);
+    ForEachLogQuest(inviter,
+                    [&](uint16 /*slot*/, uint32 quest)
+                    {
+                        if (inviter->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+                            note.quests.push_back(quest);
+                    });
     PersonInvites::Instance().Put(bot->GetGUID().GetCounter(), std::move(note));
     botAI->planner.AskPlan(Planner::ASK_OTHER);
 }

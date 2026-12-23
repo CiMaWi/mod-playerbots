@@ -9,8 +9,8 @@
 
 // Route search for one bot over the travel graph (TravelGraph.h), costed in seconds. Player-free on purpose: the bot is
 // a plain-data Snapshot filled on its map thread, the graph is immutable once ready and the stuck edges are an
-// immutable StuckEdges snapshot, so Search() is a pure function any thread may run. tests/route-rules-selftest.cpp and
-// `playerbots route selftest` run the same Selftest().
+// immutable StuckEdges snapshot, so Search() is a pure function any thread may run. tests/route-rules-selftest.cpp
+// runs its Selftest().
 //
 // Costs (seconds):
 // - the ends: an end within NODE_REACH_YARDS of its nearest node that it may use joins the graph through that node

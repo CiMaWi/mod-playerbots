@@ -15,6 +15,8 @@
 #include "Timer.h"
 #include "World.h"
 
+#include <mutex>
+
 const Position ULDUAR_THORIM_NEAR_ARENA_CENTER = Position(2134.9854f, -263.11853f, 419.8465f);
 const Position ULDUAR_THORIM_NEAR_ENTRANCE_POSITION = Position(2172.4355f, -258.27957f, 418.47162f);
 const Position ULDUAR_THORIM_GAUNTLET_LEFT_SIDE_6_YARDS_1 = Position(2237.6187f, -265.08844f, 412.17548f);
@@ -52,6 +54,12 @@ const Position ULDUAR_YOGG_SARON_ICECROWN_CITADEL_ENTRANCE = Position(1950.11f, 
 const Position ULDUAR_YOGG_SARON_CHAMBER_OF_ASPECTS_ENTRANCE = Position(2048.63f, -25.5f, 239.72f);
 const Position ULDUAR_YOGG_SARON_PHASE_3_MELEE_SPOT = Position(1998.5377f, -22.90317f, 324.8895f);
 const Position ULDUAR_YOGG_SARON_PHASE_3_RANGED_SPOT = Position(2018.7628f, -18.896868f, 327.07245f);
+
+namespace
+{
+// Guards the helper's shared maps below: every instance of the raid updates on its own map thread
+std::mutex razorscaleLock;
+}  // namespace
 
 // Prevent harpoon spam
 std::unordered_map<ObjectGuid, time_t> RazorscaleBossHelper::_harpoonCooldowns;
@@ -102,13 +110,16 @@ bool RazorscaleBossHelper::IsHarpoonReady(GameObject* harpoonGO)
     if (!harpoonGO)
         return false;
 
-    auto it = _harpoonCooldowns.find(harpoonGO->GetGUID());
-    if (it != _harpoonCooldowns.end())
     {
-        time_t currentTime = GetEpochTime().count();
-        time_t elapsedTime = currentTime - it->second;
-        if (elapsedTime < HARPOON_COOLDOWN_DURATION)
-            return false;
+        std::lock_guard<std::mutex> const guard(razorscaleLock);
+        auto it = _harpoonCooldowns.find(harpoonGO->GetGUID());
+        if (it != _harpoonCooldowns.end())
+        {
+            time_t currentTime = GetEpochTime().count();
+            time_t elapsedTime = currentTime - it->second;
+            if (elapsedTime < HARPOON_COOLDOWN_DURATION)
+                return false;
+        }
     }
 
     return harpoonGO->GetGoState() == GO_STATE_READY;
@@ -120,6 +131,7 @@ void RazorscaleBossHelper::SetHarpoonOnCooldown(GameObject* harpoonGO)
         return;
 
     time_t currentTime = GetEpochTime().count();
+    std::lock_guard<std::mutex> const guard(razorscaleLock);
     _harpoonCooldowns[harpoonGO->GetGUID()] = currentTime;
 }
 
@@ -186,6 +198,8 @@ bool RazorscaleBossHelper::CanSwapRoles() const
     ObjectGuid botGuid = bot->GetGUID();
     if (!botGuid)
         return false;
+
+    std::lock_guard<std::mutex> const guard(razorscaleLock);
 
     // If no entry exists yet for this bot, initialize it to 0
     auto it = _lastRoleSwapTime.find(botGuid);
@@ -265,5 +279,6 @@ void RazorscaleBossHelper::AssignRolesBasedOnHealth()
         return;
 
     // Set current time in the cooldown map for this bot to start cooldown
+    std::lock_guard<std::mutex> const guard(razorscaleLock);
     _lastRoleSwapTime[botGuid] = GetEpochTime().count();
 }

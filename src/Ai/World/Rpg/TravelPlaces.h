@@ -10,7 +10,7 @@
 // Named places for `playerbots route go <bot> <place>` (WT8, tests), Player-free: towns on both continents for both
 // factions that a route reaches without a ship or zeppelin (Booty Bay, Menethil, Theramore and the Exodar need one).
 // Each sits at an inn or flight master, so a graph node stands within a few yards. A place is also given literally as
-// "x,y,z,map". Selftest (tests/route-rules-selftest.cpp, `playerbots route selftest`): every place lies within
+// "x,y,z,map". Selftest (tests/route-rules-selftest.cpp): every place lies within
 // NODE_YARDS of a graph node and has a route from its test start.
 
 #include <algorithm>
