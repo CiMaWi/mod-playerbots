@@ -33,6 +33,13 @@ struct Place
     bool operator==(Place const&) const = default;
 };
 
+// The enemy players of the fight taken together
+struct Crowd
+{
+    uint32 ready = 0;         // the kinds of tool any of them may have ready
+    uint32 fearableOnMe = 0;  // the styles (StyleBit) of those on the bot in reach that show nothing that stops a fear
+};
+
 struct Store
 {
     Place place;
@@ -43,7 +50,7 @@ struct Store
     EnemyPictureRules::Kinds kinds;
     bool aroundKnown = false;
     uint32 aroundMs = 0;
-    uint32 readyAround = 0;
+    Crowd around;
 };
 
 // A cast went off. Before its effects (OnPlayerSpellCast): a spell that hides its caster, seen while it still is.
@@ -88,9 +95,19 @@ Cast RunningCast(PlayerbotAI* botAI, Unit* enemy);
 bool ShownBurst(PlayerbotAI* botAI, Unit* enemy);
 // Whether it shows a form or a buff that sheds roots and snares
 bool Sheds(PlayerbotAI* botAI, Unit* enemy);
-// The kinds of tool any enemy of the fight may have ready: those shown within 40 yd, and those out of sight whose cast
-// was seen a moment ago
-uint32 ReadyAround(PlayerbotAI* botAI);
+// Of the enemies shown within 40 yd, and for what they may have ready those out of sight whose cast was seen a moment
+// ago. Kept for a moment
+Crowd Around(PlayerbotAI* botAI);
+
+// The current target in the tables' words (EnemyPictureRules): false for a creature, none, or one that is not shown
+bool ToSnare(PlayerbotAI* botAI, Unit* target);
+bool ToCatch(PlayerbotAI* botAI, Unit* target);
+bool ToDrain(PlayerbotAI* botAI, Unit* target);
+bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
+
+// Whether an enemy's cast runs that a grounding totem would take: hostile, at one unit of the bot's party near it, and
+// far enough from its end for the totem to stand
+bool CastToGround(PlayerbotAI* botAI);
 }  // namespace EnemyPicture
 
 #endif

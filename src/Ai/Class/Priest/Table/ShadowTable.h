@@ -36,8 +36,8 @@ inline constexpr auto ShadowRows = spec::Rows(
     spec::Heal("lesser heal on party", HealthTier::Low).When(spec::Lacks("shadowform")),
     spec::Heal("renew on party", HealthTier::Medium).When(spec::Lacks("shadowform")), FleeHinderRows,
     // Rotation
-    ShieldRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
-    InnerFireRows,
+    ShieldRows, DuelRows, race::RaceCooldownRows, RotationRows, spec::Recover("dispersion", spec::ManaTier::Low),
+    ManaRows, InnerFireRows,
     // option "shadow aoe"
     spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("damage mana")).Option("shadow aoe"),
     // option "shadow debuff"

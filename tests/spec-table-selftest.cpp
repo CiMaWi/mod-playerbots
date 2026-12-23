@@ -2081,6 +2081,9 @@ bool PriestLineHolds(std::vector<spec::Row> const& rows)
     for (spec::Row const& row : rows)
     {
         bool const line = HasNamedTerm(row, spec::Atom::Trigger, "damage mana");
+        // the tools against players (class matchups) do no damage
+        if (HasTerm(row, spec::Atom::FearableOnMe) || HasTerm(row, spec::Atom::TargetToDrain))
+            continue;
         bool const damageRow = row.kind == spec::Kind::Spender || row.kind == spec::Kind::Aoe ||
                                (row.kind == spec::Kind::Renewal &&
                                 (row.subject == spec::Subject::TargetMine || row.subject == spec::Subject::Target ||
@@ -2180,6 +2183,9 @@ bool PriestScreamHolds(std::vector<spec::Row> const& rows)
     for (spec::Row const& row : rows)
         if (row.kind == spec::Kind::Defensive && row.action == "psychic scream")
         {
+            // against one melee player it comes a line earlier (class matchups VM5)
+            if (HasTerm(row, spec::Atom::FearableOnMe) && row.health == spec::HealthTier::Medium)
+                continue;
             if (row.health != spec::HealthTier::Low || !HasNumberedTerm(row, spec::Atom::Attackers, 2) ||
                 spec::CheckRow(row) != spec::Fault::None)
                 return false;

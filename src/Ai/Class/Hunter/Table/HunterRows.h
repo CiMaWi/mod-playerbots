@@ -57,6 +57,13 @@ inline constexpr auto CallPetRows = spec::Rows(spec::Pet("call pet", spec::PetUs
 inline constexpr auto KillShotRows =
     spec::Rows(spec::Spender("kill shot").When(spec::Trigger("target critical health")));
 
+// Against players, above the rest (class matchups VM7): Concussive Shot on a melee player that comes for the bot
+inline constexpr auto SnareRows = spec::Rows(spec::Spender("concussive shot on enemy").When(spec::TargetToSnare()));
+
+// The stings against players, above Serpent Sting, which yields to it: Viper Sting on a healer with mana (VM8)
+inline constexpr auto DrainRows =
+    spec::Rows(spec::Renewal("viper sting on enemy", Subject::TargetMine).When(spec::TargetToDrain()));
+
 // Ammunition, the mark, Rapid Fire and the aspects; Survival's Explosive Shot follows them
 inline constexpr auto UpkeepRows = spec::Rows(
     // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)

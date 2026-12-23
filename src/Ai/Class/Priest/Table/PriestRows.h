@@ -15,23 +15,36 @@
 
 namespace priest
 {
+using EnemyPictureRules::Style;
 using spec::DispelOn;
 using spec::DispelType;
 using spec::HealthTier;
 
 // Survive: Fade drops threat above the shield, as the old lists had it (fade 55 over the shield's 20; CFLK1: under it
 // it was live and untried in groups); the low-health shield waits out Weakened Soul, which the core refuses (KC.58);
-// Psychic Scream answers two attackers at the low line as the warlock's Howl of Terror (KC.59; Shadowform allows it)
+// Psychic Scream answers two attackers at the low line as the warlock's Howl of Terror (KC.59; Shadowform allows it),
+// and one melee player a line earlier (class matchups VM5)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("desperate prayer", HealthTier::Critical), spec::Shed("fade"),
                spec::Defensive("power word: shield", HealthTier::Low).When(spec::Lacks("weakened soul")),
-               spec::Defensive("psychic scream", HealthTier::Low).When(spec::Attackers(2)));
+               spec::Defensive("psychic scream", HealthTier::Low).When(spec::Attackers(2)),
+               spec::Defensive("psychic scream", HealthTier::Medium).When(spec::FearableOnMe(Style::Melee)));
 
 // Rotation, at its head: the shield standing on the bot while attacked, without Weakened Soul and behind the mana
 // line (KC.58; the old "being attacked" Instead row, KC.26's end 3 as the mage's Ice Barrier)
 inline constexpr auto ShieldRows =
     spec::Rows(spec::Renewal("power word: shield", spec::Subject::Self)
                    .When(spec::Attackers(1), spec::Lacks("weakened soul"), spec::Trigger("damage mana")));
+
+// Rotation, right after ShieldRows, against players (class matchups): Fear Ward on the bot itself while an enemy may
+// have a fear, and Psychic Scream as soon as a melee player stands on it (VM5, VM6)
+inline constexpr auto DuelRows =
+    spec::Rows(spec::Renewal("fear ward", spec::Subject::Self).When(spec::EnemyReady(EnemyPictureRules::Fear)),
+               spec::Spender("psychic scream").When(spec::FearableOnMe(Style::Melee)));
+
+// Rotation, above a healer's own damage and when it comes: Mana Burn on an enemy healer (VM8)
+inline constexpr auto HealerManaBurnRow =
+    spec::Rows(spec::Spender("mana burn on enemy").When(spec::TargetToDrain(), spec::Trigger("healer should attack")));
 
 // Option "cure": Abolish Disease, Cure Disease below it; the party pick holds the bot itself (CF.278)
 inline constexpr auto CureRows =

@@ -607,6 +607,48 @@ inline std::uint8_t HurtsOf(Enemy const& enemy, Look const& look, Record const* 
         return MAGIC;
     return PHYSICAL | MAGIC;
 }
+
+// What the bot sees of an enemy player's movement and state, for a snare
+struct Mover
+{
+    Style style = Style::Unknown;
+    bool onBot = false;  // it has the bot selected
+    bool moving = false;
+    bool slowed = false;  // a snare, a root or a stun holds it now
+    bool sheds = false;
+    float yards = 0.0f;
+};
+
+constexpr float NEARS_YARDS = 25.0f;   // [E] from here a melee player arrives within a few seconds
+constexpr float ESCAPES_YARDS = 5.0f;  // melee reach
+
+// A melee player that comes for a bot who fights from afar
+constexpr bool ToSnare(Mover const& mover)
+{
+    return mover.style == Style::Melee && mover.onBot && !mover.slowed && !mover.sheds && mover.yards <= NEARS_YARDS;
+}
+
+// One who fights from afar and leaves the reach of a bot who fights in melee
+constexpr bool ToCatch(Mover const& mover)
+{
+    return (mover.style == Style::Ranged || mover.style == Style::Healer) && !mover.slowed && !mover.sheds &&
+           (mover.moving || mover.yards > ESCAPES_YARDS);
+}
+
+constexpr float DRAIN_HEALTH = 40.0f;  // [E] below it the kill is nearer than an empty mana bar
+constexpr float DRAIN_MANA = 15.0f;    // [E]
+
+// A healer whose mana is worth more than its health
+constexpr bool ToDrain(Style style, float healthPct, float manaPct)
+{
+    return style == Style::Healer && healthPct >= DRAIN_HEALTH && manaPct >= DRAIN_MANA;
+}
+
+// Who lives by its casts
+constexpr bool LivesByCasts(Style style, std::uint8_t hurts)
+{
+    return style == Style::Healer || (style == Style::Ranged && (hurts & MAGIC));
+}
 }  // namespace EnemyPictureRules
 
 #endif

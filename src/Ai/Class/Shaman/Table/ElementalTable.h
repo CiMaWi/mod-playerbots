@@ -31,8 +31,8 @@ inline constexpr auto ElementalRows = spec::Rows(
     SelfHealRows,
     // Rotation: the hold heads it (KC.71)
     spec::Control("hex"), PetRows,
-    spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
-    race::RaceCooldownRows, LustRows,
+    spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), AnswerTotemRows, SnareRow,
+    CasterTotemRows, race::RaceCooldownRows, LustRows,
     spec::Cooldown("elemental mastery", spec::CooldownUse::Damage).When(spec::Trigger("elemental mastery")),
     spec::Cooldown("fire elemental totem", spec::CooldownUse::Damage).Option("boost"),
     spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"), spec::Renewal("water shield", Subject::Self),

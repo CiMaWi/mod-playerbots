@@ -1569,7 +1569,19 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
                 [this, target]() { return EnemyPicture::Sheds(botAI, target); });
         }
         case spec::Atom::EnemyReady:
-            return (EnemyPicture::ReadyAround(botAI) & term.number) != 0;
+            return (EnemyPicture::Around(botAI).ready & term.number) != 0;
+        case spec::Atom::NoEnemyReady:
+            return (EnemyPicture::Around(botAI).ready & term.number) == 0;
+        case spec::Atom::FearableOnMe:
+            return (EnemyPicture::Around(botAI).fearableOnMe & term.number) != 0;
+        case spec::Atom::TargetToSnare:
+            return EnemyPicture::ToSnare(botAI, currentTarget->Get());
+        case spec::Atom::TargetToCatch:
+            return EnemyPicture::ToCatch(botAI, currentTarget->Get());
+        case spec::Atom::TargetToDrain:
+            return EnemyPicture::ToDrain(botAI, currentTarget->Get());
+        case spec::Atom::TargetCasts:
+            return EnemyPicture::LivesByCasts(botAI, currentTarget->Get());
         case spec::Atom::Solo:
             return !bot->GetGroup();
         case spec::Atom::Grouped:

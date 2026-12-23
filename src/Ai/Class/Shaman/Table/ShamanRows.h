@@ -112,6 +112,19 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("nature resistance totem", "no air totem", "nature resistance"),
     Totem("grounding totem", "no air totem", "grounding"));
 
+// Rotation, above the set totems, against players (class matchups VM6, VM7): Tremor Totem while an enemy may have a
+// fear, else Earthbind under a melee player that comes for the bot; Grounding Totem for a cast at the party it can
+// take. "no earth totem" and "no air totem" leave them standing
+inline constexpr auto AnswerTotemRows = spec::Rows(
+    spec::Spender("grounding totem").When(spec::Trigger("cast to ground")),
+    spec::Spender("tremor totem").When(spec::EnemyReady(EnemyPictureRules::Fear)),
+    spec::Spender("earthbind totem").When(spec::NoEnemyReady(EnemyPictureRules::Fear), spec::TargetToSnare()));
+
+// Rotation, right after them (VM7): Frost Shock keeps a melee player off a shaman who casts, and the melee shaman on
+// who fights from afar
+inline constexpr auto SnareRow = spec::Rows(spec::Spender("frost shock on enemy").When(spec::TargetToSnare()));
+inline constexpr auto CatchRow = spec::Rows(spec::Spender("frost shock on enemy").When(spec::TargetToCatch()));
+
 // Flight (awareness AS12b, AS.28): Thunderstorm while a chaser is in strike reach
 inline constexpr auto FleeThunderstormRow =
     spec::Rows(spec::MoveTool("thunderstorm", spec::Purpose::Escape).Instead("fleeing in reach"));

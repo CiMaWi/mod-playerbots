@@ -229,6 +229,14 @@ public:
     bool IsActive() override;
 };
 
+// An enemy's cast at the party that Grounding Totem would take (class matchups VM6)
+class CastToGroundTrigger : public Trigger
+{
+public:
+    CastToGroundTrigger(PlayerbotAI* botAI) : Trigger(botAI, "cast to ground") {}
+    bool IsActive() override;
+};
+
 // Set Strategy Assigned Totems
 
 class SetTotemTrigger : public Trigger

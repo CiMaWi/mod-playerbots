@@ -30,6 +30,7 @@ public:
 BUFF_ACTION(CastPowerWordShieldAction, "power word: shield");
 
 BUFF_ACTION(CastInnerFireAction, "inner fire");
+BUFF_ACTION(CastFearWardAction, "fear ward");
 CURE_ACTION(CastDispelMagicAction, "dispel magic");
 CURE_PARTY_ACTION(CastDispelMagicOnPartyAction, "dispel magic", DISPEL_MAGIC);
 SPELL_ACTION(CastDispelMagicOnTargetAction, "dispel magic");

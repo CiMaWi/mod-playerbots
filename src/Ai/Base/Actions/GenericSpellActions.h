@@ -402,6 +402,23 @@ private:
     std::string nameCache;
 };
 
+// A spell whose own action aims elsewhere (a snare at the snare target) or has its own reasons, pressed at the bot's
+// target; the row says when (class matchups VM7, VM8)
+class CastOnEnemyAction : public CastSpellAction
+{
+public:
+    CastOnEnemyAction(PlayerbotAI* botAI, std::string const spell) : CastSpellAction(botAI, spell) {}
+
+    std::string const& getName() override
+    {
+        nameCache = spell + " on enemy";
+        return nameCache;
+    }
+
+private:
+    std::string nameCache;
+};
+
 // A relieve tool's press (CF14d, CF.151 (4)): at `relieve target`'s pick. The name stays the snare's (CF14c owns rows)
 class CastRelieveSpellAction : public CastSpellAction
 {

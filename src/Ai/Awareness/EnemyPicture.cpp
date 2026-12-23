@@ -43,6 +43,9 @@ constexpr uint32 TEACH_EVERY_MS = 1000;
 constexpr uint32 KEEP_ANSWER_MS = 250;
 constexpr float AROUND_YARDS = 40.0f;
 constexpr uint32 AROUND_SEEN_MS = 10000;
+constexpr float ON_ME_YARDS = 8.0f;      // the reach of the shorter of the fears around the caster
+constexpr float TOTEM_YARDS = 30.0f;     // a totem's own reach
+constexpr uint32 STANDS_AFTER_MS = 300;  // [E] the totem's press until it stands
 constexpr char const* CLOCK_KEY = "EnemyPicture";
 
 // On the enemy itself, for all who watch it: when a cast that only teaches how it fights was last noted, and the lock
@@ -227,6 +230,59 @@ Rules::Look LookOf(Player* bot, Player* enemy)
 {
     return Shown(bot, enemy) ? Rules::Look{FormOf(enemy), WeaponOf(enemy)} : Rules::Look{};
 }
+
+// The enemy players of the fight that are shown near the bot
+std::vector<Player*> ShownEnemies(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    std::vector<Player*> enemies;
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Player* const enemy = PlayerOf(botAI->GetUnit(guid));
+        if (enemy && enemy->IsAlive() && bot->IsWithinDistInMap(enemy, AROUND_YARDS) && Shown(bot, enemy))
+            enemies.push_back(enemy);
+    }
+    return enemies;
+}
+
+// Whether it shows a buff that keeps one of the mechanics off
+template <typename... Mechanic>
+bool ShowsImmunity(Player const* enemy, Mechanic... mechanics)
+{
+    for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
+        if (!effect->GetBase()->IsPassive() && ((effect->GetMiscValue() == static_cast<int32>(mechanics)) || ...))
+            return true;
+    // a mask: every loss of control and movement
+    for (AuraEffect const* effect : enemy->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY_MASK))
+        if (!effect->GetBase()->IsPassive())
+            return true;
+    return false;
+}
+
+constexpr uint32 FEAR_WARD = 6346;
+constexpr uint32 CLOAK_OF_SHADOWS = 31224;
+constexpr uint32 ANTI_MAGIC_SHELL = 48707;
+
+bool StopsFear(Player const* enemy)
+{
+    return ShowsImmunity(enemy, MECHANIC_FEAR) || enemy->HasAura(FEAR_WARD) || enemy->HasAura(CLOAK_OF_SHADOWS) ||
+           enemy->HasAura(ANTI_MAGIC_SHELL) || enemy->HasUnitState(UNIT_STATE_LOST_CONTROL);
+}
+
+Rules::Mover MoverOf(PlayerbotAI* botAI, Unit* target)
+{
+    Player* const bot = botAI->GetBot();
+    Player* const player = PlayerOf(target);
+    if (!player || !Shown(bot, player))
+        return {};
+    return Rules::Mover{StyleOf(botAI, player),
+                        player->GetTarget() == bot->GetGUID(),
+                        player->isMoving(),
+                        player->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) || player->HasRootAura() ||
+                            player->HasUnitState(UNIT_STATE_STUNNED),
+                        Sheds(botAI, player),
+                        bot->GetExactDist(player)};
+}
 }  // namespace
 
 bool Shown(Player* bot, Unit* enemy)
@@ -395,37 +451,63 @@ bool Sheds(PlayerbotAI* botAI, Unit* enemy)
     Rules::Form const form = FormOf(player);
     if (player->getClass() == CLASS_DRUID && (form == Rules::Form::Animal || form == Rules::Form::Travel))
         return true;
-    for (AuraEffect const* effect : player->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
-        if (!effect->GetBase()->IsPassive() &&
-            (effect->GetMiscValue() == MECHANIC_SNARE || effect->GetMiscValue() == MECHANIC_ROOT))
-            return true;
-    for (AuraEffect const* effect : player->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY_MASK))
-        if (!effect->GetBase()->IsPassive())
-            return true;
-    return false;
+    return ShowsImmunity(player, MECHANIC_SNARE, MECHANIC_ROOT);
 }
 
-uint32 ReadyAround(PlayerbotAI* botAI)
+Crowd Around(PlayerbotAI* botAI)
 {
     uint32 const nowMs = getMSTime();
     Store& store = StoreOf(botAI);
     if (store.aroundKnown && getMSTimeDiff(store.aroundMs, nowMs) < KEEP_ANSWER_MS)
-        return store.readyAround;
+        return store.around;
 
     Player* const bot = botAI->GetBot();
-    uint32 ready = 0;
-    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    Crowd crowd;
+    for (Player* const enemy : ShownEnemies(botAI))
     {
-        Player* const enemy = PlayerOf(botAI->GetUnit(guid));
-        if (enemy && enemy->IsAlive() && Shown(bot, enemy) && bot->IsWithinDistInMap(enemy, AROUND_YARDS))
-            ready |= Rules::KindsOf(EnemyOf(enemy), RecordOf(botAI, enemy, nowMs), nowMs).ready;
+        Rules::Record const* const record = RecordOf(botAI, enemy, nowMs);
+        crowd.ready |= Rules::KindsOf(EnemyOf(enemy), record, nowMs).ready;
+        if (enemy->GetTarget() == bot->GetGUID() && bot->IsWithinDistInMap(enemy, ON_ME_YARDS) && !StopsFear(enemy))
+            crowd.fearableOnMe |= Rules::StyleBit(Rules::StyleOf(EnemyOf(enemy), LookOf(bot, enemy), record));
     }
     for (Rules::Record const& record : store.memory.records)
         if (record.enemy.guid && Rules::Since(record.seenMs, nowMs) < AROUND_SEEN_MS)
-            ready |= Rules::KindsOf(record.enemy, &record, nowMs).ready;
+            crowd.ready |= Rules::KindsOf(record.enemy, &record, nowMs).ready;
     store.aroundKnown = true;
     store.aroundMs = nowMs;
-    store.readyAround = ready;
-    return ready;
+    store.around = crowd;
+    return crowd;
+}
+
+bool ToSnare(PlayerbotAI* botAI, Unit* target) { return Rules::ToSnare(MoverOf(botAI, target)); }
+
+bool ToCatch(PlayerbotAI* botAI, Unit* target) { return Rules::ToCatch(MoverOf(botAI, target)); }
+
+bool ToDrain(PlayerbotAI* botAI, Unit* target)
+{
+    Player* const player = PlayerOf(target);
+    return player && Shown(botAI->GetBot(), player) &&
+           Rules::ToDrain(StyleOf(botAI, player), player->GetHealthPct(), player->GetPowerPct(POWER_MANA));
+}
+
+bool LivesByCasts(PlayerbotAI* botAI, Unit* target)
+{
+    return PlayerOf(target) && Rules::LivesByCasts(StyleOf(botAI, target), HurtsOf(botAI, target));
+}
+
+bool CastToGround(PlayerbotAI* botAI)
+{
+    Player* const bot = botAI->GetBot();
+    for (Player* const enemy : ShownEnemies(botAI))
+    {
+        Cast const cast = RunningCast(botAI, enemy);
+        if (!cast.info || cast.info->IsChanneled() || cast.info->IsPositive() || cast.info->IsAffectingArea() ||
+            cast.info->HasAttribute(SPELL_ATTR1_NO_REDIRECTION) || cast.castMs < cast.elapsedMs + STANDS_AFTER_MS)
+            continue;
+        Player* const victim = ObjectAccessor::GetPlayer(*bot, cast.target);
+        if (victim && (victim == bot || bot->IsInSameGroupWith(victim)) && bot->IsWithinDistInMap(victim, TOTEM_YARDS))
+            return true;
+    }
+    return false;
 }
 }  // namespace EnemyPicture
