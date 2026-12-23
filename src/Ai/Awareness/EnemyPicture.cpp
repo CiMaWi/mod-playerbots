@@ -197,10 +197,10 @@ uint32 BurdensOf(Player const* bot)
 
 // Whether the bot notices that an enemy spent a tool: always what hits itself, mostly that of one it fights, less of
 // the others, and less of all under load. One draw per use, so what it missed stays missed
-bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, Unit const* aimedAt, uint32 nowMs)
+bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, bool hitsBot, uint32 nowMs)
 {
     Player* const bot = botAI->GetBot();
-    if (!Rules::TOOLS[tool].longestS || aimedAt == bot)
+    if (!Rules::TOOLS[tool].longestS || hitsBot)
         return true;  // without a clock there is nothing to watch: it only learns that the enemy has it
     BotSkill const& skill = botAI->GetBotSkill();
     uint64 const occasion = OccasionOf(enemy, tool, nowMs);
@@ -213,10 +213,9 @@ bool Notices(PlayerbotAI* botAI, Player const* enemy, uint8 tool, Unit const* ai
     return true;
 }
 
-void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, uint8 tool, Unit const* aimedAt,
-              uint32 nowMs)
+void NoteTool(PlayerbotAI* botAI, Rules::Record& record, Player const* enemy, uint8 tool, bool hitsBot, uint32 nowMs)
 {
-    bool const notices = Notices(botAI, enemy, tool, aimedAt, nowMs);
+    bool const notices = Notices(botAI, enemy, tool, hitsBot, nowMs);
     if (float const weight = Rules::WeightOf(Rules::TOOLS[tool]); weight >= Rules::WEIGHT_LOGGED)
     {
         bool const spent = Rules::OnCooldown(Rules::TOOLS[tool], Rules::UseOf(&record, tool), nowMs);
@@ -574,7 +573,7 @@ void OnSpellGo(Player* caster, Spell const* spell)
 
     PerfMonitorScope scope(PerfRow());
     ForSeers(caster, caster, nowMs, spell->GetSpellInfo()->Id,
-             [&](PlayerbotAI* botAI, Rules::Record& record) { NoteTool(botAI, record, caster, tool, nullptr, nowMs); });
+             [&](PlayerbotAI* botAI, Rules::Record& record) { NoteTool(botAI, record, caster, tool, false, nowMs); });
 }
 
 void OnSpellCast(Spell const* spell, Unit* caster)
@@ -646,7 +645,12 @@ void OnSpellCast(Spell const* spell, Unit* caster)
              [&](PlayerbotAI* botAI, Rules::Record& record)
              {
                  if (tool != Rules::NO_TOOL)
-                     NoteTool(botAI, record, actor, tool, target, nowMs);
+                 {
+                     // The cast is done: what an area spell put on the bot is there
+                     Player const* const bot = botAI->GetBot();
+                     bool const hitsBot = target == bot || bot->HasAura(info->Id, caster->GetGUID());
+                     NoteTool(botAI, record, actor, tool, hitsBot, nowMs);
+                 }
                  if (tree)
                      record.tree = tree;
                  if (heals)
