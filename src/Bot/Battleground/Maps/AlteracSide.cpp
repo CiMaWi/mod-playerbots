@@ -21,6 +21,8 @@ static_assert(Alterac::NODES == BG_AV_NODES_MAX);
 constexpr std::array<Point, PVP_TEAMS_COUNT> STARTS = {Point{793.6f, -493.8f}, Point{-1381.9f, -544.9f}};
 // Before the other side's boss
 constexpr std::array<Point, PVP_TEAMS_COUNT> RALLIES = {Point{-1361.8f, -249.0f}, Point{689.2f, -20.2f}};
+// Before the way into the other side's captain's house
+constexpr std::array<Point, PVP_TEAMS_COUNT> CAPTAIN_RALLIES = {Point{-462.0f, -240.0f}, Point{-30.0f, -339.0f}};
 constexpr std::array<Point, PVP_TEAMS_COUNT> MINES = {Point{822.5f, -456.8f}, Point{-860.2f, -12.8f}};
 constexpr std::array<uint32, PVP_TEAMS_COUNT> MINE_CAPTAINS = {AV_CPLACE_MINE_N_3, AV_CPLACE_MINE_S_3};
 constexpr std::array<uint8, PVP_TEAMS_COUNT> MINE_NUMBERS = {AV_NORTH_MINE, AV_SOUTH_MINE};
@@ -92,6 +94,7 @@ public:
 
         field.Boss = PointOf(bg, BOSSES[other]);
         field.Rally = RALLIES[team];
+        field.CaptainRally = CAPTAIN_RALLIES[team];
         // Its captain stands deep inside
         field.Mine = PointOf(bg, MINE_CAPTAINS[team]).value_or(MINES[team]);
         field.MineIsOurs = match.GetMineOwner(MINE_NUMBERS[team]) == team;
@@ -149,12 +152,16 @@ private:
     {
         Alterac::Rules rules;
         // One place after the other, with all who are free
-        if (variant == 1)
+        if (variant >= 1)
         {
             rules.Window = 1;
             rules.MiddleHands = 2;
             rules.CaptainHands = 20;
         }
+
+        // And no farther than the next place until the last one has turned
+        if (variant == 2)
+            rules.FirmYards = 240.0f;
 
         return rules;
     }

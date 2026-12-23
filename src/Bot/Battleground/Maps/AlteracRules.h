@@ -38,8 +38,9 @@ struct Field
     Node Middle;                   // the graveyard nobody has at the start
     std::optional<Point> Captain;  // theirs, while alive
     std::optional<Point> Boss;
-    Point Rally;  // where the side gathers before their boss
-    Point Mine;   // our side's
+    Point Rally;         // where the side gathers before their boss
+    Point CaptainRally;  // and before their captain's house
+    Point Mine;          // our side's
     bool MineIsOurs = false;
     uint32_t Left = 0;  // our reinforcements
 };
@@ -52,9 +53,11 @@ struct Rules
     int GraveyardHands = 4;
     int RecallHands = 5;  // the fewest that ride back to a place of ours
     int CaptainHands = 13;
+    int CaptainLeast = 8;    // gathered before his house, then they go in: he kills fewer one by one
     int Healers = 3;         // with those who go for a captain or a boss
     int TowersForBoss = 2;   // burnt before the boss is worth a try: each takes strength from him
     size_t Window = 2;       // so many of their places are attacked at a time
+    float FirmYards = 0.0f;  // while the time of one runs, the next is no farther from it; 0: anywhere
     float BossShare = 0.5f;  // of the side, gathered before it goes in
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
 };
@@ -71,7 +74,8 @@ constexpr float WORTH_MIDDLE = 52.0f;
 constexpr float WORTH_CAPTAIN = 48.0f;
 constexpr float WORTH_ATTACK = 40.0f;
 constexpr float NEAR_BOSS = 200.0f;
-constexpr float AT_BOSS = 20.0f;  // nearer than any rally point
+constexpr float NEAR_CAPTAIN = 125.0f;  // his house and the way up to it
+constexpr float AT_BOSS = 20.0f;        // nearer than any rally point
 
 class Planner
 {
@@ -240,31 +244,65 @@ private:
         task.Fits.insert(task.Fits.end(), std::max(Share(_rules.Healers), 1), Fit{ABILITY_HEALER, 0});
     }
 
+    // Enough of ours are gathered near him; once they fight they go on when some of them have fallen
+    bool GoesIn(Point const& at, float yards, int needed) const
+    {
+        auto const within = [&](float radius)
+        {
+            return static_cast<int>(
+                std::ranges::count_if(_state.Members, [&](Member const& member)
+                                      { return member.Alive && Straight(member.At, at) <= radius; }));
+        };
+        int const gathered = within(yards);
+        return gathered >= needed || (within(AT_BOSS) && 2 * gathered >= needed);
+    }
+
     void AddBoss()
     {
         int const needed = std::max(1, static_cast<int>(static_cast<float>(_hands) * _rules.BossShare));
-        int const near =
-            static_cast<int>(std::count_if(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
-                                           { return member.Alive && Straight(member.At, *_field.Boss) <= NEAR_BOSS; }));
-        // All who have nothing better go; they fight on when some of them have fallen
-        bool const fights = std::any_of(_state.Members.begin(), _state.Members.end(), [&](Member const& member)
-                                        { return member.Alive && Straight(member.At, *_field.Boss) <= AT_BOSS; });
-        bool const goesIn = near >= needed || (fights && 2 * near >= needed);
-        AddGroup(BOSS, goesIn ? *_field.Boss : _field.Rally, _hands, needed, WORTH_BOSS);
+        // All who have nothing better go
+        AddGroup(BOSS, GoesIn(*_field.Boss, NEAR_BOSS, needed) ? *_field.Boss : _field.Rally, _hands, needed,
+                 WORTH_BOSS);
+    }
+
+    // Of their places whose time runs for us the one that turns last
+    Task* Newest()
+    {
+        Task* newest = nullptr;
+        for (Task& task : _tasks)
+        {
+            bool const isTheirs =
+                std::ranges::any_of(_field.Theirs, [&](Node const& node) { return node.Id == task.Key.Place; });
+            if (isTheirs && task.Key.Kind == TaskKind::HoldAssault && (!newest || task.EndsAtMs > newest->EndsAtMs))
+                newest = &task;
+        }
+
+        return newest;
     }
 
     void Attack()
     {
         if (_field.Captain)
-            AddGroup(CAPTAIN, *_field.Captain, Share(_rules.CaptainHands), Share(_rules.CaptainHands) / 2,
-                     WORTH_CAPTAIN);
+        {
+            int const hands = Share(_rules.CaptainHands);
+            bool const goesIn = GoesIn(*_field.Captain, NEAR_CAPTAIN, std::min(Share(_rules.CaptainLeast), hands));
+            AddGroup(CAPTAIN, goesIn ? *_field.Captain : _field.CaptainRally, hands, hands / 2, WORTH_CAPTAIN);
+        }
 
-        std::vector<Node> const goals = Goals();
-        size_t const count = std::min(_rules.Window, goals.size());
+        std::vector<Node> goals = Goals();
         int free = _hands;
         for (Task const& task : _tasks)
             free -= task.Wanted;
 
+        // Whoever goes on too early meets their whole side alone, and those who stay lose the place again
+        if (Task* const held = Newest(); held && _rules.FirmYards > 0.0f)
+        {
+            std::erase_if(goals, [&](Node const& node) { return Straight(node.At, held->At) > _rules.FirmYards; });
+            if (goals.empty() && free > 0)
+                held->Wanted = static_cast<uint8_t>(held->Wanted + free);
+        }
+
+        size_t const count = std::min(_rules.Window, goals.size());
         for (size_t i = 0; i < count && free > 0; ++i)
         {
             int const size = (free + static_cast<int>(count - i) - 1) / static_cast<int>(count - i);

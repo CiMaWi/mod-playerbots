@@ -2291,14 +2291,15 @@ bool BGTactics::TakeAlteracTask(BattlegroundAV* av, WorldObject*& objective)
         if (place == BG_AV_NODES_SNOWFALL_GRAVE)
             objective = av->GetBGObject(BG_AV_OBJECT_FLAG_N_SNOWFALL_GRAVE);
     }
-    else if (place == Alterac::CAPTAIN)
-        objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CREATURE_A_CAPTAIN : AV_CREATURE_H_CAPTAIN);
-    else if (place == Alterac::BOSS)
+    else if (place == Alterac::CAPTAIN || place == Alterac::BOSS)
     {
-        Creature* const boss = av->GetBGCreature(team == TEAM_HORDE ? AV_CREATURE_A_BOSS : AV_CREATURE_H_BOSS);
-        // Before the side has gathered its task is at the rally
-        if (boss && boss->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
-            objective = boss;
+        bool const isBoss = place == Alterac::BOSS;
+        Creature* const chief =
+            av->GetBGCreature(team == TEAM_HORDE ? (isBoss ? AV_CREATURE_A_BOSS : AV_CPLACE_A_CAPTAIN)
+                                                 : (isBoss ? AV_CREATURE_H_BOSS : AV_CPLACE_H_CAPTAIN));
+        // Before the group has gathered its task is at the rally
+        if (chief && chief->GetHomePosition().GetExactDist2d(task->At.X, task->At.Y) < BgSide::CLOSE)
+            objective = chief;
     }
     else if (place == Alterac::MINE)
         objective = av->GetBGCreature(team == TEAM_HORDE ? AV_CPLACE_MINE_S_3 : AV_CPLACE_MINE_N_3);

@@ -174,11 +174,58 @@ void TestBoss()
     field.Boss.reset();
     Check(!Find(Alterac::Tasks(Army(40, {1200, 0}), field), TaskKind::BossGroup, Alterac::BOSS), "he is dead");
 }
+void TestFirm()
+{
+    Alterac::Field field = Opening();
+    field.Captain.reset();
+    field.Theirs[0].Assault = Side::Us;
+    field.Theirs[0].TurnsAtMs = 200000;
+    Alterac::Rules rules;
+    rules.Window = 1;
+    std::vector<Task> tasks = Alterac::Tasks(Army(40, {1000, 0}), field, rules);
+    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "without the rule they go on at once");
+    rules.FirmYards = 50.0f;
+    tasks = Alterac::Tasks(Army(40, {1000, 0}), field, rules);
+    Task const* const held = Find(tasks, TaskKind::HoldAssault, FIRST_TOWER);
+    Check(!Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "firm: nobody goes far on before the place has turned");
+    Check(held && held->Wanted > 30 && Hands(tasks) == 40, "firm: all who are free stay there");
+    rules.FirmYards = 150.0f;
+    tasks = Alterac::Tasks(Army(40, {1000, 0}), field, rules);
+    Check(Find(tasks, TaskKind::Take, FIRST_TOWER + 1), "firm: a place close by is taken meanwhile");
+}
+void TestCaptain()
+{
+    Alterac::Field field = Opening();
+    field.CaptainRally = {1050, 150};
+    std::vector<Task> tasks = Alterac::Tasks(Army(40, {0, 0}), field);
+    Task const* captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
+    Check(captain && Straight(captain->At, field.CaptainRally) < 1.0f, "captain: they gather before his house");
+    SideState few = Army(40, {0, 0});
+    for (int i = 0; i < 7; ++i)
+        few.Members[i].At = field.CaptainRally;
+
+    tasks = Alterac::Tasks(few, field);
+    captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
+    Check(captain && Straight(captain->At, field.CaptainRally) < 1.0f, "captain: seven wait for one more");
+    few.Members[7].At = field.CaptainRally;
+    tasks = Alterac::Tasks(few, field);
+    captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
+    Check(captain && Straight(captain->At, *field.Captain) < 1.0f, "captain: eight go in");
+    for (int i = 0; i < 4; ++i)
+        few.Members[i].At = {0, 0};
+
+    few.Members[7].At = *field.Captain;
+    tasks = Alterac::Tasks(few, field);
+    captain = Find(tasks, TaskKind::BossGroup, Alterac::CAPTAIN);
+    Check(captain && Straight(captain->At, *field.Captain) < 1.0f, "captain: once inside, four fight on");
+}
 }  // namespace
 
 int main()
 {
     TestOpening();
+    TestFirm();
+    TestCaptain();
     TestTowers();
     TestBoss();
     std::printf("bg-alterac selftest: %d passed, %d failed\n", passed, failed);
