@@ -30,6 +30,8 @@ public:
     ObjectGuid getObject();
     // Who sent it, looked up now: nobody once that player has logged out
     Player* getOwner() const;
+    // Sent by a player who is no longer here: not the same as an event without a sender
+    bool OwnerGone() const { return ownerGuid && !getOwner(); }
     bool operator!() const { return source.empty(); }
 
 protected:
