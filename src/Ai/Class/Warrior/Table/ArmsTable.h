@@ -24,10 +24,13 @@ inline constexpr auto ArmsRows = spec::Rows(
     // Interrupt (KC.239): Shield Bash works in Battle Stance, so with a shield on no swap is paid for; else Pummel
     // after a swap into Berserker Stance (its action asks whether the rage survives), and the Form row takes the stance
     // back
-    spec::Interrupt("shield bash").Requires(spec::Wields(spec::Gear::Shield)), spec::Interrupt("pummel swap"),
-    spec::Interrupt("pummel swap on enemy healer", spec::Who::EnemyHealer),
-    // Move: the stance heads it, then Charge; walking is the role's node
-    spec::Form("battle stance"), spec::MoveTool("charge", spec::Purpose::Close),
+    spec::Interrupt("shield bash").Requires(spec::Wields(spec::Gear::Shield)),
+    spec::Interrupt("pummel swap").When(spec::Trigger("not beset")),
+    spec::Interrupt("pummel swap on enemy healer", spec::Who::EnemyHealer).When(spec::Trigger("not beset")),
+    // Move: the stance heads it, Defensive Stance while enemy players beat on the bot (PvP survival VR17), then Charge;
+    // walking is the role's node
+    spec::Form("defensive stance").When(spec::Trigger("beset")),
+    spec::Form("battle stance").When(spec::Trigger("not beset")), spec::MoveTool("charge", spec::Purpose::Close),
     // Flight (awareness AS12b): the move tools, the class's and the race's freeing tools, the hinders
     BerserkerRage, race::RaceRows, EnragedRegeneration, FleeHamstringRow,
     // Rotation, at its head: Shattering Throw at an enemy that is immune, no dispel of magic (KC.246)

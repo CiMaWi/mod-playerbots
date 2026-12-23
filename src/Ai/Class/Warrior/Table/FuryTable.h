@@ -31,9 +31,13 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Interrupt("shield bash").Requires(spec::Wields(spec::Gear::Shield), NotKnows("whirlwind")),
     spec::Interrupt("pummel"), spec::Interrupt("pummel on enemy healer", spec::Who::EnemyHealer),
     // Move: the stance heads it (a form comes before the approach, CF.41), then Charge from Battle Stance, taken at
-    // rest (KC.247), and Intercept from Berserker Stance; walking is the role's node
-    spec::Form("battle stance").Requires(NotKnows("whirlwind")),
-    spec::Form("berserker stance").When(spec::Trigger("charge over")).Requires(Knows("whirlwind")),
+    // rest (KC.247), and Intercept from Berserker Stance; walking is the role's node. Defensive Stance while enemy
+    // players beat on the bot (PvP survival VR17)
+    spec::Form("defensive stance").When(spec::Trigger("beset")),
+    spec::Form("battle stance").When(spec::Trigger("not beset")).Requires(NotKnows("whirlwind")),
+    spec::Form("berserker stance")
+        .When(spec::Trigger("charge over"), spec::Trigger("not beset"))
+        .Requires(Knows("whirlwind")),
     spec::MoveTool("charge", spec::Purpose::Close),
     spec::MoveTool("intercept", spec::Purpose::Close).Requires(Knows("whirlwind")),
     // Flight (awareness AS12b): the move tools, the class's freeing tools (Heroic Fury a root, CF.192) and the race's,
