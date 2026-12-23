@@ -25,6 +25,7 @@
 #include "Creature.h"
 #include "EventLog.h"
 #include "FightLinkRules.h"
+#include "FleeConfig.h"
 #include "FleeRules.h"
 #include "GameGraveyard.h"
 #include "GameTime.h"
@@ -46,6 +47,7 @@
 #include "PvpKeep.h"
 #include "Random.h"
 #include "ScriptMgr.h"
+#include "Spell.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -155,6 +157,16 @@ bool Threatens(Unit* unit, Player* bot)
     return FightLinkRules::Threatens(victim && victim->GetCharmerOrOwnerPlayerOrPlayerItself() == bot,
                                      unit->GetTarget().GetRawValue(), bot->GetGUID().GetRawValue(),
                                      bot->GetPetGUID().GetRawValue());
+}
+
+// Whether the unit has a cast bar, a channel or an automatic shot on the bot
+bool ShootsAt(Unit const* unit, Player const* bot)
+{
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
+        if (Spell const* const spell = unit->GetCurrentSpell(type))
+            if (spell->m_targets.GetUnitTargetGUID() == bot->GetGUID())
+                return true;
+    return false;
 }
 
 // The enemy players (alive, of the other team, on the bot's map) in PvP combat with the bot that attack it, by
@@ -890,7 +902,11 @@ bool LeftAlone(PlayerbotAI* botAI, Unit* unit)
     if (!side || !StartsByRules(botAI))
         return false;
     Player* const bot = botAI->GetBot();
-    return LeftAloneBy(*state, Threatens(unit, bot) || (side != unit && Threatens(side, bot)));
+    // One that is as far away as a flight goes and does not shoot attacks nobody: the bot would walk back to it and
+    // flee again
+    bool const close = bot->GetExactDist2d(unit) < static_cast<float>(sPlayerbotAIConfig.Flee.EscapeYards) ||
+                       ShootsAt(unit, bot);
+    return LeftAloneBy(*state, close && (Threatens(unit, bot) || (side != unit && Threatens(side, bot))));
 }
 
 bool LeavesFlee(PlayerbotAI* botAI)

@@ -173,9 +173,45 @@ constexpr bool BeforeCreatures(Facts const& facts, bool current)
 }
 
 // A creature nearly dead is finished before a player that attacks (open-world fights VW7): turning away would leave it
-// on the bot. leftS: how long it lives under the damage of the bot's side
-constexpr float FINISH_CREATURE_S = 3.0f;  // [E]
-constexpr bool FinishesCreature(float leftS) { return leftS <= FINISH_CREATURE_S; }
+// on the bot. leftS: how long it lives under the damage of the bot's side, an estimate, so the player waits no longer
+// than FINISH_WAIT_MS (waitedMs)
+constexpr float FINISH_CREATURE_S = 3.0f;       // [E]
+constexpr std::uint32_t FINISH_WAIT_MS = 5000;  // [E]
+constexpr bool FinishesCreature(float leftS, std::uint32_t waitedMs)
+{
+    return leftS <= FINISH_CREATURE_S && waitedMs < FINISH_WAIT_MS;
+}
+
+// A player out of the bot's reach for a while (kited, or no way leads there) is left aside for the creatures on the
+// bot; after ASIDE_MS, or once he is in reach, he counts again
+struct Chase
+{
+    std::uint32_t outMs = 0;    // since when the bot, on him, has him out of reach, 0: it has not
+    std::uint32_t asideMs = 0;  // when it left him aside, 0: not
+    std::uint32_t readMs = 0;   // the last reading
+};
+constexpr std::uint32_t CHASE_GAP_MS = 2000;  // [E] not read for so long: the chase begins anew
+constexpr std::uint32_t CHASE_MS = 8000;   // [E]
+constexpr std::uint32_t ASIDE_MS = 10000;  // [E]
+constexpr bool OutOfReach(Chase& chase, float reachS, bool current, std::uint32_t nowMs)
+{
+    bool const gap = nowMs - chase.readMs >= CHASE_GAP_MS;
+    chase.readMs = nowMs;
+    if (reachS <= 0.0f)
+        chase.outMs = chase.asideMs = 0;
+    else if (!current || (gap && chase.outMs))
+        chase.outMs = 0;
+    else if (!chase.outMs)
+        chase.outMs = nowMs;
+    else if (nowMs - chase.outMs >= CHASE_MS)
+    {
+        chase.outMs = 0;
+        chase.asideMs = nowMs;
+    }
+    if (chase.asideMs && nowMs - chase.asideMs >= ASIDE_MS)
+        chase.asideMs = 0;
+    return chase.asideMs != 0;
+}
 
 constexpr int NONE = -1;
 

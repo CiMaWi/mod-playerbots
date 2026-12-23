@@ -42,6 +42,7 @@ struct Sight
     uint32 humanMs = 0;      // a person fights it since
     uint32 humanReadMs = 0;  // and still did then
     float healed = 0.0f;
+    TargetRules::Chase chase;
 };
 
 // What a big damage cooldown asks of an enemy player (CooldownRules::DecideForPlayer)
@@ -70,7 +71,9 @@ struct State
     uint32 sinceMs = 0;
     uint32 crossedMs = 0;  // its last step in this fight from a player to a creature or back, 0: none
     uint32 lastMs = 0;     // the last reading that still had it as the target
-    ObjectGuid left;       // the last player it left
+    ObjectGuid finished;   // the nearly dead creature a player waits for, and since when
+    uint32 finishedMs = 0;
+    ObjectGuid left;  // the last player it left
     uint32 leftMs = 0;
     uint32 sampleMs = 0;
 

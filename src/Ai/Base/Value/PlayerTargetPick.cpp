@@ -40,6 +40,8 @@ using TargetPick::Sight;
 using TargetPick::State;
 using TargetRules::Facts;
 
+constexpr uint32 FINISHED_KEEP_MS = 30000;
+
 constexpr uint32 SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 SPELL_NETHERSTORM_FLAG = 34976;
@@ -377,6 +379,7 @@ struct Candidates
 {
     std::vector<Unit*> players;  // the current target last
     bool creatures = false;      // at least one creature is left for today's pickers
+    bool onBot = false;          // one of them attacks the bot or its pet
     bool wished = false;         // one of them is ordered or marked: it keeps its force (VG.3)
     int current = TargetRules::NONE;
     Unit* currentUnit = nullptr;
@@ -422,6 +425,8 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
         if (!unit->IsPlayer())
         {
             candidates.creatures = true;
+            Unit const* const victim = unit->GetVictim();
+            candidates.onBot = candidates.onBot || victim == bot || (victim && victim == bot->GetPet());
             candidates.wished =
                 candidates.wished || Ordered(botAI, unit->GetGUID()) || MarkOf(botAI) == unit->GetGUID();
         }
@@ -449,6 +454,35 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     return candidates;
 }
 
+// The bot is on a creature that is about to die, and the player who waits for that has not waited too long (open world)
+bool Finishes(PlayerbotAI* botAI, State& state, Candidates const& candidates, uint32 nowMs)
+{
+    if (!candidates.creatures || !candidates.heldGuid || candidates.heldGuid.IsPlayer() ||
+        botAI->GetBot()->GetMap()->Instanceable())
+        return false;
+    float const leftS = botAI->GetAiObjectContext()->GetValue<float>("estimated lifetime", "current target")->Get();
+    if (leftS > TargetRules::FINISH_CREATURE_S)
+        return false;
+    // A creature that rises again keeps its guid
+    if (state.finished != candidates.heldGuid || getMSTimeDiff(state.finishedMs, nowMs) > FINISHED_KEEP_MS)
+    {
+        state.finished = candidates.heldGuid;
+        state.finishedMs = nowMs;
+        if (WorldLog::Active())
+            WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Target, "creature", "nearly_dead", leftS,
+                               {}, candidates.heldGuid.GetEntry());
+    }
+    return TargetRules::FinishesCreature(leftS, getMSTimeDiff(state.finishedMs, nowMs));
+}
+
+// Whether the bot leaves the player aside for the creatures on it: it could not come near him (open world)
+bool LeftAside(PlayerbotAI* botAI, State& state, Facts const& facts, bool current, uint32 nowMs)
+{
+    if (botAI->GetBot()->GetMap()->Instanceable())
+        return false;
+    return TargetRules::OutOfReach(SightOf(state, ObjectGuid(facts.unit), nowMs).chase, facts.reachS, current, nowMs);
+}
+
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
     state.players = false;
@@ -465,11 +499,6 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     bool const held = state.crossedMs && getMSTimeDiff(state.crossedMs, nowMs) < TargetRules::HOLD_MS &&
                       candidates.heldGuid && state.target == candidates.heldGuid;
     bool const onCreature = held && !candidates.heldGuid.IsPlayer();
-    bool const finishes =
-        candidates.creatures && candidates.heldGuid && !candidates.heldGuid.IsPlayer() &&
-        !botAI->GetBot()->GetMap()->Instanceable() &&
-        TargetRules::FinishesCreature(
-            botAI->GetAiObjectContext()->GetValue<float>("estimated lifetime", "current target")->Get());
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
@@ -493,9 +522,13 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
             return;
         }
         // An attack or a human's wish ends the hold on a creature, only the wish keeps the bot from finishing it
-        bool const before = (held && current && act) ||
-                            (TargetRules::BeforeCreatures(facts[i], current) && (!finishes || facts[i].human) &&
-                             (!onCreature || facts[i].onBot || facts[i].human));
+        // Without a creature on the bot a player is chased as long as it takes
+        bool const aside = LeftAside(botAI, state, facts[i], current && candidates.onBot, nowMs) &&
+                           !facts[i].human;
+        bool const before = !aside && ((held && current && act) ||
+                                       (TargetRules::BeforeCreatures(facts[i], current) &&
+                                        (!onCreature || facts[i].onBot || facts[i].human) &&
+                                        (facts[i].human || !Finishes(botAI, state, candidates, nowMs))));
         if (candidates.creatures && !before)
             continue;
         if (current)
@@ -513,6 +546,31 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
     state.margin = choice.margin;
+}
+
+// A turn from an enemy player to a creature in the open world. `on_bot`: that player attacks the bot, the bot could act
+// on it and nobody asked for the creature, yet the pick named no player, which it should. `other`: the pick was not
+// asked or named a player (a command, a script, a strategy's own creature)
+void NoteCreature(PlayerbotAI* botAI, State& state, Unit* creature, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    if (bot->GetMap()->Instanceable())
+        return;
+    char const* reason = "player_gone";
+    Unit* const player = botAI->GetUnit(state.target);
+    if (Ordered(botAI, creature->GetGUID()) || MarkOf(botAI) == creature->GetGUID())
+        reason = "ordered";
+    else if (player && player->IsAlive() && AttacksBot(bot, player) && !CombatTarget::InvalidCause(botAI, player))
+    {
+        Facts const facts = ActFactsOf(botAI, state, player, false, nowMs);
+        if (TargetRules::CanAct(facts))
+            reason = LeftAside(botAI, state, facts, false, nowMs) ? "out_of_reach"
+                     : state.answered && !state.players           ? "on_bot"
+                                                                  : "other";
+    }
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "creature", reason, creature->GetHealthPct(),
+                       {{"held", static_cast<float>(getMSTimeDiff(state.sinceMs, nowMs)) / 1000.0f}},
+                       creature->GetEntry());
 }
 }  // namespace
 
@@ -648,6 +706,8 @@ void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
     {
         state.left = state.target;
         state.leftMs = nowMs;
+        if (!target->IsPlayer() && WorldLog::Active())
+            NoteCreature(botAI, state, target, nowMs);
     }
 
     uint32 const heldMs = fresh ? 0 : getMSTimeDiff(state.sinceMs, nowMs);

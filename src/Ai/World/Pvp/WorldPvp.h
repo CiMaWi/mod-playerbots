@@ -75,8 +75,9 @@ bool HandleEnthusiasmCommand(ChatHandler* handler, PlayerbotAI* botAI, std::stri
 // Where a player target comes from, PossibleTargetsValue::AcceptUnit (the target list) and EnemyPlayerValue (the PvP
 // combat references), and where it is kept, InvalidTargetValue ("current target"): whether this bot, starting by the
 // rules, leaves `unit` alone (neither picks nor keeps it as its target): it left its fight by its enthusiasm (WP24) and
-// neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet); it answers
-// whoever does. O(1) for a bot that has not left
+// neither `unit` nor `unit`'s owner player attacks it (victim or selected target: the bot or its pet) from nearer than
+// a flight goes (`Flee.EscapeYards`) or shoots at it from there; it answers whoever does. O(1) for a bot that has not
+// left
 bool LeftAlone(PlayerbotAI* botAI, Unit* unit);
 // The "world pvp retreat" trigger (O(1), cached): the bot left its fight by its enthusiasm and an enemy player attacks
 // it, so it flees (FleeAttackersAction runs from its attackers)
