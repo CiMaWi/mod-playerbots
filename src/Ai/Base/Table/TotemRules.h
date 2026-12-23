@@ -17,7 +17,7 @@ constexpr std::uint32_t ONE_HIT_HEALTH = 200;  // [E] a totem with more health t
 constexpr float OWN_HURT_HEALTH_PCT = 60.0f;   // [E] a priest with less does not pay for a strike with health
 constexpr float NEAR_YD = 8.0f;                // [E] a totem that burns its surroundings counts more within this
 constexpr float MELEE_REACH_YD = 8.0f;         // [E] a melee bot is busy with a target within this
-constexpr float RANGED_REACH_YD = 36.0f;       // [E] and any other bot within this
+constexpr float RANGED_REACH_YD = 44.0f;       // [E] and any other bot within this, the longest range
 
 struct Sides
 {
