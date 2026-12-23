@@ -216,6 +216,24 @@ constexpr char const* TeleportRefusalWord(TeleportState const& state)
     return "cast_failed";  // the core's cast check refused (the row's value is its SpellCastResult)
 }
 
+// The next act of a class teleport leg (KD4a). A spell that opens a gate carries the bot only when it clicks the gate:
+// the gate goes before the cooldown, which runs as long as the gate stands
+enum class TeleportStep : std::uint8_t
+{
+    Wait,     // a cast under way, or no gate and the spell not ready yet
+    UseGate,  // the bot's own gate stands
+    Cast
+};
+
+constexpr TeleportStep NextTeleportStep(bool casting, bool gateStands, bool ready)
+{
+    if (casting)
+        return TeleportStep::Wait;
+    if (gateStands)
+        return TeleportStep::UseGate;
+    return ready ? TeleportStep::Cast : TeleportStep::Wait;
+}
+
 // The follower's act for the logs (the case's hold line, the selftest's traces)
 inline char const* ActWord(Act act)
 {
@@ -2751,14 +2769,20 @@ inline std::optional<Point> FreeWalkEnd(Trip& trip)
 // orb down lands 6.2 yd off its node (ends 16.6 yd apart), Shattrath's portal to the island 26 yd (19,170 yd away)
 constexpr float PORTAL_ARRIVAL_SHARE = 0.5f;  // a one-map portal's arrival reach: this share of its ends' yards
 
+// Within a one-map portal's arrival reach of its exit
+inline bool AtPortalExit(Leg const& leg, Point const& bot)
+{
+    return bot.mapId == leg.to.mapId &&
+           Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
+}
+
 inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
 {
     if (bot.mapId != leg.to.mapId)
         return false;
     if (leg.from.mapId != leg.to.mapId)
         return true;
-    return used &&
-           Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
+    return used && AtPortalExit(leg, bot);
 }
 
 // World PvP WP67a: the walk leg's waypoints from the one in hand on that `gone` names count as reached: one in the
