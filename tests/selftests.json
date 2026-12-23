@@ -1332,6 +1332,13 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "pvp-record-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-record: \\d+ passed, 0 failed"
+        },
+        {
             "file": "pvp-test-roster-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"

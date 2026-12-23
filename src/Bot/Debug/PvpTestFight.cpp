@@ -97,6 +97,8 @@ bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& erro
     return !side.Members.empty();
 }
 
+constexpr uint32 SPELL_SPIRIT_OF_REDEMPTION = 27827;
+
 // The place of one bot at the fight spot: side A in front of the spot, side B behind it, facing each other
 struct Spot
 {
@@ -175,6 +177,10 @@ public:
         if (!botAI || !botAI->IsPvpTestCounting())
             return;
 
+        // VT6: the core counts a priest as dead from the form's start, and calls no death hook until its end
+        if (aura->GetId() == SPELL_SPIRIT_OF_REDEMPTION)
+            botAI->AddPvpTestDeath(true);
+
         Unit* caster = aura->GetCaster();
         if (!caster || caster == unit || !caster->IsHostileTo(unit))
             return;
@@ -198,12 +204,20 @@ class PvpTestFightPlayerScript : public PlayerScript
 {
 public:
     PvpTestFightPlayerScript()
-        : PlayerScript("PvpTestFightPlayerScript", {PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_DUEL_END}),
+        : PlayerScript("PvpTestFightPlayerScript",
+                       {PLAYERHOOK_ON_PVP_KILL, PLAYERHOOK_ON_DUEL_END, PLAYERHOOK_ON_PLAYER_JUST_DIED}),
           _stats(PvpTestFightStats::Instance())
     {
     }
 
     void OnPlayerPVPKill(Player* killer, Player* killed) override { _stats.OnKill(killer, killed); }
+
+    // VT6: arena and open-world matches alike; it comes before the arena's win check
+    void OnPlayerJustDied(Player* player) override
+    {
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
+            botAI->AddPvpTestDeath();
+    }
 
     void OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType type) override
     {
@@ -567,6 +581,12 @@ void PvpTestFightJob::Update(uint32 diff)
     _stageMs += diff;
     _totalMs += diff;
     _tickMs += diff;
+    if (_stage == Stage::Fight && _phase == Phase::Active)
+    {
+        ++_fightTicks;
+        _fightTickSumMs += diff;
+    }
+
     if (_tickMs < TickIntervalMs)
         return;
 
@@ -1060,6 +1080,8 @@ void PvpTestFightJob::CaptureStats()
             bot.Casts = counters.Executed;
             bot.Cc = counters.Cc;
             bot.Tactics = counters.Tactics;
+            PvpTestTakeEndFacts(bot, counters, _totalMs - _fightStartMs);
+            PvpTestReadEndState(bot, player);
         }
     }
 }
@@ -1179,6 +1201,7 @@ PvpTestMatchRecord PvpTestFightJob::BuildRecord() const
     record.Reason = _result.Reason;
     record.FailedStage = _result.FailedStage;
     record.FightMs = _result.FightMs;
+    record.TickMs = PvpTestRecordRules::MeanTickMs(_fightTickSumMs, _fightTicks);
     record.TotalMs = _result.TotalMs ? _result.TotalMs : _totalMs;
     if (record.Outcome.empty())
     {
