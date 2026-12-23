@@ -4,6 +4,8 @@
  * or (at your option) any later version.
  */
 
+#include <algorithm>
+
 #include "BattlegroundEY.h"
 #include "GameObject.h"
 #include "MapSide.h"
@@ -27,6 +29,9 @@ constexpr std::array<Point, EY_POINTS_MAX> TOWERS = {Point{2044.173f, 1727.503f}
 constexpr std::array<float, EY_POINTS_MAX + 1> INCOME = {0.0f, 0.5f, 1.0f, 2.5f, 5.0f};
 // A flag a minute is worth as much as a tower or two
 constexpr float FLAGS_COUNT = 1.6f;
+// In the opening the group for a third tower takes the road past the northern ones: the other leads through the middle,
+// where it is drawn into the fight for the flag and arrives late
+constexpr float NORTH_FIRST = 1.1f;
 // A tower is worth this much of a detour for each enemy known there less than at another
 constexpr float YARDS_PER_FOE = 60.0f;
 
@@ -85,6 +90,10 @@ public:
         Flag& flag = state.Flags.front();
         if (flag.CarriedBy == Side::Us)
             flag.CarryTo = SafestTower(state, flag.At);
+        if (_rules[team].Variant == 1 &&
+            std::ranges::all_of(state.Places, [](Place const& place) { return place.Owner == Side::Nobody; }))
+            for (PlaceId const tower : {POINT_FEL_REAVER, POINT_MAGE_TOWER})
+                state.Places[tower].Worth = NORTH_FIRST;
         return _rules[team];
     }
 
