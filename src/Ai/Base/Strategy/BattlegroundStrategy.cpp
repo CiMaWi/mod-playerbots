@@ -149,7 +149,8 @@ void IsleStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void StrandStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
-    triggers.push_back(new TriggerNode("bg active", {NextAction("strand task", ACTION_MOVE + 8.0f)}));
+    // Its defenders have work to do before the round runs
+    triggers.push_back(new TriggerNode("in Battleground", {NextAction("strand task", ACTION_MOVE + 8.0f)}));
 }
 
 void WarStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)

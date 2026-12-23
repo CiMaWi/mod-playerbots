@@ -37,7 +37,8 @@ Wintergrasp::Field War(bool attack)
 
     std::array<float, Wintergrasp::LINES> const x = {5163, 5279, 5397};
     for (int i = 0; i < Wintergrasp::LINES; ++i)
-        field.Lines[i] = {{x[i], 2841}, {x[i] - 45, 2841}, {x[i] + 25, 2841}, {x[i], 2820}, i < 2 ? 2 : 0};
+        field.Lines[i] = {{x[i], 2841},      {x[i] - 45, 2841}, {x[i] - 260, 2900},
+                          {x[i] + 25, 2841}, {x[i], 2820},      i < 2 ? 2 : 0};
 
     field.Towers = {{{{4557, 3624}}, {{4398, 2822}}, {{4459, 1944}}}};
     field.KeepBuilder = {5392, 2708};
@@ -121,13 +122,20 @@ void TestCrews()
     field.EnginesLeft = 0;
     state.Members[10].Drives = true;
     Hold(state, 10, TaskKind::Crew, 0);
-    field.Lead = Point{5050, 2700};
+    field.Lead = Point{5080, 2780};
     tasks = Wintergrasp::Tasks(state, field);
     Task const* const company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
     Check(Find(tasks, TaskKind::Crew, 0)->Wanted == 1 && AssignTasks(state, tasks)[10] != NO_TASK &&
               tasks[AssignTasks(state, tasks)[10]].Key.Kind == TaskKind::Crew,
           "a driver keeps the engine");
-    Check(company && company->At.X == 5050 && company->Wanted >= 20, "the rest goes with the engines");
+    SideState visited = state;
+    visited.Members[20].Human = true;
+    visited.Members[20].At = Find(tasks, TaskKind::Crew, 0)->At;
+    std::vector<int> const beside = AssignTasks(visited, tasks);
+    Check(beside[10] != NO_TASK && tasks[beside[10]].Key.Kind == TaskKind::Crew,
+          "a driver keeps the engine when a person stands beside the builder");
+    Check(company && company->At.X < 5080 && company->At.X > 5030 && company->Wanted >= 15,
+          "the rest goes behind the engines");
     for (Wintergrasp::Workshop& workshop : field.Workshops)
         workshop.Owner = Side::Them;
     Check(Doing(state, Wintergrasp::Tasks(state, field), TaskKind::Crew) == 1,
@@ -136,6 +144,87 @@ void TestCrews()
     field.Lines[0].Broken = true;
     Check(Find(Wintergrasp::Tasks(state, field), TaskKind::Crew, 0)->DriveTo->X == field.Lines[1].Before.X,
           "the next line once the gate is down");
+}
+
+// Engines and their company go to the gate together
+void TestMuster()
+{
+    Wintergrasp::Field field = War(true);
+    field.Workshops[0].Owner = Side::Us;
+    Point const muster = field.Lines[0].Muster;
+    SideState state = Army(40, {4949, 2432});
+    for (int i = 0; i < 6; ++i)
+        state.Members[i].Abilities |= ABILITY_BUILDS;
+
+    auto const drive = [&](int member)
+    {
+        state.Members[member].Drives = true;
+        state.Members[member].Holds = TaskKey{TaskKind::Crew, 0};
+        state.Members[member].At = muster;
+    };
+    auto const waits = [&]
+    {
+        auto const tasks = Wintergrasp::Tasks(state, field);
+        bool const gathers = Find(tasks, TaskKind::Escort, Wintergrasp::LINE)->At.X == muster.X;
+        bool const holds = Find(tasks, TaskKind::Crew, 0)->WaitsAt.has_value();
+        Check(gathers == holds, "engines and company gather at the same time");
+        return holds;
+    };
+    for (int i = 10; i < 20; ++i)
+        state.Members[i].At = muster;
+
+    drive(0);
+    drive(1);
+    field.Lead = muster;
+    Check(waits(), "two engines wait for a third");
+    drive(2);
+    Check(!waits(), "three go with their company");
+    state.Members[10].At = state.Home;
+    Check(waits(), "not without it");
+    state.Enemies = [&](Point const& at) { return at.Y > 3300 && at.X > 4900 ? Crowd{25} : Crowd(); };
+    Check(!waits(), "nor do they wait while most of the enemy are elsewhere");
+    Check(!Find(Wintergrasp::Tasks(state, field), TaskKind::Take, 1), "who are left alone there");
+    state.Enemies = [](Point const&) { return Crowd(); };
+    for (int i = 3; i < 6; ++i)
+        drive(i);
+    Check(!waits(), "but many engines need no company");
+    for (int i = 3; i < 6; ++i)
+    {
+        state.Members[i].Drives = false;
+        state.Members[i].Holds.reset();
+        state.Members[i].At = state.Home;
+    }
+    state.Members[10].At = field.Lines[0].Before;
+    Check(!waits(), "those who are at the gate already count");
+    state.Members[10].At = muster;
+    field.Lead = muster;
+    state.Members[2].Drives = false;
+    state.Members[2].Holds.reset();
+    field.EnginesLeft = 0;
+    Check(!waits(), "nobody waits for an engine that cannot be built");
+}
+
+// A lone engine at a southern tower is hunted
+void TestTowers()
+{
+    Wintergrasp::Field field = War(true);
+    SideState state = Army(40, {4949, 2432});
+    constexpr int middle = Wintergrasp::TOWER + 1;
+    auto const find = [&](TaskKind kind)
+    {
+        static std::vector<Task> tasks;
+        tasks = Wintergrasp::Tasks(state, field);
+        return Find(tasks, kind, middle);
+    };
+    Check(!find(TaskKind::Guard) && !find(TaskKind::HuntEngine), "a whole tower needs nobody");
+    field.Towers[1].Damaged = true;
+    Check(find(TaskKind::Guard) && find(TaskKind::Guard)->Wanted == 4, "some ride to a tower that is shot at");
+    state.Members[5].At = {4400, 2800};
+    Check(find(TaskKind::Guard)->Wanted == 1, "one stays while no engine is there");
+    field.TheirEngines = {{4420, 2780}};
+    Check(find(TaskKind::HuntEngine) && find(TaskKind::HuntEngine)->Wanted == 4, "the engine there is hunted");
+    field.Towers[1].Broken = true;
+    Check(!find(TaskKind::HuntEngine), "a broken one is lost");
 }
 
 void TestRank()
@@ -152,7 +241,7 @@ void TestRank()
     state.Members[3].Abilities = ABILITY_BUILDS;
     tasks = Wintergrasp::Tasks(state, field);
     company = Find(tasks, TaskKind::Escort, Wintergrasp::LINE);
-    Check(company && company->At.Y == field.Workshops[0].Builder.Y, "they wait for the engine that is built");
+    Check(company && company->At.X == field.Lines[0].Muster.X, "they ride ahead to where the engines will gather");
 }
 
 void TestDefence()
@@ -216,34 +305,39 @@ void TestWays()
 
     bool allArrive = true;
     bool allNear = true;
-    for (Point const& from : places)
-        for (Point const& to : places)
-        {
-            constexpr int most = 200;
-            constexpr float stride = 60.0f;
-            constexpr float farthest = 480.0f;
-            Point at = from;
-            FarWalk walk;
-            int steps = 0;
-            for (; steps < most && Straight(at, to) > stride; ++steps)
+    bool allDry = true;
+    for (bool const dry : {false, true})
+        for (Point const& from : places)
+            for (Point const& to : places)
             {
-                std::optional<Stop> const next = walk.Next(at, to);
-                Point const& goal = next ? next->At : to;
-                float const yards = Straight(at, goal);
-                allNear = allNear && yards <= farthest;
-                float const part = std::min(1.0f, stride / yards);
-                at = {at.X + (goal.X - at.X) * part, at.Y + (goal.Y - at.Y) * part};
+                constexpr int most = 200;
+                constexpr float stride = 60.0f;
+                constexpr float farthest = 480.0f;
+                Point at = from;
+                FarWalk walk;
+                int steps = 0;
+                for (; steps < most && Straight(at, to) > stride; ++steps)
+                {
+                    std::optional<Stop> const next = walk.Next(at, to, dry);
+                    allDry &= !dry || !next ||
+                              (next->At.X != WAY_STOPS[RIVER].At.X && next->At.X != WAY_STOPS[RIVER_WEST].At.X);
+                    Point const& goal = next ? next->At : to;
+                    float const yards = Straight(at, goal);
+                    allNear = allNear && yards <= farthest;
+                    float const part = std::min(1.0f, stride / yards);
+                    at = {at.X + (goal.X - at.X) * part, at.Y + (goal.Y - at.Y) * part};
+                }
+                allArrive = allArrive && steps < most;
             }
-            allArrive = allArrive && steps < most;
-        }
     Check(allArrive, "the stops lead from everywhere to everywhere");
     Check(allNear, "what is searched for is near enough");
-    Check(!FarWalk().Next({4949, 2432}, {4990, 2540}), "a near place needs no stop");
+    Check(allDry, "no engine is sent into the river");
+    Check(!FarWalk().Next({4949, 2432}, {4990, 2540}, false), "a near place needs no stop");
 
     FarWalk walk;
-    std::optional<Stop> const first = walk.Next({4391, 3304}, {4949, 2432});
+    std::optional<Stop> const first = walk.Next({4391, 3304}, {4949, 2432}, false);
     walk.Lose();
-    std::optional<Stop> const second = walk.Next({4391, 3304}, {4949, 2432});
+    std::optional<Stop> const second = walk.Next({4391, 3304}, {4949, 2432}, false);
     Check(first && second && first->At.X != second->At.X, "a stop without a way is given up for another");
 }
 }  // namespace
@@ -252,6 +346,8 @@ int main()
 {
     TestAttackStart();
     TestCrews();
+    TestMuster();
+    TestTowers();
     TestRank();
     TestDefence();
     TestRelic();

@@ -29,6 +29,7 @@ private:
     bool Man(BgSide::Point const& guns);
     bool Hunt(BgSide::Task const& task);
     bool GoTo(BgSide::Point const& at, float near);
+    bool SwimTo(BgSide::Wintergrasp::Stop const& stop);
     bool Hop(Position const& edge, Position const& down);
     bool IsGateWhole(Unit const& mover);
     // Over or through the fortress's walls while they stand. Empty: no wall is in the way

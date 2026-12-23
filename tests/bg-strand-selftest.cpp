@@ -34,7 +34,7 @@ Strand::Field Round(bool attack)
     std::array<Point, Strand::GATES> const at = {
         {{1000, 100}, {1000, -100}, {800, 100}, {800, -100}, {600, 0}, {400, 0}}};
     for (int i = 0; i < Strand::GATES; ++i)
-        field.Gates[i] = {at[i], {at[i].X + 40, at[i].Y}, {at[i].X - 40, at[i].Y}, at[i], 2};
+        field.Gates[i] = {at[i], {at[i].X + 100, at[i].Y}, {at[i].X + 40, at[i].Y}, {at[i].X - 40, at[i].Y}, at[i], 2};
 
     field.Graveyards = {{{{900, 150}}, {{900, -150}}, {{700, 0}}}};
     field.Parks = {{{{1200, 100}}, {{1200, -100}}, {{950, 200}}, {{950, -200}}}};
@@ -91,6 +91,28 @@ void TestAttack()
     Check(!Find(tasks, TaskKind::CarryBomb, 0), "with engines nobody carries bombs");
     Check(Hands(tasks) == 15, "everybody has something to do");
 
+    Strand::Rules twoLanes;
+    twoLanes.SecondLaneHands = 4;
+    tasks = Strand::Tasks(state, field, twoLanes);
+    Check(Find(tasks, TaskKind::Guard, 1) && Find(tasks, TaskKind::Escort, 0)->Wanted == 7,
+          "a few keep the other lane busy when asked to");
+    tasks = Strand::Tasks(state, field);
+    company = Find(tasks, TaskKind::Escort, 0);
+
+    Strand::Rules inCompany;
+    inCompany.CompanyHands = 8;
+    tasks = Strand::Tasks(state, field, inCompany);
+    Check(Find(tasks, TaskKind::Escort, 0)->WaitsAt && Find(tasks, TaskKind::Crew, Strand::PARK)->DriveTo->X == 1100,
+          "the company gathers, and the engines wait for it");
+    for (int i = 0; i < 3; ++i)
+        state.Members[i].At = {1040, 100};
+
+    Check(!Find(Strand::Tasks(state, field, inCompany), TaskKind::Escort, 0)->WaitsAt,
+          "who is there gets help at once");
+    state = Army(15, {1200, 0});
+    tasks = Strand::Tasks(state, field);
+    company = Find(tasks, TaskKind::Escort, 0);
+
     state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.Y > 0 ? 3 : 0), 0, 0, 0}; };
     Check(Find(Strand::Tasks(state, field), TaskKind::Escort, 1), "the lane with fewer defenders");
     state.Members[0].Holds = company->Key;
@@ -138,6 +160,33 @@ void TestDefence()
     Task const* const hunt = Find(tasks, TaskKind::HuntEngine, 1);
     Check(hunt && hunt->Wanted == 5 && hunt->At.Y == -90, "a third hunts the one nearest to the gate");
     Check(Hands(tasks) == 15, "everybody has something to do");
+
+    Check(second && second->At.Y == -90 && second->WaitsAt->X == 960, "its guards gather behind it and go out");
+    Strand::Rules sally;
+    sally.SallyHands = 0;
+    sally.SalliesOut = false;
+    Check(Find(Strand::Tasks(state, field, sally), TaskKind::Guard, 1)->At.X == 960, "or wait behind it");
+    sally.SalliesOut = true;
+    sally.HunterShare = 1;
+    tasks = Strand::Tasks(state, field, sally);
+    Check(Find(tasks, TaskKind::HuntEngine, 1)->Wanted == 15, "or everybody goes for the engine");
+    sally.HunterShare = 3;
+    Check(Find(Strand::Tasks(state, field, sally), TaskKind::Guard, 1)->At.Y == -90, "or the guards meet it");
+    sally.SallyHands = 9;
+    state.Enemies = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X == 1040 ? 8 : 0), 0, 0, 0}; };
+    tasks = Strand::Tasks(state, field, sally);
+    Check(Find(tasks, TaskKind::HuntEngine, 1)->WaitsAt && Find(tasks, TaskKind::Guard, 1)->WaitsAt,
+          "they gather behind the gate first");
+    for (int i = 0; i < 9; ++i)
+        state.Members[i].At = field.Gates[1].Behind;
+
+    Check(!Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt, "and go when enough are there");
+    state.Members[0].At = {800, 0};
+    Check(Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt.has_value(), "one more than they");
+    state.Enemies = [](Point const&) { return Crowd(); };
+    Check(!Find(Strand::Tasks(state, field, sally), TaskKind::HuntEngine, 1)->WaitsAt, "few when few are seen");
+    for (Member& member : state.Members)
+        member.At = {800, 0};
 
     field.TheirEngines.clear();
     field.Gates[1].State = Strand::GateState::Broken;
