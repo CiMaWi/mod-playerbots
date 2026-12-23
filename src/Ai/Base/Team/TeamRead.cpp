@@ -72,46 +72,59 @@ bool Shields(uint32 spellId)
                                });
 }
 
-// The buffs of a strong defence or an immunity, every rank
-std::vector<uint32> const& DefenceAuras()
+// Buffs of a kind of tool, every rank, by the class that may show them: its own tools and what a mate puts on it
+struct Buffs
 {
-    static std::vector<uint32> const auras = []
-    {
-        std::vector<uint32> found;
-        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
-            if (row.kinds & (EnemyPictureRules::Defence | EnemyPictureRules::Immunity))
-                for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
-                    if ((row.kinds & EnemyPictureRules::Immunity) || Shields(rank))
-                        found.push_back(rank);
-        return found;
-    }();
-    return auras;
-}
+    std::array<std::vector<uint32>, MAX_CLASSES> of;
 
-bool Defended(Unit const* unit)
+    template <typename Take>
+    Buffs(uint32 kinds, Take take)
+    {
+        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
+            if (row.kinds & kinds)
+                for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
+                    if (take(row, rank))
+                        for (uint32 shower = 1; shower < MAX_CLASSES; ++shower)
+                            if (row.playerClass == EnemyPictureRules::AnyClass || row.playerClass == shower ||
+                                OnMates(rank))
+                                of[shower].push_back(rank);
+    }
+
+    static bool OnMates(uint32 spellId)
+    {
+        SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellId);
+        return info && std::any_of(info->Effects.begin(), info->Effects.end(), [](SpellEffectInfo const& effect)
+                                   { return effect.IsEffect() && effect.TargetA.GetTarget() != TARGET_UNIT_CASTER; });
+    }
+
+    template <typename Shows>
+    bool Any(Player const* player, Shows shows) const
+    {
+        std::vector<uint32> const& own = of[player->getClass()];
+        return std::any_of(own.begin(), own.end(), shows);
+    }
+};
+
+// A strong defence or an immunity
+bool Defended(Player const* player)
 {
-    std::vector<uint32> const& auras = DefenceAuras();
-    return std::any_of(auras.begin(), auras.end(), [unit](uint32 spellId) { return unit->HasAura(spellId); });
+    static Buffs const buffs(EnemyPictureRules::Defence | EnemyPictureRules::Immunity,
+                             [](EnemyPictureRules::ToolRow const& row, uint32 spellId)
+                             { return (row.kinds & EnemyPictureRules::Immunity) || Shields(spellId); });
+    return buffs.Any(player, [player](uint32 spellId) { return player->HasAura(spellId); });
 }
 
 // A burst of its own: Bloodlust and Heroism show on the whole team and count for the one who cast them
 bool Bursts(Player const* player)
 {
-    static std::vector<uint32> const auras = []
-    {
-        std::vector<uint32> found;
-        for (EnemyPictureRules::ToolRow const& row : EnemyPictureRules::TOOLS)
-            if (row.kinds & EnemyPictureRules::Burst)
-                for (uint32 rank = row.spell; rank; rank = sSpellMgr->GetNextSpellInChain(rank))
-                    found.push_back(rank);
-        return found;
-    }();
-    return std::any_of(auras.begin(), auras.end(),
-                       [player](uint32 spellId)
-                       {
-                           bool const shared = spellId == 2825 || spellId == 32182;
-                           return player->HasAura(spellId, shared ? player->GetGUID() : ObjectGuid::Empty);
-                       });
+    static Buffs const buffs(EnemyPictureRules::Burst,
+                             [](EnemyPictureRules::ToolRow const&, uint32 /*spellId*/) { return true; });
+    return buffs.Any(player,
+                     [player](uint32 spellId)
+                     {
+                         bool const shared = spellId == 2825 || spellId == 32182;
+                         return player->HasAura(spellId, shared ? player->GetGUID() : ObjectGuid::Empty);
+                     });
 }
 
 bool ShowsProc(Player const* player)
