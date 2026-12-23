@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -341,9 +342,10 @@ CcRowMask CcInstantRows(Player* bot, CcBotState const& state, CcRowMask rows)
 }
 
 // The enemy player ControlChoice.h picks among "fight enemies", by what the bot sees of them. A target other than the
-// bot's own is kept CC_TARGET_KEEP_MS
+// bot's own is kept CC_TARGET_KEEP_MS. With `farther` it is a wish: the bot would walk so many yards for it and into
+// its sight
 CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, CcParams const& params,
-                            CcRowMask comboMask, uint32 nowMs)
+                            CcRowMask comboMask, uint32 nowMs, std::optional<float> farther = std::nullopt)
 {
     Group* const group = bot->GetGroup();
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
@@ -391,7 +393,8 @@ CcTargetPick CcChooseTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, 
 
         CcPickInput input = CcInputFor(bot, state, params, unit, rows, nowMs);
         input.TeamDotOn = use == ControlChoice::Use::Solid;
-        return PickCc(input, state.Spells, params) != CC_NO_ROW && Steering::SeesToAct(bot, unit);
+        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther.value_or(0.0f));
+        return PickCc(input, state.Spells, params) != CC_NO_ROW && (farther || Steering::SeesToAct(bot, unit));
     };
     ControlChoice::Choice const choice = ControlChoice::Choose(enemies, kept, lands);
     if (choice.job == ControlChoice::Job::Kill)
@@ -1198,18 +1201,36 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     if (!ready)
         return {};
 
+    // The same choice as the trigger's, or the bot would walk for an enemy it then leaves alone
+    state.ReadyMask = ready;
+    bool const chosen = Tune::Value(botAI, Tune::Key::CcChoice, true);
+    CcParams params = state.Params;
+    if (chosen)
+        params.MinExpectedMs = std::min(params.MinExpectedMs, CC_WORTH_MS);
     CcTargetPick pick;
-    float const reach = CcLongestReach(state, ready);
     if (!CcMoonTarget(botAI, bot, pick))
     {
-        pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach);
-        if (!pick.unit)
-            pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach + farther);
+        float const reach = CcLongestReach(state, ready);
+        // First what the trigger itself takes from here, then one in reach out of sight, then one the walk brings near
+        for (std::optional<float> const more : {std::optional<float>{}, std::optional{0.0f}, std::optional{farther}})
+        {
+            if (pick.unit)
+                break;
+            if (chosen)
+                pick = CcChooseTarget(botAI, bot, state, params, comboMask, nowMs, more);
+            else
+                pick.unit = CcStrongestTarget(botAI, bot, state, nowMs, reach + more.value_or(0.0f));
+        }
     }
     Unit* const target = pick.unit;
-    CcParams const& params = state.Params;
     if (!target || CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) || CcImmuneAll(target) ||
         CcUnitControlled(target) || CcTeamBehind(bot, params) || CcHealerNeeded(bot))
+        return {};
+
+    ready = CcRowsFor(ready, pick.use);
+    if (chosen && !pick.onMoon)
+        ready = CcRowsThatTake(ready, state, target);
+    if (!ready)
         return {};
 
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
@@ -1219,7 +1240,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     bool const killWindow =
         current && current != target && current->IsAlive() && current->GetHealthPct() <= CC_KILL_WINDOW_PCT;
-    if (!underway && CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
+    bool const holdable = !underway && pick.use != ControlChoice::Use::Stay;
+    if (holdable && CcHolds(params, state.ReadySinceMs ? nowMs - state.ReadySinceMs : 0, killWindow))
         return {};
 
     CcPickInput input;
@@ -1232,8 +1254,9 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     input.Rooted = target->HasUnitState(UNIT_STATE_ROOT);
     input.ControlOnly = pick.onMoon;
     input.TeamDotOn =
-        config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
-        botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
+        pick.use == ControlChoice::Use::Solid ||
+        (config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
+         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot));
     if (params.DrAware)
         input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);
 
@@ -1242,7 +1265,8 @@ CcWished CcWish(PlayerbotAI* botAI, float farther, bool underway)
     float const between = bot->GetExactDist(target) - input.DistanceYards;
     if (row == CC_NO_ROW)
     {
-        input.DistanceYards = 0.0f;
+        // Only a row the walk brings into reach, not a better one of short range
+        input.DistanceYards = std::max(0.0f, input.DistanceYards - farther);
         row = PickCc(input, state.Spells, params);
     }
 
