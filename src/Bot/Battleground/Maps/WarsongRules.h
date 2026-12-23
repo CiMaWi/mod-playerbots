@@ -55,6 +55,36 @@ struct CarrierSpot
     uint32_t SinceMs = 0;
 };
 
+constexpr float CHASE_YARDS = 40.0f;
+
+// Who is around a carrier on its way
+struct Chase
+{
+    int Enemies = 0;
+    int Mates = 0;
+    float OwnHealth = 100.0f;
+    float EnemyHealth = 100.0f;  // of the last one counted
+    float HomeYards = 0.0f;      // that are left
+    bool IsHit = false;          // the enemy is after the carrier
+};
+
+// A carrier does not outrun one who hits it from behind: alone with that one and healthy enough it fights, unless it is
+// nearly there. `before`: it does already, and goes on until it is losing
+inline bool Turns(Chase const& chase, bool before)
+{
+    constexpr float nearlyThere = 80.0f;
+    constexpr float least = 50.0f;
+    constexpr float leastInFight = 25.0f;
+    constexpr float behind = 25.0f;  // percent of health the enemy may have more
+    if (chase.Enemies != 1 || chase.Mates || !chase.IsHit)
+        return false;
+
+    if (before)
+        return chase.OwnHealth >= leastInFight || chase.OwnHealth >= chase.EnemyHealth;
+
+    return chase.HomeYards > nearlyThere && chase.OwnHealth >= least && chase.OwnHealth + behind >= chase.EnemyHealth;
+}
+
 // Whether the carrier can bring the flag in now, or our own flag is home by the time the carrier is there
 inline bool ScoresSoon(SideState const& state, Flag const& ours, Point const& carrier)
 {

@@ -149,6 +149,7 @@ struct Task
     uint8_t Lane = ANY_LANE;    // the way across the field the whole group takes
     std::optional<Point> WaitsAt;  // for the rest of its group, before it sets out
     bool Tools = false;         // the carrier uses its class's own means on the run
+    bool Turns = false;         // the carrier fights a lone pursuer
     bool Sticks = false;        // an escort leaves its own fight when its carrier goes on
     float Worth = 0.0f;
     bool Together = false;  // go in as a group

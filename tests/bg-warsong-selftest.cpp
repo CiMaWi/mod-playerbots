@@ -203,6 +203,18 @@ void TestTasks()
             "our flag falls: the hunters stay on it");
     Check(wanted({}, EVEN, TaskKind::Recover, FlagState::Dropped) == 2, "with one flag out two are enough for it");
 }
+
+void TestChase()
+{
+    auto const turns = [](int enemies, int mates, float own, float enemy, float home, bool before = false)
+    { return Turns({enemies, mates, own, enemy, home, true}, before); };
+    Check(turns(1, 0, 90, 100, 300), "alone with one behind it turns");
+    Check(!turns(2, 0, 90, 100, 300) && !turns(1, 1, 90, 100, 300), "not on two, not with a mate there");
+    Check(!turns(1, 0, 90, 100, 50), "nearly there it runs");
+    Check(!turns(1, 0, 40, 60, 300) && !turns(1, 0, 60, 100, 300), "nor when it would lose");
+    Check(turns(1, 0, 40, 60, 300, true) && !turns(1, 0, 20, 60, 300, true), "it ends the fight unless it is losing");
+    Check(!Turns({1, 0, 90, 100, 300, false}, false), "one who is after somebody else is no pursuer");
+}
 }  // namespace
 
 int main()
@@ -211,6 +223,7 @@ int main()
     TestSpots();
     TestNumbers();
     TestTasks();
+    TestChase();
     std::printf("bg-warsong selftest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
