@@ -54,13 +54,13 @@ struct Field
 struct Rules
 {
     int MineHands = 0;  // two of a side for a point a minute, and a mine is full of their miners
-    int MiddleHands = 2;
+    int MiddleHands = 5;
     int TowerHands = 6;  // stay at a tower of theirs until it burns
     int GraveyardHands = 4;
     int RecallHands = 5;  // the fewest that ride back to a place of ours
-    int CaptainHands = 20;
+    int CaptainHands = 13;
     int CaptainLeast = 8;             // gathered before his house, then they go in: he kills fewer one by one
-    int CaptainGuards = 10;           // ride back when ours calls and nobody has seen how many are there; 0: never
+    int CaptainGuards = 0;            // ride back when ours calls and nobody has seen how many are there; 0: never
     int Healers = 3;                  // with those who go for a captain or a boss
     int TowersForBoss = 2;            // burnt before the boss is worth a try: each takes strength from him
     size_t Window = 2;                // so many of their places are attacked at a time

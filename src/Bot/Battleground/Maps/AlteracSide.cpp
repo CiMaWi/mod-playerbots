@@ -37,17 +37,10 @@ constexpr std::array<std::array<BG_AV_Nodes, 7>, PVP_TEAMS_COUNT> BUILT = {
      {BG_AV_NODES_ICEBLOOD_GRAVE, BG_AV_NODES_ICEBLOOD_TOWER, BG_AV_NODES_TOWER_POINT, BG_AV_NODES_FROSTWOLF_GRAVE,
       BG_AV_NODES_FROSTWOLF_ETOWER, BG_AV_NODES_FROSTWOLF_WTOWER, BG_AV_NODES_FROSTWOLF_HUT}}};
 
-MapRules AlteracRules()
-{
-    MapRules rules;
-    rules.Company = 10;
-    return rules;
-}
-
 class AlteracSide : public BattlegroundSide
 {
 public:
-    AlteracSide() : BattlegroundSide(AlteracRules()) {}
+    AlteracSide() : BattlegroundSide(MapRules()) {}
 
     bool Watch(Battleground const& bg, uint32 nowMs) override
     {
@@ -179,14 +172,10 @@ private:
             case 3:
                 rules.TowersFirst = true;
                 break;
-            case 4:  // the numbers before the tuning rounds, with company:0
-                rules.MiddleHands = 5;
-                rules.CaptainHands = 13;
-                rules.CaptainGuards = 0;
-                break;
-            case 5:  // one of their places after the other, and all who are free stay at the fresh one
-                rules.Window = 1;
-                rules.FirmYards = 1.0f;
+            case 5:  // more for the captains, fewer in the middle, with company:10
+                rules.MiddleHands = 2;
+                rules.CaptainHands = 20;
+                rules.CaptainGuards = 10;
                 break;
             default:
                 break;
