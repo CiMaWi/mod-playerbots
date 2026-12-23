@@ -35,6 +35,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
+#include "HinderRules.h"
 #include "Map.h"
 #include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
@@ -572,6 +573,31 @@ void RecordLeave(Player* bot, BotEnthusiasm const& state, double value, uint32 a
                        attackers ? REASON_FLED : REASON_RESUMED, static_cast<float>(value), alternatives, 0);
 }
 
+// Whether the bot gets away from every enemy player it sees attacking it (FleeRules::GetsAway); true when nobody does.
+// A walk over the bot's PvP combat references, asked only below the flee threshold
+bool GetsAway(Player* bot)
+{
+    bool const slowed = bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+    for (auto const& [guid, reference] : bot->GetCombatManager().GetPvPCombatRefs())
+    {
+        Unit* const other = reference->GetOther(bot);
+        Player* const enemy = other ? other->ToPlayer() : nullptr;
+        if (!enemy || !enemy->IsAlive() || enemy->GetTeamId() == bot->GetTeamId() || enemy->GetMap() != bot->GetMap() ||
+            (!Threatens(enemy, bot) && !ShootsAt(enemy, bot)) || !bot->CanSeeOrDetect(enemy))
+            continue;
+        FleeRules::Pursuer pursuer;
+        pursuer.yards = bot->GetExactDist2d(enemy);
+        pursuer.atHand =
+            HinderRules::PursuerOf(enemy->getClass(), enemy->IsInFeralForm(), false) == HinderRules::Pursuer::Contact;
+        pursuer.helpless = enemy->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
+        pursuer.rooted = enemy->HasUnitState(UNIT_STATE_ROOT);
+        pursuer.slowed = enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED);
+        if (!FleeRules::GetsAway(pursuer, slowed))
+            return false;
+    }
+    return true;
+}
+
 // The leave check (PLAN 3.5, 3.11), after the refresh: once per engaged episode an engaged bot below its flee threshold
 // leaves in one act (it stops its attack, clears its selection and current target, ends its pick, sets its pet
 // passive until the disengaged edge and dismisses its guardians) and writes its row; the flight follows by the
@@ -583,6 +609,9 @@ void CheckLeave(PlayerbotAI* botAI, Player* bot, BotEnthusiasm& state, uint32 no
         return;
     double const value = ValueAt(state, nowMs, values);
     if (!Leaves(state, value, bot->IsAlive(), StartsByRules(botAI)))
+        return;
+    // It fights on, with its target and its pet, until it gets away
+    if (!GetsAway(bot))
         return;
     CheckWilling(botAI, state, nowMs, values, {.leavesFight = true});
     uint32 const attackers = AttackersOf(bot);

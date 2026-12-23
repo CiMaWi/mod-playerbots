@@ -259,6 +259,33 @@ void TestEpisode()
     Check(!flight.stood && !flight.active && !Due(flight, false, true) && Due(flight, true, true),
           "episode: a death resets the stand and the flight");
 }
+
+// Who a bot that wants to leave gets away from (open-world fights VW.28)
+void TestGetsAway()
+{
+    auto const at = [](float yards) { return Pursuer{yards, true}; };
+    auto const shooter = [](float yards) { return Pursuer{yards, false}; };
+    Check(!GetsAway(at(3.0f), false) && !GetsAway(at(CORNERED_YARDS), false), "away: not from one at its heels");
+    Check(GetsAway(at(CORNERED_YARDS + 1.0f), false), "away: from one who fell behind");
+    Pursuer rooted = at(3.0f);
+    rooted.rooted = true;
+    Check(GetsAway(rooted, true), "away: from one who is rooted");
+    Pursuer slowed = at(8.0f);
+    slowed.slowed = true;
+    Check(GetsAway(slowed, false), "away: from one who is slowed and out of reach");
+    Check(!GetsAway(slowed, true), "away: not when the bot is slowed as well");
+    slowed.yards = 3.0f;
+    Check(!GetsAway(slowed, false), "away: not while the slowed one still strikes");
+    Pursuer helpless = shooter(20.0f);
+    helpless.helpless = true;
+    Check(GetsAway(helpless, true), "away: from one who cannot act");
+    Check(!GetsAway(shooter(25.0f), false) && GetsAway(shooter(SHOT_YARDS + 1.0f), false),
+          "away: from one who shoots only beyond his shot");
+    Pursuer held = shooter(20.0f);
+    held.rooted = held.slowed = true;
+    Check(!GetsAway(held, false), "away: a root does not stop his shots");
+}
+
 // AW43: a step off the navmesh (a deck the mesh does not cover) does not leave the ground the bot stands on
 void TestStepGround()
 {
@@ -284,6 +311,7 @@ int main()
     TestDue();
     TestEpisode();
     TestStepGround();
+    TestGetsAway();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

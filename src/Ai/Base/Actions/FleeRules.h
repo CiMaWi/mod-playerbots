@@ -49,6 +49,33 @@ constexpr float CORNERED_YARDS = 10.0f;
 // A turn adds at most this much to the time without a gain, so a pause of the bot's AI (a stun, a delay) counts once
 constexpr std::uint32_t TURN_MS = 1000;
 
+// An enemy player who attacks the bot, as the bot that wants to leave sees him
+struct Pursuer
+{
+    float yards = 0.0f;
+    bool atHand = false;    // he fights at hand; else he shoots or casts
+    bool helpless = false;  // stunned, confused or afraid
+    bool rooted = false;
+    bool slowed = false;
+};
+
+// Beyond this a pursuer who shoots or casts has to come after the bot first
+constexpr float SHOT_YARDS = 30.0f;
+// A slowed pursuer nearer than this still strikes before the bot is away
+constexpr float STRIKE_YARDS = 5.0f;
+
+// Whether a bot that wants to leave the fight gets away from this pursuer. From one who is as fast and free to follow
+// it does not: of the bots that ran from him while losing 4 % lived, of those that fought on 10 % (2026-12-23)
+constexpr bool GetsAway(Pursuer const& pursuer, bool botSlowed)
+{
+    if (pursuer.helpless)
+        return true;
+    if (!pursuer.atHand)
+        return pursuer.yards > SHOT_YARDS;
+    return pursuer.rooted || pursuer.yards > CORNERED_YARDS ||
+           (pursuer.slowed && !botSlowed && pursuer.yards > STRIKE_YARDS);
+}
+
 struct Limits
 {
     float escapeYards;
