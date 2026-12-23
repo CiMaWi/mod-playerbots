@@ -476,6 +476,12 @@ bool RowWorks(Row const& row)
                FormsQuestGroups(ISOLATED | QGROUPS, false) && FormsQuestGroups(NOFIGHT | NODAMAGE, true) &&
                FormsQuestGroups(HOLD, true) && !FormsQuestGroups(ISOLATED, true) &&
                !FormsQuestGroups(STATES & ~QGROUPS, true) && (QGROUPS & HOLD) == 0 && !EndsStatus(0, QGROUPS);
+    // questonly is the questing test's setting for one bot (consolidation-3 CN37): the reader is true for the setting
+    // alone and for the row alone; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "questonly")
+        return untouched && QuestingOnly(0, true) && QuestingOnly(QUESTONLY, false) && !QuestingOnly(0, false) &&
+               !QuestingOnly(STATES & ~QUESTONLY, false) && !QuestingOnly(HOLD, false) && (QUESTONLY & HOLD) == 0 &&
+               !EndsStatus(0, QUESTONLY);
     // Only isolated sets a test bot apart from free play (consolidation-3 CN19b): a bot under any other row, a trace
     // switch given by hand too, forms, asks and reads offers like a free one; nothing on the bot changes, the hold
     // never sets it, it ends no status
@@ -674,7 +680,7 @@ void TestTable()
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
               "holder, bidleast, bidworth, bidend, flipper, noretreat, asplayer, redirect, nodraw, quickorder, "
               "clientlog, steer, slow, qgroups, takequest, noleave, nearspent, firstfight, pullwait, notaunt, "
-              "asks, earnhour, tactics, shortbound, nozonedraw, isolated",
+              "asks, earnhour, tactics, shortbound, nozonedraw, isolated, questonly",
           "names: every row for refusals");
     // The offer rule (test-tools-4 TV.8): a free bot reads the offers with no crew, an isolated bot its crew's
     Check(ReadsOffer(0, 0, 0) && ReadsOffer(HOLD, 0, 0), "offers: a free bot reads an offer with no crew");

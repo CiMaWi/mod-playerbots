@@ -200,6 +200,9 @@ constexpr Set NOZONEDRAW = Bit(64);
 // a test bot is set apart from free play: it forms no questing group, asks for no dungeon party and reads only its
 // crew's offers by itself. The test tools post it on every bot they hold or constrain; no other row does it (bit 65)
 constexpr Set ISOLATED = Bit(65);
+// "questing only" for this bot alone (Playerbots.Test.QuestingOnly, WQ37, does it for every bot), so a scenario that
+// needs it shares a server start with any other (bit 66)
+constexpr Set QUESTONLY = Bit(66);
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -348,6 +351,9 @@ constexpr Row ROWS[] = {
     {"isolated", Kind::Other, ISOLATED,
      "questing groups (FormsQuestGroups), dungeon candidates (MayAskDungeon) and assembly offers (ReadsOffer): the "
      "bot takes no part by itself; nothing to apply"},
+    {"questonly", Kind::Other, QUESTONLY,
+     "questing only (QuestingOnly: planner situation and idle pick): as Playerbots.Test.QuestingOnly, for this bot; "
+     "nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -608,6 +614,9 @@ inline bool FormsQuestGroups(Set set, bool freeForming)
 {
     return (freeForming && !(set & ISOLATED)) || (set & QGROUPS) != 0;
 }
+// questonly, read where the planner's situation is built and the idle pick lists its statuses: the questing test's
+// setting or the bot's own row (nothing to apply or undo)
+inline bool QuestingOnly(Set set, bool setting) { return setting || (set & QUESTONLY) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
 // noleave, read where a questing member's break asks the one rule's review (nothing to apply)
