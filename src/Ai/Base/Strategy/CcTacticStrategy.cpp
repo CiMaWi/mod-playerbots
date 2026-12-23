@@ -26,6 +26,8 @@
 #include "BotTacticsInternal.h"
 #include "CcState.h"
 #include "CombatTarget.h"
+#include "ControlTrial.h"
+#include "GroupClaimsBot.h"
 #include "DefensiveTacticStrategy.h"
 #include "FocusState.h"
 #include "GenericSpellActions.h"
@@ -263,6 +265,27 @@ float CcLongestReach(CcBotState const& state, CcRowMask ready)
 // The team's CC target: the moon in an arena (DT.1: the group's icon; none while it is set but out of reach; onMoon);
 // otherwise the strongest enemy (highest max health, a player or player-controlled) of "fight enemies" within the
 // longest ready reach other than the bot's own target and the skull, kept CC_TARGET_KEEP_MS
+// Trial (ControlTrial.h): some ready row lands on the unit; the finishers are left out
+bool CcToolFits(Player* bot, CcBotState const& state, CcParams const& params, Unit* unit, bool dotGuard, uint32 nowMs)
+{
+    if (CcImmuneAll(unit))
+        return false;
+
+    CcPickInput input;
+    input.ReadyMask = state.ReadyMask;
+    input.TargetIsPlayer = unit->IsPlayer();
+    input.DrAsPlayer = unit->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr;
+    input.CreatureType = static_cast<uint8>(unit->GetCreatureType());
+    input.DistanceYards = bot->GetDistance(unit);
+    input.Stealthed = bot->HasStealthAura();
+    input.TargetInCombat = unit->IsInCombat();
+    input.Rooted = unit->HasUnitState(UNIT_STATE_ROOT);
+    input.TeamDotOn = dotGuard && CcTeamDotOn(unit, bot);
+    if (params.DrAware)
+        input.Levels = state.Memory.Levels(unit->GetGUID().GetRawValue(), nowMs);
+    return PickCc(input, state.Spells, params) != CC_NO_ROW;
+}
+
 Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 nowMs, float reach, bool& onMoon)
 {
     onMoon = false;
@@ -279,6 +302,16 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
         }
     }
 
+    ControlTrial::Variant const& trial = ControlTrial::Of(botAI);
+    CcParams params = state.Params;
+    params.MinExpectedMs = static_cast<uint32>(trial.minMs);
+    bool const chaining = params.Chains && trial.chain > 0.0f;
+    auto const taken = [&](Unit* unit)
+    {
+        return trial.claims > 0.0f && ((!chaining && CcUnitControlled(unit)) ||
+                                       GroupClaims::SeenControl(botAI, unit).claimed ||
+                                       CcTeamCastingCcAt(bot, unit->GetGUID()));
+    };
     ObjectGuid const skull = group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty;
     Unit* const current = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     ObjectGuid const own = current ? current->GetGUID() : ObjectGuid::Empty;
@@ -286,12 +319,15 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
         state.CcTarget != skull)
     {
         Unit* const kept = botAI->GetUnit(state.CcTarget);
-        if (kept && kept->IsInMap(bot) && kept->IsAlive())
+        if (kept && kept->IsInMap(bot) && kept->IsAlive() && !taken(kept))
             return kept;
     }
 
     state.CcTarget = ObjectGuid::Empty;
     Unit* best = nullptr;
+    bool others = false;
+    bool const scored = trial.pick > 0.0f;
+    float bestScore = 0.0f;
     for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
     {
         if (guid == own || guid == skull)
@@ -302,14 +338,35 @@ Unit* CcFindTarget(PlayerbotAI* botAI, Player* bot, CcBotState& state, uint32 no
             !bot->IsWithinDistInMap(unit, reach))
             continue;
 
+        others = others || unit->IsPlayer();
+        if (taken(unit))
+            continue;
+
+        if (scored)
+        {
+            if (!unit->IsPlayer() || !CcToolFits(bot, state, params, unit, trial.dotGuard > 0.0f, nowMs))
+                continue;
+            float const score = ControlTrial::Score(botAI, trial, unit, ControlTrial::KillOpen(botAI, trial, unit));
+            if (score >= trial.floor && (!best || score > bestScore))
+            {
+                best = unit;
+                bestScore = score;
+            }
+            continue;
+        }
+
         if (!best || unit->GetMaxHealth() > best->GetMaxHealth())
             best = unit;
     }
 
+    if (!best && !others && trial.own > 0.0f && current && current->IsAlive() && current->IsPlayer() &&
+        !taken(current))
+        return current;
+
     if (best)
     {
         state.CcTarget = best->GetGUID();
-        state.CcTargetUntilMs = nowMs + CC_TARGET_KEEP_MS;
+        state.CcTargetUntilMs = nowMs + static_cast<uint32>(trial.keepMs);
     }
 
     return best;
@@ -924,7 +981,7 @@ public:
     float GetValue(Action* action) override
     {
         CcConfig const& config = sPlayerbotAIConfig.TacticCc;
-        if (!config.AvoidAoeGuardEnable || action == nullptr)
+        if ((!config.AvoidAoeGuardEnable && ControlTrial::Of(botAI).aoeGuard <= 0.0f) || !action)
             return 1.0f;
 
         std::vector<ObjectGuid> const& held = CcOwnExclusions(botAI);
@@ -1182,10 +1239,11 @@ void PvpCcStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
     // turned on later reaches a bot when its engine is built again; G6d-a: a class of Avoid.AoeGuardExemptClasses has
     // no AoE guard
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
-    if (config.AvoidAoeGuardEnable && !CcGuardExempt(config.AvoidAoeGuardExemptClasses, botAI->GetBot()->getClass()))
+    if ((config.AvoidAoeGuardEnable || ControlTrial::Loaded()) &&
+        !CcGuardExempt(config.AvoidAoeGuardExemptClasses, botAI->GetBot()->getClass()))
         multipliers.push_back(new OwnCcAoeGuardMultiplier(botAI));
 
-    if (config.CcChainEnable)
+    if (config.CcChainEnable || ControlTrial::Loaded())
         multipliers.push_back(new CcChainGuardMultiplier(botAI));
 }
 
@@ -1249,13 +1307,14 @@ std::vector<ObjectGuid> const& CcOwnExclusions(PlayerbotAI* botAI)
 
     consider(current ? current->GetGUID() : ObjectGuid::Empty);
     consider(group ? group->GetTargetIcon(FOCUS_ICON_SKULL) : ObjectGuid::Empty);
-    if (config.AvoidExcludeFightEnemies)
+    ControlTrial::Variant const& trial = ControlTrial::Of(botAI);
+    if (config.AvoidExcludeFightEnemies || trial.exclAll > 0.0f)
     {
         for (ObjectGuid const& guid : context->GetValue<GuidVector>("fight enemies")->Get())
             consider(guid);
     }
 
-    if (config.AvoidPetCallOffEnable)
+    if (config.AvoidPetCallOffEnable || trial.petOff > 0.0f)
     {
         for (Unit* const controlled : bot->m_Controlled)
         {
@@ -1414,7 +1473,10 @@ bool CcReadyTrigger::IsActive()
     }
 
     // A wrong-target window: the CC goes on the bot's own target instead (whoever is near; low skill)
-    CcParams const& params = state.Params;
+    ControlTrial::Variant const& trial = ControlTrial::Of(botAI);
+    CcParams params = state.Params;
+    params.MinExpectedMs = static_cast<uint32>(trial.minMs);
+    params.HoldMs = static_cast<uint32>(static_cast<float>(params.HoldMs) * trial.patient);
     Unit* const current = AI_VALUE(Unit*, "current target");
     Unit* target = ccTarget;
     if (CcWrongTarget(params, bot->GetGUID().GetCounter(), nowMs) && current && current != ccTarget &&
@@ -1426,7 +1488,7 @@ bool CcReadyTrigger::IsActive()
     // else keeps the target immune) and lands just after its end.
     ready = CcComboRowsOn(bot, state, ready, comboMask, target);
     CcConfig const& config = sPlayerbotAIConfig.TacticCc;
-    bool const chains = params.Chains && config.CcChainEnable != 0;
+    bool const chains = params.Chains && (config.CcChainEnable != 0 || trial.chain > 0.0f);
     bool const immuneAll = CcImmuneAll(target);
     bool const throughCyclone = immuneAll && chains && CcImmuneOnlyByCyclone(target);
     if (!ready || (immuneAll && !throughCyclone) || CcTeamBehind(bot, params))
@@ -1497,7 +1559,8 @@ bool CcReadyTrigger::IsActive()
     // G4c-b DotGuard: no CC that damage breaks on a target the team's periodic damage hits (a bot that keeps its
     // team's CC); G6d-a: not for a class of Avoid.DotGuardExemptClasses
     input.TeamDotOn =
-        config.AvoidDotGuardEnable && !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
+        (config.AvoidDotGuardEnable || trial.dotGuard > 0.0f) &&
+        !CcGuardExempt(config.AvoidDotGuardExemptClasses, bot->getClass()) &&
         botAI->TacticEnabledHere(TacticId::OwnCc) && !CcBreaksOwnNow(botAI, state, nowMs) && CcTeamDotOn(target, bot);
     if (params.DrAware)
         input.Levels = state.Memory.Levels(target->GetGUID().GetRawValue(), nowMs);

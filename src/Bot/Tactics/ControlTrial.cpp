@@ -1,0 +1,158 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "ControlTrial.h"
+
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+
+#include "AiObjectContext.h"
+#include "BotTactics.h"
+#include "Errors.h"
+#include "Log.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "ReachRule.h"
+
+namespace
+{
+using ControlTrial::Variant;
+using Table = std::array<Variant, 128>;
+
+Table Load()
+{
+    Table table;
+    char const* const path = std::getenv("LAB_CONTROL_TRIALS");
+    if (!path)
+        return table;
+
+    std::ifstream file(path);
+    ASSERT(file.good(), "LAB_CONTROL_TRIALS: {} cannot be read", path);
+    std::string line;
+    while (std::getline(file, line))
+    {
+        std::istringstream words(line);
+        uint32 index = 0;
+        if (!(words >> index) || index >= table.size())
+            continue;
+        Variant& v = table[index];
+        std::map<std::string, float*> const keys = {
+            {"pick", &v.pick},         {"healer", &v.healer},     {"healKill", &v.healKill}, {"killPct", &v.killPct},
+            {"caster", &v.caster},     {"melee", &v.melee},       {"casting", &v.casting},   {"peel", &v.peel},
+            {"peelHeal", &v.peelHeal}, {"pool", &v.pool},         {"hurt", &v.hurt},         {"mates", &v.mates},
+            {"dist", &v.dist},         {"floor", &v.floor},       {"claims", &v.claims},     {"chain", &v.chain},
+            {"dotGuard", &v.dotGuard}, {"aoeGuard", &v.aoeGuard}, {"petOff", &v.petOff},     {"exclAll", &v.exclAll},
+            {"minMs", &v.minMs},       {"keepMs", &v.keepMs},     {"own", &v.own},           {"irank", &v.irank},
+            {"ihurt", &v.ihurt},       {"idr", &v.idr},           {"ihold", &v.ihold},
+            {"patient", &v.patient}};
+        std::string word;
+        while (words >> word)
+        {
+            std::size_t const at = word.find('=');
+            auto const key = keys.find(word.substr(0, at));
+            char* end = nullptr;
+            float const number = at == std::string::npos ? 0.0f : std::strtof(word.c_str() + at + 1, &end);
+            ASSERT(end && end != word.c_str() + at + 1 && !*end && key != keys.end(),
+                   "LAB_CONTROL_TRIALS: '{}' in variant {} cannot be read", word, index);
+            *key->second = number;
+        }
+        LOG_INFO("playerbots", "LAB_CONTROL_TRIALS: variant {}: {}", index, line);
+    }
+    return table;
+}
+
+bool Attacks(Unit* enemy, Player* member)
+{
+    return enemy->GetVictim() == member || enemy->GetTarget() == member->GetGUID();
+}
+
+template <typename Visit>
+void ForEachMate(Player* bot, Visit&& visit)
+{
+    bool own = false;
+    for (Player* member : ReachRule::MembersInReach(bot))
+    {
+        own = own || member == bot;
+        if (member->IsAlive())
+            visit(member);
+    }
+    if (!own)
+        visit(bot);
+}
+}  // namespace
+
+// Read once a server start: the table never changes under the map threads
+ControlTrial::Variant const& ControlTrial::Of(PlayerbotAI* botAI)
+{
+    static Table const table = Load();
+    static bool const loaded = Loaded();
+    uint32 index = 0;
+    if (loaded)
+        for (uint32 bit = 0; bit < 7; ++bit)
+            if (botAI->TacticEnabledHere(static_cast<TacticId>(static_cast<uint32>(TacticId::ControlV1) + bit)))
+                index |= 1u << bit;
+    return table[index];
+}
+
+bool ControlTrial::Loaded() { return std::getenv("LAB_CONTROL_TRIALS") != nullptr; }
+
+bool ControlTrial::KillOpen(PlayerbotAI* botAI, Variant const& v, Unit* besides)
+{
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        if (unit && unit != besides && unit->IsPlayer() && unit->IsAlive() && unit->GetHealthPct() <= v.killPct)
+            return true;
+    }
+    return false;
+}
+
+float ControlTrial::Score(PlayerbotAI* botAI, Variant const& v, Unit* unit, bool killOpen)
+{
+    Player* const bot = botAI->GetBot();
+    float score = v.pool * static_cast<float>(unit->GetMaxHealth()) / 10000.0f;
+    score += v.hurt * (100.0f - unit->GetHealthPct()) / 100.0f;
+    score += v.dist * bot->GetDistance(unit) / 10.0f;
+    if (unit->IsNonMeleeSpellCast(false))
+        score += v.casting;
+    if (Player* const enemy = unit->ToPlayer())
+    {
+        if (PlayerbotAI::IsHeal(enemy))
+            score += v.healer + (killOpen ? v.healKill : 0.0f);
+        else
+            score += PlayerbotAI::IsRanged(enemy) ? v.caster : v.melee;
+    }
+    ForEachMate(bot,
+                [&](Player* member)
+                {
+                    if (v.mates != 0.0f && member != bot && member->GetTarget() == unit->GetGUID())
+                        score += v.mates;
+                    if (Attacks(unit, member) && !PlayerbotAI::IsHeal(unit->ToPlayer() ? unit->ToPlayer() : member))
+                    {
+                        score += v.peel * (100.0f - member->GetHealthPct()) / 100.0f;
+                        if (PlayerbotAI::IsHeal(member))
+                            score += v.peelHeal;
+                    }
+                });
+    return score;
+}
+
+bool ControlTrial::HealerInRange(PlayerbotAI* botAI, float range)
+{
+    Player* const bot = botAI->GetBot();
+    for (ObjectGuid const& guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("fight enemies")->Get())
+    {
+        Unit* const unit = botAI->GetUnit(guid);
+        Player* const enemy = unit ? unit->ToPlayer() : nullptr;
+        if (enemy && enemy->IsAlive() && PlayerbotAI::IsHeal(enemy) && bot->IsWithinCombatRange(enemy, range))
+            return true;
+    }
+    return false;
+}

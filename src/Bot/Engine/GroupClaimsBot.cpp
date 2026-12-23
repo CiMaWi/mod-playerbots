@@ -21,6 +21,7 @@
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "PetCast.h"
+#include "ControlTrial.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -457,6 +458,7 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
     GuidVector const& attackers = context->GetValue<GuidVector>("attackers")->RefGet();
     float const range = std::max(tool->GetMaxRange(false, source), NOMINAL_MELEE_RANGE);
 
+    ControlTrial::Variant const& trial = ControlTrial::Of(botAI);
     // the group's claims are read at the first cast the tool stops, not on every check (CF.125, what it costs)
     std::array<Store const*, MAXRAIDSIZE> others{};
     std::span<Store const* const> seen;
@@ -503,6 +505,21 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         c.healTargetPct = static_cast<uint32>(std::clamp(castTarget->GetHealthPct() + 0.5f, 0.0f, 100.0f));
         c.control = castTarget != unit && ControlCast(info) && Ours(bot, castTarget);
         c.botTarget = unit == target;
+        if (trial.idr > 0.0f && c.control)
+        {
+            DiminishingGroup const group = GetDiminishingReturnsGroupForSpell(info, false);
+            if (group != DIMINISHING_NONE && castTarget->GetDiminishing(group) == DIMINISHING_LEVEL_IMMUNE)
+                return;
+        }
+        if (c.heal && c.healTargetPct < static_cast<uint32>(trial.ihurt))
+            c.healTargetPct = std::min<uint32>(c.healTargetPct, HURT_PCT - 1);
+        else if (c.heal)
+            c.healTargetPct = 100;
+        int const rank = Rank(c);
+        if (rank < static_cast<int>(trial.irank))
+            return;
+        if (trial.ihold > 0.0f && rank < 2 && ControlTrial::HealerInRange(botAI, range))
+            return;
         units[count++] = unit;
     };
 
