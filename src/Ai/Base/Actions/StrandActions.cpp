@@ -20,7 +20,8 @@ namespace
 {
 using namespace BgSide;
 
-constexpr uint32 OPENS = 21651;  // the cast every banner takes
+constexpr uint32 OPENS = 21651;       // the cast every banner takes
+constexpr uint32 OPENS_RELIC = 6247;  // its lock is of another kind: opened at a touch
 constexpr uint32 GUN_SHOT = 49872;
 constexpr uint32 BOMB = 39213;  // the item one carries
 constexpr uint32 HURLS_BOULDER = 52338;
@@ -109,7 +110,8 @@ bool StrandTaskAction::Execute(Event /*event*/)
 
             uint32 const number =
                 isBanner ? Strand::FLAG_OBJECTS[place - Strand::GRAVEYARD] : uint32(BG_SA_TITAN_RELIC);
-            return Click(strand.GetBGObject(number), OPENS) || GoTo(strand, task->At, CONTACT_DISTANCE);
+            return Click(strand.GetBGObject(number), isBanner ? OPENS : OPENS_RELIC) ||
+                   GoTo(strand, task->At, CONTACT_DISTANCE);
         }
         case TaskKind::Crew:
         {
