@@ -33,7 +33,6 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
-#include "Tune.h"
 
 namespace GroupClaims
 {
@@ -539,13 +538,6 @@ Unit* PickCast(PlayerbotAI* botAI, uint32 toolId)
         c.healTargetPct = static_cast<uint32>(std::clamp(castTarget->GetHealthPct() + 0.5f, 0.0f, 100.0f));
         c.control = castTarget != unit && ControlCast(info) && Ours(bot, castTarget);
         c.botTarget = unit == target;
-        // Trial x5: below 0, no interrupt at all
-        if (Tune::Value(botAI, Tune::Key::Try5, 0.0f) < 0.0f)
-            c.stoppable = false;
-        // Trial x5 above 0: a tool with a cooldown of at least so many seconds only for a heal on a hurt one or a control
-        if (float const longS = Tune::Value(botAI, Tune::Key::Try5, 0.0f); longS > 0.0f)
-            if (std::max(tool->RecoveryTime, tool->CategoryRecoveryTime) >= longS * 1000.0f && Rank(c) < 2)
-                c.stoppable = false;
         units[count++] = unit;
     };
 

@@ -19,7 +19,6 @@
 #include "ServerFacade.h"
 #include "TacticHooks.h"
 #include "Timer.h"
-#include "Tune.h"
 
 Unit* InterruptPickValue::Calculate()
 {
@@ -43,10 +42,6 @@ Unit* EnemyHealerTargetValue::Calculate()
     if (!pick || pick == target)
         return nullptr;
 
-    // Trial x4: 0, without the rows of the hunter and the felhunter
-    if (uint8 const cls = botAI->GetBot()->getClass();
-        (cls == CLASS_HUNTER || cls == CLASS_WARLOCK) && false)
-        return nullptr;
     if (!TacticHooks::AllowsInterrupt(botAI, pick))
         return nullptr;
 
