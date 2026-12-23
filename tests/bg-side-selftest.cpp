@@ -513,6 +513,21 @@ void TestFlags()
         CheckState(board, "Carry flag 1, Escort flag 2, Guard ST 2, Guard BS 2, Take flag 8",
                    "ours is on its way: they wait for the next");
     }
+    {
+        auto const guardOf = [&](bool headsCount)
+        {
+            Board board;
+            if (headsCount)
+                eye(board);
+            board.Own({ST}).Put(3, AT[ST]).Put(12, AT[BS]);
+            std::vector<Task> const tasks = board.Tasks();
+            auto const guard =
+                std::ranges::find(tasks, TaskKind::Guard, [](Task const& task) { return task.Key.Kind; });
+            return guard == tasks.end() || guard->Fits.empty() ? Fit() : guard->Fits.front();
+        };
+        Check(guardOf(true).Unwanted & ABILITY_STEALTH, "Eye: who hides does not count at a tower");
+        Check(guardOf(false).Wanted & ABILITY_STEALTH, "where a place is captured a hidden guard is good");
+    }
 }
 
 // ---------------------------------------------------------------- assignment
