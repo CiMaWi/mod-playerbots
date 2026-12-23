@@ -301,6 +301,7 @@ struct CraftLine
     uint32_t TaughtBy = 0;  // economy EC45: the trainer spell that teaches it, when the bot does not know it yet
     uint32_t Focus = 0;     // its station's spell focus; 0 = none
     bool Carried = false;   // the bot lights the station itself
+    bool Cooling = false;   // economy EC60: but not now, its spell cools: no run
     uint32_t Slots = 0;     // bag slots its first cast takes beyond what its reagents free
     uint32_t LagPoints = 0;
     float PointsPerCast = 0.0f;  // the points a cast is expected to give at the craft's colour
@@ -598,7 +599,8 @@ enum class CraftCause : uint8_t
     NoRecipe,        // the line has no craft the bot knows that gives a point
     NothingBuyable,  // what the bot holds and what is offered within the ceilings make no cast
     NoGold,          // the offers would make one, the gold the run may spend buys none
-    NoTown           // the run needs a stop with an auctioneer and a mailbox and none is in reach
+    NoTown,          // the run needs a stop with an auctioneer and a mailbox and none is in reach
+    FireCooling      // economy EC60: the bot lights the station itself and the spell cools
 };
 
 constexpr char const* CraftCauseWord(CraftCause cause)
@@ -615,6 +617,8 @@ constexpr char const* CraftCauseWord(CraftCause cause)
             return "no_gold";
         case CraftCause::NoTown:
             return "no_town";
+        case CraftCause::FireCooling:
+            return "fire_cooling";
     }
     return "none";
 }
@@ -744,6 +748,11 @@ inline CraftTown CraftTownOf(ErrandSnapshot const& snapshot)
     if (!line.Recipe || !KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
     {
         town.Cause = CraftCause::NoRecipe;
+        return town;
+    }
+    if (line.Focus && line.Cooling)
+    {
+        town.Cause = CraftCause::FireCooling;
         return town;
     }
 

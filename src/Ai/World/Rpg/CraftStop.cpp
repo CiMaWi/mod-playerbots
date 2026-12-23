@@ -46,8 +46,8 @@ constexpr std::size_t STOP_PROCESSES = 4;
 constexpr uint32 STOP_PROCESS_CASTS = 10;
 constexpr uint32 DISENCHANT_SPELL = Recipes::ProcessSpell(Recipes::ProcessKind::Disenchant);
 
-// The station of an order with a focus within reach yards; a cook that lights its own fire (WR15) uses a fire within
-// the visit's search reach and lights one where it stands otherwise (spot empty, the order's fire set). False: none
+// The station of an order with a focus within reach yards (CraftRules::ChooseStation): a spawned one (spot), a burning
+// fire or the bot's own (WR15; spot empty, the order says which). False: none
 bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<StationSpot>& spot)
 {
     spot.reset();
@@ -55,14 +55,16 @@ bool StationFor(Player* bot, CraftOrder& order, float reach, std::optional<Stati
         return true;
     char const* refusal = nullptr;
     spot = FindStationSpot(bot, order.focus, refusal);
+    // Players light cooking fires only: the other foci have their spawned stations
     uint32 const fire = CraftRules::OwnStationSpell(order.focus);
-    if (CanLightOwnStation(bot, fire) && (!spot || spot->distance > STATION_SEARCH_YARDS))
-    {
-        spot.reset();  // WR15: no fire this close, the cook lights its own where it stands
-        order.fire = fire;
-        return true;
-    }
-    return spot && spot->distance <= reach;
+    CraftRules::StationChoice const choice = CraftRules::ChooseStation(
+        spot ? spot->distance : -1.0f, [&] { return fire && FireBurnsNear(bot, order.focus); },
+        OwnFireOf(bot, order.focus), STATION_SEARCH_YARDS, reach);
+    order.burning = choice == CraftRules::StationChoice::Burning;
+    order.fire = choice == CraftRules::StationChoice::Own ? fire : 0;
+    if (choice != CraftRules::StationChoice::Spawned)
+        spot.reset();
+    return choice != CraftRules::StationChoice::None;
 }
 
 // Economy EC15b: the town run's craft (TownRun) as its casts and the bags allow now, with the queue's tests (the
@@ -163,9 +165,11 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
 
 std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper)
 {
+    // Economy EC60: no trip for a craft at the bot's own fire while its spell cools
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
     std::size_t at = 0;
     std::optional<CraftOrder> order = QueuedCraft(botAI, 0, at, queueWorthCopper);
-    while (order && !order->focus)
+    while (order && (!order->focus || OwnFireOf(bot, order->focus) == CraftRules::OwnFire::Cooling))
         order = QueuedCraft(botAI, at + 1, at, queueWorthCopper);
     return order;
 }

@@ -270,7 +270,12 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     float worth = 0.0f;
     std::optional<BankMail::CraftOrder> order = BankMail::QueuedStationCraft(botAI, worth);
     if (!order)
+    {
+        // Economy EC60: a craft with a focus left here waits for the bot's own fire to cool down: no trip takes it
         order = BankMail::QueuedCraft(botAI, 0, at, worth);
+        while (order && order->focus)
+            order = BankMail::QueuedCraft(botAI, at + 1, at, worth);
+    }
     // An item for the disenchant outlet (WR14c) is done where the trip stops, as a craft without a station: it joins
     if (!order)
     {
@@ -280,10 +285,9 @@ void AddCraft(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const& in
     if (!order)
         return;
 
-    uint32 const ownStation = CraftRules::OwnStationSpell(order->focus);
     WorldTravel::CraftLine line = std::move(snapshot.Craft.Line);  // AddCraftLine's, filled before
-    snapshot.Craft = {order->spell, order->focus, worth, BankMail::CanLightOwnStation(bot, ownStation),
-                      CraftSlots(bot, *order)};
+    snapshot.Craft = {order->spell, order->focus, worth,
+                      BankMail::OwnFireOf(bot, order->focus) != CraftRules::OwnFire::None, CraftSlots(bot, *order)};
     snapshot.Craft.Line = std::move(line);
     if (!order->focus)
         return;
@@ -328,7 +332,11 @@ void AddCraftLine(PlayerbotAI* botAI, Player* bot, Planner::PlannerIndexes const
     if (!WorldTravel::KnownOnTrip(snapshot) || !(line.PointsPerCast > 0.0f))
         return;
     line.Focus = recipe->focus;
-    line.Carried = BankMail::CanLightOwnStation(bot, CraftRules::OwnStationSpell(recipe->focus));
+    CraftRules::OwnFire const own = BankMail::OwnFireOf(bot, recipe->focus);
+    line.Carried = own != CraftRules::OwnFire::None;
+    line.Cooling = own == CraftRules::OwnFire::Cooling;
+    if (line.Cooling)
+        return;  // economy EC60: no run (CraftTownOf's cause), so nothing to price
     line.Slots = CraftSlots(bot, BankMail::CraftOrder{next->id, 0, recipe->focus, 1});
     line.PointMinutes = Planner::Goals::SKILLUP_MINUTES;
     std::shared_ptr<UpkeepNeeds::VisitNeeds const> const needs = upkeep ? ErrandNeeds(botAI, upkeep) : nullptr;

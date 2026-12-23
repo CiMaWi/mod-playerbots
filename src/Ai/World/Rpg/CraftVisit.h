@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 
+#include "CraftRules.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "Visit.h"
@@ -51,13 +52,14 @@ struct CraftOrder
     uint32 casts = 0;   // at least one
     uint32 fire = 0;    // WR15: the spell that lights the focus where the bot stands (OwnStationSpell); 0 = none
     uint64 saleCopperEach = 0;  // a craft for sale: a product's materials' cost, copper; 0 = the kept path says
+    bool burning = false;       // economy EC60: a fire of the focus burns within its range: no walk, none lit
 };
 
 // World thread or the bot's map thread, never per tick: the nearest station of the focus on the bot's map; refusal
 // names why there is none
 std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal);
 // World thread or the bot's map thread: starts a visit (spot null: where the bot stands; a focus then needs the order's
-// fire, cast first); false while a visit runs
+// fire, cast first, or a burning one); false while a visit runs
 bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot);
 
 // Visits started and ended since the server start, by how they ended (any thread)
@@ -76,12 +78,16 @@ std::optional<CraftOrder> QueuedCraft(PlayerbotAI* botAI, std::size_t from, std:
 // The first of those queued crafts that needs a station (WR14b): what a trip to a station is for; a craft without one
 // does at any stop. Null: none
 std::optional<CraftOrder> QueuedStationCraft(PlayerbotAI* botAI, float& queueWorthCopper);
-// World thread or the bot's map thread (reads its bags): the bot knows the spell that lights a station where it stands
-// (CraftRules::OwnStationSpell) and holds what the spell's data asks for, its reagents and its tools; spell 0: false
-bool CanLightOwnStation(Player* bot, uint32 spell);
+// World thread or the bot's map thread (reads its bags): whether the bot lights a station of the focus where it stands
+// (CraftRules::OwnStationSpell): it knows the spell and holds the reagents and tools of the spell's data, and the spell
+// is ready or cools
+CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus);
+// The bot's map thread, a grid search, only at an order's station choice: a fire of the focus burns within its own
+// range
+bool FireBurnsNear(Player* bot, uint32 focus);
 // The craft errand's stop: starts a craft visit for the next queued craft from position tried on whose station (if
-// it needs one) stands within reach yards; a cook that lights its own fire (WR15) uses a fire within the visit's
-// search reach and lights one where it stands otherwise. tried moves past the crafts looked at. False: none started
+// it needs one) CraftRules::ChooseStation finds within reach yards (a cook: a burning fire or its own, WR15). tried
+// moves past the crafts looked at. False: none started
 bool BeginQueuedCraft(PlayerbotAI* botAI, uint8& tried, float reach);
 // Economy EC40b, the bot's map thread: the bot knows the recipe, holds its tools and has its station within reach yards
 // (or lights it, WR15), so its bought inputs can be crafted where it stands; the reagents are not asked

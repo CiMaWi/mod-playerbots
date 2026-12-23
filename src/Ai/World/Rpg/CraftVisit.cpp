@@ -13,6 +13,7 @@
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "CellImpl.h"
 #include "CheckMountStateAction.h"
 #include "CraftRecord.h"
 #include "CraftRules.h"
@@ -21,6 +22,8 @@
 #include "EventLog.h"
 #include "GameObject.h"
 #include "GoalInterface.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "InventorySlots.h"
 #include "Item.h"
 #include "ItemUsageValue.h"
@@ -44,6 +47,7 @@
 #include "RandomPlayerbotMgr.h"
 #include "SkillPathLive.h"
 #include "SkillPathTypes.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
@@ -653,27 +657,37 @@ constexpr VisitKindRow CRAFT_VISIT{.startWord = "craft",
                                    .end = &WriteCraftEnd};
 }  // namespace
 
-bool CanLightOwnStation(Player* bot, uint32 spell)
+CraftRules::OwnFire OwnFireOf(Player* bot, uint32 focus)
 {
-    if (!spell || !bot->HasSpell(spell))
-        return false;
-    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    using CraftRules::OwnFire;
+    uint32 const spell = CraftRules::OwnStationSpell(focus);
+    SpellInfo const* info = spell && bot->HasSpell(spell) ? sSpellMgr->GetSpellInfo(spell) : nullptr;
     if (!info)
-        return false;
+        return OwnFire::None;
     // The cast's own item tests (Spell::CheckItems): the reagents unless the bot casts without them, then the tools
     // (Basic Campfire: Simple Wood and Flint and Tinder, WR15 run 4: no tool, LastPrepareResult -1)
     if (!bot->CanNoReagentCast(info))
         for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
             if (info->Reagent[i] > 0 &&
                 !bot->HasItemCount(static_cast<uint32>(info->Reagent[i]), info->ReagentCount[i]))
-                return false;
+                return OwnFire::None;
     for (uint32 const tool : info->Totem)
         if (tool && !bot->HasItemCount(tool))
-            return false;
+            return OwnFire::None;
     for (uint32 const category : info->TotemCategory)
         if (category && !bot->HasItemTotemCategory(category))
-            return false;
-    return true;
+            return OwnFire::None;
+    return bot->GetSpellHistory()->HasCooldown(info) ? OwnFire::Cooling : OwnFire::Ready;
+}
+
+bool FireBurnsNear(Player* bot, uint32 focus)
+{
+    // The core's own check (Spell::CheckCast), so a fire found here serves the cast
+    GameObject* fire = nullptr;
+    Acore::GameObjectFocusCheck check(bot, focus);
+    Acore::GameObjectSearcher<Acore::GameObjectFocusCheck> searcher(bot, fire, check);
+    Cell::VisitObjects(bot, searcher, STATION_SEARCH_YARDS);
+    return fire != nullptr;
 }
 
 std::optional<StationSpot> FindStationSpot(Player* bot, uint32 focus, char const*& refusal)
@@ -701,7 +715,8 @@ VisitKindRow const& CraftVisitRow() { return CRAFT_VISIT; }
 
 bool BeginCraftVisit(PlayerbotAI* botAI, CraftOrder const& order, StationSpot const* spot)
 {
-    if (!order.spell || (order.focus && !spot && !order.fire) || !BeginVisit(botAI, VisitKind::Craft, spot))
+    if (!order.spell || (order.focus && !spot && !order.fire && !order.burning) ||
+        !BeginVisit(botAI, VisitKind::Craft, spot))
         return false;
 
     CraftVisitData& visit = botAI->bankMail.craftData;

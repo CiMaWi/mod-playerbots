@@ -3182,6 +3182,22 @@ inline void TownVisit(std::vector<Check>& checks)
             "; tailor, none held: " + Describe(tailorEmpty) + "; cook, none held: " + Describe(cookEmpty) +
             "; tailor, lag 40:" + TownSteps(tailorLarge));
 
+    // Economy EC60: while the bot's own fire cools, the run is not planned and the cause says so; no station stop takes
+    // its place. Control: the ready fire plans the run
+    ErrandSnapshot cookLarge = TownAfter(tailor, TOWN_POINTS_LARGE);
+    cookLarge.Craft.Spell = 0;
+    cookLarge.Craft.Line.Focus = CRAFT_FOCUS;
+    cookLarge.Craft.Line.Carried = true;
+    ErrandSnapshot cooling = cookLarge;
+    cooling.Craft.Line.Cooling = true;
+    CraftTown const cooled = CraftTownOf(cooling);
+    TripPlan const coolingTrip = Plan(cooling, Request(cooling), TripProviders());
+    Add(checks, "town: a cook whose fire cools plans no run and names fire_cooling (control: the ready fire plans it)",
+        cooled.Cause == CraftCause::FireCooling && !cooled.Casts && !PlanHasKind(coolingTrip, ErrandKind::Craft) &&
+            CraftTownOf(cookLarge).Casts > 0,
+        std::string("cooling: ") + CraftCauseWord(cooled.Cause) + ", " + std::to_string(cooled.Casts) +
+            " casts; ready: " + std::to_string(CraftTownOf(cookLarge).Casts) + " casts");
+
     // A bot the bank rule does not govern takes nothing at the town: a craft without a station plans no run and names
     // no cause (no_town would be false with the town in reach); its queued craft stays as without the line. Control:
     // the governed bot plans the run
