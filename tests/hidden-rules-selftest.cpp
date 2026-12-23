@@ -11,7 +11,8 @@
 //   moment         two worlds that differ only in when an enemy behind a wall hid
 //   fights         random fights of up to eight enemies, each invariant asked at each step
 //   search         the share of hidden enemies found, against the research's model
-//   source         src/ holds no code that turns a record's key back into a guid
+//   source         src/ holds no code that turns a record's key back into a guid, and no judgement reads a unit of the
+//                  fight before it has asked what it may read
 // Then every invariant's mutant (one rule broken on purpose) must fail its own invariant.
 // Usage: hidden-rules-selftest [module root]
 #define HIDDEN_RULES_MUTANTS
@@ -267,8 +268,10 @@ std::uint64_t Answers(HR::Memory const& memory, World const& world, std::vector<
     {
         std::optional<HR::Recalled> const recalled = HR::Recall(memory, key, nowMs);
         digest.Add(std::uint64_t{recalled.has_value()});
+        digest.Add(static_cast<std::uint64_t>(HR::Judge(&memory, key, false, nowMs).by));
         if (!recalled)
             continue;
+        digest.Add(recalled->guid);
         digest.Add(static_cast<std::uint64_t>(recalled->known) << 8 | std::uint64_t{recalled->placed});
         digest.Add(recalled->disc);
         digest.Add(recalled->ageSeconds);
@@ -728,6 +731,7 @@ void CheckRecords(HR::Memory const& memory, World const& world, std::uint32_t no
         Check(10, age < 30000 && (!record.placed || age < 18000), "a record outlives its end");
         std::uint64_t const guid = HR::RecalledGuid(memory, slot);
         Check(15, guid >> 48 == 0xffff && !(HR::EnemyKey::Of(guid) == record.key), "a unit's guid leaves the memory");
+        Check(15, HR::Recall(memory, record.key, nowMs)->guid == guid, "a recalled enemy has its slot's guid");
         if (!record.placed)
         {
             Check(9, record.disc.radius == 0.0f && record.disc.x == 0.0f && record.left == 0,
@@ -1106,6 +1110,42 @@ void Ends()
     Check(0, memory.evidence.mate == 0, "evidence ends 15 s after its first note");
 }
 
+// What a judgement may read of an enemy in the fight: the unit, the record or nothing (INTERFACE.md 2.11)
+void Judgements()
+{
+    HR::Around const around{{0.0f, 0.0f}, false, {}};
+    HR::EnemyKey const key = HR::EnemyKey::Of(77);
+    HR::Memory memory = LostOne(HR::ROGUE, 1, HR::Hide::Vanish, 42, true);
+    auto const by = [&](HR::EnemyKey asked, bool perceived, std::uint32_t nowMs)
+    { return HR::Judge(&memory, asked, perceived, nowMs).by; };
+
+    HR::Judged const hidden = HR::Judge(&memory, key, false, 1200);
+    Check(0, hidden.by == HR::Answer::Recalled && hidden.recalled.healthPct == 42.0f, "judge: the last look's health");
+    Check(0, hidden.recalled.disc.x == memory.records[0].disc.x && hidden.recalled.disc.y == memory.records[0].disc.y,
+          "judge: the disc's centre");
+    Check(0, by(key, true, 1200) == HR::Answer::Live, "judge: a perceived enemy is itself, its record not ended yet");
+    Check(0, by(HR::EnemyKey::Of(78), false, 1200) == HR::Answer::Nothing, "judge: hidden without a record");
+    Check(0, by(HR::EnemyKey::Of(78), true, 1200) == HR::Answer::Live, "judge: perceived without a record");
+    Check(0,
+          HR::Judge(nullptr, key, false, 1200).by == HR::Answer::Nothing &&
+              HR::Judge(nullptr, key, true, 1200).by == HR::Answer::Live,
+          "judge: no store");
+
+    // The end after the lapse: a rest begins again, a judgement knows only that it is in the fight
+    Step(memory, around, 18999);
+    Check(0, by(key, false, 18999) == HR::Answer::Recalled && HR::HoldsRest(memory, 0.0f, 0.0f),
+          "judge: the record answers until 18 s");
+    Step(memory, around, 19000);
+    Check(0, by(key, false, 19000) == HR::Answer::Nothing && !HR::HoldsRest(memory, 0.0f, 0.0f),
+          "judge: a record without a place answers nothing and holds no rest");
+
+    memory = LostOne(HR::ROGUE, 1, HR::Hide::Vanish, 80, true);
+    HR::Disc const& disc = memory.records[0].disc;
+    float const edge = disc.x + disc.radius + HR::REST_YARDS;
+    Check(0, HR::HoldsRest(memory, edge - 0.1f, disc.y) && !HR::HoldsRest(memory, edge + 0.1f, disc.y),
+          "a rest is held within 40 yd of the disc's edge");
+}
+
 // Behind a wall for a while, then the client shows it gone: it could run
 void Gaps()
 {
@@ -1417,6 +1457,7 @@ void HandMade()
     Starts();
     Ranges();
     Ends();
+    Judgements();
     Gaps();
     Fifth();
     Calls();
@@ -1612,8 +1653,65 @@ std::string Offence(std::string const& name, std::string const& text)
     return "";
 }
 
+// The judgements that go through the fight's references: from each unit a function gets to its question, nothing may be
+// read of the unit. Empty when that holds
+std::string ReadsUnasked(std::string const& text, std::string const& function)
+{
+    std::string const code = WithoutComments(text);
+    std::size_t const from = code.find(function);
+    std::size_t const to = code.find("\n}\n", from);
+    if (from == std::string::npos || to == std::string::npos)
+        return "was not found";
+    std::string const body = code.substr(from, to - from);
+    static std::regex const GETS("(GetOther\\(bot\\)|GetUnit\\(|\"current target\"\\))[^;]*;");
+    static std::regex const ASKS("HiddenMemory::(Judge|Shown)\\(");
+    static std::regex const READS("->|DescribeOne|StatesOf|AddUnit");
+    int units = 0;
+    for (std::sregex_iterator it(body.begin(), body.end(), GETS), end; it != end; ++it, ++units)
+    {
+        std::string const after = it->suffix().str();
+        std::smatch ask;
+        if (!std::regex_search(after, ask, ASKS))
+            return "never asks";
+        std::string const before = ask.prefix().str();
+        if (std::regex_search(before, READS))
+            return "reads a unit before it asks";
+    }
+    return units ? "" : "gets no unit";
+}
+
+void Judges(std::filesystem::path const& src)
+{
+    std::string const asks = "void F()\n{\n    Unit* u = ref->GetOther(bot);\n    if (!u)\n        return;\n";
+    std::string const end = "\n}\n";
+    Check(0, ReadsUnasked(asks + "if (HiddenMemory::Shown(ai, u) && u->IsAlive()) return;" + end, "F(").empty(),
+          "source: a judgement that asks first is refused");
+    Check(0, !ReadsUnasked(asks + "if (u->IsAlive() && HiddenMemory::Shown(ai, u)) return;" + end, "F(").empty(),
+          "source: a read before the question passes");
+    Check(0, !ReadsUnasked(asks + "AddUnit(situation, bot, u);" + end, "F(").empty(),
+          "source: a judgement without a question passes");
+    Check(0, !ReadsUnasked(asks + end, "G(").empty(), "source: a judgement that is gone passes");
+
+    struct Reader
+    {
+        char const* file;
+        char const* function;
+    };
+    for (Reader const& reader : {Reader{"Ai/Awareness/Awareness.cpp", "FightInput FightInputOf("},
+                                 Reader{"Ai/Awareness/Awareness.cpp", "bool ActsAgain("},
+                                 Reader{"Ai/Item/ItemUsable.cpp", "Situation Sample("}})
+    {
+        std::ifstream in(src / reader.file, std::ios::binary);
+        std::string const text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        std::string const fault = ReadsUnasked(text, reader.function);
+        if (!Check(0, fault.empty(), "source: a judgement reads an enemy it has not asked for"))
+            std::printf("  %s %s %s\n", reader.file, reader.function, fault.c_str());
+    }
+}
+
 void Source(std::string const& root)
 {
+    Judges(std::filesystem::path(root) / "src");
     // The search itself: each planted fault is found, lawful readers pass
     for (char const* fault :
          {"Unit* u = ObjectAccessor::GetUnit(*bot, ObjectGuid(HiddenRules::Latest(*m)->key.RawForWriter()));",
@@ -1710,7 +1808,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 25> MUTANTS{{
+constexpr std::array<MutantRow, 28> MUTANTS{{
     {HR::Mutant::SamplesHidden, "SamplesHidden", 1},
     {HR::Mutant::PlaceFromKnown, "PlaceFromKnown", 2},
     {HR::Mutant::RecordsNeverSeen, "RecordsNeverSeen", 3},
@@ -1736,6 +1834,9 @@ constexpr std::array<MutantRow, 25> MUTANTS{{
     {HR::Mutant::LossEachStep, "LossEachStep", 0},
     {HR::Mutant::CallNamesFirst, "CallNamesFirst", 0},
     {HR::Mutant::MovesLate, "MovesLate", 0},
+    {HR::Mutant::HiddenIsLive, "HiddenIsLive", 0},
+    {HR::Mutant::RecordOverEyes, "RecordOverEyes", 0},
+    {HR::Mutant::PlacelessAnswers, "PlacelessAnswers", 0},
 }};
 
 void Mutants()

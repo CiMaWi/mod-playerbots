@@ -549,4 +549,12 @@ HiddenRules::Memory const* Read(PlayerbotAI const* botAI)
     Store const* const store = botAI->hidden.get();
     return store ? &store->memory : nullptr;
 }
+
+HiddenRules::Judged Judge(PlayerbotAI* botAI, Unit* unit)
+{
+    bool const perceived = !unit->IsControlledByPlayer() || Perceives(botAI->GetBot(), unit);
+    return HiddenRules::Judge(Read(botAI), KeyOf(unit->GetGUID()), perceived, getMSTime());
+}
+
+bool Shown(PlayerbotAI* botAI, Unit* unit) { return unit && Judge(botAI, unit).by == HiddenRules::Answer::Live; }
 }  // namespace HiddenMemory

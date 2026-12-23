@@ -130,7 +130,10 @@ enum class Mutant : std::uint8_t
     LossNeedsSight,
     LossEachStep,
     CallNamesFirst,
-    MovesLate
+    MovesLate,
+    HiddenIsLive,
+    RecordOverEyes,
+    PlacelessAnswers
 };
 
 #ifdef HIDDEN_RULES_MUTANTS
@@ -1151,6 +1154,7 @@ inline void AreaEmpty(Memory& memory, float x, float y, float radius)
 
 struct Recalled
 {
+    std::uint64_t guid = RECALLED_TOKEN;  // no unit's: RecalledGuid
     AwarenessRules::Known known = AwarenessRules::Known::Inferred;
     bool placed = false;
     Disc disc;
@@ -1160,15 +1164,50 @@ struct Recalled
     std::uint8_t level = 0;
 };
 
+// The guid under which the record in `slot` may stand in a list of units
+inline std::uint64_t RecalledGuid(Memory const& memory, std::size_t slot)
+{
+    return Wrong(Mutant::GuidInPicture) ? memory.records[slot].key.RawForWriter() : RECALLED_TOKEN | slot;
+}
+
 inline std::optional<Recalled> Recall(Memory const& memory, EnemyKey key, std::uint32_t nowMs)
 {
     Record const* const record = FindRecord(memory, key);
     if (!record)
         return std::nullopt;
-    return Recalled{record->known,          record->placed,
-                    record->disc,           static_cast<float>(nowMs - record->last.ms) / 1000.0f,
-                    record->last.healthPct, record->playerClass,
+    return Recalled{RecalledGuid(memory, static_cast<std::size_t>(record - memory.records.data())),
+                    record->known,
+                    record->placed,
+                    record->disc,
+                    static_cast<float>(nowMs - record->last.ms) / 1000.0f,
+                    record->last.healthPct,
+                    record->playerClass,
                     record->level};
+}
+
+// What a judgement may read of an enemy in the bot's fight
+enum class Answer : std::uint8_t
+{
+    Live,      // perceived: the unit itself
+    Recalled,  // not perceived, with a placed record: the record
+    Nothing    // not perceived: only that it is in the fight
+};
+
+struct Judged
+{
+    Answer by = Answer::Nothing;
+    Recalled recalled;  // by Recalled only
+};
+
+// The one choice between the eyes, the record and nothing. memory: nullptr without a store
+inline Judged Judge(Memory const* memory, EnemyKey key, bool perceived, std::uint32_t nowMs)
+{
+    if ((perceived && !Wrong(Mutant::RecordOverEyes)) || Wrong(Mutant::HiddenIsLive))
+        return {Answer::Live, {}};
+    std::optional<Recalled> const recalled = memory ? Recall(*memory, key, nowMs) : std::nullopt;
+    if (recalled && (recalled->placed || Wrong(Mutant::PlacelessAnswers)))
+        return {Answer::Recalled, *recalled};
+    return {perceived ? Answer::Live : Answer::Nothing, {}};
 }
 
 // The placed and noticed record lost last; nullptr without one
@@ -1197,12 +1236,6 @@ inline float YardsTo(Memory const& memory, float x, float y)
 
 // Too near to sit down
 inline bool HoldsRest(Memory const& memory, float x, float y) { return YardsTo(memory, x, y) <= REST_YARDS; }
-
-// The guid under which the record in `slot` may stand in a list of units
-inline std::uint64_t RecalledGuid(Memory const& memory, std::size_t slot)
-{
-    return Wrong(Mutant::GuidInPicture) ? memory.records[slot].key.RawForWriter() : RECALLED_TOKEN | slot;
-}
 
 // Where to look from (x, y): to the mean of the places near, else to the disc's centre
 inline float LikelyAngle(Record const& record, float x, float y)
