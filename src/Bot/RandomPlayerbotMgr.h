@@ -354,6 +354,9 @@ private:
     // World thread: the rotation's, the trim's and the "add" expiry's logout; writes the world log's Logout row
     // (source: "rotation", "trim" or "expiry")
     void LogoutRandomBot(ObjectGuid guid, char const* source);
+    // World thread: the bot is no longer one of the online random bots: its "add" event and currentBots entry go, a
+    // login in flight is abandoned, an online bot logs out. source: the Logout event's word, null for no event
+    void TakeOutBot(uint32 bot, char const* source);
     bool ProcessBot(uint32 bot);
     // The creation of a persistent bot (LifecycleRules.h), world thread: its login puts it on the list, UpdateCreations
     // looks at it until the step is done or the bot is gone. AdvanceCreation returns whether it leaves the list
@@ -361,7 +364,6 @@ private:
     void ListForCreation(Player* bot);
     bool AdvanceCreation(Player* bot, bool& factoryRan);
     void ScheduleRandomize(uint32 bot, uint32 time);
-    void RandomTeleport(Player* bot);
     void RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth = false);
     // RandomTeleportForLevel's destination roll; placing tags it "mgr_place"
     void TeleportForLevel(Player* bot, bool placing);

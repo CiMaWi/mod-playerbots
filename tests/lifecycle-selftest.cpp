@@ -56,8 +56,8 @@ void CheckConsole()
     static Name const NAMES[] = {
         {"init", ConsoleCommand::Init},         {"level", ConsoleCommand::Level},
         {"levelup", ConsoleCommand::LevelUp},   {"refresh", ConsoleCommand::Refresh},
-        {"teleport", ConsoleCommand::Teleport}, {"grind", ConsoleCommand::Grind},
-        {"revive", ConsoleCommand::Revive},     {"change_strategy", ConsoleCommand::ChangeStrategy}};
+        {"teleport", ConsoleCommand::Teleport}, {"revive", ConsoleCommand::Revive},
+        {"change_strategy", ConsoleCommand::ChangeStrategy}};
     struct KindName
     {
         char const* name;

@@ -28,9 +28,6 @@
 #include "DeathKnightStartRules.h"
 #include "Define.h"
 #include "EventWanted.h"
-#include "FleeManager.h"
-#include "GridNotifiers.h"
-#include "GridNotifiersImpl.h"
 #include "GroupPurposeMgr.h"
 #include "JsonUtils.h"
 #include "LFGMgr.h"
@@ -371,7 +368,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         _nextScheduledCountUpdate = 0;
     }
 
-    // A live config reload can move Min/MaxRandomBots past the held count, which forces a re-roll.
+    // The count is held over a restart: a config changed meanwhile can put it out of range, which forces a re-roll.
     bool countOutOfRange =
         maxAllowedBotCount < sPlayerbotAIConfig.MinRandomBots || maxAllowedBotCount > sPlayerbotAIConfig.MaxRandomBots;
 
@@ -431,12 +428,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         for (PopulationPolicy::RotationSwap const& swap :
              Population::RotationTick(rndBotTypeAccounts, currentBots, maxAllowedBotCount))
         {
-            SetEventValue(swap.out, "add", 0, 0);
-            currentBots.erase(swap.out);
-            ObjectGuid const outGuid = ObjectGuid::Create<HighGuid::Player>(swap.out);
-            if (GetPlayerBot(outGuid))
-                LogoutRandomBot(outGuid, "rotation");
-
+            TakeOutBot(swap.out, "rotation");
             if (!swap.in)
                 continue;
 
@@ -597,7 +589,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             }
         }
 
-        if (loginBots && botLoading.empty())
+        if (loginBots && !AnyLoginInFlight())
         {
             PerfMonitorScope const loginScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr login bots"));
             loginBots += updateBots;
@@ -1022,6 +1014,22 @@ void RandomPlayerbotMgr::LogoutRandomBot(ObjectGuid guid, char const* source)
     LogoutPlayerBot(guid);
 }
 
+void RandomPlayerbotMgr::TakeOutBot(uint32 bot, char const* source)
+{
+    SetEventValue(bot, "add", 0, 0);
+    currentBots.erase(bot);
+
+    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(bot);
+    AbandonPendingLogin(guid);
+    if (!GetPlayerBot(guid))
+        return;
+
+    if (source)
+        LogoutRandomBot(guid, source);
+    else
+        LogoutPlayerBot(guid);
+}
+
 // Logs out randombots when the online population is above the target count for this cycle.
 uint32 RandomPlayerbotMgr::RemoveRandomBots()
 {
@@ -1092,12 +1100,7 @@ uint32 RandomPlayerbotMgr::RemoveRandomBots()
 
     // Reuse the same teardown as the 'add' event expiry path from ProcessBot.
     for (ObjectGuid guid : toLogout)
-    {
-        uint32 bot = guid.GetCounter();
-        SetEventValue(bot, "add", 0, 0);
-        currentBots.erase(bot);
-        LogoutRandomBot(guid, "trim");
-    }
+        TakeOutBot(guid.GetCounter(), "trim");
 
     if (!toLogout.empty())
         LOG_DEBUG("playerbots", "Logged-out {} randombots to match target count of {}", toLogout.size(),
@@ -1724,11 +1727,7 @@ bool RandomPlayerbotMgr::ProcessBot(uint32 bot)
             else
                 LOG_DEBUG("playerbots", "Bot #{}: log out", bot);
 
-            SetEventValue(bot, "add", 0, 0);
-            currentBots.erase(bot);
-
-            if (player)
-                LogoutRandomBot(botGUID, "expiry");
+            TakeOutBot(bot, "expiry");
         }
 
         return false;
@@ -2482,45 +2481,6 @@ void RandomPlayerbotMgr::RandomTeleportGrindForLevel(Player* bot)
     RandomTeleport(bot, locs);
 }
 
-void RandomPlayerbotMgr::RandomTeleport(Player* bot)
-{
-    if (bot->InBattleground())
-        return;
-
-    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "RandomTeleport");
-    std::vector<WorldLocation> locs;
-
-    std::list<Unit*> targets;
-    float range = sPlayerbotAIConfig.RandomBotTeleportDistance;
-    Acore::AnyUnitInObjectRangeCheck u_check(bot, range);
-    Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> searcher(bot, targets, u_check);
-    Cell::VisitObjects(bot, searcher, range);
-
-    if (!targets.empty())
-    {
-        for (Unit* unit : targets)
-        {
-            bot->UpdatePosition(*unit);
-            FleeManager manager(bot, sPlayerbotAIConfig.SightDistance, 0, true);
-            float rx, ry, rz;
-            if (manager.CalculateDestination(&rx, &ry, &rz))
-            {
-                WorldLocation loc(bot->GetMapId(), rx, ry, rz);
-                locs.push_back(loc);
-            }
-        }
-    }
-    else
-    {
-        RandomTeleportForLevel(bot);
-    }
-
-    if (pmo)
-        pmo->finish();
-
-    Refresh(bot);
-}
-
 // The event of a bot made at its level by ".playerbots population resize", until its first randomize (never expires)
 constexpr char const* MadeAtLevelEvent = "made_at_level";
 // The event of a bot made at its class's start level by the level-1 stream or as a retired bot's replacement, until
@@ -3223,11 +3183,7 @@ bool RandomPlayerbotMgr::IsAddclassBot(ObjectGuid::LowType bot)
 void RandomPlayerbotMgr::LadderLogout(uint32 bot)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("RandomPlayerbotMgr::LadderLogout");
-    SetEventValue(bot, "add", 0, 0);
-    currentBots.erase(bot);
-    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(bot);
-    if (GetPlayerBot(guid))
-        LogoutPlayerBot(guid);
+    TakeOutBot(bot, nullptr);
 }
 
 void RandomPlayerbotMgr::LadderLogin(uint32 bot, bool overCap)
@@ -3552,12 +3508,6 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
         return true;
     }
 
-    if (cmd == "reload")
-    {
-        sPlayerbotAIConfig.Initialize();
-        return true;
-    }
-
     if (cmd == "update")
     {
         sRandomPlayerbotMgr.UpdateAIInternal(0);
@@ -3662,7 +3612,6 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
     handlers["teleport"] = &RandomPlayerbotMgr::RandomTeleportForLevel;
     // handlers["rpg"] = &RandomPlayerbotMgr::RandomTeleportForRpg;
     handlers["revive"] = &RandomPlayerbotMgr::Revive;
-    handlers["grind"] = &RandomPlayerbotMgr::RandomTeleport;
     handlers["change_strategy"] = &RandomPlayerbotMgr::ChangeStrategy;
 
     for (std::map<std::string, ConsoleCommandHandler>::iterator j = handlers.begin(); j != handlers.end(); ++j)

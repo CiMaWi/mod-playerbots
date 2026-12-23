@@ -166,6 +166,8 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
                      "SELECT player_guid, bot_guid, first_met, last_met, score, flags, group_seconds, guild_seconds, "
                      "nearby_seconds, direct_events, event_points FROM playerbots_acquaintance",
                      CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_ACQUAINTANCE_BY_PLAYER, "DELETE FROM playerbots_acquaintance WHERE player_guid = ?",
+                     CONNECTION_ASYNC);
     PrepareStatement(
         PLAYERBOTS_INS_ACQUAINTANCE,
         "INSERT INTO playerbots_acquaintance (player_guid, bot_guid, first_met, last_met, score, flags, "

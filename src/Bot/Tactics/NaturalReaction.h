@@ -44,8 +44,8 @@ struct ReactionState
 };
 
 // Per bot, cached by SetPvpSkill from its attributes: the prices of G0h3's parts (all 0 at skill 0: full ability).
-// The parts' Enable is read at each event, so .reload config and .playerbots rndbot reload switch them for logged-in
-// bots; changed prices reach a bot at its next skill load.
+// The parts' Enable is read at each event, so .reload config switches them for logged-in bots;
+// changed prices reach a bot at its next skill load.
 struct ReactionTypeState
 {
     float HickMsPerDoubling = 0.0f;

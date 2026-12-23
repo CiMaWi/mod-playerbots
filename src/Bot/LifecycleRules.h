@@ -165,7 +165,6 @@ enum class ConsoleCommand : uint8_t
     LevelUp,
     Refresh,
     Teleport,
-    Grind,
     Revive,
     ChangeStrategy
 };
@@ -179,8 +178,8 @@ struct ConsoleName
 constexpr ConsoleName CONSOLE_NAMES[] = {
     {"init", ConsoleCommand::Init},         {"level", ConsoleCommand::Level},
     {"levelup", ConsoleCommand::LevelUp},   {"refresh", ConsoleCommand::Refresh},
-    {"teleport", ConsoleCommand::Teleport}, {"grind", ConsoleCommand::Grind},
-    {"revive", ConsoleCommand::Revive},     {"change_strategy", ConsoleCommand::ChangeStrategy}};
+    {"teleport", ConsoleCommand::Teleport}, {"revive", ConsoleCommand::Revive},
+    {"change_strategy", ConsoleCommand::ChangeStrategy}};
 
 // By the handler table's exact key; false for a command these rules do not cover
 constexpr bool ConsoleCommandOf(std::string_view name, ConsoleCommand& command)
