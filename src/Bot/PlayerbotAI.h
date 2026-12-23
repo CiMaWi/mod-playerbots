@@ -742,6 +742,8 @@ public:
     // VT6, while counting only: a death of the bot (spiritForm: it goes into Spirit of Redemption), and its health and
     // mana at the arena's end
     void AddPvpTestDeath(bool spiritForm = false);
+    // A death the core has counted (`deaths`, the score's) and no death hook has told yet is noted now
+    void AddPvpTestMissedDeath(uint32 deaths);
     void ReadPvpTestEndState();
     PvpTestCounterBlock const& GetPvpTestCounters() const;
     void CountPvpTestReceivedCc(uint32 drGroup);

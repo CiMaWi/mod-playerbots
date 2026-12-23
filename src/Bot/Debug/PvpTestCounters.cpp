@@ -67,6 +67,14 @@ void PlayerbotAI::AddPvpTestDeath(bool spiritForm)
     pvpTestCounters->Died.push_back({getMSTime(), ++pvpTestDeathSequence});
 }
 
+// OnPlayerJustDied comes from the victim's next update (Player::KillPlayer). The arena's end revives the dead first, so
+// the death that ends a match never gets it
+void PlayerbotAI::AddPvpTestMissedDeath(uint32 deaths)
+{
+    if (pvpTestCounting && pvpTestCounters && pvpTestCounters->Died.size() < deaths)
+        pvpTestCounters->Died.push_back({getMSTime(), ++pvpTestDeathSequence});
+}
+
 void PlayerbotAI::ReadPvpTestEndState()
 {
     if (!pvpTestCounting || !pvpTestCounters)

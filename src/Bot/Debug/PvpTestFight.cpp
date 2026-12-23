@@ -212,7 +212,8 @@ public:
 
     void OnPlayerPVPKill(Player* killer, Player* killed) override { _stats.OnKill(killer, killed); }
 
-    // VT6: arena and open-world matches alike; it comes before the arena's win check
+    // VT6: arena and open-world matches alike. It comes from the victim's next update, so a death that ends a match
+    // is added by AddPvpTestMissedDeath
     void OnPlayerJustDied(Player* player) override
     {
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
@@ -1076,6 +1077,8 @@ void PvpTestFightJob::CaptureStats()
         Player* player = ObjectAccessor::FindConnectedPlayer(_members[index]);
         if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
         {
+            // A kill of this tick may not have reached the death hook yet
+            botAI->AddPvpTestMissedDeath(totals.Deaths);
             PvpTestCounterBlock const& counters = botAI->GetPvpTestCounters();
             bot.Casts = counters.Executed;
             bot.Cc = counters.Cc;
