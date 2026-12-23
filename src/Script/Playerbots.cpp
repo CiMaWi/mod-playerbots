@@ -89,7 +89,8 @@
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PlayerbotsDatabase.h"
 #include "PlayerbotsRequiredTables.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
+#include "PvpTestShop.h"
 #include "PvpKeep.h"
 #include "PvpTest.h"
 #include "PvpTestUtil.h"
@@ -1018,9 +1019,10 @@ public:
         AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
-        PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors (the loadouts are memory only)
+        PvpCatalogue::Instance().Load();
+        PvpTestShop::Instance().Load();  // reads the catalogue
         LoadoutStore::Load();  // The loadout store (WLO4): one query, before any bot logs in; registers its forget
-        BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
+        BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpTestShop::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
@@ -1128,7 +1130,7 @@ public:
             // Opt-in answers to real players' arena queues; idle without one
             TimeHookCall("WorldHook Matchmaker", [diff] { Matchmaker::Instance().Update(diff); });
             // Deferred PvP gear unwears, opt-in buying; returns at once when idle
-            TimeHookCall("WorldHook PvpGear", [diff] { PvpGearMgr::Instance().Update(diff); });
+            TimeHookCall("WorldHook PvpGear", [diff] { PvpTestShop::Instance().Update(diff); });
             // Queued world-thread operations (arena group formation, PvP gear swaps, ...)
             TimeHookCall("WorldHook Operations", [diff] { PlayerbotWorldThreadProcessor::instance().Update(diff); });
             // Grown skills for logged-in bots outside a fight; returns at once when none is queued
@@ -1248,14 +1250,14 @@ public:
         FocusClearArenaMarks(bg);          // Map thread: the team plan's skull and moon go
         MatchLog::OnEnd(bg, winnerTeam);   // Map thread: an arena's record
         BotArenaTeams::QueueMatchEnd(bg, winnerTeam);  // Map thread: the bots' losses in their arena teams
-        PvpGearMgr::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
+        PvpTestShop::QueueMatchEnd(bg);     // Map thread: a rated arena's players get a buy check on the world thread
         BotProfileMgr::QueueMatchEnd(bg);  // Map thread: the bots' skill growth (Playerbots.Skill.Growth.Enable)
     }
 
     // Map thread: the PvP build and set go on (queued to the world thread)
     void OnBattlegroundAddPlayer(Battleground* /*bg*/, Player* player) override
     {
-        PvpGearMgr::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
+        PvpTestShop::QueueGrant(player);  // loadouts WLO7: a ladder bot's set 1 on a test server, before the swap
         Loadout::QueueConverge(player);  // loadouts WLO3: the PvP build and set, before the gates open
     }
 

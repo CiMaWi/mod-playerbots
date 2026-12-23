@@ -31,7 +31,8 @@
 #include "Player.h"
 #include "PlayerbotOperation.h"
 #include "PlayerbotWorldThreadProcessor.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
+#include "PvpTestShop.h"
 #include "RandomPlayerbotMgr.h"
 #include "StatsWeightCalculator.h"
 #include "ThreadCheck.h"
@@ -66,7 +67,7 @@ Planner::PlannerIndexes const* PvpVendorSpawns()
 
     if (indexes != spawnIndex)
     {
-        PvpGearMgr const& mgr = PvpGearMgr::Instance();
+        PvpCatalogue const& mgr = PvpCatalogue::Instance();
         pvpSpawns.clear();
         for (uint32 i = 0; i < uint32(indexes->services.size()); ++i)
         {
@@ -291,11 +292,11 @@ void RefreshBuyPick(Player* bot)
     PLAYERBOT_CHECK_WORLD_THREAD("Loadout::RefreshBuyPick");
     uint32 const guid = bot->GetGUID().GetCounter();
     std::vector<LoadoutRules::BuyChoice> chosen;
-    PvpGearMgr& mgr = PvpGearMgr::Instance();
+    PvpCatalogue const& mgr = PvpCatalogue::Instance();
     std::array<Item*, LoadoutStoreRules::SLOTS> setItems{};
     bool hasSet = false;
     // Loadouts WLO7: where the ladder grants, a ladder bot's PvP set is the ladder's: no vendor pick
-    bool const vendorBuys = LoadoutGrantRules::BuysAtVendor(mgr.GrantsPvpSet(), PvpGearMgr::IsLadderBot(bot));
+    bool const vendorBuys = LoadoutGrantRules::BuysAtVendor(PvpTestShop::Instance().GrantsPvpSet(), PvpCatalogue::IsLadderBot(bot));
     if (vendorBuys && mgr.IsLoaded() && mgr.TierCount())
         for (uint8 slot = 0; slot < LoadoutStoreRules::SLOTS; ++slot)
         {
@@ -343,7 +344,7 @@ void RefreshBuyPick(Player* bot)
         std::vector<LoadoutRules::BuyOffer> offers;
         std::vector<uint32> factions;
         for (size_t tier = 0; tier < mgr.TierCount(); ++tier)
-            for (PvpGearMgr::CatalogueItem const& item : mgr.TierItems(tier))
+            for (PvpCatalogue::CatalogueItem const& item : mgr.TierItems(tier))
             {
                 // The cheap filters first: only what the wallet, the level and the rating allow is scored; marks
                 // (items) are not priced here
@@ -428,7 +429,7 @@ void UpdateBuyPicks(uint32 diff)
     sinceFill += diff;
     if (pickQueue.empty())
     {
-        if (sinceFill < PICK_REFRESH_MS || !PvpGearMgr::Instance().IsLoaded())
+        if (sinceFill < PICK_REFRESH_MS || !PvpCatalogue::Instance().IsLoaded())
             return;
 
         sinceFill = 0;

@@ -24,7 +24,6 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotOperation.h"
 #include "Playerbots.h"
-#include "PvpGearMgr.h"
 #include "RandomPlayerbotFactory.h"
 #include "RandomPlayerbotMgr.h"
 #include "TeamActivity.h"

@@ -28,7 +28,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
-#include "PvpGearMgr.h"
+#include "PvpCatalogue.h"
 #include "QuestDef.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -168,9 +168,9 @@ std::vector<TokenWant> const& WantsOf(PlayerbotAI* botAI)
         return std::any_of(set->begin(), set->end(), [proto](Loadout::SetPiece const& piece)
                            { return piece.invType == proto->InventoryType && piece.itemLevel >= proto->ItemLevel; });
     };
-    PvpGearMgr& gear = PvpGearMgr::Instance();
+    PvpCatalogue& gear = PvpCatalogue::Instance();
     for (std::size_t tier = 0; gear.IsLoaded() && tier < gear.TierCount(); ++tier)
-        for (PvpGearMgr::CatalogueItem const& item : gear.TierItems(tier))
+        for (PvpCatalogue::CatalogueItem const& item : gear.TierItems(tier))
         {
             if (!item.Honor || item.ArenaPoints || item.TokenCost || item.Rating || !gear.CanWear(bot, item))
                 continue;
