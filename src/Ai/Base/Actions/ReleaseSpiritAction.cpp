@@ -7,6 +7,8 @@
 #include "ReleaseSpiritAction.h"
 
 #include "Awareness.h"
+#include "Battlefield.h"
+#include "BattlefieldMgr.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
 #include "Event.h"
@@ -209,10 +211,17 @@ bool AutoReleaseSpiritAction::HandleBattlegroundSpiritHealer()
     GuidVector npcs = NearestNpcsValue(botAI, bgRange);
     Unit* spiritHealer = nullptr;
 
+    // A war's spirit guides of both sides stand at every graveyard, but raise nobody at one that the enemy holds
+    Battlefield* const war =
+        bot->InBattleground() ? nullptr : sBattlefieldMgr->GetBattlefieldToZoneId(bot->GetZoneId());
+    GraveyardStruct const* const own = war ? war->GetClosestGraveyard(bot) : nullptr;
+    constexpr float atGraveyard = 60.0f;
+
     for (auto const& guid : npcs)
     {
         Unit* unit = botAI->GetUnit(guid);
         if (unit && unit->IsFriendlyTo(bot) && unit->IsSpiritService() &&
+            (!own || unit->GetDistance2d(own->x, own->y) < atGraveyard) &&
             (!spiritHealer || bot->GetDistance(unit) < bot->GetDistance(spiritHealer)))
             spiritHealer = unit;  // nearest: the list is not sorted
     }
