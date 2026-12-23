@@ -43,6 +43,7 @@
 
 class Action;
 class AiObjectContext;
+class BotSkill;
 class BotTactics;
 class BotTravel;
 class Creature;
@@ -137,6 +138,15 @@ namespace TargetPick
 {
 struct State;
 }
+
+namespace HiddenMemory
+{
+struct Store;  // closed: only HiddenMemory.cpp knows it
+struct Free
+{
+    void operator()(Store* store) const;
+};
+}  // namespace HiddenMemory
 
 namespace Steering
 {
@@ -437,6 +447,8 @@ enum : uint32
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
     Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
+    Hidden = 1u << 14,      // an enemy that can hide is near, or was (HiddenMemory::Update clears it)
+    Last = Hidden,          // the highest bit: WorkTally.cpp names each up to it
 };
 }  // namespace BotWork
 
@@ -702,7 +714,10 @@ public:
     void SetPvpSkill(uint8 skill, uint8 firstRoll = 0);
     // The first roll SetPvpSkill was given (the skill when it had none), 0 before the first call
     uint8 GetPvpSkillFirstRoll() const { return pvpSkillFirstRoll; }
-    // The bot's tactics (BotTactics.h): its skill profile, natural timing, opponent memory and tactic states
+    // The bot's hidden skill and what it derives (BotSkill.h)
+    BotSkill& GetBotSkill() { return *botSkill; }
+    BotSkill const& GetBotSkill() const { return *botSkill; }
+    // The bot's tactics (BotTactics.h): natural timing, opponent memory and tactic states
     BotTactics& GetTactics() { return *tactics; }
     BotTactics const& GetTactics() const { return *tactics; }
     // The bot's travel block (BotTravel.h): passenger check, aboard placement, loot interaction, travel trace
@@ -886,6 +901,8 @@ public:
     std::unique_ptr<TargetPick::State> targetPick;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
+    // The memory of hidden enemies (HiddenMemory.h), while an enemy that can hide is near; not saved
+    std::unique_ptr<HiddenMemory::Store, HiddenMemory::Free> hidden;
     // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
     std::unique_ptr<Steering::Store> steering;
     // The group's claims (GroupClaims.h, CF.125): the bot's presses that claim a cast or a unit, made at its first such
@@ -906,6 +923,7 @@ public:
 private:
     // BotTactics steps the AI's own cadence in place: nextAICheckDelay, checkStaggerMs, currentState
     friend class BotTactics;
+    friend class BotSkill;  // reads checkStaggerMs
 
     // The miss switch's pre-gate half (Playerbots.Test.MissLog): a step's old guard that passes while its bit is clear
     void LogPreGateMisses() const;
@@ -1032,6 +1050,7 @@ protected:
     std::atomic<uint32> tacticMask{0};
     std::atomic<uint8> tacticContext{static_cast<uint8>(TacticContext::Pve)};
     // Made by the constructors, never null (CS5 design 4.1)
+    std::unique_ptr<BotSkill> botSkill;  // before tactics, which holds a reference
     std::unique_ptr<BotTactics> tactics;
     std::unique_ptr<BotTravel> botTravel;
     // The work mask (CS5 design 6.2; BotWork's bits)

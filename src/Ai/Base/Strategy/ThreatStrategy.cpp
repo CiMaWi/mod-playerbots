@@ -239,7 +239,7 @@ void Pass(PlayerbotAI* botAI, ThreatHolds& holds, uint32 now)
     FindTanks(bot, group, holds);
 
     BotTactics& tactics = botAI->GetTactics();
-    uint32 const noticeMs = tactics.HasFullSkillAbility() ? 0 : tactics.GetSkillNoticeDelayMs();
+    uint32 const noticeMs = botAI->GetBotSkill().Full() ? 0 : tactics.GetSkillNoticeDelayMs();
     // casttrace only (CF.244): one relaxed load while no bot is traced
     bool const traced = CombatRecord::Any() && botAI->combatRecord;
 

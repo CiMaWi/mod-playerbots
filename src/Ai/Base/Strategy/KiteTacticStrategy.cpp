@@ -62,7 +62,7 @@ KiteParams const& BotKiteParams(PlayerbotAI* botAI, Player* bot, KiteBotState& s
 
     KiteGateInputs in;
     in.Skill = botAI->GetPvpSkill();
-    in.FullAbility = in.Skill == 0 || botAI->GetTactics().HasFullSkillAbility();
+    in.FullAbility = in.Skill == 0 || botAI->GetBotSkill().Full();
     in.Knowledge = botAI->GetTactics().GetAttribute(BotAttribute::Knowledge);
     in.Foresight = botAI->GetTactics().GetAttribute(BotAttribute::Foresight);
     in.Effort = botAI->GetTactics().GetSkillEffort();

@@ -224,7 +224,7 @@ void Table()
 
     // The clear: a bot's refusals go, the others' stay; a group's guid clears the group's pairs
     constexpr std::uint64_t GROUP = 0x1F10000000000007ull;
-    for (std::uint64_t const other : {2ull, 3ull, GROUP})
+    for (std::uint64_t const other : {std::uint64_t{2}, std::uint64_t{3}, GROUP})
     {
         Check(memory.TakeAsk(1, other, 400, tuning, false), "asked before the clear");
         memory.Refused(1, other, 401);
