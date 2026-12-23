@@ -486,8 +486,8 @@ float ExpectedThreshold(float base, JoinFacts const& facts)
 void TestLosing()
 {
     EnthusiasmValues const v = Defaults();
-    auto const share = [&](float own, float foe, uint32_t attackers, bool wayOut, uint32_t allies = 0,
-                           bool getsAway = false)
+    auto const share =
+        [&](float own, float foe, uint32_t attackers, bool wayOut, uint32_t allies = 0, bool getsAway = false)
     { return LosingShare({own, foe, attackers, allies, wayOut, getsAway}, v); };
     Check(
         share(1.0f, 1.0f, 1, true) == 0.0f && share(0.4f, 0.3f, 1, true) == 0.0f && share(0.3f, 0.35f, 1, true) == 0.0f,
