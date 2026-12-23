@@ -15,7 +15,10 @@
 #include "Unit.h"
 #include "ReachRule.h"
 #include "Timer.h"
+#include "TotemRecallRules.h"
+#include <array>
 #include <ctime>
+#include <utility>
 
 bool MainHandWeaponNoImbueTrigger::IsActive()
 {
@@ -123,62 +126,37 @@ bool SpiritWalkTrigger::IsActive()
     return false;
 }
 
-// Checks if the bot knows Call of the Elements, and prevents the trigger firing if it doesn't.
-// Fires the trigger if at least 2 of the totem slots are empty or out of range.
+// Call of the Elements casts every learned totem on its four bar buttons that is off cooldown, a standing one too, each
+// paid in button order (the core's EffectCastButtons). Due when at least two of them would fill a slot that is empty or
+// whose totem is more than 30 yards away, and the bot's mana pays them all
 bool CallOfTheElementsTrigger::IsActive()
 {
-    if (!botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true))
+    static constexpr std::pair<uint8, uint8> BUTTONS[] = {{TOTEM_BAR_SLOT_FIRE, SUMMON_SLOT_TOTEM_FIRE},
+                                                          {TOTEM_BAR_SLOT_EARTH, SUMMON_SLOT_TOTEM_EARTH},
+                                                          {TOTEM_BAR_SLOT_WATER, SUMMON_SLOT_TOTEM_WATER},
+                                                          {TOTEM_BAR_SLOT_AIR, SUMMON_SLOT_TOTEM_AIR}};
+    uint32 missing = 0;
+    uint32 cost = 0;
+    for (auto const& [buttonId, slot] : BUTTONS)
     {
-        return false;
-    }
-
-    int emptyCount = 0;
-    static const uint8 slots[] = {
-        SUMMON_SLOT_TOTEM_EARTH, SUMMON_SLOT_TOTEM_FIRE,
-        SUMMON_SLOT_TOTEM_WATER, SUMMON_SLOT_TOTEM_AIR
-    };
-
-    for (uint8 slot : slots)
-    {
-        ObjectGuid guid = bot->m_SummonSlot[slot];
-        bool possibleEmpty = false;
-
-        if (guid.IsEmpty())
-        {
-            possibleEmpty = true;
-        }
-        else
-        {
-            Creature* totem = bot->GetMap()->GetCreature(guid);
-            if (!totem || totem->GetDistance(bot) > 30.0f)
-            {
-                possibleEmpty = true;
-            }
-        }
-
-        if (!possibleEmpty)
-        {
+        ActionButton const* const button = bot->GetActionButton(buttonId);
+        uint32 const spellId = button && button->GetType() == ACTION_BUTTON_SPELL ? button->GetAction() : 0;
+        SpellInfo const* const spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!spellInfo || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
+            !spellInfo->HasAttribute(SPELL_ATTR7_CAN_BE_MULTI_CAST))
             continue;
-        }
-
-        if ((slot == SUMMON_SLOT_TOTEM_EARTH && bot->HasSpell(SPELL_STONESKIN_TOTEM_RANK_1)) ||
-            (slot == SUMMON_SLOT_TOTEM_FIRE && bot->HasSpell(SPELL_SEARING_TOTEM_RANK_1)) ||
-            (slot == SUMMON_SLOT_TOTEM_WATER && bot->HasSpell(SPELL_HEALING_STREAM_TOTEM_RANK_1)) ||
-            (slot == SUMMON_SLOT_TOTEM_AIR && bot->HasSpell(SPELL_NATURE_RESISTANCE_TOTEM_RANK_1)))
-        {
-            emptyCount++;
-        }
+        cost += spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+        ObjectGuid const guid = bot->m_SummonSlot[slot];
+        Creature* const totem = guid ? bot->GetMap()->GetCreature(guid) : nullptr;
+        if (!totem || totem->GetDistance(bot) > 30.0f)
+            ++missing;
     }
-
-    return emptyCount >= 2;
+    return missing >= 2 && bot->GetPower(POWER_MANA) >= cost &&
+           botAI->CanCastSpell(SPELL_CALL_OF_THE_ELEMENTS, bot, true);
 }
 
-// Totemic Recall - Prevents the trigger firing under the following circumstances:
-// 1. The bot does not have Totemic Recall (level 30).
-// 2. The bot is in an instance and any boss encounter is in progress.
-// 3. Any group member or their pet is in combat.
-// 4. If Mana Tide Totem or Fire Elemental Totem is active and within 30 yards of the bot.
-// 5. Finally, if any totem summon slot is not empty, the trigger will fire.
+// Totemic Recall (KC.69): the bot knows it (level 30), no boss encounter is in progress, no group member or their pet
+// is in combat, and every standing totem is out of reach (TotemRecallRules.h; Mana Tide and Fire Elemental are kept)
 bool TotemicRecallTrigger::IsActive()
 {
     if (!bot->HasSpell(SPELL_TOTEMIC_RECALL))
@@ -215,44 +193,27 @@ bool TotemicRecallTrigger::IsActive()
         }
     }
 
-    ObjectGuid guid = bot->m_SummonSlot[SUMMON_SLOT_TOTEM_WATER];
-    if (!guid.IsEmpty())
+    static constexpr std::array<uint8, 4> SLOTS = {SUMMON_SLOT_TOTEM_EARTH, SUMMON_SLOT_TOTEM_FIRE,
+                                                   SUMMON_SLOT_TOTEM_WATER, SUMMON_SLOT_TOTEM_AIR};
+    std::array<shaman::TotemStand, 4> totems{};
+    for (size_t slot = 0; slot < SLOTS.size(); ++slot)
     {
-        Creature* totem = bot->GetMap()->GetCreature(guid);
-        uint32 currentSpell = 0;
-        if (totem)
-        {
-            currentSpell = totem->GetUInt32Value(UNIT_CREATED_BY_SPELL);
-        }
+        ObjectGuid const guid = bot->m_SummonSlot[SLOTS[slot]];
+        Creature* const totem = guid.IsEmpty() ? nullptr : bot->GetMap()->GetCreature(guid);
+        if (!totem)
+            continue;
 
+        uint32 const spell = totem->GetUInt32Value(UNIT_CREATED_BY_SPELL);
+        bool keeps = false;
         for (size_t i = 0; i < MANA_TIDE_TOTEM_COUNT; ++i)
-        {
-            if (currentSpell == MANA_TIDE_TOTEM[i] && totem && totem->GetDistance(bot) <= 30.0f)
-                return false;
-        }
-    }
-
-    guid = bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE];
-    if (!guid.IsEmpty())
-    {
-        Creature* totem = bot->GetMap()->GetCreature(guid);
-        uint32 currentSpell = 0;
-        if (totem)
-        {
-            currentSpell = totem->GetUInt32Value(UNIT_CREATED_BY_SPELL);
-        }
-
+            keeps = keeps || spell == MANA_TIDE_TOTEM[i];
         for (size_t i = 0; i < FIRE_ELEMENTAL_TOTEM_COUNT; ++i)
-        {
-            if (currentSpell == FIRE_ELEMENTAL_TOTEM[i] && totem && totem->GetDistance(bot) <= 30.0f)
-                return false;
-        }
+            keeps = keeps || spell == FIRE_ELEMENTAL_TOTEM[i];
+
+        totems[slot] = {true, keeps, totem->GetDistance(bot)};
     }
 
-    return !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_EARTH].IsEmpty() ||
-           !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE].IsEmpty() ||
-           !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_WATER].IsEmpty() ||
-           !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_AIR].IsEmpty();
+    return shaman::RecallTotems(totems);
 }
 
 // Find the active totem strategy for this slot, and return the highest-rank spellId the bot knows for it
@@ -353,6 +314,11 @@ bool NoFireTotemTrigger::IsActive()
             return false;
     }
 
+    // The area row's Magma Totem likewise stands until it ends (KC.67)
+    for (uint32 const magma : MAGMA_TOTEM)
+        if (currentSpell == magma && totem && totem->GetDistance(bot) <= 30.0f)
+            return false;
+
     // If no relevant strategy, only care if the slot is empty or totem is too far away
     if (!requiredSpell)
         return guid.IsEmpty() || !totem || totem->GetDistance(bot) > 30.0f;
@@ -423,12 +389,12 @@ bool NoAirTotemTrigger::IsActive()
     }
 
     // Define supported air totem strategies for this slot:
-    static char const* names[] = {"wrath of air", "windfury", "nature resistance", "grounding totem"};
+    static char const* names[] = {"wrath of air", "windfury", "nature resistance", "grounding"};
     static uint32 const* spells[] = {WRATH_OF_AIR_TOTEM, WINDFURY_TOTEM, NATURE_RESISTANCE_TOTEM, GROUNDING_TOTEM};
     static const size_t counts[] = {WRATH_OF_AIR_TOTEM_COUNT, WINDFURY_TOTEM_COUNT, NATURE_RESISTANCE_TOTEM_COUNT,
                                     GROUNDING_TOTEM_COUNT};
 
-    uint32 requiredSpell = GetRequiredTotemSpellId(botAI, names, spells, counts, 3);
+    uint32 requiredSpell = GetRequiredTotemSpellId(botAI, names, spells, counts, 4);
 
     // If no relevant strategy, only care if the slot is empty or totem is too far away
     if (!requiredSpell)

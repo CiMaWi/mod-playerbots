@@ -12,9 +12,12 @@
 #include <string>
 
 #include "AiFactory.h"
+#include "Awareness.h"
 #include "Battleground.h"
+#include "CombatManager.h"
 #include "CombatRecord.h"
 #include "CombatTarget.h"
+#include "FightListRules.h"
 #include "Group.h"
 #include "GroupIntentsBot.h"
 #include "Player.h"
@@ -39,9 +42,37 @@ using TargetPick::State;
 using TargetRules::Facts;
 
 constexpr uint8 PLATE_LEVEL = 40;  // plate and mail are learned
+constexpr uint32 FINISHED_KEEP_MS = 30000;
+
 constexpr uint32 SPELL_WARSONG_FLAG = 23333;
 constexpr uint32 SPELL_SILVERWING_FLAG = 23335;
 constexpr uint32 SPELL_NETHERSTORM_FLAG = 34976;
+
+// The enemy players of the bot's own fight in the open world, where "attackers" names none: from "fight list", without
+// those who only fight a mate (whether to join them is world PvP's decision). A bot in no PvP combat asks nothing more
+GuidVector OpenWorldPlayers(PlayerbotAI* botAI)
+{
+    GuidVector players;
+    Player* const bot = botAI->GetBot();
+    if (bot->GetMap()->Instanceable() || !bot->GetCombatManager().HasPvPCombat())
+        return players;
+    constexpr uint8 OWN = FightListRules::WHY_REF | FightListRules::WHY_ON_BOT | FightListRules::WHY_MINE;
+    for (FightListRules::Entry const& entry :
+         botAI->GetAiObjectContext()->GetValue<FightListRules::List>("fight list")->Get())
+        if (entry.kind == FightListRules::UnitKind::Player && (entry.why & OWN))
+            players.push_back(ObjectGuid(entry.guid));
+    return players;
+}
+
+// Whether the enemy attacks the bot. In the open world a hostile act must show it: a player who fights a creature with
+// the bot selected does not
+bool AttacksBot(Player* bot, Unit* unit)
+{
+    if (bot->GetMap()->Instanceable())
+        return unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
+    uint64 const whom = Awareness::FightsWhom(bot, unit);
+    return whom && (whom == bot->GetGUID().GetRawValue() || whom == bot->GetPetGUID().GetRawValue());
+}
 
 State& StateOf(PlayerbotAI* botAI)
 {
@@ -217,10 +248,12 @@ TargetRules::Bar BarOf(Unit const* unit)
                                                                         : TargetRules::Bar::None;
 }
 
-bool LooksLikeHealer(Player const* player, TargetRules::Bar bar)
+bool LooksLikeHealer(Player const* player, Sight const& sight)
 {
     TargetRules::HealerSigns signs;
-    signs.bar = bar;
+    signs.heals = sight.heals;
+    // A priest that deals damage shows it by its form
+    signs.damages = player->getClass() == CLASS_PRIEST ? 0 : sight.damages;
     uint8 const playerClass = player->getClass();
     signs.healerClass = playerClass == CLASS_PRIEST || playerClass == CLASS_PALADIN || playerClass == CLASS_SHAMAN ||
                         playerClass == CLASS_DRUID;
@@ -399,18 +432,21 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     facts.human = HumanFights(sight, mates.HumanOn(guid), nowMs) || facts.human;
     facts.mates = mates.MatesOn(guid);
     facts.burst = mates.BurstOn(guid) && CombatRecord::BigCooldownReady(bot);
-    // Healers cast damage spells too, the others hardly a heal; a priest that deals damage shows it by its form
-    if (sight.bar != TargetRules::Bar::Heal)
-        if (TargetRules::Bar const bar = BarOf(unit);
-            bar == TargetRules::Bar::Heal || (bar == TargetRules::Bar::Damage && unit->getClass() != CLASS_PRIEST))
-            sight.bar = bar;
+    TargetRules::Bar const bar = BarOf(unit);
+    sight.heals += bar == TargetRules::Bar::Heal ? 1 : 0;
+    sight.damages += bar == TargetRules::Bar::Damage ? 1 : 0;
+    if (sight.heals + sight.damages >= TargetRules::HEALER_READINGS)
+    {
+        sight.heals /= 2;
+        sight.damages /= 2;
+    }
     Player const* const player = unit->ToPlayer();
-    facts.healer = player && LooksLikeHealer(player, sight.bar);
+    facts.healer = player && LooksLikeHealer(player, sight);
     facts.tough = TargetRules::ToughShare(static_cast<float>(unit->GetHealth()), sides.averageHealth,
                                           player ? ArmourSeen(player) : 0.0f, sides.physical);
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
-    facts.onBot = unit->GetVictim() == bot || (unit->IsInCombat() && unit->GetTarget() == bot->GetGUID());
+    facts.onBot = AttacksBot(bot, unit);
     return facts;
 }
 
@@ -435,14 +471,15 @@ struct Candidates
 {
     std::vector<Unit*> players;  // the current target last
     bool creatures = false;      // at least one creature is left for today's pickers
+    bool onBot = false;          // one of them attacks the bot or its pet
     bool wished = false;         // one of them is ordered or marked: it keeps its force (VG.3)
     int current = TargetRules::NONE;
     Unit* currentUnit = nullptr;
     ObjectGuid heldGuid;  // the living target the bot has, a creature too
 };
 
-// The enemy players this bot may choose from. The one place that names the list: the open world's (plan VW) replaces
-// "attackers" here
+// The enemy players this bot may choose from. The one place that names the list: "attackers", in the open world also
+// the players of its own fight
 Candidates PlayerTargets(PlayerbotAI* botAI)
 {
     Player* const bot = botAI->GetBot();
@@ -456,7 +493,9 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
         candidates.heldGuid = current->GetGUID();
 
     bool any = candidates.currentUnit != nullptr;
-    GuidVector const attackers = context->GetValue<GuidVector>("attackers")->Get();
+    GuidVector attackers = context->GetValue<GuidVector>("attackers")->Get();
+    GuidVector const players = OpenWorldPlayers(botAI);
+    attackers.insert(attackers.end(), players.begin(), players.end());
     std::vector<Unit*> units;
     for (ObjectGuid const guid : attackers)
     {
@@ -478,6 +517,8 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
         if (!unit->IsPlayer())
         {
             candidates.creatures = true;
+            Unit const* const victim = unit->GetVictim();
+            candidates.onBot = candidates.onBot || victim == bot || (victim && victim == bot->GetPet());
             candidates.wished =
                 candidates.wished || Ordered(botAI, unit->GetGUID()) || MarkOf(botAI) == unit->GetGUID();
         }
@@ -505,6 +546,35 @@ Candidates PlayerTargets(PlayerbotAI* botAI)
     return candidates;
 }
 
+// The bot is on a creature that is about to die, and the player who waits for that has not waited too long (open world)
+bool Finishes(PlayerbotAI* botAI, State& state, Candidates const& candidates, uint32 nowMs)
+{
+    if (!candidates.creatures || !candidates.heldGuid || candidates.heldGuid.IsPlayer() ||
+        botAI->GetBot()->GetMap()->Instanceable())
+        return false;
+    float const leftS = botAI->GetAiObjectContext()->GetValue<float>("estimated lifetime", "current target")->Get();
+    if (leftS > TargetRules::FINISH_CREATURE_S)
+        return false;
+    // A creature that rises again keeps its guid
+    if (state.finished != candidates.heldGuid || getMSTimeDiff(state.finishedMs, nowMs) > FINISHED_KEEP_MS)
+    {
+        state.finished = candidates.heldGuid;
+        state.finishedMs = nowMs;
+        if (WorldLog::Active())
+            WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Target, "creature", "nearly_dead", leftS,
+                               {}, candidates.heldGuid.GetEntry());
+    }
+    return TargetRules::FinishesCreature(leftS, getMSTimeDiff(state.finishedMs, nowMs));
+}
+
+// Whether the bot leaves the player aside for the creatures on it: it could not come near him (open world)
+bool LeftAside(PlayerbotAI* botAI, State& state, Facts const& facts, bool current, uint32 nowMs)
+{
+    if (botAI->GetBot()->GetMap()->Instanceable())
+        return false;
+    return TargetRules::OutOfReach(SightOf(state, ObjectGuid(facts.unit), nowMs).chase, facts.reachS, current, nowMs);
+}
+
 void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 {
     state.players = false;
@@ -524,7 +594,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
 
     std::array<Facts, ENEMIES_MAX> facts;
     std::size_t const count = std::min(candidates.players.size(), facts.size());
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI, true);
+    GroupIntents::Seen const mates = GroupIntents::Read(botAI);
     Sides const sides = SidesOf(botAI->GetBot(), candidates.players);
     // Beside creatures only the players are weighed for whom the bot leaves these aside
     std::array<Facts, ENEMIES_MAX> weighed;
@@ -544,9 +614,14 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
             state.reason = current ? TargetRules::Reason::Keep : TargetRules::Reason::Better;
             return;
         }
-        // An attack or a human's wish ends the hold on a creature
-        bool const before = (held && current && act) || (TargetRules::BeforeCreatures(facts[i], current) &&
-                                                         (!onCreature || facts[i].onBot || facts[i].human));
+        // An attack or a human's wish ends the hold on a creature, only the wish keeps the bot from finishing it
+        // Without a creature on the bot a player is chased as long as it takes
+        bool const aside = LeftAside(botAI, state, facts[i], current && candidates.onBot, nowMs) &&
+                           !facts[i].human;
+        bool const before = !aside && ((held && current && act) ||
+                                       (TargetRules::BeforeCreatures(facts[i], current) &&
+                                        (!onCreature || facts[i].onBot || facts[i].human) &&
+                                        (facts[i].human || !Finishes(botAI, state, candidates, nowMs))));
         if (candidates.creatures && !before)
             continue;
         if (current)
@@ -557,6 +632,7 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     if (!weighedCount || (candidates.creatures && candidates.wished))
         return;
 
+    TargetRules::WishBeforeTaste(std::span<Facts>(weighed.data(), weighedCount));
     bool const hadTarget = state.target && getMSTimeDiff(state.lastMs, nowMs) < TargetPick::COMMITMENT_GAP_MS;
     TargetRules::Choice const choice =
         TargetRules::Pick(std::span<Facts const>(weighed.data(), weighedCount), weighedCurrent, hadTarget, changedMs);
@@ -564,6 +640,31 @@ void Decide(PlayerbotAI* botAI, State& state, uint32 nowMs)
     state.answer = units[choice.index]->GetGUID();
     state.reason = choice.reason;
     state.margin = choice.margin;
+}
+
+// A turn from an enemy player to a creature in the open world. `on_bot`: that player attacks the bot, the bot could act
+// on it and nobody asked for the creature, yet the pick named no player, which it should. `other`: the pick was not
+// asked or named a player (a command, a script, a strategy's own creature)
+void NoteCreature(PlayerbotAI* botAI, State& state, Unit* creature, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    if (bot->GetMap()->Instanceable())
+        return;
+    char const* reason = "player_gone";
+    Unit* const player = botAI->GetUnit(state.target);
+    if (Ordered(botAI, creature->GetGUID()) || MarkOf(botAI) == creature->GetGUID())
+        reason = "ordered";
+    else if (player && player->IsAlive() && AttacksBot(bot, player) && !CombatTarget::InvalidCause(botAI, player))
+    {
+        Facts const facts = ActFactsOf(botAI, state, player, false, nowMs);
+        if (TargetRules::CanAct(facts))
+            reason = LeftAside(botAI, state, facts, false, nowMs) ? "out_of_reach"
+                     : state.answered && !state.players           ? "on_bot"
+                                                                  : "other";
+    }
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "creature", reason, creature->GetHealthPct(),
+                       {{"held", static_cast<float>(getMSTimeDiff(state.sinceMs, nowMs)) / 1000.0f}},
+                       creature->GetEntry());
 }
 }  // namespace
 
@@ -578,7 +679,8 @@ TargetPick::Answer TargetPick::Pick(PlayerbotAI* botAI, GuidSet* exclusions)
     // Most fights hold no player: then nothing is made and nothing is read but the list
     GuidVector const attackers = context->GetValue<GuidVector>("attackers")->Get();
     bool const any = (current && current->IsPlayer()) ||
-                     std::any_of(attackers.begin(), attackers.end(), [](ObjectGuid guid) { return guid.IsPlayer(); });
+                     std::any_of(attackers.begin(), attackers.end(), [](ObjectGuid guid) { return guid.IsPlayer(); }) ||
+                     !OpenWorldPlayers(botAI).empty();
     if (!any)
         return {};
 
@@ -623,13 +725,18 @@ void TargetPick::Order(PlayerbotAI* botAI, std::vector<Unit*>& enemies)
 
     // The nearest are weighed, farther ones keep their place behind them
     std::size_t const count = std::min(enemies.size(), ENEMIES_MAX);
-    std::vector<std::pair<Facts, Unit*>> weighed;
-    weighed.reserve(count);
+    std::vector<Facts> facts;
+    facts.reserve(count);
     std::span<Unit* const> const near(enemies.data(), count);
-    GroupIntents::Seen const mates = GroupIntents::Read(botAI, true);
+    GroupIntents::Seen const mates = GroupIntents::Read(botAI);
     Sides const sides = SidesOf(bot, near);
     for (Unit* unit : near)
-        weighed.emplace_back(FactsOf(botAI, state, unit, mates, sides, near, false, nowMs), unit);
+        facts.push_back(FactsOf(botAI, state, unit, mates, sides, near, false, nowMs));
+    TargetRules::WishBeforeTaste(facts);
+    std::vector<std::pair<Facts, Unit*>> weighed;
+    weighed.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+        weighed.emplace_back(facts[i], enemies[i]);
     std::sort(weighed.begin(), weighed.end(), [](auto const& left, auto const& right)
               { return TargetRules::Before(left.first, false, right.first, false, {}); });
     for (std::size_t i = 0; i < count; ++i)
@@ -688,6 +795,8 @@ void TargetPick::NoteTarget(PlayerbotAI* botAI, Unit* target)
     {
         state.left = state.target;
         state.leftMs = nowMs;
+        if (!target->IsPlayer() && WorldLog::Active())
+            NoteCreature(botAI, state, target, nowMs);
     }
 
     uint32 const heldMs = fresh ? 0 : getMSTimeDiff(state.sinceMs, nowMs);

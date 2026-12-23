@@ -156,8 +156,7 @@ bool ControlTrial::MateTargets(Player* bot, Unit* unit)
 
 bool ControlTrial::RowOff(PlayerbotAI* botAI, std::string const& action)
 {
-    static std::set<std::string> const Added = {"counterspell",
-                                                "silencing shot on enemy healer",
+    static std::set<std::string> const Added = {"silencing shot on enemy healer",
                                                 "spell lock on enemy healer",
                                                 "mind freeze on enemy healer",
                                                 "strangulate",

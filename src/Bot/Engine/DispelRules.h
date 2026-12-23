@@ -28,9 +28,14 @@ constexpr std::int32_t WORTH_BOOST_PCT = 15;   // [E] and a haste or a damage bo
 constexpr std::uint32_t RETURN_MS = 10000;     // [E] an effect put back after a dispel stays for so long
 constexpr std::uint32_t PAUSE_MS = 3000;       // [E] so long after a dispel the next one is for a lost control only
 constexpr std::uint32_t MARK_WAIT_MS = 20000;  // [E] a mark on an enemy player pays for its cast in about so long
-constexpr std::uint32_t AGAIN_WAIT_MS = 8000;  // [E] damage over time the enemy had removed is not put back for so long
 // The core dispels no disease off a unit with this aura (Unit::GetDispellableAuraList)
 constexpr std::uint32_t SPELL_DISEASE_BLOCK = 50536;
+// The core's AuraType numbers that no other rule needs
+constexpr std::uint32_t AURA_MOD_RESISTANCE = 22;
+constexpr std::uint32_t AURA_PERIODIC_MANA_LEECH = 64;
+constexpr std::uint32_t AURA_MOD_STALKED = 68;
+constexpr std::uint32_t AURA_MOD_HEALING_PCT = 118;
+constexpr std::uint32_t AURA_RANGED_POWER_ON_IT = 127;  // RANGED_ATTACK_POWER_ATTACKER_BONUS
 
 // Worst first; None: no candidate
 enum class Tier : std::uint8_t
@@ -93,6 +98,31 @@ constexpr bool IsDamageOverTime(std::uint32_t aura)
     return aura == AURA_PERIODIC_DAMAGE || aura == AURA_PERIODIC_LEECH || aura == AURA_PERIODIC_DAMAGE_PERCENT;
 }
 
+// What an enemy player's effect takes from a friend beyond that: healing, casting speed, mana
+constexpr bool IsWeakening(EffectFacts const& effect)
+{
+    return effect.aura == AURA_PERIODIC_MANA_LEECH ||
+           ((effect.aura == AURA_MOD_HEALING_PCT || effect.aura == CombatKinds::Data::AURA_HASTE_SPELLS ||
+             effect.aura == CombatKinds::Data::AURA_MOD_CASTING_SPEED_NOT_STACK) &&
+            effect.amount < 0);
+}
+
+// A mark (Hunter's Mark, Curse of the Elements): all its effects only raise the damage the enemy takes. A curse or a
+// sting that takes something from the enemy, and what keeps it from hiding for good (Faerie Fire), is none
+constexpr bool IsMark(std::array<std::uint32_t, CombatKinds::EFFECTS> const& auras)
+{
+    bool raises = false;
+    for (std::uint32_t const aura : auras)
+    {
+        bool const damage = aura == AURA_RANGED_POWER_ON_IT || aura == AURA_MOD_RESISTANCE ||
+                            aura == CombatKinds::Data::AURA_MOD_DAMAGE_PERCENT_TAKEN;
+        if (aura && !damage && aura != AURA_MOD_STALKED)
+            return false;
+        raises = raises || damage;
+    }
+    return raises;
+}
+
 // Root and silence are here, not Control: a rooted or silenced unit still acts
 constexpr bool IsHinder(std::uint32_t aura)
 {
@@ -149,7 +179,7 @@ constexpr Tier TierOf(AuraFacts const& aura, std::uint64_t maxHealth)
             tier = Worse(tier, Tier::Control);
         else if (IsDamageOverTime(effect.aura) && HeavyDamage(effect, aura.leftMs, maxHealth))
             tier = Worse(tier, Tier::Heavy);
-        else if (IsHinder(effect.aura))
+        else if (IsHinder(effect.aura) || (aura.byPlayer && IsWeakening(effect)))
             tier = Worse(tier, Tier::Hinder);
     }
     return tier;
@@ -165,7 +195,7 @@ constexpr Tier EnemyTierOf(AuraFacts const& aura)
             tier = Worse(tier, Tier::Control);
         else if (IsProtection(effect.aura))
             tier = Worse(tier, Tier::Heavy);
-        else if (IsSpeedUp(effect.aura))
+        else if (IsSpeedUp(effect.aura) || (aura.byPlayer && effect.aura == CombatKinds::Data::AURA_PERIODIC_ENERGIZE))
             tier = Worse(tier, Tier::Hinder);
     }
     return tier;
@@ -187,7 +217,8 @@ constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
     for (EffectFacts const& effect : aura.effects)
     {
         std::uint64_t const amount = effect.amount > 0 ? static_cast<std::uint64_t>(effect.amount) : 0;
-        if (effect.aura == AURA_MOD_DAMAGE_PERCENT_TAKEN && effect.amount < 0)
+        if ((effect.aura == AURA_MOD_DAMAGE_PERCENT_TAKEN && effect.amount < 0) ||
+            effect.aura == AURA_PERIODIC_ENERGIZE)
             return true;
         if ((effect.aura == AURA_PERIODIC_HEAL && amount * effect.ticksLeft * 100 >= WORTH_PCT * unit.maxHealth) ||
             (effect.aura == AURA_SCHOOL_ABSORB && amount * 100 >= WORTH_PCT * unit.maxHealth))
@@ -199,14 +230,6 @@ constexpr bool WorthIt(Tier tier, AuraFacts const& aura, UnitFacts const& unit)
     }
     return false;
 }
-
-// What an effect does to an enemy that a dispel can take off it
-enum class Set : std::uint8_t
-{
-    Other,  // it hinders or controls, or no dispel takes it
-    Mark,
-    DamageOverTime
-};
 
 // What the bot has dispelled of late: the effects of the type that were on the unit at each cast. Which of them the
 // cast took is not known, but one that is younger than the cast has been put back since
@@ -221,9 +244,9 @@ struct Removed
 
     std::array<Entry, 16> entries{};
     std::size_t next = 0;
-    // What the bot set on enemies: marks (unit 0, on whichever enemy) and damage over time
-    std::array<Entry, 16> sets{};
-    std::size_t nextSet = 0;
+    // The marks the bot set: effects on an enemy that by themselves neither harm nor hinder it
+    std::array<Entry, 4> marks{};
+    std::size_t nextMark = 0;
     std::uint32_t lastMs = 0;
     bool any = false;
 
@@ -232,22 +255,26 @@ struct Removed
         Put(entries, next, Entry{unit, spell, nowMs});
     }
 
-    constexpr void NoteSet(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs)
+    constexpr void NoteMark(std::uint64_t unit, std::uint32_t spell, std::uint32_t nowMs)
     {
-        if (kind != Set::Other)
-            Put(sets, nextSet, Entry{kind == Set::Mark ? 0 : unit, spell, nowMs});
+        for (Entry& entry : marks)
+            if (entry.spell == spell)
+            {
+                entry = Entry{unit, spell, nowMs};
+                return;
+            }
+        Put(marks, nextMark, Entry{unit, spell, nowMs});
     }
 
-    // A mark (it neither harms nor hinders by itself) pays for its cast only while it stays. One missing so soon after
-    // the bot set it was removed, or the bot turned to another enemy and may turn again: either way the next would not
-    // stay long. Damage over time missing so soon was removed, and would be again
-    constexpr bool SetWaits(std::uint64_t unit, std::uint32_t spell, Set kind, std::uint32_t nowMs) const
+    // A mark pays for its cast only while it stays. One missing so soon after the bot set it was removed, or the bot
+    // turned to another enemy and may turn again: either way the next would not stay long. The unit it was set on, 0
+    // when it may be set now; the caller lets it go when that one is dead
+    constexpr std::uint64_t MarkWaitsFor(std::uint32_t spell, std::uint32_t nowMs) const
     {
-        std::uint32_t const waitMs = kind == Set::Mark ? MARK_WAIT_MS : AGAIN_WAIT_MS;
-        for (Entry const& entry : sets)
-            if (entry.spell && entry.spell == spell && entry.unit == (kind == Set::Mark ? 0 : unit))
-                return kind != Set::Other && nowMs - entry.castMs < waitMs;
-        return false;
+        for (Entry const& entry : marks)
+            if (entry.spell && entry.spell == spell && nowMs - entry.castMs < MARK_WAIT_MS)
+                return entry.unit;
+        return 0;
     }
 
     constexpr void Cast(std::uint32_t nowMs)

@@ -6,10 +6,13 @@
 
 #include "EnemyPlayerValue.h"
 #include "AttackersValue.h"
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "CellImpl.h"
 #include "CombatManager.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "PlayerTargetPick.h"
 #include "Playerbots.h"
@@ -80,6 +83,26 @@ private:
 
 void NearestEnemyPlayersValue::FindUnits(std::list<Unit*>& targets)
 {
+    // The picture's players in range (VW3); AcceptUnit and the sight check ask each unit as it is now
+    AwarenessRules::Picture const* const picture =
+        range <= AwarenessRules::PICTURE_YARDS ? Awareness::OpenWorldPicture(botAI) : nullptr;
+    if (picture)
+    {
+        AwarenessRules::CandidateList const list = AwarenessRules::Candidates(*picture);
+        if (list.askGrid == AwarenessRules::GridReason::None)
+        {
+            for (std::size_t i = 0; i < list.count; ++i)
+            {
+                AwarenessRules::Seen const& seen = picture->units[list.slots[i]];
+                if (seen.type != AwarenessRules::UnitType::Player)
+                    continue;
+                if (Unit* const unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(seen.guid)))
+                    if (bot->IsWithinDistInMap(unit, range))
+                        targets.push_back(unit);
+            }
+            return;
+        }
+    }
     PlayersOnlyCheck u_check(bot, range);
     Acore::UnitListSearcher<PlayersOnlyCheck> searcher(bot, targets, u_check);
     Cell::VisitObjects(bot, searcher, range);

@@ -21,13 +21,16 @@ using spec::HealthTier;
 using spec::ManaTier;
 using spec::Subject;
 
-// Survive: Ice Block at critical health, the wards against a spell aimed at the bot, Mana Shield at low health,
-// Invisibility on threat
-inline constexpr auto SurviveRows =
-    spec::Rows(spec::Defensive("ice block", HealthTier::Critical),
-               spec::Defensive("fire ward", HealthTier::Critical).Instead("fire ward"),
-               spec::Defensive("frost ward", HealthTier::Critical).Instead("frost ward"),
-               spec::Defensive("mana shield", HealthTier::Low), spec::Shed("invisibility"));
+// Survive (KC.45, KC.54): Ice Block at critical health while the core allows it (Hypothermia refuses it), Mana Shield
+// at low health while none is up, at any mana (a dry mage trades mana it cannot cast with for health; the power gate
+// still refuses a shield it cannot pay), Invisibility on threat
+inline constexpr auto SurviveRows = spec::Rows(
+    spec::Defensive("ice block", HealthTier::Critical).When(spec::Lacks("hypothermia")),
+    spec::Defensive("mana shield", HealthTier::Low).When(spec::Lacks("mana shield")), spec::Shed("invisibility"));
+
+// Rotation, at its head: the wards against a spell of their school the target casts at the bot (KC.25)
+inline constexpr auto WardRows = spec::Rows(spec::Renewal("fire ward", Subject::Self).When(spec::CastAtMe()),
+                                            spec::Renewal("frost ward", Subject::Self).When(spec::CastAtMe()));
 
 // Dispel, option "cure": Remove Curse on the party, the bot itself among it (CF.278)
 inline constexpr auto CureRows =
@@ -36,21 +39,35 @@ inline constexpr auto CureRows =
 // Dispel: Spellsteal a magic buff off the enemy
 inline constexpr auto StealRow = spec::Rows(spec::Dispel("spellsteal", DispelOn::Enemy, DispelType::Magic));
 
-// Interrupt: Counterspell on an enemy healer's cast
-inline constexpr auto InterruptRow =
-    spec::Rows(spec::Interrupt("counterspell"), spec::Interrupt("counterspell on enemy healer", spec::Who::EnemyHealer));
+// Interrupt (KC.46): Counterspell on the bot's own target first (the healer pick excludes it), then on an enemy
+// healer's cast
+inline constexpr auto InterruptRows = spec::Rows(
+    spec::Interrupt("counterspell"), spec::Interrupt("counterspell on enemy healer", spec::Who::EnemyHealer));
+
+// The escape rows (Frost Nova, Cone of Cold, Blink, Dragon's Breath, Blast Wave) answer a creature on the bot (KC.44):
+// a target in the dead zone that fights the tank is not the mage's to flee, so each row also needs an attacker on the
+// bot
 
 // Move: Frost Nova as an enemy closes in, unless the bot walks in under "firestarter"
-inline constexpr auto NovaRow =
-    spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).When(spec::Trigger("no firestarter strategy")));
+inline constexpr auto NovaRow = spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape)
+                                               .When(spec::Trigger("no firestarter strategy"), spec::Attackers(1)));
 
-// Move: Blink away in the dead zone, above the role's flee on the same trigger (INTERFACE 15.14)
-inline constexpr auto BlinkRow = spec::Rows(spec::MoveTool("blink back", spec::Purpose::Escape)
-                                                .Instead("enemy too close for spell")
-                                                .When(spec::Trigger("no firestarter strategy")));
+// Move, after Frost Nova (KC.43): while the target is held, frozen or rooted, no escape row is due, so the role's flee
+// steps away from a creature frozen in melee reach; once it is free and on the bot again, Cone of Cold slows it
+inline constexpr auto ConeRow =
+    spec::Rows(spec::MoveTool("cone of cold", spec::Purpose::Escape)
+                   .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld(), spec::Attackers(1)));
+
+// Move: Blink away in the dead zone from a target that is not held, above the role's flee on the same trigger
+// (INTERFACE 15.14, KC.43)
+inline constexpr auto BlinkRow =
+    spec::Rows(spec::MoveTool("blink back", spec::Purpose::Escape)
+                   .When(spec::Trigger("no firestarter strategy"), spec::TargetUnheld(), spec::Attackers(1)));
 
 // Rotation, at its head after the pet rows: a mana gem at high mana missing, the best gem held first (each action
-// is useful only with its gem in the bags), then Evocation at low mana
+// is useful only with its gem in the bags), then Evocation at low mana whenever it is ready (KC.54): its channel's
+// interrupt flags (Spell.dbc 12051, 0x7c0c) hold the pushback flag without take-damage, so a hit shortens the channel
+// and only the bot's own move, cast or melee ends it
 inline constexpr auto ManaRows =
     spec::Rows(spec::Recover("use mana sapphire", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
                spec::Recover("use mana emerald", ManaTier::High).Requires(spec::Knows("conjure mana gem")),
@@ -63,16 +80,21 @@ inline constexpr auto ManaRows =
 // The hold: Polymorph on the hold's target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph"));
 
-// Option "aoe": Blizzard on a pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack
+// Option "aoe" (KC.49, KC.55): Arcane Explosion on a pack around the bot with an attacker on it, then Blizzard on a
+// pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack; Blizzard only with no attacker on the
+// bot (a pack on the bot is Arcane Explosion's, and a hit pushes the channel back; a pack the tank holds is the
+// channel's and Flamestrike's from range, cheaper than Arcane Explosion's presses)
 inline constexpr auto AoeRows =
-    spec::Rows(spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Trigger("flamestrike nearby")).Option("aoe"),
+    spec::Rows(spec::Aoe("arcane explosion", spec::Centre::Self, 3).When(spec::Attackers(1)).Option("aoe"),
+               spec::Aoe("blizzard", spec::Centre::Ground, 3)
+                   .When(spec::Trigger("flamestrike nearby"), spec::Unattacked())
+                   .Option("aoe"),
                spec::Aoe("flamestrike", spec::Centre::Ground, 3).Option("aoe"),
-               spec::Aoe("blizzard", spec::Centre::Ground, 3).Option("aoe"));
+               spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Unattacked()).Option("aoe"));
 
-// Options "bdps" and "bmana": the armor while none of the mage's armors is up (the old triggers' reading)
-inline constexpr auto ArmorRows =
-    spec::Rows(spec::Renewal("molten armor", Subject::Self).Instead("molten armor").Option("bdps"),
-               spec::Renewal("mage armor", Subject::Self).Instead("mage armor").Option("bmana"));
+// Options "bdps" and "bmana": the armor family (KC.21); casting one replaces any other armor of the mage
+inline constexpr auto ArmorRows = spec::Rows(spec::Renewal("molten armor", Subject::Self).Option("bdps"),
+                                             spec::Renewal("mage armor", Subject::Self).Option("bmana"));
 
 // The Fire tab's rows, which both of its tables play (fire, frostfire: the same old nodes)
 
@@ -80,10 +102,11 @@ inline constexpr auto ArmorRows =
 inline constexpr spec::ExtraRoles Firestarter =
     spec::Also(spec::OptionRole(spec::Role::Melee, "firestarter", "blast wave off cd and medium aoe"));
 
-// Move, between Frost Nova and Blink: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in
+// Move, between Frost Nova and Cone of Cold: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in, both
+// only at a target that is not held (KC.43)
 inline constexpr auto FireMoveRows =
-    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).Instead("enemy too close for spell"),
-               spec::MoveTool("blast wave", spec::Purpose::Escape));
+    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).When(spec::TargetUnheld(), spec::Attackers(1)),
+               spec::MoveTool("blast wave", spec::Purpose::Escape).When(spec::TargetUnheld(), spec::Attackers(1)));
 
 // Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
 inline constexpr auto FireAoeRows =
@@ -98,10 +121,10 @@ inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot str
 inline constexpr auto BombAttackersRow =
     spec::Rows(spec::Renewal("living bomb on attackers", Subject::Attacker).Option("aoe"));
 
-// Scorch while the target lacks the bot's Improved Scorch (or a debuff that replaces it), then the bot's Living Bomb
-inline constexpr auto FireDebuffRows =
-    spec::Rows(spec::Renewal("scorch", Subject::TargetMine).Instead("improved scorch"),
-               spec::Renewal("living bomb", Subject::TargetMine));
+// Scorch while the target lacks Improved Scorch, anyone's, and a crit debuff that covers it (spell_group, KC.21), then
+// the bot's Living Bomb
+inline constexpr auto FireDebuffRows = spec::Rows(spec::Renewal("scorch", Subject::Target).Effect("improved scorch"),
+                                                  spec::Renewal("living bomb", Subject::TargetMine));
 
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =

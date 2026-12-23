@@ -83,6 +83,7 @@
 #include "PlannerService.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "PvpGearMgr.h"
+#include "PvpKeep.h"
 #include "PvpTest.h"
 #include "QuestFailRecord.h"
 #include "QuestGroupBoard.h"
@@ -1002,6 +1003,7 @@ public:
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
         BotProfessionMgr::instance().Load();  // One query for all rows, before any bot logs in; registers its forget
         EarnFeed::Load();                     // The bots' income records (economy EC4): the same
+        WorldPvp::LoadKept();                 // The bots' enthusiasm and killers (WP60): the same
         // The shipped travel graph loads on its own thread and never delays the world; IsReady() tells users
         // Route searches run on the route service's own workers; it refuses requests until the graph is ready
         if (sPlayerbotAIConfig.Enabled)
@@ -1181,6 +1183,21 @@ public:
         }
 
         BGTactics::SetBotStrategies(bg->GetInstanceID(), data);
+    }
+
+    // Map thread (the harness's timeout: world thread), after the core revived the dead and before it refills the
+    // living: the end state of a counting bot (test bench VT6)
+    void OnBattlegroundEndReward(Battleground* bg, Player* player, TeamId /*winnerTeam*/) override
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+        if (!botAI)
+            return;
+
+        auto const score = bg->GetPlayerScores()->find(player->GetGUID().GetCounter());
+        if (score != bg->GetPlayerScores()->end())
+            botAI->AddPvpTestMissedDeath(score->second->GetDeaths());
+
+        botAI->ReadPvpTestEndState();
     }
 
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeam) override

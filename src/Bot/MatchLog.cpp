@@ -62,7 +62,9 @@ struct Capture
     // The bots count their casts for this match (not when a harness job counts); the casts of the bots that left
     // before the end, by guid: they stop counting when they leave
     bool Counted = false;
-    std::unordered_map<uint64, std::array<uint32, 6>> Leavers;
+    std::unordered_map<uint64, PvpTestCounterBlock> Leavers;
+    // VT6: the server clock at the gates, for the times of the deaths
+    uint32 StartStamp = getMSTime();
     Clock::time_point Created = Clock::now();
 };
 
@@ -373,7 +375,8 @@ void FinishRecord(Battleground* bg, TeamId winnerTeam, bool counted, Capture& ca
             auto const leaver = capture.Leavers.find(bot.Guid);
             if (leaver != capture.Leavers.end())
             {
-                bot.Casts = leaver->second;
+                bot.Casts = leaver->second.Executed;
+                PvpTestTakeEndFacts(bot, leaver->second, getMSTimeDiff(capture.StartStamp, getMSTime()));
                 continue;
             }
 
@@ -386,6 +389,7 @@ void FinishRecord(Battleground* bg, TeamId winnerTeam, bool counted, Capture& ca
             if (botAI && botAI->IsPvpTestCounting())
             {
                 bot.Casts = botAI->GetPvpTestCounters().Executed;
+                PvpTestTakeEndFacts(bot, botAI->GetPvpTestCounters(), getMSTimeDiff(capture.StartStamp, getMSTime()));
                 botAI->SetPvpTestCounting(false);
             }
         }
@@ -531,7 +535,7 @@ void MatchLog::OnLeave(Battleground* bg, Player* player)
     if (!capture->second.Counted)
         return;
 
-    capture->second.Leavers[player->GetGUID().GetCounter()] = botAI->GetPvpTestCounters().Executed;
+    capture->second.Leavers[player->GetGUID().GetCounter()] = botAI->GetPvpTestCounters();
     botAI->SetPvpTestCounting(false);
 }
 
@@ -725,7 +729,15 @@ bool MatchLog::HandleSelftestCommand(ChatHandler* handler, char const* /*args*/)
         side.Bots.push_back(bot);
     }
 
+    organic.Sides[0].Bots[0].Level = 80;
+    organic.Sides[0].Bots[0].End = PvpTestRecordRules::MakeEndState(500, 1000, 0, 0, false);
+    organic.Sides[1].Bots[0].DeathTimes.push_back({41000, 7});
+
     std::string const line = PvpTestRecordWriter::ToJson(organic);
+    check(Contains(line, "\"health\":500,\"maxHealth\":1000") &&
+              Contains(line, "\"deathTimes\":[{\"ms\":41000,\"order\":1}]") && Contains(line, "\"margin\":0.5000") &&
+              Contains(line, "\"margin\":-0.5000") && Contains(line, "\"level\":80,\"tickMs\":null,\"fast\":"),
+          "the end state, the deaths, the margins and the match facts are written");
     check(WellFormed(line), "the organic record is well-formed JSON");
     check(Contains(line, "\"schema\":1"), "schema stays 1");
     check(

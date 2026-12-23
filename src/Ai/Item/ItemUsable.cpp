@@ -74,6 +74,10 @@ constexpr float FRIEND_YARDS = 40.0f;          // a group member this near is a 
 constexpr float VENDOR_YARDS = 60.0f;          // WI18 [E]: a repair vendor this near is "on the way": no repair gadget
 constexpr std::uint32_t RECENTLY_BANDAGED = 11196;  // the engine's aura after a bandage: no bandage while it lasts
 constexpr std::uint32_t DANGER_MS = 1000;           // CF17a: the fight's danger is made again this often
+constexpr std::uint32_t BLOODLUST = 2825;
+constexpr std::uint32_t HEROISM = 32182;
+constexpr std::uint32_t EXHAUSTION = 57723;  // the lock-out after Heroism, after Bloodlust it is SATED
+constexpr std::uint32_t SATED = 57724;
 constexpr std::uint32_t REACHED_MS = 1000;  // WI21b [E]: a group item's reach is read this long after its use (instant)
 
 constexpr std::array<std::string_view, 5> ROLE_WORDS = {"tank", "healer", "melee", "ranged", "caster"};
@@ -288,7 +292,7 @@ bool AddUnit(Situation& situation, Player* bot, Unit* unit, bool sightKnown = fa
     listed.health = unit->GetHealth();
     listed.inFight = unit->IsInCombat();
     listed.onBot = unit->GetVictim() == bot;
-    listed.controlled = unit->HasBreakableByDamageCrowdControlAura();
+    listed.controlled = CombatTarget::BreakableAura(unit);
     listed.held = CombatTarget::ReadControl(unit).present;  // CF.148: the hold's test, which the danger reads
     listed.flees = unit->HasUnitState(UNIT_STATE_FLEEING);
     listed.casts = unit->IsNonMeleeSpellCast(false);
@@ -702,7 +706,7 @@ CooldownRules::Facts FactsOf(PlayerbotAI* botAI, BotUsable const& usable, SpellI
     facts.danger = std::max(fight.danger, fight.groupDanger);
     facts.fightS = fight.fightS;
     facts.effectMs = info ? static_cast<std::uint32_t>(std::max(info->GetMaxDuration(), 0)) : 0;
-    facts.skill = botAI->GetTactics().HasFullSkillAbility() ? 0 : botAI->GetPvpSkill();
+    facts.skill = botAI->GetBotSkill().Full() ? 0 : botAI->GetPvpSkill();
     facts.guid = bot->GetGUID().GetRawValue();
     facts.serial = usable.fightSerial;
     facts.caution = -usable.daring;
@@ -727,6 +731,9 @@ bool BurstsWith(PlayerbotAI* botAI, BotUsable& usable, Unit* target, std::uint32
     bool const onPlayer = target && target->ToPlayer();
     if (onPlayer && info && bot->GetSpellHistory()->HasCooldown(spellId))
         return false;  // nothing to press: no reading, no row
+    // The team's haste lands on nobody who had one lately
+    if (onPlayer && (spellId == BLOODLUST || spellId == HEROISM) && (bot->HasAura(SATED) || bot->HasAura(EXHAUSTION)))
+        return false;
     if (onPlayer)
     {
         TargetPick::Press const press = TargetPick::PressOn(botAI, target);
@@ -778,8 +785,9 @@ Situation Sample(PlayerbotAI* botAI, Player* bot, BotUsable& usable, std::uint32
     for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->Get())
         if (Unit* const attacker = botAI->GetUnit(guid); HiddenMemory::Shown(botAI, attacker))
             AddUnit(situation, bot, attacker);
-    // the players in PvP combat with the bot, FleeAttackersAction::Foes's source: a caster, or the pack behind a
-    // fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy, so "won")
+    // the players in PvP combat with the bot, FleeAttackersAction::Pursuers's source (here a pet is itself): a caster, or
+    // the pack behind a fleeing bot (its target cleared), is in no "attackers" list (WI16b: a flight sampled no enemy,
+    // so "won")
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvPCombatRefs())
     {
         Unit* const other = ref ? ref->GetOther(bot) : nullptr;

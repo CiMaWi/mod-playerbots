@@ -29,7 +29,7 @@ inline constexpr spec::Row DemoralizingShoutAoe =
     spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe");
 inline constexpr spec::Row CleaveAoe = spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe");
 inline constexpr spec::Row ShockwaveOnSnareTarget =
-    spec::Control("shockwave on snare target").Instead("shockwave on snare target").Option("aoe");
+    spec::Control("shockwave on snare target", spec::ControlUse::Relieve).Option("aoe");
 
 // Flight (awareness AS12b, AS.28): Hamstring (Arms, Fury) or Concussion Blow (Protection) on the nearest chaser in
 // strike reach

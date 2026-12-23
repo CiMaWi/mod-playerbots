@@ -162,6 +162,7 @@ bool NoWayAcross(Weights const& weights)
         far.burst = Chance(random, 0.5f);
         far.human = Chance(random, 0.5f);
         far.healer = Chance(random, 0.5f);
+        near.healer = far.healer;
         for (int current : {NONE, 0, 1})
             if (PickOf({near, far}, current, weights) != 0)
                 return false;
@@ -328,6 +329,18 @@ void Examples()
     human.human = true;
     facts.mates = 5;
     wins(human, facts, "the human's wish before many mates");
+    // Beside a soft healer: the wish goes first, but it does not lead across the field
+    std::array<Facts, 2> wished{};
+    wished[0].unit = 1;
+    wished[0].healer = true;
+    wished[0].tough = 0.8f;
+    wished[1].unit = 2;
+    wished[1].human = true;
+    wished[1].tough = 2.4f;
+    WishBeforeTaste(wished);
+    Check(Pick(wished, 0, true, LONG_HELD).index == 1, "the human's wish before the bot's own taste");
+    wished[1].reachS = REACH_TOP_S;
+    Check(Pick(wished, 0, true, LONG_HELD).index == 0, "but not across the field");
     facts = {};
     facts.moon = true;
     wins(plain, facts, "the one not marked for control");
@@ -428,6 +441,28 @@ void Creatures()
     Check(BeforeCreatures(facts, false), "one that attacks the bot does");
     facts.passes = 0.0f;
     Check(!BeforeCreatures(facts, false), "not when it cannot be hurt");
+    Check(FinishesCreature(3.0f, 0) && FinishesCreature(0.0f, 4999), "a creature with 3 s to live is finished first");
+    Check(!FinishesCreature(3.1f, 0), "one that lives longer is not");
+    Check(!FinishesCreature(1.0f, 5000), "a player waits no longer than that for it");
+
+    Chase chase;
+    auto const chased = [&chase](std::uint32_t fromMs, std::uint32_t toMs)
+    {
+        bool aside = false;
+        for (std::uint32_t ms = fromMs; ms <= toMs; ms += 500)
+            aside = OutOfReach(chase, 1.0f, true, ms);
+        return aside;
+    };
+    Check(!chased(1000, 8500), "a chase goes on for 8 s");
+    Check(chased(9000, 9000), "then the player is left aside");
+    Check(OutOfReach(chase, 1.0f, false, 18999) && !OutOfReach(chase, 1.0f, false, 19000), "for 10 s");
+    chase = {0, 9000, 9000};
+    Check(!OutOfReach(chase, 0.0f, false, 9500) && !OutOfReach(chase, 1.0f, false, 9600), "or until he is in reach");
+    chase = {};
+    Check(!chased(1000, 8000) && !OutOfReach(chase, 0.0f, true, 8500) && !chased(9000, 16500),
+          "a hit begins the 8 s anew");
+    chase = {};
+    Check(!chased(1000, 3000) && !chased(60000, 67500) && chased(68000, 68500), "and so does a pause");
 }
 
 // Two bots, two equal enemies 2 s away, and a healer who heals whom the first bot hits: how often a bot switches
@@ -491,12 +526,16 @@ void SmallFight()
 
 void Kinds()
 {
-    Check(!IsHealer({false, false, 9.0f, Bar::Heal}), "a class that cannot heal is no healer");
-    Check(IsHealer({true, false, HEALER_MANA, Bar::None}), "a healer's class with a caster's mana looks like one");
-    Check(!IsHealer({true, false, 1.5f, Bar::None}), "with a fighter's mana it does not");
-    Check(IsHealer({true, false, 1.5f, Bar::Heal}), "until it is seen healing");
-    Check(!IsHealer({true, false, 9.0f, Bar::Damage}), "nor one that casts damage");
-    Check(!IsHealer({true, true, 9.0f, Bar::Heal}), "nor one in a form that does not heal");
+    Check(!IsHealer({false, false, 9.0f, 5, 0}), "a class that cannot heal is no healer");
+    Check(IsHealer({true, false, HEALER_MANA, 0, 0}), "a healer's class with a caster's mana looks like one");
+    Check(!IsHealer({true, false, 1.5f, 0, 0}), "with a fighter's mana it does not");
+    Check(!IsHealer({true, false, 1.5f, 3, 0}) && IsHealer({true, false, 1.5f, HEALER_GUESS, 0}),
+          "one heal changes nothing, a few seconds of healing do");
+    Check(IsHealer({true, false, 9.0f, 0, 6}) && !IsHealer({true, false, 9.0f, 0, 60}),
+          "one damage spell changes nothing with a caster's mana, a rotation does");
+    Check(IsHealer({true, false, 9.0f, 20, 60}) && !IsHealer({true, false, 9.0f, 2, 60}),
+          "a healer casts some damage, a damage dealer heals now and then");
+    Check(!IsHealer({true, true, 9.0f, 5, 0}), "nor one in a form that does not heal");
 
     Check(ToughShare(20000.0f, 20000.0f, 1.0f, 0.0f) == 1.0f, "armour does not stop spells");
     Check(ToughShare(20000.0f, 20000.0f, 1.0f, 1.0f) == 2.0f, "it stops physical damage");

@@ -252,4 +252,32 @@ constexpr bool TacticOnHere(uint8 baseScope, uint32 mask, TacticId id, uint8 sco
     return ScopeAllows(baseScope, context) || IsTacticAllowed(mask, id, scope, context);
 }
 
+// One entry per context: the tactics that the mask can turn on there, and those that are on with an empty mask
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> BuildTacticsByContext(uint8 TacticDefinition::*scope)
+{
+    std::array<uint32, TACTIC_CONTEXT_COUNT> table{};
+    for (uint32 context = 0; context < TACTIC_CONTEXT_COUNT; ++context)
+    {
+        for (uint32 index = 0; index < TACTIC_COUNT; ++index)
+        {
+            if (ScopeAllows(TACTIC_DEFINITIONS[index].*scope, static_cast<TacticContext>(context)))
+                table[context] |= TacticBit(static_cast<TacticId>(index));
+        }
+    }
+
+    return table;
+}
+
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> TACTICS_BY_MASK =
+    BuildTacticsByContext(&TacticDefinition::DefaultScope);
+constexpr std::array<uint32, TACTIC_CONTEXT_COUNT> TACTICS_BY_BASE =
+    BuildTacticsByContext(&TacticDefinition::BaseScope);
+
+// TacticOnHere holds for at least one tactic (BotTactics::AnyOn)
+constexpr bool AnyTacticOnHere(uint32 mask, TacticContext context)
+{
+    uint32 const index = static_cast<uint32>(context);
+    return ((mask & TACTICS_BY_MASK[index]) | TACTICS_BY_BASE[index]) != 0;
+}
+
 #endif

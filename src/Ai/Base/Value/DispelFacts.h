@@ -10,6 +10,7 @@
 #include "Define.h"
 #include "DispelRules.h"
 
+class Aura;
 class Player;
 class PlayerbotAI;
 class SpellInfo;
@@ -31,6 +32,10 @@ bool RestAllowed(Player* bot);
 // the bot's ready Free rows free (CF.280 (2), read only for the bot itself)
 DispelRules::Tier WorstTier(PlayerbotAI* botAI, Unit* unit, uint32 dispelType, uint64 readyFrees = 0);
 
+// The aura of the worst counted tier among the types of the mask (bits of DispelType), the one longest on the unit
+// among equals; nullptr for none
+Aura const* WorstAura(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask);
+
 // The bot casts a spell on the unit: a dispel's effects there are noted before the cast (See) and kept once it has gone
 // out (Remember)
 struct Seen
@@ -38,14 +43,13 @@ struct Seen
     std::array<uint32, 8> spells{};
     uint8 count = 0;
     bool dispels = false;
-    uint32 set = 0;  // the spell, when it sets a mark or damage over time on an enemy player
-    DispelRules::Set kind = DispelRules::Set::Other;
+    uint32 mark = 0;  // the spell, when it only marks an enemy player
 };
 Seen See(PlayerbotAI* botAI, SpellInfo const* spell, Unit* unit);
 void Remember(PlayerbotAI* botAI, Seen const& seen, Unit* unit);
 
-// The bot set this on an enemy player too short a while ago to set it again. Asked when it is not on the player
-bool SetWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit);
+// The spell only marks an enemy player, and the bot set it too short a while ago. Asked when it is not on the player
+bool MarkWaits(PlayerbotAI* botAI, uint32 spellId, Unit* unit);
 }  // namespace DispelFacts
 
 #endif

@@ -70,6 +70,17 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
 };
 
+// The pet by band, spec and group (KC.34); a hand-set pet strategy, its sibling, replaces it
+class PetChoiceStrategy : public NonCombatStrategy
+{
+public:
+    PetChoiceStrategy(PlayerbotAI* botAI);
+    virtual std::string const getName() override { return "pet choice"; }
+
+public:
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+};
+
 class SoulstoneSelfStrategy : public NonCombatStrategy
 {
 public:

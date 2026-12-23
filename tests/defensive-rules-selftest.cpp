@@ -6,9 +6,10 @@
 
 // Combat foundation CF17c (CF.189, DE 3.3): when a Defensive or self-heal row is due (src/Ai/Base/Table/
 // DefensiveRules.h). Each tier just below, at and above its line with the own danger 0.14 and 0.16; the almost-full
-// band gone; each tier's seconds with the fight shorter and longer; every enemy below a tenth of its health (the tier
-// clause off, the time clause on); the no-loss 3600 s never due by time; a second big one held, released at 3 s; a heal
-// never held; the running test asked only when it decides; the big line. Exit code 1 on a failed check.
+// band gone; each tier's seconds with the fight shorter and longer; an enemy at 5 % and no living enemy (KC.28: the
+// tier clause and the time clause both hold, no enemy-left floor); the no-loss 3600 s never due by time; a second big
+// one held, released at 3 s; a heal never held; the running test asked only when it decides; the big line. Exit code 1
+// on a failed check.
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -57,7 +58,6 @@ Facts Calm(TierCase const& tier, float healthPct, float danger)
     facts.danger = danger;
     facts.liveS = 3600.0f;
     facts.fightS = 30.0f;
-    facts.topEnemyLeft = 0.5f;
     return facts;
 }
 
@@ -121,22 +121,24 @@ void TimeClause()
               std::string(tier.name) + ": the no-loss 3600 s is never due by time");
 }
 
-void EnemyLeft()
+// KC.28: no enemy-left floor. Under its line with danger above 0.15 (FightDanger's burst term) the bot reaches its tier
+// against an enemy at 5 % (a fight of 0.6 s: KILL_SECONDS at 5 %) and with no living enemy (no fight seconds)
+void NearlyDead()
 {
     for (TierCase const& tier : TIERS)
     {
         std::string const name = std::string(tier.name) + ": ";
         Facts dying = Calm(tier, 1.0f, 0.9f);
-        dying.topEnemyLeft = 0.09f;
-        Check(Reached(dying) == Reason::None, name + "every enemy below 10 %: the tier clause is off");
-        dying.topEnemyLeft = 0.10f;
-        Check(Reached(dying) == Reason::Tier, name + "an enemy at 10 % keeps the tier clause");
-        dying.topEnemyLeft = 0.0f;
-        Check(Reached(dying) == Reason::None, name + "no living enemy: the tier clause is off");
+        dying.liveS = 2.0f;  // the fight ends first: the time clause does not hold
+        dying.fightS = 0.6f;
+        Check(Reached(dying) == Reason::Tier,
+              name + "an enemy at 5 %: under the line with danger 0.9 reaches the tier");
+        dying.fightS = 0.0f;
+        Check(Reached(dying) == Reason::Tier,
+              name + "no living enemy: under the line with danger 0.9 reaches the tier");
 
         Facts burst = Pressed(tier, tier.seconds, tier.seconds + 1.0f);
-        burst.topEnemyLeft = 0.05f;
-        Check(Reached(burst) == Reason::Time, name + "every enemy below 10 %: the time clause still holds");
+        Check(Reached(burst) == Reason::Time, name + "a nearly dead enemy: the time clause still holds");
     }
 }
 
@@ -193,7 +195,7 @@ int main()
 {
     TierLines();
     TimeClause();
-    EnemyLeft();
+    NearlyDead();
     SecondBig();
     BigLine();
     std::cout << "defensive-rules: " << passed << " passed, " << failed << " failed\n";

@@ -22,6 +22,9 @@
                 "src/Mgr/Travel",
                 "src/Ai/Awareness"
             ],
+            "flags": [
+                "/O2"
+            ],
             "args": [
                 "{repo}"
             ],
@@ -231,10 +234,22 @@
             "success": "attack-door selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "bot-skill-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "bot-skill selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "cast-break-selftest.cpp",
             "includes": [
                 "src/Bot",
                 "src/Bot/Engine",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
                 "{core}/src/common"
@@ -325,6 +340,40 @@
             "success": "loadout-fill: \\d+ passed, 0 failed"
         },
         {
+            "file": "skill-choice-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-choice selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "skill-reaction-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-reaction selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "skill-pace-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "skill-pace selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "spell-id-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Value"
@@ -364,6 +413,7 @@
                 "src/Ai/World/Pvp",
                 "src/Ai/World/Rpg",
                 "src/Bot/Debug",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "{core}/src/common"
             ],
@@ -397,9 +447,9 @@
                 "src/Bot/Tactics/NaturalCastConfig.cpp",
                 "src/Bot/Tactics/NaturalMoveConfig.cpp",
                 "src/Bot/Tactics/NaturalPathConfig.cpp",
-                "src/Bot/Tactics/NaturalReactionConfig.cpp",
+                "src/Bot/Skill/NaturalReactionConfig.cpp",
                 "src/Bot/Tactics/NaturalTurnConfig.cpp",
-                "src/Bot/Tactics/SkillConfig.cpp",
+                "src/Bot/Skill/SkillConfig.cpp",
                 "src/Bot/Tactics/TacticScope.cpp",
                 "src/Bot/Tactics/TacticsConfig.cpp"
             ],
@@ -471,7 +521,9 @@
         {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
-                "src/Ai/World/Pvp"
+                "src/Ai/World/Pvp",
+                "src/Ai/World/Rpg",
+                "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
         },
@@ -532,11 +584,30 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "fight-list-rules-selftest.cpp",
+            "includes": ["src/Ai/Base/Value"],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "buy-price-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "hinder-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "hinder-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "opened-on-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "opened-on-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "flee-rules-selftest.cpp",
@@ -599,6 +670,20 @@
                 "{core}/src/server/game/Maps"
             ],
             "success": "reach-rule: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-memory-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-flag-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Pvp"
+            ],
+            "success": "pvp-flag: \\d+ passed, 0 failed"
         },
         {
             "file": "ghost-wait-selftest.cpp",
@@ -1247,6 +1332,20 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "pvp-record-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-record: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "pvp-test-roster-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "pvp-test-roster: \\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-exec-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
@@ -1558,6 +1657,7 @@
             "file": "tactics-selftest.cpp",
             "includes": [
                 "src/Bot",
+                "src/Bot/Skill",
                 "src/Bot/Tactics",
                 "src/Util",
                 "{core}/src/common"
@@ -1589,6 +1689,14 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "tune-selftest.cpp",
+            "includes": [
+                "src/Bot/Tactics",
+                "src/Ai/World/Rpg"
+            ],
+            "success": "tune: \\d+ passed, 0 failed"
         },
         {
             "file": "step-stamp-selftest.cpp",
@@ -1653,6 +1761,7 @@
             "file": "spec-table-selftest.cpp",
             "includes": [
                 "src/Bot/Engine/Table",
+                "src/Ai/Base/Table",
                 "tests/stubs/table",
                 "src/Ai/Base/Value",
                 "src/Ai/Class/Dk/Table",
@@ -1756,7 +1865,6 @@
             "file": "upkeep-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
-                "src/Ai/World",
                 "src/Ai/World/Rpg",
                 "src/Bot"
             ],
@@ -1824,6 +1932,127 @@
                 "src/Bot/Debug"
             ],
             "success": "spec-rules: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-pet-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-pet: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-attacker-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-attacker: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-exclusive-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-exclusive: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-member-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-member: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "spec-cast-at-me-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Table",
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Base/Value",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
+            ],
+            "success": "spec-cast-at-me: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-tap-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-tap: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-shards-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-shards: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "warlock-pet-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/Class/Warlock"
+            ],
+            "success": "warlock-pet-rule: \\d+ passed, 0 failed"
         },
         {
             "file": "stage-file-selftest.cpp",

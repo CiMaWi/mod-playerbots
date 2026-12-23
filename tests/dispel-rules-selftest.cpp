@@ -346,20 +346,38 @@ void PlayerChecks()
     wrapped.Note(1, 139, 0xFFFFFF00u);
     Check(wrapped.Pauses(100) && wrapped.CameBack(1, 139, 50, 200), "the clock may wrap");
 
-    Removed sets;
-    Check(!sets.SetWaits(1, 53338, Set::Mark, 1000), "a mark never set is set");
-    sets.NoteSet(1, 53338, Set::Mark, 1000);
-    Check(sets.SetWaits(1, 53338, Set::Mark, 1500) && !sets.SetWaits(1, 53338, Set::Mark, 1000 + MARK_WAIT_MS),
+    Removed marks;
+    Check(!marks.MarkWaitsFor(53338, 1000), "a mark never set is set");
+    marks.NoteMark(7, 53338, 1000);
+    Check(marks.MarkWaitsFor(53338, 1500) == 7 && !marks.MarkWaitsFor(53338, 1000 + MARK_WAIT_MS),
           "a mark set a moment ago waits, not for ever");
-    Check(sets.SetWaits(2, 53338, Set::Mark, 1500), "on another enemy too");
-    Check(!sets.SetWaits(1, 47865, Set::Mark, 1500), "another mark does not");
-    sets.NoteSet(1, 47813, Set::DamageOverTime, 1000);
-    Check(sets.SetWaits(1, 47813, Set::DamageOverTime, 1500) && !sets.SetWaits(2, 47813, Set::DamageOverTime, 1500) &&
-              !sets.SetWaits(1, 47813, Set::DamageOverTime, 1000 + AGAIN_WAIT_MS),
-          "removed damage over time waits on that enemy only");
-    sets.NoteSet(1, 5782, Set::Other, 1000);
-    Check(!sets.SetWaits(1, 5782, Set::Other, 1500), "a control does not wait");
-    Check(!sets.Pauses(1500) && !sets.CameBack(1, 53338, 100, 1500), "a mark is no dispel");
+    marks.NoteMark(8, 53338, 1200);
+    Check(marks.MarkWaitsFor(53338, 1500) == 8, "the last enemy counts");
+    Check(!marks.MarkWaitsFor(47865, 1500), "another mark does not wait");
+    Check(!marks.Pauses(1500) && !marks.CameBack(7, 53338, 100, 1500), "a mark is no dispel");
+
+    // The auras of the spells as the client's data has them
+    Check(IsMark({68, 127, 0}), "Hunter's Mark");
+    Check(IsMark({22, 87, 0}), "Curse of the Elements");
+    Check(!IsMark({64, 0, 0}), "Viper Sting is no mark");
+    Check(!IsMark({54, 0, 0}), "nor Scorpid Sting");
+    Check(!IsMark({216, 75, 0}), "nor Curse of Tongues");
+    Check(!IsMark({99, 101, 0}), "nor Curse of Weakness");
+    Check(!IsMark({101, 0, 186}), "nor Faerie Fire");
+    Check(!IsMark({4, 0, 0}) && !IsMark({3, 0, 0}) && !IsMark({0, 0, 0}), "nor a dummy, damage or nothing");
+
+    auto const debuff = [](std::uint32_t aura, std::int32_t amount)
+    {
+        AuraFacts facts = Aura(aura);
+        facts.effects[0] = EffectFacts{aura, amount, 0};
+        return facts;
+    };
+    for (AuraFacts const& aura : {debuff(118, -50), debuff(AURA_HASTE_SPELLS, -30), debuff(64, 100)})
+    {
+        Check(on(aura, Friend()) == Tier::Hinder, "less healing, slower casts and a mana drain are worth a cast");
+        Check(AuraTier(aura, Friend(), MAGIC, 0, true) == Tier::Rest, "a creature's count as before");
+    }
+    Check(on(buff(AURA_PERIODIC_ENERGIZE, 225), Enemy()) == Tier::Hinder, "an enemy's Innervate");
 }
 }  // namespace
 
