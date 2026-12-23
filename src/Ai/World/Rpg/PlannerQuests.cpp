@@ -612,6 +612,37 @@ void CreditsOf(SmartScriptHolder const& row, Credit credit)
     }
 }
 
+// World thread, in GatherQuests (questing-coverage WQC1): whether taking the quest at the creature gives its event with
+// nothing for the bot to do: an accept row leads to the event's credit and summons no one to fight or guard. The event
+// is then no work: the quest turns complete by itself and is handed in
+bool GivenByAccept(uint32 creature, uint32 questId)
+{
+    SmartAIEventList const script =
+        sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
+    bool gives = false;
+    for (SmartScriptHolder const& accept : script)
+    {
+        if (accept.event.type != SMART_EVENT_ACCEPTED_QUEST ||
+            (accept.event.quest.quest && accept.event.quest.quest != questId))
+            continue;
+        bool const summons = LeadsTo(script, accept,
+                                     [](SmartScriptHolder const& row) {
+                                         return row.action.type == SMART_ACTION_SUMMON_CREATURE ||
+                                                row.action.type == SMART_ACTION_SUMMON_CREATURE_GROUP;
+                                     });
+        if (summons)
+            return false;
+        LeadsTo(script, accept,
+                [&gives, questId](SmartScriptHolder const& row)
+                {
+                    CreditsOf(row, [&gives, questId](uint32 entry, bool isQuest)
+                              { gives = gives || (isQuest && entry == questId); });
+                    return false;
+                });
+    }
+    return gives;
+}
+
 // The credits creatures give through their gossip, each with its talk (TalkCredit::creature: who gives it)
 struct TalkCredits
 {
@@ -828,6 +859,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     // down for it, the lowest such giver (TalkHow::Beat)
     std::unordered_set<uint32> escorts;
     std::unordered_map<uint32, uint32> beaten;  // quest -> giver
+    std::unordered_set<uint32> accepted;        // WQC1: given by the accept alone (GivenByAccept)
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
@@ -839,10 +871,14 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             else if (BeatenForEvent(entry, questId))
                 if (auto const [found, added] = beaten.try_emplace(questId, entry); !added)
                     found->second = std::min(found->second, entry);
+            if (!escorts.count(questId) && !beaten.count(questId) && GivenByAccept(entry, questId))
+                accepted.insert(questId);
         }
     for (QuestRecord& record : input.quests)
         if (record.event == QuestEvent::Script && escorts.count(record.id))
             record.event = QuestEvent::Escort;
+        else if (record.event == QuestEvent::Script && accepted.count(record.id))
+            record.event = QuestEvent::None;
 
     GatherSources(input.sources);
     std::unordered_set<uint64> sourceEntries;  // EntryKey of loot owners
