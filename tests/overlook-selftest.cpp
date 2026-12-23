@@ -372,6 +372,24 @@ void TestStretch()
     Overlook::BeginFight(state, late + over + Overlook::LOOK_MS);
     Check(!Hidden(state, Kind::Upkeep, late + 299), "a fight forgets what is over");
 
+    // another skill, or the kind's line off: the stretch that runs is over
+    for (bool skill : {true, false})
+    {
+        state = StateOf(5, 1.0f);
+        uint32 const from = MomentOf(state, Kind::Upkeep, true, 5000);
+        Overlook::ComesUp(state, Kind::Upkeep, calm, from);
+        bool const before = Hidden(state, Kind::Upkeep, from);
+        Overlook::Read(state, &PLAIN, false, LinesAt(1.0f));
+        bool const kept = Hidden(state, Kind::Upkeep, from);
+        if (skill)
+            Overlook::SetMind(state, MindOf(0));
+        else
+            Overlook::Read(state, &PLAIN, false, LinesAt(0.0f));
+        Check(before && kept && !Hidden(state, Kind::Upkeep, from),
+              skill ? "another skill ends a stretch"
+                    : "a line that goes off ends its stretch, reading it again does not");
+    }
+
     Overlook::State full = StateOf(0, 1.0f);
     draws = 0;
     for (uint32 nowMs = 0; nowMs < 1000000; nowMs += 5000)
@@ -405,6 +423,9 @@ void TestRows()
               OfRow(Spender("mana burn on enemy").When(TargetToDrain(), Trigger("healer should attack"))) ==
                   Kind::Situation,
           "a spender is a situation by a term that says a moment has come, not by its cost or its leave");
+    Check(OfRow(Spender("holy light").When(Has("divine shield"), HealthBelow(80))) == Kind::None &&
+              OfRow(Aoe("challenging shout", Centre::Self, 4).When(Grouped())) == Kind::None,
+          "the bot's heal for itself and the taunt of all are never overlooked");
     Check(OfRow(Defensive("ice block", HealthTier::Critical)) == Kind::None && OfRow(Interrupt("kick")) == Kind::None &&
               OfRow(Builder("claw")) == Kind::None && OfRow(Filler("melee")) == Kind::None,
           "the other kinds are never overlooked");
@@ -482,7 +503,15 @@ void TestTables()
             }
     Check(mixed.empty(), "renewals on one unit are of one kind" + mixed);
 
-    // a name of the list that no table asks any more is stale
+    // a name of the lists that no table asks any more is stale
+    for (std::string_view name : OverlookRowRules::AREA_TAUNTS)
+        Check(std::any_of(tables.begin(), tables.end(),
+                          [name](spec::TableView const& table)
+                          {
+                              return std::any_of(table.rows, table.rows + table.count, [name](spec::Row const& row)
+                                                 { return row.kind == spec::Kind::Aoe && row.action == name; });
+                          }),
+              "an area row is '" + std::string(name) + "'");
     for (std::string_view name : OverlookRowRules::NO_CHANCE)
     {
         bool asked = false;

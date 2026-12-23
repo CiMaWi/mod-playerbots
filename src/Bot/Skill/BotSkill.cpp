@@ -34,8 +34,9 @@ void BotSkill::SetSkill(uint8 skill, uint8 firstRoll)
     pace = Pace::State();
     Pace::BeginFight(pace, getMSTime());
     // The lines stay: they are the role's and the test's (ReadOverlooks)
-    overlook.What = Overlook::ComputeMind(own, skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Wisdom),
-                                          config.SkillGate.CurveExponent);
+    Overlook::SetMind(overlook,
+                      Overlook::ComputeMind(own, skill == 0 ? 0 : profile.attributes.Get(BotAttribute::Wisdom),
+                                            config.SkillGate.CurveExponent));
 }
 
 bool BotSkill::Full() const

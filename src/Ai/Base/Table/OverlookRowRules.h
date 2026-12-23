@@ -58,6 +58,9 @@ constexpr bool HasTerm(spec::Row const& row, spec::Atom atom)
     return false;
 }
 
+// The area rows that are the tank's taunts: nobody overlooks that the enemies run to the others
+inline constexpr std::string_view AREA_TAUNTS[] = {"challenging roar", "challenging shout"};
+
 // The consideration without which the row is not seen
 constexpr Overlook::Kind OfRow(spec::Row const& row)
 {
@@ -76,8 +79,13 @@ constexpr Overlook::Kind OfRow(spec::Row const& row)
         case spec::Kind::Cooldown:
             return row.use == spec::CooldownUse::Damage ? Overlook::Kind::Cooldown : Overlook::Kind::None;
         case spec::Kind::Aoe:
-            return Overlook::Kind::Area;
+            return std::find(std::begin(AREA_TAUNTS), std::end(AREA_TAUNTS), row.action) == std::end(AREA_TAUNTS)
+                       ? Overlook::Kind::Area
+                       : Overlook::Kind::None;
         case spec::Kind::Spender:
+            // a button for the bot's own low health is a heal (the paladins' under Divine Shield)
+            if (HasTerm(row, spec::Atom::HealthBelow))
+                return Overlook::Kind::None;
             return std::any_of(row.when.begin(), row.when.begin() + row.whenCount, IsChance) ? Overlook::Kind::Situation
                                                                                              : Overlook::Kind::None;
         default:

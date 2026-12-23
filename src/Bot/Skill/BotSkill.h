@@ -47,10 +47,11 @@ public:
     SkillReaction::Load ReadLoad() const;
 
     // What the bot overlooks in its spec table (Overlook.h). Its own map thread only.
-    // Whether it overlooks this kind now: the cached answer, asked by every row in every check. Draws nothing
+    // Whether it overlooks this kind now: the cached answer, asked by every row in every check. Draws nothing. A bot
+    // that comes to full ability within a stretch sees again; what a test forces holds for it too
     bool Overlooks(Overlook::Kind kind) const
     {
-        return Overlook::Overlooks(overlook, kind, [] { return getMSTime(); });
+        return Overlook::Overlooks(overlook, kind, [] { return getMSTime(); }) && !(CanOverlook(kind) && Full());
     }
     // Asked by the row with its own occasion, in every check. up: the row would go now. When it newly does, the one
     // draw of the occasion is made (and logged: what came up, ref); then the answer for the kind
@@ -65,6 +66,7 @@ public:
     // them that could go is noticed, and the bot looks again at once (TakeNoticed)
     void BeginPass() { unseen.clear(); }
     void NoteUnseen(Overlook::Kind kind, Action* action) { unseen.emplace_back(kind, action); }
+    bool HasUnseen() const { return !unseen.empty(); }
     void NoticeUnseen();
     bool TakeNoticed() { return std::exchange(noticed, false); }
     // The bot's role or its test settings (Tune.h) may have changed

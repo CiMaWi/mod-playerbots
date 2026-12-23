@@ -105,6 +105,9 @@ constexpr uint32 BURDENS_MOST = 3;
 // The bot has just looked at the kind, whatever the draw said: two global cooldowns, so what it noticed goes out before
 // it can overlook the kind again
 constexpr uint32 LOOK_MS = 3000;
+// Who waits for its power is not idle and goes on overlooking, but only so long, a global cooldown: a row for spare
+// rage is short of it most of the time, and the bot would stand there for the whole stretch
+constexpr uint32 WAITS_MS = 1500;
 // What a row asks is over once it was gone for so long: a count or a health value that flickers begins nothing anew
 constexpr uint32 QUIET_MS = 2000;
 // So many creatures are a crowd
@@ -288,7 +291,16 @@ inline void BeginFight(State& state, uint32 nowMs)
         eye.Drawn = eye.Drawn && SkillReaction::Before(nowMs, eye.LooksUntilMs);
 }
 
-// The lines of the bot's role with what its test sets. `Bot` is PlayerbotAI (the selftest has a model)
+// Another skill: a stretch drawn with the old one is over
+inline void SetMind(State& state, Mind const& mind)
+{
+    state.What = mind;
+    for (Eye& eye : state.Eyes)
+        eye.Drawn = false;
+}
+
+// The lines of the bot's role with what its test sets. A stretch of a kind that is off now is over. `Bot` is
+// PlayerbotAI (the selftest has a model)
 template <typename Bot>
 void Read(State& state, Bot const* botAI, bool healer, std::span<Line const> lines = LINES)
 {
@@ -309,6 +321,9 @@ void Read(State& state, Bot const* botAI, bool healer, std::span<Line const> lin
         float const forced = Tune::Value(botAI, line.forced, -1.0f);
         eye.Forced = forced < 0.0f ? Force::Nothing : forced > 0.0f ? Force::Always : Force::Never;
     }
+
+    for (Eye& eye : state.Eyes)
+        eye.Drawn = eye.Drawn && eye.Strength > 0.0f;
 }
 }  // namespace Overlook
 
