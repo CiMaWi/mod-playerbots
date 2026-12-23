@@ -11,13 +11,15 @@
 #include "CombatTallyState.h"
 #include "EngineRules.h"
 #include "NewRpgInfo.h"
+#include "ObjectiveMemory.h"
 #include "PlannerBotState.h"
 #include "PursuitTypes.h"
 #include "RpgMemos.h"
 
 // The feature state of one bot. PlayerbotAI owns it and hands out references to its parts (ai->rpgInfo, ai->bankMail
 // ...), so PlayerbotAI.h, which nearly every file of the module includes, needs none of these headers. Included by
-// PlayerbotAI.cpp alone; a file that uses a part includes that part's own header. PlayerbotAI.h says what each is for.
+// PlayerbotAI.cpp and CombatTarget.cpp (LeaveAlone) alone; a file that uses a part includes that part's own header.
+// PlayerbotAI.h says what each is for.
 struct BotRpgState
 {
     NewRpgInfo rpgInfo;
@@ -27,6 +29,7 @@ struct BotRpgState
     CombatTally::CastRefusal castRefusal = CombatTally::CastRefusal::None;
     CombatTally::PowerGate powerGate;
     RpgMemos rpgMemos;
+    Objectives::Memory objectiveMemory;
     Pursuit::Clocks pursuitClocks;
     EngineRules::Memory engineMemory;
     EngineRules::DropMarks engineDropMarks;

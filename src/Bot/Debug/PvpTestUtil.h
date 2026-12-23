@@ -64,8 +64,17 @@ std::string FormatDuration(uint32 ms);
 // One status line per bot: where it is and whether it is still in a group, a battleground or a queue
 std::string DescribeMember(ObjectGuid const& guid);
 void LeaveQueues(Player* player);
-// The harness takes random bots at the maximum level only
-bool CheckBot(ObjectGuid const& guid, std::string& error);
+// Ammunition, reagents and poisons filled up as at the bot's creation: a lab bot fights hundreds of times and nothing
+// else gives it any
+void Restock(Player* player);
+// The levels asked for, or the server's level cap when none were
+PvpTestLevels LevelsOrCap(PvpTestLevels const& levels);
+// The harness takes random bots of the levels asked for (none asked: at the level cap)
+bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error);
+// A logged-in test player, which stands in for a person (test bench VT16); nullptr for anyone else
+Player* FindTestPlayer(ObjectGuid const& guid);
+// A named member of an arena or battleground side: a random bot or a logged-in test player, of those levels
+bool CheckMember(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error);
 }  // namespace PvpTestUtil
 
 #endif

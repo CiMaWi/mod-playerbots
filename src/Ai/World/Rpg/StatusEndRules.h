@@ -90,7 +90,7 @@ constexpr std::uint16_t NO_OUTCOME = 0;
 constexpr std::uint16_t EVERY_OUTCOME = static_cast<std::uint16_t>((1u << OUTCOME_COUNT) - 1);
 static_assert(OUTCOME_COUNT <= 16, "an outcome mask holds every outcome");
 
-// The clean-up runs at every end of a status that has one (only errands and travel do), except for today's gaps,
+// The clean-up runs at every end of a status that has one (the rows below), except for today's gaps,
 // kept so that CS14 changes behaviour only where its plan names it. Errands: not on Interrupted (gap E1) or Ordered
 // (gap E2); a stuck errand walk cleans up (CS14d's change 1). Travel: at every end, so no held trip goes without its
 // end row (pathing PA101; gap T1 closed).
@@ -114,7 +114,7 @@ inline constexpr StatusRow STATUS_ROWS[] = {
     {NO_OUTCOME, false},        // do quest
     {NO_OUTCOME, false},        // travel flight
     {NO_OUTCOME, true},         // rest
-    {NO_OUTCOME, true},         // outdoor PvP
+    {EVERY_OUTCOME, true},      // outdoor PvP: the area's memory at every end
     {NO_OUTCOME, false},        // do gather
     {TRAVEL_CLEAN_UP, false},   // travel
     {ERRANDS_CLEAN_UP, false},  // errands
@@ -173,6 +173,12 @@ constexpr ResetList ResetOf(bool farTeleport, bool holdsTrip)
             ResetEffect::Fresh, ResetEffect::Kept, ResetEffect::Kept};
 }
 
+// Whether a reset that ends `status` runs the status's own clean-up, as every other end that interrupts it does
+constexpr bool ResetCleansUp(std::uint32_t status, ResetList const& list)
+{
+    return list.status == ResetEffect::Fresh && CleansUp(status, Outcome::Interrupted);
+}
+
 // The errand status's deadline clock (WT64c): its age without the time its trips ran, the ended ones' (endedMs) and
 // the one it holds now (heldMs): a trip held for the status counts nothing
 constexpr std::uint32_t NoTripMs(std::uint32_t statusMs, std::uint32_t endedMs, std::uint32_t heldMs)
@@ -215,6 +221,13 @@ constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walki
 {
     return onFoot && walking && HolderTakesGivers(holder);
 }
+
+// A ghost's trip (pathing-instances PI8): the second holder past the last status, after FOLLOW_HOLDER (STATUS_COUNT).
+// The follower steps a living bot's trip while it lives, and a ghost's while it is dead: the revive ends it
+// (RpgStatus::GhostRevived)
+constexpr std::uint32_t GHOST_HOLDER = STATUS_COUNT + 1;
+
+constexpr bool FollowerSteps(std::uint32_t holder, bool alive) { return alive != (holder == GHOST_HOLDER); }
 
 // What the follower does after that search (QT38 review). A search that holds the bot turns the trip aside, and its
 // clocks pause, but an approach that waits on a trip (its own for a stand reached only far round, GoTo::ApproachBound,

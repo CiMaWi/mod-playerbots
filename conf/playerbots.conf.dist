@@ -1469,8 +1469,12 @@ Playerbots.Watch.OnLogin = 0
 #   .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=...] [pool=<pool>]
 #   .playerbots pvptest plan status
 #   .playerbots pvptest plan stop
-#   .playerbots pvptest duel <botA> <botB>
-#   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...>
+#   .playerbots pvptest duel <botA> <botB> [<fight options>]
+#   .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [<fight options>]
+#     fight options: [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] [gap=<yards>] [swap=0|1] [seed=<n>]
+#                    [situation=<name>] [stateA=<state>] [stateB2=<state>] [open=a|b|both] [end=<rule>]
+#                    [skillA=<n>] [tacticsA=<edit>] [tuneA=<key>:<value>+..] [withoutA=<action>+kind:<kind>]
+#                    (and their B forms: what a side plays with for this fight only, as for "arena")
 # "arena" forces one 2v2 arena match between two random-bot sides, each a 2v2 arena team name (quoted if it has
 # spaces) or two bot names. All four bots must be at the maximum level. Offline bots are logged in, taken out of
 # their groups and BG queues, put into one group per side and invited straight into a new arena (no queue wait).
@@ -1510,7 +1514,15 @@ Playerbots.Watch.OnLogin = 0
 # several bots per side; the two sides must be of opposite factions (same-faction bots are not hostile; use a duel),
 # the bots are PvP-flagged, pointed at each other and re-pointed when a target dies; it ends when one side has no
 # living bot. Unrated; nothing touches arena teams or ratings. When the fight is over (or the timeout below passes)
-# the bots are revived, restored, taken out of combat and teleported back to where they were. One fight at a time.
+# the bots are revived, restored, taken out of combat and teleported back to where they were. Up to 40 fights run at
+# once, beside arena matches and a plan; two fights on one map need 200 yards between their places (at=). gap= is the
+# distance between the two sides (4 to 80, a duel to 8; default 8), swap=1 lets the sides change places, and a side
+# given as alliance:<n> or horde:<n> is drawn from the free bots of the level by seed=.
+# A fight may start from a set state. stateA= is for the whole side, stateB2= for the second bot of side B:
+# hp:<%>+mana:<%>+cd:<spell name, spell id or "trinket">+mob:<entry>/<health %>; mob puts a creature on the bot (not in
+# a duel). Quote a token with spaces. open=a sends only side A at the other side; side B follows its own rules.
+# end= adds rules to a side's death: gone:<s>[:a|b] (a living bot no enemy sees for that long) and time:<s>, joined by
+# '+'. Both end as a draw. situation=<name> gives the record the kind situation and that name.
 # Each fight appends one JSON line like an arena match, with kind duel or brawl, arenaType 0, rated false, map = the
 # zone name, faction = the real faction of the side, entered = the bot took part; damage and healing are counted
 # for the hits and heals between the bots of the fight only.
@@ -1647,11 +1659,6 @@ Playerbots.Friends.FadeSeconds = 1209600
 # on there too: the request is handed over and the party quests on as a questing group; a grouped bot asks only from
 # its questing group, whose purpose assembles the slots into the group and quests on after the request, however it
 # ends.
-# DungeonParties (1..1000, dungeons WD5e-ii, WE4): the dungeon parties running at once (purposes at Ready or later; an
-# ask is not counted) never fall below this; a bot's own dungeon request at the limit is refused, and a dungeon option
-# at the limit is dropped as `cap`. A party that fills past the limit stays.
-# DungeonPartiesPerHundred (0..1000, dungeons WE4): the limit is the larger of DungeonParties and this many parties per
-# hundred online bots (0: only DungeonParties).
 # DungeonProvisionsWaitSeconds (1..3600, dungeons WD5f): a dungeon party at Ready waits at its provisions place (its
 # meeting place) until every online bot member is provisioned, members short of food or water buying at the vendor
 # there, at most this long; then it sets out (a `setout` row). A party without a provisions place sets out at once.
@@ -1674,8 +1681,6 @@ Playerbots.Assembly.MemorySeconds = 1800
 Playerbots.Assembly.DungeonRunSeconds = 14400
 Playerbots.Assembly.DungeonLeaveSeconds = 900
 Playerbots.Assembly.DungeonEntrySeconds = 1800
-Playerbots.Assembly.DungeonParties = 10
-Playerbots.Assembly.DungeonPartiesPerHundred = 1
 Playerbots.Assembly.DungeonProvisionsWaitSeconds = 120
 Playerbots.Assembly.DungeonQuestBoundYards = 250
 
@@ -1788,16 +1793,21 @@ Playerbots.Ladder.ServerId = ""
 # One "MATCHLOG:" line per record in the log; .playerbots matchlog status shows the counts and the writer queue.
 # The hooks run on the arena maps' threads and cost one capture per match.
 
-# Match traces: one arena match in N (chosen by the FNV-1a hash of its match id)
-# keeps a trace, written at its end as one JSON line to <LogsDir>/pvptest/traces-<YYYYMMDD>.jsonl with the match id of
-# its record: units (guid, name, side A/B, class) and events with the time in ms since the gates opened: casts of the
-# participants (cast_start for spells with a cast time, cast_finish, cancel; triggered spells and auto-repeat shots
-# are left out), CC auras applied and removed (cc_on, cc_off: stun, root, fear, silence, sleep, polymorph, disorient,
-# horror, incapacitate, charm, freeze, banish, shackle, turn, sap, disarm), deaths, the executed actions of the skill
-# categories (action) and the positions and health every second (pos), then an end row with the winner side. Pets
-# and totems are not traced (a pet's CC and kills name its owner). With 0 the hooks return after one test.
+# Match traces: a harness match started with trace=1 (.playerbots pvptest arena ... trace=1, or plan start ...
+# trace=1), and one arena match in N of all (chosen by the FNV-1a hash of its match id), keeps a trace, written at its
+# end as one JSON line to <LogsDir>/pvptest/traces-<YYYYMMDD>.jsonl with the match id of its record: units (guid, name,
+# side A/B, class) and events with the time in ms since the gates opened: casts of the participants (cast_start for
+# spells with a cast time, cast_finish, cancel; triggered spells and auto-repeat shots are left out), who stopped a
+# cast (interrupt: by, the stopped spell, with = the stopping spell; a cancel row without one: no player's spell did),
+# CC auras applied and removed (cc_on, cc_off: stun, root, fear, silence, sleep, polymorph, disorient, horror,
+# incapacitate, charm, freeze, banish, shackle, turn, sap, disarm), deaths, the executed actions of the skill
+# categories (action), the occasions of the bots that count (occasion: kind, as in the record), a bot's new claims and
+# goals as its group sees them (claim: what = interrupt, control, dispel, taunt with the press's spell, or target,
+# burst, protect, retreat; tgt, 0 = no player) and the positions and health every second (pos), then an end row with
+# the winner side. Pets and totems are not traced (a pet's CC, stops and kills name its owner). While no match is
+# traced the hooks return after one test. With 0 only the matches started with trace=1 keep a trace.
 # .playerbots matchlog status shows the traces line; .playerbots matchlog traceselftest checks the format.
-# Default: 0 (off)
+# Default: 0
 Playerbots.MatchLog.TraceEvery = 0
 
 # The caps of one trace: events (16-1000000) and the estimated bytes of its line (4096-67108864). A trace that reaches
@@ -2307,16 +2317,13 @@ Playerbots.Skill.ReactFactorAtSkill99 = 1.0
 Playerbots.Skill.FullAbilityInPvE = 0
 
 # Skill knob 2, noticing. NoticeMissPercent: the chance that a bot overlooks an event at first (see
-# Playerbots.Natural.Reaction.*). NoticeDelayMs: how late a bot notices its threat in a group and how often it looks at
-# the patient of a heal it is casting. NoticeWindowMs: how long a tactic's decision to be used or not lasts (the skill
-# gate). Miss chance and delay fall linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99).
+# Playerbots.Natural.Reaction.*); it falls linearly from AtSkill1 (skill 1) to AtSkill99 (skill 99). NoticeWindowMs:
+# how long a tactic's decision to be used or not lasts (the skill gate).
 # Bots with a game-client master are not affected while Playerbots.Skill.ExemptRealMasterBots is 1. Miss chance 0-95,
-# delays 0-10000 ms, window 100-60000 ms.
-# Default 0 everywhere = nothing overlooked, no delay.
+# window 100-60000 ms.
+# Default 0 = nothing overlooked.
 Playerbots.Skill.NoticeMissPercentAtSkill1 = 0
 Playerbots.Skill.NoticeMissPercentAtSkill99 = 0
-Playerbots.Skill.NoticeDelayMsAtSkill1 = 0
-Playerbots.Skill.NoticeDelayMsAtSkill99 = 0
 Playerbots.Skill.NoticeWindowMs = 1500
 
 # Skill distribution. Every bot keeps a fixed percentile (from its guid, stored in playerbots_bot_profile.percentile);
@@ -2385,7 +2392,7 @@ Playerbots.Skill.StyleSpread = 0
 # Corr entries. An ability goes back onto the 1-99 scale through the same distribution; a trait is
 # 50 + 50 x clamp(z / 3, -1, 1), its Spread inside z once (Spread 1: three standard deviations reach 0 or 100).
 #   Abilities (1-99) and what reads them: Speed the natural reaction's draw (Playerbots.Natural.Reaction), the
-#     reaction factor (ReactFactorAtSkill*) and the notice delay (NoticeDelayMsAtSkill*); Focus the notice miss
+#     reaction factor (ReactFactorAtSkill*); Focus the notice miss
 #     chance (NoticeMissPercentAtSkill*); Knowledge the tactics' KnownFromSkill test (KnowledgeSpread's jitter stays
 #     on top); Discipline the tactics' use chance; Grit the effort (EffortAtSkill*; EffortSpread applies only while
 #     Grit's Loading is 1); Wisdom, Foresight and Dexterity are read by later tactics.
@@ -2720,7 +2727,6 @@ Playerbots.CollectDetailedQuestStats = 0
 # DoQuest       (Default: 60  Select quest from the quest log and head to the location to attempt completion​)
 # TravelFlight  (Default: 15  Go to the nearest flightmaster and fly to a level-appropriate area)
 # Rest          (Default: 5   Take a break for a while and do nothing)
-# OutdoorPvp    (Default: 10  Participate in outdoor PvP capture points if already in an outdoor PvP zone)
 # DoGather      (Default: 15  Roam the current zone harvesting herb/ore nodes; requires Herbalism or Mining)
 Playerbots.RpgStatusProbWeight.WanderRandom = 15
 Playerbots.RpgStatusProbWeight.WanderNpc = 20
@@ -2729,7 +2735,6 @@ Playerbots.RpgStatusProbWeight.GoCamp = 10
 Playerbots.RpgStatusProbWeight.DoQuest = 60
 Playerbots.RpgStatusProbWeight.TravelFlight = 15
 Playerbots.RpgStatusProbWeight.Rest = 5
-Playerbots.RpgStatusProbWeight.OutdoorPvp = 10
 Playerbots.RpgStatusProbWeight.DoGather = 15
 
 # Bots' minimum and maximum level when teleporting in and out of a zone, according to the new RPG strategy

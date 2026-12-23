@@ -25,6 +25,8 @@
 #include "ErrandRules.h"
 #include "GoalTypes.h"
 #include "MoneyNeedRules.h"
+#include "ObjectiveTable.h"
+#include "ObjectiveWishRules.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
 #include "SessionRules.h"
@@ -243,9 +245,20 @@ struct DungeonCandidate
     Place place;             // the meeting place (DungeonCatalog::MeetingOf, WD.26)
     bool firstVisit{false};  // no run of it finished yet (DungeonVisits)
     bool blocked{false};     // assembly's memory of a failed request (dungeons WD5e-ii)
-    bool capped{false};      // the running parties are at the limit (dungeons WE4): the option drops as `cap`
     // The dungeon quests the bot holds or can take there (DungeonWish::QuestsOn), pointing into the job's quest index
     std::vector<DungeonWish::DungeonQuest> quests;
+};
+
+// An outdoor PvP area on the bot's map (outdoor-pvp-objectives WOP14), listed on the map thread while world PvP is on.
+// AddObjectives adds the bot's own facts (its side, level and traits) to the wish's; the job measures the way
+// (FillObjectiveWays)
+struct ObjectiveCandidate
+{
+    Objectives::Area area{Objectives::Area::EasternPlaguelands};
+    Place place;              // its nearest point, or its depot for the bot's side
+    float walkMinutes{0.0f};  // NaN until the job fills it; negative: no way
+    Objectives::WishFacts facts;
+    std::uint32_t crowding{0};  // own-side bots at it or on their way beyond the company its places welcome
 };
 
 struct Situation
@@ -277,6 +290,7 @@ struct Situation
     bool trainingWanted{false};
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
+    std::vector<ObjectiveCandidate> objectives;
     std::vector<GatherNode> waters;      // fishing trips (professions WR16b, Fish::TripOption): id the water's area
     std::uint32_t gatherRefusedItem{0};  // a wanted material only creatures the bot may not fight give (WR20c)
     float gatherRefusedLevels{0.0f};     // the least levels those creatures are above the bot

@@ -1383,6 +1383,21 @@ inline void WantedAtStop(std::vector<Check>& checks)
             grocer->reason == STOCK_REASON && trainer && trainer->level == NeedLevel::Wanted &&
             trainer->reason == TRAINING_REASON && trainer->trainerEntry == TRAINER,
         Summary(notWanted) + " | " + Summary(stock) + " | " + Summary(training));
+    // planner-5 PY14: a due recipe's kind is Tool; the vendor at hand is a stop only if it sells the recipe itself
+    Situation recipe = field;
+    recipe.wantedServices = {at(15.0f, WorldTravel::ErrandKind::Shop, GROCER)};
+    recipe.servicePlaces = recipe.wantedServices;
+    recipe.stockWanted = StockBit(UpkeepStock::Tool);
+    Situation other = recipe;
+    NeedBridge::DropUncoveredShops(other, {});
+    NeedBridge::DropUncoveredShops(recipe, {{GROCER, StockBit(UpkeepStock::Tool)}});
+    Ranked const noRecipe = Rank(whole, other);
+    Ranked const sells = Rank(whole, recipe);
+    Option const* const seller = Find(sells, GoalKind::Errand, GROCER);
+    Add(checks,
+        "a due recipe (PY14): a vendor at hand with another tool is no errand; one with the recipe is the errand stock",
+        !Has(noRecipe, GoalKind::Errand) && seller && seller->reason == STOCK_REASON,
+        Summary(noRecipe) + " | " + Summary(sells));
 }
 
 // The next-zone world (WT20-b): quest camps east of the bot's Goldshire spot, each with two quests and a services hub
@@ -3863,7 +3878,8 @@ inline void CompanyWishes(std::vector<Check>& checks)
         want(GoalKind::Join, "offer") == Want::Offer && want(GoalKind::Dungeon) == Want::Purpose &&
         want(GoalKind::EliteQuest) == Want::Purpose && want(GoalKind::Grind) == Want::Other &&
         want(GoalKind::Gather) == Want::Other && want(GoalKind::Fish) == Want::Other &&
-        want(GoalKind::MoveZone) == Want::Other && want(GoalKind::TravelElsewhere) == Want::Other &&
+        want(GoalKind::Objective) == Want::Other && want(GoalKind::MoveZone) == Want::Other &&
+        want(GoalKind::TravelElsewhere) == Want::Other &&
         want(GoalKind::Quest, ROUTE_FAR_REASON, TargetType::Route) == Want::Other &&
         want(GoalKind::Quest, ROUTE_REASON, TargetType::Route) == Want::None && want(GoalKind::SickWait) == Want::None;
     Add(checks, "company wishes: an outside option by what it is (WantOf)", table, "");

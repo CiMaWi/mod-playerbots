@@ -30,7 +30,6 @@ namespace Planner
 namespace Goals
 {
 using WorldTravel::NeedLevel;
-constexpr char const* CAP_REASON = "cap";    // a dungeon option the party cap held back (dungeons WE4)
 constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate drops what it may not take (NR3)
 // NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
 // it uses the stone, then runs its errand at the inn (the errand option's place is the bind)
@@ -69,6 +68,7 @@ constexpr char const* PURPOSE_REASON = "purpose";
 constexpr std::uint8_t PURPOSE_KIND_QUESTING = 1;
 // Groups-2 GR12a (GR.6): a company's members keep their planners as a questing group's do, with no group plan
 constexpr std::uint8_t PURPOSE_KIND_COMPANY = 4;
+constexpr std::uint8_t PURPOSE_KIND_OBJECTIVE = 5;
 // Groups-guilds WS18f (WS.65, WS.66): what a questing group's member's own plan leaves to the group's
 constexpr char const* QUESTING_GROUP_REASON = "qgroup";
 // Groups-2 GR14 (GR.7, plan 3.4): what a company member's own plan leaves outside the company set (LeftToCompany)
@@ -98,6 +98,8 @@ enum class GoalKind : std::uint8_t
     // lacks asked for (Situation::eliteOffers); WS3b's assembly request carries it out
     EliteQuest,
     Dungeon,  // dungeons WD5e: the asker's party for its dungeon quests (Situation::dungeons)
+    // outdoor-pvp-objectives WOP14: a visit to an outdoor PvP area (Situation::objectives), its target the area's zone
+    Objective,
     Count
 };
 // One word per line (clang-format would pack them)
@@ -117,7 +119,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(GoalKind::Count)> KIN
     "fish",
     "join",
     "elite_quest",
-    "dungeon"};
+    "dungeon",
+    "objective"};
 // clang-format on
 
 inline char const* KindWord(GoalKind kind)

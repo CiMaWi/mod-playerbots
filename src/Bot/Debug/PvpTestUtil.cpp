@@ -17,7 +17,9 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotFactory.h"
 #include "StringFormat.h"
+#include "TestPlayer.h"
 #include "World.h"
 
 namespace
@@ -124,7 +126,37 @@ void LeaveQueues(Player* player)
     }
 }
 
-bool CheckBot(ObjectGuid const& guid, std::string& error)
+void Restock(Player* player)
+{
+    PlayerbotFactory factory(player, player->GetLevel());
+    factory.InitAmmo();
+    factory.InitReagents();
+    factory.InitConsumables();
+}
+
+PvpTestLevels LevelsOrCap(PvpTestLevels const& levels)
+{
+    if (levels.Min)
+        return levels;
+
+    uint8 const cap = static_cast<uint8>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+    return {cap, cap};
+}
+
+namespace
+{
+bool CheckLevel(std::string const& name, uint8 level, PvpTestLevels const& levels, std::string& error)
+{
+    PvpTestLevels const wanted = LevelsOrCap(levels);
+    if (level >= wanted.Min && level <= wanted.Max)
+        return true;
+
+    error = Acore::StringFormat("{} is level {}, a match needs level {}", name, level, LevelsText(wanted));
+    return false;
+}
+}  // namespace
+
+bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error)
 {
     CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
     if (!entry)
@@ -139,13 +171,20 @@ bool CheckBot(ObjectGuid const& guid, std::string& error)
         return false;
     }
 
-    uint32 const requiredLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
-    if (entry->Level != requiredLevel)
-    {
-        error = Acore::StringFormat("{} is level {}, a match needs level {}", entry->Name, entry->Level, requiredLevel);
-        return false;
-    }
+    return CheckLevel(entry->Name, entry->Level, levels, error);
+}
 
-    return true;
+Player* FindTestPlayer(ObjectGuid const& guid)
+{
+    Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+    return player && TestPlayerMgr::Instance().IsTestPlayer(player) ? player : nullptr;
+}
+
+bool CheckMember(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error)
+{
+    if (Player const* person = FindTestPlayer(guid))
+        return CheckLevel(person->GetName(), person->GetLevel(), levels, error);
+
+    return CheckBot(guid, levels, error);
 }
 }  // namespace PvpTestUtil

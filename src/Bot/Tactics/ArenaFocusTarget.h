@@ -23,6 +23,13 @@
 // ease while its own target stays; below the threshold the same action is priced as a new target (G0h3), as before.
 // The game side is ArenaFocusTarget.cpp's FollowFocusTarget; the state is FocusState.h's FocusTargetState.
 
+class PlayerbotAI;
+class Unit;
+
+// G4e: an enemy the bot has seen heal (a heal bar now, or a heal among its last casts in the opponent memory; DT.12).
+// In ArenaFocusTarget.cpp; the hidden place asks it too
+bool SeenHealing(PlayerbotAI* botAI, Unit* unit);
+
 enum class FocusSource : uint8
 {
     None = 0,

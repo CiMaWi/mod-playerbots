@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "FightCoverRules.h"
 #include "FightPlaceRules.h"
 #include "ObjectGuid.h"
 #include "SteeringRanks.h"
@@ -29,6 +30,7 @@ class PlayerbotAI;
 class SpellInfo;
 class Unit;
 class WorldObject;
+struct Position;
 
 // The steering layer's game side (awareness-2 AS5b; INTERFACE.md §3, §5, §7, §10, §13). Sources add ranked entries
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
@@ -56,6 +58,7 @@ struct WalkSeen
 struct ShiftStore;
 // The stand source's (positioning VP14a)
 struct StandStore;
+struct HiddenStore;
 
 // One bot's layer: the list, the rule's memory, the clock, the order under way, the last step's output and the test
 // source's entries. Created at the first Set; everything in it is fixed size
@@ -287,8 +290,11 @@ struct Store
     // fight with one that the budget lets stand, freed at the fight's end. Whether the fight's last step broke its path
     // off for an area; counters: places taken, steps with an entry, steps that asked, their rays, the most of one step
     std::unique_ptr<StandStore> stand;
+    // The question for a hidden place under way (positioning VP17, HiddenPlace), made at the first one
+    std::unique_ptr<HiddenStore> hidden;
     bool fightPathYields = false;
     std::uint32_t standTaken = 0;
+    std::uint32_t standHides = 0;
     std::uint32_t standSteps = 0;
     std::uint32_t standAsked = 0;
     std::uint32_t standRays = 0;
@@ -369,6 +375,36 @@ bool Refuses(Player* bot, Raw raw = Raw::Move);
 // ends at the next step. Refuses notes each Raw::Order it lets through; an order that does not walk (attack, cast) is
 // noted by its action. Without a stance's store nothing is noted
 void NoteOrder(PlayerbotAI* botAI, std::string_view name);
+// Positioning VP17: the bot is behind cover from a cast, so nothing walks it back into sight, or (VP19) it let go of a
+// target that circles: the reach actions and ArenaTactics do not run. One bit, of the layer's last step
+bool StandHolds(PlayerbotAI* botAI);
+// Positioning VP19: the bot let go of this target, which led it round something out of its healer's sight: the target
+// choice counts it as one it cannot act on, unless it is in reach
+bool CannotReach(PlayerbotAI* botAI, ObjectGuid target);
+// ... and the cast gate refuses a cast that a move breaks: while the bot walks out of sight, and one that would run
+// past the moment a hide is planned for. FightMoveRefused leaves no hold for either
+bool StandWaits(PlayerbotAI* botAI, SpellInfo const* info);
+// Positioning §1.11, for who wants to rest: the nearest place within HiddenWish::walk that no enemy player the bot
+// perceives sees, the 5 nearest within 60 yd, outside where it still suspects a hidden one. An answer and no stance:
+// the caller walks there itself. Ask again at each AI step with the same wish until it is not Pending (still
+// searching), some 3 calls an enemy; for a walk of 24 yd 3 for the floor and some 6 an enemy. It ends with the answer:
+// keep the place, the next call begins a new search. So does a bot that moves 4 yd meanwhile. On the bot's map thread
+struct HiddenWish
+{
+    float walk = FightCoverRules::SEARCH_WALK_YARDS;  // the longest walk, at most FightCoverRules::HIDDEN_WALK_MOST
+    bool healers = true;  // false: a place that only enemy healers see will do (ShownHealer; unknown ones count)
+    bool operator==(HiddenWish const&) const = default;
+};
+enum class Asked : std::uint8_t
+{
+    Pending,
+    None,
+    Found
+};
+Asked HiddenPlace(PlayerbotAI* botAI, Position& place, HiddenWish const& wish = {});
+// Whether a place HiddenPlace gave, or the one the bot stands on, still serves, by the same enemies and shut ground;
+// the walk does not count. At most 5 rays every FightCoverRules::CHECK_MS, the answer kept between: ask at each AI step
+FightCoverRules::Held HiddenHolds(PlayerbotAI* botAI, Position const& place, HiddenWish const& wish = {});
 // A spell's movement carries the bot (AT.8): the engine's controlled slot is busy (a charge, an intercept, a leap, a
 // jump, a knockback, a fear, a distract). The layer gives no order and no stop then, and no flight is taken
 bool Carried(Player* bot);

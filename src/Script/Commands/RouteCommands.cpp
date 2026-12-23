@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "BotKind.h"
 #include "Chat.h"
@@ -27,6 +28,7 @@
 #include "MapMgr.h"
 #include "NewRpgAction.h"
 #include "ObjectMgr.h"
+#include "ObjectiveBoard.h"
 #include "Opcodes.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
@@ -51,6 +53,7 @@
 #include "TravelLegRules.h"
 #include "TravelPlaces.h"
 #include "Tune.h"
+#include "Without.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -119,7 +122,7 @@ public:
     }
 
     // Why `route go` and `route transport` refuse a bot (the same six checks, in this order), or null
-    static char const* RouteRefusal(PlayerbotAI* botAI, Player* bot)
+    static char const* RouteRefusal(PlayerbotAI* botAI, Player* bot, bool ghost = false)
     {
         if (!TravelGraph::Instance().IsReady())
             return "the travel graph is not ready";
@@ -127,7 +130,9 @@ public:
             return "not a persistent bot (honest travel, random bot, no real master)";
         if (!botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
             return "the bot does not run the new rpg strategy";
-        if (!bot->IsAlive())
+        if (ghost && !bot->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+            return "no ghost";
+        if (!ghost && !bot->IsAlive())
             return "dead";
         if (bot->IsInFlight())
             return "in flight";
@@ -145,16 +150,20 @@ public:
         if (!botAI)
             return false;
         Player* bot = botAI->GetBot();
-        std::string const text(place);
+        // `ghost` names a dead bot's trip: a plain order to a dead bot stays refused, so a test sees the death
+        std::string text(place);
+        bool const ghost = text.starts_with("ghost ");
+        if (ghost)
+            text.erase(0, text.find(' ') + 1);
         std::optional<TravelRoute::Point> const dest = TravelPlaces::Resolve(text);
         if (!dest)
         {
-            handler->SendErrorMessage("Usage: .playerbots route go <bot> <place>|<x,y,z,map>; places: {}",
+            handler->SendErrorMessage("Usage: .playerbots route go <bot> [ghost ]<place>|<x,y,z,map>; places: {}",
                                       TravelPlaces::Names());
             return false;
         }
 
-        char const* refusal = RouteRefusal(botAI, bot);
+        char const* refusal = RouteRefusal(botAI, bot, ghost);
         MapEntry const* destMap = sMapStore.LookupEntry(dest->mapId);
         if (!refusal && (!destMap || destMap->Instanceable()))
             refusal = "the destination is not on a continent";
@@ -168,6 +177,7 @@ public:
         TravelOrder order;
         order.dest = WorldPosition(dest->mapId, dest->x, dest->y, dest->z);
         order.place = named ? named->name : text;
+        order.ghost = ghost;
         order.postedMs = getMSTime();
         handler->PSendSysMessage("ROUTE go: {} -> {} ({}, {:.0f}, {:.0f}, {:.0f}) ordered; see [Route] {} travel to {}",
                                  target.GetName(), order.place, dest->mapId, dest->x, dest->y, dest->z,
@@ -331,20 +341,23 @@ public:
     // A test's constraint change (TestConstraints, functional tests): posted like a travel order, so the bot's map
     // thread applies it ahead of the AI's delays and writes a Constraint row
     static void PostConstraints(PlayerbotAI* botAI, TestConstraints::Set on, TestConstraints::Set off,
-                                uint32 tactics = 0, std::shared_ptr<Tune::TuneSet const> tune = nullptr)
+                                uint32 tactics = 0, std::shared_ptr<Tune::TuneSet const> tune = nullptr,
+                                std::shared_ptr<Without::Set const> without = nullptr)
     {
         TravelOrder order;
         order.on = on;
         order.off = off;
         order.tactics = tactics;
         order.tune = std::move(tune);
+        order.without = std::move(without);
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
     }
 
     // `playerbots route constraint <bot> <name>[,<name>..] on|off`: sets or clears any row of `route constraints`; the
     // row tactics carries its set when turned on: `tactics=<name>+<name>` (CF.335), and settings for the bot:
-    // `tune=<key>:<value>+..` (Tune.h). Each `on` of the row replaces both
+    // `tune=<key>:<value>+..` (Tune.h), and what it plays without: `without=<action>+kind:<kind>` (Without.h). Each
+    // `on` of the row replaces all three
     static bool HandleRouteConstraintCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
@@ -391,6 +404,26 @@ public:
             tuneGiven = true;
             list.erase(at, length);
         }
+        std::shared_ptr<Without::Set const> without;
+        bool withoutGiven = false;
+        constexpr std::string_view WITHOUT_KEY = "without=";
+        if (size_t const at = list.find(WITHOUT_KEY); at != std::string::npos)
+        {
+            size_t const end = list.find_first_of(", ", at);
+            size_t const length = (end == std::string::npos ? list.size() : end) - at;
+            Without::Set values;
+            std::string error;
+            if (!AiObjectContext::ParseWithout(
+                    std::string_view(list).substr(at + WITHOUT_KEY.size(), length - WITHOUT_KEY.size()), values, error))
+            {
+                handler->SendErrorMessage("ROUTE constraint: {}", error);
+                return false;
+            }
+            if (!values.Empty())
+                without = std::make_shared<Without::Set const>(std::move(values));
+            withoutGiven = true;
+            list.erase(at, length);
+        }
         TestConstraints::Parsed const parsed = TestConstraints::Parse(list);
         if ((!on && state != "off") || (!parsed.set && parsed.bad.empty()))
         {
@@ -408,16 +441,23 @@ public:
             handler->SendErrorMessage("ROUTE constraint: tune= goes with the row tactics and on");
             return false;
         }
-        if (on && (parsed.set & TestConstraints::TACTICS) && !tacticSet && !tune)
+        if (withoutGiven && (!on || !(parsed.set & TestConstraints::TACTICS)))
+        {
+            handler->SendErrorMessage("ROUTE constraint: without= goes with the row tactics and on");
+            return false;
+        }
+        if (on && (parsed.set & TestConstraints::TACTICS) && !tacticSet && !tune && !without)
         {
             handler->SendErrorMessage(
                 "ROUTE constraint: tactics needs its set: tactics=<name>+<name> ({}), or "
-                "settings: tune=<key>:<value>",
+                "settings: tune=<key>:<value>, or without=<action>+kind:<kind>",
                 TacticNameList());
             return false;
         }
-        std::string const settings = tune ? " tune " + Tune::Format(*tune) : std::string();
-        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set, on ? tacticSet : 0, std::move(tune));
+        std::string const settings = (tune ? " tune " + Tune::Format(*tune) : std::string()) +
+                                     (without ? " without " + without->text : std::string());
+        PostConstraints(botAI, on ? parsed.set : 0, on ? 0 : parsed.set, on ? tacticSet : 0, std::move(tune),
+                        std::move(without));
         handler->PSendSysMessage("ROUTE constraint: {} {}{} {} ordered", target.GetName(),
                                  TestConstraints::Format(parsed.set), settings, std::string(state));
         return true;

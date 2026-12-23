@@ -40,7 +40,7 @@ constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COU
     {false, false, false, false, false, false, false, false, false},  // do quest
     {false, false, false, false, false, false, false, false, false},  // travel flight
     {false, false, false, false, false, false, false, false, false},  // rest
-    {false, false, false, false, false, false, false, false, false},  // outdoor PvP
+    {true, true, true, true, true, true, true, true, true},           // outdoor PvP (WOP13b)
     {false, false, false, false, false, false, false, false, false},  // do gather
     {true, true, true, true, true, true, true, true, true},           // travel: every end (PA101)
     {true, true, true, true, true, false, false, true, true},         // errands: gaps E1, E2 (Stuck cleans up: CS14d)
@@ -233,6 +233,18 @@ int main()
     std::snprintf(detail, sizeof(detail), "%d false cells", falseCells);
     counts.Check(falseCells == 2, "clean-up table gaps", detail);
 
+    // Outdoor-pvp-objectives WOP14: a visit's clean-up gives up its wish for the PvP flag, so no end goes without it
+    bool everyEnd = true;
+    for (std::uint32_t end = 0; end < StatusEnd::OUTCOME_COUNT; ++end)
+        everyEnd = everyEnd && StatusEnd::CleansUp(StatusEnd::STATUS_OUTDOOR_PVP, static_cast<Outcome>(end));
+    bool everyReset = true;
+    for (bool const far : {false, true})
+        for (bool const trip : {false, true})
+            everyReset = everyReset && StatusEnd::ResetCleansUp(StatusEnd::STATUS_OUTDOOR_PVP,
+                                                                StatusEnd::ResetOf(far, trip)) != (far && trip);
+    counts.Check(everyEnd && everyReset, "outdoor PvP: every end gives up the flag's wish",
+                 "every outcome and every reset that does not keep the status");
+
     // WT64c: the errand status's deadline clock leaves out the time its trips ran, ended and held
     counts.Check(StatusEnd::NoTripMs(1200000, 0, 0) == 1200000, "errand clock: no trip, the status's age", "");
     counts.Check(StatusEnd::NoTripMs(1500000, 600000, 0) == 900000, "errand clock: an ended trip's time left out", "");
@@ -263,6 +275,19 @@ int main()
                  detail);
     counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_COUNT, true, true), "trip givers: group follow",
                  "a follow trip (FOLLOW_HOLDER, past the last status) keeps cohesion, no errands");
+    // Pathing-instances PI8: the follower steps every living bot's trip and a dead bot's only when it is its ghost's
+    // own
+    for (std::uint32_t holder = 0; holder <= StatusEnd::GHOST_HOLDER; ++holder)
+    {
+        bool const ghost = holder == StatusEnd::STATUS_COUNT + 1;
+        counts.Check(StatusEnd::FollowerSteps(holder, true) == !ghost, "ghost trip: alive",
+                     "a revived bot steps no ghost's trip, every other trip goes on");
+        counts.Check(StatusEnd::FollowerSteps(holder, false) == ghost, "ghost trip: dead",
+                     "a dead bot steps its ghost's trip and no other");
+    }
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::GHOST_HOLDER, true, true) &&
+                     !StatusEnd::TripEndsHolder(StatusEnd::GHOST_HOLDER),
+                 "ghost trip: its holder", "it takes no givers, and its end waits for its caller");
     // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
     // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
     counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",

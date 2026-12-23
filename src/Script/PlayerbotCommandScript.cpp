@@ -51,7 +51,9 @@
 #include "Metric.h"
 #include "MoveSplineInit.h"
 #include "NaturalTrace.h"
+#include "ObjectiveBoard.h"
 #include "PerfMonitor.h"
+#include "PictureCommand.h"
 #include "PlannerCommands.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -69,6 +71,7 @@
 #include "Stage.h"
 #include "StepTrace.h"
 #include "Tactics.h"
+#include "TestCaster.h"
 #include "TestPlayer.h"
 #include "ThreadCheck.h"
 #include "WorldLog.h"
@@ -349,12 +352,19 @@ public:
             {"scene", Scene::HandleCommand, SEC_PLAYER, Console::Yes},
             // Awareness-4 AU41: a player put into a recorded scene's moment (it changes the player: a cheat)
             {"stage", Stage::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            // Tests: a bot or a creature casts on order, a bot is hurt (they change the world: cheats)
+            {"testcast", TestCaster::HandleCastCommand, SEC_GAMEMASTER, Console::Yes},
+            {"testhurt", TestCaster::HandleHurtCommand, SEC_GAMEMASTER, Console::Yes},
+            // Class matchups VM4: what a bot saw of an enemy player (read only)
+            {"picture", PictureCommand::HandleCommand, SEC_PLAYER, Console::Yes},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
             {"assembly", playerbotsAssemblyCommandTable},
             {"dungeon", playerbotsDungeonCommandTable},
             {"qgroup", playerbotsQuestGroupCommandTable},
+            // Outdoor PvP objectives WOP11: the areas as a player there sees them (read only)
+            {"objectives", ObjectiveBoard::HandleCommand, SEC_PLAYER, Console::Yes},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };

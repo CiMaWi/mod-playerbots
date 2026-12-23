@@ -27,12 +27,12 @@
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgOutdoorPvP.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
-#include "OutdoorPvPMgr.h"
 #include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -141,6 +141,11 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             ProbeIdle(botAI, "scheduled", "-", nullptr);
         return true;
     }
+    // Dungeons-3 WF13 (WF.6): a member inside its run has the status join (PlayerbotAI::UpdateAI gave it), and the
+    // purpose alone ends it (NewRpgDoJoinAction::Execute): no rest for the sickness, no way blocked, no deadline here.
+    // The run's driver leads the member
+    if (NewRpgDoJoinAction::HoldInside(botAI) != GroupPurposeRules::InsideMove::Outside)
+        return false;
     NewRpgStatus status = info.GetStatus();
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
@@ -303,11 +308,9 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
         }
         case RPG_OUTDOOR_PVP:
         {
-            if (info.HasStatusPersisted(statusOutDoorPvPDuration))
-            {
-                RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut);
+            // OUTDOOR_PVP -> IDLE: a visit whose walk or time is over (outdoor-pvp-objectives WOP13b)
+            if (NewRpgOutdoorPvpAction::EndOverdue(botAI))
                 return true;
-            }
             break;
         }
         case RPG_DO_GATHER:
@@ -785,11 +788,6 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
                 bot->SetStandState(UNIT_STAND_STATE_SIT);
                 return true;
             }
-            case RPG_OUTDOOR_PVP:
-            {
-                RpgStatus::Start(botAI, NewRpgInfo::OutdoorPvP{}, "pick");
-                return true;
-            }
             default:
             {
                 RpgStatus::Start(botAI, NewRpgInfo::Rest{}, "pick");
@@ -896,17 +894,6 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             WorldPosition flightMasterPos;
             std::vector<uint32> path;
             return SelectRandomFlightTaxiNode(flightMasterEntry, flightMasterPos, path);
-        }
-        case RPG_OUTDOOR_PVP:
-        {
-            if (!bot->IsPvP())
-                return false;
-            uint32 zoneId = bot->GetZoneId();
-            if (zoneId == AREA_NAGRAND)
-                return false;
-
-            OutdoorPvP* outdoorPvP = sOutdoorPvPMgr->GetOutdoorPvPToZoneId(zoneId);
-            return outdoorPvP != nullptr;
         }
         default:
             return false;

@@ -23,7 +23,6 @@ struct BotSkillProfile
     ReactionTypeState reactionTypes;
     float reactFactor = 1.0f;
     uint32 noticeMissPercent = 0;
-    uint32 noticeDelayMs = 0;
 };
 
 // guid: the hashes' guid, the bot's own or a lab copy's template
@@ -42,7 +41,7 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
     // The tactic gate from the knowledge, discipline, grit and style attributes (skill 0: full ability)
     profile.tacticGate =
         ComputeTacticGate(gateParams, tactics, AttributeGateInputs(attributeParams, profile.attributes, skill), guid);
-    // Speed carries the reaction draw, D3's stretch and D4's notice delay; Focus D4's miss share
+    // Speed carries the reaction draw and D3's stretch; Focus D4's miss share
     uint8 const speed = profile.attributes.Get(BotAttribute::Speed);
     profile.reactionState = ComputeReactionState(reactionParams, speed, gateParams.CurveExponent);
     if (skill == 0)
@@ -66,12 +65,8 @@ inline BotSkillProfile ComputeBotSkillProfile(SkillConfig const& skillConfig, Bo
             SkillLerp(skillConfig.ReactFactorLow, skillConfig.ReactFactorHigh, speedPosition, exponent);
 
     if (skillConfig.NoticeActive)
-    {
         profile.noticeMissPercent = SkillLerpRounded(skillConfig.NoticeMissPercentLow,
                                                      skillConfig.NoticeMissPercentHigh, focusPosition, exponent);
-        profile.noticeDelayMs =
-            SkillLerpRounded(skillConfig.NoticeDelayMsLow, skillConfig.NoticeDelayMsHigh, speedPosition, exponent);
-    }
 
     return profile;
 }

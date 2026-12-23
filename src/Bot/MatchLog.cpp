@@ -44,7 +44,8 @@ using Clock = std::chrono::steady_clock;
 // map) and is dropped; the longest arena is far shorter
 constexpr std::chrono::hours MaxAge{3};
 constexpr size_t MaxCaptures = 256;
-constexpr size_t MaxKept = 64;
+// Claims and hand-offs, one per harness match in flight (a claim pushed out loses its match's trace)
+constexpr size_t MaxKept = 256;
 constexpr uint32 StampLength = 14;
 
 // What the hook of a member update saw
@@ -71,6 +72,7 @@ struct Capture
 struct HarnessClaim
 {
     std::string MatchId;
+    bool Trace = false;
     Clock::time_point Created = Clock::now();
 };
 
@@ -154,7 +156,8 @@ void Prune(Map& map, size_t cap)
 void MergeExtras(PvpTestMatchRecord const& from, PvpTestMatchRecord& to)
 {
     to.Server = from.Server;
-    to.Real = from.Real;
+    // The harness's own mark stays: a member the organic view never saw keeps it too
+    to.Real = to.Real || from.Real;
     to.RatingsKnown = from.RatingsKnown;
     for (size_t index = 0; index < to.Sides.size(); ++index)
     {
@@ -184,8 +187,8 @@ void MergeExtras(PvpTestMatchRecord const& from, PvpTestMatchRecord& to)
     }
 }
 
-// The harness claimed this arena: its match id
-bool IsClaimed(uint32 instanceId, std::string& matchId)
+// The harness claimed this arena: its match id and whether it wants the trace
+bool IsClaimed(uint32 instanceId, std::string& matchId, bool& trace)
 {
     std::lock_guard<std::mutex> guard(RegistryLock);
     auto const claim = Claims.find(instanceId);
@@ -193,6 +196,7 @@ bool IsClaimed(uint32 instanceId, std::string& matchId)
         return false;
 
     matchId = claim->second.MatchId;
+    trace = claim->second.Trace;
     return true;
 }
 
@@ -446,12 +450,13 @@ void MatchLog::Stamp(PvpTestMatchRecord& record)
         record.MatchId = NewMatchId();
 }
 
-void MatchLog::Claim(uint32 instanceId, std::string const& matchId)
+void MatchLog::Claim(uint32 instanceId, std::string const& matchId, bool trace)
 {
     std::lock_guard<std::mutex> guard(RegistryLock);
     Prune(Claims, MaxKept - 1);
     HarnessClaim claim;
     claim.MatchId = matchId;
+    claim.Trace = trace;
     Claims[instanceId] = std::move(claim);
 }
 
@@ -479,11 +484,12 @@ void MatchLog::OnArenaStart(Battleground* bg)
     Capture capture;
     // A harness job counts the casts itself (from the start of its fight)
     std::string claimedId;
-    capture.Counted = !IsClaimed(instanceId, claimedId);
+    bool forceTrace = false;
+    capture.Counted = !IsClaimed(instanceId, claimedId, forceTrace);
     capture.Record = BuildRoster(bg, true, capture.Counted);
     // The id is known from the start (M10: the trace is chosen by it); a harness match has the id of its claim
     capture.Record.MatchId = capture.Counted ? NewMatchId() : claimedId;
-    MatchTrace::Begin(instanceId, capture.Record.MatchId);
+    MatchTrace::Begin(instanceId, capture.Record.MatchId, forceTrace);
     NaturalTrace::OnArenaStart(bg, capture.Record.MatchId);
     {
         std::lock_guard<std::mutex> guard(RegistryLock);

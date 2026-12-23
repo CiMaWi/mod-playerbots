@@ -13,11 +13,12 @@
 #include "AiObjectContext.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
-#include "CcTacticStrategy.h"
 #include "MatchTrace.h"
 #include "PlayerbotAI.h"
 #include "SkillStrategy.h"
 #include "SpellInfo.h"
+#include "SurvivalWatch.h"
+#include "TrinketStrategy.h"
 
 static_assert(PVPTEST_NOTICE_CATEGORY_COUNT == SkillNoticeCounters::Categories,
               "the executed counts have one slot per notice category");
@@ -133,6 +134,8 @@ void PlayerbotAI::CountPvpTestCast(uint32 spellId, uint32 drGroup, bool atImmune
     // Called while counting only, so the block exists
     if (!pvpTestCounters)
         return;
+
+    SurvivalWatch::Cast(this, spellId);
 
     PvpTestCcCounters& cc = pvpTestCounters->Cc;
     if (IsPvpTestCcGroup(drGroup))

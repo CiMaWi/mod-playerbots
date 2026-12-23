@@ -13,6 +13,7 @@
 
 #include "ItemUseKinds.h"
 #include "ItemUseTypes.h"
+#include "LiveRules.h"
 
 // Item use plan, INTERFACE 1.9: what the bot carries that it could use, and the situation it is in. Pure and std
 // only, any thread. Written by WI13 (the spend rule's Danger reads the Situation); WI14's ItemOfferRules.h includes
@@ -57,7 +58,7 @@ struct UsableEntry  // one use effect of something the bot carries or wears
     float rangeYards{0.0f};   // against an enemy or a spot
     float minRangeYards{0.0f};
     float rangeFriendYards{0.0f};
-    bool pvpTrinket{false};  // spell 42292 or 65547: the PvP trinket, its tactic's (CcTacticStrategy), never offered
+    bool pvpTrinket{false};  // spell 42292 or 65547: the PvP trinket, its tactic's (TrinketStrategy), never offered
     bool channeled{false};   // WI16: the use is a channel (a bandage): started only while nothing hits the bot
     bool stopsCast{false};   // WI18: a control item whose effect stops a cast (a stun, a silence; not a root)
     // WI21a: a group item (PartyArea, RaidArea of the Record; GROUP_ITEM_AURAS for the rest)
@@ -175,6 +176,14 @@ struct Situation
     // engine only for the spots the pick needs (NextSightCheck), every other bit stays 0; all set: no sight known
     std::uint32_t aimSight{~std::uint32_t(0)};
     std::uint8_t selfCovered{0};  // WI21a: the GroupAura bits the bot carries (read as NearUnit::coveredAuras)
+    // PvP survival (VR1, VR2): read only in a fight with a player in it; elsewhere the figures above decide alone
+    bool playerFight{false};
+    LiveRules::Loss playerLoss;       // the damage taken, absorbs included
+    LiveRules::Landings heals;        // the direct heals under way at the bot
+    std::uint32_t fightAgeMs{0};
+    bool hitInFight{false};
+    float newcomerStrength{0.0f};     // of the enemies on the bot who joined late
+    bool enemyHealerSeen{false};      // an enemy of the fight was seen healing
 };
 }  // namespace ItemUse
 

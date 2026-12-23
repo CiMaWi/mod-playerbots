@@ -6249,6 +6249,68 @@ void GoalFarMoves()
               " " + std::to_string(homeHeld));
 }
 
+// PY27 (PY.13): the choice of a continent. The bot at node 1 on map A has a quest with its giver and kills at node 2
+// and one across the water. A bot the near quest still pays stays, its near route before any far option; a bot that
+// outgrew it (the quest grey) picks the far route
+void GoalContinentPick()
+{
+    constexpr std::uint32_t NEAR_GIVER = 850;
+    constexpr std::uint32_t NEAR_QUEST = 97;
+    constexpr std::uint32_t FAR_ZONE = 50;
+    constexpr std::uint32_t HOME_ZONE = 70;
+    for (bool const outgrown : {false, true})
+    {
+        Fixed f;
+        FarPlanting(f);
+        std::uint32_t const at11 = f.p.Spawn(11, FieldKind::Object, FAR_MARK_B);
+        std::uint32_t const at2 = f.p.Spawn(2, FieldKind::Object, FAR_MARK_D);
+        f.p.Spawn(2, FieldKind::Creature, NEAR_GIVER);
+        PlantFixed(f, "continent pick world");
+        QuestGather gather;
+        gather.quests = {MakeQuest(NEAR_QUEST, 500, {MakeObjective(ObjectiveKind::Kill, NEAR_KILL, 4, 0)}),
+                         MakeQuest(95, 500, {MakeObjective(ObjectiveKind::Kill, ACROSS, 4, 0)})};
+        gather.quests[0].level = outgrown ? 1 : 0;  // 1 is grey to a level 10 bot, 0 is the bot's own level
+        gather.places = {PlaceAt(FAR_GIVER, MAP_B, 300.0f, 0.0f), PlaceAt(NEAR_GIVER, MAP_A, 1000.0f, 0.0f)};
+        gather.relations = {{95, FAR_GIVER, false, false}, {NEAR_QUEST, NEAR_GIVER, false, false}};
+        f.index = QuestIndex::Build(gather);
+        for (QuestPlace& place : f.index.places)
+            place.zoneId = place.mapId == MAP_B ? FAR_ZONE : HOME_ZONE;
+        QuestIndex zoneIndex;
+        QuestPlace markB;
+        markB.spawn = at11;
+        markB.isObject = true;
+        markB.zoneId = FAR_ZONE;
+        QuestPlace markD = markB;
+        markD.spawn = at2;
+        markD.zoneId = HOME_ZONE;
+        zoneIndex.places = {markB, markD};
+        NodeZones const zones = NodeZones::Build(f.world.graph, *f.world.targets, zoneIndex);
+        RouteContext context;
+        context.quests = &f.index;
+        Snapshot bot = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {}), context);
+        bot.route.allowTransport = true;
+        Goals::Situation situation;
+        GoalRoute::Depth depth;
+        depth.farPlaces = 2;
+        depth.zones = &zones;
+        Goals::RoutePlan const plan =
+            GoalRoute::Build(f.world.graph, *f.world.targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                             situation, {}, nullptr, depth);
+        situation.route = &plan;
+        Goals::Ranked const ranked = Goals::Rank(bot, situation);
+        Goals::Option const* pick = ranked.options.empty() ? nullptr : &ranked.options.front();
+        bool const route = pick && pick->kind == Goals::GoalKind::Quest && pick->targetType == Goals::TargetType::Route;
+        std::string const text = (pick ? Goals::ChoiceWord(*pick) + " " + pick->reason : std::string("none")) + " | " +
+                                 GoalText(plan, ranked);
+        if (outgrown)
+            Check(route && pick->target == 11 && pick->reason == std::string(Goals::ROUTE_FAR_REASON) + "_other_map",
+                  "continent pick: a bot that outgrew its continent picks the far route: " + text);
+        else
+            Check(route && pick->reason.rfind(Goals::ROUTE_FAR_REASON, 0) != 0,
+                  "continent pick: a bot its near quest still pays stays, the near route first: " + text);
+    }
+}
+
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its
 // ender 200 yd from the bot, a rich node 300 yd the other way. On a mount (14 yd/s) the search walks to the ender in
 // 14 s, which the snapshot's own 7 yd/s would read as 100 yd and at place; at the search's speed it is 200 yd, so the
@@ -6525,6 +6587,7 @@ int main(int argc, char** argv)
     GoalFarTakes();
     FarLaneNearLook();
     GoalFarMoves();
+    GoalContinentPick();
     AtHandMounted();
     GoalRoutes(seed);
     NodeZonesOf();

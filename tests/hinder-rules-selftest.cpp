@@ -44,12 +44,17 @@ void Tools()
 {
     int const nova = Best(8, At(Pursuer::Contact, 3.0f), 0);
     Check(Name(nova) == "frost nova", "a mage roots who stands on it");
-    Check(Name(Best(8, At(Pursuer::Contact, 3.0f), 1u << nova)) == "cone of cold", "or slows him when it is not ready");
-    Check(Best(8, At(Pursuer::Contact, 3.0f, true), 1u << nova) == NONE, "but not one who is slowed");
-    Check(Best(8, At(Pursuer::Shooter, 3.0f), 0) == NONE, "against a shooter neither helps");
-    Check(Name(Best(3, At(Pursuer::Contact, 20.0f), 0)) == "concussive shot", "a hunter slows who runs up");
-    Check(Name(Best(3, At(Pursuer::Contact, 3.0f), 0)) == "scatter shot", "and dazes who stands on it");
-    Check(Name(Best(3, At(Pursuer::Contact, 3.0f, false, true), 0)) == "wing clip",
+    int const breath = Best(8, At(Pursuer::Contact, 3.0f), 1u << nova);
+    Check(Name(breath) == "dragon's breath", "or dazes him when it is not ready");
+    std::uint32_t const spent = 1u << nova | 1u << breath;
+    Check(Name(Best(8, At(Pursuer::Contact, 3.0f), spent)) == "cone of cold", "or slows him");
+    Check(Best(8, At(Pursuer::Contact, 3.0f, true), spent) == NONE, "but not one who is slowed");
+    Check(Best(8, At(Pursuer::Shooter, 3.0f), spent) == NONE, "against a shooter no slow helps");
+    int const pet = Best(3, At(Pursuer::Contact, 20.0f), 0);
+    Check(Name(pet) == "intimidation", "a hunter's pet stuns who runs up");
+    Check(Name(Best(3, At(Pursuer::Contact, 20.0f), 1u << pet)) == "concussive shot", "or a shot slows him");
+    Check(Name(Best(3, At(Pursuer::Contact, 3.0f), 0)) == "scatter shot", "who stands on it is dazed");
+    Check(Name(Best(3, At(Pursuer::Contact, 3.0f, false, true), 1u << pet)) == "wing clip",
           "not with its poison on him, and no shot at arm's length");
     Check(Name(Best(6, At(Pursuer::Caster, 25.0f), 0)) == "strangulate", "a caster is silenced");
     Check(Best(6, At(Pursuer::Shooter, 25.0f), 0) == NONE, "a shooter is not");

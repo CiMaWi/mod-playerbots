@@ -40,7 +40,7 @@
 //
 // WI16 (PLAN 3.8, the chain): among the consumed answers of one need a non-potion is weighed before a potion (a
 // healthstone or a rune before the fight's one potion), each class strongest first. Two rules of usable (EntryUsable):
-// in an arena a consumed heal is the PvP tactics' (CcTacticStrategy's potion gate holds the healthstone and the
+// in an arena a consumed heal is the PvP tactics' (DefensiveTacticStrategy's potion gate holds the healthstone and the
 // healing potion), never the offer's; a channelled use (a bandage) only while no enemy hits the bot and it stands, and
 // a channelled heal not while the engine's Recently Bandaged is on the bot.
 //
@@ -1007,10 +1007,18 @@ inline bool EntryAnswers(UsableEntry const& entry, Need need)
     }
 }
 
-// WI16: a consumed heal in an arena is the PvP tactics' (the potion gate), never the offer's
+// WI16: a potion or a bandage in an arena is the PvP tactics' (the potion gate), never the offer's. A healthstone is
+// the offer's (VR4), but not while a heal lands before the bot would die
 inline bool ArenaHeld(Situation const& situation, UsableEntry const& entry)
 {
-    return situation.inArena && entry.consumed && entry.kind == Kind::Heal;
+    if (!situation.inArena || !entry.consumed || entry.kind != Kind::Heal)
+        return false;
+    if (entry.potion || entry.channeled)
+        return true;
+    if (!situation.heals.count)
+        return false;
+    FightDanger const danger = FightDangerOf(situation);
+    return danger.liveS > danger.burstS;
 }
 
 // WI16: a channel (a bandage) breaks on a hit or a step: none while an enemy hits the bot, a held one stands within

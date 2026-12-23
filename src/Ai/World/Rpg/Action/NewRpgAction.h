@@ -91,7 +91,6 @@ protected:
     const int32 statusWanderRandomDuration = 5 * MINUTE * IN_MILLISECONDS;
     const int32 statusRestDuration = 30 * IN_MILLISECONDS;
     const int32 statusDoQuestDuration = 30 * MINUTE * IN_MILLISECONDS;
-    const int32 statusOutDoorPvPDuration = HOUR * IN_MILLISECONDS;
     const int32 statusDoGatherDuration = 15 * MINUTE * IN_MILLISECONDS;
 };
 
@@ -240,6 +239,9 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+    // Planner-5 PY23: the engine's spell hook (AllSpellScript, the caster's map thread): the opening spell the bot cast
+    // at its held quest object went off, so the hold after the use starts
+    static void NoteOpened(Spell const* spell, Unit* caster);
 
 private:
     std::unordered_map<uint64, std::time_t> leftRows;

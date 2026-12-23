@@ -121,6 +121,19 @@ constexpr float UNREACHED = std::numeric_limits<float>::infinity();
 constexpr float NOT_SEARCHED = -1.0f;
 constexpr std::uint32_t FLY_MAP_OUTLAND = 530;  // the two maps 3.3.5 lets players fly on
 constexpr std::uint32_t FLY_MAP_NORTHREND = 571;
+// The maps of the open world a route may cross: the continents, the Deeprun Tram and the Ebon Hold. A map that is not
+// one of them is an instance: a way into it or on in it is fine, but no way through it (Stratholme's two entrances
+// would save a road and cost a dungeon)
+constexpr bool OpenWorld(std::uint32_t mapId)
+{
+    return mapId == 0 || mapId == 1 || mapId == 369 || mapId == FLY_MAP_OUTLAND || mapId == FLY_MAP_NORTHREND ||
+           mapId == 609;
+}
+// Whether a link leaves an instance for the open world on a route that began outside: the way through
+constexpr bool ThroughInstance(std::uint32_t startMap, std::uint32_t fromMap, std::uint32_t toMap)
+{
+    return OpenWorld(startMap) && !OpenWorld(fromMap) && OpenWorld(toMap);
+}
 constexpr float FLY_OVERHEAD_SECONDS = 10.0f;  // a fly leg's mount cast, steep climb and descent, and dismount
 // A walk between two road nodes counts this share of its walk seconds in the route's choice (PA117j, PA.26 item 4:
 // bots prefer roads on longer trips); the seconds a route reports stay the walk's
@@ -187,6 +200,7 @@ struct Snapshot
     bool mounted{false};
     std::uint32_t thrift{50};    // 0-100: how much a coin weighs against time
     bool allowTransport{false};  // ships, zeppelins and elevators (WT19)
+    bool ghost{false};  // a dead bot's trip (AsGhost): of the transports only a lift or the tram, no portal object
     // Own flying (WU10): may the bot fly on Outland, on Northrend now (riding, a flying mount, Cold Weather Flying, no
     // battle in Wintergrasp), its speed in the air (0: no flying) and its style (FlightRules::BotFlightStyle)
     bool flyOutland{false};
@@ -202,6 +216,18 @@ struct Snapshot
     {
         return flySpeed > 0.0f &&
                ((mapId == FLY_MAP_OUTLAND && flyOutland) || (mapId == FLY_MAP_NORTHREND && flyNorthrend));
+    }
+
+    // A ghost's trip (pathing-instances PI8): walks, lifts and area triggers only. A dead bot uses no object, casts no
+    // spell and takes no taxi or mount, and a ship's schedule is not worth its wait
+    void AsGhost()
+    {
+        ghost = true;
+        allowTransport = true;
+        hasHearthstone = false;
+        teleports.clear();
+        knownTaxi.fill(0);
+        flyOutland = flyNorthrend = false;
     }
 
     bool KnowsTaxiNode(std::uint32_t node) const
@@ -582,11 +608,16 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
     switch (link.type)
     {
         case TravelLinkType::Walk:
+            // Nothing attacks a ghost: deadly ground costs it nothing (pathing-instances PI9)
+            if (bot.ghost)
+                return WalkSeconds(link, runSpeed, swimSpeed);
             return WalkSeconds(link, runSpeed, swimSpeed) +
                    DangerRules::LinkTerm(graph.LinkCount(), graph.IndexOfLink(link), bot.team, bot.level);
         case TravelLinkType::Portal:
         case TravelLinkType::StaticPortal:
         {
+            if (bot.ghost && link.type == TravelLinkType::StaticPortal)
+                return -1.0f;
             // The link's gate (PA38c, G148): the core refuses a bot of another side or below the level
             std::uint8_t const team = bot.team == 0 ? TravelGraph::TAXI_ALLIANCE : TravelGraph::TAXI_HORDE;
             if (!(link.useTeams & team) || bot.level < link.useLevel)
@@ -598,6 +629,9 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
                 return -1.0f;
             if (TravelGraph::IsWaitPointLink(link))
                 return link.distance / runSpeed;
+            // A ship or zeppelin has a period from the core, a lift and the tram their stored seconds alone
+            if (bot.ghost && link.periodMs)
+                return -1.0f;
             return link.extraCost >= 1.0f ? link.extraCost : link.VesselSeconds();
         case TravelLinkType::Flight:
         {
@@ -1274,6 +1308,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             std::uint32_t fare = 0;
             float seconds = LinkSeconds(graph, link, bot, params, runSpeed, swimSpeed, fare);
             if (seconds < 0.0f || graph.OffWaitStop(link))
+                continue;
+            if (ThroughInstance(start.mapId, graph.GetNode(vertex).mapId, graph.GetNode(link.to).mapId))
                 continue;
             float discount = RoadDiscount(graph, link, runSpeed, swimSpeed);
             if (TravelGraph::IsWaitPointLink(link) && (waitEntered || (!stop && !graph.GetNode(link.to).waitStop)))

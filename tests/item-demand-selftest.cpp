@@ -103,6 +103,7 @@ constexpr std::uint32_t SPRING_WATER = 159;  // Refreshing Spring Water, level 1
 constexpr std::uint32_t MAMMOTH_MEAL = 34754;
 constexpr std::uint32_t INSTANT_POISON = 43231;
 constexpr std::uint32_t DEADLY_POISON = 43233;
+constexpr std::uint32_t SLOWING_POISON = 3775;
 constexpr std::uint32_t SHARPENING_STONE = 23529;
 constexpr std::uint32_t WIZARD_OIL = 36900;
 constexpr std::uint32_t SARONITE_BOMB = 41119;  // engineering 350
@@ -174,6 +175,8 @@ PoisonKind PoisonOf(std::uint32_t entry)
         return PoisonKind::Instant;
     if (name.find("Deadly Poison") != std::string::npos)
         return PoisonKind::Deadly;
+    if (name.find("Crippling Poison") != std::string::npos)
+        return PoisonKind::Slowing;
     return PoisonKind::None;
 }
 
@@ -771,6 +774,30 @@ void CoatCases()
                   LineOf(answer, DemandSlot::CoatMain).wantedStock == 0,
               std::string(cls == 3 ? "hunter" : "shaman") + ": coats no weapon");
     }
+}
+
+// Class matchups VM10: the poison against players is no hand's stock
+void SlowingCases()
+{
+    auto const demandOf = [](std::uint32_t instant, std::uint32_t slowing)
+    {
+        Holding poisons;
+        poisons.Offer(INSTANT_POISON, instant);
+        poisons.Add(SLOWING_POISON, slowing);
+        DemandInput rogue = Bot(4, 80, Role::Melee, poisons);
+        rogue.mainHand = Weapon(SUB_DAGGER, 13);
+        rogue.offHand = Weapon(SUB_DAGGER, 13);
+        return Demand(rogue);
+    };
+    DemandAnswer const without = demandOf(0, 20);
+    Check(LineOf(without, DemandSlot::CoatMain).held == 0 &&
+              LineOf(without, DemandSlot::CoatMain).buyEntry == INSTANT_POISON &&
+              LineOf(without, DemandSlot::CoatMain).buyUnits > 0,
+          "a rogue with only a slowing poison still buys the instant one");
+    DemandAnswer const both = demandOf(20, 25);
+    Check(KeepOf(both, SLOWING_POISON).verdict == DemandVerdict::Keep && KeepOf(both, SLOWING_POISON).keepUnits == 20 &&
+              KeepOf(both, SLOWING_POISON).held == 25,
+          "a rogue keeps one stack of the slowing poison beside a full stock");
 }
 
 void SkillCases()
@@ -1640,6 +1667,7 @@ int main(int argc, char** argv)
         StockLifeCases();
         RestoreCases();
         CoatCases();
+        SlowingCases();
         SkillCases();
         WorthCases();
         CohortCases();

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "GroupPurposeRules.h"
+#include "StatusEndRules.h"
 
 namespace
 {
@@ -48,28 +49,6 @@ Purpose Make(uint32_t asker, uint32_t group, uint32_t deadline)
     purpose.state = InitialState(group);
     purpose.deadline = deadline;
     return purpose;
-}
-
-// Dungeons WE4: the party cap counts a dungeon purpose from Ready on, never an ask, never another kind
-void CapRules()
-{
-    State const all[] = {State::Assembling, State::Gathering, State::Ready, State::Ended};
-    Kind const kinds[] = {Kind::Meet, Kind::Questing, Kind::Dungeon, Kind::EliteQuest};
-    int counted = 0;
-    bool others = false;
-    for (Kind const kind : kinds)
-        for (State const state : all)
-        {
-            counted += CountsForCap(kind, state);
-            others = others || (kind != Kind::Dungeon && CountsForCap(kind, state));
-        }
-    Check(counted == 1 && CountsForCap(Kind::Dungeon, State::Ready) && !others, "cap: only a Ready dungeon counts");
-    Check(!CountsForCap(Kind::Dungeon, State::Assembling) && !CountsForCap(Kind::Dungeon, State::Gathering) &&
-              !CountsForCap(Kind::Dungeon, State::Ended),
-          "cap: asking (assembling, gathering) and ended dungeons never count");
-    // A questing group's purpose that reopens as a dungeon request is Assembling again: not counted while it asks
-    Check(!CountsForCap(Kind::Dungeon, InitialState(0)) && CountsForCap(Kind::Dungeon, State::Ready),
-          "cap: a reopened request is not counted; a Ready one stays counted whatever the limit (no hand-over test)");
 }
 
 void Moves()
@@ -114,7 +93,7 @@ void WordChecks()
               ParseKind("dungeon") == Kind::Dungeon && ValidKind(2),
           "the dungeon kind is 2");
     Check(static_cast<uint8_t>(Kind::EliteQuest) == 3 && KindWord(Kind::EliteQuest) == "elite" &&
-              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(5),
+              ParseKind("elite") == Kind::EliteQuest && ValidKind(3) && !ValidKind(6),
           "the elite kind is 3");
     Check(!ParseKind("") && ValidKind(0), "the empty word names no kind");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
@@ -381,6 +360,30 @@ void GoInRules()
               !HoldsNoTrip(Kind::Dungeon, State::Ready, RUN_STEP, 0, outside),
           "a purpose without a catalogue dungeon: no rule");
 
+    // Dungeons-3 WF13: every status with every holder of a trip against every purpose step. Inside the run the member
+    // ends with join and no status's trip; anywhere else nothing changes. The follow code's trip is not the member's
+    uint32_t const noTrip = StatusEnd::STATUS_COUNT + 1;  // past the follow code's holder (STATUS_COUNT)
+    for (uint8_t const step : {uint8_t(0), SET_OUT_STEP, ALL_IN_STEP, RUN_STEP})
+        for (uint32_t const botMap : {dungeon, outside})
+            for (uint32_t status = 0; status < StatusEnd::STATUS_COUNT; ++status)
+                for (uint32_t const holder : {status, StatusEnd::STATUS_COUNT, noTrip})
+                {
+                    bool const statusTrip = holder < StatusEnd::STATUS_COUNT;
+                    InsideMove const move =
+                        InsideMoveOf(HoldsNoTrip(Kind::Dungeon, State::Ready, step, dungeon, botMap),
+                                     status == StatusEnd::STATUS_DO_JOIN, statusTrip);
+                    InsideMove expected = InsideMove::Outside;
+                    if (step >= SET_OUT_STEP && botMap == dungeon)
+                    {
+                        expected = InsideMove::Join;
+                        if (status == StatusEnd::STATUS_DO_JOIN)
+                            expected = holder == status ? InsideMove::EndTrip : InsideMove::Keep;
+                    }
+                    Check(move == expected, "one status inside a run: step " + std::to_string(step) + ", map " +
+                                                std::to_string(botMap) + ", status " + std::to_string(status) +
+                                                ", holder " + std::to_string(holder));
+                }
+
     uint32_t const run = 14400;
     uint32_t const ready = 50000;
     Check(MinutesSinceReady(ready + run, run, ready + 125) == 2 && MinutesSinceReady(ready + run, run, ready) == 0,
@@ -536,6 +539,35 @@ void RunEndRules()
 
 // WS3b: an elite request assembles with a deadline and is never read as Questing; a questing group's purpose reopens
 // as one; every way it goes on (Ready's hand-over, an earlier end with a group) leaves a questing party at Ready
+// Outdoor-pvp-objectives WOP22, WOP22b: a party for an objective gathers as a dungeon's does and keeps its kind
+void ObjectiveRules()
+{
+    Kind const kind = Kind::Objective;
+    Check(static_cast<uint8_t>(kind) == 5 && KindWord(kind) == "objective" && ParseKind("objective") == kind &&
+              ValidKind(5),
+          "the objective's stored number and word");
+    Check(Assembles(kind) && HasDeadline(kind) && !EndsAtReady(kind) && !MembersPlayFree(kind) &&
+              AfterReady(kind) == kind && !QuestingParty(kind) && !ReopensAs(Kind::Questing, kind),
+          "it assembles with a deadline, goes on as itself and holds its members");
+    Check(RunsObjective(kind, State::Ready) && !RunsObjective(kind, State::Gathering) &&
+              !RunsObjective(Kind::Dungeon, State::Ready) && !StillMeeting(kind, State::Ready, 0),
+          "its visit runs from Ready on");
+    Check(RunSeconds(kind, 7200) == OBJECTIVE_RUN_SECONDS && RunSeconds(Kind::Dungeon, 7200) == 7200 &&
+              RunSeconds(Kind::EliteQuest, 7200) == 0,
+          "each kind's time after Ready");
+    Check(LeastMembers(5) == 3 && LeastMembers(2) == 2, "a party goes on with more than half of it");
+    Check(TakesRunEnd(kind) && DisbandReason(kind) == EndReason::Cancelled, "its visit's end ends it");
+
+    Book book;
+    uint32_t const now = 1000;
+    Purpose lone = Make(1, 0, now + 60);
+    lone.kind = kind;
+    lone.state = InitialState(0, kind);
+    lone.target = 3518;
+    Check(lone.state == State::Assembling && book.Set(lone, now) == Book::Result::Ok, "a lone bot asks");
+    Check(!book.Return(1), "it returns to no other kind at its end");
+}
+
 void EliteRules()
 {
     Check(!MembersPlayFree(Kind::EliteQuest) && Assembles(Kind::EliteQuest) && HasDeadline(Kind::EliteQuest) &&
@@ -796,7 +828,6 @@ void Grammars()
 int main()
 {
     Moves();
-    CapRules();
     WordChecks();
     BookRules();
     HandOverRules();
@@ -807,6 +838,7 @@ int main()
     EntryBoundRules();
     RunEndRules();
     EliteRules();
+    ObjectiveRules();
     DungeonReturnRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

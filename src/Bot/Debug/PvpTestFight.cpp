@@ -7,18 +7,24 @@
 #include "PvpTestFight.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ctime>
+#include <limits>
 #include <set>
 
 #include "AiFactory.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "Group.h"
+#include "Item.h"
 #include "Log.h"
+#include "MapMgr.h"
 #include "MatchLog.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -26,9 +32,16 @@
 #include "Playerbots.h"
 #include "PvpTest.h"
 #include "PvpTestConfig.h"
+#include "PvpTestRoster.h"
+#include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
+#include "TemporarySummon.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -45,20 +58,27 @@ constexpr uint32 ArrivalTimeoutMs = 30000;    // from the teleport until every b
 constexpr uint32 ChallengeTimeoutMs = 10000;  // from the duel cast until both bots have a duel
 constexpr uint32 AcceptFallbackMs = 3000;     // the challenged bot gets the accept packet if its AI has not sent it
 constexpr size_t MaxPerSide = 5;
-constexpr float SideOffset = 4.0f;      // yards from the fight spot to each side
-constexpr float MemberSpread = 1.5f;    // yards between the members of one side
-constexpr float SpawnHeight = 0.5f;     // above the configured ground height, so nobody lands inside the terrain
-constexpr float ArrivalRadius = 12.0f;  // yards from the fight spot that count as arrived
-constexpr float BackRadius = 6.0f;      // yards from the saved position that count as back
-constexpr float Pi = 3.14159265f;
-constexpr uint32 DuelEndSeen = 0x80000000;
-constexpr uint32 DuelTypeShift = 16;
-constexpr uint32 DuelSlotShift = 8;
-constexpr uint32 ByteMask = 0xFF;
+constexpr float SpawnHeight = 0.5f;     // above the ground, so nobody lands inside the terrain
+constexpr float ArrivalRadius = 12.0f;  // yards from the bot's own spot that count as arrived
+constexpr float GroundSlack = 3.0f;     // yards the ground may differ from the place's height, besides the slope
+constexpr float MaxDuelGap = 8.0f;      // the duel spell's reach
+constexpr float CreatureGap = 3.0f;     // yards behind the bot, away from the enemy
+constexpr uint32 SpellPvpTrinket = 42292;
+constexpr float BackRadius = 6.0f;  // yards from the saved position that count as back
 
-constexpr char const* DuelUsage = "Usage: .playerbots pvptest duel <botA> <botB>";
+constexpr char const* DuelUsage =
+    "Usage: .playerbots pvptest duel <botA> <botB> [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] [gap=<4-8>] [swap=0|1] "
+    "[seed=<n>] [situation=<name>] [stateA=<state>] [stateB=<state>] [end=<rule>] [skillA=<1-99>] "
+    "[tacticsA=<+name,-name>] [tuneA=<key>:<value>+..] [withoutA=<action>+kind:<kind>] [..B=] (a side may be "
+    "alliance:1 or horde:1; "
+    "state: hp:<%>+mana:<%>+cd:<spell>; end: gone:<s>[:a|b]+time:<s>)";
 constexpr char const* BrawlUsage =
-    "Usage: .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> (opposite factions)";
+    "Usage: .playerbots pvptest brawl <bot,bot,...> vs <bot,bot,...> [level=<n>|<lo>-<hi>] [at=<x,y,z,o,map>] "
+    "[gap=<4-80>] [swap=0|1] [seed=<n>] [situation=<name>] [stateA=<state>] [stateB2=<state>] [open=a|b|both] "
+    "[end=<rule>] [skillA=<1-99>] [tacticsA=<+name,-name>] [tuneA=<key>:<value>+..] "
+    "[withoutA=<action>+kind:<kind>] [..B=] "
+    "(opposite factions; a side may be alliance:<n> or horde:<n>; state, for a side or its n-th bot: "
+    "hp:<%>+mana:<%>+cd:<spell name or id, or trinket>+mob:<entry>/<%>; end: gone:<s>[:a|b]+time:<s>)";
 
 std::string SideFaction(PvpTestSide const& side)
 {
@@ -71,8 +91,8 @@ std::string SideFaction(PvpTestSide const& side)
     return "alliance";
 }
 
-// Reads a roster of bot names into a side; the bots are max-level random bots
-bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& error)
+// Reads a roster of bot names into a side; the bots are random bots of the fight's levels
+bool ResolveRoster(std::string const& spec, PvpTestLevels const& levels, PvpTestSide& side, std::string& error)
 {
     side = PvpTestSide();
     for (std::string name : Split(spec, ','))
@@ -85,7 +105,7 @@ bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& erro
             return false;
         }
 
-        if (!CheckBot(guid, error))
+        if (!CheckBot(guid, levels, error))
             return false;
 
         side.Members.push_back(guid);
@@ -97,33 +117,136 @@ bool ResolveRoster(std::string const& spec, PvpTestSide& side, std::string& erro
     return !side.Members.empty();
 }
 
-constexpr uint32 SPELL_SPIRIT_OF_REDEMPTION = 27827;
-
-// The place of one bot at the fight spot: side A in front of the spot, side B behind it, facing each other
-struct Spot
+// One "<key>=<value>" of a fight command; false with the reason in error
+bool ParseFightOption(std::string const& token, PvpTestFightParams& params, std::string& error)
 {
-    float X = 0.0f;
-    float Y = 0.0f;
-    float Z = 0.0f;
-    float O = 0.0f;
-};
+    size_t const equals = token.find('=');
+    std::string const key = ToLower(token.substr(0, equals));
+    std::string const value = token.substr(equals + 1);
+    if (key == "level" && ParseLevels(value, params.Levels))
+        return true;
 
-Spot MemberSpot(size_t side, size_t index, size_t count)
-{
-    float const forward = side == 0 ? SideOffset : -SideOffset;
-    float const lateral = (static_cast<float>(index) - static_cast<float>(count - 1) / 2.0f) * MemberSpread;
-    float const facing = sPlayerbotAIConfig.PvpTest.FightO;
-    Spot spot;
-    spot.X = sPlayerbotAIConfig.PvpTest.FightX + std::cos(facing) * forward - std::sin(facing) * lateral;
-    spot.Y = sPlayerbotAIConfig.PvpTest.FightY + std::sin(facing) * forward + std::cos(facing) * lateral;
-    spot.Z = sPlayerbotAIConfig.PvpTest.FightZ + SpawnHeight;
-    spot.O = Position::NormalizeOrientation(side == 0 ? facing + Pi : facing);
-    return spot;
+    if (key == "at" && PvpTestFightRules::ParsePlace(value, params.Place))
+    {
+        params.PlaceGiven = true;
+        return true;
+    }
+
+    if (key == "gap" && PvpTestFightRules::ParseGap(value, params.Gap))
+        return true;
+
+    if (key == "swap" && (value == "0" || value == "1"))
+    {
+        params.Swap = value == "1";
+        return true;
+    }
+
+    if (key == "seed" && Acore::StringTo<uint32>(value))
+    {
+        params.Seed = *Acore::StringTo<uint32>(value);
+        return true;
+    }
+
+    if (key == "situation" && PvpTestSituation::IsName(value))
+    {
+        params.Situation = value;
+        return true;
+    }
+
+    PvpTestSituation::StateKey stateKey;
+    if (PvpTestSituation::ParseStateKey(key, MaxPerSide, stateKey))
+    {
+        std::string stateError;
+        if (PvpTestSituation::ParseStartState(value, params.States[stateKey.Side][stateKey.Member], stateError))
+            return true;
+
+        error = Acore::StringFormat("Bad option '{}': {}", token, stateError);
+        return false;
+    }
+
+    if (key == "open" && params.Kind != "duel" && PvpTestSituation::ParseOpener(value, params.Opens))
+        return true;
+
+    if (key == "end" && PvpTestSituation::ParseEndRule(value, params.End))
+        return true;
+
+    std::string settingError;
+    PvpTestSettings::Option const setting = PvpTestSettings::Parse(key, value, params.Settings, settingError);
+    if (setting == PvpTestSettings::Option::Taken)
+        return true;
+
+    if ((key == "skilla" || key == "skillb") && !value.empty())
+    {
+        if (PvpTestSettings::ParseSkill(value, params.Settings[key == "skilla" ? 0 : 1].Skill, settingError))
+            return true;
+    }
+
+    if (!settingError.empty())
+    {
+        error = Acore::StringFormat("Bad option '{}': {}", token, settingError);
+        return false;
+    }
+
+    error = Acore::StringFormat("Bad option '{}'. {}", token, params.Kind == "duel" ? DuelUsage : BrawlUsage);
+    return false;
 }
 
-// Full health and mana, no cooldowns: the start state of a fight and the state the bots are sent back in
+// The states ask for bots, creatures and spells that exist
+bool CheckStates(PvpTestFightParams const& params, std::array<size_t, 2> const& sizes, std::string& error)
+{
+    for (size_t side = 0; side < params.States.size(); ++side)
+    {
+        for (size_t member = 0; member < params.States[side].size(); ++member)
+        {
+            PvpTestSituation::StartState const& state = params.States[side][member];
+            if (state.Empty())
+                continue;
+
+            std::string const name = Acore::StringFormat("state{}{}", side == 0 ? 'A' : 'B',
+                                                         member ? std::to_string(member) : std::string());
+            if (member > sizes[side])
+            {
+                error = Acore::StringFormat("{}: the side has {} bots", name, sizes[side]);
+                return false;
+            }
+
+            if (state.Creature && params.Kind == "duel")
+            {
+                error = Acore::StringFormat("{}: a duel takes no creature", name);
+                return false;
+            }
+
+            if (state.Creature && !sObjectMgr->GetCreatureTemplate(state.Creature))
+            {
+                error = Acore::StringFormat("{}: no creature {}", name, state.Creature);
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// An online bot a draw may take now: no real player, not in an instance, an arena or a flight
+bool IsFreeForFight(ObjectGuid const& guid)
+{
+    Player* player = ObjectAccessor::FindConnectedPlayer(guid);
+    if (!player)
+        return true;
+
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
+    return botAI && !botAI->HasGameClientMaster() && player->IsInWorld() && !player->GetMap()->Instanceable() &&
+           !player->IsInFlight() && !player->GetVehicle();
+}
+
+constexpr uint32 SPELL_SPIRIT_OF_REDEMPTION = 27827;
+
+// Full health and mana, no cooldowns and nothing harmful left on it (damage over time, lock-outs): the start state of a
+// fight and the state the bots are sent back in
 void Restore(Player* player)
 {
+    player->RemoveAppliedAuras([](AuraApplication const* application)
+                               { return !application->IsPositive() && !application->GetBase()->IsPassive(); });
     player->GetSpellHistory()->ResetAllCooldowns();
     player->SetFullHealth();
     if (player->GetMaxPower(POWER_MANA))
@@ -142,15 +265,18 @@ void SetOnSight(PlayerbotAI* botAI, bool on)
     TravelOrders::Post(botAI, std::move(order));
 }
 
-// Points a brawler at an opponent the way AttackAction does, so the combat engine takes over
-void Aim(Player* player, Player* target)
+// Points a brawler at an opponent the way AttackAction does, so the combat engine takes over. A creature is no
+// prioritized target: that would hold the bot on it when an enemy player comes
+void Aim(Player* player, Unit* target)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
     if (!botAI)
         return;
 
     player->SetSelection(target->GetGUID());
-    botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({target->GetGUID()});
+    if (target->IsPlayer())
+        botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({target->GetGUID()});
+
     botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(target);
     botAI->ChangeEngine(BOT_STATE_COMBAT);
     player->Attack(target, PlayerbotAI::IsMelee(player));
@@ -239,169 +365,59 @@ void AddPvpTestFightScripts()
 // ---------------------------------------------------------------------------------------------------------------------
 // Counters
 
-PvpTestFightStats::PvpTestFightStats()
-{
-    for (size_t slot = 0; slot < MaxSlots; ++slot)
-    {
-        _guids[slot].store(0);
-        _damage[slot].store(0);
-        _healing[slot].store(0);
-        _kills[slot].store(0);
-        _deaths[slot].store(0);
-    }
-}
-
 PvpTestFightStats& PvpTestFightStats::Instance()
 {
     static PvpTestFightStats instance;
     return instance;
 }
 
-void PvpTestFightStats::Begin(std::vector<ObjectGuid> const& members, size_t sideASize)
-{
-    _active.store(false);
-    for (size_t slot = 0; slot < MaxSlots; ++slot)
-    {
-        _guids[slot].store(slot < members.size() ? members[slot].GetRawValue() : 0);
-        _damage[slot].store(0);
-        _healing[slot].store(0);
-        _kills[slot].store(0);
-        _deaths[slot].store(0);
-    }
-
-    _sideASize.store(sideASize);
-    _duelEnd.store(0);
-    _active.store(true);
-}
-
-void PvpTestFightStats::End() { _active.store(false); }
-
-PvpTestFightStats::Totals PvpTestFightStats::Get(size_t slot) const
-{
-    Totals totals;
-    if (slot < MaxSlots)
-    {
-        totals.Damage = _damage[slot].load();
-        totals.Healing = _healing[slot].load();
-        totals.KillingBlows = _kills[slot].load();
-        totals.Deaths = _deaths[slot].load();
-    }
-
-    return totals;
-}
-
-PvpTestFightStats::DuelEnd PvpTestFightStats::GetDuelEnd() const
-{
-    DuelEnd end;
-    uint32 const packed = _duelEnd.load();
-    if (packed & DuelEndSeen)
-    {
-        end.Seen = true;
-        end.Type = (packed >> DuelTypeShift) & ByteMask;
-        end.Winner = (packed >> DuelSlotShift) & ByteMask;
-        end.Loser = packed & ByteMask;
-    }
-
-    return end;
-}
-
-size_t PvpTestFightStats::FindSlot(uint64 rawGuid) const
-{
-    for (size_t slot = 0; slot < MaxSlots; ++slot)
-    {
-        if (_guids[slot].load(std::memory_order_relaxed) == rawGuid)
-            return slot;
-    }
-
-    return NoSlot;
-}
-
-bool PvpTestFightStats::SameSide(size_t first, size_t second) const
-{
-    size_t const sideASize = _sideASize.load(std::memory_order_relaxed);
-    return (first < sideASize) == (second < sideASize);
-}
-
 // Hot path: one relaxed load per damage event while no fight runs; pets count for their owner
 void PvpTestFightStats::OnDamage(Unit* attacker, Unit* victim, uint32 damage)
 {
-    if (!_active.load(std::memory_order_relaxed) || !attacker || !victim)
-        return;
-
-    Unit* source = attacker->GetCharmerOrOwnerOrSelf();
-    size_t const from = FindSlot(source->GetGUID().GetRawValue());
-    if (from == NoSlot)
-        return;
-
-    size_t const to = FindSlot(victim->GetGUID().GetRawValue());
-    if (to == NoSlot || SameSide(from, to))
+    if (!_table.Running() || !attacker || !victim)
         return;
 
     // The damage of a killing blow is more than the health that was left
-    _damage[from].fetch_add(std::min(damage, static_cast<uint32>(victim->GetHealth())), std::memory_order_relaxed);
+    _table.AddDamage(attacker->GetCharmerOrOwnerOrSelf()->GetGUID().GetRawValue(), victim->GetGUID().GetRawValue(),
+                     std::min(damage, static_cast<uint32>(victim->GetHealth())));
 }
 
 void PvpTestFightStats::OnHeal(Unit* healer, Unit* receiver, uint32 gain)
 {
-    if (!_active.load(std::memory_order_relaxed) || !healer || !receiver)
+    if (!_table.Running() || !healer || !receiver)
         return;
 
-    Unit* source = healer->GetCharmerOrOwnerOrSelf();
-    size_t const from = FindSlot(source->GetGUID().GetRawValue());
-    if (from == NoSlot)
-        return;
-
-    size_t const to = FindSlot(receiver->GetGUID().GetRawValue());
-    if (to == NoSlot || !SameSide(from, to))
-        return;
-
-    _healing[from].fetch_add(gain, std::memory_order_relaxed);
+    _table.AddHealing(healer->GetCharmerOrOwnerOrSelf()->GetGUID().GetRawValue(), receiver->GetGUID().GetRawValue(),
+                      gain);
 }
 
 void PvpTestFightStats::OnKill(Player* killer, Player* killed)
 {
-    if (!_active.load(std::memory_order_relaxed) || !killer || !killed)
+    if (!_table.Running() || !killer || !killed)
         return;
 
-    CountKill(killer->GetGUID().GetRawValue(), killed->GetGUID().GetRawValue());
+    _table.AddKill(killer->GetGUID().GetRawValue(), killed->GetGUID().GetRawValue());
 }
 
 // A pet, ghoul or other guardian that kills a member counts for its owner (O(1): one owner lookup)
 void PvpTestFightStats::OnUnitDeath(Unit* victim, Unit* killer)
 {
-    if (!_active.load(std::memory_order_relaxed) || !victim || !killer || killer->IsPlayer() || !victim->IsPlayer())
+    if (!_table.Running() || !victim || !killer || killer->IsPlayer() || !victim->IsPlayer())
         return;
 
     Unit* owner = killer->GetCharmerOrOwnerOrSelf();
     if (owner == killer || !owner->IsPlayer())
         return;
 
-    CountKill(owner->GetGUID().GetRawValue(), victim->GetGUID().GetRawValue());
-}
-
-void PvpTestFightStats::CountKill(uint64 killerGuid, uint64 killedGuid)
-{
-    size_t const from = FindSlot(killerGuid);
-    size_t const to = FindSlot(killedGuid);
-    if (from == NoSlot || to == NoSlot || SameSide(from, to))
-        return;
-
-    _kills[from].fetch_add(1, std::memory_order_relaxed);
-    _deaths[to].fetch_add(1, std::memory_order_relaxed);
+    _table.AddKill(owner->GetGUID().GetRawValue(), victim->GetGUID().GetRawValue());
 }
 
 void PvpTestFightStats::OnDuelEnd(Player* winner, Player* loser, uint32 type)
 {
-    if (!_active.load(std::memory_order_relaxed) || !winner || !loser)
+    if (!_table.Running() || !winner || !loser)
         return;
 
-    size_t const won = FindSlot(winner->GetGUID().GetRawValue());
-    size_t const lost = FindSlot(loser->GetGUID().GetRawValue());
-    if (won == NoSlot || lost == NoSlot)
-        return;
-
-    _duelEnd.store(DuelEndSeen | (type << DuelTypeShift) | (static_cast<uint32>(won) << DuelSlotShift) |
-                   static_cast<uint32>(lost));
+    _table.SetDuelEnd(winner->GetGUID().GetRawValue(), loser->GetGUID().GetRawValue(), type);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -421,13 +437,23 @@ PvpTestFightJob::PvpTestFightJob(PvpTestFightParams const& params, PvpTestSide s
     _loginRequested.assign(_members.size(), false);
     _arrived.assign(_members.size(), false);
     _origins.assign(_members.size(), Origin());
+    _creatures.assign(_members.size(), ObjectGuid::Empty);
 
     // The record has every field from the start, so a failed or stopped fight is still a complete line
-    _record.Kind = _params.Kind;
+    _record.Kind = _params.Situation.empty() ? _params.Kind : "situation";
     _record.Id = _params.MatchId;
     MatchLog::Stamp(_record);
     _record.StartTime = PvpTestRecordWriter::IsoTimeNow();
     _record.ArenaType = 0;
+    _record.Seed = _params.Seed;
+    PvpTestFightRules::FightFacts& facts = _record.Fight.emplace();
+    facts.Kind = _params.Kind;
+    facts.At = _params.Place;
+    facts.Gap = _params.Gap;
+    facts.Swapped = _params.Swap;
+    facts.Situation = _params.Situation;
+    facts.Opens = PvpTestSituation::OpenerText(_params.Opens);
+    facts.End = PvpTestSituation::EndRuleText(_params.End);
     _record.Rated = false;
     for (size_t index = 0; index < _record.Sides.size(); ++index)
     {
@@ -436,6 +462,7 @@ PvpTestFightJob::PvpTestFightJob(PvpTestFightParams const& params, PvpTestSide s
         sideRecord.Label = side.Label;
         sideRecord.Side = index == 0 ? 'A' : 'B';
         sideRecord.Faction = SideFaction(side);
+        _forced[index].Resolve(_params.Settings[index], sideRecord);
         for (size_t member = 0; member < side.Members.size(); ++member)
         {
             PvpTestBotRecord bot;
@@ -455,10 +482,12 @@ PvpTestFightJob::PvpTestFightJob(PvpTestFightParams const& params, PvpTestSide s
     EnterStage(Stage::Gather);
 }
 
-PvpTestFightJob::~PvpTestFightJob()
+PvpTestFightJob::~PvpTestFightJob() { EndCounters(); }
+
+void PvpTestFightJob::EndCounters()
 {
-    if (_statsBegun)
-        PvpTestFightStats::Instance().End();
+    PvpTestFightStats::Instance().Table().End(_counters);
+    _counters = PvpTestFightTable::NoFight;
 }
 
 char const* PvpTestFightJob::StageName(Stage stage)
@@ -482,7 +511,8 @@ bool PvpTestFightJob::Resolve(PvpTestFightParams const& params, PvpTestSide& sid
                               std::string& error)
 {
     bool const duel = params.Kind == "duel";
-    if (!ResolveRoster(params.SideA, sideA, error) || !ResolveRoster(params.SideB, sideB, error))
+    if (!ResolveRoster(params.SideA, params.Levels, sideA, error) ||
+        !ResolveRoster(params.SideB, params.Levels, sideB, error))
     {
         if (error.empty())
             error = "A side has no bot";
@@ -537,20 +567,117 @@ bool PvpTestFightJob::Resolve(PvpTestFightParams const& params, PvpTestSide& sid
     return true;
 }
 
+bool PvpTestFightJob::PrepareSpots(PvpTestFightParams& params, size_t sideASize, size_t sideBSize, std::string& error)
+{
+    PvpTestFightRules::Place const& place = params.Place;
+    MapEntry const* entry = sMapStore.LookupEntry(place.Map);
+    if (!entry || !entry->IsWorldMap() || !MapMgr::IsValidMapCoord(place.Map, place.X, place.Y, place.Z, place.O))
+    {
+        error = Acore::StringFormat("The fight place ({:.1f} {:.1f} {:.1f}, map {}) is not in the open world", place.X,
+                                    place.Y, place.Z, place.Map);
+        return false;
+    }
+
+    // Between two map updates, so the grid of the place may be made here
+    Map* map = sMapMgr->CreateBaseMap(place.Map);
+    float const slope = params.Gap / 2.0f;
+    params.Spots.clear();
+    for (size_t side = 0; side < 2; ++side)
+    {
+        size_t const count = side == 0 ? sideASize : sideBSize;
+        for (size_t index = 0; index < count; ++index)
+        {
+            PvpTestFightRules::Place spot =
+                PvpTestFightRules::MemberSpot(place, params.Gap, params.Swap ? 1 - side : side, index, count);
+            float const ground = map->GetHeight(spot.X, spot.Y, spot.Z + slope + GroundSlack);
+            if (ground > INVALID_HEIGHT && std::fabs(ground - place.Z) <= slope + GroundSlack)
+                spot.Z = ground;
+            else if (params.PlaceGiven)
+            {
+                error = Acore::StringFormat("No ground near height {:.1f} at {:.1f} {:.1f} on map {} (gap {:.0f})",
+                                            place.Z, spot.X, spot.Y, place.Map, params.Gap);
+                return false;
+            }
+
+            spot.Z += SpawnHeight;
+            params.Spots.push_back(spot);
+        }
+    }
+
+    return true;
+}
+
+bool PvpTestFightJob::DrawFactions(PvpTestFightParams& params, std::set<ObjectGuid> const& inUse, std::string& error)
+{
+    std::set<ObjectGuid> taken(inUse);
+    std::vector<ObjectGuid> pool;
+    bool loaded = false;
+    for (std::string* side : {&params.SideA, &params.SideB})
+    {
+        PvpTestFightRules::FactionAsk ask;
+        if (!PvpTestFightRules::ParseFactionAsk(*side, MaxPerSide, ask))
+            continue;  // names
+
+        if (!loaded)
+        {
+            loaded = true;
+            PvpTestLevels const levels = LevelsOrCap(params.Levels);
+            if (QueryResult result = CharacterDatabase.Query(
+                    "SELECT guid FROM characters WHERE level BETWEEN {} AND {} ORDER BY guid", levels.Min, levels.Max))
+            {
+                do
+                    pool.push_back(ObjectGuid::Create<HighGuid::Player>((*result)[0].Get<uint32>()));
+                while (result->NextRow());
+            }
+        }
+
+        std::vector<ObjectGuid> free;
+        std::string ignored;
+        for (ObjectGuid const& guid : pool)
+        {
+            if (taken.count(guid) || !CheckBot(guid, params.Levels, ignored) || !IsFreeForFight(guid))
+                continue;
+
+            uint8 const race = sCharacterCache->GetCharacterCacheByGuid(guid)->Race;
+            if ((Player::TeamIdForRace(race) == TEAM_ALLIANCE) == ask.Alliance)
+                free.push_back(guid);
+        }
+
+        if (free.size() < ask.Count)
+        {
+            error = Acore::StringFormat("Side '{}': only {} free bots of level {}", *side, free.size(),
+                                        LevelsText(LevelsOrCap(params.Levels)));
+            return false;
+        }
+
+        PvpTestRoster::Shuffle(free, params.Seed);
+        side->clear();
+        for (size_t index = 0; index < ask.Count; ++index)
+        {
+            taken.insert(free[index]);
+            *side += (side->empty() ? "" : ",") + sCharacterCache->GetCharacterCacheByGuid(free[index])->Name;
+        }
+    }
+
+    return true;
+}
+
 void PvpTestFightJob::EnterStage(Stage stage)
 {
     _stage = stage;
     _stageMs = 0;
-    if (stage == Stage::TearDown && _statsBegun)
+    if (stage == Stage::TearDown && _counters != PvpTestFightTable::NoFight)
     {
-        // The counters are read before the next fight can reset them
+        // The counters are read before another fight can take them
         if (!_result.FightMs)
             _result.FightMs = _totalMs - _fightStartMs;
 
         CaptureStats();
-        PvpTestFightStats::Instance().End();
-        _statsBegun = false;
+        EndCounters();
     }
+
+    if (stage == Stage::TearDown)
+        DespawnCreatures();
 
     LOG_INFO("playerbots", "PVPTEST {} {} vs {}: stage {}", _params.Kind, _sideA.Label, _sideB.Label, StageName(stage));
 }
@@ -586,9 +713,11 @@ void PvpTestFightJob::Update(uint32 diff)
     {
         ++_fightTicks;
         _fightTickSumMs += diff;
+        WatchOpening();
     }
 
-    if (_tickMs < TickIntervalMs)
+    // A duel's countdown holds the start state on every world tick
+    if (_tickMs < TickIntervalMs && (_stage != Stage::Fight || _phase != Phase::Challenge))
         return;
 
     _tickMs = 0;
@@ -761,15 +890,15 @@ void PvpTestFightJob::SaveOriginsAndTeleport()
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
         {
             botAI->Reset();
-            SetOnSight(botAI, true);
+            _forced[SideOf(index)].Post(botAI);
+            // VT14: a side that is opened on keeps the open world's own rules until then
+            if (PvpTestSituation::Opens(_params.Opens, SideOf(index)))
+                SetOnSight(botAI, true);
         }
 
         player->RemoveAurasByType(SPELL_AURA_MOUNTED);
-        size_t const side = SideOf(index);
-        size_t const first = side == 0 ? 0 : _sideASize;
-        size_t const count = side == 0 ? _sideASize : _members.size() - _sideASize;
-        Spot const spot = MemberSpot(side, index - first, count);
-        player->TeleportTo(sPlayerbotAIConfig.PvpTest.FightMap, spot.X, spot.Y, spot.Z, spot.O);
+        PvpTestFightRules::Place const& spot = _params.Spots[index];
+        player->TeleportTo(spot.Map, spot.X, spot.Y, spot.Z, spot.O);
     }
 }
 
@@ -785,10 +914,9 @@ void PvpTestFightJob::UpdateArrive()
             return;
         }
 
-        bool const there = player->IsInWorld() && !player->IsBeingTeleported() &&
-                           player->GetMapId() == sPlayerbotAIConfig.PvpTest.FightMap &&
-                           player->GetExactDist2d(sPlayerbotAIConfig.PvpTest.FightX,
-                                                  sPlayerbotAIConfig.PvpTest.FightY) < ArrivalRadius;
+        PvpTestFightRules::Place const& spot = _params.Spots[index];
+        bool const there = player->IsInWorld() && !player->IsBeingTeleported() && player->GetMapId() == spot.Map &&
+                           player->GetExactDist2d(spot.X, spot.Y) < ArrivalRadius;
         _arrived[index] = there;
         if (!there)
             waiting.push_back(_names[index]);
@@ -849,13 +977,16 @@ void PvpTestFightJob::UpdateArrive()
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
         {
             bot.GearScore = botAI->GetEquipGearScore(player);
-            if (botAI->GetPvpSkill())
-                bot.Skill = botAI->GetPvpSkill();
+            // A forced skill may not be the bot's yet
+            uint8 const forcedSkill = _forced[side].Skill();
+            if (uint8 const skill = forcedSkill ? forcedSkill : botAI->GetPvpSkill())
+                bot.Skill = skill;
 
             botAI->SetPvpTestCounting(true);
         }
 
         bot.Entered = true;
+        PvpTestUtil::Restock(player);
         Restore(player);
         if (!IsDuel())
             player->UpdatePvP(true, true);
@@ -866,13 +997,21 @@ void PvpTestFightJob::UpdateArrive()
     char const* const zoneName = zone ? zone->area_name[sWorld->GetDefaultDbcLocale()] : nullptr;
     _result.Map = zoneName ? zoneName : "";
     _record.Map = _result.Map;
-    PvpTestFightStats::Instance().Begin(_members, _sideASize);
-    _statsBegun = true;
+    std::vector<uint64> guids;
+    for (ObjectGuid const& guid : _members)
+        guids.push_back(guid.GetRawValue());
+
+    _counters = PvpTestFightStats::Instance().Table().Begin(guids, _sideASize);
+    if (_counters == PvpTestFightTable::NoFight)
+    {
+        Fail("no counters are free for this fight");
+        return;
+    }
+
     _fightStartMs = _totalMs;
     LOG_INFO("playerbots", "PVPTEST {} {} vs {}: at the fight spot in {} (map {} {:.1f} {:.1f} {:.1f}), match {}",
-             _params.Kind, _sideA.Label, _sideB.Label, _result.Map, sPlayerbotAIConfig.PvpTest.FightMap,
-             sPlayerbotAIConfig.PvpTest.FightX, sPlayerbotAIConfig.PvpTest.FightY, sPlayerbotAIConfig.PvpTest.FightZ,
-             _params.MatchId);
+             _params.Kind, _sideA.Label, _sideB.Label, _result.Map, _params.Place.Map, _params.Place.X, _params.Place.Y,
+             _params.Place.Z, _params.MatchId);
 
     if (IsDuel())
     {
@@ -883,11 +1022,193 @@ void PvpTestFightJob::UpdateArrive()
         _challengeMs = _stageMs;
         _phase = Phase::Challenge;
     }
-    else
+    else if (ApplyStartStates())
     {
         _phase = Phase::Active;
         UpdateBrawl();
     }
+}
+
+PvpTestSituation::StartState PvpTestFightJob::StateOf(size_t index) const
+{
+    size_t const side = SideOf(index);
+    size_t const member = index - (side == 0 ? 0 : _sideASize) + 1;
+    return PvpTestSituation::Merge(_params.States[side][0], _params.States[side][member]);
+}
+
+// The bot's own spell by name or id, or the PvP trinket it wears, as if it had just been used
+bool PvpTestFightJob::SpendCooldown(size_t index, Player* player, std::string const& name, uint32& spellId)
+{
+    uint32 itemId = 0;
+    if (name == PvpTestSituation::TrinketWord)
+    {
+        for (uint8 const slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
+        {
+            Item const* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item)
+                continue;
+
+            for (_Spell const& spell : item->GetTemplate()->Spells)
+            {
+                if (static_cast<uint32>(spell.SpellId) == SpellPvpTrinket)
+                    itemId = item->GetEntry();
+            }
+        }
+
+        spellId = itemId ? SpellPvpTrinket : 0;
+    }
+    else
+    {
+        if (Optional<uint32> const id = Acore::StringTo<uint32>(name))
+            spellId = *id;
+        else
+            spellId = GET_PLAYERBOT_AI(player)->GetAiObjectContext()->GetValue<uint32>("spell id", name)->Get();
+
+        if (spellId && !player->HasSpell(spellId))
+            spellId = 0;
+    }
+
+    SpellInfo const* spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!spellInfo)
+    {
+        Fail(Acore::StringFormat("{} has no '{}' to spend", _names[index], name));
+        return false;
+    }
+
+    player->GetSpellHistory()->StartCooldown(spellInfo, itemId);
+    if (!player->GetSpellHistory()->HasCooldown(spellInfo, itemId))
+    {
+        Fail(Acore::StringFormat("'{}' of {} has no cooldown", name, _names[index]));
+        return false;
+    }
+
+    return true;
+}
+
+// The creature stands behind the bot, hostile to everybody, and fights this bot alone
+bool PvpTestFightJob::PutCreatureOn(size_t index, Player* player, PvpTestSituation::StartState const& state)
+{
+    PvpTestFightRules::Place const& spot = _params.Spots[index];
+    float const x = spot.X - std::cos(spot.O) * CreatureGap;
+    float const y = spot.Y - std::sin(spot.O) * CreatureGap;
+    float const ground = player->GetMapHeight(x, y, spot.Z + GroundSlack);
+    TempSummon* creature = player->SummonCreature(state.Creature, x, y, ground > INVALID_HEIGHT ? ground : spot.Z,
+                                                  spot.O, TEMPSUMMON_MANUAL_DESPAWN);
+    // Kept first: the tear-down takes it away whatever fails below
+    if (creature)
+        _creatures[index] = creature->GetGUID();
+
+    if (!creature || !creature->IsAIEnabled)
+    {
+        Fail(Acore::StringFormat("creature {} could not be put on {}", state.Creature, _names[index]));
+        return false;
+    }
+
+    creature->SetFaction(FACTION_MONSTER);
+    creature->SetReactState(REACT_DEFENSIVE);
+    creature->SetHealth(std::max<uint32>(1, creature->CountPctFromMaxHealth(state.CreatureHealth)));
+    creature->EngageWithTarget(player);
+    creature->AI()->AttackStart(player);
+    Aim(player, creature);
+    return true;
+}
+
+bool PvpTestFightJob::ApplyStartStates()
+{
+    _statesSet = true;
+    std::vector<PvpTestFightRules::StartFact>& facts = _record.Fight->Start;
+    facts.assign(_members.size(), PvpTestFightRules::StartFact());
+    for (size_t index = 0; index < _members.size(); ++index)
+    {
+        Player* player = ObjectAccessor::FindConnectedPlayer(_members[index]);
+        if (!player || !GET_PLAYERBOT_AI(player))
+        {
+            Fail(Acore::StringFormat("{} went offline", _names[index]));
+            return false;
+        }
+
+        // Full health and mana, no cooldowns; the state goes on top
+        Restore(player);
+        PvpTestSituation::StartState const state = StateOf(index);
+        PvpTestFightRules::StartFact& fact = facts[index];
+        fact.Guid = player->GetGUID().GetCounter();
+        for (std::string const& name : state.Cooldowns)
+        {
+            uint32 spellId = 0;
+            if (!SpendCooldown(index, player, name, spellId))
+                return false;
+
+            fact.Cooldowns.push_back(spellId);
+        }
+
+        if (state.Creature && !PutCreatureOn(index, player, state))
+            return false;
+    }
+
+    HoldShares();
+
+    // Read back, so the record shows what the game made of it
+    for (size_t index = 0; index < _members.size(); ++index)
+    {
+        Player* player = ObjectAccessor::FindConnectedPlayer(_members[index]);
+        PvpTestFightRules::StartFact& fact = facts[index];
+        fact.Health = player->GetHealthPct();
+        if (player->GetMaxPower(POWER_MANA))
+            fact.Mana = player->GetPowerPct(POWER_MANA);
+
+        if (Creature* creature = ObjectAccessor::GetCreature(*player, _creatures[index]))
+        {
+            fact.Creature = creature->GetEntry();
+            fact.CreatureHealth = creature->GetHealthPct();
+            fact.CreatureOnBot = creature->GetVictim() == player;
+        }
+    }
+
+    return true;
+}
+
+void PvpTestFightJob::HoldShares()
+{
+    for (size_t index = 0; index < _members.size(); ++index)
+    {
+        Player* player = ObjectAccessor::FindConnectedPlayer(_members[index]);
+        if (!player || !player->IsAlive())
+            continue;
+
+        PvpTestSituation::StartState const state = StateOf(index);
+        if (state.Health)
+            player->SetHealth(std::max<uint32>(1, player->CountPctFromMaxHealth(*state.Health)));
+
+        if (state.Mana && player->GetMaxPower(POWER_MANA))
+            player->SetPower(POWER_MANA, CalculatePct(player->GetMaxPower(POWER_MANA), *state.Mana));
+    }
+}
+
+void PvpTestFightJob::DespawnCreatures()
+{
+    Map* map = sMapMgr->FindBaseNonInstanceMap(_params.Place.Map);
+    for (ObjectGuid& guid : _creatures)
+    {
+        if (Creature* creature = map && !guid.IsEmpty() ? map->GetCreature(guid) : nullptr)
+            creature->DespawnOrUnsummon();
+
+        guid.Clear();
+    }
+}
+
+// The first hit between the sides, for the record: read on every world tick
+void PvpTestFightJob::WatchOpening()
+{
+    PvpTestFightRules::FightFacts& facts = *_record.Fight;
+    if (!facts.OpenedBy.empty())
+        return;
+
+    int const side = PvpTestFightStats::Instance().Table().FirstHit(_counters);
+    if (side < 0)
+        return;
+
+    facts.OpenedBy = side == 0 ? "A" : "B";
+    facts.OpenedMs = _totalMs - _fightStartMs;
 }
 
 void PvpTestFightJob::UpdateChallenge()
@@ -928,7 +1249,16 @@ void PvpTestFightJob::UpdateChallenge()
         }
 
         if (state == DUEL_STATE_COUNTDOWN)
-            return;  // accepted; the fight starts when the 3 s countdown of the core ends
+        {
+            // Accepted; the fight starts when the 3 s countdown of the core ends. Until then the bots stay as they are
+            // to start
+            if (!_statesSet)
+                ApplyStartStates();
+            else
+                HoldShares();
+
+            return;
+        }
 
         _phase = Phase::Active;
         _duelStarted = true;
@@ -937,7 +1267,7 @@ void PvpTestFightJob::UpdateChallenge()
         return;
     }
 
-    if (_duelSeen || PvpTestFightStats::Instance().GetDuelEnd().Seen)
+    if (_duelSeen || PvpTestFightStats::Instance().Table().GetDuelEnd(_counters).Seen)
     {
         // The duel is gone again (declined, cancelled or already over): UpdateDuel reads how it ended
         _phase = Phase::Active;
@@ -957,6 +1287,65 @@ void PvpTestFightJob::SetWinner(size_t winnerSide, std::string const& reason)
     _result.Reason = reason;
 }
 
+// Nobody won: a draw for the statistics
+void PvpTestFightJob::SetDraw(std::string const& endedBy, std::string const& reason)
+{
+    _result.Outcome = "draw";
+    _result.Reason = reason;
+    _record.Fight->EndedBy = endedBy;
+}
+
+bool PvpTestFightJob::EndByRule()
+{
+    uint32 const fightMs = _totalMs - _fightStartMs;
+    if (fightMs >= sPlayerbotAIConfig.PvpTest.TimeoutSeconds * MsPerSecond)
+    {
+        SetDraw("limit", Acore::StringFormat("no winner after {} s, ended as a draw",
+                                             sPlayerbotAIConfig.PvpTest.TimeoutSeconds));
+        _result.Outcome = "timeout";
+        return true;
+    }
+
+    if (PvpTestSituation::TimeOver(_params.End, fightMs))
+    {
+        SetDraw("time", Acore::StringFormat("the fight's {} s are over", _params.End.TimeMs / MsPerSecond));
+        return true;
+    }
+
+    if (!_params.End.GoneMs || !_met)
+        return false;
+
+    std::vector<Player*> players;
+    for (ObjectGuid const& guid : _members)
+        players.push_back(ObjectAccessor::FindConnectedPlayer(guid));
+
+    std::vector<PvpTestSituation::Sight> sights;
+    for (size_t index = 0; index < players.size(); ++index)
+    {
+        PvpTestSituation::Sight sight;
+        sight.Side = SideOf(index);
+        Player const* player = players[index];
+        sight.Alive = player && player->IsInWorld() && player->IsAlive();
+        for (size_t other = 0; sight.Alive && !sight.Seen && other < players.size(); ++other)
+        {
+            Player const* enemy = players[other];
+            sight.Seen = SideOf(other) != sight.Side && enemy && enemy->IsInWorld() && enemy->IsAlive() &&
+                         enemy->GetMap() == player->GetMap() && enemy->CanSeeOrDetect(player, false, true) &&
+                         enemy->IsWithinLOSInMap(player);
+        }
+
+        sights.push_back(sight);
+    }
+
+    size_t const gone = _sight.Look(_params.End, sights, fightMs);
+    if (gone == PvpTestSituation::SightWatch::Nobody)
+        return false;
+
+    SetDraw("gone",
+            Acore::StringFormat("{} was out of sight for {} s", _names[gone], _params.End.GoneMs / MsPerSecond));
+    return true;
+}
+
 void PvpTestFightJob::EndFight()
 {
     _result.FightMs = _totalMs - _fightStartMs;
@@ -965,7 +1354,7 @@ void PvpTestFightJob::EndFight()
 
 void PvpTestFightJob::UpdateDuel()
 {
-    PvpTestFightStats::DuelEnd const end = PvpTestFightStats::Instance().GetDuelEnd();
+    PvpTestFightTable::DuelEnd const end = PvpTestFightStats::Instance().Table().GetDuelEnd(_counters);
     if (end.Seen)
     {
         if (end.Type == DUEL_INTERRUPTED && !_duelStarted)
@@ -981,6 +1370,7 @@ void PvpTestFightJob::UpdateDuel()
         else
             SetWinner(SideOf(end.Winner), end.Type == DUEL_FLED ? "the loser left the duel area" : "");
 
+        _record.Fight->EndedBy = "duel";
         EndFight();
         return;
     }
@@ -1001,11 +1391,9 @@ void PvpTestFightJob::UpdateDuel()
         return;
     }
 
-    if (_totalMs - _fightStartMs >= sPlayerbotAIConfig.PvpTest.TimeoutSeconds * MsPerSecond)
+    _met = true;
+    if (EndByRule())
     {
-        _result.Outcome = "timeout";
-        _result.Reason =
-            Acore::StringFormat("no winner after {} s, ended as a draw", sPlayerbotAIConfig.PvpTest.TimeoutSeconds);
         challenger->DuelComplete(DUEL_INTERRUPTED);
         EndFight();
     }
@@ -1032,21 +1420,46 @@ void PvpTestFightJob::UpdateBrawl()
         else
             SetWinner(living[0].empty() ? 1 : 0, "");
 
+        _record.Fight->EndedBy = "dead";
         EndFight();
         return;
     }
 
-    if (_totalMs - _fightStartMs >= sPlayerbotAIConfig.PvpTest.TimeoutSeconds * MsPerSecond)
+    if (!_met && std::any_of(living[0].begin(), living[0].end(),
+                             [&living](std::pair<size_t, Player*> const& one)
+                             {
+                                 return std::any_of(living[1].begin(), living[1].end(),
+                                                    [&one](std::pair<size_t, Player*> const& other)
+                                                    { return one.second->IsInCombatWith(other.second); });
+                             }))
     {
-        _result.Outcome = "timeout";
-        _result.Reason =
-            Acore::StringFormat("no winner after {} s, ended as a draw", sPlayerbotAIConfig.PvpTest.TimeoutSeconds);
+        // VT14: a side that was opened on is a forced fighter from now on, too
+        _met = true;
+        for (size_t side = 0; side < living.size(); ++side)
+        {
+            if (PvpTestSituation::Opens(_params.Opens, side))
+                continue;
+
+            for (std::pair<size_t, Player*> const& brawler : living[side])
+            {
+                if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(brawler.second))
+                    SetOnSight(botAI, true);
+            }
+        }
+    }
+
+    if (EndByRule())
+    {
         EndFight();
         return;
     }
 
     for (size_t side = 0; side < living.size(); ++side)
     {
+        // VT14: whom a side that was opened on fights is its own decision, before and after
+        if (!PvpTestSituation::Opens(_params.Opens, side))
+            continue;
+
         std::vector<std::pair<size_t, Player*>> const& enemies = living[1 - side];
         for (std::pair<size_t, Player*> const& brawler : living[side])
         {
@@ -1068,7 +1481,7 @@ void PvpTestFightJob::CaptureStats()
     {
         size_t const side = SideOf(index);
         PvpTestBotRecord& bot = _record.Sides[side].Bots[index - (side == 0 ? 0 : _sideASize)];
-        PvpTestFightStats::Totals const totals = PvpTestFightStats::Instance().Get(index);
+        PvpTestFightTable::Totals const totals = PvpTestFightStats::Instance().Table().Get(_counters, index);
         bot.Damage = totals.Damage;
         bot.Healing = totals.Healing;
         bot.KillingBlows = totals.KillingBlows;
@@ -1157,6 +1570,9 @@ void PvpTestFightJob::FinishTearDown(bool timedOut)
         if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
             botAI->SetPvpTestCounting(false);
     }
+
+    _forced[0].Release(_sideA.Members);
+    _forced[1].Release(_sideB.Members);
 
     for (size_t index = 0; index < _members.size(); ++index)
     {
@@ -1266,19 +1682,39 @@ void PvpTestMgr::ReportFight(PvpTestFightJob const& job)
 bool PvpTestMgr::HandleFightCommand(ChatHandler* handler, PvpTestFightParams& params)
 {
     PvpTestMgr& manager = Instance();
-    if (manager._plan)
-        return CommandFail(handler, "A pvptest plan runs (.playerbots pvptest plan status | stop)");
+    if (manager._fightJobs.size() >= PvpTestFightTable::MaxFights)
+        return CommandFail(handler, Acore::StringFormat("{} pvptest fights run already", manager._fightJobs.size()));
 
-    if (!manager._fightJobs.empty())
-        return CommandFail(handler, "A pvptest fight runs already (.playerbots pvptest status | stop)");
+    if (params.Kind == "duel" && params.Gap > MaxDuelGap)
+        return CommandFail(handler, Acore::StringFormat("A duel's gap is at most {:.0f} yards", MaxDuelGap));
+
+    if (!params.PlaceGiven)
+    {
+        PvpTestConfig const& config = sPlayerbotAIConfig.PvpTest;
+        params.Place = {config.FightMap, config.FightX, config.FightY, config.FightZ, config.FightO};
+    }
+
+    for (std::unique_ptr<PvpTestFightJob> const& job : manager._fightJobs)
+    {
+        if (PvpTestFightRules::PlacesTooClose(params.Place, job->GetParams().Place))
+            return CommandFail(handler,
+                               Acore::StringFormat("Fight {} is within {:.0f} yards of this place (at=)",
+                                                   job->GetParams().MatchId, PvpTestFightRules::MinPlaceDistance));
+    }
+
+    std::set<ObjectGuid> const inUse = manager.MembersInUse();
+    if (!params.Seed)
+        params.Seed = urand(1, std::numeric_limits<int32>::max());
 
     std::string error;
     PvpTestSide sideA;
     PvpTestSide sideB;
-    if (!PvpTestFightJob::Resolve(params, sideA, sideB, error))
+    if (!PvpTestFightJob::DrawFactions(params, inUse, error) ||
+        !PvpTestFightJob::Resolve(params, sideA, sideB, error) ||
+        !CheckStates(params, {sideA.Members.size(), sideB.Members.size()}, error) ||
+        !PvpTestFightJob::PrepareSpots(params, sideA.Members.size(), sideB.Members.size(), error))
         return CommandFail(handler, error);
 
-    std::set<ObjectGuid> const inUse = manager.MembersInUse();
     for (PvpTestSide const* side : {&sideA, &sideB})
     {
         for (ObjectGuid const& guid : side->Members)
@@ -1295,6 +1731,7 @@ bool PvpTestMgr::HandleFightCommand(ChatHandler* handler, PvpTestFightParams& pa
         std::make_unique<PvpTestFightJob>(params, std::move(sideA), std::move(sideB), issuer);
     handler->PSendSysMessage("{} (the result follows in the log as PVPTEST and in .playerbots pvptest status)",
                              job->Describe());
+    HoldFighters(job->AllMembers(), true);
     manager._fightJobs.push_back(std::move(job));
     return true;
 }
@@ -1304,14 +1741,23 @@ bool PvpTestMgr::HandleDuelCommand(ChatHandler* handler, char const* args)
     if (!CheckEnabled(handler))
         return false;
 
-    std::vector<std::string> const tokens = Tokenize(args ? args : "");
-    if (tokens.size() != 2)
-        return CommandFail(handler, DuelUsage);
-
     PvpTestFightParams params;
     params.Kind = "duel";
-    params.SideA = tokens[0];
-    params.SideB = tokens[1];
+    std::string error;
+    std::vector<std::string> sides;
+    for (std::string const& token : Tokenize(args ? args : ""))
+    {
+        if (token.find('=') == std::string::npos)
+            sides.push_back(token);
+        else if (!ParseFightOption(token, params, error))
+            return CommandFail(handler, error);
+    }
+
+    if (sides.size() != 2)
+        return CommandFail(handler, DuelUsage);
+
+    params.SideA = sides[0];
+    params.SideB = sides[1];
     return HandleFightCommand(handler, params);
 }
 
@@ -1322,12 +1768,21 @@ bool PvpTestMgr::HandleBrawlCommand(ChatHandler* handler, char const* args)
 
     PvpTestFightParams params;
     params.Kind = "brawl";
+    std::string error;
     bool versus = false;
     for (std::string const& token : Tokenize(args ? args : ""))
     {
         if (ToLower(token) == "vs" && !versus)
         {
             versus = true;
+            continue;
+        }
+
+        if (token.find('=') != std::string::npos)
+        {
+            if (!ParseFightOption(token, params, error))
+                return CommandFail(handler, error);
+
             continue;
         }
 

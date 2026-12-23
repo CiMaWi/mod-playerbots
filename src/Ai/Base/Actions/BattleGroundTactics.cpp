@@ -5,6 +5,13 @@
  */
 
 #include "BattleGroundTactics.h"
+
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <optional>
+#include <span>
+
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "BattleGroundJoinAction.h"
@@ -28,6 +35,7 @@
 #include "LastMovementValue.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
+#include "PlaceHoldValue.h"
 #include "Playerbots.h"
 #include "PositionValue.h"
 #include "PvpTriggers.h"
@@ -35,15 +43,12 @@
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "SideTypes.h"
 #include "Steering.h"
 #include "TargetedMovementGenerator.h"
+#include "TestConstraints.h"
 #include "Timer.h"
 #include "Vehicle.h"
-#include <algorithm>
-#include <array>
-#include <mutex>
-#include <optional>
-#include <span>
 
 // common bg positions
 Position const WS_WAITING_POS_HORDE_1 = {944.981f, 1423.478f, 345.434f, 6.18f};
@@ -118,7 +123,6 @@ Position const IC_CANNON_POS_ALLIANCE2 = {425.525f, -779.538f, 87.717f, 5.88f};
 Position const IC_GATE_ATTACK_POS_HORDE = {478.3f, -830.2f, 40.0f, 0.0f};  // z from the map at runtime
 Position const IC_GATE_ATTACK_POS_ALLIANCE = {1091.273f, -763.619f, 42.352f, 0.0f};
 
-constexpr uint8 WSG_DEFENDER_ROLES_VS_DEFENSIVE = 2;
 constexpr float WSG_CLIFF_HEIGHT_TOLERANCE = 10.0f;
 constexpr float WSG_ROOF_LOCATION_RADIUS = 100.0f;
 constexpr float WSG_ROOF_HEIGHT_TOLERANCE = 10.0f;
@@ -1481,8 +1485,9 @@ void BGTactics::ClearBotStrategies(uint32 instanceId)
     bgStrategies.erase(instanceId);
 }
 
-uint8 BGTactics::GetBotStrategyForTeam(Battleground* bg, TeamId teamId)
+uint8 BGTactics::OwnStrategy(Player const* bot)
 {
+    Battleground const* bg = bot->GetBattleground();
     if (!bg)
         return 0;
     std::lock_guard<std::mutex> lock(bgStrategiesMutex);
@@ -1490,38 +1495,20 @@ uint8 BGTactics::GetBotStrategyForTeam(Battleground* bg, TeamId teamId)
     if (itr == bgStrategies.end())
         return 0;
 
-    return teamId == TEAM_ALLIANCE ? itr->second.allianceStrategy : itr->second.hordeStrategy;
+    return bot->GetTeamId() == TEAM_ALLIANCE ? itr->second.allianceStrategy : itr->second.hordeStrategy;
 }
 
-uint8 BGTactics::GetWsgDefenderCount(Battleground* bg, TeamId teamId)
+uint8 BGTactics::GetWsgDefenderCount(Player const* bot)
 {
-    if (!bg)
-        return WSG_DEFENDER_ROLES_BALANCED;
-
-    WSBotStrategy teamStrategy = static_cast<WSBotStrategy>(GetBotStrategyForTeam(bg, teamId));
-    WSBotStrategy enemyStrategy = static_cast<WSBotStrategy>(GetBotStrategyForTeam(bg, bg->GetOtherTeamId(teamId)));
-
-    uint8 defendersCount = WSG_DEFENDER_ROLES_BALANCED;
-    switch (teamStrategy)
+    switch (static_cast<WSBotStrategy>(OwnStrategy(bot)))
     {
-        case WS_STRATEGY_BALANCED:
-            defendersCount = WSG_DEFENDER_ROLES_BALANCED;
-            break;
         case WS_STRATEGY_OFFENSIVE:
-            defendersCount = WSG_DEFENDER_ROLES_OFFENSIVE;
-            break;
+            return WSG_DEFENDER_ROLES_OFFENSIVE;
         case WS_STRATEGY_DEFENSIVE:
-            defendersCount = WSG_DEFENDER_ROLES_DEFENSIVE;
-            break;
+            return WSG_DEFENDER_ROLES_DEFENSIVE;
         default:
-            defendersCount = WSG_DEFENDER_ROLES_BALANCED;
-            break;
+            return WSG_DEFENDER_ROLES_BALANCED;
     }
-
-    if (enemyStrategy == WS_STRATEGY_DEFENSIVE)
-        defendersCount = WSG_DEFENDER_ROLES_VS_DEFENSIVE;
-
-    return defendersCount;
 }
 
 BGTactics::WsgJumpResult BGTactics::WsJumpDown()
@@ -1967,18 +1954,37 @@ bool WsgObjectiveRefreshAction::Execute(Event /*event*/) { return RefreshWsgObje
 
 bool BGTactics::RefreshWsgObjective()
 {
+    context->GetValue<std::optional<BgSide::Task>>("side task")->Reset();
     context->GetValue<WsgTeamAssignment>("wsg team assignment")->Reset();
     bool refreshed = selectObjective(true);
     ClearObsoleteWsgFollow();
     return refreshed;
 }
 
+namespace
+{
+// An escort in combat with nobody it may fight, far from its carrier: it goes after it instead of standing there
+bool IsWsgEscortLeftBehind(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    WsgTeamAssignment const assignment = context->GetValue<WsgTeamAssignment>("wsg team assignment")->Get();
+    if (!assignment.Valid || !assignment.Escort)
+        return false;
+    Unit* const carrier = context->GetValue<Unit*>("team flag carrier")->Get();
+    Unit* const enemy = context->GetValue<Unit*>("current target")->Get();
+    constexpr float regroupDistance = 30.0f;
+    return carrier != bot && IsValidWsgCarrier(bot, carrier, true) &&
+           !bot->IsWithinDistInMap(carrier, regroupDistance) && (!enemy || !IsWsgEscortTargetAllowed(botAI, enemy));
+}
+}  // namespace
+
 bool WsgObjectiveRouteAction::isUseful()
 {
     Battleground* bg = bot->GetBattleground();
     bool useful = bg && bg->GetBgTypeID(true) == BATTLEGROUND_WS && bg->GetStatus() == STATUS_IN_PROGRESS &&
                   bot->IsAlive() && !bot->IsImmobilizedState() && !bot->IsNonMeleeSpellCast(false) &&
-                  (!bot->IsInCombat() || PlayerHasFlag::IsCapturingFlag(bot));
+                  (!bot->IsInCombat() || PlayerHasFlag::IsUnderWay(botAI) || IsWsgEscortLeftBehind(botAI));
     if (!useful)
         return false;
     if (botAI->IsHeal(bot) && ShouldYieldWsgTactics(botAI))
@@ -2142,6 +2148,86 @@ bool BGTactics::ShouldYieldWsgTactics(PlayerbotAI* botAI)
            player->IsWithinLOSInMap(healTarget);
 }
 
+std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
+{
+    using BgSide::TaskKind;
+    BattlegroundWS const* const warsong = bot->GetBattleground()->ToBattlegroundWS();
+    if (task.WaitsAt)
+    {
+        Position point(task.WaitsAt->X, task.WaitsAt->Y, WS_ROAM_POS.GetPositionZ() + 15.0f);
+        constexpr float musterSpread = 8.0f;
+        return bot->GetRandomPoint(point, musterSpread);
+    }
+    if (task.Key.AboutFlag && (task.Key.Kind == TaskKind::Recover || task.Key.Kind == TaskKind::Take))
+    {
+        TeamId const team = bot->GetTeamId();
+        TeamId const owner = task.Key.FlagOf == BgSide::Side::Us ? team : Battleground::GetOtherTeamId(team);
+        if (warsong->GetFlagState(owner) != BG_WS_FLAG_STATE_ON_GROUND)
+            return std::nullopt;
+        GameObject const* const dropped = bot->GetMap()->GetGameObject(warsong->GetDroppedFlagGUID(owner));
+        return dropped && dropped->isSpawned() ? std::optional(dropped->GetPosition()) : std::nullopt;
+    }
+    if (task.Key.Kind != TaskKind::Carry && task.Key.Kind != TaskKind::Reserve)
+        return std::nullopt;
+
+    constexpr float roomRadius = 80.0f;
+    constexpr float reserveSpread = 15.0f;
+    Position goal(task.At.X, task.At.Y, WS_ROAM_POS.GetPositionZ());
+    for (Position const& stand : {WS_FLAG_POS_ALLIANCE, WS_FLAG_POS_HORDE})
+        if (stand.GetExactDist2d(goal) < roomRadius)
+            goal.m_positionZ = stand.GetPositionZ();
+    if (task.Key.Kind == TaskKind::Reserve)
+        goal = bot->GetRandomPoint(goal, reserveSpread);
+    return goal;
+}
+
+std::optional<Position> BGTactics::ArathiTaskGoal()
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task)
+        return std::nullopt;
+    if (task->WaitsAt)
+        return Position(task->WaitsAt->X, task->WaitsAt->Y, bot->GetPositionZ());
+    if (task->Key.Place < BG_AB_DYNAMIC_NODES_COUNT)
+    {
+        float const* const place = BG_AB_NodePositions[task->Key.Place];
+        return Position(place[0], place[1], place[2]);
+    }
+    return Position(task->At.X, task->At.Y, bot->GetMap()->GetHeight(task->At.X, task->At.Y, MAX_HEIGHT));
+}
+
+std::optional<Position> BGTactics::EyeTaskGoal()
+{
+    using BgSide::TaskKind;
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || task->Key.Kind == TaskKind::Carry)
+        return std::nullopt;
+    if (task->WaitsAt)
+        return Position(task->WaitsAt->X, task->WaitsAt->Y, bot->GetPositionZ());
+    if (task->Key.Place < EY_POINTS_MAX)
+        return EY_NodePositions[task->Key.Place];
+
+    BattlegroundEY* const eye = bot->GetBattleground()->ToBattlegroundEY();
+    if (task->Key.AboutFlag)
+    {
+        GameObject const* flag = nullptr;
+        if (eye->GetFlagState() == BG_EY_FLAG_STATE_ON_BASE)
+            flag = eye->GetBGObject(BG_EY_OBJECT_FLAG_NETHERSTORM);
+        else if (eye->GetFlagState() == BG_EY_FLAG_STATE_ON_GROUND)
+            flag = bot->GetMap()->GetGameObject(eye->GetDroppedFlagGUID());
+        if (flag)
+            return flag->GetPosition();
+        // The map shows every player where a carrier is, but not how high
+        if (Player const* const carrier = ObjectAccessor::GetPlayer(*bot, eye->GetFlagPickerGUID()))
+            if (carrier->GetBgTeamId() == bot->GetBgTeamId() || bot->CanSeeOrDetect(carrier))
+                return carrier->GetPosition();
+    }
+    // Under it may be only the void: then as high as the bot, which goes on towards it
+    constexpr float lowestGround = 1000.0f;
+    float const z = bot->GetMap()->GetHeight(task->At.X, task->At.Y, MAX_HEIGHT);
+    return Position(task->At.X, task->At.Y, z > lowestGround ? z : bot->GetPositionZ());
+}
+
 bool BGTactics::selectObjective(bool reset)
 {
     Battleground* bg = bot->GetBattleground();
@@ -2168,10 +2254,7 @@ bool BGTactics::selectObjective(bool reset)
             BattlegroundAV* av = static_cast<BattlegroundAV*>(bg);
             TeamId team = bot->GetTeamId();
             uint8 role = context->GetValue<uint32>("bg role")->Get();
-            AVBotStrategy strategyHorde = static_cast<AVBotStrategy>(GetBotStrategyForTeam(bg, TEAM_HORDE));
-            AVBotStrategy strategyAlliance = static_cast<AVBotStrategy>(GetBotStrategyForTeam(bg, TEAM_ALLIANCE));
-            AVBotStrategy strategy = (team == TEAM_ALLIANCE) ? strategyAlliance : strategyHorde;
-            AVBotStrategy enemyStrategy = (team == TEAM_ALLIANCE) ? strategyHorde : strategyAlliance;
+            AVBotStrategy strategy = static_cast<AVBotStrategy>(OwnStrategy(bot));
 
             // Same value for this bot all game, so re-selecting keeps the objective until the battle state changes
             auto stableHash = [&](uint32 guidCounter, uint32 salt) -> uint32
@@ -2222,9 +2305,6 @@ bool BGTactics::selectObjective(bool reset)
                 default:
                     break;
             }
-
-            if (enemyStrategy == AV_STRATEGY_DEFENSIVE)
-                defendersProhab = 0;
 
             bool isDefender = role < defendersProhab;
             bool isAdvanced = !isDefender && role > 8;
@@ -2283,7 +2363,7 @@ bool BGTactics::selectObjective(bool reset)
 
                 if (!underThreat)
                     if (Creature* ownBoss = bg->GetBGCreature(ownBossId))
-                        underThreat = getPlayersInArea(enemyTeam, ownBoss->GetPosition(), 150.0f) > 0;
+                        underThreat = SeesEnemyNear(ownBoss->GetPosition(), 150.0f);
 
                 if (!underThreat)
                     isDefender = false;
@@ -2551,8 +2631,12 @@ bool BGTactics::selectObjective(bool reset)
             uint8 enemyFlagState = warsong->GetFlagState(enemyTeam);
             bool carryingEnemyFlag = warsong->GetFlagPickerGUID(enemyTeam) == bot->GetGUID();
             WsgTeamAssignment assignment = context->GetValue<WsgTeamAssignment>("wsg team assignment")->Get();
+            std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+            // Who has just taken a flag has its new task only with the next pass
+            bool const holdsTask = task && (!carryingEnemyFlag || task->Key.Kind == BgSide::TaskKind::Carry);
+            std::optional<Position> const taskGoal = holdsTask ? WsgTaskGoal(*task) : std::nullopt;
             uint32 role = assignment.Valid ? assignment.Role : context->GetValue<uint32>("bg role")->Get();
-            uint8 defendersCount = assignment.Valid ? assignment.Defenders : GetWsgDefenderCount(bg, team);
+            uint8 defendersCount = assignment.Valid ? assignment.Defenders : GetWsgDefenderCount(bot);
             constexpr uint32 fallbackEscortRoles = 2;
             uint32 escortRoles = assignment.Valid ? assignment.Escorts : fallbackEscortRoles;
             bool escortRole =
@@ -2601,10 +2685,12 @@ bool BGTactics::selectObjective(bool reset)
                 else
                     target.Relocate(WS_ROAM_POS);
             };
-            bool enemyObserved = enemyCarrier && bot->CanSeeOrDetect(enemyCarrier);
+            bool enemyObserved = enemyCarrier && bot->CanSeeOrDetect(enemyCarrier, false, true);
             bool pursueEnemyCarrier = returnerRole;
 
-            if (carryingEnemyFlag)
+            if (taskGoal)
+                target.Relocate(*taskGoal);
+            else if (carryingEnemyFlag)
             {
                 // A carrier can score only when its own flag is home.
                 GameObject* ownBaseFlag =
@@ -2713,23 +2799,27 @@ bool BGTactics::selectObjective(bool reset)
             if (!bg)
                 break;
 
+            if (std::optional<Position> const goal = ArathiTaskGoal())
+            {
+                constexpr float nearest = 5.0f;
+                constexpr float farthest = 15.0f;
+                Position const spot = bot->GetRandomPoint(*goal, frand(nearest, farthest));
+                pos.Set(spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), bot->GetMapId());
+                posMap["bg objective"] = pos;
+                return true;
+            }
+
             BattlegroundAB* ab = static_cast<BattlegroundAB*>(bg);
             TeamId team = bot->GetTeamId();
 
             uint8 role = context->GetValue<uint32>("bg role")->Get();
-            ABBotStrategy strategyHorde = static_cast<ABBotStrategy>(GetBotStrategyForTeam(bg, TEAM_HORDE));
-            ABBotStrategy strategyAlliance = static_cast<ABBotStrategy>(GetBotStrategyForTeam(bg, TEAM_ALLIANCE));
-            ABBotStrategy strategy = (team == TEAM_ALLIANCE) ? strategyAlliance : strategyHorde;
-            ABBotStrategy enemyStrategy = (team == TEAM_ALLIANCE) ? strategyHorde : strategyAlliance;
+            ABBotStrategy strategy = static_cast<ABBotStrategy>(OwnStrategy(bot));
 
             uint8 defendersProhab = 3;
             if (strategy == AB_STRATEGY_OFFENSIVE)
                 defendersProhab = 1;
             else if (strategy == AB_STRATEGY_DEFENSIVE)
                 defendersProhab = 6;
-
-            if (enemyStrategy == AB_STRATEGY_DEFENSIVE)
-                defendersProhab = 2;
 
             bool isDefender = role < defendersProhab;
             bool isSilly = urand(0, 99) < 20;
@@ -2876,13 +2966,20 @@ bool BGTactics::selectObjective(bool reset)
         }
         case BATTLEGROUND_EY:
         {
+            if (std::optional<Position> const goal = EyeTaskGoal())
+            {
+                bool const isPlace = AI_VALUE(std::optional<BgSide::Task>, "side task")->Key.Place < EY_POINTS_MAX;
+                Position const spot = bot->GetRandomPoint(*goal, isPlace ? frand(5.0f, 15.0f) : 3.0f);
+                pos.Set(spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ(), bot->GetMapId());
+                posMap["bg objective"] = pos;
+                return true;
+            }
+
             BattlegroundEY* eyeOfTheStormBG = (BattlegroundEY*)bg;
             TeamId team = bot->GetTeamId();
             uint8 role = context->GetValue<uint32>("bg role")->Get();
 
-            EYBotStrategy strategyHorde = static_cast<EYBotStrategy>(GetBotStrategyForTeam(bg, TEAM_HORDE));
-            EYBotStrategy strategyAlliance = static_cast<EYBotStrategy>(GetBotStrategyForTeam(bg, TEAM_ALLIANCE));
-            EYBotStrategy strategy = (team == TEAM_ALLIANCE) ? strategyAlliance : strategyHorde;
+            EYBotStrategy strategy = static_cast<EYBotStrategy>(OwnStrategy(bot));
 
             auto IsOwned = [&](uint32 nodeId) -> bool
             { return eyeOfTheStormBG->GetCapturePointInfo(nodeId)._ownerTeamId == team; };
@@ -2930,6 +3027,8 @@ bool BGTactics::selectObjective(bool reset)
                 uint32 bestNodeId = 0;
                 float bestDist = FLT_MAX;
                 uint32 bestTrigger = 0;
+                std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+                bool const isTold = task && task->Key.Kind == BgSide::TaskKind::Carry;
 
                 for (auto const& [nodeId, _, areaTrigger] : EY_AttackObjectives)
                 {
@@ -2940,7 +3039,8 @@ bool BGTactics::selectObjective(bool reset)
                     if (it == EY_NodePositions.end())
                         continue;
 
-                    float dist = bot->GetDistance(it->second);
+                    float dist =
+                        isTold ? it->second.GetExactDist2d(task->At.X, task->At.Y) : bot->GetDistance(it->second);
                     if (dist < bestDist)
                     {
                         bestDist = dist;
@@ -2984,6 +3084,8 @@ bool BGTactics::selectObjective(bool reset)
             // --- PRIORITY 2: Nearby unowned contested node ---
             if (!foundObjective)
             {
+                float nearestDistance = 125.0f;
+                Position const* nearest = nullptr;
                 for (auto const& [nodeId, _, __] : EY_AttackObjectives)
                 {
                     if (IsOwned(nodeId))
@@ -2993,14 +3095,20 @@ bool BGTactics::selectObjective(bool reset)
                     if (it == EY_NodePositions.end())
                         continue;
 
-                    Position const& p = it->second;
-                    if (bot->IsWithinDist2d(p.GetPositionX(), p.GetPositionY(), 125.0f))
+                    float const distance = bot->GetExactDist2d(it->second);
+                    if (distance < nearestDistance)
                     {
-                        float rx, ry, rz;
-                        bot->GetRandomPoint(p, 5.0f, rx, ry, rz);
-                        pos.Set(rx, ry, rz, bot->GetMapId());
-                        foundObjective = true;
+                        nearestDistance = distance;
+                        nearest = &it->second;
                     }
+                }
+
+                if (nearest)
+                {
+                    float rx, ry, rz;
+                    bot->GetRandomPoint(*nearest, 5.0f, rx, ry, rz);
+                    pos.Set(rx, ry, rz, bot->GetMapId());
+                    foundObjective = true;
                 }
             }
 
@@ -3023,7 +3131,7 @@ bool BGTactics::selectObjective(bool reset)
                 // 1. Chase enemy flag carrier
                 if (Unit* enemyFC = AI_VALUE(Unit*, "enemy flag carrier"))
                 {
-                    if (bot->CanSeeOrDetect(enemyFC, false, false, true) && enemyFC->IsAlive())
+                    if (bot->CanSeeOrDetect(enemyFC, false, true) && enemyFC->IsAlive())
                     {
                         pos.Set(enemyFC->GetPositionX(), enemyFC->GetPositionY(), enemyFC->GetPositionZ(), bot->GetMapId());
                         foundObjective = true;
@@ -3096,8 +3204,18 @@ bool BGTactics::selectObjective(bool reset)
                 {
                     if (Unit* fc = AI_VALUE(Unit*, "enemy flag carrier"))
                     {
-                        pos.Set(fc->GetPositionX(), fc->GetPositionY(), fc->GetPositionZ(), bot->GetMapId());
-                        foundObjective = true;
+                        // The map shows every player where a carrier is, but not how high
+                        float const x = fc->GetPositionX();
+                        float const y = fc->GetPositionY();
+                        float const z = bot->CanSeeOrDetect(fc, false, true)
+                                            ? fc->GetPositionZ()
+                                            : bot->GetMap()->GetHeight(x, y, MAX_HEIGHT);
+                        constexpr float lowestGround = 1000.0f;  // under it is only the void
+                        if (z > lowestGround)
+                        {
+                            pos.Set(x, y, z, bot->GetMapId());
+                            foundObjective = true;
+                        }
                     }
                     else if (GameObject* flag = bg->GetBGObject(BG_EY_OBJECT_FLAG_NETHERSTORM);
                              flag && flag->isSpawned())
@@ -3565,6 +3683,15 @@ bool BGTactics::moveToObjective(bool ignoreDist)
         bgType = bg->GetBgTypeID(true);
 
     PositionInfo pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
+    // The side has another task for this bot than the one it is under way for
+    std::optional<BgSide::Task> const task = (bgType == BATTLEGROUND_AB || bgType == BATTLEGROUND_EY) && pos.isSet()
+                                                 ? AI_VALUE(std::optional<BgSide::Task>, "side task")
+                                                 : std::nullopt;
+    if (task && BgSide::Straight(task->WaitsAt.value_or(task->At), {pos.x, pos.y}) > BgSide::AT_PLACE)
+    {
+        resetObjective();
+        pos = context->GetValue<PositionMap&>("position")->Get()["bg objective"];
+    }
     if (!pos.isSet())
         return selectObjective();
     else
@@ -3875,6 +4002,13 @@ bool BGTactics::resetObjective()
     if (!bg)
         return false;
 
+    if (PlaceHold::Keeps(botAI))
+    {
+        FlagRules::Hold const& hold = AI_VALUE_REF(FlagRules::Hold, "place hold");
+        AI_VALUE(PositionMap&, "position")["bg objective"].Set(hold.X, hold.Y, hold.Z, bot->GetMapId());
+        return true;
+    }
+
     // Adjust role-change chance based on battleground type
     uint32 oddsToChangeRole = 1;  // default low
     BattlegroundTypeId bgType = bg->GetBgTypeID();
@@ -4077,7 +4211,7 @@ void BGTactics::UpdateWsgRouteLane()
                      : (bot->GetTeamId() == TEAM_ALLIANCE ? WS_FLAG_POS_HORDE : WS_FLAG_POS_ALLIANCE);
     WsgTeamAssignment assignment = AI_VALUE(WsgTeamAssignment, "wsg team assignment");
     uint32 role = AI_VALUE(uint32, "bg role");
-    uint8 defenders = assignment.Valid ? assignment.Defenders : GetWsgDefenderCount(bg, bot->GetTeamId());
+    uint8 defenders = assignment.Valid ? assignment.Defenders : GetWsgDefenderCount(bot);
     constexpr uint32 fallbackEscortRoles = 2;
     bool escort = assignment.Valid ? assignment.Escort : role >= defenders && role < defenders + fallbackEscortRoles;
     bool returner = assignment.Valid ? assignment.Returner : role < defenders;
@@ -4132,12 +4266,25 @@ void BGTactics::UpdateWsgRouteLane()
     uint32 now = getMSTime();
     constexpr uint32 avoidWindow = 20 * IN_MILLISECONDS;
     bool avoidPreviousPath = _wsgAvoidPath && now - _wsgAvoidMs < avoidWindow;
-    MidfieldLane const* chosen = nullptr;
+    std::optional<BgSide::Task> task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    // Just taken: the plan knows it already, the bot's copy of its task may be a second old
+    if (task && _wsgCarrying && task->Key.Kind != BgSide::TaskKind::Carry)
+    {
+        RESET_AI_VALUE(std::optional<BgSide::Task>, "side task");
+        task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    }
+    MidfieldLane const* chosen =
+        task && task->Lane < lanes.size() && _wsgCarrying == (task->Key.Kind == BgSide::TaskKind::Carry)
+            ? &lanes[task->Lane]
+            : nullptr;
+    bool const isGiven = chosen;
     uint32 lowestDanger = UINT32_MAX;
     uint32 equalChoices = 0;
     constexpr float dangerRadius = 60.0f;
     for (MidfieldLane const& lane : lanes)
     {
+        if (isGiven)
+            break;
         if (avoidPreviousPath && lane.Path == _wsgAvoidPath)
             continue;
         BattleBotWaypoint const& point = lane.Path->at(lane.Point);
@@ -4471,6 +4618,47 @@ bool BGTactics::startNewPathFree(std::vector<BattleBotPath*> const& vPaths)
     return moveToObjectiveWp(currentPath, currentPoint, reverse);
 }
 
+bool BGTactics::LeavesFlagToFitter(GameObject const* flag)
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->FittestTakes)
+        return false;
+    constexpr float besideFlag = 10.0f;
+    // How much a player can take on the way home; who heals is worth more beside the carrier
+    auto const fitness = [](Player* player) {
+        return player->GetHealth() * (PlayerbotAI::IsHeal(player) ? 0.5f : PlayerbotAI::IsTank(player) ? 1.5f : 1.0f);
+    };
+    auto const own = std::pair(fitness(bot), bot->GetGUID());
+    GuidVector const friends = AI_VALUE(GuidVector, "nearest friendly players");
+    return std::any_of(friends.begin(), friends.end(),
+                       [&](ObjectGuid const& guid)
+                       {
+                           Player* const player = ObjectAccessor::GetPlayer(*bot, guid);
+                           return player && player != bot && player->IsAlive() && GET_PLAYERBOT_AI(player) &&
+                                  !player->HasUnitState(UNIT_STATE_CONTROLLED) &&
+                                  player->IsWithinDist(flag, besideFlag) && std::pair(fitness(player), guid) > own;
+                       });
+}
+
+bool BGTactics::FightsForFlagFirst(GameObject const* flag)
+{
+    std::optional<BgSide::Task> const task = AI_VALUE(std::optional<BgSide::Task>, "side task");
+    if (!task || !task->Spare || task->Key.Kind != BgSide::TaskKind::Take)
+        return false;
+    auto const around = [&](GuidVector const& guids)
+    {
+        return std::count_if(guids.begin(), guids.end(),
+                             [&](ObjectGuid const& guid)
+                             {
+                                 Player const* const player = ObjectAccessor::GetPlayer(*bot, guid);
+                                 return player && player != bot && player->IsAlive() &&
+                                        player->IsWithinDist(flag, BgSide::AT_PLACE);
+                             });
+    };
+    auto const enemies = around(AI_VALUE(GuidVector, "nearest enemy players"));
+    return enemies && around(AI_VALUE(GuidVector, "nearest friendly players")) + 1 < enemies + task->Spare - 1;
+}
+
 /**
  * @brief Handles flag/base capturing gameplay in battlegrounds
  *
@@ -4538,9 +4726,6 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
             break;
     }
 
-    if (closeObjects.empty())
-        return false;
-
     auto keepStationaryWhileCapturing = [&](CurrentSpellTypes spellType)
     {
         Spell* currentSpell = bot->GetCurrentSpell(spellType);
@@ -4577,6 +4762,12 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     // If we are already channeling the capture spell, keep the bot stationary and dismounted
     if (keepStationaryWhileCapturing(CURRENT_CHANNELED_SPELL) || keepStationaryWhileCapturing(CURRENT_GENERIC_SPELL))
         return true;
+
+    if (ReturnToPlace() || (bgType != BATTLEGROUND_WS && StopCapture()))
+        return true;
+
+    if (closeObjects.empty())
+        return false;
 
     // First identify which flag/base we're trying to interact with
     GameObject* targetFlag = nullptr;
@@ -4619,18 +4810,11 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     {
         if (targetFlag)
         {
-            // Check for enemy players near the flag using bot's targeting system
-            Unit* enemyPlayer = AI_VALUE(Unit*, "enemy player target");
-            if (enemyPlayer && enemyPlayer->IsAlive())
+            // Engage an enemy at the flag before attempting the capture
+            if (Unit* enemy = PlaceHold::EnemyAtFlag(botAI, targetFlag, flagRange * 2.0f))
             {
-                // If enemy is near the flag, engage them before attempting capture
-                float enemyDist = enemyPlayer->GetDistance(targetFlag);
-                if (enemyDist < flagRange * 2.0f)
-                {
-                    // Set enemy as current target and let combat AI handle it
-                    context->GetValue<Unit*>("current target")->Set(enemyPlayer);
-                    return false;
-                }
+                context->GetValue<Unit*>("current target")->Set(enemy);
+                return false;
             }
         }
     }
@@ -4641,22 +4825,18 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
         // Track number of friendly players capturing and the closest one
         uint32 numCapturing = 0;
         Unit* capturingPlayer = nullptr;
+        size_t guardsBefore = 0;
         for (auto& guid : closePlayers)
         {
             if (Unit* pFriend = botAI->GetUnit(guid))
             {
-                // Check if they're casting or channeling the capture spell
-                Spell* spell = pFriend->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-                if (!spell)
-                {
-                    spell = pFriend->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-                }
-
-                if (spell && spell->m_spellInfo && spell->m_spellInfo->Id == SPELL_CAPTURE_BANNER)
+                if (PlaceHold::CapturedBy(pFriend))
                 {
                     numCapturing++;
                     capturingPlayer = pFriend;
                 }
+                else if (pFriend->IsAlive() && guid < bot->GetGUID())
+                    ++guardsBefore;
             }
         }
 
@@ -4666,13 +4846,15 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
             // Move away if too close to avoid crowding
             if (bot->GetDistance2d(capturingPlayer) < 3.0f)
             {
-                float angle = bot->GetAngle(capturingPlayer);
+                float angle = capturingPlayer->GetAngle(bot);
                 float x = bot->GetPositionX() + 5.0f * cos(angle);
                 float y = bot->GetPositionY() + 5.0f * sin(angle);
                 MoveTo(bot->GetMapId(), x, y, bot->GetPositionZ());
             }
 
-            // Reset objective and take new path for defending
+            // The first friends stay as guards, the others take a new goal
+            if (FlagRules::StaysAsGuard(guardsBefore))
+                PlaceHold::Take(botAI, PlaceHold::CapturedBy(capturingPlayer));
             resetObjective();
             if (!startNewPathBegin(vPaths))
                 moveToObjective(true);
@@ -4778,6 +4960,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
 
                 botAI->WaitForSpellCast(spell);
 
+                PlaceHold::Take(botAI, go);
                 resetObjective();
                 return true;
             }
@@ -4802,6 +4985,10 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                         }
                         return true;
                     }
+
+                    if (go->GetEntry() == vFlagsWS[bg->GetOtherTeamId(bot->GetTeamId())] &&
+                        (FightsForFlagFirst(go) || LeavesFlagToFitter(go)))
+                        return false;
 
                     // Dismount before picking up flag
                     if (bot->IsMounted())
@@ -4893,6 +5080,48 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
     }
 
     return false;
+}
+
+bool BGTactics::StopCapture()
+{
+    if (PlayerHasFlag::IsCapturingFlag(bot) || !TestConstraints::StartsFights(botAI->testConstraints))
+        return false;
+
+    Unit* enemy = PlaceHold::EnemyAtFlag(botAI, nullptr, 0.0f);
+    if (!enemy)
+        return false;
+
+    context->GetValue<Unit*>("current target")->Set(enemy);
+    // Nobody hits from the saddle
+    if (bot->IsMounted())
+        bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+    if (bot->IsInDisallowedMountForm())
+        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+    if (PlaceHold::HitNow(botAI, enemy))
+        return true;
+    // In a fight the class's own rows go on with the new target
+    if (botAI->GetState() == BOT_STATE_COMBAT)
+        return false;
+    bot->Attack(enemy, true);
+    return ChaseTo(enemy);
+}
+
+bool BGTactics::ReturnToPlace()
+{
+    std::optional<Position> const place = PlaceHold::WayBack(botAI);
+    if (!place)
+        return false;
+
+    Unit* target = AI_VALUE(Unit*, "current target");
+    if (target && PlaceHold::MayFollow(botAI, target))
+        return false;
+
+    if (target)
+    {
+        bot->AttackStop();
+        context->GetValue<Unit*>("current target")->Set(nullptr);
+    }
+    return MoveTo(bot->GetMapId(), place->GetPositionX(), place->GetPositionY(), place->GetPositionZ());
 }
 
 bool BGTactics::flagTaken()
@@ -4992,9 +5221,8 @@ bool BGTactics::protectFC()
         {
             // Continuous target-relative motion tracks the moving carrier without
             // repeated point stops; stable offsets avoid a randomized follow pile.
-            constexpr float firstEscortAngle = 2.1f;
-            constexpr float secondEscortAngle = 4.2f;
-            float angle = assignment.EscortIndex == 0 ? firstEscortAngle : secondEscortAngle;
+            constexpr std::array escortAngles = {2.1f, 4.2f, 3.15f, 1.05f, 5.25f, 0.0f};
+            float const angle = escortAngles[assignment.EscortIndex % escortAngles.size()];
             bool moved = Follow(teamFC, escortSpacing, angle);
             if (moved && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
                 context->GetValue<ObjectGuid>("wsg follow carrier")->Set(teamFC->GetGUID());
@@ -5095,6 +5323,18 @@ uint32 BGTactics::getPlayersInArea(TeamId teamId, Position point, float range, b
     }
 
     return defCount;
+}
+
+bool BGTactics::SeesEnemyNear(Position const& point, float range)
+{
+    GuidVector const enemies = AI_VALUE(GuidVector, "nearest enemy players");
+    return std::any_of(enemies.begin(), enemies.end(),
+                       [&](ObjectGuid const& guid)
+                       {
+                           Unit const* enemy = botAI->GetUnit(guid);
+                           return enemy && enemy->IsAlive() && bot->CanSeeOrDetect(enemy) &&
+                                  enemy->GetExactDist2d(point) < range;
+                       });
 }
 
 // check Isle of Conquest Keep position
@@ -5233,6 +5473,9 @@ bool BGTactics::IsLockedInsideKeep()
 
 bool ArenaTactics::Execute(Event /*event*/)
 {
+    if (Steering::StandHolds(botAI))  // positioning VP17: behind cover, no walk to a target out of sight
+        return false;
+
     if (!bot->InBattleground())
     {
         bool IsRandomBot = sRandomPlayerbotMgr.IsRandomBot(bot->GetGUID().GetCounter());

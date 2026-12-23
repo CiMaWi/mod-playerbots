@@ -89,8 +89,12 @@ void NoteEpisode(PlayerbotAI* botAI, Player* bot, uint32_t nowMs);
 // The moment a bot is opened on by an enemy player (open-world fights VW12, VW15; OpenedOnRules.h), for whoever weighs
 // a fight; O(1). The health lost is in per cent since the moment began. NoteAnswered: the bot pressed its first answer
 OpenedOnRules::Phase OpenedOn(PlayerbotAI* botAI);
+uint32_t SinceOpened(PlayerbotAI* botAI, uint32_t nowMs);
 float LostSinceOpened(PlayerbotAI* botAI);
 void NoteAnswered(PlayerbotAI* botAI);
+// When the bot last held off an attacker at hand (VW13, HoldOffAction.h), in milliseconds ago; the largest number: never
+uint32_t SinceHeldOff(PlayerbotAI* botAI, uint32_t nowMs);
+void NoteHeldOff(PlayerbotAI* botAI, uint32_t nowMs);
 // `playerbots fight enthusiasm <bot> [set|rise <0..max>]` (world thread, between map updates): the value, the
 // thresholds and the cached terms, one line each; `set` writes the value as if it had been so before any enemy came in
 // view, `rise` only the value now, as recovery would

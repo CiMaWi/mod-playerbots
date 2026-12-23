@@ -191,7 +191,6 @@ inline GearCase GearCaseOf(Draws& draw)
         candidate.facts.tierOpen = !draw.Chance(10);
         candidate.facts.offered = !draw.Chance(10);
         candidate.blocked = draw.Chance(15);
-        candidate.capped = draw.Chance(15);
         candidate.firstVisit = draw.Chance(20);
         situation.dungeons.push_back(std::move(candidate));
     }
@@ -245,7 +244,7 @@ inline DungeonCandidate const* GearPick(Snapshot const& bot, Situation const& si
     float bestMinutes = 0.0f;
     for (DungeonCandidate const& candidate : situation.dungeons)
     {
-        if (candidate.blocked || candidate.capped || !DungeonWish::Eligible(candidate.facts, bot.level, false, tuning))
+        if (candidate.blocked || !DungeonWish::Eligible(candidate.facts, bot.level, false, tuning))
             continue;
         float const minutes = *DungeonWish::Minutes(candidate.facts, tuning);
         if (!best || minutes < bestMinutes || (minutes == bestMinutes && candidate.id < best->id))
@@ -281,8 +280,7 @@ inline void GearWishChecks(std::vector<Check>& checks)
     DungeonWish::Tuning const tuning;
     Draws draw{GEAR_SEED};
     constexpr std::size_t BLOCKED = DungeonWish::REFUSAL_WORDS.size();
-    constexpr std::size_t CAPPED = BLOCKED + 1;
-    std::array<std::uint32_t, CAPPED + 1> refused{};
+    std::array<std::uint32_t, BLOCKED + 1> refused{};
     std::uint32_t made = 0;
     std::uint32_t chosen = 0;
     std::uint32_t both = 0;
@@ -309,7 +307,7 @@ inline void GearWishChecks(std::vector<Check>& checks)
             DungeonWish::Bot facts;
             facts.level = bot.level;
             facts.strength = bot.strength;
-            if (candidate == gear.situation.dungeons.end() || candidate->capped ||
+            if (candidate == gear.situation.dungeons.end() ||
                 !DungeonWish::Eligible(candidate->facts, bot.level, false, tuning) ||
                 !DungeonWish::GearOption(candidate->facts, facts, candidate->blocked, tuning))
                 NoteCase(outside, index);
@@ -321,10 +319,7 @@ inline void GearWishChecks(std::vector<Check>& checks)
             {
                 std::size_t const refusal =
                     static_cast<std::size_t>(DungeonWish::Check(candidate.facts, bot.level, false, tuning));
-                std::size_t const word = refusal             ? refusal
-                                         : candidate.blocked ? BLOCKED
-                                         : candidate.capped  ? CAPPED
-                                                             : 0;
+                std::size_t const word = refusal ? refusal : candidate.blocked ? BLOCKED : 0;
                 ++refused[word];
                 if (word && GearFor(with, candidate.id))
                     NoteCase(refusedMade, index);
@@ -397,16 +392,15 @@ inline void GearWishChecks(std::vector<Check>& checks)
     bool met = true;
     for (std::size_t word = 1; word < refused.size(); ++word)
     {
-        std::string const name = word == BLOCKED  ? std::string("blocked")
-                                 : word == CAPPED ? std::string("capped")
-                                                  : std::string(DungeonWish::REFUSAL_WORDS[word]);
+        std::string const name =
+            word == BLOCKED ? std::string("blocked") : std::string(DungeonWish::REFUSAL_WORDS[word]);
         refusals += " " + name + " " + std::to_string(refused[word]);
         if (name != "lockout")
             met = met && refused[word] > 0;
     }
     Add(checks,
         "dungeon WE9 (search): every gear option names a candidate Eligible and GearOption hold for; no refused one "
-        "(band, tier, unoffered, no_way, blocked, capped) makes one",
+        "(band, tier, unoffered, no_way, blocked) makes one",
         made > 0 && met && outside.empty() && refusedMade.empty(),
         counts + ";" + refusals + (outside.empty() ? "" : "; outside:" + outside) +
             (refusedMade.empty() ? "" : "; refused made:" + refusedMade));
@@ -421,7 +415,7 @@ inline void GearWishChecks(std::vector<Check>& checks)
         counts + (changed.empty() ? "" : "; changed:" + changed) + (order.empty() ? "" : "; order:" + order));
 
     // The job's walk (FillDungeons): a candidate without a quest is searched for a lone bot far behind at a
-    // checkpoint, not away from one, not blocked nor capped; the plan then names it
+    // checkpoint, not away from one, not blocked; the plan then names it
     Snapshot const far = GearBot(12, GEAR_POOR, GEAR_FAR);
     RouteContext context;
     context.quests = &DungeonIndex();
@@ -429,10 +423,7 @@ inline void GearWishChecks(std::vector<Check>& checks)
     DungeonCandidate blockedUnfilled = unfilled;
     blockedUnfilled.id = DUNGEON_ID + 1;
     blockedUnfilled.blocked = true;
-    DungeonCandidate cappedUnfilled = unfilled;
-    cappedUnfilled.id = DUNGEON_ID + 2;
-    cappedUnfilled.capped = true;
-    Situation asked = DungeonSituation({unfilled, blockedUnfilled, cappedUnfilled});
+    Situation asked = DungeonSituation({unfilled, blockedUnfilled});
     AskStrength(far, asked, std::numeric_limits<float>::infinity());
     Situation away = asked;
     away.strengthAsked = false;
@@ -443,10 +434,9 @@ inline void GearWishChecks(std::vector<Check>& checks)
     GoalPlan const planned = Goals::PlanGoals(far, context, asked);
     Add(checks,
         "dungeon WE9: the job walks to a questless candidate for a lone bot far behind at a checkpoint (not away, "
-        "blocked or capped), fills the gear figure and the plan names it",
+        "blocked), fills the gear figure and the plan names it",
         std::isfinite(walkedAsked.dungeons[0].facts.walkMinutes) &&
             std::isnan(walkedAsked.dungeons[1].facts.walkMinutes) &&
-            std::isnan(walkedAsked.dungeons[2].facts.walkMinutes) &&
             std::isnan(walkedAway.dungeons[0].facts.walkMinutes) && walkedAsked.strength.dungeonOk &&
             walkedAsked.strength.dungeonId == DUNGEON_ID && !walkedAway.strength.dungeonOk &&
             GearFor(planned.ranked, DUNGEON_ID),
@@ -837,18 +827,6 @@ inline std::vector<Check> DungeonChecks()
     Add(checks, "dungeon: no option when blocked, the tier closed, unoffered, no way, or the bot outside the band",
         refusals.empty(), refusals);
 
-    // WE4: a candidate the party cap holds back drops as `cap` (a real option only); uncapped it builds; a capped one
-    // that would be no option anyway (memory) drops nothing
-    DungeonCandidate capped = candidate;
-    capped.capped = true;
-    DungeonCandidate cappedBlocked = capped;
-    cappedBlocked.blocked = true;
-    Ranked const cappedRanked = Rank(bot, DungeonSituation({capped}));
-    Ranked const cappedBlockedRanked = Rank(bot, DungeonSituation({cappedBlocked}));
-    Add(checks, "dungeon WE4: a capped candidate drops as cap, builds none; uncapped it builds; blocked drops none",
-        !Has(cappedRanked, GoalKind::Dungeon) && droppedFor(cappedRanked, CAP_REASON) && dungeon &&
-            !droppedFor(alone, CAP_REASON) && !droppedFor(cappedBlockedRanked, CAP_REASON),
-        Summary(cappedRanked));
     // The bot's own state: sick (the sick gate), a live purpose (Add's), grouped or dead (none built)
     Snapshot sick = bot;
     sick.sickMs = 60000;

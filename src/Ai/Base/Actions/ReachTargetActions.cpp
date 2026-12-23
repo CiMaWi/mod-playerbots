@@ -242,6 +242,10 @@ void ReachTargetAction::TraceBranch(Unit* target, bool done)
 
 bool ReachTargetAction::isUseful()
 {
+    // Positioning VP17: behind cover from a cast, out of sight is where the bot wants to be
+    if (Steering::StandHolds(botAI))
+        return false;
+
     // do not move while staying
     if (botAI->HasStrategy("stay", botAI->GetState()))
     {
@@ -262,6 +266,9 @@ std::string const ReachTargetAction::GetTargetName() { return "current target"; 
 
 bool CastReachTargetSpellAction::isUseful()
 {
+    if (Steering::StandHolds(botAI))
+        return false;
+
     // do not move while staying
     if (botAI->HasStrategy("stay", botAI->GetState()))
     {

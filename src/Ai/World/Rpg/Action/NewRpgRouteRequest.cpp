@@ -233,6 +233,8 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot.knownTaxi.fill(0);
     if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
         snapshot.flyOutland = snapshot.flyNorthrend = false;
+    if (botAI->GetTravel().HoldsGhostTrip())
+        snapshot.AsGhost();
     // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)
     TravelRoute::Request request = TravelLegs::NextRequest(
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},

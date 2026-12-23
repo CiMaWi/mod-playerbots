@@ -25,7 +25,7 @@ class Player;
 
 // Opt-in PvP harness (Playerbots.PvpTest.Enable): GM and console commands that force matches between bot teams.
 // Single matches and plans of N matches (concurrent matches use disjoint bots); each finished match writes a record.
-// Duels and brawls in the open world are single jobs of their own.
+// Duels and brawls in the open world are single jobs of their own, up to PvpTestFightTable::MaxFights at once.
 class PvpTestMgr
 {
 public:
@@ -58,9 +58,14 @@ public:
     // so a later match on a reused instance id counts again. Mutex-guarded, a handful of ids
     static void MarkHarnessArena(uint32 instanceId, bool harness);
     static bool TakeHarnessArena(uint32 instanceId);
+    // Any thread (mutex-guarded): a bot of an open-world fight, from its launch until it is back. It stands in no
+    // battleground, so the random bot manager would send it home, revive or teleport it in the middle of the fight
+    static bool HoldsForFight(ObjectGuid guid);
 
 private:
     PvpTestMgr() = default;
+
+    static void HoldFighters(std::vector<ObjectGuid> const& members, bool hold);
 
     void Report(PvpTestArenaJob const& job);
     void ReportFight(PvpTestFightJob const& job);
@@ -74,7 +79,7 @@ private:
     void FinishPlan();
 
     std::vector<std::unique_ptr<PvpTestArenaJob>> _jobs;
-    // At most one open-world fight at a time (the damage counters are shared)
+    // Open-world fights, beside matches and a plan; each at a place of its own (PvpTestFightRules::MinPlaceDistance)
     std::vector<std::unique_ptr<PvpTestFightJob>> _fightJobs;
     std::unique_ptr<PvpTestPlan> _plan;
     uint32 _planTickMs = 0;

@@ -41,6 +41,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
+#include "ObjectiveTokens.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -263,8 +264,13 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         {
             // The walk uses stock and wears gear, which the needs list's key does not hold
             data->needs.reset();
-            // One trip per stop, held by the errand status (WT64b)
-            std::optional<bool> const away = Away(stop.pos, VENDOR_SEARCH_YARDS);
+            // One trip per stop, held by the errand status (WT64b). The walk can end the status, which frees the stop:
+            // its place is copied before and the errand taken anew after (planner-5 PY24)
+            auto const place = stop.pos;
+            std::optional<bool> const away = Away(place, VENDOR_SEARCH_YARDS);
+            data = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data);
+            if (!data)
+                return true;
             // NR1 group D (bots that stood beside the stop to the status deadline): the walk's answer with the planar
             // and 3D distances, once per stop and answer (0 there, 1 walking, 2 spent)
             uint8 const traced = 1 + (!away ? 0 : *away ? 2 : 1);
@@ -274,8 +280,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
                 LOG_DEBUG("playerbots",
                           "[Errand] {} stop {} away {} planar {:.1f} yd 3d {:.1f} yd bot z {:.1f} stop z {:.1f}",
                           bot->GetName(), data->stop, traced - 1,
-                          bot->GetExactDist2d(stop.pos.GetPositionX(), stop.pos.GetPositionY()),
-                          bot->GetExactDist(stop.pos), bot->GetPositionZ(), stop.pos.GetPositionZ());
+                          bot->GetExactDist2d(place.GetPositionX(), place.GetPositionY()), bot->GetExactDist(place),
+                          bot->GetPositionZ(), place.GetPositionZ());
             }
             return away.value_or(true);
         }
@@ -391,6 +397,7 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         {
             ShopAtVendor(botAI, vendor, repaired, stop.mountRank);
             PvpAtVendor(botAI, vendor);
+            ObjectiveTokens::BuyAt(botAI, vendor);
             // NR21: the ordered bag must leave the visit's upkeep reserve and what the trip's plan still gives the
             // later stops (MarketKept, PN32), read after the shopping (ErrandNeeds refreshes on the money it spent)
             std::shared_ptr<Planner::UpkeepIndex const> const index =

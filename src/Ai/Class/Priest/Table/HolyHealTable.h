@@ -52,9 +52,9 @@ inline constexpr auto HolyHealRows = spec::Rows(
     // Flight (awareness AS12b): the hinders
     FleeHinderRows,
     // Rotation
-    ShieldRows, race::RaceCooldownRows, RotationRows, ManaRows, InnerFireRows,
+    ShieldRows, DuelRows, race::RaceCooldownRows, RotationRows, ManaRows, InnerFireRows,
     // option "healer dps"
-    HealerDpsRows,
+    HealerManaBurnRow, HealerDpsRows,
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 

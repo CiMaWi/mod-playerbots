@@ -111,16 +111,17 @@ inline bool IsWalk(Raw raw)
     return raw != Raw::Turn;
 }
 
-// The refusal by kind: SteeringRules::RefusesRaw, but an order goes before a hide
-inline bool RefusesRaw(SteeringRules::List const& list, bool watching, Raw raw)
+// The refusal by kind: SteeringRules::RefusesRaw, but an order goes before a hide. `hides`: the bot is behind cover,
+// also in a step in which its place was shut and no entry says so
+inline bool RefusesRaw(SteeringRules::List const& list, bool watching, Raw raw, bool hides = false)
 {
-    bool fightOnly = OnlyFightSources(list);
+    bool fightOnly = OnlyFightSources(list) && !hides;
     bool order = raw == Raw::Order;
 #ifdef STEERING_RULES_MUTANTS
     order = order && SteeringRules::mutant != SteeringRules::Mutant::OrderRefused;
 #endif
     fightOnly = fightOnly || (order && SteeringRules::OnlySources(list, FIGHT_SOURCES));
-    return SteeringRules::RefusesRaw(SteeringRules::Active(list), watching, fightOnly);
+    return SteeringRules::RefusesRaw(SteeringRules::Active(list) || hides, watching, fightOnly);
 }
 }  // namespace Steering
 

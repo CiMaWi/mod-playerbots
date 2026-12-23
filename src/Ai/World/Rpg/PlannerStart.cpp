@@ -19,6 +19,7 @@
 #include "AssemblyMgr.h"
 #include "Awareness.h"
 #include "Bag.h"
+#include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
@@ -39,6 +40,9 @@
 #include "NewRpgTriggers.h"
 #include "NodeOffers.h"
 #include "ObjectMgr.h"
+#include "ObjectiveCatalog.h"
+#include "ObjectiveMemory.h"
+#include "ObjectiveWishRules.h"
 #include "PlannerBotState.h"
 #include "PlannerIndexViews.h"
 #include "PlannerIndexes.h"
@@ -48,6 +52,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
 #include "QuestFields.h"
@@ -64,6 +69,7 @@
 #include "UpkeepNeedRules.h"
 #include "World.h"
 #include "WorldLog.h"
+#include "WorldPvpConfig.h"
 
 namespace Planner
 {
@@ -116,9 +122,15 @@ bool StartRefusedHere(PlayerbotAI* botAI, Player* bot)
 uint64 XpNow(Player* bot) { return (static_cast<uint64>(bot->GetLevel()) << 32) | bot->GetUInt32Value(PLAYER_XP); }
 
 // What a gather or money goal takes (professions WR20c, GoalApply::GainIsProgress): the bot's copper plus the count of
-// the items in its bags. Read at a goal's start and end only
-uint64 GainNow(Player* bot)
+// the items in its bags; an objective's: the bot's count of its visits' results (WOP14). Read at a goal's start and
+// end only
+uint64 GainNow(Player* bot, Goals::GoalKind kind)
 {
+    if (kind == Goals::GoalKind::Objective)
+    {
+        PlayerbotAI const* const botAI = GET_PLAYERBOT_AI(bot);
+        return botAI ? botAI->objectiveMemory.results : 0;
+    }
     uint64 items = 0;
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         if (Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
@@ -377,6 +389,33 @@ bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint3
 }
 }  // namespace
 
+// Outdoor-pvp-objectives WOP22: the request for a party for an area, as an elite quest's (Executor::Ask): the bot walks
+// to its side's camp, asks there for members of any role from LEVELS_BELOW its own level up, and waits for them
+bool AskObjectiveParty(PlayerbotAI* botAI, Player* bot, Objectives::AreaRow const& row, GoalApply::Active const& goal,
+                       char const* word)
+{
+    constexpr uint8 LEVELS_BELOW = 5;
+    if (!bot->IsAlive() || bot->GetMap()->Instanceable() || !Placed(bot, goal.place, true) || bot->GetGroup() ||
+        GroupPurposeMgr::Instance().PurposeOf(bot))
+        return false;
+    uint8 const level = static_cast<uint8>(bot->GetLevel());
+    uint8 const low = std::max<uint8>(row.minLevel, level > LEVELS_BELOW ? level - LEVELS_BELOW : 1);
+    uint8 const top = static_cast<uint8>(std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), UINT8_MAX));
+    AssemblyRules::WantOrder order =
+        AssemblyRules::ObjectiveWant(row.zone, goal.slots, low, std::max(top, level), bot->GetMapId(),
+                                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+    order.worth = goal.valuePerMinute * goal.minutes;
+    order.workMinutes = goal.workMinutes;
+    NewRpgInfo::DoJoin join;
+    join.asker = bot->GetGUID().GetCounter();
+    join.walk = PositionOf(goal.place);
+    join.want = std::make_shared<AssemblyRules::WantOrder const>(std::move(order));
+    join.deadline = static_cast<uint32>(GameTime::GetGameTime().count()) + sPlayerbotAIConfig.Assembly.DeadlineSeconds +
+                    NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+    RpgStatus::Start(botAI, std::move(join), word);
+    return true;
+}
+
 // Today's statuses are the executors (GoalApply::ExecutorFor). False when the goal cannot start here, having ended
 // nothing. `word` is the Status row's word; a running status ends as interrupted
 bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, GoalApply::Active const& goal,
@@ -461,6 +500,36 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                                Professions::ChoiceWord(Professions::Choice::Fish), Professions::ReasonWord(reason),
                                goal.minutes, {}, goal.target);
             NoteEstimate(bot, Professions::Reason::Trip, goal);
+            return true;
+        }
+        case GoalApply::Executor::Objective:
+        {
+            Objectives::AreaRow const* const row = Objectives::RowOfZone(goal.target);
+            if (!row || !sPlayerbotAIConfig.WorldPvp.Enable || !ObjectiveCatalog::Usable(row->area))
+                return false;
+            if (goal.slots)
+                return AskObjectiveParty(botAI, bot, *row, goal, word);
+            std::optional<TraitRules::BotTraits> const traits =
+                BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+            float const drive = traits ? TraitRules::Unit(*traits, TraitRules::Trait::Drive) : 0.0f;
+            NewRpgInfo::OutdoorPvP visit;
+            visit.area = row->area;
+            visit.quests = goal.reason == Objectives::REASON_QUEST;
+            float const stay = Objectives::StayMinutes(drive);
+            visit.stayMs = static_cast<uint32>(stay * MINUTE * IN_MILLISECONDS);
+            visit.wayMs = Objectives::WayMs(goal.minutes - stay);
+            if (goal.reason == Objectives::REASON_PARTY)
+            {
+                std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+                if (!purpose || !GroupPurposeRules::RunsObjective(purpose->kind, purpose->state) ||
+                    purpose->target != goal.target)
+                    return false;
+                visit.party = purpose->asker;
+                // The asker's visit is the party's: the others stay as long
+                if (purpose->asker != bot->GetGUID().GetCounter())
+                    visit.stayMs = 0;
+            }
+            RpgStatus::Start(botAI, std::move(visit), word);
             return true;
         }
         case GoalApply::Executor::Dungeon:
@@ -692,8 +761,9 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
     GoalApply::StartResult const result = GoalApply::StartActive(
         goals, goal.kind, executor,
-        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr || startRefused},
+        {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot, goal.kind), blocked != nullptr || startRefused},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::NoteStoneStart(goals, goal.reason, result, goals.notStarted.path);
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
     NoteStalled(bot, goals);
