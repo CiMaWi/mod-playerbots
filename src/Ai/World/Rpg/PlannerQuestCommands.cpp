@@ -34,6 +34,7 @@
 #include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DeathKnightStartRules.h"
 #include "DisableMgr.h"
 #include "EventLog.h"
 #include "GameObjectData.h"
@@ -924,6 +925,39 @@ void GiveQuestTool(Player* bot, ClassQuests::Due const& due)
              stored ? "in the bags" : "by mail");
 }
 
+// A quest leaves the log and counts as rewarded: no XP, gold or items
+void MarkRewarded(Player* bot, uint32 quest)
+{
+    uint16 const slot = bot->FindQuestSlot(quest);
+    if (slot < bot->GetQuestLogSize())
+    {
+        bot->SetQuestSlot(slot, 0);
+        bot->TakeQuestSourceItem(quest, false);
+    }
+    if (bot->GetQuestStatus(quest) != QUEST_STATUS_NONE)
+        bot->RemoveActiveQuest(quest, false);
+    bot->SetRewardedQuest(quest);
+}
+
+// A Death Knight given The Light of Dawn (for Death Gate) has left its start zone: the chain's last quests go with it,
+// else it stays in the battle's phase in Ebon Hold and sees neither the flight master nor the trainers there. Also for
+// a bot given that quest before this rule
+void CloseDeathKnightStart(Player* bot)
+{
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    if (bot->getClass() != CLASS_DEATH_KNIGHT || bot->GetMapId() == DeathKnightStartRules::EbonHoldMap ||
+        !bot->IsQuestRewarded(DeathKnightStartRules::LightOfDawnQuest) ||
+        bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(alliance)))
+        return;
+    for (uint32 const quest : DeathKnightStartRules::QuestsAfterLightOfDawn(alliance))
+        if (!bot->IsQuestRewarded(quest))
+            MarkRewarded(bot, quest);
+    // The phase goes with the quest it waits for, as at a reward (Player::RewardQuest)
+    if (bot->IsInWorld())
+        bot->UpdateAreaDependentAuras(bot->GetAreaId());
+    LOG_INFO("playerbots", "[ClassQuest] {} ends the Death Knight start chain", bot->GetName());
+}
+
 // One due quest: the chain's steps leave the log and are rewarded with the class quest, its reward spell is cast; no
 // XP, gold or items (Player::RewardQuest is not called) but the tool its spell needs (GiveQuestTool)
 bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFacts const& facts,
@@ -935,17 +969,7 @@ bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFac
         return false;
     std::vector<uint32> const steps = ClassQuests::CompletionSteps(rows, *row, facts);
     for (uint32 const step : steps)
-    {
-        uint16 const slot = bot->FindQuestSlot(step);
-        if (slot < bot->GetQuestLogSize())
-        {
-            bot->SetQuestSlot(slot, 0);
-            bot->TakeQuestSourceItem(step, false);
-        }
-        if (bot->GetQuestStatus(step) != QUEST_STATUS_NONE)
-            bot->RemoveActiveQuest(step, false);
-        bot->SetRewardedQuest(step);
-    }
+        MarkRewarded(bot, step);
     if (Quest const* quest = sObjectMgr->GetQuestTemplate(due.quest))
         bot->learnQuestRewardedSpells(quest);
     // The reward spell's cast teaches its spells; a cast that does not (its result is logged) leaves the quest's
@@ -1002,6 +1026,7 @@ void Run(Player* bot, ClassQuests::When when)
     auto const route = [](uint32) { return ClassQuests::Route::Unknown; };
     Complete(bot, ClassQuests::DueQuests(quests->classRows, facts, when, teaches, route), quests->classRows, facts,
              when);
+    CloseDeathKnightStart(bot);
 }
 }  // namespace
 
