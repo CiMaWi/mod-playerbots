@@ -203,6 +203,7 @@ private:
     bool resetObjective();
     WsgJumpResult WsJumpDown();
     bool eyJumpDown();
+    bool FinishEyeJump();
     bool PressesFlag();
     void WaitForCompany(BgSide::Point const& at);
     void GoForCreature(Creature const* goal);

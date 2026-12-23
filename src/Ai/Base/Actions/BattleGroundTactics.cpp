@@ -1648,36 +1648,42 @@ BGTactics::WsgJumpResult BGTactics::WsJumpDown()
     return moved ? WsgJumpResult::Moved : WsgJumpResult::Blocked;
 }
 
+// From the start platform down in two jumps: from the second place to the third, from the fourth to the last
+Position const EY_HORDE_JUMPS[] = {
+    EY_WAITING_POS_HORDE,
+    {1838.007f, 1539.856f, 1253.383f},
+    {1846.264f, 1535.062f, 1240.796f},
+    {1849.813f, 1527.303f, 1237.262f},
+    {1849.041f, 1518.884f, 1223.624f},
+};
+Position const EY_ALLIANCE_JUMPS[] = {
+    EY_WAITING_POS_ALLIANCE,           {2492.955f, 1597.769f, 1254.828f}, {2484.601f, 1598.209f, 1244.344f},
+    {2478.424f, 1609.539f, 1238.651f}, {2475.926f, 1619.658f, 1218.706f},
+};
+
+bool BGTactics::FinishEyeJump()
+{
+    if (!bot->IsAlive() || !bot->movespline->Finalized())
+        return false;
+
+    auto const spot = [](Position const& at)
+    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
+    Position const* const jumps = bot->GetTeamId() == TEAM_HORDE ? EY_HORDE_JUMPS : EY_ALLIANCE_JUMPS;
+    for (uint32 const landing : {2, 4})
+    {
+        Position const& to = jumps[landing];
+        if (BgSide::HangsBetween(spot(jumps[landing - 1]), spot(to), spot(bot->GetPosition())))
+            return JumpTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
+    }
+    return false;
+}
+
 bool BGTactics::eyJumpDown()
 {
     Battleground* bg = bot->GetBattleground();
     if (!bg)
         return false;
-    Position const hordeJumpPositions[] = {
-        EY_WAITING_POS_HORDE,
-        {1838.007f, 1539.856f, 1253.383f},
-        {1846.264f, 1535.062f, 1240.796f},
-        {1849.813f, 1527.303f, 1237.262f},
-        {1849.041f, 1518.884f, 1223.624f},
-    };
-    Position const allianceJumpPositions[] = {
-        EY_WAITING_POS_ALLIANCE,
-        {2492.955f, 1597.769f, 1254.828f},
-        {2484.601f, 1598.209f, 1244.344f},
-        {2478.424f, 1609.539f, 1238.651f},
-        {2475.926f, 1619.658f, 1218.706f},
-    };
-    Position const* positons = bot->GetTeamId() == TEAM_HORDE ? hordeJumpPositions : allianceJumpPositions;
-    // A jump broken off leaves it in the air: down the rest of the way
-    auto const spot = [](Position const& at)
-    { return BgSide::Spot{{at.GetPositionX(), at.GetPositionY()}, at.GetPositionZ()}; };
-    for (uint32 const landing : {2, 4})
-    {
-        Position const& to = positons[landing];
-        if (bot->movespline->Finalized() &&
-            BgSide::HangsBetween(spot(positons[landing - 1]), spot(to), spot(bot->GetPosition())))
-            return JumpTo(bg->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
-    }
+    Position const* positons = bot->GetTeamId() == TEAM_HORDE ? EY_HORDE_JUMPS : EY_ALLIANCE_JUMPS;
     {
         if (bot->GetDistance(positons[0]) < 16.0f)
         {
@@ -1816,6 +1822,10 @@ bool BGTactics::Execute(Event /*event*/)
             default:
                 return true;
         }
+
+        // In combat too: a jump broken off leaves it in the air
+        if (bgType == BATTLEGROUND_EY && FinishEyeJump())
+            return true;
 
         if (vFlagIds && atFlag(*vPaths, *vFlagIds))
             return true;

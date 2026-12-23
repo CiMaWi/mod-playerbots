@@ -571,7 +571,7 @@ void SidePlan::TurnBack(SideMatch const& match, TeamId team, uint32 nowMs)
         bool const before = holder.GivesWaySinceMs != 0;
         bool const stands = before && !member.Fights && nowMs - holder.GivesWaySinceMs < VERDICT_MS;
         std::optional<Point> back = side.TurnsBackTo;
-        bool const mayTurn = before || !side.ShunsOnTheWay || holder.GaveWay < TURNS_A_TASK;
+        bool const mayTurn = !side.ShunsOnTheWay || MayTurn(holder.GaveWay, before);
         bool const turns = stands || (mayTurn && GivesWay(meeting, side.Shuns, before));
         if (turns && side.ShunsOnTheWay)
             back = BackTo(member.At, std::max(meeting.Theirs, 1), people, known);
