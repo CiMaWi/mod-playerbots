@@ -147,6 +147,11 @@ private:
             rules.SecondHands = 3;
             rules.AirHands = 0;
         }
+        else if (variant == 2)
+        {
+            rules.SecondHands = 6;
+            rules.SecondFoes = 1.0f;
+        }
 
         return rules;
     }

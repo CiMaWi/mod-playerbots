@@ -335,6 +335,8 @@ void SidePlan::Pass(SideMatch const& match, TeamId team, uint32 nowMs)
     Tell(match, team, side.Calls.Listen(state, next));
     if (rules.WaitForRest)
         CloseUp(side, state);
+    if (rules.Company)
+        SetOutTogether(side, state, rules.Company);
     if (!rules.Muster || !rules.MusterAt)
         return;
     Gather(side, state, rules);
@@ -431,6 +433,24 @@ void SidePlan::CloseUp(OneSide& side, SideState const& state) const
             task.WaitsAt = holder.WaitsAt;
         }
     }
+}
+
+void SidePlan::SetOutTogether(OneSide& side, SideState const& state, int least) const
+{
+    std::vector<Company::Goer> goers;
+    for (Member const& member : state.Members)
+    {
+        std::optional<Task> const& task = side.Holders[member.Id].Task;
+        if (!task || !member.Alive || member.Human || member.Drives)
+            continue;
+
+        if ((task->Key.Kind == TaskKind::Escort && task->Key.Place != NO_PLACE) ||
+            task->Key.Kind == TaskKind::BossGroup)
+            goers.push_back({member.Id, member.At, task->At});
+    }
+
+    for (auto const& [id, at] : side.Company.Waiting(goers, least, state.NowMs))
+        side.Holders[id].Task->WaitsAt = at;
 }
 
 // Who goes for their flag and who hunts its carrier take the same way: one group, stronger than two

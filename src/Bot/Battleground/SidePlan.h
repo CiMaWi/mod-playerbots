@@ -20,6 +20,7 @@
 #include "PersonWatch.h"
 #include "SideAssign.h"
 #include "SideCalls.h"
+#include "SideCompany.h"
 #include "SideMuster.h"
 #include "SideOrders.h"
 #include "SightingBoard.h"
@@ -80,6 +81,7 @@ private:
         std::unordered_map<BgSide::MemberId, Holder> Holders;
         std::vector<BgSide::Task> Tasks;
         BgSide::Muster Muster;
+        BgSide::Company Company;
         BgSide::CallBook Calls;
         BgSide::OrderBook Orders;
         bool Off = false;
@@ -91,6 +93,7 @@ private:
     void Pass(SideMatch const& match, TeamId team, uint32 nowMs);
     void Give(BgSide::Member const& member, Holder& holder, BgSide::Task const* task, uint32 nowMs);
     void Gather(OneSide& side, BgSide::SideState const& state, BgSide::MapRules const& rules) const;
+    void SetOutTogether(OneSide& side, BgSide::SideState const& state, int least) const;
     void CloseUp(OneSide& side, BgSide::SideState const& state) const;
     // In battleground chat when a person on the side can read it; into the world log always
     void Tell(SideMatch const& match, TeamId team, std::vector<BgSide::Call> const& calls) const;

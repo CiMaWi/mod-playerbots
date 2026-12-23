@@ -59,6 +59,7 @@ struct MapRules
     // So many keep the stand of a flag that belongs to nobody, also while it is away: who stands there when it comes
     // back takes it. 0: they go once it is there
     uint8_t MiddleHands = 0;
+    uint8_t Company = 0;  // of those who go with engines so many set out together (SideCompany.h); 0: each alone
     uint8_t Variant = 0;           // for a test match on a map with its own rules: another set of their numbers
     float KillSeconds = 22.0f;     // one player needs for one other
     float CastSeconds = 8.0f;      // of the capture

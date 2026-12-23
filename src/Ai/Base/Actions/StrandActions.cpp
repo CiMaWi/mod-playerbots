@@ -95,6 +95,9 @@ bool StrandTaskAction::Execute(Event /*event*/)
     if (isFight)
         return false;
 
+    if (task->WaitsAt)
+        return GoTo(strand, *task->WaitsAt, AT_SPOT);
+
     switch (task->Key.Kind)
     {
         case TaskKind::Take:

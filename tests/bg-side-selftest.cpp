@@ -23,6 +23,7 @@
 #include "SideAim.h"
 #include "SideAssign.h"
 #include "SideCalls.h"
+#include "SideCompany.h"
 #include "SideGroups.h"
 #include "SideMuster.h"
 #include "SideOrders.h"
@@ -863,6 +864,35 @@ void TestAim()
     Check(AimForLosses(200, 400, 10, 10).Kind == AimKind::Trade, "we run out first: trade");
     Check(AimForLosses(300, 300, 10, 10).Kind == AimKind::Even, "even");
 }
+void TestCompany()
+{
+    Point const goal = {1000, 0};
+    std::vector<Company::Goer> goers;
+    for (MemberId id = 1; id <= 6; ++id)
+        goers.push_back({id, {static_cast<float>(id), 0}, goal});
+    Company company;
+    Check(company.Waiting(goers, 6, 1000).empty(), "company: a full group sets out at once");
+    for (Company::Goer& goer : goers)
+        goer.At.X = 500;
+    goers.push_back({7, {0, 0}, goal});
+    goers.push_back({8, {300, 0}, goal});
+    auto waiting = company.Waiting(goers, 6, 2000);
+    Check(waiting.size() == 2 && waiting.contains(7) && waiting.contains(8), "company: two who stand up later wait");
+    goers.back().At.X = 10;
+    Check(company.Waiting(goers, 6, 3000).empty(), "company: and go once all who are behind stand together");
+    goers.push_back({9, {0, 0}, goal});
+    goers.push_back({10, {200, 0}, goal});
+    Check(company.Waiting(goers, 6, 4000).size() == 2, "company: the next ones wait in their turn");
+    waiting = company.Waiting(goers, 6, 4000 + COMPANY_PATIENCE);
+    Check(waiting.empty(), "company: not for ever");
+    goers = {{1, {900, 0}, goal}, {2, {0, 0}, goal}, {3, {300, 0}, goal}};
+    waiting = company.Waiting(goers, 6, 90000);
+    Check(!waiting.contains(1), "company: who is there stays");
+    company.Waiting({}, 6, 91000);
+    Check(company.Waiting({{2, {0, 0}, goal}, {3, {300, 0}, goal}}, 6, 92000).size() == 2,
+          "company: who fell waits again");
+}
+
 void TestMuster()
 {
     Point const at = {300.0f, 0.0f};
@@ -1092,6 +1122,7 @@ int main()
     TestTogether();
     TestVerdict();
     TestAim();
+    TestCompany();
     TestMuster();
     TestCalls();
     TestPersonWatch();

@@ -99,6 +99,9 @@ bool WarTaskAction::Execute(Event /*event*/)
     if (bot->IsInCombat())
         return false;
 
+    if (task->WaitsAt)
+        return GoTo(*task->WaitsAt, AT_SPOT);
+
     switch (task->Key.Kind)
     {
         case TaskKind::Crew:

@@ -53,6 +53,7 @@ struct Rules
     int SupplyHands = 2;
     int AirHands = 5;
     int SecondHands = 10;    // for the other place with engines, until the first is ours
+    float SecondFoes = 0.0f;  // so many enemies there for one of them and they leave it; 0: never
     int HoldHands = 8;       // until a place turns
     int QuietGuards = 2;     // at an engine place of ours
     int CrewHands = 4;       // sent to waiting engines of one place at a time
@@ -194,6 +195,10 @@ private:
         }
 
         bool const takesMost = isFirst && !haveEngines;
+        if (!takesMost && _rules.SecondFoes > 0.0f &&
+            static_cast<float>(Foes(node.At)) > _rules.SecondFoes * static_cast<float>(Share(_rules.SecondHands)))
+            return;
+
         int const small = Share(_rules.SupplyHands) + Share(_rules.AirHands) + Share(_rules.SecondHands);
         Task& task =
             Add(TaskKind::Take, node.Id, node.At, takesMost ? std::max(_hands - small, 1) : Share(_rules.SecondHands),
