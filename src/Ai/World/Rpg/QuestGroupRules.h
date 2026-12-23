@@ -789,6 +789,7 @@ inline std::uint32_t KillStamp(std::uint32_t stampMs, std::uint32_t nowMs)
 struct RestWait
 {
     std::uint32_t sinceMs{0};  // getMSTime when the wait began (never 0); 0: none
+    std::uint32_t seenMs{0};   // the last look that held
     bool over{false};          // the wait ran out and the same rest still goes on
 };
 
@@ -805,6 +806,9 @@ struct RestAnswer
     bool begun{false};  // the wait's clock started at this look (its row)
 };
 
+// Three looks (QuestFieldExec::SCAN_MS) without a hold: a fight lay between, the next rest is another one
+constexpr std::uint32_t REST_WAIT_GAP_MS = 6000;
+
 // Each look of a member that would begin a pull (out of combat), `mateRests`: a present mate in reach rests
 inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs, Tuning const& tuning)
 {
@@ -815,14 +819,16 @@ inline RestAnswer RestStepOf(RestWait& wait, bool mateRests, std::uint32_t nowMs
     }
     if (wait.over)
         return {};
-    if (!wait.sinceMs)
+    bool const anew = !wait.sinceMs || nowMs - wait.seenMs >= REST_WAIT_GAP_MS;
+    wait.seenMs = nowMs;
+    if (anew)
     {
         wait.sinceMs = nowMs ? nowMs : 1;
         return {RestStep::Hold, true};
     }
     if (PartyWaitOver(wait.sinceMs, nowMs, tuning))
     {
-        wait = {0, true};
+        wait = {0, 0, true};
         return {RestStep::Over, false};
     }
     return {RestStep::Hold, false};

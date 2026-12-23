@@ -1375,6 +1375,14 @@ void RestHoldTable()
         }
         Check(looks <= 6, "rest hold: a mate that never gets to full holds the member at most WaitSeconds");
     }
+    {
+        Tuning const defaults;
+        RestWait wait;
+        RestStepOf(wait, true, 1000, defaults);
+        RestAnswer const next = RestStepOf(wait, true, 131000, defaults);
+        Check(next.step == RestStep::Hold && next.begun,
+              "rest hold: a hold not looked at for a long while (a fight between) starts anew");
+    }
     // The far stop's bound (fact 7): the order that takes it brings its trip as walkMinutes, so the bound is twice the
     // trip and the stay; a plan from mid-way at the same node does not take it again
     {
