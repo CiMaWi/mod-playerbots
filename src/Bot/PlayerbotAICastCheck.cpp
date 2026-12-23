@@ -187,9 +187,13 @@ static bool HasAmmo(Player* bot)
     }
 }
 
+// The core's spell_warr_execute turns rage up to this much, the cost included, into damage
+static constexpr uint32 SPELL_EXECUTE_RANK_1 = 5308;
+static constexpr int32 EXECUTE_RAGE_MAX = 300;
+
 // The cast gate's reading of the bot (CF.77; CastPayRules.h): what Spell::CheckItems, CheckPower and CheckRuneCost
 // would ask at the cast, without a spell object (a modifier applies, no charge is used)
-static CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem)
+CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem)
 {
     CastPay::Cost cost;
     cost.cheatPower = bot->GetCommandStatus(CHEAT_POWER);
@@ -208,6 +212,8 @@ static CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* c
             cost.power = static_cast<CastPay::Resource>(power);
             cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
             cost.current = bot->GetPower(power);
+            if (power == POWER_RAGE && spellInfo->GetFirstRankSpell()->Id == SPELL_EXECUTE_RANK_1)
+                cost.extra = std::max(0, EXECUTE_RAGE_MAX - cost.cost);
         }
 
         SpellRuneCostEntry const* runes = spellInfo->PowerType == POWER_RUNE && spellInfo->RuneCostID &&

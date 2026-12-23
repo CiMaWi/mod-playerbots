@@ -44,6 +44,8 @@ struct Cost
     Resource power = Resource::Mana;
     std::int32_t cost = 0;
     std::uint32_t current = 0;
+    // what the effect takes of the power beyond the cost, as far as it is there (Execute); no part of the lack
+    std::int32_t extra = 0;
 
     // a death knight's rune cost after modifiers (CheckRuneCost); runeCost false: none
     bool runeCost = false;

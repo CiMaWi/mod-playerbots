@@ -2006,6 +2006,14 @@
             "success": "cast-pay selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "interrupt-reserve-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine",
+                "src/Bot/Skill"
+            ],
+            "success": "interrupt-reserve selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "combat-tally-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
