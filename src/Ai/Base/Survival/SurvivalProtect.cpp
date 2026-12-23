@@ -53,6 +53,25 @@ void ReadControls(PlayerbotAI* botAI, std::span<ProtectRules::Mate> mates, std::
     }
 }
 
+// The bot can cast a heal now: no stun, fear, confusion or silence holds it, and its school is not locked. The first
+// heal of the class stands for all of them, they have the same school and the same holds
+bool CanHealNow(Player const* bot)
+{
+    switch (bot->getClass())
+    {
+        case CLASS_PALADIN:
+            return !HeldBack(bot, 635);  // Holy Light
+        case CLASS_PRIEST:
+            return !HeldBack(bot, 2050);  // Lesser Heal
+        case CLASS_SHAMAN:
+            return !HeldBack(bot, 331);  // Healing Wave
+        case CLASS_DRUID:
+            return !HeldBack(bot, 5185);  // Healing Touch
+        default:
+            return false;
+    }
+}
+
 bool CarriesFlag(Player const* player)
 {
     return player->HasAura(BG_WS_SPELL_WARSONG_FLAG) || player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
@@ -98,7 +117,7 @@ std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId)
         return nullptr;
 
     ProtectRules::Asker asker;
-    asker.heals = PlayerbotAI::IsHeal(bot) && !bot->HasUnitFlag(UNIT_FLAG_SILENCED);
+    asker.heals = PlayerbotAI::IsHeal(bot) && CanHealNow(bot);
     ReadControls(botAI, std::span<ProtectRules::Mate>(mates.data(), count),
                  std::span<Player* const>(players.data(), count));
     std::size_t const pick =
