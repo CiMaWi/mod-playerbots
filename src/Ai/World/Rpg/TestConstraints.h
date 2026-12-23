@@ -707,6 +707,8 @@ void Merge(Order& pending, Order&& incoming)
         pending.tactics = incoming.tactics;
         pending.tune = std::move(incoming.tune);
     }
+    if (incoming.skill)
+        pending.skill = incoming.skill;
     pending.on = Next(pending.on, incoming.on, incoming.off);
     pending.off = Next(pending.off, incoming.off, incoming.on);
     if (HasTrip(incoming))

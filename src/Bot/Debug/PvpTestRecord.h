@@ -91,7 +91,9 @@ struct PvpTestSideRecord
     // gave (the tactics' names)
     std::optional<std::string> ForcedTactics;
     std::optional<uint32> ForcedTacticMask;
-    // VT5b: the side's tune text (tuneA= / tuneB=) belongs here, beside ForcedTactics, and in "forced" of the JSON
+    // VT5b (additive): the settings forced for the side (tuneA= / tuneB=, Tune.h's text in the order of its keys;
+    // written as null when none)
+    std::optional<std::string> ForcedTune;
     std::vector<PvpTestBotRecord> Bots;
 };
 

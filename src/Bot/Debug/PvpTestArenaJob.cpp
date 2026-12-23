@@ -48,6 +48,7 @@
 #include "TestOrders.h"
 #include "Timer.h"
 #include "Transport.h"
+#include "Tune.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -233,6 +234,16 @@ PvpTestArenaJob::PvpTestArenaJob(PvpTestArenaParams const& params, PvpTestSide s
         {
             sideRecord.ForcedTactics = *forcedTactics;
             sideRecord.ForcedTacticMask = forcedMask;
+        }
+
+        std::optional<std::string> const& forcedTune = index == 0 ? _params.TuneA : _params.TuneB;
+        Tune::TuneSet tune;
+        std::string tuneError;
+        if (forcedTune && Tune::Parse(*forcedTune, tune, tuneError))
+        {
+            sideRecord.ForcedTune = Tune::Format(tune);
+            if (!tune.Empty())
+                _tune[index] = std::make_shared<Tune::TuneSet const>(tune);
         }
 
         for (size_t member = 0; member < side.Members.size(); ++member)
@@ -657,14 +668,9 @@ bool PvpTestArenaJob::StartArena(std::string& error)
 
 namespace
 {
-// CF.335: a side's tactic set as the test constraint row tactics (on with a set, off with 0), taken on the bot's map
-// thread at its next update
-void PostTacticsRow(PlayerbotAI* botAI, uint32 tactics)
+// What a match gives a bot of a side travels as one order, taken on the bot's map thread at its next update
+void PostSideOrder(PlayerbotAI* botAI, TravelOrder order)
 {
-    TravelOrder order;
-    order.on = tactics ? TestConstraints::TACTICS : 0;
-    order.off = tactics ? 0 : TestConstraints::TACTICS;
-    order.tactics = tactics;
     order.postedMs = getMSTime();
     TravelOrders::Post(botAI, std::move(order));
 }
@@ -680,8 +686,10 @@ void PvpTestArenaJob::CaptureRoster()
     {
         // G0a: the skill forced on this side, set once here before it is read into the record and counting starts
         uint8 const forcedSkill = index == 0 ? _params.SkillA : _params.SkillB;
-        // G0c, CF.335: the side's tactic set, posted as the test constraint row tactics until the tear-down
-        std::optional<uint32> const forcedMask = _record.Sides[index].ForcedTacticMask;
+        // G0c, CF.335, VT5b: the side's tactic set and settings, posted as the test constraint row tactics until the
+        // tear-down
+        uint32 const forcedMask = _record.Sides[index].ForcedTacticMask.value_or(0);
+        std::shared_ptr<Tune::TuneSet const> const& tune = _tune[index];
         for (PvpTestBotRecord& bot : _record.Sides[index].Bots)
         {
             Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
@@ -694,18 +702,27 @@ void PvpTestArenaJob::CaptureRoster()
             bot.Spec = AiFactory::GetPlayerSpecName(player);
             if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
             {
+                TravelOrder order;
                 if (forcedSkill)
                 {
-                    botAI->SetPvpSkill(forcedSkill);
+                    order.skill.emplace(forcedSkill, 0);
                     _skillsApplied = true;
                 }
 
-                if (forcedMask && *forcedMask)
-                    PostTacticsRow(botAI, *forcedMask);
+                if (forcedMask || tune)
+                {
+                    order.on = TestConstraints::TACTICS;
+                    order.tactics = forcedMask;
+                    order.tune = tune;
+                }
+
+                if (order.on || order.skill)
+                    PostSideOrder(botAI, std::move(order));
 
                 bot.GearScore = botAI->GetEquipGearScore(player);
-                if (botAI->GetPvpSkill())
-                    bot.Skill = botAI->GetPvpSkill();
+                // The posted skill is not the bot's yet
+                if (uint8 const skill = forcedSkill ? forcedSkill : botAI->GetPvpSkill())
+                    bot.Skill = skill;
 
                 bot.CopyOf = botAI->GetTactics().GetAttributeTemplate();
                 botAI->SetPvpTestCounting(true);
@@ -1017,7 +1034,9 @@ void PvpTestArenaJob::RestoreSkills()
                 continue;
 
             auto const profile = BotProfileMgr::instance().Find(guid.GetCounter());
-            botAI->SetPvpSkill(profile ? profile->Skill : 0, profile ? BotProfileMgr::FirstRoll(*profile) : 0);
+            TravelOrder order;
+            order.skill.emplace(profile ? profile->Skill : 0, profile ? BotProfileMgr::FirstRoll(*profile) : 0);
+            PostSideOrder(botAI, std::move(order));
         }
     }
 
@@ -1145,17 +1164,22 @@ void PvpTestArenaJob::FinishTearDown(bool timedOut)
     }
 
     SetCounting(false);
-    // CF.335: the sides' tactics rows end with the match
-    for (PvpTestSideRecord const& side : _record.Sides)
+    // CF.335: the sides' tactics rows, with their settings, end with the match
+    for (size_t index = 0; index < _record.Sides.size(); ++index)
     {
-        if (!side.ForcedTacticMask.value_or(0))
+        PvpTestSideRecord const& side = _record.Sides[index];
+        if (!side.ForcedTacticMask.value_or(0) && !_tune[index])
             continue;
 
         for (PvpTestBotRecord const& bot : side.Bots)
         {
             Player* player = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(bot.Guid));
             if (PlayerbotAI* botAI = player ? GET_PLAYERBOT_AI(player) : nullptr)
-                PostTacticsRow(botAI, 0);
+            {
+                TravelOrder order;
+                order.off = TestConstraints::TACTICS;
+                PostSideOrder(botAI, std::move(order));
+            }
         }
     }
 

@@ -51,6 +51,7 @@
 #include "SpellMgr.h"
 #include "Tactics.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldSession.h"
 
 namespace
@@ -459,10 +460,11 @@ void CcNoteChainLanding(Unit* unit, Player* caster, Aura const* aura, uint8 grou
                 "playerbots",
                 "CC {}: {} (skill {}, lead {} ms) {} ({}) on {} after {}, gap {} ms, lasts {} ms, at {} ms, react "
                 "{} ms, busy {}",
-                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(), state.Params.ChainLeadMs,
-                aura->GetSpellInfo()->SpellName[0], PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT],
-                unit->GetName(), PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs,
-                durationMs, nowMs, state.ChainReactMs, busy ? "yes" : "no");
+                planned ? "chain" : "re-cc", caster->GetName(), casterAI->GetPvpSkill(),
+                Tune::Value(casterAI, Tune::Key::CcLead, state.Params.ChainLeadMs), aura->GetSpellInfo()->SpellName[0],
+                PVPTEST_DR_GROUP_NAMES[group % PVPTEST_DR_GROUP_COUNT], unit->GetName(),
+                PVPTEST_DR_GROUP_NAMES[previousGroup % PVPTEST_DR_GROUP_COUNT], signedGapMs, durationMs, nowMs,
+                state.ChainReactMs, busy ? "yes" : "no");
         }
     }
 
@@ -1529,13 +1531,14 @@ bool CcReadyTrigger::IsActive()
             return false;
     }
 
-    // The chain's moment: the CC lands ChainLeadMs before the team's CC ends; the answer is asked again at that
+    // The chain's moment: the CC lands leadMs before the team's CC ends; the answer is asked again at that
     // moment rather than a whole refresh later (the engine's cadence and the reaction model add the spread, DT.11)
     uint32 const castMs = CcCastMsNow(bot, state, row);
-    if (chains && !ChainDue(view, castMs, params.ChainLeadMs, true))
+    uint32 const leadMs = Tune::Value(botAI, Tune::Key::CcLead, params.ChainLeadMs);
+    if (chains && !ChainDue(view, castMs, leadMs, true))
     {
         ++state.ChainWaits;
-        uint32 const waitMs = CcChainWaitMs(view, castMs, params.ChainLeadMs);
+        uint32 const waitMs = CcChainWaitMs(view, castMs, leadMs);
         if (waitMs && waitMs < CC_READY_REFRESH_MS)
             state.PickUntilMs = nowMs + waitMs;
 

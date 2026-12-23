@@ -61,6 +61,9 @@ struct PvpTestPlan
     // tacticsA= / tacticsB=: the same edits for every match of the plan
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
+    // tuneA= / tuneB=: the same settings for every match of the plan
+    std::optional<std::string> TuneA;
+    std::optional<std::string> TuneB;
     // trace=1: every match of the plan asks for a natural trace (G0e)
     bool Trace = false;
     std::string WaitReason;  // why the last draw gave no roster (a comp short of bots), empty when it did

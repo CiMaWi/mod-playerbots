@@ -26,6 +26,7 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tactics.h"
+#include "Tune.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -39,13 +40,15 @@ constexpr uint32 MaxPlanTotal = 10000;
 constexpr char const* PlanUsage =
     "Usage: .playerbots pvptest plan start total=<n> [concurrency=<n>] [seed=<base>] [map=na|be|rl|ds|rv|random] "
     "[pool=random|teams:<teamA>;<teamB>;...|bots:<name>,<name>,...|comps:<class>/<spec>+<class>/<spec>[;...]] "
-    "[skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] (quote a token that "
-    "contains spaces; tactics edits start from the empty mask, an empty value means no tactic)";
+    "[skill=<hi>:<lo>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [tuneA=<key>:<value>+..] "
+    "[tuneB=<key>:<value>+..] [trace=0|1] (quote a token that contains spaces; tactics edits start from the empty "
+    "mask, an empty value means no tactic)";
 
 constexpr char const* Usage =
     "Usage: .playerbots pvptest arena <teamA|name,name[,..]> <teamB|name,name[,..]> (a roster of 2, 3 or 5 names sets "
     "the size, a team plays 2v2) [map=na|be|rl|ds|rv|ws|random] (ws: a Warsong Gulch battleground) [rated=0|1] "
-    "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] [trace=0|1] "
+    "[seed=<n>] [skillA=<1-99>] [skillB=<1-99>] [tacticsA=<+name,-name>] [tacticsB=<+name,-name>] "
+    "[tuneA=<key>:<value>+..] [tuneB=<key>:<value>+..] [trace=0|1] "
     "[copyA=<template>] [copyB=<template>] (quote team names with spaces; tactics edits start from the empty mask, "
     "an empty value means no tactic; copyX: the side plays as lab copies of the template, which gives the skill)";
 
@@ -94,6 +97,8 @@ struct MatchOptions
     std::optional<uint32> Seed;
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
+    std::optional<std::string> TuneA;
+    std::optional<std::string> TuneB;
     bool Trace = false;
 };
 
@@ -119,6 +124,18 @@ OptionResult ParseMatchOption(std::string const& token, std::string const& key, 
             error = Acore::StringFormat("Bad option '{}': {}", token, tacticsError);
             return OptionResult::Bad;
         }
+    }
+    else if (key == "tunea" || key == "tuneb")
+    {
+        Tune::TuneSet set;
+        std::string tuneError;
+        if (!Tune::Parse(value, set, tuneError))
+        {
+            error = Acore::StringFormat("Bad option '{}': {}", token, tuneError);
+            return OptionResult::Bad;
+        }
+
+        (key == "tunea" ? options.TuneA : options.TuneB) = value;
     }
     else if (key == "trace" && (value == "0" || value == "1"))
     {
@@ -235,6 +252,8 @@ bool PvpTestMgr::HandleArenaCommand(ChatHandler* handler, char const* args)
     params.Seed = options.Seed ? *options.Seed : urand(1, std::numeric_limits<int32>::max());
     params.TacticsA = options.TacticsA;
     params.TacticsB = options.TacticsB;
+    params.TuneA = options.TuneA;
+    params.TuneB = options.TuneB;
     params.Trace = options.Trace;
 
     std::string error;
@@ -385,6 +404,8 @@ bool PvpTestMgr::HandlePlanStartCommand(ChatHandler* handler, char const* args)
     plan->SeedBase = options.Seed ? *options.Seed : urand(1, std::numeric_limits<int32>::max());
     plan->TacticsA = options.TacticsA;
     plan->TacticsB = options.TacticsB;
+    plan->TuneA = options.TuneA;
+    plan->TuneB = options.TuneB;
     plan->Trace = options.Trace;
 
     std::string error;

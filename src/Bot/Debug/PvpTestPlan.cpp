@@ -337,6 +337,8 @@ bool PvpTestMgr::LaunchPlanMatch(std::string& error)
 
     params.TacticsA = _plan->TacticsA;
     params.TacticsB = _plan->TacticsB;
+    params.TuneA = _plan->TuneA;
+    params.TuneB = _plan->TuneB;
     params.Trace = _plan->Trace;
     params.PlanId = _plan->Id;
     params.PlanIndex = _plan->Launched + 1;

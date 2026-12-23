@@ -8,6 +8,7 @@
 #define _PLAYERBOT_PVPTESTARENAJOB_H
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -18,6 +19,11 @@
 #include "PvpTestRecord.h"
 #include "PvpTestUtil.h"
 #include "SharedDefines.h"
+
+namespace Tune
+{
+struct TuneSet;  // Tune.h
+}
 
 class Battleground;
 
@@ -48,6 +54,9 @@ struct PvpTestArenaParams
     // G0c: the tactic mask edit of each side ("+x,-y" on the empty mask, "" = no tactic), unset = no tactics row
     std::optional<std::string> TacticsA;
     std::optional<std::string> TacticsB;
+    // VT5b: the settings of each side (Tune.h's text, checked by the command), unset = none
+    std::optional<std::string> TuneA;
+    std::optional<std::string> TuneB;
     // G0e: trace=1: the bots leave a natural trace (when Playerbots.Natural.Trace.SampleEvery chooses the match)
     bool Trace = false;
     // G0j-b: copyA= / copyB=: the side's bots play as lab copies of this template (LabCopyMgr; its guid, 0 = none),
@@ -134,6 +143,8 @@ private:
     bool _acceptFallbackSent = false;
     // G0a: forced skills were set on the bots (by CaptureRoster) and are restored from the profiles at tear-down
     bool _skillsApplied = false;
+    // VT5b: the settings each side's row carries (null: none)
+    std::array<std::shared_ptr<Tune::TuneSet const>, 2> _tune{};
     // G0j-b: the templates' logins asked for, the copies were pinned, and those this job pinned (it unpins them)
     std::array<bool, 2> _templateLoginRequested{};
     bool _copiesApplied = false;
