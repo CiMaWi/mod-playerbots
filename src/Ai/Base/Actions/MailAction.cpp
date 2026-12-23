@@ -8,7 +8,7 @@
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Mail.h"
-#include "MailVisit.h"
+#include "MailPackets.h"
 #include "Playerbots.h"
 #include "Timer.h"
 

@@ -39,10 +39,6 @@
 #include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GroupPurposeMgr.h"
-#include "GuildBankCommands.h"
-#include "GuildBankReport.h"
-#include "GuildBook.h"
-#include "GuildOrderWish.h"
 #include "GuildTaskMgr.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
@@ -276,44 +272,6 @@ public:
             {"", FriendMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
-        // Guilds WGU2b: the guild's bank. The report by guild name and check read; the others change the world
-        static ChatCommandTable playerbotsGuildBankCommandTable = {
-            {"visit", BankMail::HandleGuildBankVisitCommand, SEC_GAMEMASTER, Console::Yes},
-            {"ask", BankMail::HandleGuildBankAskCommand, SEC_GAMEMASTER, Console::Yes},
-            {"tab", BankMail::HandleGuildBankTabCommand, SEC_GAMEMASTER, Console::Yes},
-            {"fill", BankMail::HandleGuildBankFillCommand, SEC_GAMEMASTER, Console::Yes},
-            {"check", BankMail::HandleGuildBankCheckCommand, SEC_PLAYER, Console::Yes},
-            {"", HandleGuildBankCommand, SEC_PLAYER, Console::Yes},
-        };
-
-        // Guilds WGU4c: the members' orders; ask and age are fixtures, list reads
-        static ChatCommandTable playerbotsGuildOrderCommandTable = {
-            {"ask", Guilds::HandleOrderAskCommand, SEC_GAMEMASTER, Console::Yes},
-            {"list", Guilds::HandleOrderListCommand, SEC_PLAYER, Console::Yes},
-            {"age", Guilds::HandleOrderAgeCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
-        // Guilds WGU1b: the guild book. list, show and check read; the others are fixtures that change the world
-        static ChatCommandTable playerbotsGuildCommandTable = {
-            {"list", GuildBook::HandleListCommand, SEC_PLAYER, Console::Yes},
-            {"show", GuildBook::HandleShowCommand, SEC_PLAYER, Console::Yes},
-            {"check", GuildBook::HandleCheckCommand, SEC_PLAYER, Console::Yes},
-            {"bank", playerbotsGuildBankCommandTable},
-            {"order", playerbotsGuildOrderCommandTable},
-            {"found", GuildBook::HandleFoundCommand, SEC_GAMEMASTER, Console::Yes},
-            {"join", GuildBook::HandleJoinCommand, SEC_GAMEMASTER, Console::Yes},
-            {"leave", GuildBook::HandleLeaveCommand, SEC_GAMEMASTER, Console::Yes},
-            {"aim", GuildBook::HandleAimCommand, SEC_GAMEMASTER, Console::Yes},
-            {"reserve", GuildBook::HandleReserveCommand, SEC_GAMEMASTER, Console::Yes},
-            {"recruit", GuildBook::HandleRecruitCommand, SEC_GAMEMASTER, Console::Yes},
-            {"target", GuildBook::HandleTargetCommand, SEC_GAMEMASTER, Console::Yes},
-            {"age", GuildBook::HandleAgeCommand, SEC_GAMEMASTER, Console::Yes},
-            {"away", GuildBook::HandleAwayCommand, SEC_GAMEMASTER, Console::Yes},
-            {"review", GuildBook::HandleReviewCommand, SEC_GAMEMASTER, Console::Yes},
-            {"event", GuildBook::HandleEventCommand, SEC_GAMEMASTER, Console::Yes},
-            {"charter", GuildBook::HandleCharterCommand, SEC_GAMEMASTER, Console::Yes},
-        };
-
         // Groups and guilds WS12b: a bot's request for members; want changes the world, list reads
         static ChatCommandTable playerbotsAssemblyCommandTable = {
             {"want", AssemblyMgr::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
@@ -363,7 +321,6 @@ public:
             {"circle", BotCircleMgr::HandleCircleCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
-            {"guild", playerbotsGuildCommandTable},
             {"debug", playerbotsDebugCommandTable},
             {"testplayer", playerbotsTestPlayerCommandTable},
             {"gear", playerbotsGearCommandTable},
@@ -594,6 +551,7 @@ void AddPlayerbotsCommandscripts()
     AddPlayerbotsAccountCommandscript();
     AddPlayerbotsAwCommandscript();
     AddPlayerbotsBridgeCommandscript();
+    AddPlayerbotsGuildCommandscript();
     AddPlayerbotsLabCommandscript();
     AddPlayerbotsRouteCommandscript();
 }
