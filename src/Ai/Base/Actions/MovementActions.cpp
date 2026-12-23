@@ -1759,6 +1759,12 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
     }
 }
 
+bool MovementAction::FightLayerOrders() const
+{
+    return botAI->steering && botAI->steering->fightArmed && !bot->GetVehicle() && !bot->GetTransport() &&
+           !bot->IsInFlight() && !bot->IsInWater();
+}
+
 bool MovementAction::GrantFightRow(Steering::FightRow row, std::uint64_t anchorId)
 {
     granted = false;

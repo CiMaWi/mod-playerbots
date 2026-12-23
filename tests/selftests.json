@@ -362,6 +362,19 @@
             "success": "skill-reaction selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "pace-pass-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Bot/Engine/Table",
+                "src/Bot/Skill",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "pace-pass selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "skill-pace-selftest.cpp",
             "includes": [
                 "src/Bot",
