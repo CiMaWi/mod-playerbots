@@ -62,6 +62,17 @@ struct Pick
 // mechanics; `cooldownMs`: until it could be used again. Writes a survive decision when the answer for a hold changes
 bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs);
 
+// The answers of the bot's table that are ready and fit the damage. hold: the control's aura type, 0 for none
+struct Answers
+{
+    bool selfTool = false;      // one that works inside the hold
+    bool selfToolFree = false;  // one that works once the bot is free
+    bool selfAnswer = false;    // the same, or the bot heals
+    bool mateAnswer = false;    // a heal, a protection, a control or an interrupt for a mate
+    bool mateTool = false;      // a protection
+};
+Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold);
+
 // VR6: the mate the bot protects with this tool; nullptr: none. No value: nobody near fights a player, and the pick of
 // fights with creatures answers
 std::optional<Unit*> MateToProtect(PlayerbotAI* botAI, uint32 spellId);

@@ -161,6 +161,16 @@ void Heals()
         many.Add({0.01f, 1.0f});
     Check(many.count == many.list.size(), "heal: a full list");
 }
+
+void Since()
+{
+    LossWindow window;
+    window.Add(1000, 100, true);
+    Check(!window.HitSince(1100) && !window.HitSince(1000), "since: the hit of the moment itself is none after it");
+    window.Add(1600, 100, true);
+    Check(window.HitSince(1100), "since: a later hit");
+    Check(!window.HitSince(1600), "since: nothing after the last one");
+}
 }  // namespace
 
 int main()
@@ -169,6 +179,7 @@ int main()
     Expected();
     Fight();
     Heals();
+    Since();
     std::cout << "live-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

@@ -1771,6 +1771,8 @@ Item* CcWornPvpTrinket(Player* bot)
     return nullptr;
 }
 
+}  // namespace
+
 bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
 {
     if (bot->GetSpellHistory()->HasCooldown(SPELL_PVP_TRINKET))
@@ -1780,6 +1782,8 @@ bool CcTrinketReady(Player* bot, CcBotState const& /*state*/)
     return item && bot->CanUseItem(item) == EQUIP_ERR_OK;
 }
 
+namespace
+{
 bool CcRacialReady(Player* bot, uint32 spellId) { return bot->HasSpell(spellId) && !bot->GetSpellHistory()->HasCooldown(spellId); }
 
 // A partner (another group member on the bot's map, alive, within CcPartnerRangeYards) at or below the line

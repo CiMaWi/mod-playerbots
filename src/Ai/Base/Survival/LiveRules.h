@@ -82,6 +82,13 @@ public:
         return loss;
     }
 
+    // A hit in a bucket that began after the time
+    bool HitSince(std::uint32_t sinceMs) const
+    {
+        return std::any_of(_buckets.begin(), _buckets.end(), [sinceMs](Bucket const& bucket)
+                           { return bucket.used && static_cast<std::int32_t>(bucket.startMs - sinceMs) > 0; });
+    }
+
 private:
     static constexpr std::size_t BUCKETS = WINDOW_MS / BUCKET_MS;
 

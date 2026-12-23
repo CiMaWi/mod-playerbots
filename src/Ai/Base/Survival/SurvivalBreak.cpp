@@ -42,9 +42,7 @@ struct HeldBy
     BreakRules::Reason reason = BreakRules::Reason::Count;  // the last one written
     // the answers the bot has, read again after ANSWERS_MS: a walk over the table's rows
     uint32 readMs = 0;
-    bool selfTool = false;
-    bool selfAnswer = false;
-    bool mateAnswer = false;
+    Answers answers;
 };
 
 namespace
@@ -115,15 +113,16 @@ bool WorksIn(uint32 spellId, AuraType hold)
     }
 }
 
-// The answers of the bot's table that are ready: for itself inside the hold and once free, and for a member
-void ReadAnswers(PlayerbotAI* botAI, AuraType hold, HeldBy& held)
+}  // namespace
+
+Answers ReadyAnswers(PlayerbotAI* botAI, uint32 hold)
 {
     Player* const bot = botAI->GetBot();
-    held.selfTool = false;
+    Answers held;
     held.selfAnswer = held.mateAnswer = PlayerbotAI::IsHeal(bot);
     SpecTableStrategy* const strategy = SpecTableStrategy::Of(botAI);
     if (!strategy)
-        return;
+        return held;
     float const physicalShare = PhysicalShare(botAI, bot);
     AiObjectContext* const context = botAI->GetAiObjectContext();
     for (std::size_t i = 0; i < strategy->Table().count; ++i)
@@ -131,8 +130,8 @@ void ReadAnswers(PlayerbotAI* botAI, AuraType hold, HeldBy& held)
         spec::Row const& row = strategy->Table().rows[i];
         bool const self =
             row.kind == spec::Kind::Defensive || (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Self);
-        bool const mate = row.kind == spec::Kind::Control || row.kind == spec::Kind::Interrupt ||
-                          (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Protect);
+        bool const protects = row.kind == spec::Kind::Heal && row.scope == spec::HealScope::Protect;
+        bool const mate = row.kind == spec::Kind::Control || row.kind == spec::Kind::Interrupt || protects;
         if (!self && !mate)
             continue;
         CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
@@ -142,16 +141,20 @@ void ReadAnswers(PlayerbotAI* botAI, AuraType hold, HeldBy& held)
         if (mate)
         {
             held.mateAnswer = true;
+            held.mateTool = held.mateTool || protects;
             continue;
         }
         AnswerRules::Tool const tool = ToolOf(spellId);
         if (tool.kind == AnswerRules::Kind::None || !AnswerRules::Fits(tool, physicalShare))
             continue;
-        held.selfAnswer = true;
-        held.selfTool = held.selfTool || WorksIn(spellId, hold);
+        held.selfAnswer = held.selfToolFree = true;
+        held.selfTool = held.selfTool || WorksIn(spellId, static_cast<AuraType>(hold));
     }
+    return held;
 }
 
+namespace
+{
 // The life of the shortest-lived member the bot could reach from where it stands
 float MateLives(PlayerbotAI* botAI)
 {
@@ -216,7 +219,7 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
     }
     if (!held.readMs || nowMs - held.readMs >= ANSWERS_MS)
     {
-        ReadAnswers(botAI, hold.type, held);
+        held.answers = ReadyAnswers(botAI, hold.type);
         held.readMs = std::max<uint32>(nowMs, 1);
     }
 
@@ -227,10 +230,10 @@ bool BreaksFree(PlayerbotAI* botAI, uint64 frees, uint32 cooldownMs)
     facts.endsByHit = !bot->getAttackers().empty() && GroupClaims::BreaksByDamage(info);
     facts.dispelComes = GroupClaims::SeenDispel(botAI, bot, info->Dispel);
     facts.selfLiveS = Live::Of(botAI, bot).liveS;
-    facts.selfTool = held.selfTool;
-    facts.selfAnswer = held.selfAnswer;
-    facts.mateAnswer = held.mateAnswer;
-    if (held.mateAnswer && !facts.movementOnly)
+    facts.selfTool = held.answers.selfTool;
+    facts.selfAnswer = held.answers.selfAnswer;
+    facts.mateAnswer = held.answers.mateAnswer;
+    if (held.answers.mateAnswer && !facts.movementOnly)
         facts.mateLiveS = MateLives(botAI);
     facts.fleeing = Awareness::Moments(botAI).fleeing;
     facts.shortTool = cooldownMs <= SHORT_TOOL_MS;

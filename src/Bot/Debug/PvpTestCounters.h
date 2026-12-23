@@ -220,7 +220,43 @@ struct PvpTestCcCounters
     /* VG4: ms on a target under healing */ \
     X(TargetHealedMs, "targetHealedMs") \
     /* VG4: targets taken again within 5 s of leaving them */ \
-    X(TargetReturns, "targetReturns")
+    X(TargetReturns, "targetReturns") \
+    /* VR8: deaths of the bot */ \
+    X(SvDeaths, "svDeaths") \
+    /* VR8: of them with an own answer ready and usable for 0.5 s or more while it lived under 4 s */ \
+    X(SvDeathsReady, "svDeathsReady") \
+    /* VR8: how long that answer had been due at those deaths, summed */ \
+    X(SvReadyMs, "svReadyMs") \
+    /* VR8: deaths in a loss of control over 2 s with a breaker ready */ \
+    X(SvDeathsHeld, "svDeathsHeld") \
+    /* VR8: the seconds to live read 3 s before a death x10, 30 s at most, summed */ \
+    X(SvLive3, "svLive3") \
+    /* VR8: those readings */ \
+    X(SvLive3N, "svLive3N") \
+    /* VR8: the same 6 s before a death */ \
+    X(SvLive6, "svLive6") \
+    /* VR8: those readings */ \
+    X(SvLive6N, "svLive6N") \
+    /* VR8: big answers pressed */ \
+    X(SvBig, "svBig") \
+    /* VR8: of them with no enemy player at the bot and no hit in the 3 s after */ \
+    X(SvBigIdle, "svBigIdle") \
+    /* VR8: the health percent at those presses, summed */ \
+    X(SvBigHealth, "svBigHealth") \
+    /* VR8: other own answers pressed (no heal of a healer) */ \
+    X(SvSmall, "svSmall") \
+    /* VR8: losses of control over 3 s suffered */ \
+    X(SvHeld, "svHeld") \
+    /* VR8: of the breaks (trinket, racials) those of a hold the watch saw */ \
+    X(SvBreaks, "svBreaks") \
+    /* VR8: of them with nobody of the group under 6 s to live */ \
+    X(SvBreaksIdle, "svBreaksIdle") \
+    /* VR8: deaths of a mate in reach */ \
+    X(SvMateDeaths, "svMateDeaths") \
+    /* VR8: of them with a protection of the bot ready while the mate lived under 4 s */ \
+    X(SvMateReady, "svMateReady") \
+    /* VR8: ms in combat beyond 35 yd or out of sight of the own healer */ \
+    X(SvFarMs, "svFarMs")
 
 enum class TacticCounter : uint8
 {
@@ -242,6 +278,36 @@ constexpr std::array<char const*, PVPTEST_TACTIC_COUNT> PVPTEST_TACTIC_NAMES = {
 // The executed actions of the notice categories, in the order of PlayerbotAI.h's SkillNoticeCounters
 constexpr uint32 PVPTEST_NOTICE_CATEGORY_COUNT = 6;
 
+// PvP survival VR8: what SurvivalWatch remembers of the last seconds of a bot in a counted match
+struct PvpTestSurvivalState
+{
+    static constexpr uint32 SAMPLE_MS = 250;
+    static constexpr uint32 SAMPLES = 28;  // 7 s
+    static constexpr uint32 MATES = 4;
+
+    struct Mate
+    {
+        uint64 guid = 0;
+        uint32 readyMs = 0;  // since when a protection was ready for it in danger; 0: not
+        bool alive = false;
+    };
+
+    uint32 lastMs = 0;
+    std::array<float, SAMPLES> liveS{};
+    uint32 count = 0;       // samples since the bot last stood up
+    uint32 readySince = 0;  // since when an own answer was due and ready; 0: not
+    uint32 heldSpell = 0;   // the loss of control on the bot
+    uint32 heldSince = 0;
+    float heldLeftS = 0.0f;
+    bool heldCounted = false;
+    bool breakerReady = false;
+    float leastS = 0.0f;  // the shortest life of the group at the last sample
+    uint32 bigMs = 0;     // a big press whose next 3 s are watched
+    bool bigNeeded = false;
+    bool dead = false;
+    std::array<Mate, MATES> mates{};
+};
+
 // One bot's counters while a harness match runs: made by PlayerbotAI::SetPvpTestCounting(true), zeroed at each start
 // and kept until logout, so a bot that never counts carries only the pointer. Read through
 // PlayerbotAI::GetPvpTestCounters.
@@ -250,6 +316,7 @@ struct PvpTestCounterBlock
     std::array<uint32, PVPTEST_NOTICE_CATEGORY_COUNT> Executed{};
     PvpTestCcCounters Cc;
     std::array<uint32, PVPTEST_TACTIC_COUNT> Tactics{};
+    PvpTestSurvivalState Survival;
 };
 
 #endif

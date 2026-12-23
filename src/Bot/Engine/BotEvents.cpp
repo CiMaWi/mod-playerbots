@@ -20,6 +20,7 @@
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SurvivalWatch.h"
 #include "ThreatManager.h"
 #include "Unit.h"
 
@@ -141,7 +142,11 @@ public:
         if (Player const* const player = unit->ToPlayer())
         {
             if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
+            {
                 botAI->Notify(BotEvents::Died);
+                if (botAI->IsPvpTestCounting())
+                    SurvivalWatch::Died(botAI);
+            }
             NotifyGroup(player, BotEvents::AllyHurt);
         }
 
