@@ -200,34 +200,51 @@ void TestRelic()
     }
 }
 
-// Whoever follows the stops arrives, from every stop to every other, and never has far to the next
+// Whoever follows the stops arrives, from everywhere to everywhere, and is never sent to search far
 void TestWays()
 {
     using namespace Wintergrasp;
+    std::vector<Point> places = {{5440, 2841}, {5392, 2708}, {5352, 2841}, {5234, 2841}, {5100, 2300}, {4315, 2408}};
+    for (Stop const& stop : WAY_STOPS)
+        places.push_back(stop.At);
+    for (Way const& way : WAYS)
+    {
+        Point const& from = WAY_STOPS[way.From].At;
+        Point const& to = WAY_STOPS[way.To].At;
+        places.push_back({(from.X + to.X) / 2, (from.Y + to.Y) / 2});
+    }
+
     bool allArrive = true;
     bool allNear = true;
-    for (Stop const& from : WAY_STOPS)
-        for (Stop const& to : WAY_STOPS)
+    for (Point const& from : places)
+        for (Point const& to : places)
         {
-            Point at = from.At;
+            constexpr int most = 200;
+            constexpr float stride = 60.0f;
+            constexpr float farthest = 480.0f;
+            Point at = from;
             FarWalk walk;
             int steps = 0;
-            constexpr int most = 1000;
-            constexpr float stride = 10.0f;
-            while (std::optional<Stop> const next = walk.Next(at, to.At))
+            for (; steps < most && Straight(at, to) > stride; ++steps)
             {
-                float const yards = Straight(at, next->At);
-                allNear = allNear && yards <= 480.0f;
+                std::optional<Stop> const next = walk.Next(at, to);
+                Point const& goal = next ? next->At : to;
+                float const yards = Straight(at, goal);
+                allNear = allNear && yards <= farthest;
                 float const part = std::min(1.0f, stride / yards);
-                at = {at.X + (next->At.X - at.X) * part, at.Y + (next->At.Y - at.Y) * part};
-                if (++steps > most)
-                    break;
+                at = {at.X + (goal.X - at.X) * part, at.Y + (goal.Y - at.Y) * part};
             }
-            allArrive = allArrive && steps <= most;
+            allArrive = allArrive && steps < most;
         }
     Check(allArrive, "the stops lead from everywhere to everywhere");
-    Check(allNear, "the next stop is near enough to search for");
+    Check(allNear, "what is searched for is near enough");
     Check(!FarWalk().Next({4949, 2432}, {4990, 2540}), "a near place needs no stop");
+
+    FarWalk walk;
+    std::optional<Stop> const first = walk.Next({4391, 3304}, {4949, 2432});
+    walk.Lose();
+    std::optional<Stop> const second = walk.Next({4391, 3304}, {4949, 2432});
+    Check(first && second && first->At.X != second->At.X, "a stop without a way is given up for another");
 }
 }  // namespace
 

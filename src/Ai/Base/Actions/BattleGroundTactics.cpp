@@ -2190,7 +2190,7 @@ std::optional<Position> BGTactics::WsgTaskGoal(BgSide::Task const& task)
 
 void BGTactics::WaitForCompany(BgSide::Point const& at)
 {
-    constexpr float above = 30.0f;
+    constexpr float above = 5.0f;  // higher up are the roofs of caves
     PositionInfo pos;
     pos.Set(at.X, at.Y, bot->GetMap()->GetHeight(at.X, at.Y, bot->GetPositionZ() + above), bot->GetMapId());
     AI_VALUE(PositionMap&, "position")["bg objective"] = pos;

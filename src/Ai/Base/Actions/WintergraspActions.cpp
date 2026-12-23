@@ -308,7 +308,11 @@ bool WarTaskAction::GoTo(Point const& at, float near)
     std::optional<Wintergrasp::Stop> const stop = _farWalk.Next(At(*mover), at);
     Point const& to = stop ? stop->At : at;
     bool const goes = MoveTo(bot->GetMapId(), to.X, to.Y, stop ? stop->Z : Wintergrasp::FloorAt(*bot->GetMap(), at));
-    _searchFailedMs = !goes && lastSearch.nodeLimit ? now : 0;
+    bool const isLost = !goes && lastSearch.nodeLimit;
+    _searchFailedMs = isLost ? now : 0;
+    if (isLost)
+        _farWalk.Lose();
+
     return goes;
 }
 

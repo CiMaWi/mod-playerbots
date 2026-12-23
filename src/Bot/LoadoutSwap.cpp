@@ -593,7 +593,8 @@ bool ConvergeWhenAble(Player* bot, uint8_t group)
     if (step == SwapStep::Swap)
         QueueConverge(bot);
 
-    return step != SwapStep::Defer && step != SwapStep::Wait;
+    // A queued swap may yet meet a fight, so it is asked about again
+    return step != SwapStep::Defer && step != SwapStep::Wait && step != SwapStep::Swap;
 }
 
 void OnMapChanged(Player* bot)

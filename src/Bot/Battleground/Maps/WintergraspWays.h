@@ -158,48 +158,59 @@ public:
     // The stop to go to next; none where the place itself is near enough to be searched for
     std::optional<Stop> Next(Point const& from, Point const& to)
     {
-        constexpr float searchable = 350.0f;
         constexpr float reached = 25.0f;
-        constexpr float moved = 50.0f;     // another place than before
-        constexpr float carried = 600.0f;  // risen at a graveyard, or thrown off the way
-        if (Straight(from, to) <= searchable)
+        constexpr float moved = 100.0f;  // another place than before
+        if (Straight(from, to) <= SEARCHABLE)
         {
             _heading.reset();
             return {};
         }
 
-        if (!_heading || Straight(_to, to) > moved || Straight(from, WAY_STOPS[*_heading].At) > carried)
+        // Also who rose at a graveyard far off the way
+        if (!_heading || Straight(_to, to) > moved || Straight(from, WAY_STOPS[*_heading].At) > NEXT_STOP)
             Choose(from, to);
 
-        while (Straight(from, WAY_STOPS[*_heading].At) <= reached)
+        while (!_isPastLast && Straight(from, WAY_STOPS[*_heading].At) <= reached)
         {
-            // The place is straight ahead of the last stop
             if (*_heading == _last)
-                return {};
-
-            _heading = After(*_heading);
+                _isPastLast = true;
+            else
+                _heading = After(*_heading);
+            _lost.reset();
         }
 
-        return WAY_STOPS[*_heading];
+        // From the last stop straight to the place
+        return _isPastLast ? std::nullopt : std::optional(WAY_STOPS[*_heading]);
+    }
+
+    // No way to the stop was found: another one is chosen
+    void Lose()
+    {
+        _lost = _heading;
+        _heading.reset();
     }
 
 private:
+    static constexpr float SEARCHABLE = 350.0f;
+    static constexpr float NEXT_STOP = 450.0f;
+
     void Choose(Point const& from, Point const& to)
     {
         constexpr float bends = 1.3f;  // a walked way against the straight line
-        constexpr float nextStop = 450.0f;
+        // Where nothing better is left, a stop too far off will do
         constexpr float farOff = 10000.0f;
         WayTable const& yards = WayYards();
         float shortest = std::numeric_limits<float>::infinity();
         _to = to;
+        _isPastLast = false;
         for (std::size_t first = 0; first < STOPS; ++first)
         {
             float const toFirst = Straight(from, WAY_STOPS[first].At);
-            // Far off every way, any stop will do
-            float const onWay = bends * toFirst + (toFirst > nextStop ? farOff : 0.0f);
+            float const onWay = bends * toFirst + (toFirst > NEXT_STOP || _lost == first ? farOff : 0.0f);
             for (std::size_t last = 0; last < STOPS; ++last)
             {
-                float const way = onWay + yards[first][last] + bends * Straight(WAY_STOPS[last].At, to);
+                float const toPlace = Straight(WAY_STOPS[last].At, to);
+                float const way = onWay + yards[first][last] + bends * toPlace + (toPlace > SEARCHABLE ? farOff : 0.0f);
                 if (way >= shortest)
                     continue;
 
@@ -222,6 +233,9 @@ private:
                 continue;
 
             StopId const other = way.From == stop ? way.To : way.From;
+            if (other == _lost)
+                continue;
+
             if (float const whole = way.Yards + yards[other][_last]; whole < shortest)
             {
                 shortest = whole;
@@ -234,7 +248,9 @@ private:
 
     Point _to;
     std::optional<StopId> _heading;
+    std::optional<StopId> _lost;
     StopId _last = GATE;
+    bool _isPastLast = false;
 };
 }  // namespace BgSide::Wintergrasp
 
