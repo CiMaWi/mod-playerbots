@@ -234,6 +234,10 @@ void TestMeeting()
 {
     auto const turns = [](int ours, int theirs, uint8_t margin, bool before = false, bool fights = false)
     { return GivesWay({ours, theirs, fights}, margin, before); };
+    auto const crowds = [](Point const& at) { return Crowd{static_cast<uint8_t>(at.X > 100 ? 4 : 1)}; };
+    Check(BackTo({0, 0}, 3, {{30, 0}, {-90, 0}, {-60, 0}}, crowds)->X == -60, "back to the nearest out of the meeting");
+    Check(!BackTo({60, 0}, 3, {{120, 0}, {70, 0}}, crowds), "not to people who stand among more");
+    Check(!BackTo({0, 0}, 3, {{-300, 0}}, crowds), "nor across the whole map");
     Check(turns(1, 2, 1) && turns(3, 5, 2), "it turns back before more than it can take on");
     Check(!turns(2, 2, 1) && !turns(3, 4, 2), "even, or fewer than the margin, it goes on");
     Check(turns(3, 4, 2, true) && !turns(4, 4, 2, true), "once back it stays until they are as many");
