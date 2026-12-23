@@ -75,6 +75,7 @@
 #include "PopulationPolicy.h"
 #include "Position.h"
 #include "PvpFlag.h"
+#include "PvpTestFight.h"
 #include "RaceMgr.h"
 #include "Random.h"
 #include "RandomPlayerbotFactory.h"
@@ -4899,6 +4900,11 @@ void RandomPlayerbotMgr::NoteArenaGroupReady(Player* captain, Player* busyMember
 
 bool RandomPlayerbotMgr::ArenaOnlyOnMatchMap(Player* bot)
 {
+    // A forced open-world fight of the test harness is a match, too: its fighters need their combat strategies
+    PvpTestFightTable const& fights = PvpTestFightStats::Instance().Table();
+    if (fights.Running() && fights.Has(bot->GetGUID().GetRawValue()))
+        return true;
+
     if (!bot->InBattleground() || !bot->IsInWorld())
         return false;
 
