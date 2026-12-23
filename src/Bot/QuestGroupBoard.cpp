@@ -271,6 +271,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
                     EraseMapping(_state->memberGroup, it->first, group);
                     _state->DropWork(it->first);
                     entry.stop.members.erase(it->first);
+                    entry.events.Gone(it->first);
                     it = entry.members.erase(it);
                 }
                 else
@@ -299,7 +300,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         if (!own.since)
         {
             own.since = std::max<uint32>(getMSTime(), 1);
-            own.heldEnds = entry.stopEnds;  // WS17c: a stop that ended before it came is not its row
+            entry.events.Came(member);  // WS17c: a stop that ended before it came is not its row
         }
         // WS13b: who is away, by the writer's view of the members it judges; a change marks the plan old, and a member
         // back is waited for again at its next absence
@@ -361,13 +362,7 @@ QuestGroupBoard::Share QuestGroupBoard::Write(uint32 group, uint64 member, std::
         if (Published const* published = entry.published.get())
         {
             own.asked = published->version;
-            own.askedWaits = published->waits;
-            own.askedMoves = published->moves;
-            own.askedWaitNode = published->lastWaitNode;
-            own.askedWaitCount = published->lastWaitCount;
-            own.askedEnds = published->stopEnds;
-            own.askedEndNode = published->lastEndNode;
-            own.askedEndCode = published->lastEndCode;
+            own.askedEvents = published->events;
             own.askedAway = false;
             for (size_t i = 0; i < published->roster.size() && i < published->shares.size(); ++i)
                 if (published->roster[i] == member)
@@ -653,27 +648,21 @@ void QuestGroupBoard::Publish(uint32 group, uint64 job, uint64 token, bool movin
     {
         // The wait ended (the hold's `waited`): this plan left the members waited for out
         entry.moving = false;
-        ++entry.moves;
+        entry.events.Move();
     }
     else if (published->wait && !entry.moving && entry.stop.hold.WaitFromMs() &&
              entry.stop.hold.WaitFromMs() != waitBefore)
     {
         // A wait's first plan: the hold started its clock; a plan of the same wait keeps it (its members wrote its row)
         ++entry.waits;
-        entry.waitNode = published->waitNode;
-        entry.waitCount = published->wait;
         // A member away in it writes no wait row
+        std::vector<uint64> away;
         for (size_t i = 0; i < published->roster.size() && i < 8; ++i)
             if ((published->away >> i) & 1)
-                entry.members[published->roster[i]].heldWaits = entry.waits;
+                away.push_back(published->roster[i]);
+        entry.events.Wait(published->waitNode, published->wait, away);
     }
-    published->waits = entry.waits;
-    published->moves = entry.moves;
-    published->lastWaitNode = entry.waitNode;
-    published->lastWaitCount = entry.waitCount;
-    published->stopEnds = entry.stopEnds;
-    published->lastEndNode = entry.endNode;
-    published->lastEndCode = entry.endCode;
+    published->events = entry.events.Last();
     // WS13d: the shares this plan names wait for holder and recipient to stand together (GiveShares), in place of the
     // older plan's; a quest a member was offered once in this group is not shared to it again
     std::vector<State::PendingShare>& pending = _state->pendingShares;
@@ -950,31 +939,10 @@ QuestGroupBoard::Took QuestGroupBoard::Taken(uint64 member, uint32 firstNode)
     {
         took.version = state.held;
         took.node = firstNode;
-        // WS13b: a present member writes each wait and each move once, also one whose plans skipped them
-        if (state.askedWaits > state.heldWaits)
-        {
-            if (!state.askedAway)
-            {
-                took.wait = std::max<uint32>(state.askedWaitCount, 1);
-                took.waitNode = state.askedWaitNode;
-            }
-            state.heldWaits = state.askedWaits;
-        }
-        if (state.askedMoves > state.heldMoves)
-        {
-            took.moved = !state.askedAway;
-            state.heldMoves = state.askedMoves;
-        }
-        // WS17c: the held stop over, once per present member (the last end since its last take)
-        if (state.askedEnds > state.heldEnds)
-        {
-            if (!state.askedAway)
-            {
-                took.stopOverNode = state.askedEndNode;
-                took.stopOverCode = state.askedEndCode;
-            }
-            state.heldEnds = state.askedEnds;
-        }
+        // WS13b, WS17c: a present member writes each stop over, wait and move once, also one whose plans skipped them
+        if (!state.askedAway)
+            took.events = entry->second.events.Rows(member, state.heldEvents, state.askedEvents);
+        state.heldEvents = state.askedEvents;
     }
     return took;
 }

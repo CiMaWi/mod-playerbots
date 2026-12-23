@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "QuestGroupEvents.h"
 
 class ChatHandler;
 class Group;
@@ -77,20 +78,15 @@ public:
         uint32 version = 0;
     };
     // A member's take of the plan its newest job made: the version it holds now and its first stop's node; version 0
-    // when the plan was made from no newer share than the one it held. `wait`: the plan is the first of a wait (WS13b:
-    // nobody present has work at its first stop, `waitNode`, while away members do), the members waited for; `moved`:
-    // the plan that ended a wait by leaving the members waited for out. WS17c: `stopOverNode`, the group's held stop
-    // that ended since the member's last take (QuestGroupRules::Hold), and why (`stopOverCode`, StopEnd's code; 0:
-    // none)
+    // when the plan was made from no newer share than the one it held. `events`: what the member writes of the group's
+    // events since its last take (QuestGroupEvents.h). A wait: nobody present has work at its first stop while away
+    // members do (WS13b); moved: the plan that ended a wait by leaving the members waited for out; the stops over: the
+    // group's held stops that ended (WS17c, QuestGroupRules::Hold)
     struct Took
     {
         uint32 version = 0;
         uint32 node = 0;
-        uint32 wait = 0;
-        uint32 waitNode = 0;
-        bool moved = false;
-        uint32 stopOverNode = 0;
-        uint8 stopOverCode = 0;
+        Planner::QuestGroupRules::EventRows events;
     };
 
     // The member's map thread, as its goals job goes out (WS.34): keeps copies of its inputs as its newest; at its own
