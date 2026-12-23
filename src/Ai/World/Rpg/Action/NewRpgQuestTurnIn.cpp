@@ -140,6 +140,12 @@ bool NewRpgDoQuestAction::DoCompletedQuest(NewRpgInfo::DoQuest& data)
                    : Planner::QuestExec::Step{Act::NoPlace};
         if (next.act != Act::TurnIn)
         {
+            // The ender may be one that the bot calls to itself, once a fight is over
+            if (bot->IsInCombat())
+                return false;
+            botAI->rpgMemos.callLookAt = 0;
+            if (CallQuestPerson())
+                return true;
             // No ender on this map (no_place), or every one tried (no_ender): the hook writes the QuestFail row
             RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = Planner::QuestExec::EndWord(next)});
             return true;
