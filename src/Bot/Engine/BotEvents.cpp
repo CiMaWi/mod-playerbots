@@ -8,6 +8,7 @@
 
 #include "Awareness.h"
 #include "Creature.h"
+#include "EnemyPicture.h"
 #include "FoodActions.h"
 #include "Group.h"
 #include "ItemUsable.h"
@@ -177,11 +178,12 @@ public:
             botAI->Notify(BotEvents::EnemyCast);
     }
 
-    // Item use and awareness hear every cast and cancel
+    // Item use, awareness and the enemy picture hear every cast; item use every cancel
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
     {
         ItemUse::OnSpellCast(spell, caster);
         Awareness::OnSpellCast(spell, caster);
+        EnemyPicture::OnSpellCast(spell, caster);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override

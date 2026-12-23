@@ -25,6 +25,7 @@
 #include "BotTravel.h"
 #include "BotWatch.h"
 #include "EarnFeed.h"
+#include "EnemyPicture.h"
 #include "BridgeNameIndex.h"
 #include "CcTacticStrategy.h"
 #include "CombatRecord.h"
@@ -445,6 +446,7 @@ public:
         NoteFakeKickCast(player, spell);
         // awareness-4 AU60d: a kiting step's cast went off (Steer `kite end`)
         Steering::NoteCastDone(player, spell);
+        EnemyPicture::OnSpellGo(player, spell);
     }
 
     void OnPlayerVictimRewardAfter(Player* player, Player* victim, uint32& /*killerTitle*/, int32& /*victimRank*/,

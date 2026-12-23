@@ -1,0 +1,84 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_ENEMYPICTURE_H
+#define PLAYERBOTS_ENEMYPICTURE_H
+
+#include "Define.h"
+#include "EnemyPictureRules.h"
+#include "ObjectGuid.h"
+
+class Player;
+class PlayerbotAI;
+class Spell;
+class SpellInfo;
+class Unit;
+
+// Class matchups VM2: what a bot knows about an enemy player, from what the server showed it. The only code that
+// touches the enemy for it: what is shown now (form, weapon, buffs, the running cast) is read when asked, what was
+// seen before is noted at the cast. Nothing hidden is read: no talent, cooldown, power or AI of the enemy. Everything
+// runs on the enemy's map thread. An enemy the bot is not shown now still answers from what was seen
+namespace EnemyPicture
+{
+// The match or the map the memory belongs to; another one starts empty
+struct Place
+{
+    uint32 mapId = 0;
+    uint32 instanceId = 0;
+    bool running = false;  // a match after its doors opened, always true elsewhere
+
+    bool operator==(Place const&) const = default;
+};
+
+struct Store
+{
+    Place place;
+    EnemyPictureRules::Memory memory;
+};
+
+// A cast went off. Before its effects (OnPlayerSpellCast): a spell that hides its caster, seen while it still is.
+// After them (AllSpellScript::OnSpellCast): every other cast of a player or its pet, and the lock of an interrupt
+void OnSpellGo(Player* caster, Spell const* spell);
+void OnSpellCast(Spell const* spell, Unit* caster);
+
+// Whether the server shows the enemy to the bot now
+bool Shown(Player* bot, Unit* enemy);
+
+// The kinds of tool (EnemyPictureRules::Tool) an enemy player has, may have ready, and has spent. Creatures and pets:
+// nothing
+EnemyPictureRules::Kinds KindsOf(PlayerbotAI* botAI, Unit* enemy);
+// When a tool of the kind seen used is back
+EnemyPictureRules::Back BackOf(PlayerbotAI* botAI, Unit* enemy, uint32 kind);
+EnemyPictureRules::Style StyleOf(PlayerbotAI* botAI, Unit* enemy);
+// EnemyPictureRules::PHYSICAL, MAGIC or both; 0 for a creature
+uint8 HurtsOf(PlayerbotAI* botAI, Unit* enemy);
+// The schools locked by an interrupt the bot saw, a mask
+uint8 LockedSchools(PlayerbotAI* botAI, Unit* enemy);
+
+struct Heals
+{
+    bool friendSeen = false;  // healed another one, at any time of the match
+    bool seen = false;        // a heal was seen at all: the two below hold
+    uint32 agoMs = 0;
+    ObjectGuid receiver;
+};
+Heals HealsSeen(PlayerbotAI* botAI, Unit* enemy);
+
+// Its cast bar, when it is shown
+struct Cast
+{
+    SpellInfo const* info = nullptr;  // null: none
+    uint32 castMs = 0;
+    uint32 elapsedMs = 0;
+    ObjectGuid target;
+};
+Cast RunningCast(PlayerbotAI* botAI, Unit* enemy);
+
+// Whether it shows a big damage buff
+bool ShownBurst(PlayerbotAI* botAI, Unit* enemy);
+}  // namespace EnemyPicture
+
+#endif
