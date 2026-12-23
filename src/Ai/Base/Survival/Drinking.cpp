@@ -37,7 +37,6 @@ constexpr uint32 NO_DRINK_MS = 10000;  // the bags are asked again after this
 constexpr uint32 HIT_MS = 1000;
 constexpr uint32 STEP_MS = 200;  // the look of a waiting or seated bot
 constexpr float MELEE_YARDS = 8.0f;
-constexpr float SHOT_YARDS = 35.0f;
 constexpr float CORNER_SECONDS = 1.5f;  // the way round what hides the bot
 constexpr float BUSY_YARDS = 20.0f;     // an enemy busy with another comes along only from this near ...
 constexpr float BUSY_SECONDS = 4.0f;    // ... and lets go of him first
@@ -90,10 +89,11 @@ void ReadEnemies(PlayerbotAI* botAI, DrinkRules::Facts& facts)
         // the drink ends when he comes after all, which costs seconds; waiting until all are far away costs the drink
         if (!aims && !sees && (PlayerbotAI::IsHeal(enemy) || yards > BUSY_YARDS))
             continue;
-        facts.enemyOn = facts.enemyOn || (aims && (yards < MELEE_YARDS || (ranged && sees && yards < SHOT_YARDS)));
-        float seconds =
-            std::max(yards - (ranged ? SHOT_YARDS : MELEE_YARDS), 0.0f) / std::max(enemy->GetSpeed(MOVE_RUN), 1.0f);
-        seconds += (sees ? 0.0f : CORNER_SECONDS) + (aims ? 0.0f : BUSY_SECONDS);
+        facts.enemyOn = facts.enemyOn || (aims && yards < MELEE_YARDS);
+        // behind the corner a shooter has to come round it, from as far as he stands
+        float const way = std::max(yards - (ranged ? 0.0f : MELEE_YARDS), 0.0f);
+        float const seconds =
+            way / std::max(enemy->GetSpeed(MOVE_RUN), 1.0f) + CORNER_SECONDS + (aims ? 0.0f : BUSY_SECONDS);
         facts.enemySeconds = std::min(facts.enemySeconds, seconds);
     }
 }
