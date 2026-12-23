@@ -17,6 +17,7 @@
 #include "ClassReagentTypes.h"
 #include "PlaceMemoryState.h"
 #include "ProfessionRules.h"
+#include "RecipeTerms.h"
 #include "RouteRules.h"
 #include "StrengthTypes.h"
 #include "TraitRules.h"
@@ -236,6 +237,8 @@ struct Snapshot
     // (the rungs a trainer teaches, by skill then cap); the tools' vendors are the upkeep index's Tool offers (WR5b)
     std::optional<ProfessionRules::BotProfessions> person;
     std::vector<ProfessionRung> ladders;
+    // WPC41: the bot's rank with each faction a recipe item names (RecipeIndex::StandingFactions), sorted by faction
+    std::vector<Recipes::Standing> standings;
 
     // What a gatherer knows of its zone's spawn points (WR13d, GatherLive.cpp FillGatherSight; a herbalist or miner
     // only): those within its sight (the map's visibility range) that hold a node, and those within it that hold none
@@ -278,7 +281,8 @@ struct Snapshot
                gatherRefused.capacity() * sizeof(WorldTravel::SightPoint) +
                places.memory.places.capacity() * sizeof(GatherPlaces::Place) +
                places.memory.waiting.capacity() * sizeof(GatherPlaces::Waiting) +
-               ladders.capacity() * sizeof(ProfessionRung) + materials.capacity() * sizeof(MaterialHeld) +
+               standings.capacity() * sizeof(Recipes::Standing) + ladders.capacity() * sizeof(ProfessionRung) +
+               materials.capacity() * sizeof(MaterialHeld) +
                (knownClassSpells.capacity() + knownRidingSpells.capacity() + canLearnClassSpells.capacity() +
                 canLearnRidingSpells.capacity() + offListMetClassSpells.capacity()) *
                    sizeof(std::uint64_t);

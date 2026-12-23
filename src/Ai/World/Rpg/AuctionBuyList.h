@@ -159,16 +159,18 @@ std::vector<BuyLine> PathLines(MaterialList const& materials, std::uint8_t aucti
 // SkillPathRules.h AuctionRecipeCopper) is one unit of a path line whose worth is the fee the path counted: the climb
 // it chose pays that much for the recipe, so the bot pays up to it at its need factor, as for a material the auction
 // alone sells (PathLine with no other way). No line for a rank or a trainer's recipe (no item), nor for a recipe the
-// bot knows by now (known(spell)), whose item it holds (held(item): bags, bank and mail) or that a spawned vendor
-// stocks (vendor(item) > 0: the shop buys it, WR14b). payout(item): a unit's vendor payout in copper
-template <typename PurchaseList, typename Kind, typename Known, typename Held, typename Payout, typename Vendor>
+// bot knows by now (known(spell)), whose item it holds (held(item): bags, bank and mail), whose item asks a standing
+// it lacks (usable(item) false, WPC41: the core refuses its use, whoever sold it) or that a spawned vendor stocks for
+// gold alone (vendor(item) > 0: the shop buys it, WR14b). payout(item): a unit's vendor payout in copper
+template <typename PurchaseList, typename Kind, typename Known, typename Held, typename Usable, typename Payout,
+          typename Vendor>
 std::vector<BuyLine> RecipeLines(PurchaseList const& needs, Kind learnKind, CopperWeight weight, Known const& known,
-                                 Held const& held, Payout const& payout, Vendor const& vendor)
+                                 Held const& held, Usable const& usable, Payout const& payout, Vendor const& vendor)
 {
     std::vector<BuyLine> lines;
     for (auto const& need : needs)
         if (need.kind == learnKind && need.item && need.copper && !known(need.spell) && !held(need.item) &&
-            !vendor(need.item))
+            usable(need.item) && !vendor(need.item))
             lines.push_back(PathLine(need.item, 1, need.copper, 0, weight, payout(need.item), 0));
     return lines;
 }

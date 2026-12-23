@@ -41,6 +41,7 @@
 #include "PortableRandom.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "RecipeTerms.h"
 #include "SessionRules.h"
 #include "SkillPathBridge.h"
 #include "SkillPathRules.h"
@@ -1285,12 +1286,143 @@ void CheckAuctionRecipes()
           "EC20: the path's need names the pattern at the house's price: " + Describe(path));
 
     World sold = world;
-    sold.recipes[5].items = {{PATTERN, 1, 400}};
+    sold.recipes[5].items = {{PATTERN, 1, 400, 1}};
     RecipeIndex const soldIndex = sold.Index();
     PathWorld vendor = WorldOf(soldIndex, sold);
     vendor.market = Market::View{snapshot, {}, {}, {}};
     std::optional<Option> const shop = helmOption(Weigher(bot, vendor));
     Check(shop && shop->fee == 400, "control: a vendor-sold pattern keeps the vendor's price (400), not the house's");
+}
+
+// WPC41 (WPC.41): "a vendor sells it" means this bot can buy it there. The world of CheckAuctionRecipes with the helm's
+// sources and the bot's standing varied; each invariant's negative control is the fault that breaks it
+void CheckRecipeTerms()
+{
+    constexpr std::uint32_t PATTERN = 9500;
+    constexpr std::uint32_t SECOND = 9501;
+    constexpr std::uint32_t FACTION = 529;
+    constexpr std::uint32_t OTHER_FACTION = 609;
+    constexpr std::uint32_t HONORED = 5;
+    constexpr std::uint32_t PRICE = 400;
+    constexpr std::uint32_t LISTED = 150;
+    RecipeSource const asks{PATTERN, 1, PRICE, 1, 0, 0, FACTION, HONORED};
+    RecipeSource const tokens{PATTERN, 1, PRICE, 0, 0, 1, 0, 0};
+    RecipeSource const houseAsks{PATTERN, 0, PRICE, 0, 0, 0, FACTION, HONORED};
+    std::vector<Recipes::Standing> const friendly = {{FACTION, 4}, {OTHER_FACTION, 7}};
+    std::vector<Recipes::Standing> const honored = {{FACTION, 5}, {OTHER_FACTION, 0}};
+
+    struct Result
+    {
+        bool learned{false};      // the helm's recipe is an option at 100
+        std::uint32_t fee{0};     // its fee there
+        std::uint32_t item{0};    // the item the path's need names, 0 no need
+        std::uint32_t copper{0};  // and its price
+        double recipesHeld{0.0};  // the most a weighed stretch brings by recipes held
+    };
+    auto const run = [&](std::vector<RecipeSource> const& sources, std::vector<Recipes::Standing> const& standings,
+                         std::map<std::uint32_t, std::uint32_t> const& listed, Fault fault = Fault::None,
+                         std::vector<std::uint32_t> const& heldItems = {})
+    {
+        World world = HandWorld();
+        Recipe& helm = world.recipes[5];
+        helm.acquire = helm.trainers = helm.trainerCopper = helm.trainerRank = 0;
+        helm.items = sources;
+        world.sell[HELM] = 500;  // the helm brings something, so a held recipe counts
+        world.items.push_back(Fact(PATTERN));
+        world.items.push_back(Fact(SECOND));
+        world.recipes.push_back(MakeRecipe(SMITH, 9003, 9993, {{THREAD, 1}}, 140, 180, 1500));
+        Trainer(world.recipes.back(), 125, 100);
+        world.items.push_back(Fact(9993));
+        RecipeIndex const index = world.Index();
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        for (auto const& [item, copper] : listed)
+        {
+            snapshot->items[item].typical.unitPrice = copper;
+            snapshot->items[item].typical.basis = AuctionIndex::PriceBasis::Offers;
+        }
+        PathWorld paths = WorldOf(index, world, fault);
+        paths.market = Market::View{snapshot, {}, {}, {}};
+        PathBot bot = HandBot();
+        bot.skills = {{SMITH, 100, 150}, {MINER, 100, 150}};
+        bot.anyStretch = true;
+        bot.standings = standings;
+        bot.recipeItems = heldItems;
+        Result result;
+        for (Option const& option : Weigher(bot, paths).Options(SMITH, 100))
+            if (option.id == R_HELM)
+            {
+                result.learned = true;
+                result.fee = option.fee;
+            }
+        Path const path = Weigh(bot, paths);
+        for (Purchase const& need : path.needs)
+            if (need.spell == R_HELM)
+            {
+                result.item = need.item;
+                result.copper = need.copper;
+            }
+        // a stretch from below the helm's skill brings the recipe as held
+        bot.skills = {{SMITH, 40, 150}, {MINER, 100, 150}};
+        for (Stretch const& stretch : Weigh(bot, paths).weighed)
+            result.recipesHeld = std::max(result.recipesHeld, stretch.brings.recipesHeld);
+        return result;
+    };
+    auto const buys = [](Result const& result, std::uint32_t item, std::uint32_t copper)
+    { return result.learned && result.fee == copper && result.item == item && result.copper == copper; };
+    auto const none = [](Result const& result) { return !result.learned && !result.item; };
+
+    // the vendor asks a standing
+    Check(none(run({asks}, {}, {})) && none(run({asks}, friendly, {})) &&
+              none(run({asks}, friendly, {{PATTERN, LISTED}})),
+          "WPC41: without the standing its item asks the recipe is not in the path, at the vendor or the house");
+    Check(buys(run({asks}, honored, {{PATTERN, LISTED}}), PATTERN, PRICE),
+          "WPC41: with the standing the recipe is in the path at the vendor's price (400)");
+    Check(buys(run({asks}, friendly, {}, Fault::StandingIgnored), PATTERN, PRICE),
+          "control standing_ignored: the rank ignored plans a recipe the vendor refuses (caught)");
+
+    // the vendor takes tokens alone
+    Check(buys(run({tokens}, {}, {{PATTERN, LISTED}}), PATTERN, LISTED) && none(run({tokens}, {}, {})),
+          "WPC41: an item sold only for tokens is bought at the house's price (150), never at the vendor's");
+    Check(buys(run({tokens}, {}, {{PATTERN, LISTED}}, Fault::VendorCount), PATTERN, PRICE),
+          "control vendor_count: the count of vendors plans the token item at the vendor's gold price (caught)");
+
+    // a second item of the same recipe asks nothing
+    RecipeSource const free{SECOND, 0, PRICE};
+    Check(buys(run({asks, free}, friendly, {{SECOND, 500}}), SECOND, 500) &&
+              buys(run({asks, free}, friendly, {{SECOND, PRICE}}), SECOND, PRICE) &&
+              buys(run({asks, free}, honored, {{SECOND, 500}}), PATTERN, PRICE),
+          "WPC41: a second item that asks nothing is bought at the house, at the first one's price too");
+    Check(run({asks, free}, friendly, {{SECOND, PRICE}}, Fault::StandingIgnored).item == PATTERN,
+          "control standing_ignored: the need names the item the bot cannot buy (caught)");
+
+    // an item no vendor sells asks a standing: the house and the bags
+    Check(none(run({houseAsks}, friendly, {{PATTERN, LISTED}})) &&
+              buys(run({houseAsks}, honored, {{PATTERN, LISTED}}), PATTERN, LISTED),
+          "WPC41: an item that asks a standing the bot lacks is not bought at the house; with it, at 150");
+    Result const heldLacks = run({houseAsks}, friendly, {}, Fault::None, {PATTERN});
+    Result const heldHas = run({houseAsks}, honored, {}, Fault::None, {PATTERN});
+    Check(none(heldLacks) && !(heldLacks.recipesHeld > 0.0), "WPC41: nor is it counted when held");
+    Check(heldHas.learned && !heldHas.fee && !heldHas.item && heldHas.recipesHeld > 0.0,
+          "WPC41: held with the standing it is learned for nothing");
+    Result const heldFree = run({houseAsks, free}, friendly, {{SECOND, 500}}, Fault::None, {PATTERN});
+    Check(buys(heldFree, SECOND, 500) && !(heldFree.recipesHeld > 0.0),
+          "WPC41: a held item without its standing does not make the other item's recipe a held one");
+    Result const heldIgnored = run({houseAsks}, friendly, {}, Fault::StandingIgnored, {PATTERN});
+    Check(heldIgnored.learned && heldIgnored.recipesHeld > 0.0,
+          "control standing_ignored: the held item is counted without its standing (caught)");
+
+    // the rows of a path's recipe items (NoteWantedRecipes): one per item that begins or ends
+    Path before;
+    before.needs = {{StepKind::Learn, 1, 100, PATTERN, SMITH}, {StepKind::Rank, 2, 100, 0, SMITH}};
+    Path after;
+    after.needs = {{StepKind::Learn, 3, 200, SECOND, SMITH}, {StepKind::Learn, 4, 200, SECOND, SMITH}};
+    auto const only = [](std::vector<Purchase> const& found, std::uint32_t item)
+    { return found.size() == 1 && found[0].item == item; };
+    Check(only(SkillPathBridge::RecipesNotIn(before, nullptr), PATTERN) &&
+              only(SkillPathBridge::RecipesNotIn(after, &before), SECOND) &&
+              only(SkillPathBridge::RecipesNotIn(before, &after), PATTERN) &&
+              SkillPathBridge::RecipesNotIn(before, &before).empty(),
+          "WPC41: a recipe item is noted once as the path begins to buy it and once as it no longer does");
 }
 
 void CheckHand()
@@ -3037,6 +3169,7 @@ Case RandomCase(std::mt19937& rng)
                 recipe.acquire = 0;
                 recipe.items.push_back({9000 + spell, static_cast<std::uint32_t>(pick(0, 1)),
                                         static_cast<std::uint32_t>(100 * pick(1, 5))});
+                recipe.items.back().goldVendors = recipe.items.back().vendors;
                 if (pick(0, 1))
                     one.bot.recipeItems.push_back(9000 + spell);
             }
@@ -4189,6 +4322,7 @@ int main(int argc, char** argv)
     CheckKnownAboveSkill();
     CheckHand();
     CheckAuctionRecipes();
+    CheckRecipeTerms();
     CheckAbilityGuard();
     CheckDropSources();
     CheckDependencies();

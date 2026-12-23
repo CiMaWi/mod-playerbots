@@ -1020,6 +1020,8 @@ public:
     [[nodiscard]] ServerRates const& Rates() const { return _rates; }
 
     [[nodiscard]] std::vector<Recipe> const& Recipes() const { return _recipes; }
+    // WPC41: the factions its recipe items ask a standing with, once each, sorted
+    [[nodiscard]] std::vector<std::uint32_t> const& StandingFactions() const { return _standingFactions; }
     // The recipe of a spell, or null (a hash lookup: a craft visit reads it at every step)
     [[nodiscard]] Recipe const* RecipeOf(std::uint32_t spell) const
     {
@@ -1546,6 +1548,14 @@ private:
             if (_recipes[i].effect == Effect::Make && _recipes[i].product)
                 _madeBy[_recipes[i].product].push_back(i);
         }
+        _standingFactions.clear();
+        for (Recipe const& recipe : _recipes)
+            for (RecipeSource const& source : recipe.items)
+                if (source.standingFaction)
+                    _standingFactions.push_back(source.standingFaction);
+        std::sort(_standingFactions.begin(), _standingFactions.end());
+        _standingFactions.erase(std::unique(_standingFactions.begin(), _standingFactions.end()),
+                                _standingFactions.end());
         std::sort(_vendors.begin(), _vendors.end(),
                   [](VendorRow const& a, VendorRow const& b) { return a.item < b.item; });
         _vendorAt.clear();
@@ -1581,6 +1591,7 @@ private:
 
     std::vector<Recipe> _recipes;
     std::size_t _derived{0};  // of them, the derived scroll rows (WPC35)
+    std::vector<std::uint32_t> _standingFactions;
     std::vector<Rung> _rungs;
     std::vector<Process> _processes;
     std::vector<ItemFact> _items;

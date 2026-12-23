@@ -123,9 +123,11 @@ enum class Reason : std::uint8_t
     PlaceUnsold,  // a lap begins at a place whose first haul is not sold yet
     PlaceHaul,    // a greedy bot's lap ended (value: its minutes there)
     PlaceSold,    // a sale or a use settled units of a place (value: copper)
-    PlaceStored   // the memory a login found (value: its places)
+    PlaceStored,  // the memory a login found (value: its places)
+    Wanted,       // WPC41: the path taken names a recipe item to buy that the one before did not (value: its price)
+    Settled       // WPC41: the path taken no longer names it: learned, or left out
 };
-constexpr std::size_t REASON_COUNT = 37;
+constexpr std::size_t REASON_COUNT = 39;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "use_soon",       "held_recipe",
     "access",         "income",
@@ -145,7 +147,8 @@ constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "untaken",        "place_paid",
     "place_tried",    "place_unsold",
     "place_haul",     "place_sold",
-    "place_stored",
+    "place_stored",   "wanted",
+    "settled",
 };
 
 constexpr std::string_view ChoiceWord(Choice choice)

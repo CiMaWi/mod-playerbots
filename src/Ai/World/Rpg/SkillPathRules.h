@@ -27,6 +27,7 @@
 #include "MaterialRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "RecipeTerms.h"
 #include "SessionRules.h"
 #include "SkillPathTables.h"
 #include "SkillPathTypes.h"
@@ -76,41 +77,43 @@ constexpr std::uint32_t TOOL_DEPTH = 1;  // a made tool's own tools may be bough
 enum class Fault : std::uint8_t
 {
     None,
-    TakeNonPositive,   // 1: takes the best stretch even when its net worth is not above zero
-    DearerCheaper,     // 2: counts a material's cost with the wrong sign
-    PoorInverted,      // 3: weighs copper less the shorter of gold the bot is
-    AllowGrey,         // 4: counts a grey cast as a point
-    BlockedFree,       // 5: counts a material without a source as free
-    FirstFound,        // 6: takes the first option found, not the cheapest
-    ReserveUncapped,   // 7: reserves what the uses want, not what is held
-    SkillFirst,        // 8: lets the skill crafts claim before the uses
-    IgnoreLock,        // 9: ignores MayLearn
-    OrderTie,          // 10: keeps the order of the recipe list and of the bot's wants
-    NoExpand,          // 11: wants an intermediate the bot makes instead of its inputs
-    ToolFree,          // 12: crafts without the tools the recipe asks for
-    WantsOnly,         // 13: lists as the path's materials only what it wants, not what it holds
-    IgnoreAbility,     // 14: lets a trainer teach a recipe without the abilities its row asks for (WR.27)
-    RatesInverted,     // 15: a skill-up of the server's step gives one point at the step's cost (WR.28)
-    AnyMarket,         // 16: weighs a second gatherer for any market view, whether it prices the gatherer's yields
-    SaleFirst,         // 17: lets the crafts for sale claim the bags before the uses and the skill crafts (WA7b)
-    SaleAtLoss,        // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
-    ClaimTwice,        // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
-    OtherFirst,        // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
-    BoundOff,          // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
-    UnpricedFirstLot,  // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
-    AsksBlind,         // 23: crafts for sale blind to the asks buyers left unbought: what nobody asks for (before
-                       // economy EC19)
-    PerkAnyWorth,      // 24: a perk is claimed whatever its reagents cost (item use WI22e)
-    PerkUnclaimed,     // 25: a perk short of reagents leaves its held ones to the skill crafts (WI22e)
-    PerkUnwanted,      // 26: a perk's lacking reagents are no wants (before WI22e: a spell use claimed nothing)
-    PerkSourceless,    // 27: a perk wants a reagent the bags lack that nothing sells or makes, counted free (before
-                       // the WI22 review fix: the want waited forever)
-    PieceEverySlot,    // 28: every piece of gear worth its materials is made, however many share a slot (EC55a)
-    PieceKept,         // 29: a piece not worth making for itself is no craft for sale either (before EC55a)
-    ResearchUnasked,   // 30: a research cast whatever the asks for what it can find pay (economy EC63)
-    ResearchFound,     // 31: a research cast counts the recipes the bot knows as found again (EC63)
-    ResearchFree,      // 32: a research spell's fee is left out of the comparison (EC63)
-    ResearchUnclaimed  // 33: a research cast takes reagents the path or a use claims (EC63)
+    TakeNonPositive,    // 1: takes the best stretch even when its net worth is not above zero
+    DearerCheaper,      // 2: counts a material's cost with the wrong sign
+    PoorInverted,       // 3: weighs copper less the shorter of gold the bot is
+    AllowGrey,          // 4: counts a grey cast as a point
+    BlockedFree,        // 5: counts a material without a source as free
+    FirstFound,         // 6: takes the first option found, not the cheapest
+    ReserveUncapped,    // 7: reserves what the uses want, not what is held
+    SkillFirst,         // 8: lets the skill crafts claim before the uses
+    IgnoreLock,         // 9: ignores MayLearn
+    OrderTie,           // 10: keeps the order of the recipe list and of the bot's wants
+    NoExpand,           // 11: wants an intermediate the bot makes instead of its inputs
+    ToolFree,           // 12: crafts without the tools the recipe asks for
+    WantsOnly,          // 13: lists as the path's materials only what it wants, not what it holds
+    IgnoreAbility,      // 14: lets a trainer teach a recipe without the abilities its row asks for (WR.27)
+    RatesInverted,      // 15: a skill-up of the server's step gives one point at the step's cost (WR.28)
+    AnyMarket,          // 16: weighs a second gatherer for any market view, whether it prices the gatherer's yields
+    SaleFirst,          // 17: lets the crafts for sale claim the bags before the uses and the skill crafts (WA7b)
+    SaleAtLoss,         // 18: crafts for sale whatever the inputs cost, when the market buys the products at all
+    ClaimTwice,         // 19: lets the other professions keep units the uses and the queue's crafts claimed (WPC31)
+    OtherFirst,         // 20: lets the other professions keep units before the chosen stretch claims its own (WPC31)
+    BoundOff,           // 21: lets the other professions keep every unit their stretches use, past the bound (WPC31)
+    UnpricedFirstLot,   // 22: a climb sells a product no vendor pays for and nobody lists for nothing (before WPC35b)
+    AsksBlind,          // 23: crafts for sale blind to the asks buyers left unbought: what nobody asks for (before
+                        // economy EC19)
+    PerkAnyWorth,       // 24: a perk is claimed whatever its reagents cost (item use WI22e)
+    PerkUnclaimed,      // 25: a perk short of reagents leaves its held ones to the skill crafts (WI22e)
+    PerkUnwanted,       // 26: a perk's lacking reagents are no wants (before WI22e: a spell use claimed nothing)
+    PerkSourceless,     // 27: a perk wants a reagent the bags lack that nothing sells or makes, counted free (before
+                        // the WI22 review fix: the want waited forever)
+    PieceEverySlot,     // 28: every piece of gear worth its materials is made, however many share a slot (EC55a)
+    PieceKept,          // 29: a piece not worth making for itself is no craft for sale either (before EC55a)
+    ResearchUnasked,    // 30: a research cast whatever the asks for what it can find pay (economy EC63)
+    ResearchFound,      // 31: a research cast counts the recipes the bot knows as found again (EC63)
+    ResearchFree,       // 32: a research spell's fee is left out of the comparison (EC63)
+    ResearchUnclaimed,  // 33: a research cast takes reagents the path or a use claims (EC63)
+    VendorCount,        // 34: any vendor that lists a recipe item sells it to the bot, for tokens too (before WPC41)
+    StandingIgnored     // 35: a recipe item's standing is not asked for (before WPC41)
 };
 
 inline char const* FaultWord(Fault fault)
@@ -183,6 +186,10 @@ inline char const* FaultWord(Fault fault)
             return "research_free";
         case Fault::ResearchUnclaimed:
             return "research_unclaimed";
+        case Fault::VendorCount:
+            return "vendor_count";
+        case Fault::StandingIgnored:
+            return "standing_ignored";
         default:
             return "none";
     }
@@ -376,6 +383,7 @@ struct PathBot
     std::vector<std::uint32_t> categoriesHeld;  // totem categories its tools cover
     std::vector<Recipes::ItemCount> held;       // bags and bank
     std::vector<std::uint32_t> recipeItems;     // recipe items held that it has not learned
+    std::vector<Recipes::Standing> standings;   // its rank with the factions recipe items name, sorted (WPC41)
     std::vector<ConsumableWant> consumables;
     std::vector<UseWant> uses;
     // a test's fixture (constraint anypath): every learnable recipe is a milestone and an open stretch is worth one
@@ -730,9 +738,11 @@ public:
         std::uint32_t const itemSkill = ItemRecipeSkill(recipe);
         for (Recipes::RecipeSource const& source : recipe.items)
         {
+            if (!HoldsStanding(source))
+                continue;
             if (_recipeItems.count(source.item))
                 offer(itemSkill, 0);
-            else if (source.vendors && source.buyCopper)
+            else if (CanBuyRecipe(source) && source.buyCopper)
                 offer(itemSkill, source.buyCopper);
             else if (std::uint32_t const listed = AuctionRecipeCopper(source))
                 offer(itemSkill, listed);
@@ -2031,6 +2041,25 @@ private:
         return _world.fault == Fault::IgnoreLock || !_world.mayLearn || _world.mayLearn(spell);
     }
 
+    // WPC41 (RecipeTerms.h): the bot has the standing a recipe item asks, without which it is no use, bought or held
+    [[nodiscard]] bool HoldsStanding(Recipes::RecipeSource const& source) const
+    {
+        return _world.fault == Fault::StandingIgnored ||
+               Recipes::HoldsStanding(
+                   source, [this](std::uint32_t faction) { return Recipes::RankIn(_bot.standings, faction); });
+    }
+
+    // WPC41: a vendor sells the bot the item for gold alone
+    [[nodiscard]] bool CanBuyRecipe(Recipes::RecipeSource const& source) const
+    {
+        if (_world.fault == Fault::VendorCount)
+            return source.vendors != 0;
+        if (_world.fault == Fault::StandingIgnored)
+            return source.goldVendors != 0;
+        return Recipes::CanBuyRecipe(
+            source, [this](std::uint32_t faction) { return Recipes::RankIn(_bot.standings, faction); });
+    }
+
     // What one unit fetches: a vendor's price, or a listing's proceeds where the market pays more (auction house
     // WA7a, PLAN 3.7: the path's income term); the vendor's alone without a market. Kept per item for the weigh
     [[nodiscard]] double Sell(std::uint32_t item) const
@@ -2065,17 +2094,18 @@ private:
     [[nodiscard]] bool HeldRecipe(Recipes::Recipe const& recipe) const
     {
         for (Recipes::RecipeSource const& source : recipe.items)
-            if (_recipeItems.count(source.item))
+            if (_recipeItems.count(source.item) && HoldsStanding(source))
                 return true;
         return false;
     }
 
-    // Economy EC20: a recipe item no vendor sells, at its typical price at the house (the index's, known anywhere,
-    // WA.4: listed or sold there in the window); 0 when a vendor sells it or the house has no price for it. The auction
-    // buy list's recipe line buys it (RecipeMarketRules.h RecipeLines)
+    // Economy EC20: a recipe item no vendor sells the bot, at its typical price at the house (the index's, known
+    // anywhere, WA.4: listed or sold there in the window); 0 when it can buy it at a vendor, lacks the standing the
+    // item asks (WPC41) or the house has no price for it. The auction buy list's recipe line buys it
+    // (AuctionBuyList.h RecipeLines)
     [[nodiscard]] std::uint32_t AuctionRecipeCopper(Recipes::RecipeSource const& source) const
     {
-        return source.vendors ? 0u : _world.market.Typical(source.item).unitPrice;
+        return CanBuyRecipe(source) || !HoldsStanding(source) ? 0u : _world.market.Typical(source.item).unitPrice;
     }
 
     // The recipe item a learn step was priced at (Learning's offers: a trainer at its fee, a sold item at its price, an
@@ -2088,7 +2118,7 @@ private:
         if (!recipe || !fee || (Trains(*recipe) && recipe->trainerCopper <= fee))
             return 0;
         for (Recipes::RecipeSource const& source : recipe->items)
-            if (source.vendors && source.buyCopper == fee)
+            if (CanBuyRecipe(source) && source.buyCopper == fee)
                 return source.item;
         for (Recipes::RecipeSource const& source : recipe->items)
             if (AuctionRecipeCopper(source) == fee)

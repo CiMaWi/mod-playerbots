@@ -652,6 +652,24 @@ void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* be
                        second.take ? second.take : second.craft);
 }
 
+void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path)
+{
+    if (!WorldLog::Active())
+        return;
+    auto const row = [bot](SkillPath::Purchase const& purchase, Professions::Reason reason)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
+                           Professions::ChoiceWord(Professions::Choice::Recipe), Professions::ReasonWord(reason),
+                           static_cast<float>(purchase.copper), {{"spell", static_cast<float>(purchase.spell)}},
+                           purchase.item);
+    };
+    for (SkillPath::Purchase const& purchase : SkillPathBridge::RecipesNotIn(path, before))
+        row(purchase, Professions::Reason::Wanted);
+    if (before)
+        for (SkillPath::Purchase const& purchase : SkillPathBridge::RecipesNotIn(*before, &path))
+            row(purchase, Professions::Reason::Settled);
+}
+
 namespace
 {
 // Item use WI22 review: each perk use the path weighed, its outcome, worth and reagents' cost (value units); a piece

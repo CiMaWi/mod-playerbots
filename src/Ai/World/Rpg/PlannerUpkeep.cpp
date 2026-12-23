@@ -69,6 +69,8 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotSpellRepository.h"
 #include "ProfessionConfig.h"
+#include "RecipeTerms.h"
+#include "ReputationMgr.h"
 #include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
 #include "SpellInfo.h"
@@ -210,10 +212,11 @@ UpkeepItemFacts FactsOf(ItemTemplate const* proto)
                            ? AmmoDamageOf(proto->Damage[0].DamageMin, proto->Damage[0].DamageMax)
                            : 0;
     // A vendor's profession recipe item is bought as a tool is (WR14b: the skill path's recipes a vendor sells)
+    facts.recipe = proto->Class == ITEM_CLASS_RECIPE && proto->SubClass != ITEM_SUBCLASS_BOOK;
     facts.tool =
         std::any_of(std::begin(ProfessionRules::TOOLS), std::end(ProfessionRules::TOOLS),
                     [proto](ProfessionRules::ToolRow const& row) { return row.Vendor && row.Item == proto->ItemId; }) ||
-        (proto->Class == ITEM_CLASS_RECIPE && proto->SubClass != ITEM_SUBCLASS_BOOK);
+        facts.recipe;
     return facts;
 }
 
@@ -563,9 +566,16 @@ void FillRecipes(Player* bot, Snapshot& snapshot)
     std::sort(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end());
 }
 
+// WPC41: the bot's rank with a faction, on its map thread or the world thread
+int32 RankWith(Player const* bot, uint32 faction)
+{
+    FactionEntry const* entry = sFactionStore.LookupEntry(faction);
+    return entry ? static_cast<int32>(bot->GetReputationMgr().GetRank(entry)) : Recipes::NO_STANDING;
+}
+
 // The professions' needs read these (WR4a): the person and the rank ladder of each of its professions from the recipe
-// index (the rungs a trainer teaches); a tool's price and vendors are the upkeep index's Tool offers (WR5b). Memory
-// reads at the snapshot's cadence
+// index (the rungs a trainer teaches), and its rank with the factions the index's recipe items name (WPC41); a tool's
+// price and vendors are the upkeep index's Tool offers (WR5b). Memory reads at the snapshot's cadence
 void FillProfessions(Player* bot, Snapshot& snapshot)
 {
     snapshot.person = BotProfessionMgr::instance().Find(bot->GetGUID().GetCounter());
@@ -575,12 +585,16 @@ void FillProfessions(Player* bot, Snapshot& snapshot)
     // reqRank (its reqSkill is the skill line)
     if (RecipeIndexReady())
         if (std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex())
+        {
             for (ProfessionRules::ProfessionInfo const& info : ProfessionRules::PROFESSIONS)
                 if (ProfessionRules::Has(*snapshot.person, info.Which))
                     for (Recipes::Rung const& rung : recipes->Ladder(static_cast<uint16>(info.Which)))
                         if (rung.trainers > 0)
                             snapshot.ladders.push_back(
                                 {rung.skill, rung.spell, rung.cap, rung.copper, rung.reqRank, rung.reqLevel});
+            for (uint32 const faction : recipes->StandingFactions())
+                snapshot.standings.push_back({faction, RankWith(bot, faction)});
+        }
 }
 
 void AddStock(Snapshot& snapshot, UpkeepIndex const* index, Item const* item, uint8 cls)
@@ -1149,8 +1163,16 @@ std::vector<AuctionRules::BuyLine> BuyListOf(PlayerbotAI* botAI, std::function<u
             lines.push_back(line);
         // Economy EC20: a recipe the path learns from an item only the house lists, at the fee the path counted
         auto const known = [bot](uint32 spell) { return bot->HasSpell(spell); };
-        for (AuctionRules::BuyLine const& line :
-             AuctionRules::RecipeLines(path->needs, SkillPath::StepKind::Learn, weight, known, held, payout, vendor))
+        // WPC41: the standing the item asks, whoever sells it. Its vendor's answer is the materials': stocked for gold
+        // alone, so one that takes tokens stops no line
+        auto const usable = [bot](uint32 item)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+            return proto && Recipes::HoldsStanding(proto->RequiredReputationFaction, proto->RequiredReputationRank,
+                                                   [bot](uint32 faction) { return RankWith(bot, faction); });
+        };
+        for (AuctionRules::BuyLine const& line : AuctionRules::RecipeLines(path->needs, SkillPath::StepKind::Learn,
+                                                                           weight, known, held, usable, payout, vendor))
             lines.push_back(line);
     }
     return AuctionRules::BuyList(std::move(lines));

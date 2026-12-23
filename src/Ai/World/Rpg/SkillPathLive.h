@@ -105,6 +105,10 @@ void AddKeptPath(PlayerbotAI* botAI, UpkeepNeeds::NeedRates& rates);
 // BotProfessionMgr::ChooseSecond) and a `profession` decision row when it differs from the plan before's
 void TakeSecondChoice(PlayerbotAI* botAI, Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
 
+// The bot's thread, as it takes a plan's path (WPC41): a `profession` `recipe` row per recipe item the path begins to
+// buy (`wanted`) or no longer buys (`settled`). A login's first path writes its own once more
+void NoteWantedRecipes(Player* bot, SkillPath::Path const* before, SkillPath::Path const& path);
+
 // World thread: `playerbots professions path <bot>`, the path computed now from a fresh snapshot (the stretches
 // weighed, the one chosen, its next steps, the second choice) beside the path the bot keeps. `path <bot> stock` (a GM
 // test fixture, WR14b): the chosen stretch's wants put into the bags, the path computed again and kept as the plan's

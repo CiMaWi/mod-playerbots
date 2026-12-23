@@ -123,6 +123,7 @@ inline SkillPath::PathBot BotOf(Snapshot const& snapshot, SkillPath::PathInputs 
         if (skill.value > 0 && IsProfession(skill.id))
             bot.skills.push_back({skill.id, skill.value, skill.max});
     bot.knownRecipes = snapshot.knownRecipes;
+    bot.standings = snapshot.standings;
     bot.toolsHeld = snapshot.toolsHeld;
     bot.categoriesHeld = categories;
     for (Planner::MaterialHeld const& held : snapshot.materials)
@@ -145,6 +146,21 @@ inline std::vector<UpkeepNeeds::PathPurchase> PurchasesOf(SkillPath::Path const&
             purchases.push_back({purchase.spell, purchase.skill, purchase.copper,
                                  purchase.kind == SkillPath::StepKind::Rank, purchase.item});
     return purchases;
+}
+
+// WPC41: the recipe items `path` buys that `other` does not (null: every one), one purchase per item
+inline std::vector<SkillPath::Purchase> RecipesNotIn(SkillPath::Path const& path, SkillPath::Path const* other)
+{
+    auto const names = [](std::vector<SkillPath::Purchase> const& list, std::uint32_t item)
+    {
+        return std::any_of(list.begin(), list.end(),
+                           [item](SkillPath::Purchase const& purchase) { return purchase.item == item; });
+    };
+    std::vector<SkillPath::Purchase> found;
+    for (SkillPath::Purchase const& purchase : path.needs)
+        if (purchase.item && !names(found, purchase.item) && !(other && names(other->needs, purchase.item)))
+            found.push_back(purchase);
+    return found;
 }
 
 // The tools the recipes ask for, from the professions' table (ProfessionRules::TOOLS): a vendor's at its price, a made

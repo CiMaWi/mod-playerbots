@@ -253,6 +253,8 @@ void CheckTerms(RecipeIndex const& built, std::string const& how)
     Check(is(0, 2, 0, 0, 0, 0) && is(1, 1, 1, 0, 0, 0) && is(2, 0, 0, 1, 0, 0) && is(3, 2, 0, 1, 932, 5) &&
               potion->items[3].vendors == 3,
           how + ": gold alone, limited, tokens and standing, the vendor count all of them");
+    Check(built.StandingFactions() == std::vector<std::uint32_t>{932},
+          how + ": the factions its items name, once each (WPC41)");
     Recipe const* elixir = Find(built, 1000);
     Check(elixir && elixir->cooldownSeconds == 30 && elixir->cooldownCategory == 310 &&
               elixir->categorySeconds == 72000 && potion->cooldownSeconds == 0,
