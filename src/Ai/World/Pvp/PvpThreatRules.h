@@ -51,6 +51,11 @@ constexpr float THREAT_REACH_UNFLAGGED_YARDS = 25.0f;
 constexpr uint32_t THREAT_HOLD_MS = 10 * 1000;
 // As many as a picture holds units (AwarenessRules::PICTURE_SIZE)
 constexpr std::size_t THREATS_MAX = 32;
+// The look for threats (WP67a, LookForThreats): how far it reaches [E], its answer's length, and how often it searches
+// for a flagged enemy while the bot's picture is out of date
+constexpr float THREAT_LOOK_YARDS = 70.0f;
+constexpr std::size_t THREATS_NEAR_MAX = 8;
+constexpr uint32_t THREAT_SEARCH_MS = 1000;
 
 constexpr float ThreatReachYards(Threat threat)
 {
@@ -115,6 +120,26 @@ ThreatWhy WhyThreat(ThreatFacts const& facts, ThreatWish const& wish, Shift&& sh
     return wish.value <= wish.threshold + shift() ? ThreatWhy::Outnumbered : ThreatWhy::None;
 }
 
+// The rule's answer for one enemy player
+struct ThreatAnswer
+{
+    ThreatWhy why = ThreatWhy::None;  // None: no threat
+    bool joins = false;               // it is none because the bot would join the fight against it
+};
+
+// WhyThreat, but for the enemy whose fight the bot would join: it attacks the bot's side and the entering check (PLAN
+// 3.3) passes now. The bot wants that fight, and a keep-out would hold it off. `joins()`: asked last, also of a player
+// that is `held` as a threat
+template <typename Shift, typename Joins>
+ThreatAnswer JudgeThreat(ThreatFacts const& facts, ThreatWish const& wish, bool held, Shift&& shift, Joins&& joins)
+{
+    ThreatAnswer answer;
+    answer.why = WhyThreat(facts, wish, shift);
+    if ((answer.why != ThreatWhy::None || held) && facts.flagged && !facts.fought && joins())
+        return {ThreatWhy::None, true};
+    return answer;
+}
+
 // --- The sides ---
 
 // A living player of the picture. The bot itself is the caller's first entry
@@ -177,10 +202,11 @@ enum class ThreatEnd : uint8_t
 {
     None,
     Gone,       // out of the picture, or dead
-    Unflagged,  // its flag went, or one of the two took a flight or entered a sanctuary
+    Unflagged,  // its flag went, or it is where nobody attacks it (ShowsEnemyFlag)
     Fought,     // the bot fights it
     Lapsed,     // the rule has not held, or no picture was taken, for THREAT_HOLD_MS
-    Closed      // nobody is a threat to the bot any more (ThreatsApply)
+    Closed,     // nobody is a threat to the bot any more (ThreatsApply)
+    Joins       // the bot would join a fight against it
 };
 
 // What one look did with one player
@@ -221,10 +247,12 @@ void BeginLook(ThreatMemo& memo, uint32_t nowMs, Ended&& ended)
         memo.held[i].shown = false;
 }
 
-// One player of the picture, by the rule (`why`). A threat the bot fights or whose flag went ends at once
-inline ThreatNote NoteThreat(ThreatMemo& memo, uint64_t guid, ThreatFacts const& facts, ThreatWhy why, float yards,
-                             uint32_t nowMs)
+// One player of the picture, by the rule (JudgeThreat). A threat the bot fights or would join against, or whose flag
+// went, ends at once
+inline ThreatNote NoteThreat(ThreatMemo& memo, uint64_t guid, ThreatFacts const& facts, ThreatAnswer const& answer,
+                             float yards, uint32_t nowMs)
 {
+    ThreatWhy const why = answer.why;
     ThreatNote note;
     HeldThreat const* const known = memo.Find(guid);
     if (!known)
@@ -248,6 +276,8 @@ inline ThreatNote NoteThreat(ThreatMemo& memo, uint64_t guid, ThreatFacts const&
         note.end = ThreatEnd::Unflagged;
     else if (facts.fought)
         note.end = ThreatEnd::Fought;
+    else if (answer.joins)
+        note.end = ThreatEnd::Joins;
     else if (nowMs - threat.trueMs >= THREAT_HOLD_MS)
         note.end = ThreatEnd::Lapsed;
     note.threat = threat;

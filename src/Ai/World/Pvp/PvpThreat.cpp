@@ -17,14 +17,18 @@
 
 #include "Awareness.h"
 #include "AwarenessRules.h"
+#include "CellImpl.h"
 #include "Chat.h"
 #include "CombatManager.h"
 #include "EventLog.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PvpFlag.h"
 #include "StringFormat.h"
@@ -122,6 +126,29 @@ private:
     std::size_t _count = 0;
 };
 
+// Whether a flagged enemy the bot sees stands within THREAT_LOOK_YARDS: a grid visit of the players alone
+struct FlaggedEnemySearch
+{
+    Player* bot;
+    bool found = false;
+
+    void Visit(PlayerMapType& players)
+    {
+        for (PlayerMapType::iterator itr = players.begin(); itr != players.end() && !found; ++itr)
+        {
+            Player* const player = itr->GetSource();
+            found = player != bot && player->IsInWorld() && player->IsAlive() && ShowsEnemyFlag(bot, player) &&
+                    player->GetExactDist2d(bot) <= THREAT_LOOK_YARDS && player->InSamePhase(bot) &&
+                    bot->CanSeeOrDetect(player);
+        }
+    }
+
+    template <class NOT_INTERESTED>
+    void Visit(GridRefMgr<NOT_INTERESTED>&)
+    {
+    }
+};
+
 void Record(Player* bot, char const* row, HeldThreat const& threat, ThreatEnd end, uint32_t nowMs)
 {
     EventLog::Emit(bot, EventLog::EventType::PvpThreat, row, ObjectGuid(threat.guid).GetCounter(),
@@ -133,7 +160,8 @@ bool ShowsEnemyFlag(Player const* bot, Player* player)
 {
     // On a flight path and in a sanctuary nobody attacks a player nor is attacked by one, whichever side stands there
     return player->GetTeamId() != bot->GetTeamId() && player->IsPvP() && !player->IsGameMaster() &&
-           !player->IsInFlight() && !bot->IsInFlight() && !player->IsInSanctuary() && !bot->IsInSanctuary();
+           !player->IsInFlight() && !bot->IsInFlight() && !player->IsInSanctuary() && !bot->IsInSanctuary() &&
+           !sPlayerbotAIConfig.IsPvpProhibited(player->GetZoneId(), player->GetAreaId());
 }
 
 Threat ThreatOf(PlayerbotAI* botAI, Player* player)
@@ -149,6 +177,46 @@ Threat ThreatOf(PlayerbotAI* botAI, Player* player)
         !ShowsEnemyFlag(bot, player) || Fought(botAI, bot, guid, nowMs))
         return Threat::None;
     return threat;
+}
+
+NearThreats LookForThreats(PlayerbotAI* botAI)
+{
+    NearThreats near;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!Enabled() || !bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() || !StartsByRules(botAI))
+        return near;
+    uint32_t const nowMs = getMSTime();
+    if (getMSTimeDiff(botAI->pvpLookMs, nowMs) >= THREAT_SEARCH_MS && !Awareness::OpenWorldPicture(botAI))
+    {
+        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "WorldPvp look")
+                                                        : nullptr);
+        botAI->pvpLookMs = nowMs;
+        FlaggedEnemySearch search{bot};
+        if (ThreatsApply(GateOf(botAI, nowMs)))
+            Cell::VisitObjects(bot, search, THREAT_LOOK_YARDS);
+        if (search.found)
+            Awareness::Look(botAI);
+    }
+    ThreatMemo const* const memo = botAI->pvpThreats.get();
+    for (std::size_t i = 0; memo && i < memo->count; ++i)
+    {
+        Player* const player = ObjectAccessor::GetPlayer(*bot, ObjectGuid(memo->held[i].guid));
+        float const yards = player ? player->GetExactDist2d(bot) : THREAT_LOOK_YARDS + 1.0f;
+        Threat const threat = yards <= THREAT_LOOK_YARDS ? ThreatOf(botAI, player) : Threat::None;
+        // One that hid is nowhere: the bot keeps away from no place it cannot know
+        if (threat == Threat::None || !bot->CanSeeOrDetect(player))
+            continue;
+        near.threat = threat;
+        // In their order by distance; the farthest falls out of a full answer
+        std::size_t at = std::min(near.count, near.each.size() - 1);
+        if (near.count == near.each.size() && near.each[at].yards <= yards)
+            continue;
+        near.count = at + 1;
+        for (; at > 0 && near.each[at - 1].yards > yards; --at)
+            near.each[at] = near.each[at - 1];
+        near.each[at] = {player, yards};
+    }
+    return near;
 }
 
 void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t nowMs)
@@ -180,14 +248,20 @@ void MarkThreats(PlayerbotAI* botAI, Player* bot, Picture& picture, uint32_t now
         if (!IsEnemyPlayer(seen) || (!seen.pvpFlagged && !memo->Find(seen.guid)))
             continue;
         ThreatFacts const facts = FactsOf(botAI, bot, picture, seen, nowMs);
-        ThreatWhy const why = WhyThreat(facts, wish, [&]() { return sides.ShiftAgainst(i); });
+        ThreatAnswer const answer = JudgeThreat(
+            facts, wish, memo->Find(seen.guid) != nullptr, [&]() { return sides.ShiftAgainst(i); },
+            [&]()
+            {
+                Player* const enemy = ObjectAccessor::GetPlayer(*bot, ObjectGuid(seen.guid));
+                return enemy && WouldJoin(botAI, enemy);
+            });
         float const yards = AwarenessRules::PlanarDistance(seen.x, seen.y, picture.self.x, picture.self.y);
-        ThreatNote const note = NoteThreat(*memo, seen.guid, facts, why, yards, nowMs);
+        ThreatNote const note = NoteThreat(*memo, seen.guid, facts, answer, yards, nowMs);
         if (note.began)
             Record(bot, THREAT_ROW_BEGIN, note.threat, ThreatEnd::None, nowMs);
         if (note.end != ThreatEnd::None)
             ended(note.threat, note.end);
-        if (note.holds)
+        if (note.holds && bot->IsAlive())
         {
             seen.reachYards = reach;
             seen.bandYards = REACH_HEIGHT_YARDS;
@@ -236,9 +310,9 @@ bool HandleThreatsCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_
         wish = WishOf(*botAI->enthusiasm, nowMs, EnthusiasmConfigValues());
     bool const flagged = bot->IsPvP();
     handler->PSendSysMessage(
-        "FIGHT threats: {} on {} company {} zone {} flag {} value {:.2f} line {:.2f} threshold {:.2f} read {}",
+        "FIGHT threats: {} on {} company {} zone {} flag {} value {:.2f} line {:.2f} threshold {:.2f} near {}",
         bot->GetName(), gate.on ? 1 : 0, gate.company ? 1 : 0, gate.prohibitedZone ? 1 : 0, flagged ? 1 : 0, wish.value,
-        wish.line, wish.threshold, AwarenessRules::playersReach ? 1 : 0);
+        wish.line, wish.threshold, LookForThreats(botAI).count);
 
     Sides sides(bot, picture);
     std::string wrong;

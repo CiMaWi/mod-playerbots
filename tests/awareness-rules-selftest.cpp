@@ -1836,11 +1836,13 @@ void TestPointFixed()
     SetRouteAhead(paused, nodeX, nodeY, 4, 0.0f);
     Check(paused.aheadCount == 0, "route: no yards, no route");
 
-    // Not counted: an ally, a player, a pet, the side neither, a dead creature
+    // Not counted: an ally, a player the bot does not keep away from (it has no reach), a pet, the side neither, a dead
+    // creature
     Seen ally = idle;
     ally.side = Side::Ally;
     Seen player = idle;
     player.type = UnitType::Player;
+    player.reachYards = 0.0f;
     Seen pet = idle;
     pet.type = UnitType::Pet;
     Seen neither = idle;
@@ -2065,6 +2067,7 @@ void TestPointGenerated()
                 break;
             case 2:
                 unit.type = UnitType::Player;
+                unit.reachYards = 0.0f;
                 break;
             case 3:
                 unit.type = UnitType::Pet;
@@ -8008,6 +8011,9 @@ Seen RandomNeighbour(Generator& generator, std::uint64_t guid, Seen const& targe
     unit.known = unit.estimateRadius > 0.0f ? Known::Remembered : Known::Seen;
     unit.wanderYards = generator.Next() % 3 == 0 ? generator.Range(3.0f, 25.0f) : 0.0f;
     unit.type = generator.Next() % 12 == 0 ? UnitType::Player : UnitType::Creature;
+    // One the bot does not keep away from; the others join nothing either (pvp-threat-selftest)
+    if (unit.type == UnitType::Player)
+        unit.reachYards = 0.0f;
     std::uint32_t const roll = generator.Next() % 6;
     if (roll == 1)
     {

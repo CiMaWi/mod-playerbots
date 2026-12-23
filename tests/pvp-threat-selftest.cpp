@@ -5,15 +5,12 @@
  */
 
 // Standalone check of who is a threat to a bot in the open world (src/Ai/World/Pvp/PvpThreatRules.h, WP66): every row
-// of the rule, the sides around a far and a near foe, that nobody the bot would start on is a threat, the hold and each
-// end, what is answered between two pictures, and the row's amount. Then how the rules of awareness and steering read a
-// player's reach: not at all with the switch off, and with it on as a creature's but for the four differences (busy,
-// height, never taken, it moves on). Build (module
-// root):
+// of the rule, the sides around a far and a near foe, that nobody the bot would start on is a threat nor one whose
+// fight it would join, the hold and each end, what is answered between two pictures, and the row's amount. Then how the
+// rules of awareness and steering read a player's reach: as a creature's but for the differences (busy, height, never
+// taken, it moves on, seen from afar, remembered longer). Build (module root):
 //   clang++ -std=c++20 -Wall -Wextra -I src/Ai/World/Pvp -I src/Ai/Awareness -I src/Ai/Steering -I src/Ai/Base/Table
 //       -I src/Ai/World/Rpg -I src/Bot -I src/Bot/Engine/Table -I src/Mgr/Travel tests/pvp-threat-selftest.cpp
-#define AWARENESS_PLAYERS_REACH_TEST
-
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -262,6 +259,7 @@ struct Ended
 struct Look
 {
     ThreatMemo memo;
+    bool joins = false;  // of all its players
     std::vector<Ended> ends;
     std::vector<ThreatNote> notes;
 
@@ -274,7 +272,7 @@ struct Look
         BeginLook(memo, nowMs, told);
         for (auto const& [guid, what] : players)
         {
-            notes.push_back(NoteThreat(memo, guid, what.first, what.second, 20.0f, nowMs));
+            notes.push_back(NoteThreat(memo, guid, what.first, ThreatAnswer{what.second, joins}, 20.0f, nowMs));
             if (notes.back().end != ThreatEnd::None)
                 ends.push_back({guid, notes.back().end});
         }
@@ -364,6 +362,46 @@ void TestHold()
     Check(wrap.notes[0].holds, "hold: over the clock's wrap");
 }
 
+// The enemy whose fight the bot would join is no threat: the bot goes there itself
+void TestJoins()
+{
+    int asked = 0;
+    auto const judge = [&asked](ThreatFacts const& facts, double value, bool held, bool joins)
+    {
+        asked = 0;
+        return JudgeThreat(
+            facts, Wish(value), held, []() { return 0.0f; },
+            [&asked, joins]()
+            {
+                ++asked;
+                return joins;
+            });
+    };
+    ThreatAnswer answer = judge(Even(), 50.0, false, true);
+    Check(answer.why == ThreatWhy::None && answer.joins && asked == 1, "joins: one the bot would join against is none");
+    answer = judge(Even(), 50.0, false, false);
+    Check(answer.why == ThreatWhy::Unwilling && !answer.joins, "joins: ... it is one when the join check fails");
+    answer = judge(Even(), 80.0, false, true);
+    Check(answer.why == ThreatWhy::None && !asked, "joins: not asked where nobody is a threat");
+    Check(judge(Even(), 80.0, true, true).joins, "joins: asked of one that is held");
+    ThreatFacts facts;
+    Check(!judge(facts, 50.0, true, true).joins && !asked, "joins: not asked of one with its flag down");
+    facts = Even();
+    facts.fought = true;
+    Check(!judge(facts, 50.0, true, true).joins && !asked, "joins: nor of one the bot fights");
+
+    Look look;
+    look.joins = true;
+    look.At(5 * SECOND, {{7, {Even(), ThreatWhy::None}}});
+    Check(look.ends.empty() && !look.memo.count, "joins: nothing begins");
+    look.joins = false;
+    look.At(6 * SECOND, {{7, {Even(), ThreatWhy::Unwilling}}});
+    look.joins = true;
+    look.At(7 * SECOND, {{7, {Even(), ThreatWhy::None}}});
+    Check(look.OneEnd(7, ThreatEnd::Joins) && !look.notes[0].holds && !look.memo.count,
+          "joins: a held one ends at once, without the hold");
+}
+
 void TestBetweenPictures()
 {
     Look look;
@@ -435,38 +473,29 @@ void TestAwareness()
     Rules::Approach approach;
     approach.toX = 30.0f;
 
-    // Off: a picture with a reach answers as one without
-    Rules::playersReach = false;
-    Check(!Rules::HasReach(player) && Rules::HasReach(creature), "awareness off: only a creature has a reach");
-    Check(!Rules::Covers(player, 0.0f, 0.0f, 0.0f) && !Rules::CountsForPoint(player),
-          "awareness off: it covers nothing");
-    for (float x : {0.0f, 25.0f, 60.0f})
-        Check(Rules::JudgePoint(Of({player, creature}), x, 0.0f) == Rules::JudgePoint(Of({plain, creature}), x, 0.0f) &&
-                  Rules::JudgePoint(Of({player}), x, 0.0f) == Rules::JudgePoint(Of({plain}), x, 0.0f),
-              "awareness off: the point's answer is unchanged");
-    Check(Rules::CountScene(Of({player}), 0).nearby == Rules::CountScene(Of({plain}), 0).nearby,
-          "awareness off: the scene's count is unchanged");
-    Check(Rules::ApproachClause(player, approach, true) == Rules::JoinClause::None, "awareness off: it joins nothing");
-
-    Rules::playersReach = true;
+    // One that is no threat has no reach (MarkThreats): it is in nobody's way
+    Check(!Rules::HasReach(plain) && !Rules::CountsForPoint(plain) &&
+              Rules::JudgePoint(Of({plain}), 0.0f, 0.0f).clear && !Rules::CountScene(Of({plain}), 0).nearby,
+          "awareness: a player with no reach counts nowhere");
+    Check(Rules::HasReach(player) && Rules::HasReach(creature), "awareness: a threat has a reach as a creature has");
     Check(Rules::Covers(player, 0.0f, 0.0f, 0.0f) && !Rules::Covers(plain, 0.0f, 0.0f, 0.0f),
-          "awareness on: a threat covers, another player does not");
+          "awareness: a threat covers, another player does not");
     Rules::PointAnswer const near = Rules::JudgePoint(Of({player}), 0.0f, 0.0f);
     Check(!near.clear && near.reaching == 1 && near.players == 1 && near.nearest == 2,
-          "awareness on: a point in its reach is not clear");
-    Check(Rules::JudgePoint(Of({player}), -20.0f, 0.0f).clear, "awareness on: a point outside it is");
+          "awareness: a point in its reach is not clear");
+    Check(Rules::JudgePoint(Of({player}), -20.0f, 0.0f).clear, "awareness: a point outside it is");
     Rules::PointAnswer const both = Rules::JudgePoint(Of({player, creature}), 0.0f, 0.0f);
-    Check(both.reaching == 2 && both.players == 1, "awareness on: a creature is no player");
-    Check(Rules::CountScene(Of({player}), 0).nearby == 1, "awareness on: the scene counts it");
+    Check(both.reaching == 2 && both.players == 1, "awareness: a creature is no player");
+    Check(Rules::CountScene(Of({player}), 0).nearby == 1, "awareness: the scene counts it");
 
     // Busy: a player that fights something is as dangerous as before
     Rules::Seen fighting = player;
     fighting.busy = Rules::Busy::Fighting;
     fighting.fightsGuid = 99;
-    Check(!Rules::JudgePoint(Of({fighting}), 0.0f, 0.0f).clear, "awareness on: a busy player counts");
+    Check(!Rules::JudgePoint(Of({fighting}), 0.0f, 0.0f).clear, "awareness: a busy player counts");
     Rules::Seen dead = player;
     dead.busy = Rules::Busy::Dead;
-    Check(Rules::JudgePoint(Of({dead}), 0.0f, 0.0f).clear, "awareness on: a dead one does not");
+    Check(Rules::JudgePoint(Of({dead}), 0.0f, 0.0f).clear, "awareness: a dead one does not");
 
     // Height: planar for a creature, within the band for a player
     for (float height : {30.0f, 31.0f})
@@ -478,23 +507,22 @@ void TestAwareness()
         bool const reaches = height <= REACH_HEIGHT_YARDS;
         Check(Rules::JudgePoint(Of({high}), 0.0f, 0.0f).clear != reaches &&
                   Rules::CountScene(Of({high}), 0).nearby == (reaches ? 1 : 0),
-              "awareness on: a player's band");
-        Check(!Rules::JudgePoint(Of({highCreature}), 0.0f, 0.0f).clear, "awareness on: a creature at any height");
+              "awareness: a player's band");
+        Check(!Rules::JudgePoint(Of({highCreature}), 0.0f, 0.0f).clear, "awareness: a creature at any height");
     }
 
     // Never taken: the ghost does not rise beside it, however weak
     Rules::PointAnswer weak;
     weak.inView = true;
     weak.reaching = 1;
-    Check(Rules::TakeableAtRise(weak, Rules::WORTH_START), "awareness on: a weak creature is taken at the rise");
+    Check(Rules::TakeableAtRise(weak, Rules::WORTH_START), "awareness: a weak creature is taken at the rise");
     weak.players = 1;
-    Check(!Rules::TakeableAtRise(weak, Rules::WORTH_START), "awareness on: a player never");
+    Check(!Rules::TakeableAtRise(weak, Rules::WORTH_START), "awareness: a player never");
 
     // The join stays the creatures' own question
     Check(Rules::ApproachClause(player, approach, true) == Rules::JoinClause::None &&
               Rules::ApproachClause(creature, approach, true) != Rules::JoinClause::None,
-          "awareness on: only a creature joins on the approach");
-    Rules::playersReach = false;
+          "awareness: only a creature joins on the approach");
 }
 
 void TestSteering()
@@ -525,7 +553,24 @@ void TestSteering()
     Check(!kept(unit), "steering: none outside its band");
     unit.heightToBot = 0.0f;
     unit.aggroReach = 0.0f;
-    Check(!kept(unit), "steering: none without a reach, as every player has it today");
+    Check(!kept(unit) && !Steer::IsThreat(unit),
+          "steering: none without a reach, as every player has who is no threat");
+
+    // Seen from afar, and remembered behind a tree for longer than a creature
+    Steer::Watcher const bot;
+    unit.x = 65.0f;
+    unit.aggroReach = 25.0f;
+    Check(Steer::IsThreat(unit) && Steer::HasAttention(bot, unit), "steering: a threat has the attention from afar");
+    unit.inSight = false;
+    unit.unseenSeconds = 5.0f;
+    Check(kept(unit) == 1 && Steer::HasAttention(bot, unit), "steering: also out of sight for a while");
+    unit.unseenSeconds = Steer::THREAT_LAPSE_SECONDS;
+    Check(!kept(unit) && !Steer::HasAttention(bot, unit), "steering: ... not for ever");
+    unit.unseenSeconds = 5.0f;
+    unit.player = false;
+    Check(!kept(unit) && !Steer::IsThreat(unit), "steering: a creature is forgotten sooner");
+    unit.inSight = true;
+    Check(!Steer::HasAttention(bot, unit), "steering: ... and has it from near only");
 
     Steer::Met met;
     met.judged = Steer::Judged::Take;
@@ -543,6 +588,7 @@ int main()
     TestSides();
     TestAgreement();
     TestHold();
+    TestJoins();
     TestBetweenPictures();
     TestAmount();
     TestAwareness();

@@ -1519,6 +1519,16 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "threat-walk-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "threat-walk: \\d+ passed, 0 failed"
+        },
+        {
             "file": "steering-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Steering"

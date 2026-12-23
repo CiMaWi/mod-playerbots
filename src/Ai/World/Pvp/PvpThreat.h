@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_PVPTHREAT_H
 #define _PLAYERBOT_PVPTHREAT_H
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
@@ -32,11 +34,32 @@ namespace WorldPvp
 // look
 Threat ThreatOf(PlayerbotAI* botAI, Player* player);
 
+// WP67a: the threats near the bot now, the nearest first
+struct NearThreat
+{
+    Player* player = nullptr;
+    float yards = 0.0f;
+};
+struct NearThreats
+{
+    std::array<NearThreat, THREATS_NEAR_MAX> each{};
+    std::size_t count = 0;
+    // What each of them is: whether it may attack the bot now
+    Threat threat = Threat::None;
+};
+// The one question "is somebody near whom the bot keeps away from", for a walk and for a bot that stands (it rests,
+// works, waits): nothing else makes a picture because of a player. The threats within THREAT_LOOK_YARDS, from the
+// picture while it is fresh. Else one search per THREAT_SEARCH_MS for a flagged enemy, and a new picture only when it
+// finds one, so at most one per AwarenessRules::FRESH_OUTSIDE_MS. No look for ThreatOf's hold leaves no threat.
+// None with the switch off, for a dead bot and in a flight. The pointers are for this tick
+NearThreats LookForThreats(PlayerbotAI* botAI);
+
 // The picture's fill, per player: one of the other faction whose PvP flag is up, neither of the two on a flight path or
-// in a sanctuary
+// in a sanctuary, and the player in no zone where bots start no fight (a neutral town)
 bool ShowsEnemyFlag(Player const* bot, Player* player);
 // The picture's fill, after the last unit: the threats' reach and height band, and the PvpThreat rows. A walk over the
-// units without a flagged enemy player and without a threat of the picture before
+// units without a flagged enemy player and without a threat of the picture before. A dead bot's picture gets no reach:
+// its ghost walks as before
 void MarkThreats(PlayerbotAI* botAI, Player* bot, AwarenessRules::Picture& picture, uint32_t nowMs);
 
 // `playerbots fight threats <bot> [expect=<player>:<none|near|attackable>[:<why>],..]` (world thread, between map

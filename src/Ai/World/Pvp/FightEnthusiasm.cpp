@@ -740,6 +740,17 @@ bool MayEnter(PlayerbotAI* botAI, Unit* unit, char const* refusal)
                       });
 }
 
+bool WouldJoin(PlayerbotAI* botAI, Player* enemy)
+{
+    Player* const bot = botAI->GetBot();
+    Player* const victim = AttackedBy(enemy);
+    if (!victim || victim->GetTeamId() != bot->GetTeamId())
+        return false;
+    uint32 const nowMs = getMSTime();
+    Entering const entering = Evaluate(botAI, bot, ReadEnthusiasm(botAI, nowMs), enemy, nowMs, Values());
+    return entering.enters && FightOngoing(entering.facts);
+}
+
 bool NoteEntering(PlayerbotAI* botAI, Player* enemy)
 {
     uint32 const nowMs = getMSTime();

@@ -422,18 +422,8 @@ inline float DistanceToDisc(Seen const& unit, float x, float y)
     return std::max(0.0f, PlanarDistance(unit.x, unit.y, x, y) - unit.estimateRadius);
 }
 
-// World PvP WP66: whether the rules read a player's reach as they read a creature's. Off until the walk, the rest and
-// the points answer to it together (WP67a); until then the reach only stands in the picture. The selftest switches it
-#ifdef AWARENESS_PLAYERS_REACH_TEST
-inline bool playersReach = false;
-#else
-constexpr bool playersReach = false;
-#endif
-
-constexpr bool HasReach(Seen const& unit)
-{
-    return unit.reachYards > 0.0f && (unit.type != UnitType::Player || playersReach);
-}
+// A player has a reach only while the bot keeps away from it (WorldPvp::MarkThreats)
+constexpr bool HasReach(Seen const& unit) { return unit.reachYards > 0.0f; }
 
 // The points are planar, and a creature counts at any height. A player reaches only within its band of the height asked
 // about: one on a cliff or in the air far above is no danger

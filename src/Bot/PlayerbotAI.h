@@ -866,6 +866,8 @@ public:
     std::unique_ptr<WorldPvp::FlagState> pvpFlag;
     // The flagged enemy players the bot keeps away from (PvpThreat.h), at the first one; not saved
     std::unique_ptr<WorldPvp::ThreatMemo> pvpThreats;
+    // The last search for one near the bot (WorldPvp::LookForThreats)
+    std::uint32_t pvpLookMs{0};
     // The fight episode (in PvP combat or engaged) at the last update: its falling edge ends the flight's stand
     // (FleeRules::EpisodeFell, WorldPvp::NoteEpisode)
     bool pvpEpisode{false};
