@@ -57,11 +57,23 @@ void Fields(Io& io, S& s)
     io(s.how, s.menu, s.option, s.friendlyTo, s.creature, s.way);
 }
 
+template <typename Io, Is<QuestBring> S>
+void Fields(Io& io, S& s)
+{
+    io(s.how, s.entries, s.reach);
+}
+
+template <typename Io, Is<BringFact> S>
+void Fields(Io& io, S& s)
+{
+    io(s.how, s.via, s.source, s.sourceObject, s.quest, s.friendlyTo, s.mapId, s.x, s.y, s.z, s.radius);
+}
+
 template <typename Io, Is<QuestObjective> S>
 void Fields(Io& io, S& s)
 {
     io(s.kind, s.target, s.count, s.poiIndex, s.areas, s.placeFrom, s.polygon, s.sourceKinds, s.seek, s.seekObjects,
-       s.talk, s.use, s.useKind, s.brings, s.given);
+       s.talk, s.use, s.useKind, s.brings, s.given, s.bring);
 }
 
 template <typename Io, Is<QuestRecord> S>
@@ -173,7 +185,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<QuestGather> S>
 void Fields(Io& io, S& s)
 {
-    io(s.quests, s.relations, s.places, s.targets, s.pois, s.triggers, s.uses, s.sources, s.unresolved);
+    io(s.quests, s.relations, s.places, s.targets, s.pois, s.triggers, s.uses, s.sources, s.unresolved, s.brings);
 }
 
 template <typename Io, Is<FieldSpawn> S>

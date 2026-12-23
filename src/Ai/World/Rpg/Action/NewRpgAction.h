@@ -141,7 +141,8 @@ protected:
         Talk,
         Object,
         Use,
-        Beat
+        Beat,
+        Bring
     };
     // The engagement the held target's work takes (EngageHeld's dispatch)
     HeldWork HeldWorkOf(NewRpgInfo::DoQuest& data);
@@ -194,6 +195,13 @@ protected:
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
     bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
+    // The sources an act brings out (QuestExec::Work::Bring, NewRpgQuestBring.cpp): the look for one that came, else
+    // for the act's target; the engagement of a target that is not killed; the act at a place (a trigger, an item),
+    // and the same for the open needs of an arrived order
+    bool SeekBring(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
+    bool EngageBring(NewRpgInfo::DoQuest& data);
+    bool BringHere(NewRpgInfo::DoQuest& data, WorldPosition const& place);
+    bool WorkBring(NewRpgInfo::DoQuest& data);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);

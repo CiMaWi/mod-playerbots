@@ -80,6 +80,7 @@ enum class Work : std::uint8_t
     Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
     Cast,   // a class spell cast on the objective's use rule target (WT35b)
     Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
+    Bring,  // an item whose source comes only after an act (QuestBringRules.h): the act, then the loot of what came
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -105,6 +106,7 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"use", "unsupported:use", true},           // seeks the rule's target, walks into its range, uses the item
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
     {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
+    {"bring", "unsupported:bring", true},       // brings the source out, then loots it (NewRpgQuestBring.cpp)
 }};
 
 // Whether the work begins with the quest taken again at its giver (BeatVerdict)
@@ -127,6 +129,8 @@ inline bool TalksForEvent(QuestObjective const& objective)
 inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM)
 {
     std::uint8_t const sides = team < ANY_TEAM ? static_cast<std::uint8_t>(1u << team) : std::uint8_t{3};
+    if (objective.bring.how != BringHow::None)
+        return Work::Bring;
     // WT35b: a use rule wins over the objective's kind (QuestUseRules.h is the one source); the object itself used
     // (a rule without a spell) is WT35g's
     if (objective.use == UseHow::Item)
@@ -187,6 +191,23 @@ inline std::vector<std::uint32_t> KillEntries(QuestObjective const& objective)
     if (objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Turnin)
         entries.insert(entries.end(), objective.seek.begin(), objective.seek.end());
     return entries;
+}
+
+// The creatures a look of this work may hold. A bring's look asks twice: for the sources that came (`acting` false),
+// then for the creatures whose death brings one
+inline std::vector<std::uint32_t> SeekCreatures(QuestObjective const& objective, Work work, bool acting)
+{
+    if (work == Work::Bring && acting)
+        return objective.bring.how == BringHow::Kill ? objective.bring.entries : std::vector<std::uint32_t>{};
+    return work == Work::Loot || work == Work::Bring ? objective.seek : KillEntries(objective);
+}
+
+// The gameobjects, in the same way: the containers of the item, then the objects whose click brings a source
+inline std::vector<std::uint32_t> SeekContainers(QuestObjective const& objective, Work work, bool acting)
+{
+    if (work == Work::Bring && acting)
+        return objective.bring.how == BringHow::Object ? objective.bring.entries : std::vector<std::uint32_t>{};
+    return objective.seekObjects;
 }
 
 // WT35g: the chain's last link "talk" of an event's use: the creature whose gossip gives the quest's event (q6001's

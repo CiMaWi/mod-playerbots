@@ -1087,6 +1087,11 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         targets.insert(Detail::EntryKey(hit.creature, false));
     for (CreatorObject const& creator : input.uses.creators)
         targets.insert(Detail::EntryKey(creator.object, true));
+    // The spawns of what brings a hidden source out
+    GatherBrings(input, [&factsOf](uint32 entry) { return factsOf(entry).second; });
+    for (BringFact const& fact : input.brings)
+        if (BringsAtTarget(fact.how))
+            targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
     // Game event spawns exist only while their event runs, as for the services
     std::unordered_set<uint32> const creatureEvents = EventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
