@@ -75,7 +75,8 @@ enum class RouteRow : std::uint8_t
 {
     Total,
     Leg,
-    Failed
+    Failed,
+    Way  // whether the legs are the trip the bot is on or the way it would take
 };
 
 enum class OptionRow : std::uint8_t
@@ -117,7 +118,7 @@ inline char const* RowWord(PlaceRow row)
 inline char const* RowWord(RouteRow row)
 {
     namespace L = BridgeTexts::Lookups;
-    static constexpr char const* words[] = {L::ROW_TOTAL, L::ROW_LEG, L::ROW_FAILED};
+    static constexpr char const* words[] = {L::ROW_TOTAL, L::ROW_LEG, L::ROW_FAILED, L::ROW_WAY};
     return words[static_cast<std::size_t>(row)];
 }
 
@@ -425,13 +426,44 @@ inline void PlacesItems(PlacesInput const& in, std::vector<BotStateItem>& items)
 
 struct RouteInput
 {
-    bool known{false};  // the argument named a place or gave "x,y,z,map"
-    std::string place;  // the place's word ("position" for a literal one)
-    TravelRoute::Result route;
+    bool known{false};          // the argument named a place or gave "x,y,z,map"
+    std::string place;          // the place's word ("position" for a literal one)
+    TravelRoute::Point goal;    // the place asked about
+    TravelRoute::Result route;  // the search's answer, unused when the trip leads there
+    // The trip the bot is on (no legs: none): its destination, the current leg, the seconds it has run and whether a
+    // flight on it is paid already
+    TravelRoute::Point tripEnd;
+    std::vector<TravelRoute::Leg> tripLegs;
+    std::uint32_t tripLeg{0};
+    std::uint32_t legGoneSeconds{0};
+    bool farePaid{false};
 };
 
-// total (place word, seconds, extra = fare copper), then the legs (leg word, seconds, fare); failed: unknown_place or
-// the search's failure as one word (graph_not_ready, no_route, ...)
+// The bot's trip leads to the place asked: legs are left and its end lies within GIVER_YARDS of the place
+inline bool OnTheWay(RouteInput const& in)
+{
+    if (!in.known || in.tripLeg >= in.tripLegs.size() || in.tripEnd.mapId != in.goal.mapId)
+        return false;
+    return std::hypot(in.tripEnd.x - in.goal.x, in.tripEnd.y - in.goal.y) <= GoalApply::GIVER_YARDS;
+}
+
+// The trip from its current leg on, the current one's time less what it has run and a paid fare left out
+inline TravelRoute::Result TripLeft(RouteInput const& in)
+{
+    TravelRoute::Result left;
+    left.ok = true;
+    left.legs.assign(in.tripLegs.begin() + in.tripLeg, in.tripLegs.end());
+    TravelRoute::Leg& current = left.legs.front();
+    current.seconds = std::max(current.seconds - static_cast<float>(in.legGoneSeconds), 0.0f);
+    if (in.farePaid)
+        current.fareCopper = 0;
+    for (TravelRoute::Leg const& leg : left.legs)
+        left.totalSeconds += leg.seconds;
+    return left;
+}
+
+// total (place word, seconds, extra = fare copper), then the legs (leg word, seconds, fare), then the way row's
+// sentence; failed: unknown_place or the search's failure as one word (graph_not_ready, no_route, ...)
 inline void RouteItems(RouteInput const& in, std::vector<BotStateItem>& items)
 {
     items.clear();
@@ -440,19 +472,22 @@ inline void RouteItems(RouteInput const& in, std::vector<BotStateItem>& items)
         items.push_back(Item(BridgeTexts::Lookups::ROUTE_UNKNOWN_PLACE, 0, 0, RouteRow::Failed));
         return;
     }
-    if (!in.route.ok)
+    bool const taking = OnTheWay(in);
+    TravelRoute::Result const route = taking ? TripLeft(in) : in.route;
+    if (!route.ok)
     {
-        items.push_back(Item(Word(TravelRoute::FailureWord(in.route.failure)), 0, 0, RouteRow::Failed));
+        items.push_back(Item(Word(TravelRoute::FailureWord(route.failure)), 0, 0, RouteRow::Failed));
         return;
     }
-    items.push_back(
-        Item(Word(in.place), RoundUp(in.route.totalSeconds), TravelRoute::RouteFare(in.route), RouteRow::Total));
-    for (TravelRoute::Leg const& leg : in.route.legs)
+    items.push_back(Item(Word(in.place), RoundUp(route.totalSeconds), TravelRoute::RouteFare(route), RouteRow::Total));
+    for (TravelRoute::Leg const& leg : route.legs)
     {
-        if (items.size() >= Limit(BotStateTopic::Route))
+        if (items.size() + 1 >= Limit(BotStateTopic::Route))
             break;
         items.push_back(Item(TravelRoute::LegTypeWord(leg.type), RoundUp(leg.seconds), leg.fareCopper, RouteRow::Leg));
     }
+    items.push_back(Item(Word(in.place), 0, 0, RouteRow::Way,
+                         taking ? BridgeTexts::Lookups::ROUTE_WAY_TAKING : BridgeTexts::Lookups::ROUTE_WAY_WOULD));
 }
 }  // namespace PlayerbotBridge::Topics
 

@@ -7,14 +7,18 @@
 // Offline proof of a stepped order's scope (groups-2 GR21c, BridgeIntentEffect.h StepScope): every step checks the
 // group captured with the order, until a join_group applies; the steps after it check the group the bot joined, so
 // "join me, follow me" is not refused as a stale scope. A refused or failed join, and any other verb, keep the scope.
+// And of who may ask for an act (LC29a, PartnerRefusal): every Intent, and so every row, with a bot as the partner.
 // Build (Git Bash, module root, inside vcvars64): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot
 // tests/bridge-steps-selftest.cpp
 #include <cstdint>
 #include <cstdio>
 
+#include "BridgeAbilities.h"
 #include "BridgeIntentEffect.h"
 
 using PlayerbotBridge::Intent;
+using PlayerbotBridge::PartnerRefusal;
+using PlayerbotBridge::Refusal;
 using PlayerbotBridge::Result;
 using PlayerbotBridge::StepScope;
 
@@ -51,6 +55,17 @@ int main()
           "a leave keeps the captured group: the steps after it are stale");
     Check(StepScope(Intent::JoinGroup, Result::Applied, Joined, Joined) == Joined,
           "a join in the partner's group already: the same group");
+
+    // BridgeAbilities.cpp proves that each Intent below IntentCount has one row
+    for (std::size_t value = 0; value < PlayerbotBridge::IntentCount; ++value)
+    {
+        Intent const act = static_cast<Intent>(value);
+        char label[64];
+        std::snprintf(label, sizeof(label), "a bot as partner of intent %zu: only emote applies", value);
+        Check(PartnerRefusal(act, false) == (act == Intent::Emote ? Refusal::None : Refusal::OnlyTalk), label);
+        std::snprintf(label, sizeof(label), "a person as partner of intent %zu", value);
+        Check(PartnerRefusal(act, true) == Refusal::None, label);
+    }
 
     std::printf("%d passed, %d failed\n", checks - failed, failed);
     return failed ? 1 : 0;

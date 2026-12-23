@@ -1089,17 +1089,8 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     facts.questInLog = status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE;
     facts.canGrind = !bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
     facts.canGather = botAI->HasSkill(SKILL_HERBALISM) || botAI->HasSkill(SKILL_MINING);
-    // One search on this thread, as the route topic runs it; its PerfMonitor row is "bridge route order"
-    facts.route = [bot, &at]
-    {
-        RowTimer const timer("bridge route order");
-        TravelRoute::Request const request(TravelRoute::FillSnapshot(bot, 0), *at);
-        std::shared_ptr<TravelRoute::StuckEdges const> const stuck = TravelRoute::StuckBook::Instance().Current();
-        // Without flight maps a flyer's fly legs are priced, not flown: no flight search on a map thread (contract C3)
-        TravelRoute::Params params = TravelRoute::ConfiguredParams();
-        params.flightMaps = nullptr;
-        return TravelRoute::Search(TravelGraph::Instance(), request, *stuck, params).ok;
-    };
+    // One search on this thread, as the route topic runs it
+    facts.route = [bot, &at] { return TravelRoute::SearchNow(bot, *at, "bridge route order").ok; };
     BridgeAnswer const answer = GoalApply::BridgeCheck(order, facts);
     if (answer != BridgeAnswer::Done)
         return answer;

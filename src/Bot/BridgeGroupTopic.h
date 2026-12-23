@@ -81,6 +81,7 @@ struct GroupInput
     std::string wishReason;  // the reason of the option behind it; may be empty
     std::string wishState;   // CompanyRules::WishStateWord
     bool suggestion{false};  // the wish is the group's choice
+    std::string invitedTo;   // the leader of the group the bot holds an open invitation to; empty: none
 };
 
 // A word list as plain words: underscores as spaces, no digits, single spaces ("repair 3" -> "repair")
@@ -161,8 +162,8 @@ inline void GroupItems(GroupInput const& in, std::vector<BotStateItem>& items)
     }
 }
 
-// The open state keys of every request (BotStateFacts::open): purpose, aim, wish and wish_state, each while it has
-// a value
+// The open state keys of every request (BotStateFacts::open): purpose, aim, wish, wish_state and invited_to, each
+// while it has a value
 inline std::vector<StateKey> GroupKeys(GroupInput const& in)
 {
     std::vector<StateKey> keys;
@@ -175,6 +176,8 @@ inline std::vector<StateKey> GroupKeys(GroupInput const& in)
         keys.push_back({"wish", in.wishKind});
         keys.push_back({"wish_state", in.wishState});
     }
+    if (!in.invitedTo.empty())
+        keys.push_back({"invited_to", in.invitedTo});
     return keys;
 }
 }  // namespace PlayerbotBridge::Topics

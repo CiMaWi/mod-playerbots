@@ -55,6 +55,7 @@ inline constexpr std::array<Requirement, 31> Requirements = {{
     {"playerbots_bot_earning", "", "2026_12_20_00_playerbots_bot_earning"},
     {"playerbots_loadout_store", "", "2026_12_20_01_playerbots_loadout_store"},
     {"playerbots_bot_pvp", "", "2026_12_22_02_playerbots_bot_pvp"},
+    {"playerbots_bot_circle", "", "2026_12_23_00_playerbots_bot_circle"},
 }};
 
 // A present table ("table") or column ("table.column"), as the startup query fills the set
