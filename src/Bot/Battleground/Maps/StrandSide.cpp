@@ -22,6 +22,7 @@ constexpr uint32 HORDE_BANNER = 1;
 Strand::Gate GateOf(Battleground& bg, int number)
 {
     constexpr float enginesStand = 45.0f;
+    constexpr float attackersGather = 105.0f;
     constexpr float defendersWait = 25.0f;
     uint32 const object = Strand::GATE_OBJECTS[number];
     float const faces = BG_SA_ObjSpawnlocs[object][3];
@@ -32,6 +33,7 @@ Strand::Gate GateOf(Battleground& bg, int number)
     };
     Strand::Gate gate;
     gate.At = Strand::ObjectAt(object);
+    gate.Outside = from(attackersGather);
     gate.Before = from(enginesStand);
     gate.Behind = from(-defendersWait);
     if (number < static_cast<int>(Strand::GUNS.size()))
@@ -98,8 +100,9 @@ public:
 
         field.Relic = Strand::ObjectAt(BG_SA_TITAN_RELIC);
         state.Named.push_back({Strand::RELIC, field.Relic, field.Attack ? Side::Them : Side::Us});
-        if (field.Runs)
-            state.Extra = Strand::Tasks(state, field);
+        // The defenders are let out before the attackers land
+        if (field.Runs || !field.Attack)
+            state.Extra = Strand::Tasks(state, field, NumbersOf(_rules[team].Variant));
 
         return {};
     }
@@ -115,6 +118,35 @@ public:
     }
 
 private:
+    // The last digit changes the defence, the one before it the attack
+    static Strand::Rules NumbersOf(uint8 variant)
+    {
+        Strand::Rules rules;
+        int const defence = variant % 10;
+        int const attack = variant / 10;
+        // As it was before: whoever is no hunter waits behind the gate, and nobody for the others
+        if (defence == 1)
+        {
+            rules.SalliesOut = false;
+            rules.SallyHands = 0;
+        }
+        else if (defence == 2 || defence == 3)
+            rules.HunterShare = defence - 1;
+        else if (defence == 4 || defence == 5)
+            rules.Gunners = 5 - defence;
+        else if (defence == 6 || defence == 7)
+            rules.SallyHands = defence == 6 ? 6 : 12;
+
+        if (attack == 1 || attack == 2)
+            rules.GraveyardHands = (attack - 1) * 2;
+        else if (attack == 3)
+            rules.SecondLaneHands = 4;
+        else if (attack >= 4)
+            rules.CompanyHands = attack == 4 ? 8 : 6;
+
+        return rules;
+    }
+
     static void Count(Battleground& bg, uint32 number, bool isOurs, Strand::Park& park, std::vector<Point>& theirs)
     {
         // GetBGCreature reports every engine that is not built yet as an error
