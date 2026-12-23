@@ -2417,7 +2417,7 @@ void KiteExamples()
         held.f.enemyHoldEnds = true;
         held.f.hardFight = true;
         UnitOf(held, 1).targetsBot = true;
-        UnitOf(held, 1).player = true;
+        held.f.enemyIsPlayers = true;
         FP::BackStep step;
         step.heldYards = 20.0f;
         if (moved)
