@@ -97,7 +97,8 @@ bool IsOn(Objectives::Area area) { return sPlayerbotAIConfig.WorldPvp.Enable && 
 void Attend(PlayerbotAI* botAI, Visit& data)
 {
     WorldPvp::Raise(botAI, WorldPvp::FlagReason::Objective);
-    WorldPvp::NoteObjective(botAI, true);
+    // Not a carrier: it has a load to bring home and starts no fight more readily than elsewhere
+    WorldPvp::NoteObjective(botAI, !data.carrying);
     data.seat.Take(data.area, static_cast<uint8>(botAI->GetBot()->GetTeamId()));
 }
 
@@ -661,9 +662,15 @@ bool NewRpgOutdoorPvpAction::Take(Visit& data, uint32 now)
     if (!opening)
         return passOver();
     data.actedMs = now;
-    // A click opens an object without a lock at once
+    // A click opens an object without a lock at once. No flight starts for a bot in combat, but its bombs would be
+    // given
     if (!load->GetGOInfo()->GetLockId())
     {
+        if (bot->IsInCombat())
+        {
+            data.actedMs = 0;
+            return ForceToWait(LOOK_MS);
+        }
         load->Use(bot);
         return true;
     }
@@ -898,6 +905,8 @@ Objectives::TownVerdict NewRpgOutdoorPvpAction::WatchTown(PlayerbotAI* botAI, Vi
     if (static_cast<uint8>(verdict.step) != data.town || site != data.site)
     {
         bool const moved = site != data.site;
+        if (verdict.step == TownStep::None)
+            data.guardMs = 0;
         data.town = static_cast<uint8>(verdict.step);
         data.site = site;
         data.setOutMs = now;
@@ -973,8 +982,11 @@ std::optional<bool> NewRpgOutdoorPvpAction::WorkTown(Visit& data, Objectives::Ar
 bool NewRpgOutdoorPvpAction::ThrowBomb(Visit& data, Objectives::AreaRow const& row, uint32 now)
 {
     Item* const bomb = bot->GetItemByEntry(row.garrison.bomb);
-    if (!bomb || bot->GetZoneId() != row.zone)
+    if (!bomb || bot->GetAreaId() != row.garrison.area)
         return ForceToWait(LOOK_MS);
+    // The last one is not off its hand yet
+    if (bot->IsNonMeleeSpellCast(false))
+        return ForceToWait(BOMB_MS / 2);
     std::list<Creature*> guards;
     bot->GetCreatureListWithEntryInGrid(guards, row.garrison.guards[1 - bot->GetTeamId()],
                                         Objectives::TownTuning().reachYards);

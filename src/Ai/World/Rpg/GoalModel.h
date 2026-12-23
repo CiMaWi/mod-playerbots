@@ -2444,6 +2444,7 @@ private:
     void AddPartyVisit()
     {
         constexpr float AGAIN_MINUTES = 2.0f;
+        constexpr float FAILED_MINUTES = 10.0f;  // a member that gave up does not go straight back to die again
         if (!_bot.purpose || _bot.purposeKind != PURPOSE_KIND_OBJECTIVE || _bot.purposeState != PURPOSE_READY ||
             Sick() || _situation.dead)
             return;
@@ -2451,7 +2452,8 @@ private:
         {
             if (Objectives::RowOf(candidate.area).zone != _bot.purposeTarget)
                 continue;
-            if (candidate.facts.leftMinutesAgo && *candidate.facts.leftMinutesAgo < AGAIN_MINUTES)
+            if ((candidate.facts.leftMinutesAgo && *candidate.facts.leftMinutesAgo < AGAIN_MINUTES) ||
+                (candidate.facts.failedMinutesAgo && *candidate.facts.failedMinutesAgo < FAILED_MINUTES))
                 return;
             float const rate = BandRate();
             Option option;

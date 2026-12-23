@@ -135,6 +135,7 @@ struct Garrison
 {
     std::array<std::uint32_t, SIDES> guards{};
     std::uint32_t bomb{0};
+    std::uint32_t area{0};  // the town's area: the bomb can be thrown over it only
     std::span<RoostSite const> sites{};
 };
 
@@ -271,7 +272,7 @@ inline constexpr std::array<AreaRow, AREA_COUNT> AREAS = {{
      {},
      {},
      {{{-2761.4f, 7300.4f, 43.6f}, {-1256.6f, 7136.2f, 57.3f}}},
-     {{18256, 18192}, 24538, HALAA_SITES}},
+     {{18256, 18192}, 24538, 3628, HALAA_SITES}},
     {Area::VentureBay, "venture_bay", 571, 394, 7, Work::Hold, 73, 5, 1, VENTURE_BAY_POINTS, VENTURE_BAY_QUESTS},
 }};
 

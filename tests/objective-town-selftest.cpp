@@ -71,6 +71,9 @@ int main()
     town.stayMs = 0;
     town.stillMs = TownTuning().noProgressMs;
     Check(std::string(JudgeTown(halaa, town).word) == "no_progress", "no guard fell for long");
+    town.state.guardsLeft.reset();
+    Check(JudgeTown(halaa, town).step == TownStep::End,
+          "an enemy's town with no count of its guards counts as guarded");
     town.state.guardsLeft = 0;
     Check(JudgeTown(halaa, town).step == TownStep::None, "no guard left: the point is the work");
     town.stillMs = 0;

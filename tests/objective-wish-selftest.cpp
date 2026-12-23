@@ -200,6 +200,8 @@ int main()
     member.known->points[0] = {SIDE_NEUTRAL, SIDE_HORDE};
     Check(!NeedsParty(town, member) && WishFor(town, member).Is(),
           "the own town under attack is defended by whoever comes");
+    member.known->points[0] = {SIDE_NEUTRAL, std::nullopt};
+    Check(!NeedsParty(town, member) && WishFor(town, member).Is(), "a town no one holds is anyone's");
     member.knownMinutesAgo = 50;
     member.partied = false;
     Check(NeedsParty(town, member), "an old look at it says nothing");

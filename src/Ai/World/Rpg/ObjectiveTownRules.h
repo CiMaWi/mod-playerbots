@@ -64,7 +64,7 @@ struct TownFacts
     bool grouped{false};  // as RunFacts'
     std::uint32_t deaths{0};
     std::uint32_t stepMs{0};   // since it set out to a site
-    std::uint32_t stillMs{0};  // since a guard last fell, from the first flight on
+    std::uint32_t stillMs{0};  // since a guard last fell, or the bot came to a roost
     std::uint32_t visitMs{0};  // as RunFacts'
     std::uint32_t stayMs{0};
     std::uint32_t wayMs{0};
@@ -118,7 +118,7 @@ inline TownVerdict JudgeTown(AreaRow const& row, TownFacts const& town, RunTunin
         return end(Outcome::Stuck, "never_arrived");
     if (town.stayMs && town.visitMs >= town.stayMs)
         return end(Outcome::TimedOut, "stay_over");
-    if (town.stillMs >= townTuning.noProgressMs)
+    if (guarded && town.stillMs >= townTuning.noProgressMs)
         return end(Outcome::Abandoned, "no_progress");
     auto const go = [&](TownStep step, Roost sign, char const* word) -> std::optional<TownVerdict>
     {

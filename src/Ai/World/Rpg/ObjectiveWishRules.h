@@ -154,15 +154,14 @@ inline bool UnderAttack(AreaRow const& row, AreaState const& state, std::uint8_t
 }  // namespace Detail
 
 // Whether the bot goes there only with a party: to an area that takes a group. Not while its side holds it or fights
-// for it now, as far as the bot knows: help is for whoever comes
+// for it now, nor while no one holds it, as far as the bot knows: help is for whoever comes
 inline bool NeedsParty(AreaRow const& row, WishFacts const& bot, WishTuning const& tuning = {})
 {
     if (row.party <= 1)
         return false;
     if (!Fresh(bot, tuning))
         return true;
-    return bot.known->points[0].owner != bot.side &&
-           (bot.knownMinutesAgo || !Detail::UnderAttack(row, *bot.known, bot.side));
+    return bot.known->points[0].owner != bot.side && bot.known->points[0].owner != SIDE_NEUTRAL;
 }
 
 // How long a visit runs at most, from its first arrival
