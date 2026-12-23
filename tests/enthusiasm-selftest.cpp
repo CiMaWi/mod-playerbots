@@ -171,6 +171,9 @@ RowCase CaseFor(Modifier row)
         case Modifier::JoinGraveyard:
             c.with.join.nearGraveyard = true;
             break;
+        case Modifier::JoinObjective:
+            c.with.join.atObjective = true;
+            break;
         case Modifier::JoinBehind:
             c.with.join.balance = v.balanceBehind;
             break;
@@ -659,6 +662,9 @@ void TestScanFloor()
                             (flags & 2) != 0, (flags & 4) != 0, 0.05f * static_cast<float>(b)};
                         if (JoinThreshold(facts, v) < lowest)
                             problem += " aggression " + Number(aggression) + " below " + Number(lowest) + ";";
+                        facts.atObjective = true;
+                        if (JoinThreshold(facts, v) < LowestJoinThreshold(aggression, helpfulness, v, true))
+                            problem += " at an objective: aggression " + Number(aggression) + ";";
                     }
         }
     Check(problem.empty(), "no situation lies below the scan's lowest threshold" + problem);

@@ -60,6 +60,27 @@ by racing existing actions, and nothing at or above the pull sequence.
   trigger fires and every rotation spell is on cooldown executes nothing, and a bot that has
   not yet started auto-attack or wanding contributes nothing until a trigger fires.
 
+## Words of the spec tables about an enemy player
+
+A row of a spec table (`src/Bot/Engine/Table/SpecTable.h`) holds up to four terms. The terms below read what the bot has
+seen of its enemies (`src/Ai/Awareness/EnemyPicture.h`): class, race, level, shown casts and auras. Talents, glyphs and
+cooldowns that were not seen are never read. All of them are false for a creature, except `TargetIsCreature`.
+
+| Term | Holds when |
+|---|---|
+| `TargetIsPlayer`, `TargetIsCreature` | the target is a player (a player's pet is a creature here), or not |
+| `TargetStyle(styles)` | it fights as one of the `StyleBit`s; `Unknown` is a value of its own |
+| `TargetReady(tools)`, `EnemyReady(tools)` | the target, or any enemy player near, may have such a tool ready |
+| `TargetSpent(tools)` | the target was seen using it and it cannot be back yet; not the opposite of ready |
+| `NoEnemyReady(tools)` | enemy players are near and none may have it ready |
+| `TargetToSnare`, `TargetToCatch` | a slow helps against one who comes, or one who goes, and none stands on it |
+| `TargetToDrain`, `TargetCasts` | a healer worth its mana, one who lives by its casts |
+| `TargetSheds` | it can shed the control by a form |
+| `FearableOnMe(styles)` | an enemy player of these styles is on the bot in reach, open to a fear as far as seen |
+
+`Tool` and `Style` are in `src/Bot/Engine/Table/EnemyKinds.h`. Other code asks `EnemyPicture` itself; it answers from
+kept values, so a trigger may ask on every tick.
+
 ## Wiring checklist
 
 Unregistered names compile but never run. Before finishing any strategy, action, or trigger

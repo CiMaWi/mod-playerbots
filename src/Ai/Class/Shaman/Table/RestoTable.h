@@ -51,9 +51,10 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Heal("riptide on party", HealthTier::AlmostFull),
     spec::Heal("lesser healing wave on party", HealthTier::AlmostFull),
     // Rotation: the pet's rows head it (INTERFACE 15.6)
-    PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
-    race::RaceCooldownRows, LustRows, spec::Renewal("earth shield on main tank", Subject::Tank),
-    spec::Recover("mana tide totem", spec::ManaTier::Medium), spec::Renewal("water shield", Subject::Self),
+    PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), AnswerTotemRows,
+    SnareRow, CasterTotemRows, race::RaceCooldownRows, LustRows,
+    spec::Renewal("earth shield on main tank", Subject::Tank), spec::Recover("mana tide totem", spec::ManaTier::Medium),
+    spec::Renewal("water shield", Subject::Self),
     // option "healer dps": damage while nobody needs a heal
     spec::Aoe("chain lightning", spec::Centre::Target, 3)
         .When(spec::Trigger("healer should attack"))

@@ -16,6 +16,7 @@
 
 namespace warlock
 {
+using EnemyPictureRules::Style;
 using spec::DispelOn;
 using spec::DispelType;
 using spec::HealthTier;
@@ -27,10 +28,11 @@ using spec::Subject;
 inline constexpr spec::ExtraRoles MetaMelee = spec::Also(spec::StateRole(spec::Role::Melee, "immolation aura active"));
 
 // Survive: Soulshatter on threat; at the low line Death Coil (its damage heals the bot) and, with two attackers on the
-// bot, Howl of Terror (KC.32)
+// bot, Howl of Terror (KC.32); on one melee player a line earlier (class matchups VM5)
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Shed("soulshatter"), spec::Defensive("death coil", HealthTier::Low),
-               spec::Defensive("howl of terror", HealthTier::Low).When(spec::Attackers(2)));
+               spec::Defensive("howl of terror", HealthTier::Low).When(spec::Attackers(2)),
+               spec::Defensive("howl of terror", HealthTier::Medium).When(spec::FearableOnMe(Style::Melee)));
 
 // Heal, after the racial heals: Drain Life on the bot itself, a channel under the defensive rule (KC.31); Affliction's
 // at the medium line (its drain-and-tap cycle), the other specs' at the low line
@@ -64,6 +66,9 @@ inline constexpr auto DarkPactRow = spec::Rows(spec::Recover("dark pact", ManaTi
 // upkeep); the bags are the non-combat upkeep's (KC.35)
 inline constexpr auto ShardRows = spec::Rows(spec::Recover("create soul shard", spec::Resource::Reagent));
 
+// Rotation, at its head: Howl of Terror as soon as a melee player stands on the bot (class matchups VM5)
+inline constexpr auto DuelRows = spec::Rows(spec::Spender("howl of terror").When(spec::FearableOnMe(Style::Melee)));
+
 // The hold: Banish, then Fear on the hold's target
 inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc"), spec::Control("fear on cc"));
 
@@ -90,14 +95,20 @@ inline constexpr auto AoeRows =
                spec::Aoe("rain of fire", spec::Centre::Ground, 3).Option("aoe"));
 
 // One curse by context, every spec the same, after the target's own damage over time (KC.36): a curse set by hand
-// (each under its own strategy, one at a time), else in a group the Curse of the Elements, else the Curse of Agony.
-// One family (KC.21): only the first row that holds can be due; Elements and Weakness count anyone's, so with another
-// warlock's or a covering debuff (spell_group) on the target the turn passes to the next curse
+// (each under its own strategy, one at a time), else against players (class matchups VM7, VM8) Exhaustion on a melee
+// player that comes for the bot, kept while it stands, and Tongues on who lives by casts, else in a group the Curse of
+// the Elements, else the Curse of Agony. One family (KC.21): only the first row that holds can be due; Elements and
+// Weakness count anyone's, so with another warlock's or a covering debuff (spell_group) on the target the turn passes
+// to the next curse
 inline constexpr auto CurseFamily =
     spec::Rows(spec::Renewal("curse of doom", Subject::TargetMine).Option("curse of doom"),
                spec::Renewal("curse of exhaustion", Subject::TargetMine).Option("curse of exhaustion"),
                spec::Renewal("curse of tongues", Subject::TargetMine).Option("curse of tongues"),
                spec::Renewal("curse of weakness", Subject::Target).Option("curse of weakness"),
+               spec::Renewal("curse of exhaustion", Subject::TargetMine).When(spec::TargetToSnare()),
+               spec::Renewal("curse of exhaustion", Subject::TargetMine)
+                   .When(spec::TargetHas("curse of exhaustion", spec::Mine), spec::TargetStyle(Style::Melee)),
+               spec::Renewal("curse of tongues", Subject::TargetMine).When(spec::TargetCasts()),
                spec::Renewal("curse of the elements", Subject::Target).When(spec::Grouped()),
                spec::Renewal("curse of agony", Subject::TargetMine));
 

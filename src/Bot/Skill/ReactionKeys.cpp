@@ -9,10 +9,15 @@
 #include <algorithm>
 #include <initializer_list>
 
+#include "BotSkill.h"
 #include "DispelFacts.h"
 #include "GameTime.h"
 #include "GroupClaimsBot.h"
+#include "ObjectAccessor.h"
+#include "PerfMonitor.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
@@ -31,6 +36,13 @@ Key CastKey(Unit const* caster, Spell* spell, int32 elapsedMs, uint32 nowMs)
             nowMs - static_cast<uint32>(std::max(0, elapsedMs)), std::max(1u, GroupClaims::CastIdentity(spell))};
 }
 
+uint32 IdentityOf(Aura const* aura)
+{
+    uint64 const hash = SplitMix64(static_cast<uint64>(reinterpret_cast<std::uintptr_t>(aura)) ^
+                                   (static_cast<uint64>(aura->GetApplyTime()) << 32));
+    return std::max(1u, static_cast<uint32>(hash));
+}
+
 // The start is the timer's: a refreshed aura looks new, its identity (the object and when it was applied) tells that it
 // is not. One without an end only knows the second it was applied in
 Key AuraKey(Kind kind, uint64 unit, Aura const* aura, uint32 nowMs)
@@ -39,10 +51,8 @@ Key AuraKey(Kind kind, uint64 unit, Aura const* aura, uint32 nowMs)
     int64 const ageMs = aura->GetMaxDuration() > 0
                             ? aura->GetMaxDuration() - aura->GetDuration()
                             : (GameTime::GetGameTime().count() - aura->GetApplyTime()) * IN_MILLISECONDS;
-    uint64 const hash = SplitMix64(static_cast<uint64>(reinterpret_cast<std::uintptr_t>(aura)) ^
-                                   (static_cast<uint64>(aura->GetApplyTime()) << 32));
     return {kind, unit, aura->GetSpellInfo()->Id, nowMs - static_cast<uint32>(std::clamp<int64>(ageMs, 0, MaxAgeMs)),
-            std::max(1u, static_cast<uint32>(hash))};
+            IdentityOf(aura)};
 }
 
 // The aura of these types another unit put on this one that has been there longest
@@ -85,11 +95,40 @@ std::optional<Key> OnCast(Unit const* caster, uint32 nowMs)
 
 std::optional<Key> OnDispel(PlayerbotAI* botAI, Unit* unit, uint32 dispelMask, uint32 nowMs)
 {
+    PerfMonitorScope const scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalReaction::DispelWalk"));
+    if (std::optional<Key> const due = DueDispel(botAI, unit, dispelMask, nowMs))
+        return due;
+
     Aura const* const aura = unit ? DispelFacts::WorstAura(botAI, unit, dispelMask) : nullptr;
     if (!aura)
         return std::nullopt;
 
     return AuraKey(Kind::Aura, unit->GetGUID().GetRawValue(), aura, nowMs);
+}
+
+std::optional<Key> DueDispel(PlayerbotAI* botAI, Unit const* unit, uint32 dispelMask, uint32 nowMs)
+{
+    if (!unit)
+        return std::nullopt;
+
+    uint64 const guid = unit->GetGUID().GetRawValue();
+    for (SkillReaction::Event const& event : botAI->GetBotSkill().Reactions().GetRing().Events)
+    {
+        if (event.What.Unit != guid || event.BarGone || !SkillReaction::IsDue(event, Kind::Aura, nowMs))
+            continue;
+
+        auto const [first, last] = unit->GetAppliedAuras().equal_range(event.What.Id);
+        for (auto it = first; it != last; ++it)
+        {
+            Aura const* const aura = it->second->GetBase();
+            uint32 const type = aura->GetSpellInfo()->Dispel;
+            if (!aura->IsRemoved() && type < 32 && (dispelMask & (1u << type)) &&
+                IdentityOf(aura) == event.What.Identity)
+                return event.What;
+        }
+    }
+
+    return std::nullopt;
 }
 
 std::optional<Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs)
@@ -111,6 +150,42 @@ std::optional<Key> OnHold(Unit const* unit, bool movementOnly, uint32 nowMs)
         return std::nullopt;
 
     return AuraKey(Kind::Aura, unit->GetGUID().GetRawValue(), aura, nowMs);
+}
+
+Key OnHealth(Unit const* patient, uint32 firstLookMs)
+{
+    uint32 startMs = firstLookMs;
+    if (Player const* const player = patient->ToPlayer())
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(const_cast<Player*>(player)))
+            if (uint32 const fallMs = botAI->GetBotSkill().Reactions().FallMs())
+                startMs = fallMs;
+
+    return {Kind::FriendHealth, patient->GetGUID().GetRawValue(), SkillReaction::HealthBand(patient->GetHealthPct()),
+            startMs};
+}
+
+bool LookAtAuras(PlayerbotAI* botAI, uint32 nowMs)
+{
+    return botAI->GetBotSkill().Reactions().FriendAura() || AuraDue(botAI, nowMs);
+}
+
+bool AuraDue(PlayerbotAI* botAI, uint32 nowMs)
+{
+    BotReactions& reactions = botAI->GetBotSkill().Reactions();
+    for (size_t i = 0; i < SkillReaction::RingSize; ++i)
+    {
+        SkillReaction::Event* const event = reactions.DueEvent(Kind::Aura, nowMs);
+        if (!event)
+            return false;
+
+        Unit const* const unit = ObjectAccessor::GetUnit(*botAI->GetBot(), ObjectGuid(event->What.Unit));
+        if (unit && unit->HasAura(event->What.Id))
+            return true;
+
+        reactions.Ended(*event, nowMs, nowMs);
+    }
+
+    return false;
 }
 
 std::optional<Key> OnGround(Player const* bot, uint32 nowMs)

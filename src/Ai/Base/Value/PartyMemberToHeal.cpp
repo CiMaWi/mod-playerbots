@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <string_view>
 
 #include "BattlegroundEY.h"
@@ -18,6 +19,7 @@
 #include "DefensiveTacticStrategy.h"
 #include "GroupClaimsBot.h"
 #include "ItemUsable.h"
+#include "Live.h"
 #include "MemberRowRules.h"
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
@@ -25,6 +27,7 @@
 #include "ServerFacade.h"
 #include "Spell.h"
 #include "SpellMgr.h"
+#include "SurvivalPick.h"
 #include "TacticHooks.h"
 #include "TacticIds.h"
 #include "Timer.h"
@@ -38,6 +41,7 @@ struct HealUnderWay
     ObjectGuid caster;
     ObjectGuid target;
     uint32 amount = 0;
+    int32 leftMs = 0;  // until it lands
 };
 
 // The heals under way the bot sees, collected once per pick: at most one generic cast per group member
@@ -133,7 +137,8 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
                 return;
         }
         if (uint32 const amount = DirectHealAmount(member, info, target))
-            heals.list[heals.count++] = HealUnderWay{member->GetGUID(), target->GetGUID(), amount};
+            heals.list[heals.count++] = HealUnderWay{member->GetGUID(), target->GetGUID(), amount,
+                                                        std::max(0, spell->GetCastTimeRemaining())};
     };
 
     Group* const group = bot->GetGroup();
@@ -150,8 +155,11 @@ void CollectHeals(PlayerbotAI* botAI, HealsUnderWay& heals)
 
 // Seconds to live (CF.267): health over the larger of the damage taken over the window (a bot's player only) and the
 // expected loss of the enemies whose victim the unit is
-float TimeToLiveOf(Unit* unit)
+// In a fight with players Live's one figure decides (VR2), without the heals under way: the pick weighs those itself
+float TimeToLiveOf(PlayerbotAI* botAI, Unit* unit)
 {
+    if (Live::FightsPlayers(unit))
+        return Live::Of(botAI, unit).burstS;
     float measured = 0.0f;
     if (Player* const player = unit->ToPlayer())
         if (PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(player))
@@ -236,7 +244,7 @@ Unit* PartyMemberToHeal::Calculate()
         member.health = unit->GetHealth();
         member.maxHealth = unit->GetMaxHealth();
         member.incoming = incoming;
-        member.ttl = TimeToLiveOf(unit);
+        member.ttl = TimeToLiveOf(botAI, unit);
         member.distance = bot->GetDistance2d(unit);
         member.carrier = !pet && !carrier.IsEmpty() && unit->GetGUID() == carrier;
         member.pet = pet;
@@ -270,7 +278,9 @@ Unit* PartyMemberToHeal::Calculate()
     std::string_view formerEnd = DRAW_GONE;
     auto const consider = [&](Unit* unit, bool pet)
     {
-        if (!unit || !unit->IsAlive() || !unit->IsInMap(bot))
+        // a priest in the spirit form counts as alive at no health, and no heal gives it any: a holy priest would spend
+        // the form on itself
+        if (!unit || !unit->IsAlive() || unit->HasSpiritOfRedemptionAura() || !unit->IsInMap(bot))
             return;
         uint32 const incoming = heals.At(unit->GetGUID());
         if (HealRules::PredictedPct(unit->GetHealth(), incoming, unit->GetMaxHealth()) >= 100.0f)
@@ -394,6 +404,19 @@ bool PartyMemberToHeal::Heals(SpellInfo const* info)
     return false;
 }
 
+LiveRules::Landings PartyMemberToHeal::LandingAt(PlayerbotAI* botAI, Unit* target, ObjectGuid except)
+{
+    LiveRules::Landings landings;
+    HealsUnderWay heals;
+    CollectHeals(botAI, heals);
+    float const full = static_cast<float>(std::max<uint32>(target->GetMaxHealth(), 1));
+    for (std::size_t i = 0; i < heals.count; ++i)
+        if (heals.list[i].target == target->GetGUID() && heals.list[i].caster != except)
+            landings.Add(LiveRules::Landing{static_cast<float>(heals.list[i].amount) / full,
+                                            static_cast<float>(heals.list[i].leftMs) / 1000.0f});
+    return landings;
+}
+
 Unit* PartyMemberToHeal::WatchedPatient(Spell const* cast)
 {
     if (!cast)
@@ -430,7 +453,7 @@ bool PartyMemberToHeal::HealNotNeeded(PlayerbotAI* botAI, Spell const* cast, Uni
     in.maxHealth = target->GetMaxHealth();
     in.othersIncoming = heals.At(target->GetGUID(), bot->GetGUID());
     in.ownAmount = DirectHealAmount(bot, info, target);
-    in.ttl = TimeToLiveOf(target);
+    in.ttl = TimeToLiveOf(botAI, target);
     ObjectGuid const carrier = CarrierOf(bot);
     in.carrier = !carrier.IsEmpty() && target->GetGUID() == carrier;
     in.channel = info->IsChanneled();
@@ -476,6 +499,14 @@ Unit* PartyMemberToProtect::Calculate()
 {
     if (TacticHooks::ProtectOwnsPick(botAI))
         return DefensivePartnerToProtect(botAI);
+
+    if (!qualifier.empty() && bot->GetGroup())
+    {
+        if (!spellId)
+            spellId = context->GetValue<uint32>("spell id", qualifier);
+        if (std::optional<Unit*> const mate = Survival::MateToProtect(botAI, spellId->Get()))
+            return *mate;
+    }
 
     Group* group = bot->GetGroup();
     if (!group)

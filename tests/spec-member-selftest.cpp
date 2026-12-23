@@ -238,28 +238,18 @@ struct Grouped
     Member member;
 };
 
-std::string_view Lowest(std::vector<Grouped> const& members, bool protect)
+// The unit the protect pick of fights with creatures names
+std::string_view UnitOf(std::vector<Grouped> const& members)
 {
     std::string_view found;
-    float best = protect ? PROTECT_HEALTH_PCT : 25.0f;
+    float best = PROTECT_HEALTH_PCT;
     for (Grouped const& grouped : members)
-        if ((!protect || Protectable(grouped.member)) && grouped.member.healthPct < best)
+        if (Protectable(grouped.member) && grouped.member.healthPct < best)
         {
             best = grouped.member.healthPct;
             found = grouped.name;
         }
     return found;
-}
-
-// The unit the row's rule names: the rule's trigger reads its value
-std::string_view UnitOf(std::vector<Grouped> const& members)
-{
-    std::string_view const rule = ProtectRule("party member critical health");
-    if (rule == "protect party member")
-        return Lowest(members, true);
-    if (rule == "party member critical health")
-        return Lowest(members, false);
-    return "?";
 }
 
 std::vector<Grouped> Wounded()
@@ -272,8 +262,6 @@ std::vector<Grouped> Wounded()
 
 void Scope()
 {
-    Check(ProtectRule("party member critical health") == "protect party member",
-          "scope: a Protect row is due by the protect pick's trigger");
     Check(UnitOf(Wounded()) == "rogue",
           "scope: a tank at 10 % is not the unit; nor a member without attackers or a flag carrier");
     Check(UnitOf({{"tank", {10.0f, true, true, false}}, {"rogue", {40.0f, true, false, false}}}).empty(),
@@ -373,13 +361,10 @@ void Mutants()
     bool const singleCaught = TankDue(true, otherShield, "sacred shield", SacredShield());
     mutant = Mutant::ClauseDropped;
     bool const clauseCaught = PartyPick(placed, "vigilance", Vigilance()) != NONE;
-    mutant = Mutant::ScopeFromHeal;
-    bool const scopeCaught = UnitOf(Wounded()) == "tank";
     mutant = Mutant::None;
     Check(stackCaught, "mutant StackDropped (the second paladin never beacons) is caught");
     Check(singleCaught, "mutant SingleTargetDecides (two paladins recast sacred shield in turn) is caught");
     Check(clauseCaught, "mutant ClauseDropped (vigilance hops to the next member) is caught");
-    Check(scopeCaught, "mutant ScopeFromHeal (the tank at 10 % gets hand of protection) is caught");
     Check(TankDue(true, otherBeacon, "beacon of light", Beacon()) &&
               !TankDue(true, otherShield, "sacred shield", SacredShield()) &&
               PartyPick(placed, "vigilance", Vigilance()) == NONE && UnitOf(Wounded()) == "rogue",

@@ -22,6 +22,7 @@
 
 class PlayerbotAI;
 class Unit;
+struct CcBotState;
 struct ItemTemplate;
 
 // The Cc tactic in play (G4b, PLAN 3.15; the policy in ArenaCc.h, per-bot state in CcState.h). Added to every arena
@@ -250,6 +251,9 @@ Unit* CcDispelPick(PlayerbotAI* botAI);
 
 // The item is a PvP trinket (one of its spells is 42292)
 bool CcIsPvpTrinket(ItemTemplate const* proto);
+
+// The worn PvP trinket can be used now
+bool CcTrinketReady(Player* bot, CcBotState const& state);
 
 // A break cast of the bot (the trinket's or a racial's spell; PlayerbotAI::CountPvpTestCast while counting): the
 // harness's tactics.breakWasted and breakMs, the state's counts and the "CC break:" trace line

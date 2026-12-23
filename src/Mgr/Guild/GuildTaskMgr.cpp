@@ -5,7 +5,7 @@
  */
 
 #include "GuildTaskMgr.h"
-#include "PlayerbotsDatabase.h"
+
 #include "ChatHelper.h"
 #include "Group.h"
 #include "GuildMgr.h"
@@ -13,6 +13,7 @@
 #include "MapMgr.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
 #include "RandomItemMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"

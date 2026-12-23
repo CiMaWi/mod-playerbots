@@ -672,9 +672,8 @@ bool BotProfileMgr::HandleSkillCommand(ChatHandler* handler, char const* args)
                                             SkillNoticeCategoryName(static_cast<SkillNoticeCategory>(i + 1)),
                                             counters.blocked[i], counters.allowed[i]);
 
-        handler->PSendSysMessage("Notice: miss {}%, delay up to {} ms; blocked/allowed: {}",
-                                 botAI->GetTactics().GetSkillNoticeMissPercent(),
-                                 botAI->GetTactics().GetSkillNoticeDelayMs(), verdicts);
+        handler->PSendSysMessage("Notice: miss {}%; blocked/allowed: {}",
+                                 botAI->GetTactics().GetSkillNoticeMissPercent(), verdicts);
     }
 
     // The attributes drawn from the skill (Playerbots.Skill.Attributes.*; at the defaults every ability is the skill)

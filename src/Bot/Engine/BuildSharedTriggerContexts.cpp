@@ -21,6 +21,7 @@
 #include "OSTriggerContext.h"
 #include "OnyTriggerContext.h"
 #include "RSTriggerContext.h"
+#include "Regroup.h"
 #include "SSCTriggerContext.h"
 #include "SWPTriggerContext.h"
 #include "TKTriggerContext.h"
@@ -37,6 +38,7 @@ void AiObjectContext::BuildSharedTriggerContexts(
     SharedNamedObjectContextList<Trigger>& triggerContexts)
 {
     triggerContexts.Add(new TriggerContext());
+    triggerContexts.Add(new Survival::TriggerContext());
     triggerContexts.Add(new ChatTriggerContext());
     triggerContexts.Add(new WorldPacketTriggerContext());
     triggerContexts.Add(new RaidAq20TriggerContext());

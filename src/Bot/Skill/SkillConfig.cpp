@@ -24,7 +24,6 @@ using AttributeRow = ConfigRow<BotAttributeParams>;
 using GrowthRow = ConfigRow<SkillGrowthParams>;
 
 constexpr uint32 MaxNoticeMissPercent = 95;
-constexpr uint32 MaxNoticeDelayMs = 10000;
 constexpr uint32 MaxNoticeWindowMs = 60000;
 constexpr uint32 MaxSpread = 50;
 constexpr uint32 MaxPercent = 100;
@@ -43,13 +42,12 @@ void FinishSkill(SkillConfig& out)
     out.Distribution = TacticText::Lower(out.Distribution);
     out.DistributionUniform = out.Distribution == "uniform";
     out.ReactActive = out.ReactFactorLow != 1.0f || out.ReactFactorHigh != 1.0f;
-    out.NoticeActive = out.NoticeMissPercentLow != 0 || out.NoticeMissPercentHigh != 0 || out.NoticeDelayMsLow != 0 ||
-                       out.NoticeDelayMsHigh != 0;
+    out.NoticeActive = out.NoticeMissPercentLow != 0 || out.NoticeMissPercentHigh != 0;
     if (out.Max < out.Min)
         out.Max = out.Min;
 }
 
-constexpr std::array<SkillRow, 14> SkillRows = {{
+constexpr std::array<SkillRow, 12> SkillRows = {{
     {"ReactFactorAtSkill1", &SkillConfig::ReactFactorLow, 0.1f, 10.0f, ConfigKind::TuningListed},
     {"ReactFactorAtSkill99", &SkillConfig::ReactFactorHigh, 0.1f, 10.0f, ConfigKind::TuningListed},
     {"FullAbilityInPvE", &SkillConfig::FullAbilityInPvE, 0, 0, ConfigKind::TuningListed},
@@ -57,8 +55,6 @@ constexpr std::array<SkillRow, 14> SkillRows = {{
      ConfigKind::TuningListed},
     {"NoticeMissPercentAtSkill99", &SkillConfig::NoticeMissPercentHigh, 0, MaxNoticeMissPercent,
      ConfigKind::TuningListed},
-    {"NoticeDelayMsAtSkill1", &SkillConfig::NoticeDelayMsLow, 0, MaxNoticeDelayMs, ConfigKind::TuningListed},
-    {"NoticeDelayMsAtSkill99", &SkillConfig::NoticeDelayMsHigh, 0, MaxNoticeDelayMs, ConfigKind::TuningListed},
     {"NoticeWindowMs", &SkillConfig::NoticeWindowMs, 100, MaxNoticeWindowMs, ConfigKind::TuningListed},
     {"Distribution", &SkillConfig::Distribution, 0, 0, ConfigKind::TuningListed, ConfigOutOfRange::Clamp,
      &ParseDistribution},

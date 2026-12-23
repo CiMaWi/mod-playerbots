@@ -6,13 +6,13 @@
 
 #include "EmoteAction.h"
 
+#include <mutex>
+
 #include "Event.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "Steering.h"
 #include "Timer.h"
-
-#include <mutex>
 
 std::map<std::string, uint32> EmoteActionBase::emotes;
 std::map<std::string, uint32> EmoteActionBase::textEmotes;

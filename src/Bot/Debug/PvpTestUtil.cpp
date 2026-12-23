@@ -124,7 +124,16 @@ void LeaveQueues(Player* player)
     }
 }
 
-bool CheckBot(ObjectGuid const& guid, std::string& error)
+PvpTestLevels LevelsOrCap(PvpTestLevels const& levels)
+{
+    if (levels.Min)
+        return levels;
+
+    uint8 const cap = static_cast<uint8>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+    return {cap, cap};
+}
+
+bool CheckBot(ObjectGuid const& guid, PvpTestLevels const& levels, std::string& error)
 {
     CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
     if (!entry)
@@ -139,10 +148,11 @@ bool CheckBot(ObjectGuid const& guid, std::string& error)
         return false;
     }
 
-    uint32 const requiredLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
-    if (entry->Level != requiredLevel)
+    PvpTestLevels const wanted = LevelsOrCap(levels);
+    if (entry->Level < wanted.Min || entry->Level > wanted.Max)
     {
-        error = Acore::StringFormat("{} is level {}, a match needs level {}", entry->Name, entry->Level, requiredLevel);
+        error = Acore::StringFormat("{} is level {}, a match needs level {}", entry->Name, entry->Level,
+                                    LevelsText(wanted));
         return false;
     }
 

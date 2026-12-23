@@ -15,6 +15,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -691,6 +692,49 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     return StepTravel(data, TravelProgress::Overdue::None);
 }
 
+std::size_t NewRpgTravelAction::WayOn(PlayerbotAI* botAI, float endX, float endY, std::span<TravelRoute::Point> points)
+{
+    HeldTrip const* const travel = botAI->GetTravel().Trip();
+    if (!travel || !travel->CurrentLeg() || travel->CurrentLeg()->type != TravelRoute::LegType::Walk ||
+        travel->trip.next >= travel->trip.waypoints.size())
+        return 0;
+    TravelLegs::Trip const& trip = travel->trip;
+    TravelRoute::Point const& hand = trip.waypoints[trip.next].at;
+    std::uint32_t const mapId = botAI->GetBot()->GetMapId();
+    if (hand.mapId != mapId || std::hypot(hand.x - endX, hand.y - endY) > TravelLegs::WAYPOINT_YARDS)
+        return 0;
+    std::size_t count = 0;
+    if (trip.walk.mode == TravelWalk::Mode::Stored && trip.walk.link != TravelWalk::NO_LINK)
+    {
+        TravelGraph const& graph = TravelGraph::Instance();
+        std::span<TravelGraphPoint const> const stored = graph.PathOf(graph.GetLink(trip.walk.link));
+        std::uint32_t point = trip.walk.point;
+        while (point != TravelWalk::NO_POINT && count < points.size())
+        {
+            point = TravelWalk::NextPoint(stored, trip.walk.reversed, point,
+                                          TravelWalk::PointAt(stored, trip.walk.reversed, point),
+                                          graph.GetNode(trip.walk.to));
+            if (point == TravelWalk::NO_POINT)
+                break;
+            TravelGraphPoint const& at = TravelWalk::PointAt(stored, trip.walk.reversed, point);
+            points[count++] = {at.mapId, at.x, at.y, at.z};
+        }
+    }
+    for (std::size_t i = trip.next; i < trip.waypoints.size() && count < points.size(); ++i)
+    {
+        if (trip.waypoints[i].at.mapId != mapId)
+            break;
+        points[count++] = trip.waypoints[i].at;
+    }
+    return count;
+}
+
+bool NewRpgTravelAction::AtTransport(PlayerbotAI* botAI)
+{
+    HeldTrip const* const travel = botAI->GetTravel().Trip();
+    return travel && AtTransportLeg(travel->trip);
+}
+
 bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue overdue)
 {
     using TravelProgress::Overdue;
@@ -882,6 +926,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
                          !TravelLegs::IsNoOp(*data->CurrentLeg());
     TravelWalk::LinkWalk const walkBefore = trip.walk;
     uint32 const sightBefore = trip.sightMs;
+    TravelLegs::PassGoneRound(data->trip, bot->GetMapId(),
+                              [this](TravelRoute::Point const& at) { return Steering::GoneRound(botAI, at.x, at.y); });
     TravelLegs::Decision next = [&]
     {
         PerfMonitorScope advanceScope(TravelRow("travel advance"));

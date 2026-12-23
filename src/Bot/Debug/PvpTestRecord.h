@@ -20,6 +20,7 @@
 
 #include "Common.h"
 #include "PvpTestCounters.h"
+#include "PvpTestFightRules.h"
 #include "PvpTestRecordRules.h"
 
 class Player;
@@ -62,10 +63,12 @@ struct PvpTestBotRecord
     // VT6 (additive): health and mana at the end of the fight, and each death with its time since the fight started
     PvpTestRecordRules::EndState End;
     std::vector<PvpTestRecordRules::Death> DeathTimes;
+    // VT7 (additive): the chances a tactic had, by kind (Occasion.h)
+    std::array<PvpTestRecordRules::OccasionFact, Occasion::COUNT> Occasions{};
 };
 
-// The end facts a counting bot kept (deaths, and the arena's read at its end) into its record; elapsedMs is the length
-// of the fight now
+// The end facts a counting bot kept (deaths, occasions, and the arena's read at its end) into its record; elapsedMs is
+// the length of the fight now
 void PvpTestTakeEndFacts(PvpTestBotRecord& bot, PvpTestCounterBlock const& counters, uint32 elapsedMs);
 // The end state as the player has it now, for a bot the arena's end did not read (open world, stopped match)
 void PvpTestReadEndState(PvpTestBotRecord& bot, Player const* player);
@@ -91,7 +94,11 @@ struct PvpTestSideRecord
     // gave (the tactics' names)
     std::optional<std::string> ForcedTactics;
     std::optional<uint32> ForcedTacticMask;
-    // VT5b: the side's tune text (tuneA= / tuneB=) belongs here, beside ForcedTactics, and in "forced" of the JSON
+    // VT5b (additive): the settings forced for the side (tuneA= / tuneB=, Tune.h's text in the order of its keys;
+    // written as null when none)
+    std::optional<std::string> ForcedTune;
+    // VT17 (additive): what the side played without (withoutA= / withoutB=, Without.h's text), unset = not given
+    std::optional<std::string> ForcedWithout;
     std::vector<PvpTestBotRecord> Bots;
 };
 
@@ -99,7 +106,7 @@ struct PvpTestSideRecord
 // asked otherwise; the ratings are null for them. Since M9 every arena match on every server writes a record.
 struct PvpTestMatchRecord
 {
-    // arena, duel or brawl
+    // arena, duel, brawl or situation (VT14: a duel or brawl with a name; Fight says which)
     std::string Kind = "arena";
     std::string Id;
     std::string PlanId;
@@ -116,6 +123,10 @@ struct PvpTestMatchRecord
     std::string FailedStage;
     uint32 FightMs = 0;
     uint32 TotalMs = 0;
+    // battlegrounds VB11a (additive): the score of side A and side B, in a battleground only
+    std::optional<std::array<uint32, 2>> Score;
+    // VT15b (additive): what a match put into a set state showed right after (BgStart::Describe), empty without one
+    std::string Start;
     // M9 (additive): the server (Playerbots.Ladder.ServerId, "main" when empty), the match id <server>-<ts>-<n>, the
     // origin (organic, harness or player), whether a real player took part, whether the ratings are known
     std::string Server;
@@ -125,6 +136,8 @@ struct PvpTestMatchRecord
     bool RatingsKnown = false;
     // VT6 (additive): the mean world tick of the fight in milliseconds (0 = unknown, written as null)
     uint32 TickMs = 0;
+    // VT13 (additive): the place, start and end of an open-world fight; null for an arena match
+    std::optional<PvpTestFightRules::FightFacts> Fight;
     std::array<PvpTestSideRecord, 2> Sides;
 };
 
