@@ -37,7 +37,7 @@ Wintergrasp::Field War(bool attack)
 
     std::array<float, Wintergrasp::LINES> const x = {5163, 5279, 5397};
     for (int i = 0; i < Wintergrasp::LINES; ++i)
-        field.Lines[i] = {{x[i], 2841},      {x[i] - 45, 2841}, {x[i] - 260, 2900},
+        field.Lines[i] = {{x[i], 2841},      {x[i] - 45, 2841}, {4903, 2900},
                           {x[i] + 25, 2841}, {x[i], 2820},      i < 2 ? 2 : 0};
 
     field.Towers = {{{{4557, 3624}}, {{4398, 2822}}, {{4459, 1944}}}};
@@ -204,14 +204,19 @@ void TestMuster()
     Check(!waits(), "nobody waits for an engine that cannot be built");
 }
 
-// Plays the attack without a fight, second by second; the second in which the first engine stands before the gate
-int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int enginesLeft)
+// Plays the attack without a fight, second by second; the second in which the first engine stands before the line that
+// is next
+int SecondsToLine(int line, int bots, int rankedBots, int persons, int rankedPersons, int enginesLeft)
 {
     constexpr int longest = 900;
     constexpr float rides = 14.0f;
+    constexpr float drives = 7.0f;  // the slowest engines
     constexpr float stands = 12.0f;
     Wintergrasp::Field field = War(true);
     field.EnginesLeft = enginesLeft;
+    for (int broken = 0; broken < line; ++broken)
+        field.Lines[broken].Broken = true;
+
     SideState state = Army(bots + persons, {5101, 2186});
     for (int i = 0; i < bots + persons; ++i)
     {
@@ -252,7 +257,7 @@ int SecondsToGate(int bots, int rankedBots, int persons, int rankedPersons, int 
             float const yards = Straight(member.At, to);
             if (yards > stands)
             {
-                float const part = std::min(1.0f, rides / yards);
+                float const part = std::min(1.0f, (member.Drives ? drives : rides) / yards);
                 member.At = {member.At.X + (to.X - member.At.X) * part, member.At.Y + (to.Y - member.At.Y) * part};
             }
             else if (member.Drives && !holds)
@@ -304,17 +309,20 @@ void TestThreeWorkshopsAreEnough()
 
 void TestNobodyWaitsForEver()
 {
-    constexpr int soon = 420;
-    bool allCome = true;
-    for (int const bots : {1, 2, 3, 5, 8, 12, 20, 40})
-        for (int const ranked : {1, 2, 4, 40})
-            for (int const engines : {1, 3, 8})
-                allCome &= SecondsToGate(bots, std::min(bots, ranked), 0, 0, engines) < soon;
+    constexpr int soon = 600;
+    for (int line = 0; line < Wintergrasp::LINES; ++line)
+    {
+        bool allCome = true;
+        for (int const bots : {1, 2, 3, 5, 8, 12, 20, 30, 40})
+            for (int const ranked : {1, 2, 4, 40})
+                for (int const engines : {1, 2, 3, 8})
+                    allCome &= SecondsToLine(line, bots, std::min(bots, ranked), 0, 0, engines) < soon;
 
-    Check(allCome, "a side of any size comes to the gate");
-    Check(SecondsToGate(10, 1, 1, 1, 8) < soon && SecondsToGate(20, 4, 20, 0, 8) < soon &&
-              SecondsToGate(10, 10, 30, 0, 4) < soon,
-          "nobody waits for persons who do something else");
+        Check(allCome, "a side of any size comes to every line");
+        Check(SecondsToLine(line, 10, 1, 1, 1, 8) < soon && SecondsToLine(line, 20, 4, 20, 0, 8) < soon &&
+                  SecondsToLine(line, 30, 2, 20, 0, 8) < soon && SecondsToLine(line, 10, 10, 30, 0, 4) < soon,
+              "nobody waits for persons who do something else");
+    }
 }
 
 // A lone engine at a southern tower is hunted

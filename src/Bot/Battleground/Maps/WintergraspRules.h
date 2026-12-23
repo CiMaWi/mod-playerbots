@@ -83,12 +83,19 @@ struct Rules
     int TowerHunters = 6;  // for a southern tower that an engine shoots at or drives to
 };
 
+// Where the attackers' gathering for one line stands
+struct Gathering
+{
+    int Line = 0;
+    uint32_t SinceMs = 0;          // the first of the engines came to the muster
+    uint32_t SetOutMs = 0;         // they went on
+    std::vector<MemberId> SetOut;  // those engines
+};
+
 // What the attackers remember from one plan to the next
 struct Memory
 {
-    int Line = 0;                      // of the muster
-    uint32_t SinceMs = 0;              // the first of the engines came to the muster
-    std::optional<uint32_t> SetOutMs;  // they went on
+    Gathering Muster;
 
     // An engine that was on its way to the southern towers when it was last seen
     std::optional<Point> Raider;
@@ -244,23 +251,31 @@ private:
     bool Gathers()
     {
         constexpr uint32_t patience = 75000;
-        constexpr uint32_t underWay = 20000;  // to pass the point of no return
-        if (_memory.Line != static_cast<int>(_line))
+        constexpr uint32_t lost = 60000;  // one that is not past by then stands somewhere
+        Gathering& muster = _memory.Muster;
+        if (muster.Line != static_cast<int>(_line))
         {
-            _memory = {};
-            _memory.Line = static_cast<int>(_line);
+            muster = {};
+            muster.Line = static_cast<int>(_line);
         }
 
-        if (_memory.SetOutMs && _state.NowMs - *_memory.SetOutMs < underWay)
+        Line const& line = _field.Lines[_line];
+        auto const isUnderWay = [&](Member const& member)
+        {
+            return member.Alive && member.Drives &&
+                   std::ranges::find(muster.SetOut, member.Id) != muster.SetOut.end() &&
+                   !IsPast(member.At, line.Muster, line.Before);
+        };
+        if (_state.NowMs - muster.SetOutMs < lost && std::ranges::any_of(_state.Members, isUnderWay))
             return false;
 
-        _memory.SetOutMs.reset();
-        Line const& line = _field.Lines[_line];
+        muster.SetOut.clear();
         float const musterYards = Straight(line.Muster, line.Before);
         int engines = 0;
         int company = 0;
         int bots = 0;
         int drivers = 0;
+        std::vector<MemberId> gathered;
         for (Member const& member : _state.Members)
         {
             if (!member.Alive)
@@ -269,17 +284,21 @@ private:
             bots += !member.Human && !member.Led;
             drivers += !member.Human && member.Drives;
             if (Straight(member.At, line.Muster) < NEAR_MUSTER || Straight(member.At, line.Before) < musterYards)
+            {
                 ++(member.Drives ? engines : company);
+                if (member.Drives && !member.Human)
+                    gathered.push_back(member.Id);
+            }
         }
 
         if (!engines)
         {
-            _memory.SinceMs = 0;
+            muster.SinceMs = 0;
             return true;
         }
 
-        if (!_memory.SinceMs)
-            _memory.SinceMs = std::max(_state.NowMs, 1u);
+        if (!muster.SinceMs)
+            muster.SinceMs = std::max(_state.NowMs, 1u);
 
         // Many are strong enough alone, few hold the gate while most fight elsewhere, and none stands still to be
         // broken
@@ -292,11 +311,12 @@ private:
         bool const areStrong = company >= _rules.Company * bots / full || engines >= 2 * _rules.EnginesTogether ||
                                elsewhere >= Share(_rules.Busy);
         if ((engines < together || !areStrong) && Foes(line.Muster) <= company &&
-            _state.NowMs - _memory.SinceMs < patience)
+            _state.NowMs - muster.SinceMs < patience)
             return true;
 
-        _memory.SinceMs = 0;
-        _memory.SetOutMs = _state.NowMs;
+        muster.SinceMs = 0;
+        muster.SetOutMs = _state.NowMs;
+        muster.SetOut = std::move(gathered);
         return false;
     }
 
