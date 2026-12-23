@@ -330,6 +330,7 @@ void GatherUses(QuestGather& input)
         spell.classFamily = info->SpellFamilyName != SPELLFAMILY_GENERIC;
         spell.focusId = info->RequiresSpellFocus;
         spell.rangeYards = info->GetMaxRange(info->IsPositive());
+        spell.minYards = info->GetMinRange(info->IsPositive());
         // A spell round its caster reaches as far as its area (q11245's flares)
         if (spell.rangeYards <= 0.0f)
             for (SpellEffectInfo const& effect : info->GetEffects())

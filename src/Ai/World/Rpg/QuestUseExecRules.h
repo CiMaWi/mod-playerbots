@@ -72,12 +72,13 @@ inline std::uint32_t HoldMs(std::uint32_t waitMs) { return std::max(USE_HOLD_MS,
 
 // How far from the target the bot stands to use: inside the spell's range, and near enough to see the target. A target
 // that hangs `rise` yards over the floor (a marker at a tower's top, q10078) is used from the floor under it, as far as
-// the range allows
-inline float UseReach(float rangeYards, float rise = 0.0f)
+// the range allows; a spell with a nearest distance is used from a little beyond it
+inline float UseReach(float rangeYards, float rise = 0.0f, float minYards = 0.0f)
 {
     float const inRange = std::max(rangeYards - USE_REACH_MARGIN_YARDS, USE_REACH_MIN_YARDS);
     float const near = std::min(inRange, USE_REACH_MAX_YARDS);
-    return std::max(near, std::min(inRange, rise + USE_REACH_RISE_YARDS));
+    float const beyond = minYards > 0.0f ? minYards + USE_REACH_RISE_YARDS : 0.0f;
+    return std::max(near, std::min(inRange, std::max(rise + USE_REACH_RISE_YARDS, beyond)));
 }
 
 // Whether a rule's targets are gameobjects (an item used on an object, a lock's key, a spell focus) or creatures
@@ -100,6 +101,7 @@ struct UseSeen
     bool foe{false};
     bool strong{false};
     bool blocked{false};
+    bool close{false};  // nearer than the spell takes a target
 };
 
 enum class UseAct : std::uint8_t
@@ -118,7 +120,7 @@ inline UseAct UseVerdict(UseSeen const& seen)
 {
     if (seen.pending)
         return UseAct::Wait;
-    if (!seen.present || seen.passed || seen.taken || (seen.dead && !seen.wantDead))
+    if (!seen.present || seen.passed || seen.taken || seen.close || (seen.dead && !seen.wantDead))
         return UseAct::Skip;
     // A target the use wants dead or weak is fought first, when the bot may
     bool const fights = NeedsFight(seen);
