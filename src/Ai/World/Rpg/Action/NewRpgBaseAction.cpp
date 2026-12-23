@@ -342,7 +342,7 @@ WorldTravel::StuckCause NewRpgBaseAction::GiveUpWalk(WorldPosition const& dest)
     // At a live off_mesh spot a recovery did not take: one Stuck off_mesh per spot and expiry, so two in a row at one
     // spot mean that a recovery did not take. Off the mesh the destination is not to blame
     WorldTravel::SightPoint const here{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    if (FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(), here, getMSTime()) == "off_mesh")
+    if (FailedAttempts::StartRefusedBy(botAI->GetTravel().Failures(), here, getMSTime(), false) == "off_mesh")
         return WorldTravel::StuckCause::OffMesh;
     WorldTravel::StuckCause const cause = ClassifyGiveUp(dest);
     if (cause == WorldTravel::StuckCause::OffMesh)
