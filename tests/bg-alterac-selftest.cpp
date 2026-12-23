@@ -359,6 +359,12 @@ void TestOurCaptain()
     Check(!saves({3000, 0}), "our captain: too far away to come in time");
     rules.CaptainGuards = 0;
     Check(!saves({200, 0}), "our captain: without the rule nobody goes");
+    field.Left = 100;
+    std::vector<Task> const tasks = Tasks(Army(40, {200, 0}), field, rules);
+    Task const* const last = Find(tasks, TaskKind::Relieve, Alterac::OUR_CAPTAIN);
+    Check(last && last->Wanted == 20, "our captain: with few reinforcements left half the side goes");
+    rules.LastAll = false;
+    Check(!saves({200, 0}), "our captain: also only by its rule");
 }
 }  // namespace
 

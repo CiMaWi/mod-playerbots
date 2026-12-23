@@ -71,7 +71,7 @@ struct Rules
     bool TowersFirst = false;         // of their places: only a burnt tower costs them reinforcements
     bool RecallsAsOne = false;        // all who ride back go for one place after the other
     uint32_t FewLeft = 150;  // reinforcements: two towers' worth, from here on half the side rides back for one
-    bool LastAll = true;     // then that half goes at once, before their boss too
+    bool LastAll = true;     // then that half goes at once, for our captain too, and before their boss
 };
 
 // The captain's group before his house, from one look at the match to the next
@@ -84,7 +84,7 @@ struct Gathering
 
 namespace Detail
 {
-constexpr float WORTH_LAST_TOWER = 80.0f;  // its fall ends the match
+constexpr float WORTH_LAST_TOWER = 80.0f;  // or our captain: the fall ends the match
 constexpr float WORTH_BOSS = 75.0f;
 constexpr float WORTH_OUR_CAPTAIN = 73.0f;  // his death costs more than a tower
 constexpr float WORTH_TOWER_BACK = 72.0f;
@@ -270,18 +270,26 @@ private:
 
     void SaveCaptain()
     {
-        if (!_rules.CaptainGuards || !_field.OurCaptain || !_field.CaptainCalls)
+        // His death would end the match
+        bool const isLast = _rules.LastAll && _field.Left <= _rules.FewLeft;
+        if ((!_rules.CaptainGuards && !isLast) || !_field.OurCaptain || !_field.CaptainCalls)
             return;
 
         Point const& at = *_field.OurCaptain;
         int const foes = Foes(at);
-        int const hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : Share(_rules.CaptainGuards);
+        int const usual = Share(std::max(_rules.CaptainGuards, _rules.RecallHands));
+        int hands = foes ? std::max(foes + 1, Share(_rules.RecallHands)) : usual;
+        int const most = std::max(_hands / 2, 1);
         // He holds out for about a minute
         constexpr float holdsOut = 60.0f;
-        if (hands > std::max(_hands / 2, 1) || SecondsFor(at, hands) > holdsOut)
+        if (hands > most || SecondsFor(at, hands) > holdsOut)
             return;
 
-        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2, WORTH_OUR_CAPTAIN);
+        if (isLast && SecondsFor(at, most) <= holdsOut)
+            hands = most;
+
+        Task& task = Add(TaskKind::Relieve, OUR_CAPTAIN, at, hands, (hands + 1) / 2,
+                         isLast ? WORTH_LAST_TOWER : WORTH_OUR_CAPTAIN);
         task.End = TaskEnd::Relieved;
         task.Together = true;
     }
