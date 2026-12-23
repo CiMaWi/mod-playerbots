@@ -107,8 +107,8 @@ bool ToCatch(PlayerbotAI* botAI, Unit* target);
 bool ToDrain(PlayerbotAI* botAI, Unit* target);
 bool LivesByCasts(PlayerbotAI* botAI, Unit* target);
 
-// Whether a fear around the bot of this spell's radius would send an enemy player away. True where no players fight:
-// creatures are the rows' own affair
+// Whether a fear around the bot of this spell's radius would send an enemy player, or a creature on the bot that is no
+// player's pet, away. True where no players fight: there the rows alone decide
 bool FearReaches(PlayerbotAI* botAI, uint32 spellId);
 
 // Whether an enemy's cast runs that a grounding totem would take: hostile, at one unit of the bot's party near it, and

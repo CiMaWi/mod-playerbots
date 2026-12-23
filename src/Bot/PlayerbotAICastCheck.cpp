@@ -336,11 +336,14 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    // The spirit form takes no spell, neither the priest's own nor a mate's; an area around the priest reaches others
+    // No spell aimed at the spirit form helps it, neither the priest's own nor a mate's. Areas reach others, and the
+    // priest's own casts that aim at no unit (Divine Hymn, Lightwell) stay
     if (target->HasSpiritOfRedemptionAura())
     {
         SpellInfo const* const info = sSpellMgr->GetSpellInfo(spellid);
-        if (!info || !info->IsAffectingArea())
+        bool const aimsAtNone =
+            info && target == bot && !info->NeedsExplicitUnitTarget() && !info->HasEffect(SPELL_EFFECT_HEAL);
+        if (!info || (!info->IsAffectingArea() && !aimsAtNone))
         {
             castRefusal = CombatTally::CastRefusal::Target;
             return false;

@@ -542,8 +542,14 @@ bool FearReaches(PlayerbotAI* botAI, uint32 spellId)
     Player* const bot = botAI->GetBot();
     float const yards = info->Effects[EFFECT_0].CalcRadius(bot);
     std::vector<Player*> const enemies = ShownEnemies(botAI);
-    return std::any_of(enemies.begin(), enemies.end(), [bot, yards](Player const* enemy)
-                       { return bot->GetExactDist(enemy) <= yards && !StopsFear(enemy); });
+    if (std::any_of(enemies.begin(), enemies.end(), [bot, yards](Player const* enemy)
+                    { return bot->GetExactDist(enemy) <= yards && !StopsFear(enemy); }))
+        return true;
+    // A creature on the bot counts where players fight too; a player's pet alone is not worth the fear
+    Unit::AttackerSet const& attackers = bot->getAttackers();
+    return std::any_of(
+        attackers.begin(), attackers.end(), [bot, yards](Unit const* attacker)
+        { return !attacker->GetCharmerOrOwnerPlayerOrPlayerItself() && bot->GetExactDist(attacker) <= yards; });
 }
 
 bool CastToGround(PlayerbotAI* botAI)
