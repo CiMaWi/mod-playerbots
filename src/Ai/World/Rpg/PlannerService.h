@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "Define.h"
 #include "PlannerPoolTypes.h"
 #include "QuestOrderTypes.h"
 #include "QuestStatEvents.h"

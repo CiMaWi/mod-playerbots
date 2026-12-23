@@ -24,7 +24,6 @@
 #include "ControlStrategy.h"
 #include "DefensiveTacticStrategy.h"
 #include "DelayAction.h"
-#include "DestroyItemAction.h"
 #include "DispelStrategy.h"
 #include "DrinkTacticStrategy.h"
 #include "DropQuestAction.h"
@@ -225,9 +224,6 @@ public:
         creators["free bg join"] = &ActionContext::free_bg_join;
         creators["use random recipe"] = &ActionContext::use_random_recipe;
         creators["use start quest item"] = &ActionContext::use_start_quest_item;
-        creators["smart destroy item"] = &ActionContext::smart_destroy_item;
-        creators["disenchant random item"] = &ActionContext::disenchant_random_item;
-        creators["enchant random item"] = &ActionContext::enchant_random_item;
         creators["reset instances"] = &ActionContext::reset_instances;
         creators["buy petition"] = &ActionContext::buy_petition;
         creators["offer petition"] = &ActionContext::offer_petition;
@@ -471,9 +467,6 @@ private:
 
     static Action* use_random_recipe(PlayerbotAI* botAI) { return new UseRandomRecipe(botAI); }
     static Action* use_start_quest_item(PlayerbotAI* botAI) { return new UseStartQuestItem(botAI); }
-    static Action* smart_destroy_item(PlayerbotAI* botAI) { return new SmartDestroyItemAction(botAI); }
-    static Action* disenchant_random_item(PlayerbotAI* botAI) { return new DisEnchantRandomItemAction(botAI); }
-    static Action* enchant_random_item(PlayerbotAI* botAI) { return new EnchantRandomItemAction(botAI); }
     static Action* reset_instances(PlayerbotAI* botAI) { return new ResetInstancesAction(botAI); }
     static Action* buy_petition(PlayerbotAI* botAI) { return new BuyPetitionAction(botAI); }
     static Action* offer_petition(PlayerbotAI* botAI) { return new PetitionOfferAction(botAI); }

@@ -15,6 +15,7 @@
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "CellImpl.h"
 #include "EventLog.h"
 #include "EventWanted.h"

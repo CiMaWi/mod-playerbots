@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotTravel.h"
 #include "Creature.h"
 #include "DBCStores.h"

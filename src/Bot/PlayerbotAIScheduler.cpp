@@ -12,6 +12,7 @@
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "AwarenessStore.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
 #include "CombatTallyState.h"
