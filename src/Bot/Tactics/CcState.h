@@ -38,8 +38,21 @@ constexpr uint32 CC_DISPEL_REFRESH_MS = 250;      // G5a: dispel cc on party's p
 constexpr uint32 CC_DISPEL_MIN_LEFT_MS = 700;     // G5a: a CC with less left is not dispelled (DispelAuraDuration)
 constexpr uint32 CC_DISPEL_CONFIRM_MS = 1000;     // G5a review: a dispel's CC going this long after the cast counts
 
+// Trial (ControlWindow.h): the team's burst window as this bot reads it
+struct CcWindow
+{
+    ObjectGuid Victim;
+    ObjectGuid ShutOut;
+    uint32 OpenUntilMs = 0;  // 0: closed
+    uint32 OpenedMs = 0;
+    uint32 ReadUntilMs = 0;
+
+    bool Open() const { return OpenUntilMs != 0; }
+};
+
 struct CcBotState
 {
+    CcWindow Window;
     CcParams Params;  // cached by PlayerbotAI::SetPvpSkill (ComputeCcParams)
     DrMemory Memory;
     // The bot's table (ArenaCcSpells.h BuildCcBotTable): per row the highest rank it knows (0 = none) and its numbers;

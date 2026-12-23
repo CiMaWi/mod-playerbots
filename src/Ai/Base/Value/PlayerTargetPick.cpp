@@ -16,6 +16,7 @@
 #include "Battleground.h"
 #include "CombatManager.h"
 #include "CombatRecord.h"
+#include "ControlWindow.h"
 #include "CombatTarget.h"
 #include "FightListRules.h"
 #include "Group.h"
@@ -33,6 +34,7 @@
 #include "Steering.h"
 #include "TargetValue.h"
 #include "Timer.h"
+#include "Tune.h"
 #include "WorldLog.h"
 
 namespace
@@ -449,6 +451,9 @@ Facts FactsOf(PlayerbotAI* botAI, State& state, Unit* unit, GroupIntents::Seen c
     if (Group* const group = bot->GetGroup())
         facts.moon = group->GetTargetIcon(RtiTargetValue::moonIndex) == unit->GetGUID();
     facts.onBot = AttacksBot(bot, unit);
+    if (float const kill = Tune::Value(botAI, Tune::Key::CcKill, 0.0f); kill > 0.0f)
+        if (CcWindow const& window = ControlWindow::Of(botAI); window.Open() && window.ShutOut == guid)
+            facts.extra -= kill;
     return facts;
 }
 
