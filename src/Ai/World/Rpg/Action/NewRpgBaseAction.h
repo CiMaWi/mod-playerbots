@@ -101,6 +101,9 @@ protected:
     // nearest floor that joins the graph, else onto the nearest; which one it took. snapOnly (a start's first refusal,
     // pathing-2 PB.10): the move onto joined floor or nothing
     WorldTravel::OffMeshRecovery RecoverOffMesh(bool snapOnly = false);
+    // A place that hangs over the ground or stands on floor the graph does not join (a marker at a tower's top): the
+    // nearest joined floor by it, else the place itself. A search round the place: once per place, not per tick
+    WorldPosition OnJoinedFloor(WorldPosition const& place);
     // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);

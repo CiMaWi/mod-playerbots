@@ -206,8 +206,8 @@ inline bool IsOwnFarRoute(Goals::Goal const& goal)
     return goal.kind == Goals::GoalKind::Quest && std::string_view(goal.reason).starts_with(Goals::ROUTE_FAR_REASON);
 }
 
-// The map a bot's trip of its own ends on, for Apart: the class quest's giver, its far route's first stop, the stone's
-// bind. None for any other goal: the group's share is the way to its stop, an errand's place may be unset
+// The map a bot's trip of its own ends on, for Apart: the class quest's next place, its far route's first stop, the
+// stone's bind. None for any other goal: the group's share is the way to its stop, an errand's place may be unset
 inline std::optional<std::uint32_t> OwnTripMap(Goals::Goal const& goal)
 {
     if (IsClassQuest(goal) || IsOwnFarRoute(goal) ||

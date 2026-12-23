@@ -66,7 +66,8 @@ Planner::QuestExec::ObjectSeen See(Player* bot, NewRpgInfo::DoQuest const& data,
     seen.ready = go->GetGoState() == GO_STATE_READY && !go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE) &&
                  (!go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) || go->ActivateToQuest(bot));
     seen.passed = Planner::QuestExec::Remembered(data.passed, go->GetGUID());
-    seen.chest = go->GetGoType() == GAMEOBJECT_TYPE_CHEST;
+    // A container whose opening brings a source out is used, whatever it holds
+    seen.chest = go->GetGoType() == GAMEOBJECT_TYPE_CHEST && !data.bringing;
     float const yards = bot->GetDistance(go);
     seen.inReach = yards <= QUEST_OBJECT_REACH_YARDS;
     if (seen.chest)
@@ -114,13 +115,15 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
     // item's object sources (QuestIndex.h SeekObjects)
     if (quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] < 0)
         entries.push_back(static_cast<uint32>(-quest->RequiredNpcOrGo[slot]));
-    else if (data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest))
+    else if (data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest) ||
+             data.work == static_cast<uint8>(Planner::QuestExec::Work::Bring))
     {
         std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
         Planner::QuestRecord const* record = index ? index->Find(data.questId) : nullptr;
         uint32 const objective = Planner::QuestExec::ObjectiveOf(data.place);
         if (record && objective < record->objectives.size())
-            entries = record->objectives[objective].seekObjects;
+            entries = Planner::QuestExec::SeekContainers(
+                record->objectives[objective], static_cast<Planner::QuestExec::Work>(data.work), data.bringing);
     }
     Planner::QuestFieldExec::Narrow(entries, only,
                                     data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
@@ -200,7 +203,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     {
         // Acted once: a container stays held while the loot path loots it (it still holds a needed item), bounded;
         // a used object for the handler's credit. Then it is written off and the log says whether it counted
-        bool const chest = go && go->GetGoType() == GAMEOBJECT_TYPE_CHEST;
+        bool const chest = go && go->GetGoType() == GAMEOBJECT_TYPE_CHEST && !data.bringing;
         uint32 const since = GetMSTimeDiffToNow(data.actedAt);
         if (chest ? since < QUEST_OBJECT_LOOT_HOLD_MS && !LootObject(bot, data.targetGuid).IsEmpty()
                   : since < QUEST_OBJECT_USE_HOLD_MS)
@@ -212,6 +215,9 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
             Trace(bot, "object_done", "use", since / 1000.0f, data.questId,
                   {{"entry", static_cast<float>(entry)},
                    {"credit", CountOf(bot, data.questId, entry) > data.openCount ? 1.0f : 0.0f}});
+        // The act that brings a quest item's source out: the look waits for what comes (QuestBringRules.h)
+        if (data.bringing)
+            data.broughtAt = std::max<uint32>(getMSTime(), 1);
         Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
         ClearTarget(data);
         return true;
@@ -263,7 +269,10 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     // Off the mount and on with the use in the same step: the mount action answers the dismount's speed change and
     // would mount the bot again before the next one, as long as no cast runs
     if (bot->IsMounted())
+    {
         bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        Trace(bot, "dismount", "object", yards, data.questId);
+    }
     if (NewRpgHelpers::RealShapeshift(bot))  // a stance or shadowform stays
     {
         bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);

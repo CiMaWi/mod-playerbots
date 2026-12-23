@@ -206,7 +206,9 @@ TargetView ViewOfUnit(Player* bot, Record const& record, Unit* unit, TargetKind 
     view.isBot = unit == bot;
     view.alive = unit->IsAlive();
     view.friendly = view.isBot || bot->IsFriendlyTo(unit);
-    view.hostile = !view.isBot && bot->IsValidAttackTarget(unit);
+    // Without its spell the core takes no dead enemy as a target; the spell says whether it may lie dead (q3124)
+    SpellInfo const* const onDead = view.alive ? nullptr : sSpellMgr->GetSpellInfo(record.spellId);
+    view.hostile = !view.isBot && bot->IsValidAttackTarget(unit, onDead);
     view.healthFull = unit->IsFullHealth();
     view.healthPct = unit->GetHealthPct();
     Powers const power = PowerOf(record);
@@ -909,11 +911,14 @@ bool Pending(Player* bot)
     return items && items->active;
 }
 
-bool LastInterrupted(Player* bot)
+bool LastInterrupted(Player* bot, std::uint32_t entry)
 {
     BotItems const* items = bot ? ItemsOf(PlayerbotsMgr::instance().GetPlayerbotAI(bot)) : nullptr;
-    return items && items->lastCount &&
-           items->lastUses[(items->lastHead + LAST_USES - 1) % LAST_USES].result.starts_with("interrupted");
+    for (std::size_t back = 1; items && back <= items->lastCount; ++back)
+        if (LastUse const& use = items->lastUses[(items->lastHead + LAST_USES - back) % LAST_USES];
+            !entry || use.entry == entry)
+            return use.result.starts_with("interrupted");
+    return false;
 }
 
 void Update(PlayerbotAI* botAI, Player* bot, std::uint32_t nowMs)
