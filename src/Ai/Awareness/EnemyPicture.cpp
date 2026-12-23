@@ -1064,6 +1064,16 @@ Crowd Around(PlayerbotAI* botAI)
     return crowd;
 }
 
+bool HealerMet(PlayerbotAI* botAI)
+{
+    if (Around(botAI).healers)
+        return true;
+    Rules::Memory const& memory = StoreOf(botAI).memory;
+    return std::any_of(
+        memory.records.begin(), memory.records.end(), [](Rules::Record const& record)
+        { return record.enemy.guid && Rules::StyleOf(record.enemy, Rules::Look{}, &record) == Rules::Style::Healer; });
+}
+
 bool ToSnare(PlayerbotAI* botAI, Unit* target) { return Rules::ToSnare(MoverOf(botAI, target)); }
 
 bool ToCatch(PlayerbotAI* botAI, Unit* target) { return Rules::ToCatch(MoverOf(botAI, target)); }
