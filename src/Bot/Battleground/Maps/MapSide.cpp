@@ -58,6 +58,7 @@ constexpr std::array HEADS_RULES = {HeadsRule{"quietguards", &MapRules::QuietGua
                                     HeadsRule{"middlehands", &MapRules::MiddleHands},
                                     HeadsRule{"company", &MapRules::Company},
                                     HeadsRule{"variant", &MapRules::Variant},
+                                    HeadsRule{"reliefs", &MapRules::Reliefs},
                                     HeadsRule{"carrierwaits", &MapRules::CarrierWaits},
                                     HeadsRule{"meetguards", &MapRules::MeetGuards}};
 constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEscorts},
@@ -69,7 +70,6 @@ constexpr std::array CHOICE_RULES = {ChoiceRule{"restescorts", &MapRules::RestEs
                                      ChoiceRule{"waitforrest", &MapRules::WaitForRest},
                                      ChoiceRule{"trades", &MapRules::Trades},
                                      ChoiceRule{"carrierturns", &MapRules::CarrierTurns},
-                                     ChoiceRule{"reliefs", &MapRules::Reliefs},
                                      ChoiceRule{"presses", &MapRules::Presses}};
 constexpr std::array NUMBER_RULES = {NumberRule{"killseconds", &MapRules::KillSeconds},
                                      NumberRule{"goalstick", &MapRules::GoalStick}};

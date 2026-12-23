@@ -53,7 +53,9 @@ struct MapRules
     uint8_t EscortsKeeping = 4;    // with a lead
     uint8_t PressMinutes = 8;      // both flags out for so long: at ten a carrier begins to take more damage
     uint8_t Groups = 2;            // at most so many at a time go for places
-    bool Reliefs = true;           // whether an attacked place is helped, or its guards are on their own
+    // Which places get help. 0: none, their guards are on their own; 1: all; 2: those that are changing hands; 3: those
+    // that still stand
+    uint8_t Reliefs = 1;
     bool WaitForRest = false;      // a group for a place closes up before it goes in (SideGroups.h)
     uint8_t RideOn = 0;            // Task::RideOn of the tasks at a place
     bool Presses = false;          // Task::Presses of the tasks at a place
@@ -229,9 +231,6 @@ private:
     // the capture is through, or, later but before it turns, by those who come alone. 0: let it go.
     int Relief(Point const& point, TaskKey const& relief, int enemies, float seconds) const
     {
-        if (!_rules.Reliefs)
-            return 0;
-
         int const friends = FriendsAt(point);
         std::vector<float> const help = HelpTo(point);
         int const missing = enemies + 1 - friends;
@@ -282,7 +281,8 @@ private:
         if (place.Assault == Side::Them)
         {
             int const force = enemies || friends ? std::max(enemies, 1) : _rules.UnseenForce;
-            if (int const wanted = Relief(place.At, relief, force, turnsIn))
+            bool const helps = _rules.Reliefs == 1 || _rules.Reliefs == 2;
+            if (int const wanted = helps ? Relief(place.At, relief, force, turnsIn) : 0)
             {
                 Task& task =
                     Add(TaskKind::Relieve, place.At, wanted, force, WORTH_WIN_BACK * place.Worth, TaskEnd::Relieved);
@@ -294,7 +294,8 @@ private:
         }
 
         int const quiet = _held == 1 ? Quiet(_rules.OnlyPlaceGuards) : QuietGuards();
-        int const wanted = enemies ? Relief(place.At, relief, enemies, HoldsOut(enemies - friends)) : 0;
+        bool const helps = enemies && (_rules.Reliefs == 1 || _rules.Reliefs == 3);
+        int const wanted = helps ? Relief(place.At, relief, enemies, HoldsOut(enemies - friends)) : 0;
         if (wanted > quiet)
         {
             Task& task =
@@ -404,7 +405,8 @@ private:
 
                 int const quiet = Quiet(guards);
                 TaskKey const relief = {TaskKind::Relieve, NO_PLACE, Side::Us, true};
-                int const wanted = enemies ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
+                int const wanted =
+                    enemies && _rules.Reliefs ? Relief(flag.At, relief, enemies, _rules.AssaultSeconds) : 0;
                 bool const relieve = wanted > quiet;
                 if (!relieve && !quiet)
                     return;
