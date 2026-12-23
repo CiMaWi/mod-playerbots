@@ -115,6 +115,7 @@ public:
         else
             RunDefence();
 
+        EmployTheRest();
         std::stable_sort(_tasks.begin(), _tasks.end(), [](Task const& a, Task const& b) { return a.Worth > b.Worth; });
         return std::move(_tasks);
     }
@@ -136,6 +137,22 @@ private:
             free -= task.Wanted;
 
         return std::max(free, 1);
+    }
+
+    // Nobody waits: who is left goes where a workshop is to be won, else where most go
+    void EmployTheRest()
+    {
+        int rest = _hands;
+        for (Task const& task : _tasks)
+            rest -= task.Wanted;
+
+        if (rest <= 0 || _tasks.empty())
+            return;
+
+        auto const most = std::ranges::max_element(
+            _tasks, {}, [](Task const& task) { return std::pair(task.Key.Kind == TaskKind::Take, task.Wanted); });
+        if (!most->Needs)
+            most->Wanted = static_cast<uint8_t>(most->Wanted + rest);
     }
 
     Task& Add(TaskKind kind, int place, Point const& at, int wanted, float worth)

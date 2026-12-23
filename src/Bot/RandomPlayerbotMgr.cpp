@@ -4782,6 +4782,10 @@ bool RandomPlayerbotMgr::PlaceArenaOnlyHome(Player* bot)
         !bot->IsAlive() || bot->IsInCombat())
         return false;
 
+    // Wintergrasp's war is a match, too, from the moment its raid takes the bot in
+    if (Group const* const group = bot->GetGroup(); group && group->isBFGroup())
+        return false;
+
     WorldLocation const home = ArenaOnlyHomeSpot(ArenaOnlyHomeKey(bot), bot->GetTeamId() == TEAM_HORDE);
     if (bot->GetMapId() == home.GetMapId())
         return false;
