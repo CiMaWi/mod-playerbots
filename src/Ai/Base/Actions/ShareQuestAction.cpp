@@ -6,20 +6,46 @@
 
 #include "ShareQuestAction.h"
 #include "Event.h"
-#include "PlayerbotOperations.h"
+#include "ObjectAccessor.h"
+#include "PlayerbotOperation.h"
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "QuestShare.h"
 
 namespace
 {
-// The share offers the quest to the party and writes into its members: the world thread handles it (map chunks MC34)
+// The share offers the quest to the party and writes into its members: the world thread handles it (map chunks MC34).
+// The group's bots answer there by their own check, as no packet of a bot's share reaches their engines
+class QuestShareOperation : public PlayerbotOperation
+{
+public:
+    QuestShareOperation(ObjectGuid botGuid, uint32 questId) : _botGuid(botGuid), _questId(questId) {}
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_botGuid);
+        if (!bot)
+            return false;
+
+        QuestShare::GiveShare(bot, _questId, 0);
+        return true;
+    }
+
+    ObjectGuid GetBotGuid() const override { return _botGuid; }
+    uint32 GetPriority() const override { return 50; }
+    std::string GetName() const override { return "QuestShare"; }
+    bool IsValid() const override { return ObjectAccessor::FindPlayer(_botGuid) != nullptr; }
+
+private:
+    ObjectGuid _botGuid;
+    uint32 _questId;
+};
+
 void ShareQuest(Player* bot, uint32 questId)
 {
-    WorldPacket packet(CMSG_PUSHQUESTTOPARTY);
-    packet << questId;
     PlayerbotWorldThreadProcessor::instance().RunNowOrQueue(
-        std::make_unique<BotPacketOperation>(bot->GetGUID(), std::move(packet)));
+        std::make_unique<QuestShareOperation>(bot->GetGUID(), questId));
 }
 }  // namespace
 
