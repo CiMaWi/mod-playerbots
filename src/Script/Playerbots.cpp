@@ -31,7 +31,6 @@
 #include "BotWatch.h"
 #include "BridgeNameIndex.h"
 #include "BuiltInConfig.h"
-#include "CcTacticStrategy.h"
 #include "Channel.h"
 #include "ChatCommandLine.h"
 #include "CheckMountStateAction.h"

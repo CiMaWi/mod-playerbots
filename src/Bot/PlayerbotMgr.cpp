@@ -16,7 +16,6 @@
 #include "BotRecordMgr.h"
 #include "BotTraitMgr.h"
 #include "BroadcastHelper.h"
-#include "CcTacticStrategy.h"
 #include "ChannelMgr.h"
 #include "CharacterCache.h"
 #include "CharacterPackets.h"
