@@ -33,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 11;          // 11: a talk credit's way (questing-coverage WQC1)
+constexpr std::uint32_t FORMAT = 15;  // 15: a use that fetches its item or fights first, the acts for a hidden source
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -57,11 +57,23 @@ void Fields(Io& io, S& s)
     io(s.how, s.menu, s.option, s.friendlyTo, s.creature, s.way);
 }
 
+template <typename Io, Is<QuestBring> S>
+void Fields(Io& io, S& s)
+{
+    io(s.how, s.entries, s.reach);
+}
+
+template <typename Io, Is<BringFact> S>
+void Fields(Io& io, S& s)
+{
+    io(s.how, s.via, s.source, s.sourceObject, s.quest, s.friendlyTo, s.mapId, s.x, s.y, s.z, s.radius);
+}
+
 template <typename Io, Is<QuestObjective> S>
 void Fields(Io& io, S& s)
 {
     io(s.kind, s.target, s.count, s.poiIndex, s.areas, s.placeFrom, s.polygon, s.sourceKinds, s.seek, s.seekObjects,
-       s.talk, s.use, s.useKind, s.brings, s.given);
+       s.talk, s.use, s.useKind, s.brings, s.given, s.bring, s.needs);
 }
 
 template <typename Io, Is<QuestRecord> S>
@@ -107,13 +119,14 @@ template <typename Io, Is<UseSpell> S>
 void Fields(Io& io, S& s)
 {
     io(s.spellId, s.targets, s.requiresDead, s.classFamily, s.focusId, s.rangeYards, s.focusYards, s.named,
-       s.focusObjects, s.summons, s.credits, s.creates, s.reagents);
+       s.focusObjects, s.summons, s.credits, s.creates, s.reagents, s.triggers, s.completes, s.explores, s.nearYards,
+       s.weakOnly, s.blockers);
 }
 
 template <typename Io, Is<UseItem> S>
 void Fields(Io& io, S& s)
 {
-    io(s.questId, s.itemId, s.spellId, s.lockObjects);
+    io(s.questId, s.itemId, s.spellId, s.lockObjects, s.slot, s.required);
 }
 
 template <typename Io, Is<SpellHit> S>
@@ -140,10 +153,22 @@ void Fields(Io& io, S& s)
     io(s.creature, s.credited);
 }
 
+template <typename Io, Is<HitCredit> S>
+void Fields(Io& io, S& s)
+{
+    io(s.spellId, s.entry, s.isObject, s.dead, s.credited);
+}
+
+template <typename Io, Is<HandUse> S>
+void Fields(Io& io, S& s)
+{
+    io(s.questId, s.goal, s.itemId, s.spellId, s.kind, s.entries, s.rangeYards, s.waitMs, s.step);
+}
+
 template <typename Io, Is<QuestUseGather> S>
 void Fields(Io& io, S& s)
 {
-    io(s.spells, s.items, s.hits, s.creators, s.transforms, s.killCredits);
+    io(s.spells, s.items, s.hits, s.creators, s.transforms, s.killCredits, s.hitCredits, s.handUses);
 }
 
 template <typename Io, Is<LootRow> S>
@@ -173,7 +198,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<QuestGather> S>
 void Fields(Io& io, S& s)
 {
-    io(s.quests, s.relations, s.places, s.targets, s.pois, s.triggers, s.uses, s.sources, s.unresolved);
+    io(s.quests, s.relations, s.places, s.targets, s.pois, s.triggers, s.uses, s.sources, s.unresolved, s.brings);
 }
 
 template <typename Io, Is<FieldSpawn> S>

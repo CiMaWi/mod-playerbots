@@ -246,7 +246,7 @@ uint64 LogNow(Player* bot)
     quests.reserve(bot->GetQuestLogSize());
     FillSlots(bot, quests);
     std::vector<uint16> items;
-    items.reserve(quests.size() * QUEST_ITEMS);
+    items.reserve(quests.size() * (QUEST_ITEMS + QUEST_FETCHES));
     for (QuestSlot const& slot : quests)
         items.insert(items.end(), slot.items.begin(), slot.items.end());
     return GoalApply::LogSignature(quests, bot->GetLevel(), items);

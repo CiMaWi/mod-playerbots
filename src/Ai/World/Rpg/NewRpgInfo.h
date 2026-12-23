@@ -131,7 +131,17 @@ struct NewRpgInfo
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
+        // A hidden source (QuestExec::Work::Bring): the look or the hold is the act's, not its source's; the last
+        // act's time (0: none) and how many of the objective's items the bot held at it
+        bool bringing{false};
+        uint32 broughtAt{0};
+        uint32 broughtHeld{0};
         uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): since the last use or closed need, over all needs
+        uint8 useStep{0};        // the uses done at the held target (HandUse::step)
+        bool useInFight{false};  // the held target is fought down until the use takes it (QuestExec::UseAct::Fight)
+        bool useOthers{false};   // the use had other targets in sight when it took this one (PassOver)
+        ObjectGuid useFoe{};     // while the attack is asked: the creature fought before the use at the held target
+        uint32 useHoldMs{0};     // how long the last use is held for its credit (QuestExec::HoldMs)
         uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
         // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
         // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status

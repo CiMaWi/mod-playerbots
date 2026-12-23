@@ -254,17 +254,6 @@ uint8 UseTargetsOf(SpellInfo const& info)
     return targets;
 }
 
-// A creature spawned lying dead (stand state or dynamic flag), as the corpses Symbol of Life and the vessels revive
-bool LooksDead(uint32 entry)
-{
-    constexpr uint32 STAND_STATE_MASK = 0xFF;
-    if (CreatureAddon const* addon = sObjectMgr->GetCreatureTemplateAddon(entry))
-        if ((addon->bytes1 & STAND_STATE_MASK) == UNIT_STAND_STATE_DEAD)
-            return true;
-    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
-    return creature && (creature->dynamicflags & UNIT_DYNFLAG_DEAD);
-}
-
 void AddNamed(UseSpell& spell, Condition const* condition)
 {
     if (!condition || condition->NegativeCondition)
@@ -279,6 +268,20 @@ void AddNamed(UseSpell& spell, Condition const* condition)
     else if (condition->ConditionType == CONDITION_NEAR_CREATURE && condition->ConditionValue1)
         spell.named.push_back({condition->ConditionValue1, false,
                                condition->ConditionValue3 != 0 || LooksDead(condition->ConditionValue1)});
+}
+
+// What a spell asks of the creatures near its caster (condition 29 of source type 17): a named one within some yards,
+// or none of a living kind
+void AddNear(UseSpell& spell, Condition const* condition)
+{
+    if (!condition || condition->ConditionType != CONDITION_NEAR_CREATURE || !condition->ConditionValue1 ||
+        !condition->ConditionValue2)
+        return;
+    float const yards = static_cast<float>(condition->ConditionValue2);
+    if (!condition->NegativeCondition)
+        spell.nearYards = spell.nearYards > 0.0f ? std::min(spell.nearYards, yards) : yards;
+    else if (!condition->ConditionValue3)
+        spell.blockers.emplace_back(condition->ConditionValue1, yards);
 }
 
 // World thread only (GatherQuests): every quest's source items with an on-use spell; each spell's targets, the
@@ -341,13 +344,19 @@ void GatherUses(QuestGather& input)
             }
         for (Condition const* condition :
              sConditionMgr->GetConditionsForNotGroupedEntry(CONDITION_SOURCE_TYPE_SPELL, spellId))
+        {
             AddNamed(spell, condition);
+            AddNear(spell, condition);
+        }
+        std::sort(spell.blockers.begin(), spell.blockers.end());
+        spell.weakOnly = info->TargetAuraState == AURA_STATE_HEALTHLESS_20_PERCENT;
         for (SpellEffectInfo const& effect : info->GetEffects())
             if (effect.ImplicitTargetConditions)
                 for (Condition const* condition : *effect.ImplicitTargetConditions)
                     AddNamed(spell, condition);
+        // Of a creature named twice the row that wants it dead is kept: the other only names it
         std::sort(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
-                  { return std::tie(a.entry, a.isObject, a.dead) < std::tie(b.entry, b.isObject, b.dead); });
+                  { return std::tie(a.entry, a.isObject, b.dead) < std::tie(b.entry, b.isObject, a.dead); });
         spell.named.erase(std::unique(spell.named.begin(), spell.named.end(), [](UseEntry const& a, UseEntry const& b)
                                       { return a.entry == b.entry && a.isObject == b.isObject; }),
                           spell.named.end());
@@ -361,17 +370,26 @@ void GatherUses(QuestGather& input)
                 // An event script's summon (q6001's Cenarion Moondust: event 5991 summons Lunaclaw)
                 auto const script = sEventScripts.find(static_cast<uint32>(effect.MiscValue));
                 if (script != sEventScripts.end())
+                {
                     for (auto const& [delay, step] : script->second)
                         if (step.command == SCRIPT_COMMAND_TEMP_SUMMON_CREATURE &&
                             step.TempSummonCreature.CreatureEntry)
                             spell.summons.push_back(step.TempSummonCreature.CreatureEntry);
+                        else if (step.command == SCRIPT_COMMAND_QUEST_EXPLORED)
+                            spell.explores = step.QuestExplored.QuestID;
+                        else if (step.command == SCRIPT_COMMAND_KILL_CREDIT && step.KillCredit.CreatureEntry)
+                            spell.credits.push_back(step.KillCredit.CreatureEntry);
+                }
             }
             else if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
                      effect.MiscValue > 0)
                 spell.credits.push_back(static_cast<uint32>(effect.MiscValue));
             else if (effect.Effect == SPELL_EFFECT_CREATE_ITEM && effect.ItemType)
                 spell.creates = effect.ItemType;
+            else if (effect.Effect == SPELL_EFFECT_QUEST_COMPLETE && effect.MiscValue > 0)
+                spell.completes = static_cast<uint32>(effect.MiscValue);
         }
+        spell.triggers = TriggersOf(spellId);
         for (std::vector<uint32>* list : {&spell.summons, &spell.credits})
         {
             std::sort(list->begin(), list->end());
@@ -393,20 +411,26 @@ void GatherUses(QuestGather& input)
     {
         if (!quest)
             continue;
-        std::array<uint32, 1 + QUEST_SOURCE_ITEM_IDS_COUNT> sources{quest->GetSrcItemId()};
-        std::copy(std::begin(quest->ItemDrop), std::end(quest->ItemDrop), sources.begin() + 1);
-        std::sort(sources.begin(), sources.end());
+        // The start item is held from the taking on; an ItemDrop item is fetched, a required one gathered
+        std::vector<UseItem> sources{{id, quest->GetSrcItemId(), 0, {}, POI_NONE}};
+        for (int32 i = 0; i < QUEST_SOURCE_ITEM_IDS_COUNT; ++i)
+            sources.push_back({id, quest->ItemDrop[i], 0, {}, POI_FIRST_FETCH + i});
+        for (int32 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            sources.push_back({id, quest->RequiredItemId[i], 0, {}, POI_FIRST_ITEM + i, true});
         for (std::size_t i = 0; i < sources.size(); ++i)
         {
+            bool const known = std::any_of(sources.begin(), sources.begin() + static_cast<std::ptrdiff_t>(i),
+                                           [&](UseItem const& other) { return other.itemId == sources[i].itemId; });
             ItemTemplate const* item =
-                sources[i] && (!i || sources[i] != sources[i - 1]) ? sObjectMgr->GetItemTemplate(sources[i]) : nullptr;
+                sources[i].itemId && !known ? sObjectMgr->GetItemTemplate(sources[i].itemId) : nullptr;
             if (!item)
                 continue;
             for (auto const& use : item->Spells)
                 if (use.SpellId > 0 && use.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE &&
                     addSpell(static_cast<uint32>(use.SpellId)))
                 {
-                    UseItem entry{id, item->ItemId, static_cast<uint32>(use.SpellId), {}};
+                    UseItem entry = sources[i];
+                    entry.spellId = static_cast<uint32>(use.SpellId);
                     if (auto const it = unlockedBy.find(item->ItemId); it != unlockedBy.end())
                         entry.lockObjects = it->second;
                     std::sort(entry.lockObjects.begin(), entry.lockObjects.end());
@@ -441,16 +465,6 @@ void GatherUses(QuestGather& input)
 
     // WT35g: a spell hit that turns a creature into a kill target (event 8 -> action 36), and the creatures whose
     // kill credits a kill target: their template's KillCredit, their death script's credit or cast of a credit spell
-    auto const spellCredits = [](uint32 spellId)
-    {
-        std::vector<uint32> credited;
-        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
-            for (SpellEffectInfo const& effect : info->GetEffects())
-                if ((effect.Effect == SPELL_EFFECT_KILL_CREDIT || effect.Effect == SPELL_EFFECT_KILL_CREDIT2) &&
-                    effect.MiscValue > 0)
-                    credited.push_back(static_cast<uint32>(effect.MiscValue));
-        return credited;
-    };
     for (auto const& [entry, info] : *sObjectMgr->GetCreatureTemplates())
     {
         for (uint32 const credited : info.KillCredit)
@@ -470,12 +484,13 @@ void GatherUses(QuestGather& input)
             if (holder.action.type == SMART_ACTION_CALL_KILLEDMONSTER)
                 credited.push_back(holder.action.killedMonster.creature);
             else if (holder.action.type == SMART_ACTION_CAST)
-                credited = spellCredits(holder.action.cast.spell);
+                credited = SpellCredits(holder.action.cast.spell);
             for (uint32 const creature : credited)
                 if (kills.count(creature))
                     uses.killCredits.push_back({entry, creature});
         }
     }
+    GatherUseCredits(uses, kills);
 }
 
 // Whether a SmartAI row leads to an action `leads` names: the row itself, the rows it links or their timed action lists
@@ -1097,13 +1112,31 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         for (uint32 const object : spell.focusObjects)
             targets.insert(Detail::EntryKey(object, true));
     }
+    std::unordered_set<uint32> itemQuests;
     for (UseItem const& item : input.uses.items)
+    {
+        itemQuests.insert(item.questId);
         for (uint32 const object : item.lockObjects)
             targets.insert(Detail::EntryKey(object, true));
+    }
+    // An item that needs no place is used at the quest's giver (QuestUseTable::AnywhereRule)
+    for (QuestRelation const& relation : input.relations)
+        if (!relation.ender && itemQuests.count(relation.questId))
+            targets.insert(Detail::EntryKey(relation.entry, relation.isObject));
     for (SpellHit const& hit : input.uses.hits)
         targets.insert(Detail::EntryKey(hit.creature, false));
     for (CreatorObject const& creator : input.uses.creators)
         targets.insert(Detail::EntryKey(creator.object, true));
+    // The spawns of what brings a hidden source out
+    GatherBrings(input, [&factsOf](uint32 entry) { return factsOf(entry).second; });
+    for (BringFact const& fact : input.brings)
+        if (BringsAtTarget(fact.how))
+            targets.insert(Detail::EntryKey(fact.via, fact.how == BringHow::Object));
+    for (HitCredit const& hit : input.uses.hitCredits)
+        targets.insert(Detail::EntryKey(hit.entry, hit.isObject));
+    for (HandUse const& use : input.uses.handUses)
+        for (uint32 const entry : use.entries)
+            targets.insert(Detail::EntryKey(entry, use.kind == UseKind::Object || use.kind == UseKind::Focus));
     // Game event spawns exist only while their event runs; the holidays that run now do so until the next start
     std::unordered_set<uint32> const creatureEvents = AbsentEventCreatureSpawns();
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())

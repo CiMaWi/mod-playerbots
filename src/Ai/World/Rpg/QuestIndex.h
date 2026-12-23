@@ -24,6 +24,7 @@
 
 #include "ClassQuestRules.h"
 #include "PlannerIndexes.h"
+#include "QuestBringRules.h"
 #include "QuestSources.h"
 #include "QuestTalkWay.h"
 #include "QuestUseRules.h"
@@ -89,6 +90,8 @@ constexpr std::size_t MAX_OBJECTIVE_AREAS = 4;  // an objective keeps its larges
 constexpr float GIVER_CELL_YARDS = 200.0f;      // the GiversNear grid
 constexpr std::int32_t POI_TURNIN = -1;         // quest_poi.ObjectiveIndex of the turn-in place
 constexpr std::int32_t POI_FIRST_ITEM = 4;      // item objectives follow the 4 creature or object slots
+constexpr std::int32_t POI_FIRST_FETCH = 10;    // after the 6 item slots: a use's item of ItemDrop (QuestFetchRules.h)
+constexpr std::int32_t FETCH_SLOTS = 4;         // ItemDrop1-4
 constexpr std::int32_t POI_NONE = -2;           // an objective without a POI slot (area triggers)
 constexpr float NO_FLOOR = std::numeric_limits<float>::quiet_NaN();  // a POI point without a baked floor (WT33b)
 
@@ -276,6 +279,10 @@ struct QuestObjective
     // WT36a: an item objective met when the quest is taken: the quest's start item, or a reward of a quest that must be
     // rewarded first (a delivery, a chain's carried item); the feed's capability refusal does not count it open
     bool given{false};
+    // An item objective's whose sources no spawn holds: the act that brings them out; its `seek` and `seekObjects` are
+    // those sources, its areas the act's places
+    QuestBring bring{};
+    std::int32_t needs{POI_NONE};  // a use: the slot of its item where the world gives it (QuestFetchRules.h)
 };
 
 // WT35a: what a quest's event is (QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT without an area trigger): an escort when
@@ -421,6 +428,8 @@ struct QuestGather
     QuestUseGather uses;          // source items with an on-use spell and their targets (WU20b)
     SourceGather sources;         // loot rows, their owners and the owners' spawns (WT32a)
     std::uint32_t unresolved{0};  // places without a zone
+    // the acts that bring a hidden source of a quest item out
+    std::vector<BringFact> brings;
 };
 
 // GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
@@ -689,7 +698,7 @@ public:
         index.sources = SourceTable::Build(std::move(input.sources));  // before the objectives, which read it
         index.BuildPlaces(std::move(input.places), input.relations);
         index.BuildUses(std::move(input.uses));  // WT35b: before the objectives, which place the rules' targets
-        index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers));
+        index.BuildObjectives(std::move(input.targets), std::move(input.pois), std::move(input.triggers), input.brings);
         index.BuildCamps();
         index.BuildGiverGrid();
         index.BuildUnlocks();
@@ -888,7 +897,7 @@ private:
     // Kill and object targets get their spawn areas (computed once per target), the rest and targets without spawns
     // their POIs; area triggers make Explore objectives and the turn-in POI a Turnin objective
     void BuildObjectives(std::vector<TargetSpawn> targets, std::vector<PoiInput> pois,
-                         std::vector<TriggerInput> triggers)
+                         std::vector<TriggerInput> triggers, std::vector<BringFact> const& brings)
     {
         auto const targetLess = [](TargetSpawn const& a, TargetSpawn const& b)
         {
@@ -1067,6 +1076,95 @@ private:
                 quest->event = QuestEvent::None;  // its event is the trigger's
             }
 
+        // An item that no spawned source holds: the act that brings a source out (QuestBringRules.h), at the act's
+        // places
+        auto const placeBring = [&](std::uint32_t questId, QuestObjective& objective)
+        {
+            std::vector<HiddenSource> hidden;
+            for (ItemSource const& source : sources.SourcesOf(objective.target))
+                if (source.chance >= SOURCE_CHANCE_FLOOR && !source.spawns && source.kind != SourceKind::Skin)
+                    hidden.push_back({source.entry, source.kind == SourceKind::Object});
+            if (hidden.empty())
+                return;
+            auto const placesOf = [&](BringFact const& fact)
+            {
+                std::vector<AreaPoint> found;
+                if (fact.how == BringHow::Trigger)
+                {
+                    found.push_back({fact.mapId, fact.x, fact.y, fact.z, fact.radius, 1});
+                    found.back().trigger = fact.via;
+                    return found;
+                }
+                if (!BringsAtTarget(fact.how))
+                    return objective.areas;
+                for (AreaPoint area : areasOfTarget(fact.via, fact.how == BringHow::Object))
+                    if (QuestBrings::AtPlace(fact, area.mapId, area.x, area.y))
+                    {
+                        area.notTeams = fact.friendlyTo;
+                        found.push_back(area);
+                    }
+                return found;
+            };
+            std::vector<BringFact> const picked = QuestBrings::Pick(
+                brings, questId, hidden, [&placesOf](BringFact const& fact) { return !placesOf(fact).empty(); });
+            if (picked.empty())
+                return;
+            QuestBring& bring = objective.bring;
+            bring.how = picked.front().how;
+            std::vector<AreaPoint> areas;
+            for (BringFact const& fact : picked)
+            {
+                QuestBrings::AddEntry(fact.sourceObject ? objective.seekObjects : objective.seek, fact.source);
+                if (std::find(bring.entries.begin(), bring.entries.end(), fact.via) != bring.entries.end())
+                    continue;
+                QuestBrings::AddEntry(bring.entries, fact.via);
+                std::vector<AreaPoint> const found = placesOf(fact);
+                areas.insert(areas.end(), found.begin(), found.end());
+            }
+            Detail::KeepLargest(areas);
+            std::tie(objective.areas, objective.placeFrom) = std::make_pair(std::move(areas), PlaceFrom::Sources);
+        };
+        // Where an item objective's item comes from
+        auto const placeItem = [this, &areasOfItem](QuestObjective& objective)
+        {
+            std::vector<ItemSource> const itemSources = sources.SourcesOf(objective.target);
+            objective.sourceKinds = SourceKindsOf(itemSources);
+            objective.seek = SeekEntries(itemSources);
+            objective.seekObjects = SeekObjects(itemSources);
+            objective.areas = areasOfItem(objective.target);
+            if (!objective.areas.empty())
+                objective.placeFrom = PlaceFrom::Sources;
+        };
+        // Questing-coverage: a use's item that the quest lets the world's creatures or chests drop becomes an own
+        // objective before the use (QuestFetchRules.h); one no place gives, or one the bot holds, is not waited for
+        auto const addFetches = [this, &placeItem](QuestRecord& quest)
+        {
+            std::vector<QuestObjective> fetches;
+            auto const waitsFor = [&](std::int32_t slot, std::int32_t own)
+            {
+                if (slot == POI_NONE || slot == own)
+                    return false;
+                for (std::vector<QuestObjective> const* list : {&quest.objectives, &fetches})
+                    for (QuestObjective const& item : *list)
+                        if (item.poiIndex == slot)
+                            return !item.given && !item.areas.empty();
+                if (slot < POI_FIRST_FETCH)
+                    return false;
+                QuestObjective fetch{ObjectiveKind::Item, uses.ItemAt(quest.id, slot), 1, slot, {}};
+                placeItem(fetch);
+                if (fetch.areas.empty())
+                    return false;
+                fetches.push_back(std::move(fetch));
+                return true;
+            };
+            for (QuestObjective& objective : quest.objectives)
+                if (!waitsFor(objective.needs, objective.poiIndex))
+                    objective.needs = POI_NONE;
+            if (!waitsFor(quest.eventUse.needs, POI_NONE))
+                quest.eventUse.needs = POI_NONE;
+            quest.objectives.insert(quest.objectives.end(), fetches.begin(), fetches.end());
+        };
+
         for (QuestRecord& quest : quests)
         {
             for (QuestObjective& objective : quest.objectives)
@@ -1098,18 +1196,14 @@ private:
                     std::vector<AreaPoint> poi = objective.poiIndex != POI_NONE ? poiAreas(quest.id, objective.poiIndex)
                                                                                 : std::vector<AreaPoint>{};
                     ++(objective.polygon ? stats.itemBeforePoi : stats.itemBeforeNone);
-                    std::vector<ItemSource> const itemSources = sources.SourcesOf(objective.target);
-                    objective.sourceKinds = SourceKindsOf(itemSources);
-                    objective.seek = SeekEntries(itemSources);
-                    objective.seekObjects = SeekObjects(itemSources);
-                    objective.areas = areasOfItem(objective.target);
-                    if (!objective.areas.empty())
-                        objective.placeFrom = PlaceFrom::Sources;
-                    else if (!poi.empty())
+                    placeItem(objective);
+                    if (objective.areas.empty() && !poi.empty())
                     {
                         objective.areas = std::move(poi);
                         objective.placeFrom = PlaceFrom::Poi;
                     }
+                    if (!objective.sourceKinds && !objective.given)
+                        placeBring(quest.id, objective);
                 }
                 else if (objective.areas.empty() && objective.poiIndex != POI_NONE)
                 {
@@ -1123,10 +1217,17 @@ private:
             // that of each objective no spawn places (a credit the use gives: 9303's owlkin credit no creature has)
             auto const attach = [&](QuestUseRule const& rule, QuestObjective& objective)
             {
-                if (objective.use != UseHow::None)
+                // What brings a hidden source out has its own places; only an item's spell focus names a better one
+                bool const brought = objective.bring.how != BringHow::None;
+                if (objective.use != UseHow::None || (brought && objective.bring.how != BringHow::Item))
                     return;
+                if (brought)
+                    objective.bring.reach = rule.rangeYards;
                 objective.use = HowOf(rule);
                 objective.useKind = rule.kind;
+                if (rule.itemId)
+                    if (UseItem const* item = uses.ItemOf(quest.id, rule.itemId))
+                        objective.needs = item->slot;
                 if (objective.kind == ObjectiveKind::Kill)
                     objective.brings = BringsFor(rule, objective.target, objective.placeFrom == PlaceFrom::Target);
                 // WT35g: an event's use that summons creatures (q6001's Lunaclaw) kills them after the use
@@ -1155,6 +1256,14 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            // Questing-coverage: the use of an objective whose event script gives the quest's event too (q5056): the
+            // event needs no work of its own
+            if (quest.event == QuestEvent::Script && quest.eventUse.use == UseHow::None)
+                for (auto [rule, last] = uses.RulesFor(quest.id); rule != last; ++rule)
+                    if (UseSpell const* spell = uses.Spell(rule->spellId);
+                        spell && spell->explores == quest.id && rule->objective < quest.objectives.size())
+                        quest.event = QuestEvent::None;
+            addFetches(quest);
             // WQC1: a credit another creature's talk gives is worked at that creature's spawns; without a spawn (a
             // scene's creature) there is no talk to go to, and an event stays refused
             auto const placeTalk = [&](QuestObjective& objective)
@@ -1304,13 +1413,20 @@ private:
         list.reserve(quests.size());
         for (QuestRecord const& quest : quests)
         {
-            UseQuest use{quest.id, quest.classMask, {}};
+            UseQuest use{quest.id, quest.classMask, {}, 0, false};
             for (QuestObjective const& objective : quest.objectives)
                 use.goals.emplace_back(objective.kind == ObjectiveKind::Kill     ? UseGoalKind::Kill
                                        : objective.kind == ObjectiveKind::Object ? UseGoalKind::Object
                                        : objective.kind == ObjectiveKind::Item   ? UseGoalKind::Item
                                                                                  : UseGoalKind::Other,
                                        objective.target);
+            for (std::uint32_t const giver : quest.givers)
+                if (!places[giver].otherPhase)
+                {
+                    use.giver = places[giver].entry;
+                    use.giverIsObject = places[giver].isObject;
+                    break;
+                }
             list.push_back(std::move(use));
         }
         uses = QuestUseTable::Build(std::move(input), list);

@@ -14,8 +14,10 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -32,6 +34,16 @@ namespace Planner
 {
 class NodeZones;
 class UpkeepIndex;
+struct QuestUseGather;
+
+// PlannerQuestUses.cpp, for the gather (world thread). A creature spawned lying dead (stand state or dynamic flag)
+bool LooksDead(uint32 entry);
+// The entries a spell's own effects give kill credit for
+std::vector<uint32> SpellCredits(uint32 spellId);
+// The spells a spell's effects cast, and those theirs, ascending (UseSpell::triggers)
+std::vector<uint32> TriggersOf(uint32 spellId);
+// Adds to the uses what credits a kill target when a quest item's spell hits it, and the hand rows
+void GatherUseCredits(QuestUseGather& uses, std::unordered_set<uint32> const& kills);
 
 // Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
 // the planner's DeadlyAt (questing-2 QS16b)
@@ -85,6 +97,9 @@ bool QuestStatsLoaded();
 bool HandleQuestStats(ChatHandler* handler);
 // The quest's statistics per level band, under `planner quest <id>`
 void SendQuestStats(ChatHandler* handler, uint32 questId);
+// PlannerQuestBrings.cpp: adds the acts that bring a hidden source of a quest item out (QuestGather::brings). World
+// thread, in GatherQuests after the sources and the uses; friendlyTo: the sides that cannot attack a creature template
+void GatherBrings(QuestGather& input, std::function<std::uint8_t(uint32)> const& friendlyTo);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 

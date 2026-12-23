@@ -41,14 +41,15 @@ struct UsePick
 };
 
 template <typename Iterator, typename Holds, typename Knows>
-UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind kind, Holds holds, Knows knows)
+UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind kind, Holds holds, Knows knows,
+                 std::uint8_t step = 0)
 {
     bool items = false;
     for (std::uint32_t const wanted : {objective, USE_COMPLETES_QUEST})
         for (Iterator it = first; it != last; ++it)
         {
             QuestUseRule const& rule = *it;
-            if (rule.objective != wanted || rule.kind != kind || rule.spellId == 0)
+            if (rule.objective != wanted || rule.kind != kind || rule.spellId == 0 || rule.step != step)
                 continue;
             items = items || rule.itemId != 0;
             if (rule.itemId ? holds(rule.itemId) : knows(rule.spellId))
@@ -56,6 +57,18 @@ UsePick PickRule(Iterator first, Iterator last, std::uint32_t objective, UseKind
         }
     return {nullptr, items ? NO_ITEM : NO_SPELL};
 }
+
+// Whether the objective's uses at one target go on after `step` (HandUse::step: a heal, then a blessing)
+template <typename Iterator>
+bool HasNextStep(Iterator first, Iterator last, std::uint32_t objective, std::uint8_t step)
+{
+    return std::any_of(first, last, [objective, step](QuestUseRule const& rule)
+                       { return rule.objective == objective && rule.step == step + 1; });
+}
+
+// How long a used target is held for the credit: the script's own time where the rule knows it (QuestUseRule::waitMs)
+constexpr std::uint32_t USE_HOLD_MS = 2500;
+inline std::uint32_t HoldMs(std::uint32_t waitMs) { return std::max(USE_HOLD_MS, waitMs); }
 
 // How far from the target the bot stands to use: inside the spell's range, and near enough to see the target. A target
 // that hangs `rise` yards over the floor (a marker at a tower's top, q10078) is used from the floor under it, as far as
@@ -82,23 +95,38 @@ struct UseSeen
     bool inReach{false};
     bool pending{false};
     bool taken{false};  // another player's use of the quest item runs on it (its aura): the credit is theirs
+    // Questing-coverage: the bot may fight the target; it is not weak enough yet for the use; a creature the use
+    // does not take nearby is there and may be fought
+    bool foe{false};
+    bool strong{false};
+    bool blocked{false};
 };
 
 enum class UseAct : std::uint8_t
 {
-    Skip,  // gone, passed over, or not in the life state the rule wants: the next target
-    Wait,  // a timed use runs: no second request
-    Walk,  // walk into reach
-    Use    // ask the framework
+    Skip,   // gone, passed over, or not in the life state the rule wants: the next target
+    Wait,   // a timed use runs: no second request
+    Walk,   // walk into reach
+    Fight,  // fight first: the target down or weak, or the creature in the way of the use
+    Use     // ask the framework
 };
+
+// Whether the target itself is still to be fought: alive where the use wants a corpse, or too strong for it
+inline bool NeedsFight(UseSeen const& seen) { return (seen.wantDead && !seen.dead) || seen.strong; }
 
 inline UseAct UseVerdict(UseSeen const& seen)
 {
     if (seen.pending)
         return UseAct::Wait;
-    if (!seen.present || seen.passed || seen.taken || seen.dead != seen.wantDead)
+    if (!seen.present || seen.passed || seen.taken || (seen.dead && !seen.wantDead))
         return UseAct::Skip;
-    return seen.inReach ? UseAct::Use : UseAct::Walk;
+    // A target the use wants dead or weak is fought first, when the bot may
+    bool const fights = NeedsFight(seen);
+    if (fights && !seen.foe)
+        return UseAct::Skip;
+    if (!seen.inReach)
+        return UseAct::Walk;
+    return fights || seen.blocked ? UseAct::Fight : UseAct::Use;
 }
 
 // What a refusal of the framework means here: wait and ask again (bounded, then the target is passed over), pass the

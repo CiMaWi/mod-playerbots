@@ -1264,6 +1264,17 @@
             "success": "replayed \\d+ moments"
         },
         {
+            "file": "quest-bring-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness",
+                "src/Ai/Item"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-exec-selftest.cpp",
             "includes": [
                 "{core}/src/common/Navigation",
@@ -1352,6 +1363,23 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "quest-fetch-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "quest-use-credits-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
             ],
             "success": "\\d+ passed, 0 failed"
         },

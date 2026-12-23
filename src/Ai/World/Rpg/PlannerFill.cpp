@@ -411,6 +411,7 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
         {
             std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), entry.items.begin());
             entry.explored = it->second.Explored;
+            FillFetches(bot, it->second, entry);
         }
         quests.push_back(entry);
     }
